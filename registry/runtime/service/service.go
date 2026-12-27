@@ -27,8 +27,8 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
-	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
@@ -197,7 +197,12 @@ func (p Parts) Identity() tenant.ReleaseIdentity {
 type Service struct {
 	parts Parts
 	// ring is the key ring of the secret fields, or nil (ST-SUP-RP14-LC12).
-	ring          *sealed.Ring
+	ring *sealed.Ring
+	// files is the file store of a service with a file field, fileStores the settings of its object storage, and
+	// scanners its scan providers, or nil.
+	files         *files.Store
+	fileStores    *FileStoreSettings
+	scanners      []files.Scanner
 	provider      *authz.SpiceDB
 	pool, auditDB *sql.DB
 	// chargeDB is the small pool of the charges of checks of counted values (ST-SUP-RP10-LC54).
@@ -417,6 +422,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			config.FileSpace = p.Files.TenantBytes
 		}
 		config.Transfers = s.Files.Transfers
+		if p.Files.ObjectStorage {
+			if fileStore, err = svc.openFileStore(ctx, fileStore, s.Files.Outside); err != nil {
+				return nil, err
+			}
+			config.FilesTo, config.FilesWaiting = s.Files.Outside.to(), s.Files.Outside.waiting
+		}
+		config.Files, svc.files, svc.scanners = fileStore, fileStore, s.Files.Scanners
 	}
 	var gate *tenant.Gate
 	if p.Provisioning != nil {
@@ -1253,6 +1265,7 @@ func (svc *Service) Telemetry() *otel.Runtime { return svc.telemetry }
 // Close releases what New opened, and deletes the report of the process.
 func (svc *Service) Close() error {
 	var errs []error
+	svc.fileStores.close()
 	if svc.probes != nil {
 		errs = append(errs, svc.probes.Close(context.Background()))
 	} else if svc.telemetry != nil {

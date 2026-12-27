@@ -45,6 +45,12 @@ type FileParts struct {
 	// Tables are the tables of the entities with a file field. The worker role gets the tables of the files only when a
 	// consuming worker uses one of these.
 	Tables []string
+	// ObjectStorage is true for a service that declares files.object_storage: its files go to a bucket after their upload
+	// (ST-SUP-RP31-LC04). Scans are the fields that declare a scan (ST-SUP-RP31-LC06), and ChangeEvents the names of the
+	// change events of their entities.
+	ObjectStorage bool
+	Scans         []command.CheckedField
+	ChangeEvents  []command.ChangeEvents
 }
 
 // FileSettings are the settings of the files of a running service, which ReadFileSettings reads.
@@ -53,6 +59,10 @@ type FileSettings struct {
 	TenantBytes int64
 	// Transfers holds the places for the transfers of the pod.
 	Transfers *files.Transfers
+	// Outside are the settings of the object storage, which ReadFileStoreSettings reads for a service that declares it,
+	// and Scanners the providers of ReadFileScanners for a service with a scan.
+	Outside  *FileStoreSettings
+	Scanners []files.Scanner
 }
 
 // ReadFileSettings reads the settings of the files. The generated code of a service with a file field calls it for each
@@ -120,11 +130,26 @@ func fileText(p *Parts, runtimeRole, workerRole string) (string, error) {
 	}
 	roles := fileRoles(p, runtimeRole, workerRole)
 	text, err := files.Migration(roles...)
-	if err != nil || slices.Contains(roles, workerRole) {
-		return text, err
+	if err != nil {
+		return "", err
 	}
-	role := quote(workerRole)
-	return text + "REVOKE ALL ON ALL TABLES IN SCHEMA " + files.Schema + " FROM " + role + ";\nREVOKE ALL ON SCHEMA " + files.Schema + " FROM " + role + ";\n", nil
+	if !slices.Contains(roles, workerRole) {
+		role := quote(workerRole)
+		text += "REVOKE ALL ON ALL TABLES IN SCHEMA " + files.Schema + " FROM " + role + ";\nREVOKE ALL ON SCHEMA " + files.Schema + " FROM " + role + ";\n"
+	}
+	text += files.PlainMigration(p.Files.ObjectStorage, len(p.Files.Scans) > 0)
+	if len(p.Files.Scans) > 0 {
+		text += files.ScanMigration()
+	}
+	if p.Files.ObjectStorage {
+		// The outbox worker removes the objects of deleted files as the worker role (ST-SUP-RP31-LC03).
+		outside, err := files.OutsideMigration(runtimeRole, workerRole)
+		if err != nil {
+			return "", err
+		}
+		text += outside
+	}
+	return text, nil
 }
 
 // fileManifest is the schema manifest of the tables of the files, or an empty one for a service with no file field.
@@ -132,7 +157,11 @@ func fileManifest(p *Parts, runtimeRole string) (manifest.Manifest, error) {
 	if p.Files == nil {
 		return manifest.Manifest{}, nil
 	}
-	return files.Manifest(fileRoles(p, runtimeRole, p.WorkerRole)...)
+	m, err := files.Manifest(fileRoles(p, runtimeRole, p.WorkerRole)...)
+	if err != nil {
+		return m, err
+	}
+	return files.ExtendManifest(m, p.Files.ObjectStorage, len(p.Files.Scans) > 0, runtimeRole, p.WorkerRole)
 }
 
 // fileKeyColumn is the column of the sealed file keys for the re-seal job (ST-SUP-RP10-LC46): a new first key of the

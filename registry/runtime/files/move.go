@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,7 +40,8 @@ type MoveConfig struct {
 	Schema string
 	// Store reads each store that a record can name (WithOutside).
 	Store *Store
-	// To names the store that takes the files: one of Store, or InDatabase to bring them back.
+	// To names the store that takes the files: one of Store, InDatabase to bring them back, or empty for no move: the
+	// files stay where they are, such as while pods of a release that does not know the store still run.
 	To string
 	// Above is the size above which a file leaves the database.
 	Above int64
@@ -68,7 +70,7 @@ func NewMover(cfg MoveConfig) (*Mover, error) {
 	if cfg.DB == nil || cfg.Store == nil || cfg.Leave == nil || len(cfg.Store.outside) == 0 || cfg.Above < 0 {
 		return nil, errors.New("files: the move needs the database, a store outside it and the queue of the removals")
 	}
-	if cfg.To != InDatabase && cfg.Store.outside[cfg.To] == nil {
+	if cfg.To != "" && cfg.To != InDatabase && cfg.Store.outside[cfg.To] == nil {
 		return nil, fmt.Errorf("files: the move has no store %q", cfg.To)
 	}
 	m := &Mover{cfg: cfg, keepers: map[string]*Keeper{}, checked: map[string]time.Time{}, now: time.Now}
@@ -128,7 +130,7 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 			reasons = append(reasons, "a file did not move: "+first)
 		}
 	}
-	if m.cfg.To != InDatabase {
+	if m.cfg.To != InDatabase && m.cfg.To != "" {
 		if err := m.countWaiting(ctx, held, tenants); err != nil {
 			failed = append(failed, err)
 		}
@@ -481,7 +483,11 @@ func (m *Mover) sweep(ctx context.Context, held *lease.Held, name string) error 
 }
 
 func unknown(ctx context.Context, db *sql.DB, store string, names []string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT * FROM stego_files.objects_unknown($1, $2::text[])`, store, names)
+	list, err := json.Marshal(names)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT * FROM stego_files.objects_unknown($1, $2::jsonb)`, store, string(list))
 	if err != nil {
 		return nil, err
 	}

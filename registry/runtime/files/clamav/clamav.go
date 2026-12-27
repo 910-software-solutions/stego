@@ -43,6 +43,15 @@ type Client struct {
 	now              func() time.Time
 }
 
+// Open makes the client of the clamd at address as the scanner that the file runtime takes.
+func Open(address string, most int64) (files.Scanner, error) {
+	c, err := New(address, most)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 // New makes the client of the clamd at address: unix:<absolute path>, or a loopback IP with its port, such as
 // 127.0.0.1:3310. most is the most bytes that this clamd is set to take (StreamMaxLength, MaxFileSize and
 // MaxScanSize), at most MostBytes.

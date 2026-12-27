@@ -60,6 +60,9 @@ type Tx interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// Outsides tells whether the store reads files outside the database.
+func (s *Store) Outsides() bool { return len(s.outside) > 0 }
+
 // Owner is the row and the field that a file belongs to, and the number of its version, from 1.
 type Owner struct {
 	Entity, Row, Field string

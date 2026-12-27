@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
+	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 )
 
 // memory is a store outside the database in the memory of the test, with the faults that a real one has on some days.
@@ -36,6 +37,7 @@ func newMemory(name string) *memory {
 }
 
 func (m *memory) Name() string { return m.name }
+func (m *memory) Close()       {}
 
 func (m *memory) Put(_ context.Context, name string, size int64, body io.Reader) error {
 	if m.down != nil {
@@ -167,7 +169,7 @@ func newOutsideEnv(t *testing.T, to string, outside ...*memory) *outsideEnv {
 	t.Helper()
 	ctx := context.Background()
 	e := &outsideEnv{env: newEnv(t)}
-	text, err := OutsideMigration(e.role)
+	text, err := OutsideMigration(e.role, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +756,7 @@ func TestOwner(t *testing.T) {
 		}
 		// A restore makes the table again, with another OID, also in the same database.
 		e.must(t, `CREATE TABLE stego_files.saved AS SELECT * FROM stego_files.stores`)
-		text, err := OutsideMigration(e.role)
+		text, err := OutsideMigration(e.role, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -763,6 +765,103 @@ func TestOwner(t *testing.T) {
 		e.must(t, `INSERT INTO stego_files.stores SELECT * FROM stego_files.saved`)
 		if why := e.run(t, e.newMover(t, "bucket", "")); !strings.Contains(why, "restored copy") {
 			t.Errorf("after a restore the job says %q", why)
+		}
+	})
+}
+
+func TestOutsideTables(t *testing.T) {
+	ctx := context.Background()
+	extended := func(t *testing.T, e *outsideEnv, worker string, outside, scan bool) manifest.Manifest {
+		t.Helper()
+		m, err := Manifest(e.role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m, err = ExtendManifest(m, outside, scan, e.role, worker); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.admin.QueryRowContext(ctx, `SELECT current_user`).Scan(&m.Owner); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	t.Run("ST-SUP-RP31-LC04-T14 The tables, indexes and functions of a store outside and of a scan are those of the manifest, and the worker role of the outbox only removes objects", func(t *testing.T) {
+		b := newMemory("bucket")
+		e := newOutsideEnv(t, "bucket", b)
+		worker := e.role + "_w"
+		text, err := OutsideMigration(e.role, worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.must(t, "CREATE ROLE "+worker)
+		t.Cleanup(func() {
+			_, _ = e.admin.Exec("DROP OWNED BY " + worker)
+			_, _ = e.admin.Exec("DROP ROLE " + worker)
+		})
+		for _, statement := range []string{text, ScanMigration(), text, ScanMigration(), PlainMigration(true, true)} {
+			if statement != "" {
+				e.must(t, statement)
+			}
+		}
+		if err := manifest.Check(ctx, e.admin, extended(t, e, worker, true, true)); err != nil {
+			t.Error(err)
+		}
+		for name, statement := range map[string]string{"a right on a table": "GRANT SELECT ON stego_files.objects TO " + worker, "a right on a function": "GRANT EXECUTE ON FUNCTION stego_files.store_write(text, text, uuid, uuid, bigint) TO " + worker,
+			"no index": "DROP INDEX stego_files.files_checking", "another index": "CREATE INDEX extra ON stego_files.files (tenant_id) WHERE state = 'x'"} {
+			e.must(t, statement)
+			if err := manifest.Check(ctx, e.admin, extended(t, e, worker, true, true)); err == nil {
+				t.Errorf("%s passes the check", name)
+			}
+			e.must(t, "REVOKE ALL ON stego_files.objects FROM "+worker)
+			e.must(t, "REVOKE EXECUTE ON FUNCTION stego_files.store_write(text, text, uuid, uuid, bigint) FROM "+worker)
+			e.must(t, "DROP INDEX IF EXISTS stego_files.extra")
+			e.must(t, ScanMigration())
+		}
+		if err := manifest.Check(ctx, e.admin, extended(t, e, worker, true, true)); err != nil {
+			t.Error(err)
+		}
+		for name, right := range map[string]string{"object_add": "'stego_files.object_add(text, text)'", "store_write": "'stego_files.store_write(text, text, uuid, uuid, bigint)'", "objects_unknown": "'stego_files.objects_unknown(text, jsonb)'"} {
+			if e.count(t, "SELECT has_function_privilege('"+worker+"', "+right+", 'EXECUTE')::int") != 0 {
+				t.Errorf("the worker role runs %s", name)
+			}
+		}
+		if e.count(t, "SELECT has_function_privilege('"+worker+"', 'stego_files.object_gone(text)', 'EXECUTE')::int") != 1 {
+			t.Error("the worker role cannot remove an object")
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC04-T15 A release that declares no object storage any more is refused while the store outside holds a file, and leaves nothing of it after the files are back", func(t *testing.T) {
+		b := newMemory("bucket")
+		e := newOutsideEnv(t, "bucket", b)
+		data := bytesOf(2 * PieceBytes)
+		id := e.upload(t, "a", "r", data).ID()
+		if why := e.run(t, e.mover); why != "" || len(b.names(ObjectPrefix)) != 1 {
+			t.Fatalf("the move says %q", why)
+		}
+		_, err := e.admin.ExecContext(ctx, PlainMigration(false, false))
+		if err == nil || !strings.Contains(err.Error(), "still holds files") {
+			t.Fatalf("the migration with a file outside gave %v", err)
+		}
+		if why := e.run(t, e.newMover(t, "", "")); why != "" || e.count(t, `SELECT count(*) FROM stego_files.files WHERE store = 'bucket'`) != 1 {
+			t.Errorf("a job with no home for the files moved one, %q", why)
+		}
+		back := e.newMover(t, InDatabase, "")
+		if why := e.run(t, back); why != "" {
+			t.Fatal(why)
+		}
+		for _, o := range e.left {
+			if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return e.store.RemoveObject(ctx, tx, o) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.must(t, PlainMigration(false, false))
+		e.must(t, PlainMigration(false, false))
+		if err := manifest.Check(ctx, e.admin, extended(t, e, "", false, false)); err != nil {
+			t.Error(err)
+		}
+		if got, err := e.read(t, "a", id); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("the file reads %d bytes, %v", len(got), err)
 		}
 	})
 }

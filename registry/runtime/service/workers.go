@@ -22,6 +22,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -439,6 +440,15 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	if w.worker, err = p.NewWorker(queue, config, sink); err != nil {
 		return nil, err
 	}
+	if svc.parts.Files != nil && svc.parts.Files.ObjectStorage {
+		removals, err := filesoutbox.Destination(svc.files)
+		if err != nil {
+			return nil, err
+		}
+		if err := w.worker.Register(removals); err != nil {
+			return nil, err
+		}
+	}
 	if p.Consumers != nil {
 		if svc.workers == nil {
 			return nil, errors.New("service: the consuming workers need the command runtime of the workers")
@@ -656,7 +666,15 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil {
+	move, err := svc.fileMoveJob()
+	if err != nil {
+		return nil, err
+	}
+	checks, err := svc.fileChecksJob()
+	if err != nil {
+		return nil, err
+	}
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && move == nil && checks == nil {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -730,8 +748,10 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			return err
 		}})
 	}
-	if clean != nil {
-		jobs = append(jobs, *clean)
+	for _, job := range []*lease.Job{clean, move, checks} {
+		if job != nil {
+			jobs = append(jobs, *job)
+		}
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {
 		return nil, err

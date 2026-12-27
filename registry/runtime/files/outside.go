@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 )
 
 // Outside is a store outside the database, such as one bucket of an object store (ST-SUP-RP31-LC04). It holds sealed
@@ -31,6 +34,24 @@ type Outside interface {
 	WriteMark(ctx context.Context, name string, data []byte, tag string) error
 	// Check reads the settings of the store and gives an *UnsafeError for one that must not hold a file.
 	Check(ctx context.Context) (BucketState, error)
+	// Close ends each open request.
+	Close()
+}
+
+// OutsideConfig names one bucket and how the service reaches it.
+type OutsideConfig struct {
+	// Name is the name of the store in the record of a file: lower-case letters, digits and hyphens, and not that of the
+	// store in the database. It stays the same as long as a record names it. When it is empty, it comes from the URL.
+	Name string
+	// URL is the HTTPS address of the bucket itself, with the bucket in the host name or as the path.
+	URL string
+	// Region is the region of the signature, such as eu-west-1.
+	Region string
+	// CredentialFile is a private file of one line, <access key ID>:<secret access key>. It is read for each request, so
+	// a new key needs no restart.
+	CredentialFile string
+	// CAFile is a file of the certificate authorities to trust in place of those of the system, or empty.
+	CAFile string
 }
 
 // Listed is one object of a list: its name and the time of its last change.
@@ -203,9 +224,9 @@ AS $stego$INSERT INTO stego_files.objects (name, store) VALUES (p_name, p_store)
 CREATE OR REPLACE FUNCTION stego_files.object_gone(p_name text) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
 AS $stego$DELETE FROM stego_files.objects o WHERE o.name = p_name$stego$;
-CREATE OR REPLACE FUNCTION stego_files.objects_unknown(p_store text, p_names text[]) RETURNS SETOF text
+CREATE OR REPLACE FUNCTION stego_files.objects_unknown(p_store text, p_names jsonb) RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $stego$SELECT n.name FROM pg_catalog.unnest(p_names) AS n(name) WHERE NOT EXISTS (SELECT 1 FROM stego_files.objects o WHERE o.name = n.name AND o.store = p_store)$stego$;
+AS $stego$SELECT n.name FROM pg_catalog.jsonb_array_elements_text(p_names) AS n(name) WHERE NOT EXISTS (SELECT 1 FROM stego_files.objects o WHERE o.name = n.name AND o.store = p_store)$stego$;
 CREATE OR REPLACE FUNCTION stego_files.store_read(p_store text)
 RETURNS TABLE (installation text, beat text, next_beat text, same_cluster boolean, same_start boolean, armed_for double precision, beat_age double precision, swept_age double precision, waiting bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -238,25 +259,147 @@ AS $stego$BEGIN
 		RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'stego_files: no such step';
 	END IF;
 END$stego$;
-REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, text[]),
+REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb),
 	stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint) FROM PUBLIC;
 `
 
-// OutsideMigration gives the DDL text that a service with a store outside the database needs beside Migration, which
-// its owner applies first, for the same roles. It makes two tables that hold no tenant data and no value of a file: the
-// random names of the objects, and one row for each store with the mark of the owner. No role has a right on them, as
-// on the checkpoints of the runtime: the roles call functions of the owner that do one step each. A service with no
-// such store applies nothing of it.
-func OutsideMigration(roles ...string) (string, error) {
+// outsideFunctions are the functions of the owner by their signature, with their result, and whether the worker role of
+// the outbox runs them too: it removes objects and does nothing else with a store.
+var outsideFunctions = []struct {
+	name, args, returns string
+	volatility          string
+	runtime, worker     bool
+	invoker             bool
+}{
+	{name: "cluster", returns: "text", volatility: "s", invoker: true},
+	{name: "object_add", args: "text, text", returns: "void", runtime: true},
+	{name: "object_gone", args: "text", returns: "void", runtime: true, worker: true},
+	{name: "objects_unknown", args: "text, jsonb", returns: "SETOF text", volatility: "s", runtime: true},
+	{name: "store_read", args: "text", volatility: "s", runtime: true, worker: true,
+		returns: "TABLE(installation text, beat text, next_beat text, same_cluster boolean, same_start boolean, armed_for double precision, beat_age double precision, swept_age double precision, waiting bigint)"},
+	{name: "store_write", args: "text, text, uuid, uuid, bigint", returns: "void", runtime: true},
+}
+
+// OutsideMigration gives the DDL text that a service with a store outside the database needs after Migration. It makes
+// two tables that hold no tenant data and no value of a file: the random names of the objects, and one row for each
+// store with the mark of the owner. No role has a right on them, as on the checkpoints of the runtime: the roles call
+// functions of the owner that do one step each. workerRole is the role of the outbox worker, which removes objects, or
+// empty. A service with no such store applies nothing of it.
+func OutsideMigration(runtimeRole, workerRole string) (string, error) {
+	roles := []string{runtimeRole}
+	if workerRole != "" {
+		roles = append(roles, workerRole)
+	}
 	if _, err := Migration(roles...); err != nil {
 		return "", err
 	}
 	text := outsideMigration
-	for _, role := range roles {
-		text += "GRANT EXECUTE ON FUNCTION stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, text[]), " +
-			"stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint) TO " + role + ";\n"
+	for _, f := range outsideFunctions {
+		for _, role := range roles {
+			if role == runtimeRole && f.runtime || role != runtimeRole && f.worker {
+				text += "GRANT EXECUTE ON FUNCTION " + Schema + "." + f.name + "(" + f.args + ") TO " + role + ";\n"
+			}
+		}
+	}
+	if workerRole != "" {
+		text += "GRANT USAGE ON SCHEMA " + Schema + " TO " + workerRole + ";\n"
 	}
 	return text, nil
+}
+
+// PlainMigration gives the DDL text for a service with files and with no store outside the database, or with no scan,
+// after a release that had one: what ExtendManifest names goes. It fails, and the migration job with it, while the
+// store outside still holds a file, because no release without that store can read it.
+func PlainMigration(outside, scan bool) string {
+	text := ""
+	if !outside {
+		text += `DO $plain$ DECLARE held boolean; BEGIN
+IF pg_catalog.to_regclass('stego_files.objects') IS NOT NULL THEN
+	EXECUTE 'SELECT EXISTS (SELECT 1 FROM stego_files.objects)' INTO held;
+	IF held THEN
+		RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'stego_files: the object storage still holds files',
+			HINT = 'Deploy the release before with STEGO_FILES_HOME=database, wait until each file is back, and then drop object_storage from the declaration.';
+	END IF;
+	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
+	DROP INDEX IF EXISTS stego_files.files_moving, stego_files.files_outside;
+	DROP TABLE IF EXISTS stego_files.objects, stego_files.stores;
+END IF;
+END $plain$;
+`
+	}
+	if !scan {
+		text += "DROP INDEX IF EXISTS stego_files.files_checking, stego_files.files_refused;\n"
+	}
+	return text
+}
+
+// ExtendManifest gives the manifest m of Manifest with the parts of a store outside the database, for the same roles as
+// OutsideMigration, and those of a scan.
+func ExtendManifest(m manifest.Manifest, outside, scan bool, runtimeRole, workerRole string) (manifest.Manifest, error) {
+	at := slices.IndexFunc(m.Tables, func(t manifest.Table) bool { return t.Schema == Schema && t.Name == "files" })
+	if at < 0 || len(m.Schemas) != 1 {
+		return m, errors.New("files: the manifest to extend is not the one of the files")
+	}
+	index := func(name, predicate string, columns ...string) {
+		m.Tables[at].Indexes = append(m.Tables[at].Indexes, manifest.Index{Name: name, Columns: columns, Predicate: predicate, Lookup: true})
+	}
+	if scan {
+		index("files_checking", "(state = 'checking'::text)", "tenant_id", "touched_at", "id")
+		index("files_refused", "((state = 'refused'::text) AND (NOT emptied))", "tenant_id", "touched_at")
+	}
+	if !outside {
+		return m, nil
+	}
+	index("files_moving", "((store = 'database'::text) AND (state <> 'staged'::text))", "tenant_id", "bytes", "id")
+	index("files_outside", "(store <> 'database'::text)", "tenant_id", "bytes", "id")
+	if workerRole != "" && !slices.Contains(m.Schemas[0].Usage, workerRole) {
+		m.Schemas[0].Usage = append(slices.Clone(m.Schemas[0].Usage), workerRole)
+	}
+	column := func(kind string, names ...string) (out []manifest.Column) {
+		for _, name := range names {
+			out = append(out, manifest.Column{Name: name, Type: kind})
+		}
+		return out
+	}
+	const at3 = "timestamp with time zone"
+	stores := slices.Concat([]manifest.Column{{Name: "store", Type: "text", NotNull: true}, {Name: "waiting", Type: "bigint", NotNull: true, Default: "0"}},
+		column("uuid", "installation", "beat", "next_beat"), column("text", "cluster"), column(at3, "started", "armed_at", "beat_at", "swept_at"))
+	for _, t := range []manifest.Table{
+		{Name: "objects", Columns: []manifest.Column{{Name: "name", Type: "text", NotNull: true}, {Name: "store", Type: "text", NotNull: true}},
+			Constraints: []manifest.Constraint{{Name: "objects_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (name)"}},
+			Indexes:     []manifest.Index{{Name: "objects_pkey", Columns: []string{"name"}}}},
+		{Name: "stores", Columns: stores,
+			Constraints: []manifest.Constraint{{Name: "stores_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (store)"}},
+			Indexes:     []manifest.Index{{Name: "stores_pkey", Columns: []string{"store"}}}},
+	} {
+		// No role but the owner has a right on them.
+		t.Schema, t.CheckGrants = Schema, true
+		m.Tables = append(m.Tables, t)
+	}
+	for _, f := range outsideFunctions {
+		_, after, found := strings.Cut(outsideMigration, "CREATE OR REPLACE FUNCTION "+Schema+"."+f.name+"(")
+		declared, body, opened := strings.Cut(after, "AS $stego$")
+		source, _, closed := strings.Cut(body, "$stego$")
+		if !found || !opened || !closed {
+			return m, fmt.Errorf("files: the migration has no function %s", f.name)
+		}
+		one := manifest.Function{Name: Schema + "." + f.name, Args: f.args, Returns: f.returns, Volatility: f.volatility, Source: source, SecurityDefiner: !f.invoker,
+			Language: "sql", Config: []string{"search_path=pg_catalog, pg_temp"}}
+		if strings.Contains(declared, "LANGUAGE plpgsql") {
+			one.Language = "plpgsql"
+		}
+		if strings.Contains(declared, "SET lock_timeout") {
+			one.Config = append(one.Config, "lock_timeout=1s")
+		}
+		if f.runtime {
+			one.Execute = append(one.Execute, runtimeRole)
+		}
+		if f.worker && workerRole != "" {
+			one.Execute = append(one.Execute, workerRole)
+		}
+		m.Functions = append(m.Functions, one)
+	}
+	return m, nil
 }
 
 // Full gives ErrWaiting while more bytes than limit wait in the database for the move to store, as the last run of the

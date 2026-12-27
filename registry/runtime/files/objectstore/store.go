@@ -21,22 +21,7 @@ import (
 )
 
 // Config names one bucket and how the service reaches it.
-type Config struct {
-	// Name is the name of the store in the record of a file: lower-case letters, digits and hyphens, and not that of the
-	// store in the database. It stays the same as long as a record names it.
-	Name string
-	// URL is the HTTPS address of the bucket itself, with the bucket in the host name or as the path.
-	URL string
-	// Region is the region of the signature, such as eu-west-1.
-	Region string
-	// CredentialFile is a private file of one line, <access key ID>:<secret access key>. It is read for each request, so
-	// a new key needs no restart.
-	CredentialFile string
-	// CAFile is a file of the certificate authorities to trust in place of those of the system, or empty.
-	CAFile string
-	// Trace observes each request, or nil.
-	Trace httpclient.Tracer
-}
+type Config = files.OutsideConfig
 
 // Store is one bucket. It is a files.Outside.
 type Store struct {
@@ -50,6 +35,7 @@ var _ files.Outside = (*Store)(nil)
 
 var (
 	namePattern   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	notName       = regexp.MustCompile(`[^a-z0-9]+`)
 	regionPattern = regexp.MustCompile(`^[a-z0-9-]{1,63}$`)
 	// objectPattern is the form of each object name of the file runtime, so a name needs no escape in a path.
 	objectPattern = regexp.MustCompile(`^[a-z0-9]+(?:[/-][a-z0-9]+)*$`)
@@ -68,8 +54,37 @@ const (
 // maxAnswer is the most bytes of an answer that is not an object: one page of a list.
 const maxAnswer = 4 << 20
 
+// nameOf gives the name of the store at the URL of a bucket, for a deployment that states none: the name of the bucket
+// and a short hash of the whole address. The record of each file holds the name of its store, so another bucket gets
+// another name, and a file of the old one is never looked for in the new one.
+func nameOf(address string) string {
+	u, err := url.Parse(strings.TrimSuffix(address, "/"))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	bucket := strings.TrimPrefix(u.EscapedPath(), "/")
+	if bucket == "" {
+		bucket, _, _ = strings.Cut(u.Host, ".")
+	}
+	bucket = strings.Trim(notName.ReplaceAllString(strings.ToLower(bucket), "-"), "-")
+	sum := sha256.Sum256([]byte(strings.ToLower(u.Host) + u.EscapedPath()))
+	return "b-" + bucket[:min(len(bucket), 48)] + "-" + hex.EncodeToString(sum[:4])
+}
+
+// Open makes the client of one bucket as the store that the file runtime takes.
+func Open(c Config) (files.Outside, error) {
+	s, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 // New makes the client of one bucket. It sends no request.
 func New(c Config) (*Store, error) {
+	if c.Name == "" {
+		c.Name = nameOf(c.URL)
+	}
 	if !namePattern.MatchString(c.Name) || c.Name == files.InDatabase {
 		return nil, errors.New("objectstore: the name of the store must be 1 to 63 lower-case letters, digits and hyphens, and not " + files.InDatabase)
 	}
@@ -84,7 +99,7 @@ func New(c Config) (*Store, error) {
 	if _, err := s.credential(); err != nil {
 		return nil, err
 	}
-	s.client, err = httpclient.New(httpclient.Options{BaseURL: address.String(), CAFile: c.CAFile, Timeout: 30 * time.Second, StreamLimit: httpclient.MaxStreamLimit, Trace: c.Trace})
+	s.client, err = httpclient.New(httpclient.Options{BaseURL: address.String(), CAFile: c.CAFile, Timeout: 30 * time.Second, StreamLimit: httpclient.MaxStreamLimit})
 	if err != nil {
 		return nil, fmt.Errorf("objectstore: %w", err)
 	}

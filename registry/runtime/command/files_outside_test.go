@@ -48,13 +48,11 @@ func newOutsides(t *testing.T) *outsides {
 		}
 		c.Files, c.FilesTo, c.FilesWaiting = o.store, "bucket", 2*files.SmallBytes
 	})
-	for _, migration := range []func(...string) (string, error){files.Migration, files.OutsideMigration} {
-		text, err := migration(o.roles[0], o.roles[1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		o.exec(text)
+	text, err := files.OutsideMigration(o.roles[0], o.roles[1])
+	if err != nil {
+		t.Fatal(err)
 	}
+	o.exec(text)
 	list, err := tenant.Migration("public", o.roles[0])
 	if err != nil {
 		t.Fatal(err)

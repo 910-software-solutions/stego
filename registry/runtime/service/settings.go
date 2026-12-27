@@ -195,7 +195,10 @@ func settingComponent(variable, auth string) string {
 		return "spicedb-authz"
 	case CursorKeyFileSetting, ExtraCursorKeyFileSetting:
 		return "query"
-	case KeyRingFileSetting, FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting:
+	case KeyRingFileSetting:
+		return "command"
+	}
+	if strings.HasPrefix(variable, "STEGO_FILES_") {
 		return "command"
 	}
 	return ""
