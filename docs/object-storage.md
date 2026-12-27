@@ -99,9 +99,14 @@ exactly these two: QuickTime (`.mov`) on an iPhone, and MP4 on Android. Such a
 file must be a video from its first byte to its last one. The service reads its
 form while it comes, and refuses it with 415 when it holds an unknown part, more
 than 64 MiB that a player passes over, bytes behind its end, or an archive or a
-document at its start or its end. This finds a file that only says it is a video.
-It is no scan: it cannot find a video that is made to attack a player. So **show the
-mark to your readers**. The member `scan` is required in each generated client
+document at its start or its end.
+
+**This check looks at the form, and not at the content.** It finds mistakes and
+simple tricks. A person who wants to can still put any bytes, such as a program,
+into a small video, and they pass. What helps then: the file keeps the mark
+`too_large`, and it always comes with the ending of a video, so a computer opens a
+player and does not run it. So **show the mark to your readers**, such as "not
+scanned". The member `scan` is required in each generated client
 type, so a screen cannot miss it.
 
 A field with no scan can take more than 2,000 MiB only when each of its
@@ -110,8 +115,13 @@ A field with no scan can take more than 2,000 MiB only when each of its
 Large files have places of their own in a pod, 4 with 2 for one principal
 (`STEGO_FILES_LARGE_TRANSFERS`, `STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL`), so
 they hold up no other file. A request that lasts decides its permission again
-before 10 minutes are over, and ends when the permission is gone. Set `tenant_bytes`
+before 10 minutes are over, and ends when the permission is gone. An access token
+that ends in the middle ends no request: a program that calls the API with its own
+token can finish the one file while its permission holds. Set `tenant_bytes`
 to more than the largest file: 1 GiB, the value with none, holds no file of 5 GiB.
+
+A pod of a release that does not know large files can delete the row of one during a
+rollout. Its sealed objects then go from the bucket after two to three days.
 
 `STEGO_FILES_HOME=database` does not bring a file of more than 100 MiB back, and the
 health of the controller tells how many stay in the bucket.
