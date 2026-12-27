@@ -41,7 +41,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/oteldeadline"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/processid"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/spanevent"
 )
 
@@ -165,11 +167,15 @@ func newRuntime(service string, bound deadline, operations ...string) (*Runtime,
 	return startRuntime(service, "", bound, operations...)
 }
 
-// startRuntime is newRuntime with the instance identity of the process, or empty for a new random one.
+// startRuntime is newRuntime with the instance identity of the process, or empty for the one that
+// NewProcessHandler made, or a new random one without it.
 func startRuntime(service, instance string, bound deadline, operations ...string) (_ *Runtime, err error) {
 	values, err := readSettings(service, os.Environ())
 	if err != nil {
 		return nil, err
+	}
+	if instance == "" {
+		instance = processid.Get()
 	}
 	if instance == "" {
 		if instance, err = newInstanceID(rand.Reader); err != nil {
@@ -421,6 +427,11 @@ func continueTrace(ctx context.Context, values []string) context.Context {
 	return propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": values[0]})
 }
 
+// validServiceName tells whether name has 1 to 128 letters, digits, dots, underscores or hyphens.
+func validServiceName(name string) bool {
+	return name != "" && len(name) <= 128 && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
+}
+
 // readSettings checks the telemetry settings in environ against the fixed shape of ST-SUP-RP03-LC09. The
 // declared name is the service name unless OTEL_SERVICE_NAME is set. An OTEL_ setting the runtime does not know is
 // refused, so no resource attribute or exporter can come in from the environment.
@@ -442,8 +453,8 @@ func readSettings(declared string, environ []string) (settings, error) {
 	if service == "" {
 		service = declared
 	}
-	if service == "" || len(service) > 128 || strings.Trim(service, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != "" {
-		return values, errors.New("invalid telemetry service name")
+	if !validServiceName(service) {
+		return values, badsetting.New("OTEL_SERVICE_NAME", "must hold 1 to 128 letters, digits, dots, underscores or hyphens", "invalid telemetry service name")
 	}
 	values.service = service
 	values.endpoint = set["OTEL_EXPORTER_OTLP_ENDPOINT"]
@@ -459,13 +470,13 @@ func readSettings(declared string, environ []string) (settings, error) {
 		return values, errors.New("telemetry credentials require OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
 	if protocol := set["OTEL_EXPORTER_OTLP_PROTOCOL"]; protocol != "" && protocol != "grpc" {
-		return values, errors.New("OTEL_EXPORTER_OTLP_PROTOCOL must be grpc")
+		return values, badsetting.New("OTEL_EXPORTER_OTLP_PROTOCOL", "must be grpc", "OTEL_EXPORTER_OTLP_PROTOCOL must be grpc")
 	}
 	values.ratio = defaultSampleRatio
 	if value := set["OTEL_TRACES_SAMPLER_ARG"]; value != "" {
 		ratio, err := strconv.ParseFloat(value, 64)
 		if err != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > 1 {
-			return values, errors.New("OTEL_TRACES_SAMPLER_ARG must be a ratio from 0 to 1")
+			return values, badsetting.New("OTEL_TRACES_SAMPLER_ARG", "must be a ratio from 0 to 1", "OTEL_TRACES_SAMPLER_ARG must be a ratio from 0 to 1")
 		}
 		values.ratio = ratio
 	}
@@ -473,13 +484,13 @@ func readSettings(declared string, environ []string) (settings, error) {
 	if value := set["OTEL_METRIC_EXPORT_INTERVAL"]; value != "" {
 		ms, err := strconv.Atoi(value)
 		if err != nil || ms < 1000 || ms > 60000 || strconv.Itoa(ms) != value {
-			return values, errors.New("OTEL_METRIC_EXPORT_INTERVAL must be 1000 to 60000 milliseconds")
+			return values, badsetting.New("OTEL_METRIC_EXPORT_INTERVAL", "must be 1000 to 60000 milliseconds", "OTEL_METRIC_EXPORT_INTERVAL must be 1000 to 60000 milliseconds")
 		}
 		values.interval = time.Duration(ms) * time.Millisecond
 	}
 	for _, name := range []string{"OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"} {
 		if value := set[name]; value != "" && value != "otlp" && value != "none" {
-			return values, errors.New(name + " must be otlp or none")
+			return values, badsetting.New(name, "must be otlp or none", name+" must be otlp or none")
 		}
 	}
 	values.metrics = set["OTEL_METRICS_EXPORTER"] != "none"
@@ -501,15 +512,15 @@ func safeName(name string) string {
 func collectorOrigin(endpoint string) (*url.URL, error) {
 	origin, err := url.Parse(endpoint)
 	if len(endpoint) > 2048 || err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" || origin.Path != "" || origin.Opaque != "" {
-		return nil, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT must be an HTTPS origin")
+		return nil, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must be the HTTPS origin of the collector, such as https://collector:4317", "OTEL_EXPORTER_OTLP_ENDPOINT must be an HTTPS origin")
 	}
 	if strings.HasSuffix(origin.Host, ":") || strings.Contains(origin.Host, "%") {
-		return nil, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT has an invalid address")
+		return nil, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must be the HTTPS origin of the collector, such as https://collector:4317", "OTEL_EXPORTER_OTLP_ENDPOINT has an invalid address")
 	}
 	if value := origin.Port(); value != "" {
 		port, err := strconv.Atoi(value)
 		if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != value {
-			return nil, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT has an invalid port")
+			return nil, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must be the HTTPS origin of the collector, such as https://collector:4317", "OTEL_EXPORTER_OTLP_ENDPOINT has an invalid port")
 		}
 	} else {
 		// The connection dials the host as it is, so an origin with no port gets the HTTPS port.

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
 )
 
 const telemetryTokenSetting = "STEGO_OTEL_TOKEN_FILE"
@@ -47,7 +49,7 @@ func readExportSettings(service, declared string) (exportSettings, error) {
 		}
 		if strings.HasPrefix(name, "OTEL_") || name == telemetryTokenSetting {
 			if !allowed[name] || len(value) > 4096 {
-				return settings, errors.New("unsupported telemetry setting")
+				return settings, badsetting.New(name, "is not one that the service takes, or is longer than 4096 bytes", "unsupported telemetry setting")
 			}
 			values[name] = value
 		}
@@ -59,7 +61,7 @@ func readExportSettings(service, declared string) (exportSettings, error) {
 		service = declared
 	}
 	if !validServiceName(service) {
-		return settings, errors.New("invalid telemetry service name")
+		return settings, badsetting.New("OTEL_SERVICE_NAME", "must hold 1 to 128 letters, digits, dots, underscores or hyphens", "invalid telemetry service name")
 	}
 	settings.service = service
 	settings.endpoint = values["OTEL_EXPORTER_OTLP_ENDPOINT"]
@@ -68,29 +70,29 @@ func readExportSettings(service, declared string) (exportSettings, error) {
 	if settings.endpoint != "" {
 		u, err := url.Parse(settings.endpoint)
 		if len(settings.endpoint) > 2048 || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
-			return settings, errors.New("telemetry collector requires an HTTPS origin")
+			return settings, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must be an https URL with a host, an optional port and nothing after them", "telemetry collector requires an HTTPS origin")
 		}
 		if strings.HasSuffix(u.Host, ":") || strings.Contains(u.Host, "%") {
-			return settings, errors.New("invalid telemetry collector address")
+			return settings, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must be an https URL with a host, an optional port and nothing after them", "invalid telemetry collector address")
 		}
 		if value := u.Port(); value != "" {
 			port, err := strconv.Atoi(value)
 			if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != value {
-				return settings, errors.New("invalid telemetry collector port")
+				return settings, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must name a port from 1 to 65535", "invalid telemetry collector port")
 			}
 		}
 		settings.origin = u
 	} else if settings.certificate != "" || settings.token != "" {
-		return settings, errors.New("telemetry credentials require a collector endpoint")
+		return settings, badsetting.New("OTEL_EXPORTER_OTLP_ENDPOINT", "must be set when a certificate or a token file of the collector is set", "telemetry credentials require a collector endpoint")
 	}
 	if protocol := values["OTEL_EXPORTER_OTLP_PROTOCOL"]; protocol != "" && protocol != "grpc" {
-		return settings, errors.New("telemetry requires the grpc protocol")
+		return settings, badsetting.New("OTEL_EXPORTER_OTLP_PROTOCOL", "must be grpc or have no value", "telemetry requires the grpc protocol")
 	}
 	settings.ratio = 0.1
 	if value := values["OTEL_TRACES_SAMPLER_ARG"]; value != "" {
 		ratio, err := strconv.ParseFloat(value, 64)
 		if err != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > 1 {
-			return settings, errors.New("invalid trace sampling ratio")
+			return settings, badsetting.New("OTEL_TRACES_SAMPLER_ARG", "must be a number from 0 to 1", "invalid trace sampling ratio")
 		}
 		settings.ratio = ratio
 	}
@@ -98,14 +100,14 @@ func readExportSettings(service, declared string) (exportSettings, error) {
 	if value := values["OTEL_METRIC_EXPORT_INTERVAL"]; value != "" {
 		ms, err := strconv.Atoi(value)
 		if err != nil || ms < 1000 || ms > 60000 || strconv.Itoa(ms) != value {
-			return settings, errors.New("invalid metric export interval")
+			return settings, badsetting.New("OTEL_METRIC_EXPORT_INTERVAL", "must be a whole number of milliseconds from 1000 to 60000", "invalid metric export interval")
 		}
 		settings.interval = time.Duration(ms) * time.Millisecond
 	}
 	for _, name := range []string{"OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"} {
 		value := values[name]
 		if value != "" && value != "otlp" && value != "none" {
-			return settings, errors.New("unsupported telemetry exporter")
+			return settings, badsetting.New(name, "must be otlp or none", "unsupported telemetry exporter")
 		}
 	}
 	settings.metrics = values["OTEL_METRICS_EXPORTER"] != "none"

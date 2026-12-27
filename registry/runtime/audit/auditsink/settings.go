@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
 )
 
 // The settings of the audit sink, which the worker mode reads from the process environment by these fixed names.
@@ -46,7 +47,9 @@ func ReadSettings() (Settings, error) {
 
 // settingError gives the refusal of one setting: it names the setting and holds no value of it.
 func settingError(name, problem string) error {
-	return fmt.Errorf("auditsink: the setting %s %s", name, problem)
+	// A text that names two settings has the first one as its object.
+	variable, _, _ := strings.Cut(name, " ")
+	return badsetting.New(variable, problem, fmt.Sprintf("auditsink: the setting %s %s", name, problem))
 }
 
 // Check refuses settings that the sink cannot use, with an error that names the setting and holds no value of it:
