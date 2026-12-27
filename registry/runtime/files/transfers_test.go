@@ -12,7 +12,7 @@ import (
 
 func TestTransfers(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T05 A pod has a bounded number of places, one principal a part of them, and a command with many bytes takes more than one", func(t *testing.T) {
-		p, err := newTransfers(0, 0, math.MaxInt64)
+		p, err := newTransfers(0, 0, math.MaxInt64, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,18 +54,45 @@ func TestTransfers(t *testing.T) {
 		if many := p.Take("t1", "a", 9<<20); many == nil || p.Take("t1", "a", 9<<20) != nil || take("t1", "a") != 1 {
 			t.Error("9 MiB do not take 3 of the 4 places of one principal")
 		}
-		for all, want := range map[int]int{1: 1, 2: 1, 4: 3, 256: 192} {
-			small, err := newTransfers(all, all, math.MaxInt64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			p = small
-			if n := take("t1", "a"); n != want {
-				t.Errorf("one principal got %d places of %d, want %d", n, all, want)
+		// One principal leaves a place to another one of its tenant, with the largest number of the deployment too.
+		for all, want := range map[int][2]int{1: {1, 1}, 2: {1, 1}, 4: {2, 3}, 256: {191, 255}} {
+			for i, oneTenant := range []bool{false, true} {
+				if p, err = newTransfers(all, all, math.MaxInt64, oneTenant); err != nil {
+					t.Fatal(err)
+				}
+				if n := take("t1", "a"); n != want[i] {
+					t.Errorf("one principal got %d places of %d, want %d (one tenant: %v)", n, all, want[i], oneTenant)
+				}
 			}
 		}
-		if one, err := newTransfers(2, 1, math.MaxInt64); err != nil || one.Take("t1", "a", 16<<20) == nil {
+		if one, err := newTransfers(2, 1, math.MaxInt64, false); err != nil || one.Take("t1", "a", 16<<20) == nil {
 			t.Error("a command of the largest size never gets a place in a deployment with one place for a principal")
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T14 The one tenant of a service has all places of the pod, and the last one goes only to a principal with none", func(t *testing.T) {
+		p, err := newTransfers(0, 0, math.MaxInt64, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		var releases []func()
+		for _, principal := range []string{"a", "b", "c", "d", "e", "f"} {
+			n := 0
+			for release := p.Take("t1", principal, 0); release != nil; release = p.Take("t1", principal, 0) {
+				releases = append(releases, release)
+				n++
+			}
+			got = append(got, n)
+		}
+		if want := []int{4, 4, 4, 3, 1, 0}; !slices.Equal(got, want) {
+			t.Errorf("the principals got %v places, want %v", got, want)
+		}
+		for _, release := range releases {
+			release()
+		}
+		if p.Take("t1", "f", 9<<20) == nil || len(p.by) != 1 {
+			t.Error("a principal got no place after the others gave theirs back")
 		}
 	})
 
@@ -77,7 +104,7 @@ func TestTransfers(t *testing.T) {
 			ok        bool
 		}{{0, 0, pod, true}, {24, 24, pod, true}, {25, 4, pod, false}, {256, 4, math.MaxInt64, true}, {257, 4, math.MaxInt64, false},
 			{-1, 0, math.MaxInt64, false}, {4, 5, math.MaxInt64, false}, {4, -1, math.MaxInt64, false}, {2, 0, math.MaxInt64, true}} {
-			if _, err := newTransfers(c.all, c.each, c.memory); (err == nil) != c.ok {
+			if _, err := newTransfers(c.all, c.each, c.memory, false); (err == nil) != c.ok {
 				t.Errorf("%d places, %d for each, in %d bytes gave %v", c.all, c.each, c.memory, err)
 			}
 		}

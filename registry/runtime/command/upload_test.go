@@ -334,7 +334,7 @@ func TestUpload(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC63-T11 Of 20 uploads at one time one makes the file, the same bytes give 200, other bytes 409, and nothing else is left", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(28, 20); err != nil {
+			if c.Transfers, err = files.NewTransfers(28, 20, false); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -363,7 +363,7 @@ func TestUpload(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T08 A pod with no free place answers 503 with Retry-After, and a tenant with no space 413 with the used bytes and the limit", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(2, 1); err != nil {
+			if c.Transfers, err = files.NewTransfers(2, 1, false); err != nil {
 				t.Fatal(err)
 			}
 			c.FileSpace = int64(len(large)) + 50

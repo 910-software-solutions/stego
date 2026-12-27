@@ -449,7 +449,7 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 {{- end}}
 {{- if .Files}}
 	// The settings of the files, which the deployment may set (ST-SUP-RC20-OC65).
-	if settings.Files, err = service.ReadFileSettings(); err != nil {
+	if settings.Files, err = service.ReadFileSettings({{.Files.OneTenant}}); err != nil {
 		return nil, err
 	}
 {{- end}}

@@ -21,12 +21,12 @@ func TestFileSettings(t *testing.T) {
 		for _, name := range names {
 			t.Setenv(name, "")
 		}
-		s, err := ReadFileSettings()
+		s, err := ReadFileSettings(false)
 		if err != nil || s.TenantBytes != 0 || s.Transfers == nil {
 			t.Fatalf("with no setting ReadFileSettings gives %+v and %v, want no bytes and the places of the pod", s, err)
 		}
 		t.Setenv(FileTenantBytesSetting, "5368709120")
-		if s, err = ReadFileSettings(); err != nil || s.TenantBytes != 5<<30 {
+		if s, err = ReadFileSettings(false); err != nil || s.TenantBytes != 5<<30 {
 			t.Fatalf("ReadFileSettings gives %+v and %v, want 5 GiB", s, err)
 		}
 		t.Setenv(FileTenantBytesSetting, "")
@@ -35,7 +35,7 @@ func TestFileSettings(t *testing.T) {
 			{FileTransfersSetting, "0"}, {FileTransfersSetting, "257"}, {FileTransfersEachSetting, "4294967297"}, {FileTransfersEachSetting, "many"},
 		} {
 			t.Setenv(c.name, c.value)
-			_, err := ReadFileSettings()
+			_, err := ReadFileSettings(false)
 			var setting *SettingError
 			if !errors.As(err, &setting) || setting.Variable != c.name || StartStage(err) != "service.start.setting.command."+c.name || len(c.value) > 1 && strings.Contains(err.Error(), " "+c.value) {
 				t.Errorf("%s=%s gives %v, want a setting error that names it and no value", c.name, c.value, err)
@@ -45,11 +45,11 @@ func TestFileSettings(t *testing.T) {
 		// 128 transfers can take 1 GiB, and half of the memory limit is less.
 		defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 30))
 		t.Setenv(FileTransfersSetting, "128")
-		if _, err := ReadFileSettings(); StartStage(err) != "service.start.setting.command."+FileTransfersSetting {
+		if _, err := ReadFileSettings(false); StartStage(err) != "service.start.setting.command."+FileTransfersSetting {
 			t.Errorf("128 transfers with a memory limit of 1 GiB give %v", err)
 		}
 		debug.SetMemoryLimit(math.MaxInt64)
-		if _, err := ReadFileSettings(); err != nil {
+		if _, err := ReadFileSettings(false); err != nil {
 			t.Errorf("128 transfers with no memory limit give %v", err)
 		}
 	})

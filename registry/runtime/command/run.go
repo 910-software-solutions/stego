@@ -278,7 +278,7 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		}
 		rt.files, rt.transfers = store, cfg.Transfers
 		if rt.transfers == nil {
-			if rt.transfers, err = files.NewTransfers(0, 0); err != nil {
+			if rt.transfers, err = files.NewTransfers(0, 0, false); err != nil {
 				return nil, err
 			}
 		}

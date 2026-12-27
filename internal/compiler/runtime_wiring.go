@@ -393,6 +393,8 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 type fileWiring struct {
 	TenantBytes int64
 	Entities    []fileEntity
+	// OneTenant tells that the tenancy kind of the service is single.
+	OneTenant bool
 }
 
 // fileEntity is an entity with a file field: its permanent ID and its table.
@@ -409,7 +411,7 @@ func fileParts(svc *types.ServiceDeclaration) *fileWiring {
 	if entities == nil {
 		return nil
 	}
-	w := &fileWiring{Entities: entities}
+	w := &fileWiring{Entities: entities, OneTenant: svc.Tenancy != nil && svc.Tenancy.Kind == "single"}
 	if svc.Files != nil && svc.Files.TenantBytes != nil {
 		w.TenantBytes = svc.Files.TenantBytes.Bytes
 	}
