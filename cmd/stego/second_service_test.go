@@ -120,7 +120,7 @@ func TestSecondService(t *testing.T) {
 		orders.must(t, "plan")
 		// The released service beside it keeps its check.
 		r.at("notes").write(t, "service.yaml", noteFields(renamedTitle))
-		if output, code := r.at("notes").compat(t, "--base", "main"); code != 1 || !strings.Contains(output, "note-title-rename") {
+		if output, code := r.at("notes").compat(t, "--base", "main"); code != 1 || !strings.Contains(output, "write id: title on the line of its new name") {
 			t.Errorf("compat of the released service: exit %d, want 1 and the undeclared rename:\n%s", code, output)
 		}
 		git(t, r.root, "checkout", "-q", "--", ".")
@@ -170,7 +170,7 @@ func TestSecondService(t *testing.T) {
 			t.Errorf("compat of the released service in a cut history: exit %d, want 0:\n%s", code, output)
 		}
 		clone.at("journal").write(t, "service.yaml", noteFields(renamedTitle))
-		if output, code := clone.at("journal").compat(t, "--base", "origin/main"); code != 1 || !strings.Contains(output, "note-title-rename") {
+		if output, code := clone.at("journal").compat(t, "--base", "origin/main"); code != 1 || !strings.Contains(output, "write id: title on the line of its new name") {
 			t.Errorf("compat of the released service in a cut history: exit %d, want 1 and the undeclared rename:\n%s", code, output)
 		}
 	})
