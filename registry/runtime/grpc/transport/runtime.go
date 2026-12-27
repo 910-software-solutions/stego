@@ -186,7 +186,7 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			return nil, status.Error(codes.Unauthenticated, "authentication is required")
 		}
 		verified, err := authenticate(ctx, fields[1])
-		if code := status.Code(err); err != nil && (code == codes.PermissionDenied || code == codes.Internal || code == codes.Unavailable) {
+		if code := status.Code(err); err != nil && (code == codes.PermissionDenied || code == codes.InvalidArgument || code == codes.Internal || code == codes.Unavailable) {
 			return nil, err
 		}
 		if err != nil || verified == nil {

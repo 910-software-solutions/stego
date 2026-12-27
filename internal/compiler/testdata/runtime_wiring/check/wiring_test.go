@@ -51,6 +51,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/storage"
@@ -517,23 +518,35 @@ func (s *service) as(subject, tenantID string, aud ...string) caller {
 	if len(aud) > 0 {
 		claims["aud"] = aud[0]
 	}
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: claims["aud"].(string), TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: claims["aud"].(string), ProblemCode: "CHECK", Keys: keys})
 	must(t, err)
 	defer verifier.Stop()
 	id, err := verifier.Verify(s.ctx, token)
 	must(t, err)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
 	return c
+}
+
+// join makes the caller a member of its tenant when the tenant list holds the tenant as active, so the tenant check of the
+// generated service lets its requests through (ST-SUP-RC27-OC11). The checks of this file prove other contracts, so the
+// fixture writes the row as the administrator.
+func (s *service) join(c *caller) {
+	s.t.Helper()
+	if c == nil || c.subject == "" {
+		return
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+ WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
+		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
+	}
 }
 
 // own writes the owner relation of the caller on an order of the caller's tenant in SpiceDB.
@@ -735,7 +748,9 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	request, err := http.NewRequest(method, s.base+"/api/shop/v1"+path, reader)
 	must(t, err)
 	if c != nil {
+		s.join(c)
 		request.Header.Set("Authorization", "Bearer "+c.token)
+		request.Header.Set(tenant.Header, c.tenant.ID())
 	}
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)

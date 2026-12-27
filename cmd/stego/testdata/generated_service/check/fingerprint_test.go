@@ -33,6 +33,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/fills/out/internal/stegoruntime"
 	"example.com/fills/out/internal/tenancy"
@@ -270,21 +271,22 @@ func (s *service) as(subject, tenantID string) caller {
 		t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	c := caller{token: authntest.Mint(t, authntest.Header("k1"), claims, s.key)}
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys})
 	must(t, err)
 	defer verifier.Stop()
 	id, err := verifier.Verify(context.Background(), c.token)
 	must(t, err)
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
+	}
 	return c
 }
 
@@ -320,6 +322,7 @@ func (s *service) send(c caller, method, path, key, body string) reply {
 	request, err := http.NewRequest(method, s.base+base+path, reader)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant.ID())
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
 	}

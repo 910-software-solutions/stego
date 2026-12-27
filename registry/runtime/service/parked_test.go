@@ -19,6 +19,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // parkedService is a service of the fixture with SpiceDB, with the parked-message routes on a router behind its
@@ -48,6 +49,9 @@ func newParkedService(t *testing.T, selection modes.Selection) *parkedService {
 		relate(t, endpoint, key, "outbox_destination", destination, "operator", personOf(t, "ops"))
 	}
 	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'), ('t2')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.admin.Exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ($1, 't1'), ($1, 't2'), ($2, 't1')`, personOf(t, "ops"), personOf(t, "nobody")); err != nil {
 		t.Fatal(err)
 	}
 	signing := authntest.NewKey(t, "k1")
@@ -101,10 +105,10 @@ func (s *parkedService) parkRow(t *testing.T, tenantID, destination string, must
 func (s *parkedService) call(t *testing.T, tenantID, subject, method, target, body string) (int, []byte) {
 	t.Helper()
 	claims := authntest.Claims("https://issuer.example", "todo", subject, time.Now())
-	claims["tenant"] = tenantID
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.signing.Private)
 	r := httptest.NewRequest(method, target, strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set(tenant.Header, tenantID)
 	w := httptest.NewRecorder()
 	s.handler.ServeHTTP(w, r)
 	return w.Code, w.Body.Bytes()

@@ -99,6 +99,8 @@ type fixture struct {
 	// migrate runs the migration job with more settings, and restart starts one more replica.
 	migrate func(settings ...string) (string, error)
 	restart func() string
+	// mine is the last tenant that each person opened.
+	mine map[string]string
 }
 
 // start makes a database with the roles of the tenancy component, runs the migration job of the binary and starts two
@@ -135,7 +137,7 @@ func start(t *testing.T) *fixture {
 	}
 	common := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)),
 		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1"}
-	f := &fixture{t: t, ctx: context.Background(), admin: admin, key: authntest.NewKey(t, "k1")}
+	f := &fixture{t: t, ctx: context.Background(), admin: admin, key: authntest.NewKey(t, "k1"), mine: map[string]string{}}
 	f.migrate = func(settings ...string) (string, error) {
 		return run(binary, append(append(slices.Clone(common), "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole)), settings...), "migrate")
 	}
@@ -252,7 +254,20 @@ func (f *fixture) send(base, sub, method, path, body string, headers ...string) 
 
 func (f *fixture) open(base, sub string, headers ...string) answer {
 	f.t.Helper()
-	return f.send(base, sub, http.MethodPost, "/stego/my-tenants", "", headers...)
+	a := f.send(base, sub, http.MethodPost, "/stego/my-tenants", "", headers...)
+	if a.status == http.StatusCreated {
+		f.mine[sub] = a.body.TenantID
+	}
+	return a
+}
+
+// tenantOf gives the header that selects the tenant id.
+func tenantOf(id string) string { return "Stego-Tenant: " + id }
+
+// own sends a request of the person sub in the tenant that they opened.
+func (f *fixture) own(base, sub, method, path, body string, headers ...string) answer {
+	f.t.Helper()
+	return f.send(base, sub, method, path, body, append(headers, tenantOf(f.mine[sub]))...)
 }
 
 // write touches or deletes a tuple of the unqualified service-level resource, as an operator does with zed.
@@ -299,9 +314,17 @@ func (f *fixture) eventually(what string, ok func() bool) {
 	}
 }
 
+// listed counts the active tenants of the person sub.
 func (f *fixture) listed(sub string) (n int) {
 	f.t.Helper()
-	must(f.t, f.admin.QueryRow("SELECT count(*) FROM stego_tenants WHERE tenant_id = $1", sub).Scan(&n))
+	must(f.t, f.admin.QueryRow("SELECT count(*) FROM stego_members m JOIN stego_tenants t USING (tenant_id) WHERE m.person = $1 AND t.retired_at IS NULL", "user:"+f.subject(sub)).Scan(&n))
+	return n
+}
+
+// tenants counts the tenants of the list.
+func (f *fixture) tenants() (n int) {
+	f.t.Helper()
+	must(f.t, f.admin.QueryRow("SELECT count(*) FROM stego_tenants").Scan(&n))
 	return n
 }
 
@@ -325,7 +348,7 @@ func TestOpen(t *testing.T) {
 			t.Fatalf("after the tuple is deleted the opening answered %d %s, want 404", a.status, a.text)
 		}
 		// The tenants that are open stay open.
-		if a := f.send(f.b, "zoe", http.MethodGet, "/notes", ""); a.status != http.StatusOK {
+		if a := f.own(f.b, "zoe", http.MethodGet, "/notes", ""); a.status != http.StatusOK {
 			t.Fatalf("the open tenant of zoe answered %d %s, want 200", a.status, a.text)
 		}
 		// Only the openings of the checks below count in the hour.
@@ -340,50 +363,55 @@ func TestOpen(t *testing.T) {
 	var note string
 	t.Run("ST-SUP-RC27-OC19-T07 A person opens a tenant, creates a row in it and reads it, and a second person reads nothing of it", func(t *testing.T) {
 		// The other replica refuses ann before the opening, and must admit them at once after it (ST-SUP-RC27-OC11).
-		if a := f.send(f.b, "ann", http.MethodGet, "/notes", ""); a.status != http.StatusForbidden || a.body.Code != "tenant.not_provisioned" {
+		if a := f.send(f.b, "ann", http.MethodGet, "/notes", "", tenantOf(f.mine["yan"])); a.status != http.StatusForbidden || a.body.Code != "tenant.not_provisioned" {
 			t.Fatalf("before the opening the other replica answered %d %s, want 403 tenant.not_provisioned", a.status, a.text)
 		}
 		opened := f.open(f.a, "ann", "Prefer: wait=20")
-		if opened.status != http.StatusCreated || opened.body.TenantID != "ann" || opened.header.Get("Preference-Applied") == "" {
-			t.Fatalf("the opening answered %d %s %v, want 201 with the tenant ann after the wait for the grant", opened.status, opened.text, opened.header)
+		if opened.status != http.StatusCreated || len(opened.body.TenantID) != 36 || strings.Contains(opened.body.TenantID, "ann") || opened.header.Get("Preference-Applied") == "" {
+			t.Fatalf("the opening answered %d %s %v, want 201 with a random tenant ID after the wait for the grant", opened.status, opened.text, opened.header)
 		}
-		created := f.send(f.b, "ann", http.MethodPost, "/notes", `{"text":"mine"}`)
+		created := f.own(f.b, "ann", http.MethodPost, "/notes", `{"text":"mine"}`)
 		if created.status != http.StatusCreated || created.body.ID == "" {
 			t.Fatalf("right after the opening the create on the other replica answered %d %s, want 201", created.status, created.text)
 		}
 		note = created.body.ID
-		if a := f.send(f.a, "ann", http.MethodGet, "/notes/"+note, "", "Authz-Revocation-After: "+created.header.Get("Authz-Revocation-Location")); a.status != http.StatusOK || a.body.Text != "mine" {
+		if a := f.own(f.a, "ann", http.MethodGet, "/notes/"+note, "", "Authz-Revocation-After: "+created.header.Get("Authz-Revocation-Location")); a.status != http.StatusOK || a.body.Text != "mine" {
 			t.Fatalf("ann reads their note: %d %s, want 200", a.status, a.text)
 		}
-		if a := f.open(f.b, "bob", "Prefer: wait=20"); a.status != http.StatusCreated || a.body.TenantID != "bob" {
+		if a := f.open(f.b, "bob", "Prefer: wait=20"); a.status != http.StatusCreated || a.body.TenantID == opened.body.TenantID {
 			t.Fatalf("the opening of bob answered %d %s", a.status, a.text)
 		}
-		if a := f.send(f.b, "bob", http.MethodGet, "/notes/"+note, ""); a.status != http.StatusNotFound || strings.Contains(a.text, "mine") {
+		if a := f.own(f.b, "bob", http.MethodGet, "/notes/"+note, ""); a.status != http.StatusNotFound || strings.Contains(a.text, "mine") {
 			t.Fatalf("bob reads the note of ann: %d %s, want 404", a.status, a.text)
 		}
-		if a := f.send(f.b, "bob", http.MethodDelete, "/notes/"+note, ""); a.status != http.StatusNotFound {
+		// The ID of the tenant of ann gives bob nothing.
+		if a := f.send(f.b, "bob", http.MethodGet, "/notes/"+note, "", tenantOf(f.mine["ann"])); a.status != http.StatusForbidden || a.body.Code != "tenant.not_provisioned" {
+			t.Fatalf("bob names the tenant of ann: %d %s, want 403 tenant.not_provisioned", a.status, a.text)
+		}
+		if a := f.own(f.b, "bob", http.MethodDelete, "/notes/"+note, ""); a.status != http.StatusNotFound {
 			t.Fatalf("bob deletes the note of ann: %d %s, want 404", a.status, a.text)
 		}
-		if a := f.send(f.a, "bob", http.MethodGet, "/notes", ""); a.status != http.StatusOK || len(a.body.Items) != 0 {
+		if a := f.own(f.a, "bob", http.MethodGet, "/notes", ""); a.status != http.StatusOK || len(a.body.Items) != 0 {
 			t.Fatalf("the list of bob is %d %s, want no note", a.status, a.text)
 		}
-		if a := f.send(f.a, "ann", http.MethodGet, "/notes", ""); a.status != http.StatusOK || len(a.body.Items) != 1 {
+		if a := f.own(f.a, "ann", http.MethodGet, "/notes", ""); a.status != http.StatusOK || len(a.body.Items) != 1 {
 			t.Fatalf("the list of ann is %d %s, want their note", a.status, a.text)
 		}
-		if a := f.open(f.a, "ann"); a.status != http.StatusConflict || a.body.Code != "tenant.provisioned" {
-			t.Fatalf("a second opening of ann answered %d %s, want 409 tenant.provisioned", a.status, a.text)
+		if a := f.open(f.a, "ann"); a.status != http.StatusConflict || a.body.Code != "tenant.limit" {
+			t.Fatalf("a second opening of ann answered %d %s, want 409 tenant.limit", a.status, a.text)
 		}
 	})
 
 	t.Run("ST-SUP-RC27-OC19-T08 A person who may open a tenant cannot provision, retire or list tenants of the generated service", func(t *testing.T) {
+		before := f.tenants()
 		for _, c := range []struct{ method, path, body string }{
 			{http.MethodPost, "/stego/tenants", `{"tenant_id":"eve","admins":[{"subject":"ann"}]}`},
-			{http.MethodPost, "/stego/tenants/bob/retire", ""}, {http.MethodPost, "/stego/tenants/ann/retire", ""}, {http.MethodGet, "/stego/tenants", ""}} {
+			{http.MethodPost, "/stego/tenants/" + f.mine["bob"] + "/retire", ""}, {http.MethodPost, "/stego/tenants/" + f.mine["ann"] + "/retire", ""}, {http.MethodGet, "/stego/tenants", ""}} {
 			if a := f.send(f.a, "ann", c.method, c.path, c.body); a.status != http.StatusNotFound {
 				t.Errorf("%s %s of ann answered %d %s, want 404", c.method, c.path, a.status, a.text)
 			}
 		}
-		if f.listed("eve") != 0 || f.listed("bob") != 1 {
+		if f.tenants() != before || f.listed("ann") != 1 || f.listed("bob") != 1 {
 			t.Error("the refused calls changed the tenant list")
 		}
 		// The openings gave each person the admin relation of their own tenant, and nothing on the whole service.
@@ -394,11 +422,11 @@ func TestOpen(t *testing.T) {
 				t.Errorf("an opening gave %s on the service-level resource of the whole service", tuple)
 			}
 			for _, sub := range []string{"ann", "bob"} {
-				if own := base64.RawURLEncoding.EncodeToString([]byte(sub)) + "/"; strings.HasPrefix(id, own) && rest != "admin@"+f.subject(sub) {
+				if own := base64.RawURLEncoding.EncodeToString([]byte(f.mine[sub])) + "/"; strings.HasPrefix(id, own) && rest != "admin@"+f.subject(sub) {
 					t.Errorf("the tenant of %s has the tuple %s", sub, tuple)
 				}
 			}
-			if strings.HasSuffix(rest, "@"+f.subject("ann")) && !strings.HasPrefix(id, base64.RawURLEncoding.EncodeToString([]byte("ann"))+"/") {
+			if strings.HasSuffix(rest, "@"+f.subject("ann")) && !strings.HasPrefix(id, base64.RawURLEncoding.EncodeToString([]byte(f.mine["ann"]))+"/") {
 				t.Errorf("ann holds %s outside their tenant", tuple)
 			}
 		}
@@ -414,7 +442,7 @@ func TestOpen(t *testing.T) {
 			}
 		}
 		// yan, ann and bob opened a tenant in this hour, and per_hour is 4: eve is the last, and mallory waits.
-		if a := f.send(f.a, "eve", http.MethodPost, "/stego/my-tenants", "{}"); a.status != http.StatusCreated || a.body.TenantID != "eve" {
+		if a := f.send(f.a, "eve", http.MethodPost, "/stego/my-tenants", "{}"); a.status != http.StatusCreated || len(a.body.TenantID) != 36 {
 			t.Errorf("the body {} answered %d %s, want 201", a.status, a.text)
 		}
 		if a := f.open(f.b, "mallory"); a.status != http.StatusServiceUnavailable || a.body.Code != "tenant.open_busy" || a.header.Get("Retry-After") == "" || f.listed("mallory") != 0 {
@@ -441,7 +469,7 @@ func TestOpen(t *testing.T) {
 		execAll(t, f.admin, "UPDATE stego_tenants SET provisioned_at = now() - interval '2 hours'")
 		c := f.restart()
 		f.eventually("the opening of nils on a service with no operator", func() bool { return f.open(c, "nils").status == http.StatusCreated })
-		if a := f.send(c, "op", http.MethodPost, "/stego/tenants/nils/retire", ""); a.status != http.StatusNotFound {
+		if a := f.send(c, "op", http.MethodPost, "/stego/tenants/"+f.mine["nils"]+"/retire", ""); a.status != http.StatusNotFound {
 			t.Fatalf("with no operator, a retire answered %d %s, want 404", a.status, a.text)
 		}
 		if output, err := f.migrate(`STEGO_PROVISIONING_OPERATORS=[{"subject":"op"}]`, "STEGO_AUTHN_ISSUER="+f.issuer); err != nil || strings.Contains(output, f.subject("op")) {
@@ -451,10 +479,14 @@ func TestOpen(t *testing.T) {
 			t.Fatalf("the service-level resource has the tuples %v, want the openers and the operator", got)
 		}
 		f.eventually("the retire of the operator", func() bool {
-			return f.send(c, "op", http.MethodPost, "/stego/tenants/nils/retire", "").status == http.StatusOK
+			return f.send(c, "op", http.MethodPost, "/stego/tenants/"+f.mine["nils"]+"/retire", "").status == http.StatusOK
 		})
-		if a := f.open(c, "nils"); a.status != http.StatusConflict || a.body.Code != "tenant.retired" {
-			t.Fatalf("the opening of the retired tenant answered %d %s, want 409 tenant.retired", a.status, a.text)
+		retired := f.mine["nils"]
+		f.eventually("the refusal of a request in the retired tenant", func() bool {
+			return f.own(c, "nils", http.MethodGet, "/notes", "").status == http.StatusForbidden
+		})
+		if a := f.open(c, "nils"); a.status != http.StatusCreated || a.body.TenantID == retired {
+			t.Fatalf("a new opening after the retire answered %d %s, want 201 with another tenant", a.status, a.text)
 		}
 	})
 }

@@ -1108,13 +1108,9 @@ func TestProvisionWaitLimit(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC41-T02 One principal holds at most MaxProvisionWaits Provision waits over all the tenants it provisions", func(t *testing.T) {
 		clock := newWaitClock(t)
 		r := newRevocationEnvClock(t, 10*time.Second, 0, 0, clock)
-		migration, err := tenant.Migration("public", r.roles[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.exec(migration)
-		h, err := ServeTenant(r.rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision",
-			Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{"https://issuer.example"}})
+		spec := r.provisioning(t)
+		spec.Action, spec.Permission = tenant.ProvisionAction, "provision"
+		h, err := ServeTenant(r.rt, spec)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1163,13 +1159,9 @@ func TestProvisionWaitLimit(t *testing.T) {
 func TestProvisionRevocation(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC41-T01 Provision answers the revocation of its grants pending, waits for it with Prefer, and a replay does not wait", func(t *testing.T) {
 		provision := func(r *revocationEnv) func(key, body, prefer string) *httptest.ResponseRecorder {
-			migration, err := tenant.Migration("public", r.roles[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.exec(migration)
-			h, err := ServeTenant(r.rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision",
-				Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{"https://issuer.example"}})
+			spec := r.provisioning(t)
+			spec.Action, spec.Permission = tenant.ProvisionAction, "provision"
+			h, err := ServeTenant(r.rt, spec)
 			if err != nil {
 				t.Fatal(err)
 			}

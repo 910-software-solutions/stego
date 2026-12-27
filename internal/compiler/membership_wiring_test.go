@@ -40,7 +40,7 @@ definition outbox_destination {
 }
 `
 
-// membershipService is the declaration of the service, whose tenancy source is membership: the collection documents, a
+// membershipService is the declaration of the service: the collection documents, a
 // command and a query, with the proto file and the fills of testdata/revocation_wiring.
 const membershipService = `kind: service
 name: notes
@@ -49,11 +49,10 @@ language: go
 base_path: /api/notes/v1
 error_type_base: https://errors.example.com/notes/
 # Several people share one tenant, and one person can belong to several: a request selects one with the header
-# Stego-Tenant, and the service proves that the person belongs to it (ST-DECL-INV120).
+# Stego-Tenant, and the service proves that the person belongs to it (ST-SUP-RC27-OC11).
 tenancy:
   kind: pooled
   key: tenant_id
-  source: membership
   provisioning:
     resource_type: service
     provision: provision
@@ -128,7 +127,7 @@ var membershipChecks = []string{
 	"ST-SUP-RC27-OC21-T06 The administrators are exactly those of the last call, with the relay and a real SpiceDB, while who stays is never refused",
 }
 
-// The proof of several people in one tenant through the stego binary (ST-DECL-INV120): stego apply generates the service
+// The proof of several people in one tenant through the stego binary (ST-SUP-RC27-OC20): stego apply generates the service
 // of membershipService, and the check of testdata/membership_wiring/check runs its migration job and two replicas against
 // a local PostgreSQL server and a local SpiceDB container without privilege (ST-STD-LOCAL), with the helpers of the check
 // of testdata/self_service.
@@ -150,17 +149,17 @@ func TestMembershipWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
-	t.Run("ST-SUP-RC27-OC20-T05 The generated wiring states the membership and no claim, and the architecture shows its two routes", func(t *testing.T) {
-		for _, want := range []string{"Membership: &service.Membership{}", "p.OpenPerPerson = 2"} {
+	t.Run("ST-SUP-RC27-OC20-T05 The generated wiring states the limit of one person and no claim, and the architecture shows its two routes", func(t *testing.T) {
+		for _, want := range []string{"p.OpenPerPerson = 2"} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}
 		}
-		if strings.Contains(wiring, "tenantClaim") || strings.Contains(wiring, "ReadMembersIssuer") {
-			t.Error("the generated wiring states a tenant claim or fills the list")
+		if strings.Contains(strings.ToLower(wiring), "tenantclaim") {
+			t.Error("the generated wiring states a tenant claim")
 		}
 		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{`"id": "command:tenant-admins"`, `"subject": "command:tenant-admins"`, `"id": "query:my-tenants"`, `"setting:tenancy.source"`} {
+		for _, want := range []string{`"id": "command:tenant-admins"`, `"subject": "command:tenant-admins"`, `"id": "query:my-tenants"`} {
 			if !strings.Contains(architecture, want) {
 				t.Errorf("the architecture holds no %s", want)
 			}
@@ -190,13 +189,4 @@ func TestMembershipWiring(t *testing.T) {
 	if runErr != nil && !t.Failed() {
 		t.Fatalf("the checks of the generated service: %v\n%s", runErr, output)
 	}
-	t.Run("ST-SUP-RP04-LC12-T14 The migration job of a declaration with members_from fills the list, and it builds", func(t *testing.T) {
-		p.write("service.yaml", strings.Replace(membershipService, "  source: membership\n", "  source: membership\n  members_from: subject\n", 1))
-		if err := p.release(filepath.Join(p.dir, "bin", "adopting")); err != nil {
-			t.Fatal(err)
-		}
-		if text := p.read("out/" + RuntimeWiringNamespace + "/runtime.go"); !strings.Contains(text, "&service.Membership{FromSubject: true}") || !strings.Contains(text, "service.ReadMembersIssuer(declared)") {
-			t.Error("the generated wiring does not fill the list from the subject")
-		}
-	})
 }

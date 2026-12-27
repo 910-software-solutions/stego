@@ -457,8 +457,14 @@ func (s TenantSpec) check(rt *Runtime) error {
 	if _, err := authz.ParseRelation(s.ResourceType + "#" + s.AdminRelation); err != nil {
 		return fmt.Errorf("command: the admin relation %q of the tenant provisioning is no relation of %s: %w", s.AdminRelation, s.ResourceType, err)
 	}
+	return checkWorkers(s.Workers)
+}
+
+// checkWorkers refuses a list of declared workers that a tuple of a tenant cannot name, and two workers of one
+// relation.
+func checkWorkers(workers []string) error {
 	relations := map[string]string{}
-	for _, name := range s.Workers {
+	for _, name := range workers {
 		// Two workers with one relation would hold each other's grant (ST-SUP-RC35-OC13).
 		if other, taken := relations[WorkerTenantRelation(name)]; taken {
 			return fmt.Errorf("command: the workers %q and %q of the tenant provisioning both give the relation tenant#%s, so each would hold the other's grant", other, name, WorkerTenantRelation(name))

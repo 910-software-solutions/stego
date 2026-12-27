@@ -38,6 +38,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/orders/out/commands/handlers"
 )
@@ -76,6 +77,8 @@ type env struct {
 	provider *authz.SpiceDB
 	decision *recorder
 	rtConfig command.Config
+	// tenants holds the tenant that each token was made for, as the header Stego-Tenant of its requests would name it.
+	tenants sync.Map
 }
 
 func must(t testing.TB, err error) {
@@ -244,11 +247,11 @@ func (e *env) start() {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "ORD", Keys: keys})
+	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "ORD", Keys: keys})
 	must(t, err)
 	mux := http.NewServeMux()
 	must(t, handlers.Register(mux, e.rt, handlers.BoundFills(), handlers.Options{}))
-	e.server = httptest.NewServer(e.verifier.Middleware(mux))
+	e.server = httptest.NewServer(e.verifier.Middleware(e.admit(mux)))
 	t.Cleanup(e.server.Close)
 }
 
@@ -341,18 +344,31 @@ type caller struct {
 	token     string
 }
 
+// admit gives next as the tenant check of the service gives it a request: with the tenant that the fixture made the
+// token of the request for, to which its person belongs.
+func (e *env) admit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := e.tenants.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); ok {
+			tenanttest.Handler(e.t, "user", id.(string), next).ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // as mints a token for subject in tenantID and verifies it.
 func (e *env) as(subject, tenantID string) caller {
 	t := e.t
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	// Each token is one of its own, also two of one person for two tenants in one second.
+	claims["jti"] = uuid.NewString()
 	c := caller{token: authntest.Mint(t, authntest.Header("k1"), claims, e.key)}
 	id, err := e.verifier.Verify(e.ctx, c.token)
 	must(t, err)
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
+	e.tenants.Store(c.token, tenantID)
 	c.principal, err = authz.Person("user", id)
 	must(t, err)
 	return c

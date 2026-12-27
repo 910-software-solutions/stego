@@ -45,6 +45,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	reservecharge "example.com/orders/fills/reserve-and-charge"
 	commands "example.com/orders/out/commands"
@@ -107,6 +108,8 @@ type env struct {
 	workerDSN, relayDSN string
 	// codes are the error codes that the completion log of each call holds, by the Idempotency-Key of the call.
 	codes sync.Map
+	// tenants holds the tenant that each token was made for, as the header Stego-Tenant of its requests would name it.
+	tenants sync.Map
 }
 
 var (
@@ -252,7 +255,7 @@ func (e *env) start() {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "ORD", Keys: keys})
+	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "ORD", Keys: keys})
 	must(t, err)
 	mux := http.NewServeMux()
 	fills := handlers.BoundFills()
@@ -264,7 +267,7 @@ func (e *env) start() {
 	e.fills = fills
 	must(t, handlers.Register(mux, e.rt, fills, handlers.Options{}))
 	e.mux = mux
-	e.server = httptest.NewServer(e.verifier.Middleware(e.completion(mux)))
+	e.server = httptest.NewServer(e.verifier.Middleware(e.admit(e.completion(mux))))
 }
 
 // completion gives each call the place of the error code of its completion log, as the Handler of the telemetry
@@ -376,13 +379,26 @@ type caller struct {
 	identity  authn.Identity
 }
 
+// admit gives next as the tenant check of the service gives it a request: with the tenant that the fixture made the
+// token of the request for, to which its person belongs.
+func (e *env) admit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := e.tenants.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); ok {
+			tenanttest.Handler(e.t, "user", id.(string), next).ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // as mints a token for subject in tenantID and verifies it.
 func (e *env) as(subject, tenantID string, expires time.Time) caller {
 	t := e.t
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = expires.Unix()
+	// Each token is one of its own, also two of one person for two tenants in one second.
+	claims["jti"] = uuid.NewString()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, e.key)
 	c := caller{token: token}
 	if expires.Before(time.Now()) {
@@ -391,8 +407,8 @@ func (e *env) as(subject, tenantID string, expires time.Time) caller {
 	id, err := e.verifier.Verify(e.ctx, token)
 	must(t, err)
 	c.identity = id
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
+	e.tenants.Store(c.token, tenantID)
 	c.principal, err = authz.Person("user", id)
 	must(t, err)
 	return c
@@ -1203,6 +1219,7 @@ func TestCommand(t *testing.T) {
 		must(t, err)
 		ctx, err := e.verifier.Authenticate(e.ctx, "Bearer "+a.token)
 		must(t, err)
+		ctx = tenanttest.Verified(t, ctx, "user", a.tenant.ID())
 		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("idempotency-key", `"rpc-k1-`+order+`"`))
 		e.calls.Store(0)
 		message := &commands.ReserveAndChargeRequest{OrderId: order, Sku: "sku-1", Qty: 2, AmountCents: 1250, CardLast4: "4242"}
@@ -1303,6 +1320,7 @@ func TestCommand(t *testing.T) {
 		must(t, err)
 		ctx, err := e.verifier.Authenticate(e.ctx, "Bearer "+a.token)
 		must(t, err)
+		ctx = tenanttest.Verified(t, ctx, "user", a.tenant.ID())
 		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("idempotency-key", `"rpc-`+order+`"`))
 		e.calls.Store(0)
 		_, err = rpc(ctx, &commands.ReserveAndChargeRequest{OrderId: order, Sku: "sku-1", Qty: 2})
@@ -1349,6 +1367,7 @@ func TestCommand(t *testing.T) {
 		must(t, err)
 		ctx, err := e.verifier.Authenticate(e.ctx, "Bearer "+a.token)
 		must(t, err)
+		ctx = tenanttest.Verified(t, ctx, "user", a.tenant.ID())
 		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("idempotency-key", `"oc11-rpc"`))
 		response, err := rpc(ctx, &commands.ReserveAndChargeRequest{OrderId: order, Sku: "sku-1", Qty: 2})
 		if err != nil || response.GetChargeId() == "" {

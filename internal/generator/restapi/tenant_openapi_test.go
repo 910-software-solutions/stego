@@ -17,8 +17,9 @@ func TestTenantDocument(t *testing.T) {
 	document := func(t *testing.T, tenancy *gen.Tenancy) *openapi3.T {
 		t.Helper()
 		ctx := todoIdempotencyContext(types.OpCreate)
+		ctx = onRuntime(ctx)
 		ctx.Tenancy = tenancy
-		data, err := new(Generator).OpenAPIDocument(onRuntime(ctx))
+		data, err := new(Generator).OpenAPIDocument(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -35,10 +35,8 @@ func newGrantsFixture(t *testing.T) *grantsFixture {
 	t.Helper()
 	endpoint, key := startSpiceDB(t)
 	g := &grantsFixture{fixture: newFixture(t), spice: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}, declared: parts(nil, nil)}
-	g.declared.Provisioning = &Provisioning{ResourceType: "service", Provision: "provision", Retire: "retire", AdminRelation: "admin",
-		ProvisionRoute: "POST /api/v1/stego/tenants", RetireRoute: "POST /api/v1/stego/tenants/{tenantId}/retire",
-		Open: "open_tenant", OpenRoute: "POST /api/v1/stego/my-tenants", OpenPerHour: 100,
-		OperatorRelation: "operator", OpenerRelation: "opener", OpenersMayBeEveryone: true}
+	p := g.declared.Provisioning
+	p.OperatorRelation, p.OpenerRelation, p.OpenersMayBeEveryone = "operator", "opener", true
 	conn, err := DialSpiceDB(g.spice)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +320,7 @@ func TestProvisioningGrants(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC15-T03 One relation cannot hold the operators and the openers", func(t *testing.T) {
 		p := *g.declared.Provisioning
 		p.OpenerRelation = p.OperatorRelation
-		if err := p.check(false); err == nil {
+		if err := p.check(); err == nil {
 			t.Fatal("the same relation for the two was taken")
 		}
 	})

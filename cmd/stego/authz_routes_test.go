@@ -262,7 +262,7 @@ func TestEmittedRouterRoutes(t *testing.T) {
 			if routes := checkRouter(t, routeService(t, schema)); slices.Contains(routes, open) {
 				t.Errorf("the table holds %s with no self-service in the declaration", open)
 			}
-			declared := strings.Replace(strings.Replace(routeDeclaration, "claim: tenant,", "claim: sub,", 1), "retire: retire, admin: admin}", "retire: retire, admin: admin, self_service: {permission: open_tenant}}", 1)
+			declared := strings.Replace(routeDeclaration, "retire: retire, admin: admin}", "retire: retire, admin: admin, self_service: {permission: open_tenant}}", 1)
 			if routes := checkRouter(t, routeServiceOf(t, declared, schema)); !slices.Contains(routes, open) {
 				t.Errorf("the table lacks %s with self-service in the declaration: %q", open, routes)
 			}

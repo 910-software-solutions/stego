@@ -55,6 +55,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/crud/out/api"
 	"example.com/crud/out/slots"
@@ -230,6 +231,8 @@ type env struct {
 	logs    *lockedBuffer
 	// probes records the domain probes of the runtimes, the telemetry that a call emits besides its log.
 	probes *probe.Recorder
+	// tenants holds the tenant that each token was made for, as the header Stego-Tenant of its requests would name it.
+	tenants sync.Map
 }
 
 // noPrivateValue fails the test when the marker is in the log of the service, a metric, a probe of the runtimes, a
@@ -556,7 +559,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CRUD", Keys: keys})
+	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CRUD", Keys: keys})
 	must(t, err)
 
 	orders := api.NewOrdersHandler(rt, slots.NewBeforeCreateChain(true, orderGate{e}), slots.NewAfterCreateGate(orderAfter{e}))
@@ -651,7 +654,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	mux.HandleFunc("GET /api/v1/meetings/{id}", meetings.Read)
 	mux.HandleFunc("PUT /api/v1/meetings/{id}", meetings.Update)
 	mux.HandleFunc("PATCH /api/v1/meetings/{id}", meetings.Patch)
-	e.server = httptest.NewServer(e.verifier.Middleware(mux))
+	e.server = httptest.NewServer(e.verifier.Middleware(e.admit(mux)))
 }
 
 // orderGate is the fill of the short-circuit chain of orders.before_create.
@@ -825,19 +828,32 @@ type caller struct {
 	token     string
 }
 
+// admit gives next as the tenant check of the service gives it a request: with the tenant that the fixture made the
+// token of the request for, to which its person belongs.
+func (e *env) admit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := e.tenants.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); ok {
+			tenanttest.Handler(e.t, "user", id.(string), next).ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // as mints a token for subject in tenantID and verifies it.
 func (e *env) as(subject, tenantID string) caller {
 	t := e.t
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	// Each token is one of its own, also two of one person for two tenants in one second.
+	claims["jti"] = uuid.NewString()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, e.key)
 	id, err := e.verifier.Verify(e.ctx, token)
 	must(t, err)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
+	e.tenants.Store(c.token, tenantID)
 	c.principal, err = authz.Person("user", id)
 	must(t, err)
 	return c
@@ -883,7 +899,7 @@ func (e *env) cliWarn(t *testing.T, c caller, serve func(w http.ResponseWriter, 
 		}
 		return stdout.String(), stderr.String(), err
 	}
-	if out, _, err := run("login", "--url", listener.URL, "--token-file", token, "--ca-file", ca); err != nil {
+	if out, _, err := run("login", "--url", listener.URL, "--token-file", token, "--ca-file", ca, "--tenant", c.tenant.ID()); err != nil {
 		t.Fatalf("the CLI login failed: %v %s", err, out)
 	}
 	return func(name string) ([]map[string]string, string, error) {
@@ -3788,12 +3804,12 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		e := service(t)
 		logged := len(e.logs.String())
 		source := boundTextSource(t)
-		// The tenant has authn.MaxTenantBytes bytes: 63 random characters of four bytes and three letters. The entry of
+		// The tenant has 255 bytes, the most that a tenant ID has: 63 random characters of four bytes and three letters. The entry of
 		// the search index memos_lead_search is then the tenant and 2000 bytes of lead, about 2271 bytes, under the
 		// 2704 bytes of a b-tree entry (security review of PR #22, (d) and test gap 6).
 		tenantID := "t-" + boundText(source, 63) + "x"
-		if len(tenantID) != authn.MaxTenantBytes {
-			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		if len(tenantID) != 255 {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), 255)
 		}
 		a := e.as("u-1", tenantID)
 		first, second, summary := boundText(source, 500), boundText(source, 500), boundText(source, 500)
@@ -3866,8 +3882,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			return b.String()
 		}
 		tenantID := "t-" + fixed(63) + "x"
-		if len(tenantID) != authn.MaxTenantBytes {
-			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		if len(tenantID) != 255 {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), 255)
 		}
 		a := e.as("u-1", tenantID)
 		leads := []string{fixed(500), fixed(500), fixed(500), fixed(500)}
