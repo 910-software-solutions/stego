@@ -395,18 +395,14 @@ type Bound struct {
 }
 
 // BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
-// check of the service proved as a membership of that principal (tenant.OfRequest; ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A
-// context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
+// check of the service proved as a membership or a share of that principal (authz.OfRequest; ST-SUP-RC32-OC04,
+// ST-SUP-RP10-LC34). A context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
 func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return Bound{}, errors.New("command: no verified identity")
 	}
-	p, err := authz.Person(subjectType, identity)
-	if err != nil {
-		return Bound{}, err
-	}
-	t, err := tenant.OfRequest(ctx, p)
+	t, p, err := authz.OfRequest(ctx, subjectType, identity)
 	if err != nil {
 		return Bound{}, err
 	}

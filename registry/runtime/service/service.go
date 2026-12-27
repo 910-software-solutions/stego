@@ -168,6 +168,10 @@ type Parts struct {
 	// roles and remove each other, on the routes of MemberRoute. With none, no route of theirs exists and the database gets
 	// no table of roles.
 	Members *MemberRoles
+	// Guests is given for a service with an entity whose rows can be shared with a person who is no member: the tenant
+	// check then also admits a person with a live share, as a guest (ST-SUP-RP04-LC23). With none, no person is a guest and
+	// the database gets no table of shares.
+	Guests *Guests
 	// SchemaText is the authorization schema text of the release, the text that its migration job writes
 	// (Migration.Schema). New computes its canonical digest once, and the command runtimes decide a reference to a row
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
@@ -377,7 +381,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
 		return nil, err
 	}
-	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members != nil); err != nil {
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members != nil, p.Guests != nil); err != nil {
 		return nil, err
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check

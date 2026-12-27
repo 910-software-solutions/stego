@@ -1846,7 +1846,8 @@ func TestChangeEvents(t *testing.T) {
 				`ChangeEvents: []command.ChangeEvents{{Entity: "Setting", Created: "crud.setting.created", Updated: "crud.setting.updated", Deleted: "crud.setting.deleted"}, {Entity: "Folder", Created: "crud.folder.created", Updated: "crud.folder.updated", Deleted: "crud.folder.deleted"}}`: 1,
 			},
 		} {
-			source := string(files[name])
+			// gofmt aligns the values of the declaration of a command by its longest name.
+			source := regexp.MustCompile(`: +`).ReplaceAllString(string(files[name]), ": ")
 			for w, n := range want {
 				if strings.Count(source, w) != n {
 					t.Errorf("%s holds %d times %s, want %d", name, strings.Count(source, w), w, n)

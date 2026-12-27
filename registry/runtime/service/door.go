@@ -17,7 +17,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The codes of a request that a rate limit refused (ST-SUP-RP14-LC19).
@@ -108,18 +107,14 @@ func (d *door) caller(ctx context.Context, p passage) *refusal {
 	return d.take(ctx, p, probe.LimitCaller, d.callers, principal.Issuer+"\x00"+principal.Subject, r, false)
 }
 
-// provenTenant gives the ID of the tenant whose membership the tenant check proved for the verified person of ctx, or ""
+// provenTenant gives the ID of the tenant whose membership or share the tenant check proved for the verified person of ctx, or ""
 // for a request with none, such as one before that check: a header alone names no tenant.
 func provenTenant(ctx context.Context, subjectType string) string {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return ""
 	}
-	person, err := authz.Person(subjectType, identity)
-	if err != nil {
-		return ""
-	}
-	t, err := tenant.OfRequest(ctx, person)
+	t, _, err := authz.OfRequest(ctx, subjectType, identity)
 	if err != nil {
 		return ""
 	}
@@ -168,7 +163,11 @@ func (d *door) take(ctx context.Context, p passage, which string, table *limit.R
 	}
 	// The limit of a caller stands before the tenant check, so its report names no tenant.
 	over.Tenant = provenTenant(ctx, d.subjectType)
-	if principal, err := authz.Person(d.subjectType, p.identity); err == nil {
+	_, principal, err := authz.OfRequest(ctx, d.subjectType, p.identity)
+	if err != nil {
+		principal, err = authz.Person(d.subjectType, p.identity)
+	}
+	if err == nil {
 		over.Principal = principal.Subject().String()
 	}
 	d.observer.OverLimit(ctx, over)

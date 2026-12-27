@@ -175,7 +175,11 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		tp.exempt.Handle(accept, tp.marker)
 	}
 	var err error
-	if tp.members, err = tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge); err != nil {
+	members := tenant.NewMembers
+	if svc.parts.Guests != nil {
+		members = tenant.NewMembersAndGuests
+	}
+	if tp.members, err = members(svc.pool, schema, tenant.MaxMembersAge); err != nil {
 		return nil, err
 	}
 	if p.Open != "" {
@@ -186,7 +190,8 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
-		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members, Accounts: svc.accounts}
+		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members, Accounts: svc.accounts,
+		Shares: svc.parts.Guests.spec(schema)}
 	if svc.parts.Members != nil {
 		// A Retire deletes the tuples of each role of the members (ST-SUP-RP04-LC15).
 		spec.Roles = svc.parts.Members.others()
@@ -224,7 +229,8 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	// The change of the administrators writes the members and the admin tuples only: the operator who may provision a
 	// tenant may name who administers it (ST-SUP-RC27-OC21).
 	admins := command.TenantSpec{Action: tenant.AdminsAction, ResourceType: p.ResourceType, Permission: p.Provision, Schema: schema,
-		SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Accounts: svc.accounts, Holders: svc.provider}
+		SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Accounts: svc.accounts, Holders: svc.provider,
+		Shares: spec.Shares}
 	if tp.admins, err = command.ServeTenant(rt, admins); err != nil {
 		return nil, err
 	}

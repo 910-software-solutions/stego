@@ -119,6 +119,8 @@ type MembersSpec struct {
 	Accounts *account.Accounts
 	// Members is the reader of the list of members, which a change makes forget the person.
 	Members *tenant.Members
+	// Shares are the shares of a service with guests, which follow each change of the members, or nil.
+	Shares *SharesSpec
 	// Cursors seal the cursor of the list of members.
 	Cursors MemberCursors
 	// Retention is how long the answer of a key stays.
@@ -160,6 +162,9 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations ||
 		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers:
 		return nil, errors.New("command: a limit of the members is out of its range")
+	}
+	if err := spec.Shares.check(); err != nil {
+		return nil, err
 	}
 	if _, ok := spec.Roles[spec.AdminRelation]; !ok || spec.AdminRelation == "" || len(spec.Roles) < 2 {
 		return nil, errors.New("command: the routes of the members need the admin role and one role or more beside it")
@@ -410,6 +415,9 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 				return idempotency.Response{}, err
 			}
 			person = written.person
+			if err := m.settle(ctx, tx, q, req, t, person); err != nil {
+				return idempotency.Response{}, err
+			}
 			if err := m.record(ctx, tx, req, t, change.command, change.resourceType, change.resource, written.before, written.after); err != nil {
 				return idempotency.Response{}, err
 			}
@@ -446,6 +454,16 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 	return Result{}, tenantRevocation{}, m.changeError(err, hooked)
 }
 
+// settle brings the shares of person in line with the change of their membership (ST-SUP-RP04-LC15). The tuples join the
+// revocation of the transaction. A change of no person, such as an invitation, settles nothing.
+func (m *members) settle(ctx context.Context, tx *sql.Tx, q tenant.Querier, req Request, t tenant.Tenant, person string) error {
+	if person == "" {
+		return nil
+	}
+	_, _, err := m.Shares.settle(ctx, m.rt, tx, q, req.Principal, t, person)
+	return err
+}
+
 // changeError gives the outcome of a failed tenant.ChangeMembers. hooked tells that the failure is one of the COMMIT,
 // whose outcome may not be known.
 func (m *members) changeError(err error, hooked bool) error {
@@ -455,7 +473,8 @@ func (m *members) changeError(err error, hooked bool) error {
 			return known
 		}
 	}
-	if !hooked && (sqlState(err) == "55P03" || unavailableDB(err)) {
+	// A deadlock with the delete of a shared row ended this transaction, so a retry can pass, as after a lock wait.
+	if state := sqlState(err); !hooked && (state == "55P03" || state == "40P01" || unavailableDB(err)) {
 		return unavailablef("the members of the tenant were not changed")
 	}
 	return internalf("the members of the tenant were not changed")
@@ -937,6 +956,9 @@ func (m *members) admit(ctx context.Context, req Request, caller authn.Identity,
 			return err
 		}
 		if !in.already {
+			if err := m.settle(ctx, tx, q, req, t, person); err != nil {
+				return err
+			}
 			after := states(in.roles)
 			maps.Copy(after, in.source)
 			if err := m.record(ctx, tx, req, t, command, MemberResourceType, person, nil, after); err != nil {

@@ -559,6 +559,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 		tenantList += roles
 	}
+	if m.Parts != nil && m.Parts.Guests != nil {
+		shares, err := tenant.SharesMigration(tenants, m.RuntimeRole)
+		if err != nil {
+			return failed(StepSettings, err)
+		}
+		tenantList += shares
+	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
 		return failed(StepSettings, err)

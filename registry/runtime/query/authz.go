@@ -70,10 +70,11 @@ func (c *core) resource(e *entity, id string) (authz.Resource, error) {
 }
 
 // allowRead decides the read permission that the entity declares on the row id, whose token is token, at the floor
-// (ST-SUP-RP11-LC06). An entity with no resource type is not protected, and its rows need no decision.
+// (ST-SUP-RP11-LC06). An entity with no resource type is not protected, and its rows need no decision; a guest reads none
+// of them (hiddenFromGuest).
 func (c *core) allowRead(ctx context.Context, e *entity, id string, token authz.Token) (bool, error) {
 	if e.spec.ResourceType == "" {
-		return true, nil
+		return !c.hiddenFromGuest(e), nil
 	}
 	resource, err := c.resource(e, id)
 	if err != nil {
@@ -84,6 +85,12 @@ func (c *core) allowRead(ctx context.Context, e *entity, id string, token authz.
 		return false, err
 	}
 	return result.Allowed, nil
+}
+
+// hiddenFromGuest reports whether no read of e decides a permission and the principal is a guest, who then reads no row
+// of e; only the link by which a generated handler checks the path of a row stays readable (ST-SUP-RP11-LC31).
+func (c *core) hiddenFromGuest(e *entity) bool {
+	return c.principal.IsGuest() && e.spec.ResourceType == "" && !e.spec.Link
 }
 
 // Cursor is the position of a list: the zero Cursor is its start, and a ListResult gives the next one. A list in an
@@ -443,6 +450,9 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 		return ListResult[T]{}, fmt.Errorf("query: a list page holds 1 to %d values", MaxLimit)
 	}
 	e := &r.entity.e
+	if c.hiddenFromGuest(e) {
+		return ListResult[T]{}, ErrNotFound
+	}
 	if err := e.checkFilter(request.Where); err != nil {
 		return ListResult[T]{}, err
 	}

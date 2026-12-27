@@ -14,6 +14,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -28,14 +29,40 @@ func checkAccounts(ctx context.Context, db *sql.DB, service, schema string) erro
 }
 
 // checkMembers refuses a database that lacks the list of members that this release reads (ST-SUP-RP04-LC12).
-// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15).
-func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles bool) error {
-	ready, err := tenant.MembersReady(ctx, db, schema)
-	if err == nil && ready && roles {
-		ready, err = tenant.MemberRolesReady(ctx, db, schema)
-		return checkMigrated(ctx, ready, err, service, schema, "the roles and the invitations of the members", "stego_member_roles")
+// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15), and with guests for the shares
+// (ST-SUP-RP04-LC23).
+func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles, guests bool) error {
+	for _, part := range []struct {
+		needed      bool
+		ready       func(context.Context, *sql.DB, string) (bool, error)
+		what, table string
+	}{{true, tenant.MembersReady, "the list of members", "stego_members"},
+		{roles, tenant.MemberRolesReady, "the roles and the invitations of the members", "stego_member_roles"},
+		{guests, tenant.SharesReady, "the shares of rows and their invitations", "stego_shares"}} {
+		if !part.needed {
+			continue
+		}
+		ready, err := part.ready(ctx, db, schema)
+		if err := checkMigrated(ctx, ready, err, service, schema, part.what, part.table); err != nil {
+			return err
+		}
 	}
-	return checkMigrated(ctx, ready, err, service, schema, "the list of members", "stego_members")
+	return nil
+}
+
+// Guests are the entities whose rows a person can get a share of, also one who is no member of the tenant.
+type Guests struct {
+	// Entities are these entities by their permanent ID.
+	Entities map[string]command.SharedEntity
+}
+
+// spec gives what the command runtime needs to know of the shares, in the schema of the tenant list, or nil for a service
+// with no guests.
+func (g *Guests) spec(schema string) *command.SharesSpec {
+	if g == nil {
+		return nil
+	}
+	return &command.SharesSpec{Schema: schema, Entities: g.Entities}
 }
 
 // checkMigrated refuses a database that is not ready for what, the table table with its functions, as checkRelease
@@ -60,7 +87,8 @@ var errTenantRequired = errors.New("service: the request names no tenant")
 // tenantRequiredDetail tells a client what is missing, so a proxy that drops the header shows at once.
 const tenantRequiredDetail = "The request must name one tenant in the header " + tenant.Header + ". GET /stego/my-tenants under the base path lists the tenants of the caller."
 
-// admitMember gives ctx with the membership of the verified person of ctx in the tenant that selected names, the values
+// admitMember gives ctx with the membership, or in a service with guests the share, of the verified person of ctx in the
+// tenant that selected names, the values
 // of the header or the metadata key of the request. It never picks a tenant for a request that names none, also when the
 // person has only one. A tenant that the person does not belong to is refused as one that does not exist, and a failed
 // read of the list is an error, so the check fails closed.

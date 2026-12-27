@@ -405,6 +405,10 @@ type CommandSpec[P any] struct {
 	// Resource is the resource on which Run decides Permission: for a command that creates, the parent that the
 	// new resource goes under.
 	Resource *Resource
+	// StoredPermission is the permission of a command that declares no Permission and whose fill decides it itself, with
+	// Authz.Evaluate, on a stored row that it finds: the generated upsert. A guest updates only a row on which the fill
+	// decided it with an allow (ST-SUP-RP10-LC78).
+	StoredPermission string
 	// ChangeEvents are the names of the change events of each entity that the command writes, which the generator
 	// gives when the service has the kafka-producer component, or none: each create, update and delete of the
 	// handle then stages its change event (ST-SUP-RC32-OC14, ST-SUP-RP10-LC36).
@@ -496,6 +500,9 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 	destinations, err := checkDestinations(spec.Name, spec.Destinations)
 	if err != nil {
 		return nil, err
+	}
+	if spec.StoredPermission != "" && spec.Permission != "" {
+		return nil, fmt.Errorf("command: %s declares a permission, which Run decides, and a permission that its fill decides on a stored row", spec.Name)
 	}
 	if err := checkResource(spec.Name, spec.Permission, spec.Resource); err != nil {
 		return nil, err
@@ -804,7 +811,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	// The handle takes only the declared lists, and a list value RunTime takes the start of the attempt on the
 	// runtime's clock (ST-SUP-RP10-LC38).
 	s.lists, s.runTime = cmd.lists, rt.clock().Now()
-	s.commandPermission = cmd.spec.Permission
+	s.commandPermission, s.storedPermission = cmd.spec.Permission, cmd.spec.StoredPermission
 	s.resets = cmd.resets
 	s.resetGuards = cmd.spec.ResetGuards
 	s.serviceLevel = cmd.spec.Resource != nil && cmd.spec.Resource.Service != ""
@@ -898,6 +905,9 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		return Result{}, internalf("the idempotency wrapper failed"), false
 	case wrapped.Problem != "" || wrapped.Replayed:
 		return Result{Response: wrapped.Response, Problem: wrapped.Problem, Replayed: wrapped.Replayed}, nil, false
+	case s.guest() && s.allows == 0:
+		// The answer of the fill is dropped too: nothing allowed the guest to have it (ST-SUP-RP10-LC78).
+		return Result{}, ErrNotFound, false
 	case !wrapped.Commit:
 		// A transient response of the fill: the wrapper stored nothing, and the attempt rolls back.
 		return Result{Response: wrapped.Response}, nil, false

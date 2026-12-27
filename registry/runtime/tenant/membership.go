@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,13 +36,34 @@ var ErrNotMember = errors.New("tenant: the person does not belong to the tenant 
 // SelectionIn is SelectionOf of the header Header of a request.
 func SelectionIn(header http.Header) (string, error) { return SelectionOf(header.Values(Header)) }
 
-// Membership says that one person belongs to one tenant. Only Members makes one, from a row of stego_members that it
-// read for that person, so a Membership is proven and not claimed (ST-SUP-RP04-LC12). It gives its tenant only through
-// Member and New, and only for the same person. What the person may do in the tenant it does not say: the authorization
+// GuestType is the subject type of a guest: a person with a share in a tenant that they are no member of
+// (ST-SUP-RP04-LC23).
+const GuestType = "guest"
+
+// Membership says that one person belongs to one tenant, as a member or, with a live share and no membership, as a guest.
+// Only Members makes one, from a row of stego_members or of stego_shares that it read for that person, so a Membership is
+// proven and not claimed (ST-SUP-RP04-LC12). It gives its tenant only through Member and New, and only for the same
+// person: for a guest that is the subject guest:<account>, so a request that names the person as a member gets no tenant. What the person may do in the tenant it does not say: the authorization
 // port decides that.
 type Membership struct {
 	tenant Tenant
 	person string
+	guest  bool
+}
+
+// place is one tenant of a person in the cache, and whether they are a guest there.
+type place struct {
+	tenant Tenant
+	guest  bool
+}
+
+// membership gives the membership of person, the subject <person type>:<account>, at p.
+func (p place) membership(person string) Membership {
+	if p.guest {
+		_, account, _ := strings.Cut(person, ":")
+		person = GuestType + ":" + account
+	}
+	return Membership{tenant: p.tenant, person: person, guest: p.guest}
 }
 
 // IsZero reports whether m is the zero value, which gives no tenant.
@@ -77,6 +99,13 @@ func WithMembership(ctx context.Context, membership Membership) (context.Context
 	return context.WithValue(ctx, membershipKey{}, membership), nil
 }
 
+// AsGuest reports whether the tenant check of the service let the request of ctx in as one of a guest. authz.OfRequest
+// makes the principal of the request by it.
+func AsGuest(ctx context.Context) bool {
+	membership, _ := ctx.Value(membershipKey{}).(Membership)
+	return membership.guest
+}
+
 // OfRequest gives the tenant of a request of principal: the tenant of the membership that the tenant check of the service
 // proved, which ctx carries. A request that passed no tenant check has no tenant.
 func OfRequest(ctx context.Context, principal seal.Principal) (Tenant, error) {
@@ -84,15 +113,19 @@ func OfRequest(ctx context.Context, principal seal.Principal) (Tenant, error) {
 	return New(Member(membership, principal))
 }
 
-// Members gives the tenants that a person belongs to, from the list of members of a schema (ST-SUP-RP04-LC12). It reads
+// Members gives the tenants that a person belongs to, from the list of members of a schema (ST-SUP-RP04-LC12), and in a
+// service with guests those of their shares. It reads
 // the list as the role of its pool, the runtime role in a service, with the person that the seal mark of a principal
 // holds, and never by a tenant ID of a request. It keeps the answer of each person for at most MaxMembersAge, so a person
 // who is taken out of a tenant on another replica is out of it within that age. It keeps no error.
 type Members struct {
 	db        *sql.DB
 	tenantsOf string
-	maxAge    time.Duration
-	now       func() time.Time
+	// placesOf reads the tenants of a person with the mark of a guest, those of their shares too when the service has
+	// guests.
+	placesOf string
+	maxAge   time.Duration
+	now      func() time.Time
 	// read, when set by a test, runs after each read of the list and before its answer is stored.
 	read func(person string)
 
@@ -107,11 +140,11 @@ type Members struct {
 // personEntry is the cached answer of one person. again counts the reads since window that a request asked for because
 // the answer lacks its tenant.
 type personEntry struct {
-	tenants []Tenant
-	at      time.Time
-	number  uint64
-	window  time.Time
-	again   int
+	places []place
+	at     time.Time
+	number uint64
+	window time.Time
+	again  int
 }
 
 // personRead is one read of the tenants of a person that runs. done is closed when it ends. stale is true when a Forget
@@ -123,6 +156,17 @@ type personRead struct {
 
 // NewMembers returns the reader of the list of members of schema on db, whose cached answers are at most maxAge old.
 func NewMembers(db *sql.DB, schema string, maxAge time.Duration) (*Members, error) {
+	return newMembers(db, schema, maxAge, "SELECT tenant_id, false FROM {{schema}}.stego_tenants_of($1) AS t (tenant_id)")
+}
+
+// NewMembersAndGuests is NewMembers for a service with guests, whose Select also gives the tenants of the live shares of a
+// person, as a guest (ST-SUP-RP04-LC23). One statement reads both, so a person is never a member and a guest of one tenant.
+func NewMembersAndGuests(db *sql.DB, schema string, maxAge time.Duration) (*Members, error) {
+	return newMembers(db, schema, maxAge, "SELECT tenant_id, false FROM {{schema}}.stego_tenants_of($1) AS t (tenant_id) "+
+		"UNION ALL SELECT tenant_id, true FROM {{schema}}.stego_guest_tenants_of($1) AS g (tenant_id)")
+}
+
+func newMembers(db *sql.DB, schema string, maxAge time.Duration, placesOf string) (*Members, error) {
 	if db == nil {
 		return nil, errors.New("tenant: the list of members needs a database")
 	}
@@ -134,10 +178,11 @@ func NewMembers(db *sql.DB, schema string, maxAge time.Duration) (*Members, erro
 		return nil, err
 	}
 	return &Members{db: db, maxAge: maxAge, now: time.Now, people: map[string]*personEntry{}, flights: map[string]*personRead{},
-		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)"}, nil
+		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)",
+		placesOf:  strings.ReplaceAll(placesOf, schemaPlaceholder, quotedSchema)}, nil
 }
 
-// Of reads the tenants that principal belongs to, active ones only and at most MaxMemberships, from the list and not
+// Of reads the tenants that principal is a member of, never one of a guest, active ones only and at most MaxMemberships, from the list and not
 // from the cache.
 func (m *Members) Of(ctx context.Context, principal seal.Principal) ([]Tenant, error) {
 	person, ok := seal.SubjectOf(principal)
@@ -164,10 +209,10 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 		entry := m.people[person]
 		fresh := entry != nil && now.Sub(entry.at) >= 0 && now.Sub(entry.at) < m.maxAge
 		if fresh {
-			for _, t := range entry.tenants {
-				if t.id == id {
+			for _, p := range entry.places {
+				if p.tenant.id == id {
 					m.mu.Unlock()
-					return Membership{tenant: t, person: person}, nil
+					return p.membership(person), nil
 				}
 			}
 			// A read that started after this request came holds each change that this request could know of.
@@ -196,15 +241,15 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 			}
 			entry.again++
 		}
-		tenants, err := m.refresh(ctx, person, now)
+		places, err := m.refresh(ctx, person, now)
 		if err != nil {
 			m.mu.Unlock()
 			return Membership{}, err
 		}
-		for _, t := range tenants {
-			if t.id == id {
+		for _, p := range places {
+			if p.tenant.id == id {
 				m.mu.Unlock()
-				return Membership{tenant: t, person: person}, nil
+				return p.membership(person), nil
 			}
 		}
 		m.mu.Unlock()
@@ -214,13 +259,13 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 
 // refresh reads the tenants of person and puts them in the cache. The caller holds m.mu, which refresh gives up while it
 // reads, and no other read of the person runs.
-func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]Tenant, error) {
+func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]place, error) {
 	flight := &personRead{done: make(chan struct{})}
 	m.flights[person] = flight
 	m.reads++
 	number := m.reads
 	m.mu.Unlock()
-	tenants, err := m.readTenants(ctx, person)
+	places, err := m.readPlaces(ctx, person)
 	if err == nil && m.read != nil {
 		m.read(person)
 	}
@@ -233,14 +278,14 @@ func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]
 		return nil, err
 	}
 	if flight.stale {
-		return tenants, nil
+		return places, nil
 	}
 	entry := m.people[person]
 	kept := 0
 	if entry != nil {
-		kept = len(entry.tenants)
+		kept = len(entry.places)
 	}
-	if (entry == nil && len(m.people) >= MaxCachedPeople) || m.held-kept+len(tenants) > MaxCachedMemberships {
+	if (entry == nil && len(m.people) >= MaxCachedPeople) || m.held-kept+len(places) > MaxCachedMemberships {
 		clear(m.people)
 		m.held, kept, entry = 0, 0, nil
 	}
@@ -248,9 +293,9 @@ func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]
 		entry = &personEntry{}
 		m.people[person] = entry
 	}
-	m.held += len(tenants) - kept
-	entry.tenants, entry.at, entry.number = tenants, now, number
-	return tenants, nil
+	m.held += len(places) - kept
+	entry.places, entry.at, entry.number = places, now, number
+	return places, nil
 }
 
 // readTenants reads the tenants of person from the list.
@@ -264,6 +309,27 @@ func (m *Members) readTenants(ctx context.Context, person string) ([]Tenant, err
 		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
 	}
 	return tenants, nil
+}
+
+// readPlaces reads the tenants of person, with the mark of a guest.
+func (m *Members) readPlaces(ctx context.Context, person string) ([]place, error) {
+	rows, err := m.db.QueryContext(ctx, m.placesOf, person)
+	if err != nil {
+		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
+	}
+	defer rows.Close()
+	var places []place
+	for rows.Next() {
+		var p place
+		if p.tenant, err = ScanRows(rows, &p.guest); err != nil {
+			return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
+		}
+		places = append(places, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
+	}
+	return places, nil
 }
 
 // Forget drops the cached answer of each person of persons, the subjects type:id. A change of their memberships calls it
@@ -282,8 +348,8 @@ func (m *Members) ForgetTenant(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for person, entry := range m.people {
-		for _, t := range entry.tenants {
-			if t.id == id {
+		for _, p := range entry.places {
+			if p.tenant.id == id {
 				m.forget(person)
 				break
 			}
@@ -298,8 +364,8 @@ func (m *Members) ForgetTenant(id string) {
 // flood of forged IDs more reads.
 func (m *Members) forget(person string) {
 	if entry := m.people[person]; entry != nil {
-		m.held -= len(entry.tenants)
-		entry.tenants, entry.at = nil, time.Time{}
+		m.held -= len(entry.places)
+		entry.places, entry.at = nil, time.Time{}
 	}
 	if flight := m.flights[person]; flight != nil {
 		flight.stale = true

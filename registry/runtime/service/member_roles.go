@@ -75,6 +75,7 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Former: m.Former, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Accounts: svc.accounts, Members: svc.tenants.members,
+		Shares:  svc.parts.Guests.spec(svc.parts.Workers.TenantSchema),
 		Cursors: svc.queries})
 }
 

@@ -114,6 +114,12 @@ func writeMembers(ctx context.Context, spec TenantSpec, q tenant.Querier, t tena
 	case spec.opening:
 		return nil, nil
 	case spec.Action == tenant.RetireAction:
+		if spec.Shares != nil {
+			// The delete of the tuples of the rows of the tenant (unrelateTenant) takes those of the shares.
+			if err := tenant.EndShares(ctx, q, spec.Shares.Schema, t); err != nil {
+				return nil, err
+			}
+		}
 		return nil, tenant.EndMembers(ctx, q, spec.Schema, t)
 	}
 	return tenant.SetAdmins(ctx, q, spec.Schema, t, personsOf(admins))

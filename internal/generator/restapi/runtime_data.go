@@ -1675,7 +1675,10 @@ func (w *runtimeHandlerWriter) declarations() {
 				w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Service: %q},\n", p, w.ctx.Tenancy.Provisioning.ResourceType, w.ctx.ServiceName)
 			}
 			// An upsert has no row to decide on before the fill: it decides its permission on the stored row in the
-			// fill.
+			// fill, and the runtime lets a guest update only a row so decided (ST-SUP-RP10-LC78).
+			if op == types.OpUpsert {
+				w.f("\tStoredPermission: %q,\n", e.Permissions[types.OpUpsert])
+			}
 			if p := c.permission(op); p != "" && op != types.OpCreate && op != types.OpUpsert {
 				// The table is named with its schema, so no relation of the same name earlier on the search path
 				// stands in for it.
@@ -3454,11 +3457,11 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 		}
 		fmt.Fprintf(&b, ".\n// The parent chain check reads it with no permission decision, and reads no other field of the row\n// (ST-SUP-RC20-OC24).\ntype %sLink struct {\n\tID   string\n\tLink string\n}\n\n", name)
 		fmt.Fprintf(&b, "// %sLinkView is the declaration of the link of %s for the query runtime. It has no resource type, so a read\n// through it decides no permission.\n", camel, entity)
-		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\",\n\tColumns: []string{%s},\n}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
+		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\", Link: true,\n\tColumns: []string{%s},\n}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
 			camel, name+"Link", table, viewColumns, name, name, load)
 		fmt.Fprintf(&b, "// Entity%sLinkView is the declaration of the link of %s that the parent chain check of a query reads through.\nfunc Entity%sLinkView() *query.Entity[%sLink] { return %sLinkView }\n\n", name, entity, name, name, camel)
 		fmt.Fprintf(&b, "// %sLinkEntity is the declaration of the link of %s for the command runtime. It has no resource type, so a read\n// through it decides no permission. Its write statements match no row, so no write goes through it.\n", name, entity)
-		fmt.Fprintf(&b, "var %sLinkEntity = command.Must(command.NewEntity(command.EntitySpec[%sLink]{\n\tName: %q,\n", name, name, name+"Link")
+		fmt.Fprintf(&b, "var %sLinkEntity = command.Must(command.NewEntity(command.EntitySpec[%sLink]{\n\tName: %q,\n\tLink: true,\n", name, name, name+"Link")
 		fmt.Fprintf(&b, "\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", "SELECT "+row, "SELECT "+row+" FOR NO KEY UPDATE", "SELECT "+row+" FOR UPDATE")
 		fmt.Fprintf(&b, "\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", "SELECT "+from+" AND false", "SELECT "+row+" AND $3::bigint IS NULL AND false",
 			fmt.Sprintf(`DELETE FROM public.%s WHERE %s = $1 AND "id" = $2::uuid AND "version" = $3 AND false`, strconv.Quote(table), tenant))
