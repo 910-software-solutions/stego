@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,6 +69,16 @@ func TestAPIFaults(t *testing.T) {
 				}
 			}
 			return out
+		}
+	}
+	// rename gives the member email of a schema the name mail, with email as an old name of it.
+	rename := func(t *testing.T, d map[string]any, names ...string) {
+		for _, name := range names {
+			email := schema(t, d, name, "properties", "email")
+			old := maps.Clone(email)
+			old["deprecated"], old["x-stego-old-name-of"] = true, "mail"
+			schema(t, d, name, "properties")["mail"], schema(t, d, name, "properties")["email"] = email, old
+			withRequired(schema(t, d, name), func(required []any) []any { return append(drop("email")(required), "mail") })
 		}
 	}
 	for _, c := range []struct {
@@ -214,6 +225,42 @@ func TestAPIFaults(t *testing.T) {
 		{name: "a header of an answer that is gone", head: func(t *testing.T, d map[string]any) {
 			delete(at(t, d, "paths", organizations, "post", "responses", "201", "headers"), "Authz-Revocation")
 		}, want: []string{"the answer 201 no longer has the header Authz-Revocation"}},
+		{name: "a new name beside the old one", head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "User", "UserCreateRequest")
+		}},
+		{name: "a second new name", base: func(t *testing.T, d map[string]any) {
+			rename(t, d, "User", "UserCreateRequest")
+		}, head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "User", "UserCreateRequest")
+			for _, name := range []string{"User", "UserCreateRequest"} {
+				members := schema(t, d, name, "properties")
+				members["address"] = maps.Clone(members["mail"].(map[string]any))
+				members["mail"].(map[string]any)["x-stego-old-name-of"], members["email"].(map[string]any)["x-stego-old-name-of"] = "address", "address"
+				withRequired(schema(t, d, name), func(required []any) []any { return append(drop("mail")(required), "address") })
+			}
+		}},
+		{name: "a new name with no old one", head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "UserCreateRequest")
+			delete(schema(t, d, "UserCreateRequest", "properties"), "email")
+		}, want: []string{"a request must now give the new member mail of UserCreateRequest", "a request no longer takes the member UserCreateRequest.email"}},
+		{name: "an old name that only an optional member had", base: func(t *testing.T, d map[string]any) {
+			withRequired(schema(t, d, "UserCreateRequest"), drop("email"))
+		}, head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "UserCreateRequest")
+		}, want: []string{"a request must now give the new member mail of UserCreateRequest"}},
+		{name: "a member that becomes a name of another one", head: func(t *testing.T, d map[string]any) {
+			schema(t, d, "User", "properties", "email")["x-stego-old-name-of"] = "role"
+		}, want: []string{"the member User.email and the member User.role no longer hold what they held"}},
+		{name: "a default that a member with two names keeps", base: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["default"] = "none"
+		}, head: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["x-stego-default"] = "none"
+		}},
+		{name: "a default that a member with two names loses", base: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["default"] = "none"
+		}, head: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["x-stego-default"] = "other"
+		}, want: []string{"the default of the member UserCreateRequest.email changed"}},
 		{name: "a key that stego does not know", head: func(t *testing.T, d map[string]any) {
 			schema(t, d, "User", "properties", "email")["uniqueItems"] = true
 		}, want: []string{"the key uniqueItems of the member User.email changed, and stego cannot tell that the change is safe"}},

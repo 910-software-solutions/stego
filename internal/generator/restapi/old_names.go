@@ -243,7 +243,7 @@ func nameMembers(schema *openAPISchema, e types.Entity, version int, request boo
 		members := gen.APIMembers(f, version)
 		if len(members) > 1 && property.Default != nil {
 			property.Description = joinDescription(property.Description, fmt.Sprintf("The default is %v.", property.Default))
-			property.Default = nil
+			property.Default, property.OtherDefault = nil, property.Default
 		}
 		if i := slices.Index(schema.Required, f.Name); i >= 0 {
 			schema.Required = slices.Delete(slices.Clone(schema.Required), i, i+1)
