@@ -8,7 +8,7 @@ import (
 )
 
 func TestTenancyKey(t *testing.T) {
-	t.Run("ST-DECL-EN09-T A stated pooled tenancy with no key is refused, and one tenant needs no key", func(t *testing.T) {
+	t.Run("ST-DECL-UC05-R03-T05 A stated pooled tenancy with no key is refused, and one tenant needs no key", func(t *testing.T) {
 		service, schema := td03Files(t)
 		fault := expectOneFault(t, checkTD03(t, change(t, service, "  key: tenant_id\n", ""), schema), "tenancy-key", "must name the key")
 		if fault.Path != "tenancy.key" {
@@ -16,7 +16,7 @@ func TestTenancyKey(t *testing.T) {
 		}
 		expectAccepted(t, faultsOf(readTD02(t, "tenancy: {kind: single, reason: one customer per deployment}\n")))
 	})
-	t.Run("ST-DECL-EN09-T A tenancy that says how a request gives its tenant is refused, because there is one way", func(t *testing.T) {
+	t.Run("ST-DECL-UC05-R03-T02 A tenancy that says how a request gives its tenant is refused, because there is one way", func(t *testing.T) {
 		for key, value := range map[string]string{"claim": "org_id", "source": "membership", "members_from": "subject", "header": "X-Tenant-ID"} {
 			_, undeclared, err := parser.ReadServiceDeclaration([]byte(td02+"tenancy: {kind: pooled, key: tenant_id, "+key+": "+value+"}\n"), "service.yaml")
 			if err != nil || len(undeclared) != 1 || !strings.Contains(undeclared[0].Path, key) {
