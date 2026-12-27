@@ -833,6 +833,27 @@ environment:
     required: false
     description: A PEM file of certificate authorities that the verifier adds to the system roots, unless the component states a CA file. When it has no value, the verifier uses the system roots.
     secret: false
+  - name: STEGO_AUTHN_FORMER_AUDIENCE
+    read_by:
+      - rh-sso-auth
+    type: string
+    required: false
+    description: The audience that each token of STEGO_AUTHN_FORMER_ISSUER must name. When it has no value, the verifier uses the audience of the service.
+    secret: false
+  - name: STEGO_AUTHN_FORMER_ISSUER
+    read_by:
+      - rh-sso-auth
+    type: url
+    required: false
+    description: The issuer before a move, whose tokens the service accepts until STEGO_AUTHN_FORMER_UNTIL. It needs STEGO_AUTHN_KNOWN_AS, and never name an issuer whose domain you give up.
+    secret: false
+  - name: STEGO_AUTHN_FORMER_UNTIL
+    read_by:
+      - rh-sso-auth
+    type: string
+    required: false
+    description: The time in RFC 3339 from which the tokens of STEGO_AUTHN_FORMER_ISSUER are refused, with no restart. It is at most 90 days after the start of the service.
+    secret: false
   - name: STEGO_AUTHN_ISSUER
     read_by:
       - rh-sso-auth

@@ -552,6 +552,55 @@ func (s *service) signIn() {
 	}
 }
 
+// change runs the service in the days after a move, with the first address of the provider as the former issuer for a
+// short time: a person reads their order with a token of each address, and from the end time on the same running
+// service refuses the token of the first one.
+func (s *service) change() {
+	t := s.t
+	t.Helper()
+	first, second := s.issuer, s.provider.Issuer("/realms/shop-2")
+	token := func(issuer, subject string) string {
+		c := s.claims(subject, "")
+		c["iss"] = issuer
+		delete(c, "org_id")
+		return s.token("RS256", "r1", c, s.rsa)
+	}
+	s.stop()
+	moved := []string{"STEGO_AUTHN_ISSUER=" + second, "STEGO_AUTHN_KNOWN_AS=" + first, "STEGO_AUTHN_KNOWN_AS_FOR=" + second}
+	s.settingFails("a former issuer for 91 days", "STEGO_AUTHN_FORMER_UNTIL", append(moved, "STEGO_AUTHN_FORMER_ISSUER="+first,
+		"STEGO_AUTHN_FORMER_UNTIL="+time.Now().Add(91*24*time.Hour).UTC().Format(time.RFC3339))...)
+	until := time.Now().Add(20 * time.Second).Truncate(time.Second)
+	s.serve(append(moved, "STEGO_AUTHN_FORMER_ISSUER="+first, "STEGO_AUTHN_FORMER_UNTIL="+until.UTC().Format(time.RFC3339))...)
+
+	before, now := token(first, "u1"), token(second, "u1")
+	created := s.send(before, http.MethodPost, "/orders", `{"sku":"a-2","qty":1}`)
+	if created.status != http.StatusCreated {
+		t.Fatalf("the create with a token of the former address gave %d %s, want 201", created.status, created.body)
+	}
+	var order struct{ ID string }
+	must(t, json.Unmarshal(created.body, &order))
+	tn, subject := s.principal(before)
+	s.own(tn, order.ID, subject, before)
+	for name, token := range map[string]string{"former": before, "present": now} {
+		if r := s.send(token, http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusOK || !strings.Contains(string(r.body), order.ID) {
+			t.Errorf("the owner read the order with a token of the %s address with %d %s, want 200", name, r.status, r.body)
+		}
+	}
+	if r := s.send(token(first, "u2"), http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusNotFound {
+		t.Errorf("a stranger of the former address read the order with %d %s, want 404", r.status, r.body)
+	}
+	if time.Now().After(until) {
+		t.Fatal("the check took longer than the time of the former issuer")
+	}
+	time.Sleep(time.Until(until) + 100*time.Millisecond)
+	if r := s.send(before, http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusUnauthorized {
+		t.Errorf("after the end time a token of the former address gave %d %s, want 401", r.status, r.body)
+	}
+	if r := s.send(now, http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusOK {
+		t.Errorf("after the end time a token of the present address gave %d %s, want 200", r.status, r.body)
+	}
+}
+
 func TestOIDC(t *testing.T) {
 	s := start(t)
 	form := os.Getenv("STEGO_OIDC_FORM")
@@ -626,6 +675,10 @@ func TestOIDC(t *testing.T) {
 		t.Run("ST-SUP-RP13-LC25-T06 A person whose provider moved reads and changes their own rows as before, and a stranger does not", func(t *testing.T) {
 			s.t = t
 			s.move()
+		})
+		t.Run("ST-SUP-RP13-LC26-T08 In the days of a move a person reads their rows with a token of each address, and the running service refuses the former one at its end time", func(t *testing.T) {
+			s.t = t
+			s.change()
 		})
 	case "oidc-auth-id-token":
 		t.Run("ST-SUP-RC37-OC02-T04 An ID token with a nonce passes with 200 when the declaration states accept_id_token, and an ID token of two audiences is refused with 401", func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
@@ -36,6 +37,12 @@ const (
 	// KnownAsForSetting the present issuer, which the statement is made for: both or none (ST-SUP-RP13-LC25).
 	KnownAsSetting    = "STEGO_AUTHN_KNOWN_AS"
 	KnownAsForSetting = "STEGO_AUTHN_KNOWN_AS_FOR"
+	// FormerIssuerSetting is a former issuer, whose tokens the service accepts beside those of the issuer until the time
+	// of FormerUntilSetting, in RFC 3339 and at most 90 days after the start; FormerAudienceSetting is the audience of
+	// these tokens, the audience of the service when it has no value (ST-SUP-RP13-LC26).
+	FormerIssuerSetting   = "STEGO_AUTHN_FORMER_ISSUER"
+	FormerAudienceSetting = "STEGO_AUTHN_FORMER_AUDIENCE"
+	FormerUntilSetting    = "STEGO_AUTHN_FORMER_UNTIL"
 	// ReplacesSetting is the person issuer that the database holds, which the person issuer of this release replaces
 	// for new persons: the persons before lose their access (ST-SUP-RP14-LC17). It is optional.
 	ReplacesSetting = "STEGO_AUTHN_REPLACES"
@@ -80,6 +87,10 @@ type Auth struct {
 	// KnownAs is the stated known-as issuer, and KnownAsFor the issuer that it is stated for (known_as and known_as_for,
 	// ST-SUP-RP13-LC25). A declaration that states the issuer and no known-as issuer lets the environment state none.
 	KnownAs, KnownAsFor string
+	// FormerIssuer, FormerAudience and FormerUntil are the stated former issuer, its audience and its end time in RFC 3339
+	// (former_issuer, former_audience and former_until, ST-SUP-RP13-LC26). A declaration that states the issuer and no
+	// former issuer lets the environment state none.
+	FormerIssuer, FormerAudience, FormerUntil string
 	// KeyID is the key ID that the declaration states for the key of KeyFile (key_id of jwt-auth): a token must name
 	// it as its kid. Empty: the kid of a token is not compared (ST-SUP-RP13-LC19).
 	KeyID string
@@ -122,6 +133,10 @@ type Settings struct {
 	// (ST-SUP-RP14-LC17).
 	KnownAs  authn.KnownAs
 	Replaces string
+	// Former is the former issuer, its audience and its end time, or zero; New loads its keys, unless FormerEnded: the
+	// end time was past when the settings were read (ST-SUP-RP13-LC26).
+	Former      authn.Former
+	FormerEnded bool
 	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
 	PublicURL string
 	// AuthComponent is the auth provider of the declaration (Auth.Component), or empty for jwt-auth.
@@ -210,7 +225,8 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, ReplacesSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, FormerIssuerSetting, FormerAudienceSetting, FormerUntilSetting,
+		ReplacesSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -275,6 +291,9 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.KnownAs, err = readKnownAs(stated, s.Issuer); err != nil {
+		return Settings{}, err
+	}
+	if s.Former, s.FormerEnded, err = readFormer(stated, s.Issuer, s.Audience, s.KnownAs, time.Now()); err != nil {
 		return Settings{}, err
 	}
 	s.Replaces, s.AuthComponent = os.Getenv(ReplacesSetting), stated.Component
@@ -507,6 +526,52 @@ func readKnownAs(stated Auth, issuer string) (authn.KnownAs, error) {
 		return authn.KnownAs{}, settingError(KnownAsSetting, "is not an HTTPS URL with no user, query or fragment")
 	}
 	return known, nil
+}
+
+// readFormer gives the former issuer that the declaration or, when the declaration states neither the issuer nor a former
+// issuer, the environment states, with no keys, and whether its end time is past at now (ST-SUP-RP13-LC26). It refuses a
+// former issuer with no end time, with no known-as issuer or with no discovery, one that is the issuer or not of the
+// form of an issuer, and an end time that is no time of RFC 3339 or more than authn.MaxFormer ahead.
+func readFormer(stated Auth, issuer, audience string, known authn.KnownAs, now time.Time) (authn.Former, bool, error) {
+	declared := [3]string{stated.FormerIssuer, stated.FormerAudience, stated.FormerUntil}
+	names := [3]string{FormerIssuerSetting, FormerAudienceSetting, FormerUntilSetting}
+	values := [3]string{os.Getenv(FormerIssuerSetting), os.Getenv(FormerAudienceSetting), os.Getenv(FormerUntilSetting)}
+	for i, name := range names {
+		if stated.Issuer == "" && declared == [3]string{} {
+			continue
+		}
+		if values[i] != "" && values[i] != declared[i] {
+			return authn.Former{}, false, settingError(name, "differs from the declaration, which states the issuer or the former issuer and wins: state former_issuer, former_audience and former_until in the declaration")
+		}
+		values[i] = declared[i]
+	}
+	if values == [3]string{} {
+		return authn.Former{}, false, nil
+	}
+	former := authn.Former{Issuer: values[0], Audience: values[1]}
+	if former.Audience == "" {
+		former.Audience = audience
+	}
+	switch {
+	case former.Issuer == "":
+		return authn.Former{}, false, settingError(FormerIssuerSetting, "is not set, and "+FormerAudienceSetting+" or "+FormerUntilSetting+" is")
+	case !stated.Discovery:
+		return authn.Former{}, false, settingError(FormerIssuerSetting, "is only for an auth provider that finds the keys through the discovery document of the issuer, such as oidc-auth")
+	case !authn.IsIssuer(former.Issuer):
+		return authn.Former{}, false, settingError(FormerIssuerSetting, "is not an HTTPS URL with no user, query or fragment")
+	case former.Issuer == issuer:
+		return authn.Former{}, false, settingError(FormerIssuerSetting, "is the issuer of the service: give the issuer before the move, or remove the setting")
+	case known == authn.KnownAs{}:
+		return authn.Former{}, false, settingError(FormerIssuerSetting, "needs "+KnownAsSetting+" and "+KnownAsForSetting+", so that a person has one ID at the two issuers")
+	}
+	var err error
+	switch former.Until, err = time.Parse(time.RFC3339, values[2]); {
+	case err != nil:
+		return authn.Former{}, false, settingError(FormerUntilSetting, "is not a time of RFC 3339, such as 2027-03-01T00:00:00Z")
+	case former.Until.After(now.Add(authn.MaxFormer)):
+		return authn.Former{}, false, settingError(FormerUntilSetting, "is more than 90 days ahead: give an earlier time")
+	}
+	return former, !now.Before(former.Until), nil
 }
 
 // required gives the value of the setting name, or an error that names it when it is empty.

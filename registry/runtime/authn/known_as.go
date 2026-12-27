@@ -33,6 +33,10 @@ func PersonIssuer(issuer string, known KnownAs) (string, error) {
 	return known.Issuer, nil
 }
 
+// IsIssuer reports whether the text has the form of an issuer that New takes, for a caller that names the setting at
+// fault (ST-SUP-RP13-LC05).
+func IsIssuer(text string) bool { return issuerURL(text) }
+
 // issuerURL reports whether the text has the form of an issuer: an HTTPS URL with a host and no user, query or
 // fragment, which is the same text after TrimSpace and holds no control character (ST-SUP-RP13-LC05).
 func issuerURL(text string) bool {

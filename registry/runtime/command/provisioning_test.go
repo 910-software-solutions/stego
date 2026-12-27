@@ -628,7 +628,9 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 		}
 	})
 	t.Run("ST-SUP-RC27-OC13-T05 An admin of the issuer and of the known-as issuer gets one tuple with the known-as issuer", func(t *testing.T) {
-		const present, first = "https://idm.example/client/2", "https://idm.example/client/1"
+		const present, first, former = "https://idm.example/client/2", "https://idm.example/client/1", "https://idm.example/client/before"
+		// The verifier accepts the former issuer until its end time.
+		accepts := true
 		e := newEnv(t)
 		migration, err := tenant.Migration("public", e.roles[0])
 		if err != nil {
@@ -637,7 +639,8 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 		e.exec(migration)
 		rt := e.runtime(func(c *Config) { c.Entities = nil })
 		handler, err := ServeTenant(rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision", Schema: "public",
-			SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{present, first}, PersonIssuer: first})
+			SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{present, first}, PersonIssuer: first,
+			Accepts: func(issuer string) bool { return accepts && issuer == former }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -671,7 +674,7 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 		}
 		// The caller's own issuer is the present one, so an admin with no issuer is a person of it too.
 		for tenantID, admin := range map[string]string{"org-none": `{"subject":"alice"}`, "org-present": `{"subject":"alice","issuer":"` + present + `"}`,
-			"org-first": `{"subject":"alice","issuer":"` + first + `"}`} {
+			"org-first": `{"subject":"alice","issuer":"` + first + `"}`, "org-former": `{"subject":"alice","issuer":"` + former + `"}`} {
 			if got := send(tenantID, admin); got != http.StatusCreated {
 				t.Fatalf("the provision of %s answered %d, want 201", tenantID, got)
 			}
@@ -684,7 +687,9 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 				t.Errorf("the provision of %s staged the subjects %s, want %s alone", tenantID, subject, alice)
 			}
 		}
+		accepts = false
 		for name, admins := range map[string]string{
+			"a former issuer after its end":   `{"subject":"alice","issuer":"` + former + `"}`,
 			"an issuer that is neither":       `{"subject":"alice","issuer":"https://idm.example/client/3"}`,
 			"one person by the two issuers":   `{"subject":"alice","issuer":"` + present + `"},{"subject":"alice","issuer":"` + first + `"}`,
 			"the known-as issuer with a / on": `{"subject":"alice","issuer":"` + first + `/"}`,

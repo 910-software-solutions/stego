@@ -31,6 +31,7 @@ const (
 	StageChargesPool     = "runtime.database.charges"
 	StageSpiceDB         = "runtime.spicedb"
 	StageKeySet          = "runtime.authn"
+	StageFormerKeySet    = "runtime.authn.former"
 	// StageDiscovery and StageKeyDocument are the loads of the key set, which run in its stage StageKeySet.
 	StageDiscovery   = "runtime.authn." + authn.LoadDiscovery
 	StageKeyDocument = "runtime.authn." + authn.LoadKeyDocument

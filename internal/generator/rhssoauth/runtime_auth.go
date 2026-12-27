@@ -78,7 +78,14 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	if err != nil {
 		return gen.RuntimeAuth{}, err
 	}
+	var former [3]string
+	for i, key := range []string{"former_issuer", "former_audience", "former_until"} {
+		if former[i], err = text(key); err != nil {
+			return gen.RuntimeAuth{}, err
+		}
+	}
 	auth, err := oidcauth.Configure(component, oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile, KnownAs: knownAs, KnownAsFor: knownAsFor,
+		FormerIssuer: former[0], FormerAudience: former[1], FormerUntil: former[2],
 		SubjectClaim: SubjectClaim, Algorithms: []string{Algorithm}})
 	if err != nil {
 		return gen.RuntimeAuth{}, err

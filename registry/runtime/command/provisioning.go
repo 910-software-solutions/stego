@@ -102,7 +102,10 @@ type TenantSpec struct {
 	// Provision refuses an admin whose issuer is not one of them, so no grant waits for a person whom no trusted issuer
 	// can name (ST-SUP-RC27-OC13, security review of PR #414, L1). With an admin relation, it holds at least one issuer.
 	TrustedIssuers []string
-	// PersonIssuer is the person issuer of the persons of each of TrustedIssuers (authn.PersonIssuer), which the tuple
+	// Accepts tells whether the verifier accepts the tokens of an issuer now, such as a former issuer before its end
+	// time (ST-SUP-RP13-LC26); a Provision takes an admin of it as of one of TrustedIssuers. Nil: no other issuer.
+	Accepts func(issuer string) bool
+	// PersonIssuer is the person issuer of the persons of each of these issuers (authn.PersonIssuer), which the tuple
 	// of an admin holds in place of the issuer that names them, so the grant reaches the person that the verifier maps
 	// from their token (ST-SUP-RP13-LC25). Empty: the issuer that names the admin.
 	PersonIssuer string
@@ -165,7 +168,8 @@ func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer strin
 		if issuer == "" {
 			issuer = callerIssuer
 		}
-		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
+		if !adminPart(admin.Subject) || !adminPart(issuer) ||
+			!slices.Contains(s.TrustedIssuers, issuer) && (s.Accepts == nil || !s.Accepts(issuer)) {
 			return nil, errAdmins
 		}
 		if s.PersonIssuer != "" {

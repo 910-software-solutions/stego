@@ -115,6 +115,9 @@ type runtimeWiringData struct {
 	// KnownAs is the stated issuer that the persons keep in their IDs, and KnownAsFor the present issuer that it is
 	// stated for (ST-SUP-RP13-LC25); empty, the wiring states none.
 	KnownAs, KnownAsFor string
+	// FormerIssuer, FormerAudience and FormerUntil are the stated former issuer, its audience and its end time
+	// (ST-SUP-RP13-LC26); empty, the wiring states none.
+	FormerIssuer, FormerAudience, FormerUntil string
 	// Discovery, CAFile, SubjectClaim and Algorithms are the settings of an auth provider that the verifier serves
 	// through the discovery document of its issuer, such as oidc-auth (ST-SUP-RC37). Algorithms is also the setting
 	// algorithms of jwt-auth when it is not RS256 alone; empty, the wiring states none (ST-SUP-RC11-OC34).
@@ -632,6 +635,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms
 			data.AcceptIDToken = auth.AcceptIDToken
 			data.KnownAs, data.KnownAsFor = auth.KnownAs, auth.KnownAsFor
+			data.FormerIssuer, data.FormerAudience, data.FormerUntil = auth.FormerIssuer, auth.FormerAudience, auth.FormerUntil
 			continue
 		}
 		if name != jwtAuthComponent {

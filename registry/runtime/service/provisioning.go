@@ -176,6 +176,8 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		spec.TrustedIssuers, spec.PersonIssuer = []string{svc.issuer}, svc.person
 		if svc.person != svc.issuer {
 			spec.TrustedIssuers = append(spec.TrustedIssuers, svc.person)
+			// The former issuer names them too, until its end time (ST-SUP-RP13-LC26).
+			spec.Accepts = svc.verifier.Accepts
 		}
 	}
 	if tp.provision, err = command.ServeTenant(rt, spec); err != nil {

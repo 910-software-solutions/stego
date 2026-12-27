@@ -917,6 +917,10 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"ca_file":       {nil, "/etc/beta/ca.pem"},
 		"known_as":      {nil, "https://first.example.org/realms/tickets"},
 		"known_as_for":  {nil, "https://beta.example.org/realms/tickets"},
+		// The former issuer needs the known-as issuer.
+		"former_issuer":   {nil, "https://first.example.org/realms/tickets"},
+		"former_audience": {nil, "tickets-before"},
+		"former_until":    {nil, "2027-03-01T00:00:00Z"},
 	}},
 	"rh-sso-auth": {settings: map[string][2]any{
 		"issuer":        {"https://alpha.example.com/auth/realms/orders", "https://beta.example.org/auth/realms/tickets"},
@@ -926,6 +930,7 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"public_paths":  {[]any{"/healthcheck"}, []any{"/healthz", "/metrics"}},
 		"known_as":      {nil, nil},
 		"known_as_for":  {nil, nil},
+		"former_issuer": {nil, nil}, "former_audience": {nil, nil}, "former_until": {nil, nil},
 	}},
 	"command": {
 		settings: map[string][2]any{"proto_files": {

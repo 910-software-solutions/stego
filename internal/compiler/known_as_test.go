@@ -72,4 +72,54 @@ func TestKnownAsWiring(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("ST-SUP-RP13-LC26-T09 The runtime wiring passes the declared former issuer, states none without it, and refuses a wrong one", func(t *testing.T) {
+		const until = "2027-03-01T00:00:00Z"
+		moved := func(change map[string]any) map[string]any {
+			settings := map[string]any{"issuer": second, "known_as": first, "known_as_for": second, "former_issuer": first, "former_audience": "before", "former_until": until}
+			for key, value := range change {
+				settings[key] = value
+				if value == nil {
+					delete(settings, key)
+				}
+			}
+			return settings
+		}
+		for _, provider := range []string{"oidc-auth", "rh-sso-auth"} {
+			data, err := declare(provider, moved(nil))
+			if err != nil {
+				t.Fatalf("%s refuses the former issuer: %v", provider, err)
+			}
+			source, err := renderRuntimeWiring(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(source), `FormerIssuer: "`+first+`", FormerAudience: "before", FormerUntil: "`+until+`"`) {
+				t.Errorf("the runtime wiring of %s does not pass the former issuer:\n%s", provider, source)
+			}
+			if data, err = declare(provider, map[string]any{"issuer": second}); err != nil {
+				t.Fatal(err)
+			}
+			if source, err = renderRuntimeWiring(data); err != nil || strings.Contains(string(source), "Former") {
+				t.Errorf("the runtime wiring of %s with no former issuer states one, or %v", provider, err)
+			}
+			for name, c := range map[string]struct {
+				change  map[string]any
+				setting string
+			}{
+				"no end time":                    {map[string]any{"former_until": nil}, "former_until"},
+				"a date with no time":            {map[string]any{"former_until": "2027-03-01"}, "former_until"},
+				"an end time alone":              {map[string]any{"former_issuer": nil}, "former_issuer"},
+				"the present issuer":             {map[string]any{"former_issuer": second}, "former_issuer"},
+				"an http former issuer":          {map[string]any{"former_issuer": "http://idm.example/first"}, "former_issuer"},
+				"no known_as":                    {map[string]any{"known_as": nil, "known_as_for": nil}, "former_issuer"},
+				"an audience with a space first": {map[string]any{"former_audience": " before"}, "former_audience"},
+			} {
+				var fault *gen.InputFault
+				if _, err := declare(provider, moved(c.change)); !errors.As(err, &fault) || fault.Setting != c.setting || fault.Component != provider {
+					t.Errorf("%s with %s gave %v, want a refusal of %s", provider, name, err, c.setting)
+				}
+			}
+		}
+	})
 }

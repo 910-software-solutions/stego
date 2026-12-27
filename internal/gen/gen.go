@@ -91,6 +91,9 @@ type RuntimeAuth struct {
 	// KnownAsFor the present issuer that it is stated for, or both empty
 	// (ST-SUP-RP13-LC25).
 	KnownAs, KnownAsFor string
+	// FormerIssuer is the stated former issuer, with its audience and its end
+	// time in RFC 3339, or all empty (ST-SUP-RP13-LC26).
+	FormerIssuer, FormerAudience, FormerUntil string
 }
 
 // RuntimeAuthProvider is an auth provider that the verifier of the runtime

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -28,8 +29,8 @@ import (
 const (
 	// OperatorsSetting is a JSON list of 1 to MaxGrantPersons persons, such as [{"subject": "ann"}]: subject is the sub
 	// claim of the person, and issuer the issuer of their tokens, which is the issuer of the service when it is left
-	// out. The grant holds the person issuer, so the present issuer and the known-as issuer name the same person
-	// (ST-SUP-RP13-LC25).
+	// out. The grant holds the person issuer, so the present issuer, the known-as issuer and the former
+	// issuer name the same person (ST-SUP-RP13-LC25, LC26).
 	OperatorsSetting     = "STEGO_PROVISIONING_OPERATORS"
 	OperatorsFileSetting = "STEGO_PROVISIONING_OPERATORS_FILE"
 	// OpenersSetting is OpenersNone, OpenersEveryone or a list of the form of OperatorsSetting.
@@ -196,6 +197,10 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 	if err != nil {
 		return nil, err
 	}
+	former, _, err := readFormer(stated, issuer, stated.Audience, known, time.Now())
+	if err != nil {
+		return nil, ofComponent(cmp.Or(issuerErr, err), stated)
+	}
 	subjects := make([]authz.Subject, 0, len(persons))
 	seen := make(map[authz.Subject]bool, len(persons))
 	for i, person := range persons {
@@ -212,7 +217,7 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 		case !grantPart(person.Subject) || !grantPart(person.Issuer):
 			return nil, settingError(name, fmt.Sprintf("has no valid subject or issuer at %s: each is text of 1 to %d bytes with no control character", at, maxGrantPart))
 		}
-		if person.Issuer == issuer {
+		if person.Issuer == issuer || person.Issuer == former.Issuer {
 			person.Issuer = personIssuer
 		}
 		subject, err := authz.PersonSubject(subjectType, person.Issuer, person.Subject)

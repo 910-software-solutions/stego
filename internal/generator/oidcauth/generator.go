@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -43,6 +44,9 @@ type Config struct {
 	// KnownAs and KnownAsFor are the settings known_as and known_as_for: the first issuer of the service, whose persons
 	// keep their IDs, and the present issuer that this is stated for (ST-SUP-RP13-LC25).
 	KnownAs, KnownAsFor string
+	// FormerIssuer, FormerAudience and FormerUntil are the settings former_issuer, former_audience and former_until: a
+	// former issuer that the service accepts until a time of RFC 3339 (ST-SUP-RP13-LC26).
+	FormerIssuer, FormerAudience, FormerUntil string
 	// AcceptIDToken is the setting accept_id_token: true opts the verifier in to an ID token as the bearer, for a
 	// web client and an API that share one client ID at a provider with no JWT access token (ST-SUP-Q218).
 	AcceptIDToken bool
@@ -65,7 +69,8 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	}
 	c := Config{FromDeployment: true}
 	for key, target := range map[string]*string{"issuer": &c.Issuer, "audience": &c.Audience, "header": &c.Header,
-		"roles_claim": &c.RoleClaim, "subject_claim": &c.SubjectClaim, "ca_file": &c.CAFile, "known_as": &c.KnownAs, "known_as_for": &c.KnownAsFor} {
+		"roles_claim": &c.RoleClaim, "subject_claim": &c.SubjectClaim, "ca_file": &c.CAFile, "known_as": &c.KnownAs, "known_as_for": &c.KnownAsFor,
+		"former_issuer": &c.FormerIssuer, "former_audience": &c.FormerAudience, "former_until": &c.FormerUntil} {
 		value, err := text(ctx.ComponentConfig, key)
 		if err != nil {
 			return gen.RuntimeAuth{}, err
@@ -132,6 +137,9 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 	if err := CheckKnownAs(component, c.Issuer, c.KnownAs, c.KnownAsFor); err != nil {
 		return gen.RuntimeAuth{}, err
 	}
+	if err := checkFormer(component, c); err != nil {
+		return gen.RuntimeAuth{}, err
+	}
 	algorithms := slices.Clone(c.Algorithms)
 	if len(algorithms) == 0 {
 		algorithms = []string{"RS256"}
@@ -171,7 +179,35 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 	}
 	return gen.RuntimeAuth{Issuer: c.Issuer, Audience: c.Audience, Header: c.Header, RoleClaim: c.RoleClaim,
 		SubjectClaim: c.SubjectClaim, CAFile: c.CAFile, Algorithms: algorithms, AcceptIDToken: c.AcceptIDToken,
-		KnownAs: c.KnownAs, KnownAsFor: c.KnownAsFor}, nil
+		KnownAs: c.KnownAs, KnownAsFor: c.KnownAsFor, FormerIssuer: c.FormerIssuer, FormerAudience: c.FormerAudience, FormerUntil: c.FormerUntil}, nil
+}
+
+// checkFormer checks the settings of the former issuer (ST-SUP-RP13-LC26): the issuer and the end time together, beside
+// a known_as when the declaration states the issuer, an issuer of the right form that is not the present one, and a time
+// of RFC 3339. The running service compares the end time with its clock: a generation gives the same code on each day.
+func checkFormer(component string, c Config) error {
+	refuse := func(setting, problem string) error {
+		return SettingFault(component, setting, "the setting %s %s of %s", setting, problem, component)
+	}
+	if c.FormerIssuer == "" && c.FormerAudience == "" && c.FormerUntil == "" {
+		return nil
+	}
+	_, err := time.Parse(time.RFC3339, c.FormerUntil)
+	switch {
+	case c.FormerIssuer == "":
+		return refuse("former_issuer", "must be stated with former_until: it is the issuer before the move;")
+	case !issuerURL(c.FormerIssuer):
+		return refuse("former_issuer", "must be the HTTPS URL of the issuer before the move, with no user, query or fragment;")
+	case c.FormerIssuer == c.Issuer:
+		return refuse("former_issuer", "must not be the issuer: state the issuer before the move;")
+	case c.Issuer != "" && c.KnownAs == "":
+		return refuse("former_issuer", "needs known_as and known_as_for, so that a person has one ID at the two issuers;")
+	case c.FormerAudience != "" && (!clean(c.FormerAudience) || strings.TrimSpace(c.FormerAudience) != c.FormerAudience):
+		return refuse("former_audience", "must be the audience that each token of the former issuer names;")
+	case err != nil:
+		return refuse("former_until", "must be a time of RFC 3339, such as 2027-03-01T00:00:00Z;")
+	}
+	return nil
 }
 
 // CheckKnownAs checks the settings known_as and known_as_for of a component, which state that the persons of the

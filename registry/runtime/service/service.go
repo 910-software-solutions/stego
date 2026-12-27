@@ -197,8 +197,9 @@ type Service struct {
 	pool, auditDB *sql.DB
 	// chargeDB is the small pool of the charges of checks of counted values (ST-SUP-RP10-LC54).
 	chargeDB *sql.DB
-	keys     *authn.KeySet
-	verifier *authn.Verifier
+	// formerKeys is the key set of the former issuer, or nil (ST-SUP-RP13-LC26).
+	keys, formerKeys *authn.KeySet
+	verifier         *authn.Verifier
 	// issuer is the issuer whose tokens the verifier accepts, one of the two that may name an admin of Provision
 	// (ST-SUP-RC27-OC13).
 	issuer string
@@ -226,6 +227,13 @@ type Service struct {
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
 }
+
+// FormerRefusedEvent and FormerEndedEvent are the event names of the one line of a start whose former issuer gives no
+// key set, and of one whose former issuer has an end time that is past (ST-SUP-RP13-LC26). No line holds a URL.
+const (
+	FormerRefusedEvent = "service.authn.former_issuer_refused"
+	FormerEndedEvent   = "service.authn.former_issuer_ended"
+)
 
 // verifierSettings are the settings of the verifier of the service: the issuer, its known-as issuer, the audience, the algorithms, the
 // subject claim, the header, the role claim and the opt-in to an ID token of the settings, the tenant claim and the
@@ -288,6 +296,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*authn.KeySet, error) { return authn.NewKeySet(ctx, keys) },
 		func(keys *authn.KeySet) { keys.Stop() })
 	running = append(running, keysLoad)
+	var formerLoad *step[*authn.KeySet]
+	if s.Former.Issuer != "" && !s.FormerEnded {
+		former := authn.KeySource{Issuer: s.Former.Issuer, CAFile: s.CAFile}
+		formerLoad = runStep(ctx, stages, StageFormerKeySet, func(ctx context.Context) (*authn.KeySet, error) { return authn.NewKeySet(ctx, former) },
+			func(keys *authn.KeySet) { keys.Stop() })
+		running = append(running, formerLoad)
+	}
 	stage := stages.begin(StageMainPool)
 	if svc.pool, err = pgconn.Open(ctx, pools); err != nil {
 		return nil, &databaseError{err: err}
@@ -394,8 +409,22 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
+	if formerLoad != nil {
+		// A former issuer that does not answer stops no start: the service of the issuer goes on (ST-SUP-RP13-LC26).
+		var refused error
+		if svc.formerKeys, refused = formerLoad.take(ctx); refused != nil {
+			svc.formerKeys = nil
+			slog.WarnContext(ctx, "service: the documents of the former issuer cannot be loaded, so its tokens are refused until the process starts again",
+				otel.SlogEventKey, FormerRefusedEvent)
+		}
+	} else if s.FormerEnded {
+		slog.WarnContext(ctx, "service: the end time of the former issuer is past, so its tokens are refused; remove its settings", otel.SlogEventKey, FormerEndedEvent)
+	}
+	trusted := verifierSettings(s, p, svc.keys)
+	trusted.Former = s.Former
+	trusted.Former.Keys = svc.formerKeys
 	svc.subjectClaim = s.SubjectClaim
-	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
+	if svc.verifier, err = authn.New(trusted); err != nil {
 		return nil, err
 	}
 	config := command.Config{DB: svc.pool, AuditDB: svc.auditDB, ChargeDB: svc.chargeDB, Authz: svc.authz, Audit: svc.writer, SchemaSteps: p.SchemaSteps,
@@ -1286,8 +1315,10 @@ func (svc *Service) Close() error {
 	if svc.verifier != nil {
 		svc.verifier.Stop()
 	}
-	if svc.keys != nil {
-		svc.keys.Stop()
+	for _, keys := range []*authn.KeySet{svc.keys, svc.formerKeys} {
+		if keys != nil {
+			keys.Stop()
+		}
 	}
 	if svc.spice != nil {
 		errs = append(errs, svc.spice.Close())

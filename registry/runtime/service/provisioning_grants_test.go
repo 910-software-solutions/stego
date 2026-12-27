@@ -29,6 +29,8 @@ type grantsFixture struct {
 	spice    SpiceDB
 	conn     *grpc.ClientConn
 	declared Parts
+	// auth is the auth provider of the declaration; the zero value is jwt-auth with nothing stated.
+	auth Auth
 }
 
 func newGrantsFixture(t *testing.T) *grantsFixture {
@@ -63,7 +65,7 @@ func newGrantsFixture(t *testing.T) *grantsFixture {
 
 // job runs the migration job as the generated code does, with the settings of the environment.
 func (g *grantsFixture) job() error {
-	grants, err := ReadProvisioningGrants(Auth{}, g.declared)
+	grants, err := ReadProvisioningGrants(g.auth, g.declared)
 	if err != nil {
 		return &StepError{Step: StepSettings, Err: err}
 	}
@@ -212,10 +214,16 @@ func TestProvisioningGrants(t *testing.T) {
 		t.Setenv(IssuerSetting, next)
 		t.Setenv(KnownAsSetting, issuer)
 		t.Setenv(KnownAsForSetting, next)
+		// A second move: the issuer between the two is the former one, whose end time is past.
+		g.auth = Auth{Discovery: true, Component: "oidc-auth"}
+		defer func() { g.auth = Auth{} }()
+		t.Setenv(FormerIssuerSetting, "https://between.example")
+		t.Setenv(FormerUntilSetting, "2026-01-01T00:00:00Z")
 		for title, list := range map[string]string{
 			"no issuer":          `[{"subject": "ann"}]`,
 			"the present issuer": `[{"subject": "ann", "issuer": "https://next.example"}]`,
 			"the first issuer":   `[{"subject": "ann", "issuer": "https://issuer.example"}]`,
+			"the former issuer":  `[{"subject": "ann", "issuer": "https://between.example"}]`,
 		} {
 			t.Setenv(OperatorsSetting, list)
 			text := logged(func() { g.migrate(t) })

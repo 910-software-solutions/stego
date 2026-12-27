@@ -383,6 +383,10 @@ func TestOIDCService(t *testing.T) {
 			if strings.HasPrefix(name, "internal/auth/") {
 				t.Errorf("oidc-auth emitted the file %s", name)
 			}
+			// The two routes of the public document that names the provider are no key source (ST-SUP-RP14-LC16).
+			for _, route := range []string{"", "/"} {
+				text = strings.Replace(text, `topMux.Handle("GET /.well-known/oauth-protected-resource`+route+`", service.SignIn())`, "", 1)
+			}
 			for _, own := range []string{`"crypto/rsa"`, `"crypto/ecdsa"`, "NewKeySet", "ParseKeys", "jwks", ".well-known", "golang-jwt"} {
 				if strings.Contains(text, own) {
 					t.Errorf("the generated file %s holds %s: a verifier, key set or key source of the service's own", name, own)
@@ -448,5 +452,6 @@ func TestOIDCService(t *testing.T) {
 	}
 	binary = move.build()
 	move.checkRuns(binary, formMove, "/realms/shop", endpoint, key,
-		"ST-SUP-RP13-LC25-T06 A person whose provider moved reads and changes their own rows as before, and a stranger does not")
+		"ST-SUP-RP13-LC25-T06 A person whose provider moved reads and changes their own rows as before, and a stranger does not",
+		"ST-SUP-RP13-LC26-T08 In the days of a move a person reads their rows with a token of each address, and the running service refuses the former one at its end time")
 }

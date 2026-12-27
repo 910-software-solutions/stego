@@ -29,6 +29,18 @@ config:
   known_as_for:
     type: string
     optional: true
+  # The issuer before the move, whose tokens the service accepts until former_until, a time of RFC 3339 in quotes and at
+  # most 90 days after a start; it needs known_as. former_audience is the audience of its tokens, when it is another
+  # (ST-SUP-RP13-LC26, ST-SUP-Q313).
+  former_issuer:
+    type: string
+    optional: true
+  former_audience:
+    type: string
+    optional: true
+  former_until:
+    type: string
+    optional: true
   jwk_ca_file:
     type: string
     optional: true
@@ -142,6 +154,27 @@ environment:
     description: "The present issuer, for which STEGO_AUTHN_KNOWN_AS is stated. It must be equal to the issuer, so state it again after each change of the issuer."
     secret: false
     example: "https://sso.example.com/realms/main"
+  - name: STEGO_AUTHN_FORMER_ISSUER
+    type: url
+    required: false
+    default: "{settings.former_issuer}"
+    description: "The issuer before a move, whose tokens the service accepts until STEGO_AUTHN_FORMER_UNTIL. It needs STEGO_AUTHN_KNOWN_AS, and never name an issuer whose domain you give up."
+    secret: false
+    example: "https://sso.example.com/realms/first"
+  - name: STEGO_AUTHN_FORMER_AUDIENCE
+    type: string
+    required: false
+    default: "{settings.former_audience}"
+    description: "The audience that each token of STEGO_AUTHN_FORMER_ISSUER must name. When it has no value, the verifier uses the audience of the service."
+    secret: false
+    example: "my-service"
+  - name: STEGO_AUTHN_FORMER_UNTIL
+    type: string
+    required: false
+    default: "{settings.former_until}"
+    description: "The time in RFC 3339 from which the tokens of STEGO_AUTHN_FORMER_ISSUER are refused, with no restart. It is at most 90 days after the start of the service."
+    secret: false
+    example: "2027-03-01T00:00:00Z"
   - name: STEGO_AUTHN_REPLACES
     type: url
     required: false
