@@ -1803,6 +1803,21 @@ When the field that the reference is held within is optional, the database
 also holds a CHECK: a row that sets the reference and leaves that field empty
 gives 400 `invalid` with the field of the reference.
 
+### A limit on the rows of one parent
+
+`at_most` on a reference states the most rows that can name one row through it
+(ST-DECL-INV127), from 1 to 10,000. For at most 20 photos of one album, the
+reference is `album_id: {relation: album, permission: edit, at_most: 20}`.
+
+A create, and an update that changes the reference, counts the rows under a lock
+of that parent, so requests at the same time cannot pass the limit together
+(ST-SUP-RP10-LC65). The refusal is 409 with the code `reference.full`, the field
+and the limit. Requests for one parent wait for each other; those for another
+parent do not. The count needs an index that starts with the reference, and
+checking warns when there is none. Rows that are there when a release brings or
+lowers the limit stay. A lock is of one database, so SQL that a person writes by
+hand does not follow the limit.
+
 ### A failed statement
 
 When a statement of a command, a worker or a consumer fails and the failure is

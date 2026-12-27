@@ -7,6 +7,10 @@ with its row. This guide is for the author of a service and for its operator.
 The example that the tests run is in
 `internal/compiler/testdata/files/project`.
 
+For many or large files, a bucket of object storage can hold them, and a scanner
+can check them (see [Files in object storage, and a malware
+scan](object-storage.md)).
+
 A service that declares no file field gets no table, route, job, setting or
 permission of files.
 
@@ -36,7 +40,7 @@ collections:
 
 | Setting | Value |
 |---|---|
-| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB. With no value, 10 MiB |
+| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 100 MiB with [object storage](object-storage.md). With no value, 10 MiB |
 | `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
 | `sensitivity` | `pii` with no value, because a file can show a person. `public` says that the file is no personal data. It does not open the file to all: the permission decides each download in both cases |
@@ -62,7 +66,7 @@ With `any`, the service takes each file. It keeps the type that the first bytes
 show when STEGO knows it, and `application/octet-stream` for each other file. It
 never keeps the type that the client states. So a person can store a harmful
 file, and another person can download it. `stego validate` gives a warning for
-such a field. No browser opens a download as a page (see
+such a field that declares no [scan](object-storage.md). No browser opens a download as a page (see
 [Download](#download)).
 
 ## Upload and download
@@ -228,7 +232,8 @@ out of the reach of STEGO.
   contract, with the SQLSTATE 23001 at the stage `migrate.tables`. Delete the rows
   with the release before, and run the Job again. The contract step removes the
   uploads that did not end and the files of deleted rows, and gives their space
-  back.
+  back. The last file field of a service with object storage has [one more
+  condition](object-storage.md#change-the-storage).
 - **Rename, retype and seal:** a file field takes none of these schema changes. Each
   of them makes a new column, and the value of a file field only points to bytes that
   are sealed already. Add another field and drop the old one.
