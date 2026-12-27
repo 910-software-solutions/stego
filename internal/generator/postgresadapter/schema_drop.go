@@ -202,7 +202,8 @@ func dropExpandSQL(ctx gen.Context, position int, before, after []tableModel, ch
 			sql = fmt.Sprintf("ALTER TABLE %s %s;\nCOMMENT ON COLUMN %s.%s IS %s;\n", table, strings.Join(parts, ", "), table, sqlIdentifier(k.name), sqlString(comment))
 		}
 	}
-	return filesLeftSQL(ctx, change, false) + sql + fmt.Sprintf(releasesText, sqlIdentifier(runtime)), nil
+	left, err := filesLeftSQL(ctx, change, false)
+	return left + sql + fmt.Sprintf(releasesText, sqlIdentifier(runtime)), err
 }
 
 // filesLeftSQL gives the statement that refuses a step of a drop while a file is left of the dropped field, or of a
@@ -211,29 +212,57 @@ func dropExpandSQL(ctx gen.Context, position int, before, after []tableModel, ch
 // list under the tenant setting of that tenant, as purgeCountsSQL does. The error is SQLSTATE 23001, which no other
 // statement of a migration gives, and names the field and no value of a row. At the contract step (last) it first
 // deletes what no row can hold any more: an upload that did not end, and a file whose row the new release deleted
-// after a pod of the release before stored it. A file that has bytes in another store than the database stays, and
-// refuses the step.
-func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string {
+// after a pod of the release before stored it. While the service has another file field, it does so for a
+// file with its bytes there too: it marks the name of the object, and the job that owns the bucket removes the bytes
+// and then the name (files.Mover). When the last such field goes, no job runs any more, so each step refuses while a
+// name of an object is left, and the message says how the release before empties the bucket.
+func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) (string, error) {
 	name, where := change.Entity, "f.tenant_id = t AND f.entity_id = "+sqlString(change.Entity)
 	if change.Field != "" {
 		if dropped, reason := gen.DropDefinition(change.Definition); reason != "" || !dropped.Field.IsFile() {
-			return ""
+			return "", nil
 		}
 		name += "." + change.Field
 		where += " AND f.field_id = " + sqlString(change.Field)
 	} else if !slices.ContainsFunc(ctx.DroppedEntities, func(e types.Entity) bool {
 		return e.Name == change.Entity && slices.ContainsFunc(e.Fields, types.Field.IsFile)
 	}) {
-		return ""
+		return "", nil
 	}
 	table := "public." + sqlIdentifier(tableName(change.Entity))
+	// The shape after the step tells whether a file field is left, and not the declaration of today: the body of a step
+	// never changes in a later release (ST-SUP-RC01-OC51).
+	phase := "expand"
+	if last {
+		phase = "contract"
+	}
+	at := slices.IndexFunc(ctx.SchemaHistory, func(step types.SchemaStep) bool { return step.Change == change.ID && step.Phase == phase })
+	shaped, err := ctx.AtSchemaStep(at + 1)
+	if err != nil {
+		return "", err
+	}
+	files := slices.ContainsFunc(shaped.Entities, func(e types.Entity) bool { return slices.ContainsFunc(e.Fields, types.Field.IsFile) })
 	loop, held := "", where+" AND f.state <> 'staged'"
 	if last {
 		held = where
-		loop = "WITH gone AS (DELETE FROM stego_files.files f WHERE " + where + " AND f.store = 'database' AND (f.next_store IS NULL OR f.next_store = 'database') AND " +
-			"(f.state = 'staged' OR NOT EXISTS (SELECT 1 FROM " + table + " r WHERE r." + sqlIdentifier(tenantColumn(ctx)) + " = t AND r.id::text = f.row_id)) RETURNING f.id, f.bytes, f.emptied), " +
-			"pieces AS (DELETE FROM stego_files.chunks c USING gone WHERE c.tenant_id = t AND c.file_id = gone.id) " +
-			"UPDATE stego_files.usage u SET bytes = greatest(u.bytes - s.freed, 0) FROM (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint AS freed FROM gone) s WHERE u.tenant_id = t; "
+		gone := func(where, more string) string {
+			return "WITH gone AS (DELETE FROM stego_files.files f WHERE " + where + " AND " +
+				"(f.state = 'staged' OR NOT EXISTS (SELECT 1 FROM " + table + " r WHERE r." + sqlIdentifier(tenantColumn(ctx)) + " = t AND r.id::text = f.row_id)) RETURNING f.*), " +
+				"pieces AS (DELETE FROM stego_files.chunks c USING gone WHERE c.tenant_id = t AND c.file_id = gone.id)" + more +
+				" UPDATE stego_files.usage u SET bytes = greatest(u.bytes - s.freed, 0) FROM (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint AS freed FROM gone) s WHERE u.tenant_id = t; "
+		}
+		loop = gone(where+" AND f.store = 'database' AND (f.next_store IS NULL OR f.next_store = 'database')", "")
+		if files {
+			loop = "IF pg_catalog.to_regclass('stego_files.objects') IS NULL THEN " + loop + "ELSE " +
+				gone(where, ", objects AS (UPDATE stego_files.objects o SET dropped = true FROM gone WHERE (o.store = gone.store AND o.name = gone.object) OR (o.store = gone.next_store AND o.name = gone.next_object))") +
+				"END IF; "
+		}
+	}
+	left := ""
+	if !files {
+		left = "IF pg_catalog.to_regclass('stego_files.objects') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM stego_files.objects) THEN RAISE EXCEPTION USING ERRCODE = 'restrict_violation', MESSAGE = " +
+			sqlString("stego: the drop of "+name+" waits while object storage holds an object of the service, which no release after this one would remove; run the release before with STEGO_FILES_HOME=database until its bucket holds none") +
+			"; END IF; END IF; "
 	}
 	return "DO $files$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('stego_files.files') IS NULL OR pg_catalog.to_regclass('public.stego_tenants') IS NULL OR " +
 		"pg_catalog.to_regclass(" + sqlString(table) + ") IS NULL THEN RETURN; END IF; " +
@@ -241,7 +270,7 @@ func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string 
 		"PERFORM pg_catalog.set_config('app.tenant', t, true); " + loop +
 		"IF EXISTS (SELECT 1 FROM stego_files.files f WHERE " + held + ") THEN RAISE EXCEPTION USING ERRCODE = 'restrict_violation', MESSAGE = " +
 		sqlString("stego: the drop of "+name+" waits while a row holds a file of it; delete these rows with the release before, or keep the field") + "; END IF; " +
-		"END LOOP; PERFORM pg_catalog.set_config('app.tenant', '', true); END $files$;\n"
+		"END LOOP; PERFORM pg_catalog.set_config('app.tenant', '', true); " + left + "END $files$;\n", nil
 }
 
 // dropContractSQL gives the contract step of a drop (ST-SUP-RC01-OC47): before is the tables of the expand step, with
@@ -258,6 +287,10 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 	}
 	table := "public." + sqlIdentifier(name)
 	out := &contractStep{change: change.ID, table: table, schema: "public", tableName: name, drop: true}
+	gone, err := filesGone(ctx, change)
+	if err != nil {
+		return nil, err
+	}
 	if change.Field != "" {
 		next, okNext := findTable(after, name)
 		if !okNext {
@@ -270,7 +303,7 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 			return nil, fmt.Errorf("the table %s keeps the column %s after the contract of its drop", name, change.Field)
 		}
 		out.from = change.Field
-		out.statements = append(filesGone(ctx, change), contractStatement{sql: dropColumnSQL(table, old, change.Field), guard: true},
+		out.statements = append(gone, contractStatement{sql: dropColumnSQL(table, old, change.Field), guard: true},
 			contractStatement{sql: purgeCountsSQL("counter = " + sqlString(change.Entity+"."+change.Field))})
 		return out, nil
 	}
@@ -284,7 +317,7 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 			}
 		}
 	}
-	out.statements = filesGone(ctx, change)
+	out.statements = gone
 	for _, fk := range old.foreign {
 		out.statements = append(out.statements, contractStatement{sql: fmt.Sprintf("ALTER TABLE IF EXISTS %s DROP CONSTRAINT IF EXISTS %s", table, sqlIdentifier(fk.name)), guard: true})
 	}
@@ -297,12 +330,12 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 }
 
 // filesGone gives the first statement of the contract step of a drop of files (filesLeftSQL), or none.
-func filesGone(ctx gen.Context, change types.SchemaChange) []contractStatement {
-	sql := strings.TrimSuffix(filesLeftSQL(ctx, change, true), ";\n")
-	if sql == "" {
-		return nil
+func filesGone(ctx gen.Context, change types.SchemaChange) ([]contractStatement, error) {
+	sql, err := filesLeftSQL(ctx, change, true)
+	if sql == "" || err != nil {
+		return nil, err
 	}
-	return []contractStatement{{sql: sql, guard: true}}
+	return []contractStatement{{sql: strings.TrimSuffix(sql, ";\n"), guard: true}}, nil
 }
 
 // purgeCountsSQL gives the last statement of the contract step of a drop: it deletes the counts of wrong attempts

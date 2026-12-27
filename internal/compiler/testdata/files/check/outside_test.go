@@ -216,6 +216,81 @@ func TestFilesOutside(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RC01-OC47-T04 A drop of a file field leaves no object of it in the bucket, and the drop of the last one waits until the bucket is empty", func(t *testing.T) {
+		refused := func(what, release string) {
+			t.Helper()
+			output, err := s.next(os.Getenv(release))
+			if err == nil || !strings.Contains(output, `"stego.sqlstate":"23001"`) {
+				t.Fatalf("%s: the migration job gave %v, want a refusal with SQLSTATE 23001:\n%s", what, err, output)
+			}
+		}
+		passes := func(what, release string) {
+			t.Helper()
+			if output, err := s.next(os.Getenv(release)); err != nil {
+				t.Fatalf("%s: the migration job: %v\n%s", what, err, output)
+			}
+		}
+		names := func() int64 { return s.count(t, "SELECT count(*) FROM stego_files.objects") }
+		s.restart(t)
+		eventually(t, "the sound is not in the bucket", func() bool { return objects() == 1 && names() == 1 })
+
+		// A pod of the release before stored two files of documents while the expand ran, and the new release deleted
+		// their rows: one of them is in the bucket, and one on its way.
+		passes("the expand of the documents", "STEGO_FILES_DROP_BINARY")
+		s.stop()
+		used := s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'")
+		for i, columns := range []string{"store, object", "next_store, next_object, store"} {
+			name := fmt.Sprintf("files/%032x", i+1)
+			bucket.Put(name, objecttest.Object{Data: []byte("sealed")})
+			values := "store, '" + name + "'"
+			if i == 1 {
+				values += ", 'database'"
+			}
+			_, err := s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, entity_id, row_id, field_id, version, state, bytes, media_type, sha256, file_key, piece_bytes, ` + columns + `)
+				SELECT 't1', gen_random_uuid(), 'Document', gen_random_uuid()::text, 'content', 1, 'ready', 100, 'application/pdf', '00', '\x00', 262144, ` + values + ` FROM stego_files.files WHERE object IS NOT NULL LIMIT 1`)
+			must(t, err)
+			_, err = s.admin.Exec(`INSERT INTO stego_files.objects (name, store) SELECT $1, store FROM stego_files.objects LIMIT 1`, name)
+			must(t, err)
+		}
+		_, err := s.admin.Exec(`UPDATE stego_files.usage SET bytes = bytes + 200 WHERE tenant_id = 't1'`)
+		must(t, err)
+		passes("the contract of the documents", "STEGO_FILES_DROPPED_BINARY")
+		if n, now := s.count(t, "SELECT count(*) FROM stego_files.files WHERE entity_id = 'Document'"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 0 || now != used || names() != 3 {
+			t.Fatalf("after the contract %d files of the documents, %d used bytes and %d names are there, want none, %d and 3", n, now, names(), used)
+		}
+		s.binary = os.Getenv("STEGO_FILES_DROPPED_BINARY")
+		s.restart(t)
+		eventually(t, "an object of the dropped field is still in the bucket", func() bool { return objects() == 1 && names() == 1 })
+		if got := s.get(t, owner, clip+"/sound").want(t, "the download of the sound", http.StatusOK); !bytes.Equal(got.body, sound) {
+			t.Error("the sound of another field changed")
+		}
+
+		refused("a sound has its bytes in the bucket", "STEGO_FILES_LAST_BINARY")
+
+		// The last field: its files go with their rows, and then the bucket must be empty.
+		s.send(t, owner, http.MethodDelete, clip, nil).want(t, "the delete of the clip", http.StatusNoContent)
+		eventually(t, "the bucket is not empty", func() bool { return objects() == 0 && names() == 0 })
+		s.stop()
+		late := func() {
+			_, err := s.admin.Exec(`INSERT INTO stego_files.objects (name, store) SELECT 'files/late', store FROM stego_files.stores LIMIT 1`)
+			must(t, err)
+		}
+		clear := func() {
+			_, err := s.admin.Exec(`DELETE FROM stego_files.objects`)
+			must(t, err)
+		}
+		late()
+		refused("an object is left at expand", "STEGO_FILES_LAST_BINARY")
+		clear()
+		passes("the expand of the last field", "STEGO_FILES_LAST_BINARY")
+		late()
+		refused("an object is left at contract", "STEGO_FILES_NONE_BINARY")
+		clear()
+		passes("the contract of the last field", "STEGO_FILES_NONE_BINARY")
+		s.binary = os.Getenv("STEGO_FILES_NONE_BINARY")
+		s.restart(t)
+		s.get(t, owner, album).want(t, "a read of the service with no files", http.StatusOK)
+	})
 	if t.Failed() {
 		if dir := os.Getenv("STEGO_KEEP"); dir != "" {
 			_ = os.WriteFile(filepath.Join(dir, "service.log"), []byte(s.log.String()), 0o600)

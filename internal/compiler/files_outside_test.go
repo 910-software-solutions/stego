@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,60 @@ var filesOutsideChecks = []string{
 	"ST-SUP-RP31-LC04-T20 In a generated service the operator brings the files back to the database",
 	"ST-SUP-RC32-OC33-T01 In a generated service 20 creates at one time give an album its 5 clips and no more, and each other one is a 409 that names the field",
 	"ST-SUP-RP14-LC01-T05 A generated service with object storage does not start with a missing or a wrong setting of it, and names the setting",
+	"ST-SUP-RC01-OC47-T04 A drop of a file field leaves no object of it in the bucket, and the drop of the last one waits until the bucket is empty",
+}
+
+// filesOutsideReleases are the releases of the example service with object storage after its first one, in their order:
+// the file field of the documents goes, and then the one of the clips, which is the last one of the service. Each one has
+// the steps of the ones before it and one step more.
+var filesOutsideReleases = []struct{ env, change, phase string }{
+	{"STEGO_FILES_DROP_BINARY=", "document-content-drop", "expand"},
+	{"STEGO_FILES_DROPPED_BINARY=", "document-content-drop", "contract"},
+	{"STEGO_FILES_LAST_BINARY=", "clip-sound-drop", "expand"},
+	{"STEGO_FILES_NONE_BINARY=", "clip-sound-drop", "contract"},
+}
+
+// filesOutsideRelease gives the project of the release number i of filesOutsideReleases. A command that takes or makes a
+// file goes with the field.
+func filesOutsideRelease(t *testing.T, i int) *wiringProject {
+	t.Helper()
+	p := newFilesOutsideProject(t)
+	text := p.read("service.yaml")
+	cut := func(from, to, by string) {
+		t.Helper()
+		start := strings.Index(text, from)
+		end := strings.Index(text[max(start, 0):], to)
+		if start < 0 || end < 0 {
+			t.Fatalf("service.yaml has no %q before %q", from, to)
+		}
+		text = text[:start] + by + text[start+end:]
+	}
+	fill := func(name string) {
+		if err := os.RemoveAll(filepath.Join(p.dir, "fills", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes := "schema_changes:\n  - {id: document-content-drop, kind: drop, entity: Document, field: content, definition: \"file, after name\"}\n"
+	cut("  - name: add-cover-sheet\n", "  - name: empty-album\n", "")
+	fill("add-cover-sheet")
+	cut("      # No sensitivity:", "\ncollections:", "")
+	cut("upload: edit, delete: edit}\n    public_reasons: {create: a new document", "delete: edit}\n    public_reasons: {create: a new document", "")
+	if filesOutsideReleases[i].change == "clip-sound-drop" {
+		changes += "  - {id: clip-sound-drop, kind: drop, entity: Clip, field: sound, definition: \"file, after seconds\"}\n"
+		cut("  - name: add-clips\n", "  - name: empty-album\n", "")
+		fill("add-clips")
+		cut("      - name: sound\n", "  - name: Document\n", "\n")
+		cut("upload: edit, delete: edit}\n    public_reasons: {create: a new clip", "delete: edit}\n    public_reasons: {create: a new clip", "")
+		cut("files: {tenant_bytes", "\nentities:", "")
+	}
+	history := "schema_history:\n"
+	for _, r := range filesOutsideReleases[:i+1] {
+		history += "  - {change: " + r.change + ", phase: " + r.phase + "}\n"
+	}
+	p.write("service.yaml", text+"\n"+changes+history)
+	p.useLocalRuntime()
+	p.mustQualifyFills()
+	return p
 }
 
 // TestFilesOutsideService generates the example service with object storage and a scan, builds it, and runs its check
@@ -62,18 +117,36 @@ func TestFilesOutsideService(t *testing.T) {
 		}
 		p.write("out/filescheck/"+to, string(data))
 	}
+	// The next releases are built beside the first one, one after the other, because they share most packages.
+	var next []string
+	projects := map[string]*wiringProject{}
+	for i, r := range filesOutsideReleases {
+		projects[r.env] = filesOutsideRelease(t, i)
+		next = append(next, r.env+filepath.Join(projects[r.env].dir, "bin", "service"))
+	}
+	built := buildBeside(t, func() error {
+		for _, r := range filesOutsideReleases {
+			if err := projects[r.env].release(filepath.Join(projects[r.env].dir, "bin", "service")); err != nil {
+				return fmt.Errorf("the release %s of %s: %w", r.phase, r.change, err)
+			}
+		}
+		return nil
+	})
 	p.goCommand("mod", "tidy")
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
+	if err := built(); err != nil {
+		t.Fatal(err)
+	}
 	if dir := os.Getenv("STEGO_KEEP"); dir != "" {
 		_ = os.CopyFS(dir, os.DirFS(p.dir))
 	}
 	endpoint, key := startWiringSpiceDB(t)
 	run := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout=480s", "-v", "-run", "^TestFilesOutside$", "./out/filescheck")
 	run.Dir = p.dir
-	run.Env = localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
-		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary)
+	run.Env = append(localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
+		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary), next...)
 	output, err := run.CombinedOutput()
 	if err != nil {
 		t.Errorf("the check of the generated service: %v\n%s", err, output)
