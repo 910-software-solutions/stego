@@ -51,7 +51,7 @@ func TestFileStoreSettings(t *testing.T) {
 		if len(s.stores) != 1 || !strings.HasPrefix(name, "b-photos-") || s.to() != name || s.above != files.MoveAbove || s.waiting != 0 || s.takeOver != "" {
 			t.Errorf("the settings are %+v with the store %s", s, name)
 		}
-		set(t, map[string]string{FormerFileStorePrefix + "URL": "https://s3.example.org/photos", FormerFileStorePrefix + "REGION": "eu-west-1", FormerFileStorePrefix + "CREDENTIAL_FILE": credential,
+		set(t, map[string]string{FormerFileStoreURLSetting: "https://s3.example.org/photos", FormerFileStoreRegionSetting: "eu-west-1", FormerFileStoreCredentialSetting: credential,
 			FilesHomeSetting: "database", FilesMoveAboveSetting: "0", FilesWaitingBytesSetting: "5", FileStoreTakeOverSetting: "mark"})
 		two, err := ReadFileStoreSettings(objectstore.Open)
 		if err != nil {
@@ -72,9 +72,9 @@ func TestFileStoreSettings(t *testing.T) {
 			"no region":           {map[string]string{FileStoreRegionSetting: ""}, FileStoreRegionSetting},
 			"no credential":       {map[string]string{FileStoreCredentialSetting: ""}, FileStoreCredentialSetting},
 			"no TLS":              {map[string]string{FileStoreURLSetting: "http://photos.example.com"}, FileStoreURLSetting},
-			"a former one, no ID": {map[string]string{FormerFileStorePrefix + "URL": "https://old.example.com"}, FormerFileStorePrefix},
-			"the same bucket": {map[string]string{FormerFileStorePrefix + "URL": "https://photos.nyc3.example.com", FormerFileStorePrefix + "REGION": "nyc3",
-				FormerFileStorePrefix + "CREDENTIAL_FILE": credential}, FormerFileStorePrefix + "URL"},
+			"a former one, no ID": {map[string]string{FormerFileStoreURLSetting: "https://old.example.com"}, FormerFileStoreRegionSetting},
+			"the same bucket": {map[string]string{FormerFileStoreURLSetting: "https://photos.nyc3.example.com", FormerFileStoreRegionSetting: "nyc3",
+				FormerFileStoreCredentialSetting: credential}, FormerFileStoreURLSetting},
 			"another home":    {map[string]string{FilesHomeSetting: "cloud"}, FilesHomeSetting},
 			"a negative size": {map[string]string{FilesMoveAboveSetting: "-1"}, FilesMoveAboveSetting},
 			"no number":       {map[string]string{FilesWaitingBytesSetting: "many"}, FilesWaitingBytesSetting},

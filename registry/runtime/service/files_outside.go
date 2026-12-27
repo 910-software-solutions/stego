@@ -16,22 +16,24 @@ import (
 )
 
 // The settings of the object storage of the files, which only a service that declares files.object_storage reads
-// (ST-SUP-RP31-LC04). The address, the region and the credential file are required. The settings of the former store
-// have the same ends after FormerFileStorePrefix: with them, the service reads and brings over the files of the bucket
-// that it used before.
+// (ST-SUP-RP31-LC04). The address, the region and the credential file are required. With the settings of the former
+// store, the service reads and brings over the files of the bucket that it used before.
 const (
-	FileStorePrefix       = "STEGO_FILES_STORE_"
-	FormerFileStorePrefix = "STEGO_FILES_FORMER_STORE_"
 	// FileStoreURLSetting is the HTTPS address of the bucket, FileStoreRegionSetting its region, and
 	// FileStoreCredentialSetting a private file of one line, <access key ID>:<secret access key>.
-	FileStoreURLSetting        = FileStorePrefix + "URL"
-	FileStoreRegionSetting     = FileStorePrefix + "REGION"
-	FileStoreCredentialSetting = FileStorePrefix + "CREDENTIAL_FILE"
+	FileStoreURLSetting        = "STEGO_FILES_STORE_URL"
+	FileStoreRegionSetting     = "STEGO_FILES_STORE_REGION"
+	FileStoreCredentialSetting = "STEGO_FILES_STORE_CREDENTIAL_FILE"
 	// FileStoreCASetting is a file of the authorities to trust in place of those of the system, or not set.
-	FileStoreCASetting = FileStorePrefix + "CA_FILE"
+	FileStoreCASetting = "STEGO_FILES_STORE_CA_FILE"
+	// The settings of the former store, each as the one above.
+	FormerFileStoreURLSetting        = "STEGO_FILES_FORMER_STORE_URL"
+	FormerFileStoreRegionSetting     = "STEGO_FILES_FORMER_STORE_REGION"
+	FormerFileStoreCredentialSetting = "STEGO_FILES_FORMER_STORE_CREDENTIAL_FILE"
+	FormerFileStoreCASetting         = "STEGO_FILES_FORMER_STORE_CA_FILE"
 	// FileStoreTakeOverSetting is the mark that the bucket holds now, which an operator names to take the bucket over
 	// for this installation (ST-SUP-RP31-LC05).
-	FileStoreTakeOverSetting = FileStorePrefix + "TAKE_OVER"
+	FileStoreTakeOverSetting = "STEGO_FILES_STORE_TAKE_OVER"
 	// FilesHomeSetting is where the files go: object-storage when it is not set, database to bring them back, or stay
 	// for no move.
 	FilesHomeSetting = "STEGO_FILES_HOME"
@@ -79,30 +81,28 @@ type FileStoreSettings struct {
 // other service holds that client. It sends no request.
 func ReadFileStoreSettings(open func(files.OutsideConfig) (files.Outside, error)) (*FileStoreSettings, error) {
 	s := &FileStoreSettings{above: files.MoveAbove, takeOver: os.Getenv(FileStoreTakeOverSetting)}
-	for _, prefix := range []string{FileStorePrefix, FormerFileStorePrefix} {
-		if prefix == FormerFileStorePrefix && os.Getenv(prefix+"URL") == "" {
-			continue
-		}
-		c := files.OutsideConfig{URL: os.Getenv(prefix + "URL"), Region: os.Getenv(prefix + "REGION"), CredentialFile: os.Getenv(prefix + "CREDENTIAL_FILE"),
-			CAFile: os.Getenv(prefix + "CA_FILE")}
-		for end, value := range map[string]string{"URL": c.URL, "REGION": c.Region, "CREDENTIAL_FILE": c.CredentialFile} {
-			if value == "" {
-				return nil, settingError(prefix+end, "must be set: the service keeps its files in object storage")
-			}
-		}
-		store, err := open(c)
+	add := func(store files.Outside, err error) error {
 		if err != nil {
 			s.close()
-			return nil, settingError(prefix+"URL", "does not give a store: "+strings.TrimPrefix(err.Error(), "objectstore: "))
+			return err
 		}
 		s.stores = append(s.stores, store)
+		return nil
+	}
+	if err := add(readFileStore(open, FileStoreURLSetting, FileStoreRegionSetting, FileStoreCredentialSetting, FileStoreCASetting)); err != nil {
+		return nil, err
+	}
+	if os.Getenv(FormerFileStoreURLSetting) != "" {
+		if err := add(readFileStore(open, FormerFileStoreURLSetting, FormerFileStoreRegionSetting, FormerFileStoreCredentialSetting, FormerFileStoreCASetting)); err != nil {
+			return nil, err
+		}
 	}
 	fault := func(name, problem string) (*FileStoreSettings, error) {
 		s.close()
 		return nil, settingError(name, problem)
 	}
 	if len(s.stores) == 2 && s.stores[0].Name() == s.stores[1].Name() {
-		return fault(FormerFileStorePrefix+"URL", "is the address of the store that the service uses now")
+		return fault(FormerFileStoreURLSetting, "is the address of the store that the service uses now")
 	}
 	switch s.home = os.Getenv(FilesHomeSetting); s.home {
 	case "":
@@ -124,6 +124,21 @@ func ReadFileStoreSettings(open func(files.OutsideConfig) (files.Outside, error)
 		return nil, err
 	}
 	return s, nil
+}
+
+// readFileStore opens the store of four settings, and names the first one that is missing or wrong.
+func readFileStore(open func(files.OutsideConfig) (files.Outside, error), url, region, credential, ca string) (files.Outside, error) {
+	c := files.OutsideConfig{URL: os.Getenv(url), Region: os.Getenv(region), CredentialFile: os.Getenv(credential), CAFile: os.Getenv(ca)}
+	for _, s := range [][2]string{{url, c.URL}, {region, c.Region}, {credential, c.CredentialFile}} {
+		if s[1] == "" {
+			return nil, settingError(s[0], "must be set: the service keeps its files in object storage")
+		}
+	}
+	store, err := open(c)
+	if err != nil {
+		return nil, settingError(url, "does not give a store: "+strings.TrimPrefix(err.Error(), "objectstore: "))
+	}
+	return store, nil
 }
 
 func (s *FileStoreSettings) close() {
