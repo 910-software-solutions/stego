@@ -336,6 +336,10 @@ type tableModel struct {
 	// tree is the column of the parent of the table of an entity with a tree, or empty for any other table. The table
 	// then has the column types.TreeRemovedColumn and the tree index (ST-SUP-RC01-OC59).
 	tree string
+	// marks are the marks of the rows of an entity with trash or archive, whose columns and CHECKs are in columns and
+	// checks, and open is what a change of a mark leaves in the table until its contract step (ST-SUP-RC01-OC60).
+	marks markModel
+	open  openMark
 	// invariants are the declared invariants on the entity of the table that the adapter emits after its indexes
 	// (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	invariants []invariantModel
@@ -382,13 +386,18 @@ func lowerName(column string) string { return sqlName(column, "lower") }
 
 // UniqueIndexes gives the unique indexes of the declared keys of entity, by the name that the migration gives each
 // index, with the columns of its key after the tenant column: each unique field and each unique_composite group
-// (uniqueKeys with no upsert key). The command generator names the fields of a key that a unique violation broke from
+// (uniqueKeys with no upsert key). An entity with trash has two names for each key, the one of the live rows and the one
+// that holds each row until the contract step of the trash (ST-SUP-RC01-OC60). The command generator names the fields of a key that a unique violation broke from
 // it (ST-SUP-RC32-OC22, ST-SUP-RP10-LC48).
 func UniqueIndexes(entity types.Entity) map[string][]string {
 	keys := uniqueKeys(entity, nil)
 	indexes := make(map[string][]string, len(keys))
 	for _, columns := range keys {
-		indexes[uniqueName(tableName(entity.Name), columns)] = columns
+		name := uniqueName(tableName(entity.Name), columns)
+		indexes[name] = columns
+		if entity.Trash != nil {
+			indexes[liveName(name)] = columns
+		}
 	}
 	return indexes
 }
@@ -459,6 +468,12 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 		if table.tree != "" {
 			table.columns = append(table.columns, columnModel{name: types.TreeRemovedColumn, typ: "timestamp with time zone"})
 		}
+		table.marks = marksOf(ctx, entity)
+		if err := markedField(entity, table.marks); err != nil {
+			return nil, tableFault(table, err)
+		}
+		table.columns = append(table.columns, table.marks.columns()...)
+		table.checks = append(table.checks, table.marks.checks(table.name)...)
 		for _, field := range entity.Fields {
 			if field.Type != types.FieldTypeRef || field.To == "" {
 				continue
@@ -508,7 +523,14 @@ func tableFault(table tableModel, err error) error {
 // field named <reference>_within, for example, gives its foreign key the name of the composite key of a within on
 // <reference>.
 func checkNamesApart(models []tableModel) error {
-	relations := map[string]string{}
+	relations, functions := map[string]string{}, map[string]string{}
+	for _, table := range models {
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantSumLimit {
+				functions[invariant.name] = "the trigger of the declared invariant " + invariant.name
+			}
+		}
+	}
 	claim := func(names map[string]string, name, part string) error {
 		if other, ok := names[name]; ok {
 			return fmt.Errorf("the names of %s and %s are both %s; give one of the fields another name so that the database can hold both", other, part, name)
@@ -541,7 +563,8 @@ func checkNamesApart(models []tableModel) error {
 			}
 		}
 		for _, columns := range table.unique {
-			if err := claim(relations, uniqueName(table.name, columns), "the unique index of "+table.name+" ("+strings.Join(columns, ", ")+")"); err != nil {
+			name, _, _ := uniqueLive(table, columns)
+			if err := claim(relations, name, "the unique index of "+table.name+" ("+strings.Join(columns, ", ")+")"); err != nil {
 				return tableFault(table, err)
 			}
 		}
@@ -560,9 +583,19 @@ func checkNamesApart(models []tableModel) error {
 				return tableFault(table, err)
 			}
 		}
+		for _, index := range markedIndexes(table, table.marks) {
+			if err := claim(relations, index.name(), "the index of the marked rows of "+table.name+" ("+index.column+")"); err != nil {
+				return tableFault(table, err)
+			}
+		}
 		for _, invariant := range table.invariants {
-			if invariant.kind == invariantUnique {
-				if err := claim(relations, invariant.name, "the index of the declared invariant "+invariant.name); err != nil {
+			switch {
+			case invariant.kind == invariantUnique:
+				if err := claim(relations, invariant.index, "the index of the declared invariant "+invariant.name); err != nil {
+					return tableFault(table, err)
+				}
+			case invariant.restore != "":
+				if err := claim(functions, invariant.restoreName(), "the restore trigger of the declared invariant "+invariant.name); err != nil {
 					return tableFault(table, err)
 				}
 			}
@@ -955,8 +988,12 @@ func treeIndexDefinition(table tableModel) string {
 }
 
 func uniqueIndexSQL(table tableModel, columns []string) string {
-	return fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s);\n", sqlIdentifier(uniqueName(table.name, columns)),
-		sqlIdentifier(table.name), uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), false))
+	name, where, _ := uniqueLive(table, columns)
+	if where != "" {
+		where = " WHERE " + where
+	}
+	return fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s)%s;\n", sqlIdentifier(name),
+		sqlIdentifier(table.name), uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), false), where)
 }
 
 // textColumn tells whether the column of the table holds text, of the type text or character varying, whose key in a
@@ -1010,8 +1047,12 @@ func searchIndexDefinition(table tableModel, column string) string {
 }
 
 func uniqueIndexDefinition(table tableModel, columns []string) string {
-	return "CREATE UNIQUE INDEX " + deparsedName(uniqueName(table.name, columns)) + " ON public." + deparsedName(table.name) +
-		" USING btree (" + uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), true) + ")"
+	name, _, predicate := uniqueLive(table, columns)
+	if predicate != "" {
+		predicate = " WHERE " + predicate
+	}
+	return "CREATE UNIQUE INDEX " + deparsedName(name) + " ON public." + deparsedName(table.name) +
+		" USING btree (" + uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), true) + ")" + predicate
 }
 
 // createTableSQL gives the CREATE TABLE of one table and its indexes: the text of the table in 001_initial, and in
@@ -1067,6 +1108,10 @@ func indexSQL(table tableModel) string {
 	// The rows below a row of a tree are read through its tree index (ST-SUP-RC01-OC59).
 	if table.tree != "" {
 		out.WriteString(treeIndexSQL(table))
+	}
+	// The marked rows are read through an index of them alone (ST-SUP-RC01-OC60).
+	for _, index := range markedIndexes(table, table.marks) {
+		out.WriteString(index.sql(table))
 	}
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))
@@ -1238,7 +1283,7 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	migrateFile, err := generateMigrate(ctx.OutputNamespace, rowSecurity, steps, checkpoints, initial, collation)
+	migrateFile, err := generateMigrate(ctx.OutputNamespace, rowSecurity, steps, checkpoints, initial, collation, len(markedTables(ctx)) > 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating migrate: %w", err)
 	}
@@ -1273,6 +1318,11 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		return nil, nil, err
 	} else if ok {
 		files = append(files, tree)
+	}
+	if marks, ok, err := generateMarkSteps(ctx, steps); err != nil {
+		return nil, nil, err
+	} else if ok {
+		files = append(files, marks)
 	}
 	if duplicates, ok, err := generateDuplicateCounts(ctx); err != nil {
 		return nil, nil, err
