@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -479,7 +480,10 @@ func (s *service) signIn() {
 		t.Errorf("the name with no path gave %d %s, want 404", status, body)
 	}
 	after, now, text := get("/api/shop/v1/orders")
-	if before != http.StatusUnauthorized || after != before || now.Get("WWW-Authenticate") != header.Get("WWW-Authenticate") || text != problem {
+	// The time of the answer is the one part of the problem that differs.
+	stamp := regexp.MustCompile(`"timestamp":"[^"]*"`)
+	if before != http.StatusUnauthorized || after != before || now.Get("WWW-Authenticate") != header.Get("WWW-Authenticate") ||
+		len(stamp.FindAllString(text, -1)) != 1 || stamp.ReplaceAllString(text, "") != stamp.ReplaceAllString(problem, "") {
 		t.Errorf("a request with no token gave %d %q %s, want %d %q %s", after, now.Get("WWW-Authenticate"), text, before, header.Get("WWW-Authenticate"), problem)
 	}
 }
