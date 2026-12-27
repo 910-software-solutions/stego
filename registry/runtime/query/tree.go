@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,7 +161,7 @@ func (r *Repository[T]) Children(ctx context.Context, request TreeRequest) (Tree
 		below = Equal{Field: e.spec.Tree.Parent, Value: parent}
 	}
 	read.where = append([]Equal{below}, request.Where...)
-	read.permissions = permissions
+	read.permissions, read.sameLevel = permissions, true
 	return r.treePage(ctx, read, request.Can)
 }
 
@@ -463,6 +464,97 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[
 		return fail(err)
 	}
 	return counts, nil
+}
+
+// belowMarked gives the keys of the rows of a list that are below a marked row of their tree, or whose rows above were
+// deleted since the list read them: a flat list, a search and the shared rows leave them out, as a read by ID finds
+// none of them (ST-SUP-RP11-LC26). One statement walks up from all the rows together and reads each row above once.
+func (c *core) belowMarked(ctx context.Context, e *entity, page []Row) (map[string]bool, error) {
+	gone := map[string]bool{}
+	if e.spec.Tree == nil {
+		return gone, nil
+	}
+	parents, starts := map[string]string{}, map[string]bool{}
+	for _, row := range page {
+		key, err := row.Text(e.spec.Key)
+		if err != nil {
+			return nil, err
+		}
+		if parent, _ := row.Value(e.spec.Tree.Parent); parent != nil {
+			if parents[key], err = row.Text(e.spec.Tree.Parent); err != nil {
+				return nil, err
+			}
+			starts[parents[key]] = true
+		}
+	}
+	if len(starts) == 0 {
+		return gone, nil
+	}
+	fail := func(err error) (map[string]bool, error) {
+		return nil, fmt.Errorf("query: read the rows above the rows of %s: %w", e.spec.Name, err)
+	}
+	rows, err := c.tx.QueryContext(ctx, e.aboveAllStatement(), c.tenant.ID(), slices.Sorted(maps.Keys(starts)))
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close()
+	above, known := map[string]string{}, map[string]bool{}
+	for rows.Next() {
+		var key string
+		var parent sql.NullString
+		var marked bool
+		if err := rows.Scan(&key, &parent, &marked); err != nil {
+			return fail(err)
+		}
+		above[key] = parent.String
+		if marked {
+			known[key] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	// Each row is looked at once: hidden follows the rows upwards until one whose answer is known.
+	hidden := func(key string) bool {
+		var way []string
+		answer := false
+		for key != "" {
+			if found, ok := known[key]; ok {
+				answer = found
+				break
+			}
+			parent, there := above[key]
+			if !there {
+				answer = true
+				break
+			}
+			// The answer until the way ends, so the walk also ends when old data holds a circle.
+			known[key] = false
+			way = append(way, key)
+			key = parent
+		}
+		for _, key := range way {
+			known[key] = answer
+		}
+		return answer
+	}
+	for key, parent := range parents {
+		if hidden(parent) {
+			gone[key] = true
+		}
+	}
+	return gone, nil
+}
+
+// aboveAllStatement gives the statement of belowMarked: each row of the keys $2 and each row above one of them once,
+// with its parent and whether it is marked. UNION takes each row once, so the walk ends also when old data holds a
+// circle, and a marked row ends its way. OFFSET 0 keeps the read of one row a subquery of its own, so the planner always
+// reads it by its key and never the whole table for each level.
+func (e *entity) aboveAllStatement() string {
+	t, key := e.spec.Tree, "t."+e.spec.Key
+	columns := "SELECT " + key + ", t." + t.Parent + ", t." + t.Removed + " IS NOT NULL FROM " + e.table + " AS t WHERE t." + TenantColumn + " = $1 AND " + key
+	return "WITH RECURSIVE above (id, parent, marked) AS (" + columns + " = ANY($2) UNION SELECT u.id, u.parent, u.marked FROM above AS a CROSS JOIN LATERAL (" +
+		columns + " = a.parent OFFSET 0) AS u (id, parent, marked) WHERE NOT a.marked) SELECT id, parent, marked FROM above"
 }
 
 // aboveSQL gives the start of a statement that knows the row $2 and the rows above it, from the row upwards, as the

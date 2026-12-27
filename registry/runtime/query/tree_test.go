@@ -496,7 +496,7 @@ func TestTreeRead(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP11-LC26-T06 A marked row is in no answer, and a row below it is found by no ID", func(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC26-T06 A marked row and each row below it are in no answer: no level, no shared row, no flat list and no search, and found by no ID", func(t *testing.T) {
 		e := newTreeEnv(t)
 		nodes := nodeEntity(t, nil)
 		e.node(t, "t1", 1, 0, "Kept")
@@ -504,7 +504,7 @@ func TestTreeRead(t *testing.T) {
 		e.node(t, "t1", 3, 2, "Below")
 		e.node(t, "t1", 4, 3, "deep")
 		grants := func(authz.GrantRequest) authz.GrantResult {
-			return authz.GrantResult{Resources: []authz.Resource{resourceIn(t, "t1", "node", nid(1)), resourceIn(t, "t1", "node", nid(2))}}
+			return authz.GrantResult{Resources: []authz.Resource{resourceIn(t, "t1", "node", nid(1)), resourceIn(t, "t1", "node", nid(2)), resourceIn(t, "t1", "node", nid(4))}}
 		}
 		port := &fakeDecision{decide: allowAll, grants: grants}
 		rt := e.runtimeOf(t, port)
@@ -538,7 +538,7 @@ func TestTreeRead(t *testing.T) {
 				return repo.Shared(ctx, TreeRequest{}, []string{"viewer"})
 			}))
 		}
-		if got := []string{top(), shared(), list(nil, nil, nodes)}; !slices.Equal(got, []string{"[Kept Marked] <nil>", "[Kept Marked] <nil>", "[Below Kept Marked deep] <nil>"}) {
+		if got := []string{top(), shared(), list(nil, nil, nodes)}; !slices.Equal(got, []string{"[Kept Marked] <nil>", "[Kept Marked deep] <nil>", "[Below Kept Marked deep] <nil>"}) {
 			t.Fatalf("before the mark the answers are %q", got)
 		}
 		e.insert(t, "UPDATE app.nodes SET tree_removed_at = now() WHERE id = $1", nid(2))
@@ -547,11 +547,11 @@ func TestTreeRead(t *testing.T) {
 				t.Errorf("%s holds %s, want Kept alone", name, got)
 			}
 		}
-		// Each form of the flat list leaves out the marked row; the rows below it go with the worker.
+		// Each form of the flat list leaves out the marked row and the rows below it, which wait for the worker.
 		byName, folders := []OrderBy{{Field: "name", NoCase: true}}, []Equal{{Field: "kind", Value: "folder"}}
 		if got := []string{list(nil, nil, nodes), list(byName, nil, nodes), list(byName, folders, nodes)}; !slices.Equal(got,
-			[]string{"[Below Kept deep] <nil>", "[Below Kept deep] <nil>", "[Below Kept] <nil>"}) {
-			t.Errorf("the flat lists hold %q, want each row but the marked one", got)
+			[]string{"[Kept] <nil>", "[Kept] <nil>", "[Kept] <nil>"}) {
+			t.Errorf("the flat lists hold %q, want Kept alone", got)
 		}
 		port.search = func(authz.SearchRequest) authz.SearchResult {
 			return authz.SearchResult{Resources: grants(authz.GrantRequest{}).Resources}
@@ -861,6 +861,62 @@ func TestTreeRead(t *testing.T) {
 		port.grants = nil
 		if got := shared("viewer"); got != "[] "+authz.ErrNoSearch.Error() {
 			t.Errorf("a provider that reads no grants gave %s, want ErrNoSearch", got)
+		}
+	})
+
+	t.Run("ST-SUP-RP11-LC26-T15 A flat list of the most rows leaves out those below marked rows with one statement for each page, walks a circle of old data once, and an entity that is no tree runs no such statement", func(t *testing.T) {
+		e := newTreeEnv(t)
+		// 1,000 folders on five levels, each with one leaf; every second folder of the top level is marked.
+		e.insert(t, `INSERT INTO app.nodes (tenant_id, id, space_id, parent_id, kind, name, tree_removed_at) SELECT 't1', ('0000000c-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid, $1::uuid,
+			CASE WHEN g > 200 THEN ('0000000c-0000-7000-8000-' || lpad((g - 200)::text, 12, '0'))::uuid END, 'folder', 'F' || g, CASE WHEN g <= 200 AND g % 2 = 0 THEN now() END FROM generate_series(1, 1000) AS g`, space)
+		e.insert(t, `INSERT INTO app.nodes (tenant_id, id, space_id, parent_id, kind, name) SELECT 't1', ('0000000e-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid, $1::uuid,
+			('0000000c-0000-7000-8000-' || lpad(g::text, 12, '0'))::uuid, 'leaf', 'leaf-' || g FROM generate_series(1, 1000) AS g`, space)
+		// The folders 2001 and 2002 are a circle, with one leaf below.
+		e.node(t, "t1", 2001, 2002, "One")
+		e.node(t, "t1", 2002, 2001, "Two")
+		e.node(t, "t1", 2003, 2002, "in-circle")
+		rec := &statements{}
+		tx, err := tenant.Begin(context.Background(), e.traced(t, rec), mustTenant(t, "t1"), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		walks := func(nodes *Entity[Node]) (leaves, statements int) {
+			h, err := bind(context.Background(), e.runtimeOf(t, &fakeDecision{decide: allowAll}), tx, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), mustQuery(t, "nodes", nodes), noProbe{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, err := Repo(h, nodes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(rec.all())
+			for after, more := (Cursor{}), true; more; {
+				page, err := repo.List(context.Background(), ListRequest{Limit: MaxLimit, After: after, Where: []Equal{{Field: "kind", Value: "leaf"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range page.Items {
+					n := 0
+					if _, err := fmt.Sscanf(item.Value().Name, "leaf-%d", &n); err == nil && n%2 == 0 && nodes.e.spec.Tree != nil {
+						t.Errorf("the list holds %s, which is below a marked row", item.Value().Name)
+					}
+				}
+				leaves += len(page.Items)
+				after, more = page.Next, page.More
+			}
+			for _, s := range rec.all()[before:] {
+				if strings.Contains(s.sql, "RECURSIVE") {
+					statements++
+				}
+			}
+			return leaves, statements
+		}
+		if leaves, statements := walks(nodeEntity(t, nil)); leaves != 501 || statements != 2 {
+			t.Errorf("the list holds %d leaves after %d walks, want 501 after one for each of its 2 pages", leaves, statements)
+		}
+		if leaves, statements := walks(nodeEntity(t, func(s *Spec) { s.Tree = nil })); leaves != 1001 || statements != 0 {
+			t.Errorf("the list of an entity that is no tree holds %d leaves after %d walks, want 1001 after none", leaves, statements)
 		}
 	})
 

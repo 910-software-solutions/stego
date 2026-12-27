@@ -517,6 +517,9 @@ type pageRead struct {
 	digest string
 	// permissions are decided on each row of a protected entity in one batch: the first one makes the row visible.
 	permissions []string
+	// sameLevel tells that the rows are the children of one row that the call found, or of none, so no row of the page
+	// is below a marked row of a tree and the page needs no walk.
+	sameLevel bool
 }
 
 // pageOf checks a request before any row is read and gives its page: the limit, the filter, the order and the
@@ -899,6 +902,12 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 			values = positions[len(page)-1]
 		}
 		key, started = ids[len(ids)-1], true
+		gone := map[string]bool{}
+		if !read.sameLevel {
+			if gone, err = c.belowMarked(ctx, e, page); err != nil {
+				return ListResult[T]{}, nil, err
+			}
+		}
 		var each [][]bool
 		if protected {
 			candidates := make([]authz.Row, len(page))
@@ -922,7 +931,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 			}
 		}
 		for i, row := range page {
-			if protected && !each[i][0] {
+			if (protected && !each[i][0]) || gone[ids[i]] {
 				continue
 			}
 			loaded, err := r.load(row, tokens[i])
@@ -1013,10 +1022,17 @@ func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor,
 	if err != nil {
 		return ListResult[T]{}, err
 	}
+	gone, err := c.belowMarked(ctx, e, page)
+	if err != nil {
+		return ListResult[T]{}, err
+	}
 	for i, row := range page {
 		loaded, err := r.load(row, tokens[i])
 		if err != nil {
 			return ListResult[T]{}, err
+		}
+		if gone[loaded.ID()] {
+			continue
 		}
 		if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
 			return ListResult[T]{}, err
