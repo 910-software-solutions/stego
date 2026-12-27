@@ -93,8 +93,10 @@ route. See the READMEs of
 
 When each person has a tenant of their own, a signed-in person can open it
 with no operator (see
-[Let people open their own tenant](../../../docs/sign-up.md)). For each other
-service, read on.
+[Let people open their own tenant](../../../docs/sign-up.md)). When several
+people share a tenant, see
+[Let several people share one tenant](../../../docs/tenant-members.md). For
+each other service, read on.
 
 The service holds no data until an operator provisions a tenant. Each
 permission is decided in SpiceDB. Thus a new tenant needs one person who has

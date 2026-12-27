@@ -22,6 +22,12 @@ request with the same key and body. Give it in the parameters of the method,
 such as `DischargePatientParams{IdempotencyKey: key}` or
 `CreateApplicantsParams{IdempotencyKey: &key}`.
 
+Each operation of a service with `tenancy.source: membership` requires the
+header `Stego-Tenant`. Give the tenant in the parameters too, as `StegoTenant`.
+The SDK does not keep it for the next request, so no write goes to the tenant
+of an earlier call. `ListMyTenantsWithResponse` gives the tenants of the
+caller.
+
 The SDK sends the key exactly as you give it: it does not add the double
 quotes. The header holds a structured-field string (RFC 9651), which is the
 text in double quotes, so give the quotes in the value:

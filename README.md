@@ -366,7 +366,9 @@ provisioning: the resource type, with a definition of its own, on which an opera
 is allowed to provision and retire tenants. The deployment names the operators
 (see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
 When each person has a tenant of their own, people can open it themselves (see
-[Let people open their own tenant](docs/sign-up.md)).
+[Let people open their own tenant](docs/sign-up.md)). When several people share
+a tenant, the service can keep the list of who belongs to it (see
+[Let several people share one tenant](docs/tenant-members.md)).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case

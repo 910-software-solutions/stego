@@ -328,7 +328,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	// conventions. CORS is wired as the outermost middleware layer so it
 	// runs before auth and before validation on every request.
 	if ctx.Conventions.CORS == "enabled" {
-		corsFile, err := generateCORS(ctx.OutputNamespace)
+		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil && ctx.Tenancy.Membership)
 		if err != nil {
 			return nil, nil, fmt.Errorf("generating CORS middleware: %w", err)
 		}
@@ -849,7 +849,8 @@ func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
 // request, OPTIONS too, to the handler. With origins set, it compares the
 // request's Origin with each listed origin, echoes the one origin that matches
 // with Vary: Origin, and answers an OPTIONS preflight with 204 No Content.
-func generateCORS(ns string) (gen.File, error) {
+// membership lets a request name its tenant with no setting.
+func generateCORS(ns string, membership bool) (gen.File, error) {
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -884,7 +885,12 @@ func generateCORS(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\tallowedHeaders := os.Getenv(\"CORS_ALLOWED_HEADERS\")\n")
 	fmt.Fprintf(&buf, "\tif allowedHeaders == \"\" {\n")
-	fmt.Fprintf(&buf, "\t\tallowedHeaders = \"Content-Type,Authorization\"\n")
+	allowed := "Content-Type,Authorization"
+	if membership {
+		// Each request of such a service names its tenant (ST-SUP-RC27-OC11).
+		allowed += "," + tenantHeader
+	}
+	fmt.Fprintf(&buf, "\t\tallowedHeaders = %q\n", allowed)
 	fmt.Fprintf(&buf, "\t}\n\n")
 
 	fmt.Fprintf(&buf, "\treturn func(next http.Handler) http.Handler {\n")

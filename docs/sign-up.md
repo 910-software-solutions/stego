@@ -7,8 +7,9 @@ A service that gives each person a tenant of their own can let a signed-in
 person open it (ST-SUP-RC27-OC19). Then sign-up needs no operator, and no
 program of yours holds a grant to provision tenants.
 
-Use it only when one tenant belongs to one person. For a tenant that many
-people share, such as a company, let the operator provision it.
+This page is about a tenant that belongs to one person. For a tenant that many
+people share, such as a company, see
+[Let several people share one tenant](tenant-members.md).
 
 ## Declare it
 

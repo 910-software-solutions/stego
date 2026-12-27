@@ -85,4 +85,12 @@ func TestTenantDocument(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RC20-OC35-T07 The CORS default lets a page of a listed origin name the tenant only in a service with memberships", func(t *testing.T) {
+		for membership, want := range map[bool]string{false: `allowedHeaders = "Content-Type,Authorization"`, true: `allowedHeaders = "Content-Type,Authorization,Stego-Tenant"`} {
+			file, err := generateCORS("internal/api", membership)
+			if err != nil || !strings.Contains(string(file.Bytes()), want) {
+				t.Errorf("with the membership %t the default is not %s (%v)", membership, want, err)
+			}
+		}
+	})
 }

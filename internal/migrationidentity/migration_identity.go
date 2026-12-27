@@ -254,7 +254,7 @@ var partsClassifiedFor = map[string]string{
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
 // partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
 // the roles, AuthzSchema, Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker
-// role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
+// role), and Membership (the list of members). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
 // runs no code (it has no call). Every other field is, so a field that a later runtime adds is part of the identity
 // until it is classified.
 var partsNotRead = []string{
@@ -268,6 +268,10 @@ var partsNotRead = []string{
 // service.ReadProvisioningGrants: the resource, the relations and the subject type of the operators and the openers
 // that the deployment names (ST-SUP-RP14-LC15). They are then part of the identity.
 var partsReadForGrants = []string{"Service", "SubjectType", "Provisioning"}
+
+// partsReadForMembers are the fields of partsNotRead that the job reads after all when the wiring calls
+// service.ReadMembersIssuer: the subject type of the persons whom it writes in the list of members (ST-SUP-RP04-LC12).
+var partsReadForMembers = []string{"SubjectType"}
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
@@ -337,7 +341,12 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 	if wiring.decls["Migrate"] == nil {
 		return MigrationIdentity{}, fmt.Errorf("the runtime wiring %s has no func Migrate, so it has no migration job", identityWiring)
 	}
-	b.readsGrants = wiring.selects("ReadProvisioningGrants")
+	if wiring.selects("ReadProvisioningGrants") {
+		b.readsToo = append(b.readsToo, partsReadForGrants...)
+	}
+	if wiring.selects("ReadMembersIssuer") {
+		b.readsToo = append(b.readsToo, partsReadForMembers...)
+	}
 	for _, pkg := range []*goPackage{mainPkg, wiring} {
 		if err := pkg.refuseHidden(); err != nil {
 			return MigrationIdentity{}, err
@@ -537,8 +546,9 @@ type identityBuilder struct {
 	modFile *modfile.File
 	// classified holds when the runtime library is one whose Parts fields partsNotRead was checked against.
 	classified bool
-	// readsGrants holds when the wiring calls service.ReadProvisioningGrants, which reads partsReadForGrants.
-	readsGrants bool
+	// readsToo are the fields of partsNotRead that the job of this wiring reads: partsReadForGrants when it calls
+	// service.ReadProvisioningGrants, and partsReadForMembers when it calls service.ReadMembersIssuer.
+	readsToo []string
 }
 
 // goPackage is one generated package, parsed with no comment: its top-level declarations by name, and the file of
@@ -1103,8 +1113,8 @@ func (b *identityBuilder) filterParts(node ast.Node, imports map[string]string) 
 		switch sel.Sel.Name {
 		case "Parts":
 			drop = partsNotRead
-			if b.readsGrants {
-				drop = slices.DeleteFunc(slices.Clone(drop), func(field string) bool { return slices.Contains(partsReadForGrants, field) })
+			if len(b.readsToo) > 0 {
+				drop = slices.DeleteFunc(slices.Clone(drop), func(field string) bool { return slices.Contains(b.readsToo, field) })
 			}
 		case "WorkerParts":
 			drop = workerPartsNotRead

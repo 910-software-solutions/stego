@@ -518,6 +518,8 @@ path:
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
 | `POST <base path>/stego/my-tenants` | Opens the tenant that the caller's own token names, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
+| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. Served only with `tenancy.source: membership` (see [Let several people share one tenant](tenant-members.md)). | `provision` |
+| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. Served only with `tenancy.source: membership`. | none: each signed-in person reads their own list |
 
 For example, to retire the tenant `acme`:
 
