@@ -21,6 +21,7 @@ func TestCommandsRejectInvalidConstraintsBeforeWriting(t *testing.T) {
 name: invalid
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: Todo
     fields:
@@ -198,7 +199,7 @@ func TestCommandsRejectNormalizedSlotCollisions(t *testing.T) {
 	t.Setenv("STEGO_MODULE", "example.com/slots")
 	t.Setenv("STEGO_GO_VERSION", "1.26.12")
 	files := map[string]string{
-		"service.yaml":     "kind: service\nname: slots\narchetype: rest-crud\nlanguage: go\nentities:\n  - name: Widget\n    fields: [{name: label, type: string}]\ncollections:\n  widgets: {entity: Widget, operations: [create]}\nslots:\n  - {slot: before_create, collection: widgets, gate: [first]}\n  - {slot: before__create, collection: widgets, gate: [second]}\n",
+		"service.yaml":     "kind: service\nname: slots\narchetype: rest-crud\nlanguage: go\nbase_path: /api/v1\nentities:\n  - name: Widget\n    fields: [{name: label, type: string}]\ncollections:\n  widgets: {entity: Widget, operations: [create]}\nslots:\n  - {slot: before_create, collection: widgets, gate: [first]}\n  - {slot: before__create, collection: widgets, gate: [second]}\n",
 		"out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/slots\ngo 1.26.12\n", "go.sum": "",
 	}
 	for i, slot := range []string{"before_create", "before__create"} {
@@ -237,7 +238,7 @@ func TestCommandsRejectUnsupportedDependencyTarget(t *testing.T) {
 	t.Setenv("STEGO_MODULE", "example.com/target")
 	t.Setenv("STEGO_GO_VERSION", "1.24.9")
 	files := map[string]string{
-		"service.yaml":      onRuntimePath("kind: service\nname: target\narchetype: rest-crud\nlanguage: go\nentities:\n  - name: Record\n    fields: [{name: title, type: string}]\ncollections:\n  records: {entity: Record, operations: [create, read]}\n"),
+		"service.yaml":      onRuntimePath("kind: service\nname: target\narchetype: rest-crud\nlanguage: go\nbase_path: /api/v1\nentities:\n  - name: Record\n    fields: [{name: title, type: string}]\ncollections:\n  records: {entity: Record, operations: [create, read]}\n"),
 		runtimeSchemaPath:   runtimeSchema("resource_type: record"),
 		"go.mod":            "module example.com/target\ngo 1.24.9\n",
 		"go.sum":            "",

@@ -121,6 +121,38 @@ queries:
 			}
 		})
 	}
+	const unversioned = "kind: service\nname: shop\narchetype: rest-crud\nlanguage: go\nentities:\n  - {name: Order, fields: [{name: code, type: string}]}\n"
+	const (
+		collection = "collections:\n  orders: {entity: Order, operations: [read]}\n"
+		command    = "commands:\n  - {name: close, writes: [Order], fill: close, route: \"POST /orders/{id}/close\"}\n"
+		method     = "commands:\n  - {name: close, writes: [Order], fill: close, method: shop.v1.Shop/Close}\n"
+		query      = "queries:\n  - {name: totals, reads: [Order], fill: totals, route: GET /totals}\n"
+	)
+	for _, c := range []struct {
+		name, declaration string
+		refused           bool
+	}{
+		{"a collection and no base path", unversioned + collection, true},
+		{"a collection and a base path with no version", unversioned + "base_path: /api/shop\n" + collection, true},
+		{"a command route and no version", unversioned + "base_path: /api/shop\n" + command, true},
+		{"a query route and no version", unversioned + "base_path: /api/shop\n" + query, true},
+		{"a collection and the version 1", unversioned + "base_path: /api/shop/v1\n" + collection, false},
+		{"a command with a gRPC method only", unversioned + method, false},
+		{"no route and no collection", unversioned, false},
+	} {
+		t.Run("ST-DECL-INV129-T "+c.name, func(t *testing.T) {
+			faults := validateAPIVersions(parse(t, c.declaration))
+			if !c.refused {
+				if len(faults) != 0 {
+					t.Fatalf("got %+v, want no fault", faults)
+				}
+				return
+			}
+			if len(faults) != 1 || faults[0].Rule != "api-version" || faults[0].Path != "base_path" || !strings.Contains(faults[0].Message, "ends in /v and the number of its API version") {
+				t.Fatalf("got %+v, want one api-version fault at base_path", faults)
+			}
+		})
+	}
 	t.Run("ST-DECL-INV129-T two commands of one version have two routes", func(t *testing.T) {
 		if faults := validateOperationRoutes(parse(t, service), Facts{}); len(faults) != 0 {
 			t.Errorf("a route in two versions got %+v", faults)

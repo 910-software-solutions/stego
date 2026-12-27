@@ -217,6 +217,7 @@ kind: service
 name: adapter-service
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: AdapterStatus
     fields:
@@ -300,6 +301,7 @@ kind: service
 name: user-management
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: User
     fields:

@@ -694,7 +694,7 @@ func TestCompatAPI(t *testing.T) {
 		if code != 1 || len(result.Faults) != 2 {
 			t.Fatalf("compat gave exit %d and %+v, want 1 and the fault of the answers and that of the requests", code, result.Faults)
 		}
-		for i, want := range []string{"a request no longer takes the member NoteCreateRequest.color: POST /notes", "an answer no longer gives the member Note.color: GET /notes, GET /notes/{id}, POST /notes"} {
+		for i, want := range []string{"a request no longer takes the member NoteCreateRequest.color: POST /api/v1/notes", "an answer no longer gives the member Note.color: GET /api/v1/notes, GET /api/v1/notes/{id}, POST /api/v1/notes"} {
 			if fault := result.Faults[i]; fault.Rule != "ST-GEN-INV46" || fault.Entity != "Note" || fault.Field != "color" || !strings.HasPrefix(fault.Message, want) {
 				t.Errorf("fault %d is %+v, want Note.color and %q", i, fault, want)
 			}

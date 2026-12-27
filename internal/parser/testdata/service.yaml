@@ -2,6 +2,7 @@ kind: service
 name: user-management
 archetype: rest-crud
 language: go
+base_path: /api/user-management/v1
 
 entities:
   - name: User
