@@ -55,8 +55,8 @@ const (
 const maxAnswer = 4 << 20
 
 // nameOf gives the name of the store at the URL of a bucket, for a deployment that states none: the name of the bucket
-// and a short hash of the whole address. The record of each file holds the name of its store, so another bucket gets
-// another name, and a file of the old one is never looked for in the new one.
+// and a short hash of the whole address. It is a label for the settings, the log and the health signals: the record of a
+// file names its store by the permanent ID in the mark of the bucket (ST-SUP-RP31-LC02).
 func nameOf(address string) string {
 	u, err := url.Parse(strings.TrimSuffix(address, "/"))
 	if err != nil || u.Host == "" {
@@ -109,7 +109,7 @@ func New(c Config) (*Store, error) {
 // Close ends each open request and closes the connections.
 func (s *Store) Close() { s.client.Close() }
 
-// Name gives the name of the store in the record of a file.
+// Name gives the name of the store in the settings and in the health signals.
 func (s *Store) Name() string { return s.name }
 
 func (s *Store) credential() (credential, error) {

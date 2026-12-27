@@ -15,8 +15,8 @@ import (
 
 // The mark of the owner of a store outside the database (ST-SUP-RP31-LC05). It holds the permanent ID of the store, which
 // each record of a file in it names, and which stays when another installation takes the store over. The store and the
-// database of the service also hold the same ID of the installation and a beat, which the owner changes every beatEvery. A copy of the
-// database holds the mark of its time, so it is told apart in three ways:
+// database of the service also hold the same ID of the installation and a beat, which the owner changes every
+// beatEvery. A copy of the database holds the mark of its time, so it is told apart in three ways:
 //
 //   - it is another database (stego_files.cluster: the system identifier of the server, and the OIDs of the database and
 //     of the table), as after a restore from a dump: it holds the mark no more, at once;

@@ -148,9 +148,9 @@ func Settle(ctx context.Context, tx Tx, tenant string, f File) (bool, error) {
 	return n == 1, err
 }
 
-// EmptyRefused removes the bytes of at most CleanBatch refused files of the field, which the IDs of the declaration name, that the scan refused longer than keep ago,
-// gives their space back, and keeps their records. The caller queues the removal of the objects that it gives in the
-// same transaction.
+// EmptyRefused removes the bytes of at most CleanBatch files of the field that a scan refused longer than keep ago, gives
+// their space back, and keeps their records. entityID and fieldID are the IDs of the declaration. The caller queues the
+// removal of the objects that it gives in the same transaction.
 func EmptyRefused(ctx context.Context, tx Tx, tenant, entityID, fieldID string, keep time.Duration) (n int64, left []Object, err error) {
 	var freed int64
 	var outside []byte
