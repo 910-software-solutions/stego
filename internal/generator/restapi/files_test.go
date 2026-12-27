@@ -198,7 +198,7 @@ func TestFileDocument(t *testing.T) {
 			t.Error("a field with no scan states a limit of a scanner")
 		}
 	})
-	t.Run("ST-SUP-RC20-OC76-T03 The files and the activity of a row are served at the old address of its entity too, with the operations at the old one deprecated", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC77-T03 The files and the activity of a row are served at the old address of its entity too, with the operations at the old one deprecated", func(t *testing.T) {
 		ctx := todoIdempotencyContext()
 		outside := photo
 		outside.Outside = true

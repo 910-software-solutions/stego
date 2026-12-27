@@ -51,6 +51,10 @@ const (
 	// system roots, for a SpiceDB whose certificate a private authority signs; it never replaces them, and it is
 	// optional (ST-SUP-RP14-LC14).
 	SpiceDBCAFileSetting = "STEGO_SPICEDB_CA_FILE"
+	// SpiceDBTakeOverSetting lets the migration job take over, once, a SpiceDB that belongs to another service: its
+	// value is the ID of the service that the served schema names, or TakeOverNoService when the schema names none
+	// (ST-SUP-RP14-LC21). It is optional, and only the migration job reads it.
+	SpiceDBTakeOverSetting = "STEGO_SPICEDB_TAKE_OVER"
 	// CursorKeyFileSetting is the file of the key of the list cursors: at least query.MinCursorKey bytes, the same in
 	// every replica.
 	CursorKeyFileSetting = "STEGO_QUERY_CURSOR_KEY_FILE"
@@ -160,6 +164,9 @@ type MigrationSettings struct {
 	// Grants are the operators and the openers that the deployment names, which ReadProvisioningGrants reads for a
 	// service that declares a relation for them; nil writes nothing (ST-SUP-RP14-LC15).
 	Grants *ProvisioningGrants
+	// SpiceDBTakeOver is the ID of the other service whose SpiceDB the job may take over, TakeOverNoService for a schema that
+	// names none, or empty (ST-SUP-RP14-LC21).
+	SpiceDBTakeOver string
 }
 
 // SettingError is a missing or malformed setting that ReadSettings or ReadMigrationSettings refused. It names the
@@ -212,7 +219,7 @@ func settingComponent(variable, auth string) string {
 			return DefaultAuthComponent
 		}
 		return auth
-	case SpiceDBEndpointSetting, SpiceDBKeyFileSetting, SpiceDBInsecureLoopbackSetting, SpiceDBCAFileSetting:
+	case SpiceDBEndpointSetting, SpiceDBKeyFileSetting, SpiceDBInsecureLoopbackSetting, SpiceDBCAFileSetting, SpiceDBTakeOverSetting:
 		return "spicedb-authz"
 	case CursorKeyFileSetting, ExtraCursorKeyFileSetting:
 		return "query"
@@ -346,7 +353,8 @@ func (s *Settings) readProvider(stated Auth) error {
 }
 
 // ReadMigrationSettings reads the settings of the migration job from the process environment by their fixed names
-// (ST-SUP-RP14-LC01): the connection string of the migration job and SpiceDB.
+// (ST-SUP-RP14-LC01): the connection string of the migration job, SpiceDB, and the take-over of a SpiceDB
+// (ST-SUP-RP14-LC21).
 func ReadMigrationSettings() (MigrationSettings, error) {
 	url, err := connectionString(MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting)
 	if err != nil {
@@ -356,7 +364,11 @@ func ReadMigrationSettings() (MigrationSettings, error) {
 	if err != nil {
 		return MigrationSettings{}, err
 	}
-	return MigrationSettings{DatabaseURL: url, SpiceDB: spice}, nil
+	takeOver := os.Getenv(SpiceDBTakeOverSetting)
+	if takeOver != "" && !takeOverForm.MatchString(takeOver) {
+		return MigrationSettings{}, settingError(SpiceDBTakeOverSetting, "must be the ID of the service whose SpiceDB the job takes over, or "+TakeOverNoService)
+	}
+	return MigrationSettings{DatabaseURL: url, SpiceDB: spice, SpiceDBTakeOver: takeOver}, nil
 }
 
 // readSpiceDB reads the address of SpiceDB, its preshared key from the key file, with the checks of settingFile,

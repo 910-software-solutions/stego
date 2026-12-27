@@ -1314,8 +1314,12 @@ Each generated client knows the answer:
 
 ### What the limits count
 
-- A caller is the issuer and the subject of a verified token, never an
-  address. A program that calls with a token of its own is a caller too.
+- A caller is a person, by their account: two sign-ins of one person have one
+  limit. A sign-in with no account, such as a program with a token of its own,
+  is a caller too, by the issuer and the subject of its token. An address never
+  counts.
+- The service counts the sign-in first, before it reads the account, so a
+  refused caller costs no query.
 - Each request after the sign-in check counts one: a request to a path that
   no route has, and a stream or a request with `Prefer: wait`, however long
   it lasts. The health routes and the API document do not count, and neither

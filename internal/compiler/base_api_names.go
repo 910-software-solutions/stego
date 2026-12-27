@@ -13,11 +13,11 @@ import (
 // one major version names.
 const (
 	APINamesRule   = "ST-SUP-RC20-OC73"
-	APIAddressRule = "ST-SUP-RC20-OC76"
+	APIAddressRule = "ST-SUP-RC20-OC77"
 )
 
 // apiNameFaults refuses a head whose API no longer shows a name of a field or of an entity that the API of the base shows in the same
-// major version: a client that knows only that name would break (ST-SUP-RC20-OC73, ST-SUP-RC20-OC76). It gives the line that keeps the
+// major version: a client that knows only that name would break (ST-SUP-RC20-OC73, ST-SUP-RC20-OC77). It gives the line that keeps the
 // name. A field that leaves the API whole is not named here.
 func apiNameFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	was, _ := gen.MajorVersion(base.BasePath)

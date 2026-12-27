@@ -25,6 +25,7 @@ const (
 	fingerprintPath   = "ST-DECL-UC07-R04-T03 The same key on another path is not a replay"
 	fingerprintMethod = "ST-DECL-UC07-R04-T04 The same key with another method is not a replay"
 	listLargePages    = "ST-SUP-RC29-OC04-T02 A large collection pages the database and evaluates one batch per page"
+	otherSpiceDB      = "ST-SUP-RC29-OC23-T04 The generated migration job refuses the SpiceDB of another service and writes nothing to it"
 	listEmptyFiltered = "ST-SUP-RC29-OC04-T04 An empty filtered list answers 200 with an empty list"
 	rolesOverlap      = "ST-STD-LOCAL-R01-T05 A check of a service of the same name waits for the roles while another check holds them, and then carries on"
 )
@@ -221,5 +222,6 @@ func TestList(t *testing.T) {
 	// The helpers of the checks are in fingerprint_test.go, which the list check takes too.
 	output, runErr := runServiceCheck(t, project, "TestList", "fingerprint_test.go", "list_test.go")
 	t.Run(listLargePages, func(t *testing.T) { checkPassed(t, output, runErr, "TestList", listLargePages) })
+	t.Run(otherSpiceDB, func(t *testing.T) { checkPassed(t, output, runErr, "TestList", otherSpiceDB) })
 	t.Run(listEmptyFiltered, func(t *testing.T) { checkPassed(t, output, runErr, "TestList", listEmptyFiltered) })
 }

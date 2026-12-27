@@ -2,7 +2,7 @@ package restapi
 
 // The address of a collection and the kind of its rows come from the name of the entity. While an entity has an old
 // name in the API, the collection is served at its old address too, and answers there with the old kind and with links
-// to that address (ST-SUP-RC20-OC76). The service has one route for each operation: apinames.Door passes a request to
+// to that address (ST-SUP-RC20-OC77). The service has one route for each operation: apinames.Door passes a request to
 // an old address on to the present one, before the check of the token.
 
 import (
@@ -159,7 +159,7 @@ func generateDoor(ctx gen.Context, collections map[string]types.Collection, enti
 	slices.Sort(other)
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n)\n\n", path.Base(ctx.OutputNamespace))
-	b.WriteString("// NewOldAddresses serves the collections at the addresses of the old names of their entities too, until the next major\n// version of the API (ST-SUP-RC20-OC76).\nfunc NewOldAddresses() func(http.Handler) http.Handler {\n\treturn apinames.Door([]apinames.Route{\n")
+	b.WriteString("// NewOldAddresses serves the collections at the addresses of the old names of their entities too, until the next major\n// version of the API (ST-SUP-RC20-OC77).\nfunc NewOldAddresses() func(http.Handler) http.Handler {\n\treturn apinames.Door([]apinames.Route{\n")
 	for _, route := range routes {
 		fmt.Fprintf(&b, "\t\t%s,\n", route)
 	}
@@ -184,7 +184,7 @@ func (w *runtimeHandlerWriter) addressHelpers() {
 		return
 	}
 	c := w.c
-	w.f("// %sKind gives the kind of a row of %s at the address of the request (ST-SUP-RC20-OC76).\nfunc %sKind(r *http.Request) string {\n\tswitch apinames.Address(r.Context()) {\n", c.camel, c.decl.Name, c.camel)
+	w.f("// %sKind gives the kind of a row of %s at the address of the request (ST-SUP-RC20-OC77).\nfunc %sKind(r *http.Request) string {\n\tswitch apinames.Address(r.Context()) {\n", c.camel, c.decl.Name, c.camel)
 	for _, old := range c.addresses[1:] {
 		if old.kind != c.addresses[0].kind {
 			w.f("\tcase %q:\n\t\treturn %q\n", w.ctx.BasePath+old.path, old.kind)

@@ -32,11 +32,10 @@ serves it beside the old one. See
 Generation does not retype a field yet when another part of the declaration
 names it and STEGO does not map that name to the new column. These parts are:
 a reference (`references`, or a field of type `ref`), a `unique_composite`, an
-invariant, the `scope`, the `implicit` fields or the `upsert_key` of a
-collection, and the context fields or the generation fields of the entity.
-From rest-crud 3.264.0, `patchable` does not stop a retype: the patch request
-takes the field by its name, as the create and the update do. `stego validate`
-and `stego plan` refuse such a change. The fault names the entity, the field
+invariant, and the `scope`, the `implicit` fields or the `upsert_key` of a
+collection. From rest-crud 3.264.0, `patchable` does not stop a retype: the
+patch request takes the field by its name, as the create and the update do.
+`stego validate` and `stego plan` refuse such a change. The fault names the entity, the field
 and the part that names it, such as `the entity Cart: generation does not
 retype the field customer_ref yet, because the collection carts names it by
 its declared name`. Keep the type of such a field for now.
