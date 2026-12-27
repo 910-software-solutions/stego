@@ -213,6 +213,8 @@ func crudContext() gen.Context {
 			{Slot: "before_create", Collection: "orders", Chain: []string{"order-gate"}, ShortCircuit: true},
 			{Slot: "after_create", Collection: "orders", Gate: []string{"order-after"}},
 			{Slot: "validate", Collection: "customers", Gate: []string{"customer-gate"}},
+			// Customer has pii fields, so the request of its after slot is sealed (ST-SUP-RC20-OC34-T09).
+			{Slot: "after_create", Collection: "customers", Gate: []string{"customer-after"}},
 			{Slot: "validate", Collection: "folder-settings", Gate: []string{"setting-gate"}},
 			{Slot: "on_entity_changed", Collection: "folder-settings", Gate: []string{"setting-changed"}},
 			// todos has a before_patch gate and an after_patch gate, which see each field that a null clears
@@ -875,6 +877,8 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC37-T05 A before slot that halts writes nothing and fires no after slot",
 	"ST-SUP-RC20-OC37-T06 A failed after slot answers the committed response with no error text",
 	"ST-SUP-RC20-OC34-T03 A failed after slot is retried through the outbox, never reaches the answer, and each failure and retry is visible",
+	"ST-SUP-RC20-OC34-T09 The request of an after slot of an entity with a pii field is sealed in the queue, opens for the fill only, and goes when the slot ran or the row is deleted",
+	"ST-SUP-RP10-LC62-T07 After a delete of a row no column of any table holds a personal value of it, and a retry of its create gives 410 and makes no row",
 	"ST-SUP-RC20-OC35-T01 Every route takes the tenant from the verified identity",
 	"ST-SUP-RC20-OC35-T02 A tenant in a header is not accepted",
 	"ST-SUP-RC20-OC35-T03 A tenant in a query parameter is not accepted",

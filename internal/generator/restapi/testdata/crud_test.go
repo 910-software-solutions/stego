@@ -225,6 +225,10 @@ type env struct {
 	// orderAfter is the fill of orders.after_create: it records each call, and fails the first call for the sku
 	// after-fails and the first two for the sku after-flaky.
 	afterCalls []string
+	// customerAfter is the fill of customers.after_create: it records the name of each request, and fails for each name
+	// that starts with customerHeld while that is set.
+	customerCalls []string
+	customerHeld  string
 	// metrics reads the metrics of the after slots, and logs holds the log lines of the service.
 	metrics *sdkmetric.ManualReader
 	logs    *lockedBuffer
@@ -525,7 +529,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	e.ring = ring
 	commands, err := command.New(e.ctx, command.Config{DB: pool, AuditDB: auditDB, Outbox: queue, Authz: az, Audit: writer,
 		AuditSettings: settings, Service: "crud", ServiceVersion: "1.0.0", DeclarationVersion: "d1",
-		Entities: api.Entities(), Probes: probes, Ring: ring})
+		Entities: api.Entities(), Probes: probes, Ring: ring, ProblemBase: "https://errors.example.com/crud/"})
 	must(t, err)
 	cursorKey := make([]byte, query.MinCursorKey)
 	_, _ = rand.Read(cursorKey)
@@ -560,7 +564,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	must(t, err)
 
 	orders := api.NewOrdersHandler(rt, slots.NewBeforeCreateChain(true, orderGate{e}), slots.NewAfterCreateGate(orderAfter{e}))
-	customers := api.NewCustomersHandler(rt, slots.NewValidateGate(customerGate{e}))
+	customers := api.NewCustomersHandler(rt, slots.NewValidateGate(customerGate{e}), slots.NewAfterCreateGate(customerAfter{e}))
 	todos := api.NewTodosHandler(rt, slots.NewBeforePatchGate(todoPatchGate{e}), slots.NewAfterPatchGate(todoAfterPatch{e}))
 	meetings := api.NewMeetingsHandler(rt)
 	folders, books, allBooks := api.NewFoldersHandler(rt), api.NewFolderBooksHandler(rt), api.NewBooksHandler(rt)
@@ -687,6 +691,94 @@ func (g orderAfter) Evaluate(_ context.Context, req *slots.AfterCreateRequest) (
 		return nil, errors.New("after slot failed: secret internal text")
 	}
 	return &slots.SlotResult{Ok: true}, nil
+}
+
+// customerAfter is the fill of customers.after_create.
+type customerAfter struct{ e *env }
+
+func (g customerAfter) Evaluate(_ context.Context, req *slots.AfterCreateRequest) (*slots.SlotResult, error) {
+	g.e.mu.Lock()
+	defer g.e.mu.Unlock()
+	name := req.PersistedFields["name"]
+	g.e.customerCalls = append(g.e.customerCalls, name)
+	if g.e.customerHeld != "" && strings.HasPrefix(name, g.e.customerHeld) {
+		return nil, errors.New("the after slot is held")
+	}
+	return &slots.SlotResult{Ok: true}, nil
+}
+
+// holdCustomers sets the start of the names whose after slot fails; an empty text lets each run.
+func (e *env) holdCustomers(prefix string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.customerHeld = prefix
+}
+
+// customerRuns counts the calls of the fill of customers.after_create with the name.
+func (e *env) customerRuns(name string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, call := range e.customerCalls {
+		if call == name {
+			n++
+		}
+	}
+	return n
+}
+
+// slotMessage reads the message of customers.after_create of the customer id: its state, its payload and whether the
+// text mark is in a column of it, also in the bytes of its payload.
+func (e *env) slotMessage(id, mark string) (state, payload string, found bool) {
+	e.t.Helper()
+	must(e.t, e.admin.QueryRowContext(e.ctx, `SELECT m.state, convert_from(m.payload, 'UTF8'), m::text || convert_from(m.payload, 'UTF8') LIKE '%' || $2 || '%'
+		FROM stego_outbox.messages AS m WHERE m.kind = 'customers.after_create' AND m.resource_key = 'customer:' || $1`, id, mark).Scan(&state, &payload, &found))
+	return state, payload, found
+}
+
+// setWaiting puts the message of customers.after_create of the customer id, once no worker holds it, into the state,
+// where no claim takes it: parked, or waiting for a time that is an hour ahead.
+func (e *env) setWaiting(id, state string) {
+	e.t.Helper()
+	change := `available_at = now() + interval '1 hour'`
+	if state == "parked" {
+		change = `state = 'parked', parked_from = 'dispatching', parked_at = now(), park_cause = 'tenant_not_active'`
+	}
+	e.eventually("the message of the slot is "+state, func() bool {
+		result, err := e.admin.ExecContext(e.ctx, `UPDATE stego_outbox.messages SET `+change+` WHERE kind = 'customers.after_create' AND resource_key = 'customer:' || $1 AND state IN ('pending', 'outcome_unknown') AND lease_until IS NULL`, id)
+		must(e.t, err)
+		n, err := result.RowsAffected()
+		must(e.t, err)
+		return n == 1
+	})
+}
+
+// holders gives each table of the database, of every schema that is not PostgreSQL's own, with a row that holds the
+// text in a column: as text, in a JSON value or in the bytes of a bytea column.
+func (e *env) holders(text string) []string {
+	e.t.Helper()
+	rows, err := e.admin.QueryContext(e.ctx, `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class AS c
+		JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'm') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema' ORDER BY 1`)
+	must(e.t, err)
+	defer rows.Close()
+	var names, found []string
+	for rows.Next() {
+		var name string
+		must(e.t, rows.Scan(&name))
+		names = append(names, name)
+	}
+	must(e.t, rows.Err())
+	if len(names) < len(tables) {
+		e.t.Fatalf("the catalog gives %d tables only: %v", len(names), names)
+	}
+	for _, name := range names {
+		// The text form of a row gives a bytea column in hex.
+		if e.count(`SELECT count(*) FROM `+name+` AS r WHERE position($1 in r::text) > 0 OR position(encode(convert_to($1, 'UTF8'), 'hex') in r::text) > 0`, text) > 0 {
+			found = append(found, name)
+		}
+	}
+	return found
 }
 
 // todoPatchGate is the gate fill of todos.before_patch.
@@ -1419,6 +1511,120 @@ func TestCrud(t *testing.T) {
 		}
 		if strings.Count(logs, `"slot":"`+slot+`"`) < 4 {
 			t.Errorf("the log has fewer than four lines that name the slot %s, want one for each failure and each retry:\n%s", slot, logs)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC34-T09 The request of an after slot of an entity with a pii field is sealed in the queue, opens for the fill only, and goes when the slot ran or the row is deleted", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const mark = "held-mark-slot"
+		e.holdCustomers(mark)
+		defer e.holdCustomers("")
+		body := func(name string) string { return `{"name":"` + name + `","api_token":"tok","plan":"free"}` }
+		ran, waits, parks := e.create(a, "customers", "customer", body(mark+"-a")), e.create(a, "customers", "customer", body(mark+"-b")),
+			e.create(a, "customers", "customer", body(mark+"-c"))
+		for _, name := range []string{mark + "-a", mark + "-b", mark + "-c"} {
+			e.eventually("the fill gets the request with the name", func() bool { return e.customerRuns(name) > 0 })
+		}
+		e.setWaiting(waits, "waiting")
+		e.setWaiting(parks, "parked")
+		for _, id := range []string{ran, waits, parks} {
+			state, payload, found := e.slotMessage(id, mark)
+			if found || payload == "{}" || !json.Valid([]byte(payload)) {
+				t.Errorf("before the slot passed the message is %s with %s and holds the value: %t", state, payload, found)
+			}
+		}
+		// A delete of the row empties what waits or is parked, and the fill never gets it again.
+		for _, id := range []string{waits, parks} {
+			if r := e.send(a, http.MethodDelete, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNoContent {
+				t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
+			}
+			if state, payload, _ := e.slotMessage(id, mark); state != "discarded" || payload != "{}" {
+				t.Errorf("after the delete the message is %s with %s, want discarded with {}", state, payload)
+			}
+		}
+		e.holdCustomers("")
+		e.eventually("the message of the slot that passed is done and empty", func() bool {
+			state, payload, found := e.slotMessage(ran, mark)
+			return state == "done" && payload == "{}" && !found
+		})
+		// An order has no pii field: its message stays readable, as before.
+		order := e.create(a, "orders", "order", `{"sku":"plain-sku","qty":1}`)
+		e.eventually("the message of the order is done", func() bool {
+			return e.count(`SELECT count(*) FROM stego_outbox.messages WHERE resource_key = 'order:' || $1 AND kind = 'orders.after_create' AND state = 'done' AND NOT private AND convert_from(payload, 'UTF8') LIKE '%plain-sku%'`, order) == 1
+		})
+	})
+
+	t.Run("ST-SUP-RP10-LC62-T07 After a delete of a row no column of any table holds a personal value of it, and a retry of its create gives 410 and makes no row", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const name, renamed, mail = "whole-mark-ann", "whole-mark-anna", "whole-mark@mail.example"
+		// The key and the read of a kept answer: the answer holds the value while the row is there.
+		key := "k-" + uuid.NewString()
+		create := func() reply {
+			return e.send(a, http.MethodPost, "/api/v1/customers", key, `{"name":"`+name+`","api_token":"tok","plan":"free","contact":{"email":"`+mail+`"}}`)
+		}
+		e.holdCustomers(name)
+		defer e.holdCustomers("")
+		first := create()
+		if first.status != http.StatusCreated {
+			t.Fatalf("the create answered %d %s, want 201", first.status, first.body)
+		}
+		id := first.member(t, "id")
+		e.own(a, "customer", id)
+		if r := create(); r.status != http.StatusCreated || !strings.Contains(string(r.body), name) {
+			t.Fatalf("a retry before the delete answered %d %s, want the first answer", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodGet, "/api/v1/customers/"+id, "", ""); r.status != http.StatusOK {
+			t.Fatalf("the read answered %d %s, want 200", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodPut, "/api/v1/customers/"+id, "", `{"name":"`+renamed+`","api_token":"tok-2","plan":"pro","contact":{"email":"`+mail+`"}}`); r.status != http.StatusOK {
+			t.Fatalf("the update answered %d %s, want 200", r.status, r.body)
+		}
+		e.setWaiting(id, "parked")
+		// Before the delete the row alone holds the value in clear: the answer and the message are sealed.
+		for _, value := range []string{renamed, mail} {
+			if found := e.holders(value); !slices.Equal(found, []string{"public.customers"}) {
+				t.Errorf("before the delete %q is in %v, want the table of the entity alone", value, found)
+			}
+		}
+		if r := e.send(a, http.MethodDelete, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNoContent {
+			t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
+		}
+		for _, value := range []string{name, renamed, mail} {
+			if found := e.holders(value); len(found) != 0 {
+				t.Errorf("after the delete %q is in %v, want no table", value, found)
+			}
+		}
+		// Nor does a sealed copy hold it: the answers and the messages open to no value.
+		answers, err := e.admin.QueryContext(e.ctx, `SELECT principal_id, key, response_body FROM idempotency_keys WHERE tenant_id = $1 AND status = 'completed'`, a.tenant.ID())
+		must(t, err)
+		defer answers.Close()
+		opened := 0
+		for answers.Next() {
+			var principal, key string
+			var stored []byte
+			must(t, answers.Scan(&principal, &key, &stored))
+			plain, err := e.ring.Open(stored, sealed.Place{Tenant: a.tenant.ID(), Table: idempotency.AnswerTable, Column: idempotency.BodyColumn, Row: idempotency.AnswerRow(principal, key)})
+			must(t, err)
+			opened++
+			if strings.Contains(string(plain), "whole-mark") {
+				t.Errorf("a stored answer still holds the value: %s", plain)
+			}
+		}
+		must(t, answers.Err())
+		if opened == 0 {
+			t.Error("the tenant holds no stored answer, so the check of the answers proves nothing")
+		}
+		if n := e.count(`SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND private AND payload <> '{}'::bytea`, a.tenant.ID()); n != 0 {
+			t.Errorf("%d private messages of the tenant are not empty", n)
+		}
+		r := create()
+		if r.status != http.StatusGone || !strings.Contains(string(r.body), idempotency.ProblemErased) || strings.Contains(string(r.body), "whole-mark") {
+			t.Errorf("a retry of the create after the delete answered %d %s, want 410 of an erased answer with no value", r.status, r.body)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE tenant_id = $1`, a.tenant.ID()); n != 0 {
+			t.Errorf("%d customers after the retry, want none", n)
 		}
 	})
 

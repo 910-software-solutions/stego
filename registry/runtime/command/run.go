@@ -1013,6 +1013,10 @@ func callFill[R any](ctx context.Context, s *state, call *probe.Call, fill func(
 	case err != nil:
 		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
 	}
+	// The messages of the attempt itself, such as of the after slot of the delete, come after the empty ones.
+	if err := s.emptyMessages(ctx); err != nil {
+		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
+	}
 	if err := s.enqueue(ctx); err != nil {
 		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
 	}

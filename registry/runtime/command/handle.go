@@ -1809,10 +1809,13 @@ type state struct {
 	// heldMoved is set when one of them changed after the attempt read it with no lock; answerHolds limits them to the
 	// resource type of one entity (CommandSpec.AnswerHolds). erased are the rows whose personal values the attempt
 	// erased, and answerClosed is set when its own answer is stored closed (ST-SUP-RP07-LC14).
-	held         map[string]*heldRows
-	heldMoved    bool
-	answerHolds  string
-	erased       []idempotency.RowEntry
+	held        map[string]*heldRows
+	heldMoved   bool
+	answerHolds string
+	erased      []idempotency.RowEntry
+	// deleted are the resource keys of the rows with a pii field that the attempt deleted, whose private messages go
+	// (ST-SUP-RP10-LC62).
+	deleted      []string
 	answerClosed bool
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
@@ -2951,8 +2954,12 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		return err
 	}
 	s.written[rowKey{e.spec.Name, from2.meta.ID}] = -1
-	// The stored answers that can hold the row close before the commit, whatever the fill does (ST-SUP-RP10-LC62).
+	// The stored answers that can hold the row close and its private messages go before the commit, whatever the fill
+	// does (ST-SUP-RP10-LC62).
 	e.erase(s, from2.meta.ID)
+	if e.spec.PII {
+		s.deleted = append(s.deleted, rowRef{entity: e.spec.Name, resourceType: e.spec.ResourceType, id: from2.meta.ID}.resourceKey())
+	}
 	s.closeCreated(e.spec.Name, from2.meta.ID)
 	s.nextWrite()
 	return nil

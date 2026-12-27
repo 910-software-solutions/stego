@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 )
 
@@ -665,6 +667,164 @@ func TestServeErasedAnswer(t *testing.T) {
 		}
 		if calls != 2 {
 			t.Errorf("the fill ran %d times, want 2", calls)
+		}
+	})
+}
+
+// slotRequest is the request of an after slot, as the generated handler stages it.
+type slotRequest struct {
+	Entity          string
+	PersistedFields map[string]string
+}
+
+func TestPrivateEffects(t *testing.T) {
+	e := newEraser(t)
+	const destination, mark = "after-slots", "ann@slot.example"
+	private := func(s *CommandSpec[testProbe]) {
+		s.Destinations = []Destination{{Name: destination, Idempotent: true, MustLand: true, Private: true, Effects: []string{"customers.after_create", "customers.after_delete"}},
+			{Name: "billing", Idempotent: true, Effects: billingEffects}}
+	}
+	keep, remove := e.command("keep-customer", private, e.customerE), e.command("remove-customer", private, e.customerE)
+	request := slotRequest{Entity: "Customer", PersistedFields: map[string]string{"email": mark}}
+	plain, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(rt *Runtime, id string) error {
+		_, err := e.runOn(rt, keep, e.request("t1", u7(t), "k-"+id, `{}`), func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			c, err := repo(t, h, e.customerE).Create(ctx, customer{ID: id, Name: "Ann", Email: mark})
+			if err != nil {
+				return idempotency.Response{}, err
+			}
+			return idempotency.Response{Status: http.StatusCreated}, h.Effects().Stage(ctx, destination, "customers.after_create", c, plain)
+		})
+		return err
+	}
+	erase := func(id string) func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+		return func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			r := repo(t, h, e.customerE)
+			c, err := r.GetForDelete(ctx, id)
+			if err != nil {
+				return idempotency.Response{}, err
+			}
+			if err := h.Effects().Stage(ctx, destination, "customers.after_delete", c, []byte(`{"Entity":"Customer"}`)); err != nil {
+				return idempotency.Response{}, err
+			}
+			return idempotency.Response{Status: http.StatusNoContent}, r.Delete(ctx, c)
+		}
+	}
+	// delivery gives the message of the kind for the customer as a worker gets it, and its state.
+	delivery := func(t *testing.T, id, kind string) (outbox.Delivery, string) {
+		t.Helper()
+		d := outbox.Delivery{Tenant: mustTenant(t, "t1")}
+		var state string
+		var payload []byte
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT id, payload, state FROM stego_outbox.messages WHERE resource_key = $1 AND kind = $2`,
+			"customer:"+id, kind).Scan(&d.ID, &payload, &state); err != nil {
+			t.Fatal(err)
+		}
+		d.Payload = payload
+		return d, state
+	}
+
+	t.Run("ST-SUP-RP10-LC62-T03 A private message is sealed at its own place, holds no value, opens for its delivery only, and fails to decode in a worker that cannot open it", func(t *testing.T) {
+		for _, id := range []string{"seal-1", "seal-2"} {
+			if err := create(e.rt, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, _ := delivery(t, "seal-1", "customers.after_create")
+		other, _ := delivery(t, "seal-2", "customers.after_create")
+		if n := e.count(`SELECT count(*) FROM stego_outbox.messages AS m WHERE destination = 'after-slots' AND NOT private OR m::text LIKE '%slot.example%' OR convert_from(payload, 'UTF8') LIKE '%slot.example%'`); n != 0 {
+			t.Errorf("%d messages hold the value or are not private", n)
+		}
+		opened, err := e.rt.OpenPrivate(d)
+		if err != nil || !bytes.Equal(opened, plain) {
+			t.Errorf("the message opened to %s: %v", opened, err)
+		}
+		moved := d
+		moved.ID = other.ID
+		if _, err := e.rt.OpenPrivate(moved); !errors.Is(err, sealed.ErrOpen) {
+			t.Errorf("the payload opened at the place of another message: %v", err)
+		}
+		moved = d
+		moved.Tenant = mustTenant(t, "t2")
+		if _, err := e.rt.OpenPrivate(moved); !errors.Is(err, sealed.ErrOpen) {
+			t.Errorf("the payload opened in another tenant: %v", err)
+		}
+		// A worker of an earlier release decodes the payload as the request: it must fail, so the message stays.
+		var old slotRequest
+		if err := json.Unmarshal(d.Payload, &old); err == nil {
+			t.Errorf("a worker that does not open the payload decodes it as the request %+v", old)
+		}
+		// A message that such a release enqueued is not sealed and runs as it is.
+		earlier := outbox.Delivery{Tenant: d.Tenant}
+		earlier.Payload = plain
+		if got, err := e.rt.OpenPrivate(earlier); err != nil || !bytes.Equal(got, plain) {
+			t.Errorf("the message of an earlier release gave %s: %v", got, err)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC62-T04 A delete empties the waiting and parked private messages of its row and keeps its own, and a message that is not private stays", func(t *testing.T) {
+		for _, id := range []string{"gone-1", "gone-2", "gone-3"} {
+			if err := create(e.rt, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.exec(`UPDATE stego_outbox.messages SET state = 'parked', parked_from = 'dispatching', parked_at = now() WHERE resource_key = 'customer:gone-2'`,
+			`UPDATE stego_outbox.messages SET state = 'dispatching', lease_token = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE resource_key = 'customer:gone-3'`)
+		e.must(keep, "k-bill", func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			c, err := repo(t, h, e.customerE).GetForUpdate(ctx, "gone-1")
+			if err != nil {
+				return idempotency.Response{}, err
+			}
+			return idempotency.Response{Status: 200}, h.Effects().Stage(ctx, "billing", billingEffects[0], c, []byte(`{"open":true}`))
+		})
+		for id, want := range map[string][2]string{"gone-1": {"discarded", "{}"}, "gone-2": {"discarded", "{}"}, "gone-3": {"dispatching", ""}} {
+			before, _ := delivery(t, id, "customers.after_create")
+			if want[1] == "" {
+				want[1] = string(before.Payload)
+			}
+			e.must(remove, "k-del-"+id, erase(id))
+			if d, state := delivery(t, id, "customers.after_create"); state != want[0] || string(d.Payload) != want[1] {
+				t.Errorf("after the delete the message of %s is %s with %s, want %s with %s", id, state, d.Payload, want[0], want[1])
+			}
+			d, state := delivery(t, id, "customers.after_delete")
+			if opened, err := e.rt.OpenPrivate(d); err != nil || state != "pending" || string(opened) != `{"Entity":"Customer"}` {
+				t.Errorf("the message of the delete itself of %s is %s with %s: %v", id, state, opened, err)
+			}
+		}
+		if d, state := delivery(t, "gone-1", billingEffects[0]); state != "pending" || string(d.Payload) != `{"open":true}` {
+			t.Errorf("the message that is not private is %s with %s", state, d.Payload)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC62-T05 When the messages cannot be emptied, the delete fails and changes nothing", func(t *testing.T) {
+		if err := create(e.rt, "stay-1"); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := delivery(t, "stay-1", "customers.after_create")
+		e.exec(`REVOKE EXECUTE ON FUNCTION stego_outbox.empty_private(text) FROM ` + e.roles[0])
+		_, err := e.send(remove, "k-stay", erase("stay-1"))
+		e.exec(`GRANT EXECUTE ON FUNCTION stego_outbox.empty_private(text) TO ` + e.roles[0])
+		if !errors.Is(err, ErrInternal) {
+			t.Errorf("the delete gave %v, want an internal error", err)
+		}
+		if d, state := delivery(t, "stay-1", "customers.after_create"); state != "pending" || !bytes.Equal(d.Payload, before.Payload) {
+			t.Errorf("the failed delete left the message %s with %s", state, d.Payload)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE id = 'stay-1'`); n != 1 {
+			t.Errorf("%d rows after the failed delete, want 1", n)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC62-T06 A runtime with no key ring stages no private message and writes nothing", func(t *testing.T) {
+		if err := create(e.env.runtime(nil), "bare-1"); !errors.Is(err, ErrInternal) {
+			t.Errorf("the create gave %v, want an internal error", err)
+		}
+		if n := e.count(`SELECT (SELECT count(*) FROM customers WHERE id = 'bare-1') + (SELECT count(*) FROM stego_outbox.messages WHERE resource_key = 'customer:bare-1')`); n != 0 {
+			t.Errorf("%d rows and messages, want none", n)
+		}
+		d, _ := delivery(t, "seal-1", "customers.after_create")
+		if _, err := e.env.runtime(nil).OpenPrivate(d); err == nil {
+			t.Error("a runtime with no key ring opened a private message")
 		}
 	})
 }

@@ -9,8 +9,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 )
 
 // maxAnswerRows is the most rows of one entity that an answer keeps one entry each for: with more, one entry stands
@@ -227,6 +231,69 @@ func (s *state) closeAnswers(ctx context.Context, step string) error {
 		return s.fail(ctx, step, err)
 	}
 	return nil
+}
+
+// emptyMessages empties the private messages, such as of after slots, of each row that the attempt deleted, in its
+// transaction: one that waits or is parked is discarded, and one that a worker has claimed goes when it is done
+// (ST-SUP-RP10-LC62, ST-SUP-RP01-LC41). A failure fails the attempt.
+func (s *state) emptyMessages(ctx context.Context) error {
+	if len(s.deleted) == 0 {
+		return nil
+	}
+	const step = "empty the messages of a deleted row"
+	if err := s.setLockTimeout(ctx); err != nil {
+		return s.fail(ctx, step, err)
+	}
+	s.rt.stepped("empty messages", s.tx)
+	if _, err := s.rt.cfg.Outbox.EmptyPrivate(ctx, s.tx, s.deleted); err != nil {
+		return s.fail(ctx, step, err)
+	}
+	return nil
+}
+
+// sealedPayload is the payload of a private message: a JSON object, as the queue takes no other form, with the sealed
+// request. Its one member has the name of the first member of a slot request, with an object where the request holds a
+// text, so a worker of an earlier release, which decodes the payload as the request, fails and leaves the message for
+// a worker of this release instead of running the slot with an empty request.
+type sealedPayload struct {
+	Entity struct {
+		Sealed []byte `json:"sealed"`
+	} `json:"Entity"`
+}
+
+// privatePlace is the place of the payload of a private message, which the seal binds it to (ST-SUP-RP16-LC01).
+func privatePlace(tenantID string, id uuid.UUID) sealed.Place {
+	return sealed.Place{Tenant: tenantID, Table: "stego_outbox.messages", Column: "payload", Row: id.String()}
+}
+
+// sealPrivate seals the payload of the private message id of the tenant.
+func (rt *Runtime) sealPrivate(tenantID string, id uuid.UUID, payload []byte) (json.RawMessage, error) {
+	if rt.cfg.Ring == nil {
+		return nil, errNoRing
+	}
+	data, err := rt.cfg.Ring.Seal(payload, privatePlace(tenantID, id))
+	if err != nil {
+		return nil, err
+	}
+	var p sealedPayload
+	p.Entity.Sealed = data
+	return json.Marshal(p)
+}
+
+// OpenPrivate gives the payload of a delivery of a private destination (Destination.Private), opened with the key ring
+// at the place of its message; the handler of the destination calls it just before it uses the payload
+// (ST-SUP-RC20-OC34). A payload that is not sealed, as a release before this one enqueued it, is given as it is.
+func (rt *Runtime) OpenPrivate(d outbox.Delivery) (json.RawMessage, error) {
+	var p sealedPayload
+	decoder := json.NewDecoder(bytes.NewReader(d.Payload))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&p) != nil || len(p.Entity.Sealed) == 0 {
+		return d.Payload, nil
+	}
+	if rt.cfg.Ring == nil {
+		return nil, errNoRing
+	}
+	return rt.cfg.Ring.Open(p.Entity.Sealed, privatePlace(d.Tenant.ID(), d.ID))
 }
 
 // erasedTitle is the title of the problem of a closed answer.

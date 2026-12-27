@@ -911,14 +911,14 @@ var errAfterSlot = errors.New("an after slot failed")
 // each failure and each retry visible as a metric and a log line that name the slot and hold no error text.
 type AfterSlots struct {
 	mu          sync.Mutex
-	collections map[string]func(ctx context.Context, slot string, payload []byte) error
+	collections map[string]func(ctx context.Context, slot string, d outbox.Delivery) error
 	failures    metric.Int64Counter
 	retries     metric.Int64Counter
 }
 
 // NewAfterSlots gives the after slots of the collections, with no metric until Meter sets one.
 func NewAfterSlots() *AfterSlots {
-	return &AfterSlots{collections: map[string]func(context.Context, string, []byte) error{}}
+	return &AfterSlots{collections: map[string]func(context.Context, string, outbox.Delivery) error{}}
 }
 
 // Meter records the failure and the retry metrics of the after slots on meter, before the worker runs. A nil meter,
@@ -943,7 +943,7 @@ func (a *AfterSlots) Meter(meter metric.MeterProvider) error {
 }
 
 // add registers the after slots of one collection.
-func (a *AfterSlots) add(collection string, deliver func(ctx context.Context, slot string, payload []byte) error) {
+func (a *AfterSlots) add(collection string, deliver func(ctx context.Context, slot string, d outbox.Delivery) error) {
 	if a == nil {
 		return
 	}
@@ -968,7 +968,7 @@ func (a *AfterSlots) Deliver(ctx context.Context, d outbox.Delivery) error {
 		}
 		slog.WarnContext(ctx, "an after slot runs again through the outbox", "slot", d.Kind)
 	}
-	if run == nil || run(ctx, slot, d.Payload) != nil {
+	if run == nil || run(ctx, slot, d) != nil {
 		afterSlotFailed(ctx, failures, d.Kind)
 		return errAfterSlot
 	}
@@ -1425,6 +1425,12 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if hasWrite {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
 	}
+	var deliver runtimeHandlerWriter
+	deliver.c = c
+	delivers := deliver.deliverAfter()
+	if delivers {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n")
+	}
 	if c.ops[types.OpRead] || c.ops[types.OpList] {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n")
 	}
@@ -1454,9 +1460,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		w.f(", %s: %s", sp.FieldName, sp.FieldName)
 	}
 	w.f("}\n")
-	var deliver runtimeHandlerWriter
-	deliver.c = c
-	if deliver.deliverAfter() {
+	if delivers {
 		w.f("\t// The outbox worker runs the after slots of the collection (ST-SUP-RC20-OC34).\n\trt.AfterSlots.add(%q, h.deliverAfter)\n", c.decl.Name)
 	}
 	w.f("\treturn h\n}\n\n")
@@ -1552,7 +1556,11 @@ func (w *runtimeHandlerWriter) declarations() {
 			}
 			var destinations []string
 			if effects := w.afterEffects(op); len(effects) > 0 {
-				destinations = append(destinations, fmt.Sprintf("{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, Effects: []string{%s}}", quoteAll(effects)))
+				private := ""
+				if w.private() {
+					private = "Private: true, "
+				}
+				destinations = append(destinations, fmt.Sprintf("{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, %sEffects: []string{%s}}", private, quoteAll(effects)))
 			}
 			if len(destinations) > 0 {
 				w.f("\tDestinations: []command.Destination{%s},\n", strings.Join(destinations, ", "))
@@ -2369,6 +2377,12 @@ func (w *runtimeHandlerWriter) afterEffects(op types.Operation) []string {
 	return names
 }
 
+// private tells whether the requests of the after slots of the collection copy personal values: its entity has a field
+// declared pii, so each request is sealed and goes with the row (ST-SUP-RC20-OC34, ST-SUP-RP01-LC41).
+func (w *runtimeHandlerWriter) private() bool {
+	return command.ReadsPII([]types.Entity{w.c.entity}, []string{w.c.entity.Name})
+}
+
 // deliverAfter writes the function that runs the after slots of the collection that the outbox worker delivers:
 // it decodes the slot request and calls the bound operator, which a nil guard skips.
 func (w *runtimeHandlerWriter) deliverAfter() bool {
@@ -2387,10 +2401,17 @@ func (w *runtimeHandlerWriter) deliverAfter() bool {
 		return false
 	}
 	w.f("// deliverAfter runs one after slot of %s that the outbox worker delivers (ST-SUP-RC20-OC34).\n", w.c.decl.Name)
-	w.f("func (h *%sHandler) deliverAfter(ctx context.Context, slot string, payload []byte) error {\n\tswitch slot {\n", w.c.pascal)
+	w.f("func (h *%sHandler) deliverAfter(ctx context.Context, slot string, d outbox.Delivery) error {\n", w.c.pascal)
+	payload := "d.Payload"
+	if w.private() {
+		payload = "payload"
+		w.f("\t// The request is sealed at the place of its message, as %s has a pii field; it opens for this call only.\n", w.c.entity.Name)
+		w.f("\tpayload, err := h.rt.Commands.OpenPrivate(d)\n\tif err != nil {\n\t\treturn err\n\t}\n")
+	}
+	w.f("\tswitch slot {\n")
 	for _, sp := range after {
 		w.f("\tcase %q:\n\t\tif h.%s == nil {\n\t\t\treturn nil\n\t\t}\n\t\tvar request slots.%s\n", sp.SlotName, sp.FieldName, sp.RequestType)
-		w.f("\t\tif err := json.Unmarshal(payload, &request); err != nil {\n\t\t\treturn err\n\t\t}\n\t\t_, err := h.%s.Evaluate(ctx, &request)\n\t\treturn err\n", sp.FieldName)
+		w.f("\t\tif err := json.Unmarshal(%s, &request); err != nil {\n\t\t\treturn err\n\t\t}\n\t\t_, err := h.%s.Evaluate(ctx, &request)\n\t\treturn err\n", payload, sp.FieldName)
 	}
 	w.f("\t}\n\treturn errAfterSlot\n}\n\n")
 	return true

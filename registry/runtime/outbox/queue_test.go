@@ -1447,8 +1447,9 @@ func TestQueueRelayRoles(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := runtimeUser(t, dsn)
-			if name == "resolve" {
-				// Resolve runs on the request path too, in a transaction of the message's tenant.
+			if name == "resolve" || name == "empty_private" {
+				// Resolve and the empty of the private messages of a deleted row (ST-SUP-RP01-LC41) run on the request
+				// path too, in a transaction of the message's tenant.
 				want = strings.Join(sortedRoles(request0, want), ",")
 			}
 			if grantees != want {
