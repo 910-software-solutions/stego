@@ -81,6 +81,44 @@ func validateReferences(entities []types.Entity, schema *AuthzSchema) []Validati
 	return faults
 }
 
+// validateRelationWriters checks that at most one part of each entity writes a relation of its rows (ST-DECL-INV85): a
+// relationship, a reference, or the relation tenant when the schema gives it the subject type tenant. The runtime
+// deletes the tuple of a reference that a row leaves, which would take away the tuple that the other part still needs,
+// so it refuses such an entity when the service starts (command.NewEntity).
+func validateRelationWriters(entities []types.Entity, schema *AuthzSchema) []ValidationError {
+	var faults []ValidationError
+	for ei, e := range entities {
+		if e.ResourceType == "" {
+			continue
+		}
+		writers := map[string]string{}
+		if schema != nil && schema.relationAdmits(e.ResourceType, TenantRelation, TenantResourceType) {
+			writers[TenantRelation] = "the relation of each row to its tenant"
+		}
+		write := func(path, relation, writer, other string) {
+			if relation == "" {
+				return
+			}
+			first, taken := writers[relation]
+			if !taken {
+				writers[relation] = writer
+				return
+			}
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "relation-writer", Path: fmt.Sprintf("entities[%d].%s.relation", ei, path), Found: relation,
+				Message: fmt.Sprintf("entity %q writes the relation %s#%s in two parts, %s and %s; a change of one would take away the relationship of the other, so the service does not start; %s", e.Name, e.ResourceType, relation, first, writer, other)})
+		}
+		for ri, r := range e.Relationships {
+			write(fmt.Sprintf("relationships[%d]", ri), r.Relation, fmt.Sprintf("the relationship %d", ri+1), "keep one of them, or give this relationship a relation of its own in the schema")
+		}
+		for _, f := range e.Fields {
+			if ref, ok := e.References[f.Name]; ok {
+				write("references."+f.Name, ref.Relation, "the reference "+f.Name, "give the reference "+f.Name+" a relation of its own in the schema, and name both relations in the permissions that need them")
+			}
+		}
+	}
+	return faults
+}
+
 // relationAdmits tells whether the definition resourceType declares relation with the subject type subjectType.
 func (s *AuthzSchema) relationAdmits(resourceType, relation, subjectType string) bool {
 	definition, ok := s.definitions[resourceType]

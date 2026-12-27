@@ -1020,6 +1020,13 @@ With no `relationships`, no create writes `owner`, and only a command with
 `relationships_written` can write it. A command cannot write a relation of
 `relationships`, the relation of a reference, or `tenant`.
 
+Give each of these a relation of its own. `stego validate` refuses an entity
+with two relationships, two references, or a relationship and a reference that
+name one relation: a change of one would take away the relationship of the
+other. For two references to one entity, such as `folder_id` and `shelf_id`,
+declare two relations in the schema, and name both in the permissions that
+need them.
+
 The relay writes the tuples after the commit, often in less than one second.
 Until then, a write that is decided on the new row gets 404. See [Write a
 child at once after its
