@@ -562,9 +562,11 @@ func TestFairPlaces(t *testing.T) {
 		if n := busy.Load(); n != 3 {
 			t.Errorf("%d of 16 slow uploads found no place, want 3", n)
 		}
-		for tenant, row := range map[string]string{"t1": "p1", "t2": "q1"} {
+		// In this order: once the other tenant is active, the first one holds more than its part and gets no place more.
+		for _, c := range [][2]string{{"t1", "p1"}, {"t2", "q1"}} {
+			tenant := c[0]
 			u.token = u.as(tenant, "quick")
-			if a := u.put(row, "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
+			if a := u.put(c[1], "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
 				t.Errorf("another person of %s got %d %v", tenant, a.status, a.body)
 			}
 		}

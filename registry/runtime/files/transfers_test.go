@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -113,6 +115,30 @@ func TestTransfers(t *testing.T) {
 				t.Errorf("%d principals hold places or wait at the end, want 14", len(p.held))
 			}
 		})
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T19 Persons who ask at the same moment get each place that is free for them", func(t *testing.T) {
+		for range 300 {
+			p := made(t, 0, 0, false)
+			var got atomic.Int32
+			var wg sync.WaitGroup
+			for _, principal := range []string{"a", "b", "c"} {
+				if p.Take(t.Context(), "t1", principal, 0) == nil {
+					t.Fatal("no first place")
+				}
+				for range 3 {
+					wg.Go(func() {
+						if p.Take(t.Context(), "t1", principal, 0) != nil {
+							got.Add(1)
+						}
+					})
+				}
+			}
+			wg.Wait()
+			if n := got.Load(); n != 9 {
+				t.Fatalf("three persons got %d places more at the same moment, want 9", n)
+			}
+		}
 	})
 
 	t.Run("ST-SUP-RC20-OC65-T18 A command with many bytes gets all of its places or none, and a pod of each size leaves a place to a second person", func(t *testing.T) {

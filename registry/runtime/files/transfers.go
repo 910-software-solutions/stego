@@ -114,15 +114,16 @@ func (t *Transfers) Take(ctx context.Context, tenant, principal string, bytes in
 		return nil
 	}
 	t.held[who] = held + places
-	t.mu.Unlock()
-	// The lock is free again, so a transfer that waits holds up no other one.
 	var give func()
-	switch {
-	case held == 0:
-		give, _ = t.pool.TakeSome(ctx, share, places)
-	case t.one || t.spare(tenant, places+1):
-		// In a service with one tenant, the share itself keeps the last place for a principal with none.
+	// In a service with one tenant, the share itself keeps the last place for a principal with none. The lock stays for
+	// this, because spare holds places for a moment, which another principal would miss.
+	if held > 0 && (t.one || t.spare(tenant, places+1)) {
 		give = t.pool.Try(share, places)
+	}
+	t.mu.Unlock()
+	if held == 0 {
+		// The lock is free, so a transfer that waits holds up no other one.
+		give, _ = t.pool.TakeSome(ctx, share, places)
 	}
 	release = sync.OnceFunc(func() {
 		if give != nil {
