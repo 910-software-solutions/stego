@@ -55,7 +55,7 @@ func TestDeleteInUse(t *testing.T) {
 			return s.send(owner, http.MethodDelete, "/folders/"+id, "", "")
 		})
 	})
-	t.Run("ST-SUP-RP10-LC69-T04 A command of a built service answers a delete of a row that another row refers to with 409 reference.in_use", func(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC69-T03 A command of a built service answers a delete of a row that another row refers to with 409 reference.in_use", func(t *testing.T) {
 		check(t, "the command", http.StatusCreated, func(id string) reply {
 			return s.send(owner, http.MethodPost, "/folders/"+id+"/remove", newKey(), `{}`)
 		})

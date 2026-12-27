@@ -112,7 +112,7 @@ func TestDeleteInUse(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP10-LC69-T03 A worker's delete of a row that another row refers to keeps its cause class data", func(t *testing.T) {
+	t.Run("ST-SUP-RC35-OC06-T12 A worker's delete of a row that another row refers to keeps its cause class data", func(t *testing.T) {
 		if err := remove("k-lc69-d", "c2", false); causeOf(err) != "data" {
 			t.Fatalf("the cause class of the refused delete is %s, want data", causeOf(err))
 		}

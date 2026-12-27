@@ -9,7 +9,7 @@ import (
 // The checks of TestDeleteInUse in the module of the generated service, each with the ID of the test record it proves.
 const (
 	inUseCollection = "ST-SUP-RC20-OC72-T01 A collection of a built service answers a delete of a row that another row refers to with 409 reference.in_use"
-	inUseCommand    = "ST-SUP-RP10-LC69-T04 A command of a built service answers a delete of a row that another row refers to with 409 reference.in_use"
+	inUseCommand    = "ST-SUP-RP10-LC69-T03 A command of a built service answers a delete of a row that another row refers to with 409 reference.in_use"
 	inUseDocument   = "ST-SUP-RC20-OC72-T02 The OpenAPI document names reference.in_use for each delete that can meet it, and for no other"
 )
 
