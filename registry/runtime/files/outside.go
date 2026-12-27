@@ -201,8 +201,15 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 const outsideMigration = `CREATE TABLE IF NOT EXISTS stego_files.objects (
 	name text PRIMARY KEY,
 	store text NOT NULL,
-	dropped boolean NOT NULL DEFAULT false
+	dropped boolean NOT NULL DEFAULT false,
+	file_id uuid,
+	lost_at timestamp with time zone
 );
+DO $catalog$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'stego_files.objects'::pg_catalog.regclass AND a.attname = 'lost_at' AND NOT a.attisdropped) THEN
+	ALTER TABLE stego_files.objects ADD COLUMN IF NOT EXISTS file_id uuid, ADD COLUMN IF NOT EXISTS lost_at timestamp with time zone;
+END IF;
+END $catalog$;
 CREATE TABLE IF NOT EXISTS stego_files.stores (
 	store text PRIMARY KEY,
 	installation uuid,
@@ -223,6 +230,9 @@ END IF;
 IF pg_catalog.to_regclass('stego_files.files_outside') IS NULL THEN
 	CREATE INDEX IF NOT EXISTS files_outside ON stego_files.files (tenant_id, bytes, id) WHERE store <> 'database';
 END IF;
+IF pg_catalog.to_regclass('stego_files.objects_file') IS NULL THEN
+	CREATE INDEX IF NOT EXISTS objects_file ON stego_files.objects (store, file_id) WHERE file_id IS NOT NULL AND NOT dropped;
+END IF;
 IF pg_catalog.to_regclass('stego_files.objects_dropped') IS NULL THEN
 	CREATE INDEX IF NOT EXISTS objects_dropped ON stego_files.objects (store, name) WHERE dropped;
 END IF;
@@ -234,6 +244,18 @@ AS $stego$SELECT (SELECT s.system_identifier FROM pg_catalog.pg_control_system()
 CREATE OR REPLACE FUNCTION stego_files.object_add(p_name text, p_store text) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
 AS $stego$INSERT INTO stego_files.objects (name, store) VALUES (p_name, p_store)$stego$;
+CREATE OR REPLACE FUNCTION stego_files.object_add_large(p_name text, p_store text, p_file uuid) RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
+AS $stego$INSERT INTO stego_files.objects (name, store, file_id) VALUES (p_name, p_store, p_file)$stego$;
+CREATE OR REPLACE FUNCTION stego_files.objects_files(p_store text, p_after uuid) RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $stego$SELECT DISTINCT o.file_id FROM stego_files.objects o WHERE o.store = p_store AND o.file_id > p_after AND o.file_id IS NOT NULL AND NOT o.dropped ORDER BY o.file_id LIMIT 1000$stego$;
+CREATE OR REPLACE FUNCTION stego_files.objects_lost(p_store text, p_files jsonb, p_lost jsonb, p_wait double precision) RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
+AS $stego$UPDATE stego_files.objects o SET lost_at = CASE WHEN f.lost THEN coalesce(o.lost_at, pg_catalog.clock_timestamp()) END,
+	dropped = f.lost AND coalesce(o.lost_at <= pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => p_wait), false)
+	FROM (SELECT n.id::uuid AS id, p_lost OPERATOR(pg_catalog.?) n.id AS lost FROM pg_catalog.jsonb_array_elements_text(p_files) AS n(id)) f
+	WHERE o.store = p_store AND o.file_id = f.id AND NOT o.dropped AND (f.lost OR o.lost_at IS NOT NULL)$stego$;
 CREATE OR REPLACE FUNCTION stego_files.object_gone(p_name text) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
 AS $stego$DELETE FROM stego_files.objects o WHERE o.name = p_name$stego$;
@@ -278,7 +300,7 @@ AS $stego$BEGIN
 		RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'stego_files: no such step';
 	END IF;
 END$stego$;
-REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_dropped(text), stego_files.objects_store(jsonb),
+REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_add_large(text, text, uuid), stego_files.objects_files(text, uuid), stego_files.objects_lost(text, jsonb, jsonb, double precision), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_dropped(text), stego_files.objects_store(jsonb),
 	stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint) FROM PUBLIC;
 `
 
@@ -292,6 +314,9 @@ var outsideFunctions = []struct {
 }{
 	{name: "cluster", returns: "text", volatility: "s", invoker: true},
 	{name: "object_add", args: "text, text", returns: "void", runtime: true},
+	{name: "object_add_large", args: "text, text, uuid", returns: "void", runtime: true},
+	{name: "objects_files", args: "text, uuid", returns: "SETOF uuid", volatility: "s", runtime: true},
+	{name: "objects_lost", args: "text, jsonb, jsonb, double precision", returns: "void", runtime: true},
 	{name: "object_gone", args: "text", returns: "void", runtime: true, worker: true},
 	{name: "objects_unknown", args: "text, jsonb", returns: "SETOF text", volatility: "s", runtime: true},
 	{name: "objects_dropped", args: "text", returns: "SETOF text", volatility: "s", runtime: true},
@@ -303,7 +328,8 @@ var outsideFunctions = []struct {
 
 // OutsideMigration gives the DDL text that a service with a store outside the database needs after Migration. It makes
 // two tables that hold no tenant data and no value of a file: the random names of the objects, each until its bytes are
-// gone (dropped marks one whose record a drop of its field removed), and one row for each
+// gone (dropped marks one whose record a drop of its field removed, and one of a large file has the random ID of the file,
+// by which the job finds the objects that a release before them left), and one row for each
 // store with the mark of the owner. No role has a right on them, as on the checkpoints of the runtime: the roles call
 // functions of the owner that do one step each. workerRole is the role of the outbox worker, which removes objects, or
 // empty. A service with no such store applies nothing of it.
@@ -342,7 +368,7 @@ IF pg_catalog.to_regclass('stego_files.objects') IS NOT NULL THEN
 		RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'stego_files: the object storage still holds files',
 			HINT = 'Deploy the release before with STEGO_FILES_HOME=database, wait until each file is back, and then drop object_storage from the declaration.';
 	END IF;
-	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_dropped(text), stego_files.objects_store(jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
+	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_add_large(text, text, uuid), stego_files.objects_files(text, uuid), stego_files.objects_lost(text, jsonb, jsonb, double precision), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_dropped(text), stego_files.objects_store(jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
 	DROP INDEX IF EXISTS stego_files.files_moving, stego_files.files_outside;
 	DROP TABLE IF EXISTS stego_files.objects, stego_files.stores;
 END IF;
@@ -388,9 +414,10 @@ func ExtendManifest(m manifest.Manifest, outside, scan bool, runtimeRole, worker
 		column("uuid", "installation", "beat", "next_beat"), column("text", "cluster"), column(at3, "started", "armed_at", "beat_at", "swept_at"))
 	for _, t := range []manifest.Table{
 		{Name: "objects", Columns: []manifest.Column{{Name: "name", Type: "text", NotNull: true}, {Name: "store", Type: "text", NotNull: true},
-			{Name: "dropped", Type: "boolean", NotNull: true, Default: "false"}},
+			{Name: "dropped", Type: "boolean", NotNull: true, Default: "false"}, {Name: "file_id", Type: "uuid"}, {Name: "lost_at", Type: at3}},
 			Constraints: []manifest.Constraint{{Name: "objects_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (name)"}},
 			Indexes: []manifest.Index{{Name: "objects_pkey", Columns: []string{"name"}},
+				{Name: "objects_file", Columns: []string{"store", "file_id"}, Predicate: "((file_id IS NOT NULL) AND (NOT dropped))", Lookup: true},
 				{Name: "objects_dropped", Columns: []string{"store", "name"}, Predicate: "dropped", Lookup: true}}},
 		{Name: "stores", Columns: stores,
 			Constraints: []manifest.Constraint{{Name: "stores_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (store)"}},

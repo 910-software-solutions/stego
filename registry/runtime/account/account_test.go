@@ -421,6 +421,29 @@ func TestWith(t *testing.T) {
 			t.Errorf("With made accounts: there are %d", n)
 		}
 	})
+	t.Run("ST-SUP-RP33-LC03-T09 Cached gives the account only while With needs no read, and reads nothing", func(t *testing.T) {
+		e := newEnv(t)
+		a := e.accounts(t)
+		want := e.ensured(t, a, microsoft, "ann")
+		ann, ben := identity(t, microsoft, "ann"), identity(t, microsoft, "ben")
+		a.Forget(SignIn{Issuer: microsoft, Subject: "ann"})
+		if _, ok := a.Cached(ann); ok {
+			t.Error("Cached knew a sign-in that With has not read")
+		}
+		with(t, a, ann)
+		with(t, a, ben)
+		_ = e.runtime.Close()
+		if got, ok := a.Cached(ann); !ok || got.Person() != want {
+			t.Errorf("Cached gave %q, %t, want the account", got.Person(), ok)
+		}
+		if got, ok := a.Cached(ben); ok || got.UserID() != "ben" {
+			t.Errorf("Cached gave %q, %t for a sign-in with no account, want the identity as it is", got.UserID(), ok)
+		}
+		a.now = func() time.Time { return time.Now().Add(MaxAge) }
+		if _, ok := a.Cached(ann); ok {
+			t.Error("Cached gave an answer that is too old for With")
+		}
+	})
 	t.Run("ST-SUP-RP33-LC03-T02 A failed read is an error and no identity, also when an old answer is there", func(t *testing.T) {
 		e := newEnv(t)
 		a := e.accounts(t)

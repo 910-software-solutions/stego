@@ -154,17 +154,17 @@ func Settle(ctx context.Context, tx Tx, tenant string, f File) (bool, error) {
 func EmptyRefused(ctx context.Context, tx Tx, tenant, entityID, fieldID string, keep time.Duration) (n int64, left []Object, err error) {
 	var freed int64
 	var outside []byte
-	err = tx.QueryRowContext(ctx, `WITH old AS (
+	err = tx.QueryRowContext(ctx, `WITH gone AS (
 	SELECT id, bytes, store, object, next_store, next_object, parts, next_parts FROM stego_files.files
 	WHERE tenant_id = $1 AND entity_id = $2 AND field_id = $3 AND state = 'refused' AND NOT emptied AND touched_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => $4::double precision)
 	ORDER BY touched_at LIMIT $5 FOR UPDATE SKIP LOCKED
-), gone AS (
-	UPDATE stego_files.files AS f SET emptied = true, store = 'database', object = NULL, next_store = NULL, next_object = NULL, parts = NULL, next_parts = NULL FROM old WHERE f.tenant_id = $1 AND f.id = old.id RETURNING f.id
+), done AS (
+	UPDATE stego_files.files AS f SET emptied = true, store = 'database', object = NULL, next_store = NULL, next_object = NULL, parts = NULL, next_parts = NULL FROM gone WHERE f.tenant_id = $1 AND f.id = gone.id RETURNING f.id
 ), pieces AS (
-	DELETE FROM stego_files.chunks AS c USING old WHERE c.tenant_id = $1 AND c.file_id = old.id
+	DELETE FROM stego_files.chunks AS c USING gone WHERE c.tenant_id = $1 AND c.file_id = gone.id
 )
-SELECT (SELECT pg_catalog.count(*) FROM gone), (SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM old),
-	`+objectsOf("old"),
+SELECT (SELECT pg_catalog.count(*) FROM done), (SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone),
+	`+goneObjects,
 		tenant, entityID, fieldID, keep.Seconds(), CleanBatch).Scan(&n, &freed, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &left)

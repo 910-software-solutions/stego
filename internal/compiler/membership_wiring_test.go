@@ -125,6 +125,7 @@ queries:
 var membershipChecks = []string{
 	"ST-SUP-RC27-OC20-T02 Two people work in one tenant, and no crossed tenant ID or row ID gives anyone anything on any route",
 	"ST-SUP-RC27-OC21-T06 The administrators are exactly those of the last call, with the relay and a real SpiceDB, while who stays is never refused",
+	"ST-SUP-RC27-OC34-T05 A person adds a sign-in and takes the first one off on two replicas of a generated service, and a fill gets the same person",
 }
 
 // The proof of several people in one tenant through the stego binary (ST-SUP-RC27-OC20): stego apply generates the service
@@ -148,7 +149,8 @@ func TestMembershipWiring(t *testing.T) {
 			t.Error("the generated wiring states a tenant claim")
 		}
 		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{`"id": "command:tenant-admins"`, `"subject": "command:tenant-admins"`, `"id": "query:my-tenants"`} {
+		for _, want := range []string{`"id": "command:tenant-admins"`, `"subject": "command:tenant-admins"`, `"id": "query:my-tenants"`,
+			`"id": "query:my-account"`, `"id": "command:account-add-sign-in"`, `"id": "command:account-detach-sign-in"`} {
 			if !strings.Contains(architecture, want) {
 				t.Errorf("the architecture holds no %s", want)
 			}
@@ -166,6 +168,10 @@ func membershipProject(t *testing.T, schema, service string) (*wiringProject, st
 	}
 	p.write("authz/schema.zed", schema)
 	p.write("service.yaml", service)
+	// The fill of the query gives the caller that it sees, so the check can tell one person from two (ST-SUP-RC27-OC34).
+	const card = "fills/document-card/fill.go"
+	p.write(card, strings.NewReplacer("Title string `json:\"title\"`", "Title string `json:\"title\"`\n\tCaller string `json:\"caller\"`",
+		"Title: d.Value().Title}", "Title: d.Value().Title, Caller: h.Principal().Subject().String()}").Replace(p.read(card)))
 	p.mustQualifyFills()
 	binary := filepath.Join(p.dir, "bin", "service")
 	if err := p.release(binary); err != nil {
@@ -241,7 +247,7 @@ func TestMemberRolesWiring(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
 		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
 		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `[]string{"support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `[]string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}

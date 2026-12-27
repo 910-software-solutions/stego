@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,6 +69,16 @@ func TestAPIFaults(t *testing.T) {
 				}
 			}
 			return out
+		}
+	}
+	// rename gives the member email of a schema the name mail, with email as an old name of it.
+	rename := func(t *testing.T, d map[string]any, names ...string) {
+		for _, name := range names {
+			email := schema(t, d, name, "properties", "email")
+			old := maps.Clone(email)
+			old["deprecated"], old["x-stego-old-name-of"] = true, "mail"
+			schema(t, d, name, "properties")["mail"], schema(t, d, name, "properties")["email"] = email, old
+			withRequired(schema(t, d, name), func(required []any) []any { return append(drop("email")(required), "mail") })
 		}
 	}
 	for _, c := range []struct {
@@ -214,6 +225,42 @@ func TestAPIFaults(t *testing.T) {
 		{name: "a header of an answer that is gone", head: func(t *testing.T, d map[string]any) {
 			delete(at(t, d, "paths", organizations, "post", "responses", "201", "headers"), "Authz-Revocation")
 		}, want: []string{"the answer 201 no longer has the header Authz-Revocation"}},
+		{name: "a new name beside the old one", head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "User", "UserCreateRequest")
+		}},
+		{name: "a second new name", base: func(t *testing.T, d map[string]any) {
+			rename(t, d, "User", "UserCreateRequest")
+		}, head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "User", "UserCreateRequest")
+			for _, name := range []string{"User", "UserCreateRequest"} {
+				members := schema(t, d, name, "properties")
+				members["address"] = maps.Clone(members["mail"].(map[string]any))
+				members["mail"].(map[string]any)["x-stego-old-name-of"], members["email"].(map[string]any)["x-stego-old-name-of"] = "address", "address"
+				withRequired(schema(t, d, name), func(required []any) []any { return append(drop("mail")(required), "address") })
+			}
+		}},
+		{name: "a new name with no old one", head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "UserCreateRequest")
+			delete(schema(t, d, "UserCreateRequest", "properties"), "email")
+		}, want: []string{"a request must now give the new member mail of UserCreateRequest", "a request no longer takes the member UserCreateRequest.email"}},
+		{name: "an old name that only an optional member had", base: func(t *testing.T, d map[string]any) {
+			withRequired(schema(t, d, "UserCreateRequest"), drop("email"))
+		}, head: func(t *testing.T, d map[string]any) {
+			rename(t, d, "UserCreateRequest")
+		}, want: []string{"a request must now give the new member mail of UserCreateRequest"}},
+		{name: "a member that becomes a name of another one", head: func(t *testing.T, d map[string]any) {
+			schema(t, d, "User", "properties", "email")["x-stego-old-name-of"] = "role"
+		}, want: []string{"the member User.email and the member User.role no longer hold what they held"}},
+		{name: "a default that a member with two names keeps", base: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["default"] = "none"
+		}, head: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["x-stego-default"] = "none"
+		}},
+		{name: "a default that a member with two names loses", base: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["default"] = "none"
+		}, head: func(t *testing.T, d map[string]any) {
+			schema(t, d, "UserCreateRequest", "properties", "email")["x-stego-default"] = "other"
+		}, want: []string{"the default of the member UserCreateRequest.email changed"}},
 		{name: "a key that stego does not know", head: func(t *testing.T, d map[string]any) {
 			schema(t, d, "User", "properties", "email")["uniqueItems"] = true
 		}, want: []string{"the key uniqueItems of the member User.email changed, and stego cannot tell that the change is safe"}},
@@ -305,6 +352,60 @@ message CloseResponse { repeated Line lines = 1; map<string, Line> by_id = 2; }
 message Line { string name = 1; Code code = 2; }
 enum Code { CODE_UNSPECIFIED = 0; CODE_LATE = 1; }
 `
+
+func TestAPIBreaksOfAParameter(t *testing.T) {
+	// Each operation of the head asks for the header, as each one of a service with tenants does, and one asks for more.
+	head := func(d map[string]any) {
+		for _, path := range d["paths"].(map[string]any) {
+			for method, operation := range path.(map[string]any) {
+				if operation, ok := operation.(map[string]any); ok && method != "parameters" {
+					given, _ := operation["parameters"].([]any)
+					operation["parameters"] = append(slices.Clone(given), map[string]any{"name": "Stego-Tenant", "in": "header", "required": true, "schema": map[string]any{"type": "string"}})
+				}
+			}
+		}
+		list := d["paths"].(map[string]any)["/api/user-mgmt/v1/organizations"].(map[string]any)["get"].(map[string]any)
+		list["parameters"] = append(list["parameters"].([]any), map[string]any{"name": "sort", "in": "query", "required": true, "schema": map[string]any{"type": "string"}})
+	}
+	api := func(t *testing.T, breaks []types.APIBreak, edit func(d map[string]any)) *ServiceAPI {
+		return newServiceAPI(&types.ServiceDeclaration{APIBreaks: breaks}, userManagementDocument(t, edit), nil)
+	}
+	entry := types.APIBreak{Parameter: "Stego-Tenant", Reason: "each request names its tenant from this release on"}
+	for _, c := range []struct {
+		name       string
+		base, head []types.APIBreak
+		faults     []string
+		notes      int
+	}{
+		{"with no entry, each new parameter is one fault that gives the entry to write", nil, nil, []string{"the new parameter Stego-Tenant is required", "the new parameter sort is required"}, 0},
+		{"an entry lets its parameter pass on each operation, and no other one", nil, []types.APIBreak{entry}, []string{"the new parameter sort is required"}, 1},
+		{"an entry that the base holds already lets no parameter pass", []types.APIBreak{entry}, []types.APIBreak{entry}, []string{"the new parameter Stego-Tenant is required", "the new parameter sort is required"}, 0},
+		{"an entry for a parameter that does not change is a fault", nil, []types.APIBreak{entry, {Parameter: "size", Reason: "a slip"}}, []string{"the entry of api_breaks for the parameter size names no change", "the new parameter sort is required"}, 1},
+	} {
+		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
+			faults, notes, err := APIFaults(api(t, c.base, nil), api(t, c.head, head))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(faults) != len(c.faults) || len(notes) != c.notes {
+				t.Fatalf("got the faults %+v and the notes %q, want %q and %d notes", faults, notes, c.faults, c.notes)
+			}
+			for i, want := range c.faults {
+				if !strings.HasPrefix(faults[i].Message, want) {
+					t.Errorf("fault %d is %q, want %q", i, faults[i].Message, want)
+				}
+				if name, ok := strings.CutPrefix(want, "the new parameter "); ok && !strings.Contains(faults[i].Message, `api_breaks: [{parameter: "`+strings.TrimSuffix(name, " is required")+`", reason: `) {
+					t.Errorf("fault %d gives no entry to write: %q", i, faults[i].Message)
+				}
+			}
+			for _, note := range notes {
+				if !strings.Contains(note, "the parameter Stego-Tenant") || !strings.Contains(note, entry.Reason) {
+					t.Errorf("the note is %q", note)
+				}
+			}
+		})
+	}
+}
 
 func TestAPIFaultsGRPC(t *testing.T) {
 	served := func(t *testing.T, component, source string, methods ...string) *ServiceAPI {

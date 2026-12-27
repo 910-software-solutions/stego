@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/openapicontract"
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
@@ -89,6 +90,15 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 	if err := doc.Validate(context.Background()); err != nil {
 		return nil, fmt.Errorf("CLI: the OpenAPI document of the service is not valid: %w", err)
 	}
+	// A command goes to the present address of a collection, and an apply document can still hold the old kind, so the
+	// resource of the old address stays.
+	present, err := openapi3.NewLoader().LoadFromData(ctx.ServiceOpenAPI)
+	if err != nil {
+		return nil, err
+	}
+	openapicontract.WithoutOldAddresses(present)
+	openapicontract.RequirePresentNames(present)
+	openapicontract.RequirePresentNames(doc)
 	var commands []factoryCommand
 	var resources []factoryResource
 	paths := doc.Paths.InMatchingOrder()
@@ -101,7 +111,10 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 		}
 		sort.Strings(methods)
 		for _, method := range methods {
-			op := item.GetOperation(method)
+			if present.Paths.Value(p) == nil || present.Paths.Value(p).GetOperation(method) == nil {
+				continue
+			}
+			op := present.Paths.Value(p).GetOperation(method)
 			c, ok := operationCommand(p, method, op)
 			c.IdempotentWrites = (method == "POST" || method == "PATCH") && keyed(item, op)
 			c.Tenant = headerParameter(item, op, "Stego-Tenant")

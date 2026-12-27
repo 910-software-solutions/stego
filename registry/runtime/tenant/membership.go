@@ -121,8 +121,8 @@ func OfRequest(ctx context.Context, principal seal.Principal) (Tenant, error) {
 type Members struct {
 	db        *sql.DB
 	tenantsOf string
-	// placesOf reads the tenants of a person with the mark of a guest, those of their shares too when the service has
-	// guests.
+	// placesOf reads the tenants of a person and those of their shares, with the mark of a guest, or is "" for a service
+	// with no guests.
 	placesOf string
 	maxAge   time.Duration
 	now      func() time.Time
@@ -156,17 +156,6 @@ type personRead struct {
 
 // NewMembers returns the reader of the list of members of schema on db, whose cached answers are at most maxAge old.
 func NewMembers(db *sql.DB, schema string, maxAge time.Duration) (*Members, error) {
-	return newMembers(db, schema, maxAge, "SELECT tenant_id, false FROM {{schema}}.stego_tenants_of($1) AS t (tenant_id)")
-}
-
-// NewMembersAndGuests is NewMembers for a service with guests, whose Select also gives the tenants of the live shares of a
-// person, as a guest (ST-SUP-RP04-LC23). One statement reads both, so a person is never a member and a guest of one tenant.
-func NewMembersAndGuests(db *sql.DB, schema string, maxAge time.Duration) (*Members, error) {
-	return newMembers(db, schema, maxAge, "SELECT tenant_id, false FROM {{schema}}.stego_tenants_of($1) AS t (tenant_id) "+
-		"UNION ALL SELECT tenant_id, true FROM {{schema}}.stego_guest_tenants_of($1) AS g (tenant_id)")
-}
-
-func newMembers(db *sql.DB, schema string, maxAge time.Duration, placesOf string) (*Members, error) {
 	if db == nil {
 		return nil, errors.New("tenant: the list of members needs a database")
 	}
@@ -180,6 +169,22 @@ func newMembers(db *sql.DB, schema string, maxAge time.Duration, placesOf string
 	return &Members{db: db, maxAge: maxAge, now: time.Now, people: map[string]*personEntry{}, flights: map[string]*personRead{},
 		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)",
 		placesOf:  strings.ReplaceAll(placesOf, schemaPlaceholder, quotedSchema)}, nil
+}
+
+// NewMembersAndGuests is NewMembers for a service with guests, whose Select also gives the tenants of the live shares of a
+// person, as a guest (ST-SUP-RP04-LC23). One statement reads both, so a person is never a member and a guest of one tenant.
+func NewMembersAndGuests(db *sql.DB, schema string, maxAge time.Duration) (*Members, error) {
+	m, err := NewMembers(db, schema, maxAge)
+	if err != nil {
+		return nil, err
+	}
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return nil, err
+	}
+	m.placesOf = "SELECT tenant_id, false FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id) UNION ALL SELECT tenant_id, true FROM " +
+		quotedSchema + ".stego_guest_tenants_of($1) AS g (tenant_id)"
+	return m, nil
 }
 
 // Of reads the tenants that principal is a member of, never one of a guest, active ones only and at most MaxMemberships, from the list and not
@@ -313,6 +318,14 @@ func (m *Members) readTenants(ctx context.Context, person string) ([]Tenant, err
 
 // readPlaces reads the tenants of person, with the mark of a guest.
 func (m *Members) readPlaces(ctx context.Context, person string) ([]place, error) {
+	if m.placesOf == "" {
+		tenants, err := m.readTenants(ctx, person)
+		places := make([]place, len(tenants))
+		for i, t := range tenants {
+			places[i].tenant = t
+		}
+		return places, err
+	}
 	rows, err := m.db.QueryContext(ctx, m.placesOf, person)
 	if err != nil {
 		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)

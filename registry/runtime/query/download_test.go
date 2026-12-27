@@ -909,7 +909,7 @@ func TestLargeDownload(t *testing.T) {
 		if err := d.rt.transfers.AddLarge(1, 1); err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; d.rt.transfers.Take(fmt.Sprint("other-", i), "a", 0) != nil; i++ {
+		for i := 0; d.rt.transfers.Take(t.Context(), fmt.Sprint("other-", i), "a", 0) != nil; i++ {
 		}
 		if r, body, err := d.ask(t, http.MethodGet, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
 			t.Errorf("a large download beside the others gave %v, %d bytes, %v", r, len(body), err)

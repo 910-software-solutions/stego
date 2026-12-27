@@ -52,8 +52,10 @@ type entry struct {
 type Accounts struct {
 	db                 *sql.DB
 	of, ensure, exists string
-	issuers            []string
-	now                func() time.Time
+	// list, attach and detach are the statements of the changes of an account by its own person.
+	list, attach, detach string
+	issuers              []string
+	now                  func() time.Time
 	// read, when set by a test, runs after each read of a sign-in and before its answer is stored.
 	read func()
 
@@ -88,7 +90,10 @@ func newAccounts(db *sql.DB, schema string, issuers []string) (*Accounts, error)
 	return &Accounts{db: db, issuers: slices.Clone(issuers), now: time.Now, entries: map[SignIn]entry{},
 		of:     "SELECT a.o_account::text, a.o_sign_in::text FROM " + quotedSchema + ".stego_account_of($1, $2) AS a",
 		ensure: "SELECT " + quotedSchema + ".stego_ensure_account($1, $2)::text",
-		exists: "SELECT " + quotedSchema + ".stego_account_exists($1::uuid)"}, nil
+		exists: "SELECT " + quotedSchema + ".stego_account_exists($1::uuid)",
+		list:   "SELECT s.o_sign_in::text, s.o_issuer, s.o_attached_at FROM " + quotedSchema + ".stego_sign_ins_of($1::uuid) AS s",
+		attach: "SELECT s.o_outcome, coalesce(s.o_sign_in::text, '') FROM " + quotedSchema + ".stego_attach_sign_in($1::uuid, $2::uuid, $3, $4, $5, nullif($6, '')::uuid) AS s",
+		detach: "SELECT s.o_outcome, coalesce(s.o_issuer, ''), coalesce(s.o_subject, '') FROM " + quotedSchema + ".stego_detach_sign_in($1::uuid, $2::uuid, $3::uuid, $4) AS s"}, nil
 }
 
 // With gives identity with the account of its sign-in, and identity as it is when the sign-in has no account
@@ -138,6 +143,21 @@ func (a *Accounts) With(ctx context.Context, identity authn.Identity) (authn.Ide
 		return identity, nil
 	}
 	return identity.WithAccount(seal.NewAccount(in.Issuer, in.Subject, account, signIn))
+}
+
+// Cached gives identity with the account of its sign-in when the cache can answer, and false when With would read the
+// database. It reads nothing itself, so it is for a step that must stay cheap, such as a limit in front of With.
+func (a *Accounts) Cached(identity authn.Identity) (authn.Identity, bool) {
+	in := SignIn{Issuer: identity.Issuer(), Subject: identity.UserID()}
+	now := a.now()
+	a.mu.Lock()
+	held, ok := a.entries[in]
+	a.mu.Unlock()
+	if age := now.Sub(held.at); !ok || age < 0 || age >= MaxAge {
+		return identity, false
+	}
+	known, err := identity.WithAccount(seal.NewAccount(in.Issuer, in.Subject, held.account, held.signIn))
+	return known, err == nil
 }
 
 // Forget drops the cached answer of in, so the next request of the sign-in on this replica reads the database, and a read

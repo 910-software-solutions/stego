@@ -326,8 +326,11 @@ type Entity struct {
 	Name string `yaml:"name"`
 	// ID is the permanent ID of the entity as the author wrote it, or empty when it is the name. Reading puts the ID
 	// in Name, and in Label the written name when it is another (ST-DECL-EN02, ST-DECL-INV125).
-	ID               string              `yaml:"id,omitempty" json:"-"`
-	Label            string              `yaml:"-" json:"-"`
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
+	// OldNames are the earlier names of the entity that the API still serves: the address of its collections and the
+	// kind of its rows (ST-SUP-RC20-OC77).
+	OldNames         []OldName           `yaml:"old_names,omitempty" json:"-"`
 	Fields           []Field             `yaml:"fields"`
 	Versioned        bool                `yaml:"versioned,omitempty"`
 	GenerationFields []string            `yaml:"generation_fields,omitempty"`
@@ -464,8 +467,10 @@ var ValidConcurrencyModes = map[ConcurrencyMode]bool{
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
-	Name        string            `yaml:"-"`
-	Entity      string            `yaml:"entity"`
+	Name   string `yaml:"-"`
+	Entity string `yaml:"entity"`
+	// EntityLabel is the written name of the entity, only when it is not its ID (Entity.Label).
+	EntityLabel string            `yaml:"-" json:"-"`
 	Operations  []Operation       `yaml:"operations"`
 	Scope       map[string]string `yaml:"scope,omitempty"`
 	Implicit    map[string]string `yaml:"implicit,omitempty"`
@@ -687,19 +692,24 @@ func (s *ServiceDeclaration) Serves(operation Operation) bool {
 	return slices.ContainsFunc(s.Collections, func(c Collection) bool { return slices.Contains(c.Operations, operation) })
 }
 
-// APIBreak is one field or one operation that a release takes out of the API, or changes, at once and in each version
-// that the service serves, such as a field that shows a private value: the field as <Entity>.<field>, or the operation
-// as the check against the base names it, such as DELETE /api/orders/v1/orders/{id}; and the reason.
+// APIBreak is one field, one operation or one parameter that a release takes out of the API, or changes, at once and in
+// each version that the service serves, such as a field that shows a private value: the field as <Entity>.<field>, the
+// operation as the check against the base names it, such as DELETE /api/orders/v1/orders/{id}, or the parameter of the
+// requests by its name, such as Stego-Tenant, on each operation that has it; and the reason.
 type APIBreak struct {
 	Field     string `yaml:"field,omitempty"`
 	Operation string `yaml:"operation,omitempty"`
+	Parameter string `yaml:"parameter,omitempty"`
 	Reason    string `yaml:"reason"`
 }
 
 // Subject is what the entry names.
 func (b APIBreak) Subject() string {
-	if b.Field != "" {
+	switch {
+	case b.Field != "":
 		return b.Field
+	case b.Parameter != "":
+		return "the parameter " + b.Parameter
 	}
 	return b.Operation
 }

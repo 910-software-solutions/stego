@@ -147,6 +147,10 @@ type Migration struct {
 	// WriteSchema writes the authorization schema of the release to SpiceDB, which refuses a schema that removes a
 	// definition or a relation that has relationships (ST-SUP-RC29-OC23).
 	WriteSchema func(ctx context.Context, conn grpc.ClientConnInterface) error
+	// ServiceMark is the empty definition of the schema that names the service by its permanent ID. Before each WriteSchema the job reads
+	// the schema that SpiceDB serves, and refuses the SpiceDB of another service, writing nothing (ST-SUP-RP14-LC21).
+	// The generator gives it for each service; empty checks nothing, for the job of an earlier generator.
+	ServiceMark string
 	// Definitions are the definitions of the schema that WriteSchema writes. After the last write the job waits
 	// until SpiceDB serves each of them (authz.AwaitSchema), so the release does not start while a read of a new
 	// resource type fails (StepSchemaServed; walkthrough 3, G4; ST-SUP-Q140).
@@ -378,7 +382,9 @@ const (
 // wait ends at that timeout, at most 10 times, so no read or write of the running release queues long behind it. Each step runs again
 // on a database that it made, so the job runs on every release. It writes the lines of JobStartedEvent,
 // StepStartedEvent, StepCompletedEvent and JobCompletedEvent with log/slog, and refuses a value of STEGO_LOG_LEVEL
-// that is not a level at the step settings (decision on ST-SUP-Q210).
+// that is not a level at the step settings (decision on ST-SUP-Q210). Before each WriteSchema it reads the schema that
+// SpiceDB serves, and refuses the SpiceDB of another service with a *SchemaOwnerError, writing nothing
+// (ST-SUP-RP14-LC21).
 func Migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	start := time.Now()
 	identifyLog(m.Service, "")
@@ -491,12 +497,20 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 	}
 	defer unlock()
-	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
-		return err
-	}
 	tenants := m.TenantSchema
 	if tenants == "" {
 		tenants = "public"
+	}
+	guard := schemaGuard{mark: m.ServiceMark, takeOver: s.SpiceDBTakeOver}
+	if err := step(StepLedgerCheck, func() error {
+		if err := m.LedgerCheck(ctx, conn); err != nil {
+			return err
+		}
+		var err error
+		guard.released, err = holdsRelease(ctx, conn, tenants)
+		return err
+	}); err != nil {
+		return err
 	}
 	// Before the job changes anything: a release that takes a background job out runs only when the last release of
 	// this environment sends it nothing more and no message of it is open.
@@ -524,6 +538,9 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err := step(StepAuthorizationSchema, func() error {
 		var err error
 		if since, err = authz.SchemaToken(ctx, spice); err != nil {
+			return err
+		}
+		if err := guard.check(ctx, spice); err != nil {
 			return err
 		}
 		return writeSchema(ctx, m, spice)
@@ -668,7 +685,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
-	if err := step(StepSchemaAgain, func() error { return writeSchema(ctx, m, spice) }); err != nil {
+	// The check again: another job may have written its schema since the first write (ST-SUP-RP14-LC21).
+	if err := step(StepSchemaAgain, func() error {
+		if err := guard.check(ctx, spice); err != nil {
+			return err
+		}
+		return writeSchema(ctx, m, spice)
+	}); err != nil {
 		return err
 	}
 	// SpiceDB reads at a quantized revision, which for some seconds after the write does not know a new definition:

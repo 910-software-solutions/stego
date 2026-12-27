@@ -28,8 +28,9 @@ of the operation is a field too, in lower camel case: `idempotencyKey`,
 `ifMatch`, `ifNoneMatch`, `authzRevocationAfter`, `prefer` and `stegoTenant`.
 These are the headers that the API proxy of the browser backend forwards; a
 document with another header parameter is refused. Each value is at most 1024
-visible ASCII characters. Each operation requires `stegoTenant`, except
-`listMyTenants`, `openMyTenant` and `acceptTenantInvitation`. A command requires `idempotencyKey`, such as
+visible ASCII characters. Each operation requires `stegoTenant`,
+except those of the caller alone: `listMyTenants`, `openMyTenant`, `getMyAccount`,
+`addMySignIn`, `detachMySignIn` and `acceptTenantInvitation`. A command requires `idempotencyKey`, such as
 `{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. The client never makes
 a key and never sends a request again: to send a write again after an unknown
 outcome, send it with the same key. The optional second

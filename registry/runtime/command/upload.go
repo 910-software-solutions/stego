@@ -265,7 +265,7 @@ func (u *upload[T]) transfer(w http.ResponseWriter, r *http.Request, req Request
 		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, r.ContentLength))
 		defer cancel()
 	}
-	watched, stop := files.Watch(ctx, w, decideEvery, func(ctx context.Context) error {
+	watched, stop := files.Watch(ctx, func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }, decideEvery, func(ctx context.Context) error {
 		_, err := u.decide(ctx, r, req)
 		return err
 	})

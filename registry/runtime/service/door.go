@@ -44,14 +44,17 @@ type door struct {
 	observer    overLimitObserver
 	subjectType string
 	problemType string
-	// The tables of the service budget, and of the routes with a limit of their own.
-	callers, tenants, routeCallers, routeTenants *limit.Rates
+	accounts    knownAccounts
+	// The tables of the service budget, and of the routes with a limit of their own: of the sign-ins, the accounts and the
+	// tenants. reads counts as accountReads tells.
+	callers, persons, tenants, routeCallers, routePersons, routeTenants, reads *limit.Rates
 }
 
-func newDoor(l *limits, observer overLimitObserver, subjectType, problemType string) *door {
-	return &door{limits: l, observer: observer, subjectType: subjectType, problemType: problemType,
-		callers: limit.NewRates(doorCallers), tenants: limit.NewRates(doorTenants),
-		routeCallers: limit.NewRates(doorCallers), routeTenants: limit.NewRates(doorTenants)}
+func newDoor(l *limits, observer overLimitObserver, subjectType, problemType string, accounts knownAccounts) *door {
+	return &door{limits: l, observer: observer, subjectType: subjectType, problemType: problemType, accounts: accounts,
+		callers: limit.NewRates(doorCallers), persons: limit.NewRates(doorCallers), tenants: limit.NewRates(doorTenants),
+		routeCallers: limit.NewRates(doorCallers), routePersons: limit.NewRates(doorCallers), routeTenants: limit.NewRates(doorTenants),
+		reads: limit.NewRates(doorCallers)}
 }
 
 // fixCaller gives a route of the runtime itself a caller limit that holds in each mode, none too, and that neither the
@@ -74,6 +77,12 @@ type passage struct {
 	identity   authn.Identity
 	route      string
 	callerOnly bool
+	// signIn is what caller found: Over for a request that goes on because the mode refuses nobody.
+	signIn limit.Outcome
+	// open tells that a request over the limit of its sign-in goes on to person, which refuses it after wait when its
+	// account has no number of its own.
+	open bool
+	wait time.Duration
 }
 
 // refusal is a request that a limit refused, with the time after which its bucket holds a token.
@@ -87,9 +96,9 @@ func (r *refusal) seconds() int {
 	return int(min(max((r.wait+time.Second-1)/time.Second, 1), 3600))
 }
 
-// caller takes one token of the caller of the request, and gives the refusal when the bucket holds none and the limit is
-// enforced.
-func (d *door) caller(ctx context.Context, p passage) *refusal {
+// caller takes one token of the sign-in of the request, and gives the refusal when the bucket holds none and the limit is
+// enforced. It sets p.signIn (ST-SUP-RP14-LC25).
+func (d *door) caller(ctx context.Context, p *passage) *refusal {
 	route := d.limits.routes[p.route]
 	fixed := route != nil && route.fixed
 	if d.limits.mode == LimitNone && !fixed || route != nil && route.unlimited {
@@ -98,13 +107,18 @@ func (d *door) caller(ctx context.Context, p passage) *refusal {
 	principal := p.identity.Principal()
 	if route != nil && !route.caller.IsZero() {
 		// The parts are joined by a character that no name of a route and no issuer holds.
-		return d.take(ctx, p, probe.LimitCaller, d.routeCallers, route.name+"\x00"+principal.Issuer+"\x00"+principal.Subject, route.caller, fixed)
+		wait, outcome := d.routeCallers.Take(route.name+"\x00"+principal.Key(), route.caller)
+		p.signIn = outcome
+		return d.judge(ctx, *p, probe.LimitCaller, wait, outcome, fixed)
 	}
-	r, own := d.limits.callers[principal.Subject]
-	if !own {
-		r = d.limits.caller
+	r, own := d.limits.callerRate(p.identity)
+	wait, outcome := d.callers.Take(principal.Key(), r)
+	p.signIn = outcome
+	if outcome == limit.Over && !own && d.ownNumber(p.identity) {
+		p.open, p.wait = true, wait
+		return nil
 	}
-	return d.take(ctx, p, probe.LimitCaller, d.callers, principal.Issuer+"\x00"+principal.Subject, r, false)
+	return d.judge(ctx, *p, probe.LimitCaller, wait, outcome, false)
 }
 
 // provenTenant gives the ID of the tenant whose membership or share the tenant check proved for the verified person of ctx, or ""
@@ -145,6 +159,11 @@ func (d *door) tenant(ctx context.Context, p passage) *refusal {
 // take takes one token of the bucket of key, and counts and reports a request that gets none.
 func (d *door) take(ctx context.Context, p passage, which string, table *limit.Rates, key string, r limit.Rate, fixed bool) *refusal {
 	wait, outcome := table.Take(key, r)
+	return d.judge(ctx, p, which, wait, outcome, fixed)
+}
+
+// judge counts and reports a request that got no token, and gives its refusal when the limit is enforced.
+func (d *door) judge(ctx context.Context, p passage, which string, wait time.Duration, outcome limit.Outcome, fixed bool) *refusal {
 	if outcome == limit.Admitted {
 		return nil
 	}
@@ -163,6 +182,11 @@ func (d *door) take(ctx context.Context, p passage, which string, table *limit.R
 	}
 	// The limit of a caller stands before the tenant check, so its report names no tenant.
 	over.Tenant = provenTenant(ctx, d.subjectType)
+	// The limit of a sign-in stands before the read of its account, so its report names the person only when the account
+	// is known with no read.
+	if _, ok := p.identity.Account(); !ok {
+		p.identity, _ = d.known(p.identity)
+	}
 	_, principal, err := authz.OfRequest(ctx, d.subjectType, p.identity)
 	if err != nil {
 		principal, err = authz.Person(d.subjectType, p.identity)
@@ -180,38 +204,60 @@ func (d *door) take(ctx context.Context, p passage, which string, table *limit.R
 	return &refusal{code: TenantLimitedCode, wait: wait}
 }
 
-// passageKey is the context key of the passage, which callerLimited gives tenantLimited.
+// passageKey is the context key of the passage, which the gate gives personLimited and tenantLimited.
 type passageKey struct{}
 
-// callerLimited serves next for a request whose caller has a token. It stands after the verifier and before the tenant
-// check, so a refused caller reads no tenant list and takes nothing from the budget of the tenant. exempted tells the
-// routes that the tenant check exempts, which count for the caller only.
-func (d *door) callerLimited(router *http.ServeMux, exempted func(*http.ServeMux, *http.Request) bool, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		identity, ok := authn.FromContext(r.Context())
-		if !ok {
-			// The verifier serves no request with no identity.
-			refuseTenant(w, r, http.StatusUnauthorized, d.problemType, "")
-			return
-		}
+// callerGate is the step of the verifier that lets a request on whose sign-in has a token. It stands after the checks of
+// the token and before the read of the account, so a refused caller reads no account and no tenant list, and takes nothing
+// from the budget of the tenant. exempted tells the routes that the tenant check exempts, which count for the caller only.
+func (d *door) callerGate(router *http.ServeMux, exempted func(*http.ServeMux, *http.Request) bool) func(http.ResponseWriter, *http.Request, authn.Identity) *http.Request {
+	return func(w http.ResponseWriter, r *http.Request, identity authn.Identity) *http.Request {
 		p := passage{identity: identity}
 		if router != nil {
 			_, p.route = router.Handler(r)
 			p.callerOnly = p.route == "" || exempted != nil && exempted(router, r)
 		}
-		if refused := d.caller(r.Context(), p); refused != nil {
+		refused := d.caller(r.Context(), &p)
+		if refused != nil {
+			d.refuse(w, r, refused)
+			return nil
+		}
+		return r.WithContext(context.WithValue(r.Context(), passageKey{}, p))
+	}
+}
+
+// personLimited serves next for a request whose account has a token. It stands after the read of the account and before
+// the tenant check.
+func (d *door) personLimited(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := passageOf(r.Context())
+		if !ok {
+			// The verifier serves no request that callerGate did not let on.
+			refuseTenant(w, r, http.StatusUnauthorized, d.problemType, "")
+			return
+		}
+		if refused := d.person(r.Context(), p); refused != nil {
 			d.refuse(w, r, refused)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), passageKey{}, p)))
+		next.ServeHTTP(w, r)
 	})
+}
+
+// passageOf gives the passage that the gate put in ctx, with the identity that the verifier put there after it, which has
+// the account.
+func passageOf(ctx context.Context) (passage, bool) {
+	p, ok := ctx.Value(passageKey{}).(passage)
+	identity, verified := authn.FromContext(ctx)
+	p.identity = identity
+	return p, ok && verified
 }
 
 // tenantLimited serves next for a request whose tenant has a token. It stands after the tenant check, so no caller
 // takes from the budget of a tenant that is not its own.
 func (d *door) tenantLimited(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, ok := r.Context().Value(passageKey{}).(passage); ok {
+		if p, ok := passageOf(r.Context()); ok {
 			if refused := d.tenant(r.Context(), p); refused != nil {
 				d.refuse(w, r, refused)
 				return
@@ -228,11 +274,14 @@ func (d *door) refuse(w http.ResponseWriter, r *http.Request, refused *refusal) 
 	refuseTenant(w, r, http.StatusTooManyRequests, d.problemType, refused.code)
 }
 
-// callPassage is the passage of a gRPC call, whose route is its full method.
-func callPassage(ctx context.Context) (passage, bool) {
-	identity, ok := authn.FromContext(ctx)
+// callGate is callerGate for a gRPC call, whose route is its full method.
+func (d *door) callGate(ctx context.Context, identity authn.Identity) (context.Context, error) {
 	method, _ := grpc.Method(ctx)
-	return passage{identity: identity, route: method}, ok
+	p := passage{identity: identity, route: method}
+	if refused := d.caller(ctx, &p); refused != nil {
+		return nil, refused.rpcError()
+	}
+	return context.WithValue(ctx, passageKey{}, p), nil
 }
 
 // rpcError is the status of a refused call: RESOURCE_EXHAUSTED with the code as the message, and the time to wait.
