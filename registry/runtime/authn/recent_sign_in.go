@@ -16,8 +16,10 @@ type SignInProof string
 
 const (
 	// SignInByAuthTime takes auth_time, the time when the person last signed in actively. A token that a refresh
-	// renewed keeps it (RFC 9470 section 6.1), so a thief who can refresh gets no recent sign-in. The empty proof is
-	// this one.
+	// renewed should keep it (RFC 9470 section 6.1), so a thief who can refresh gets no recent sign-in by that alone.
+	// The provider decides: one that keeps the time with its session, as Keycloak does, gives the new time to each
+	// token of that session after the person signs in again there. docs/operations.md names the limits. The empty
+	// proof is this one.
 	SignInByAuthTime SignInProof = "auth_time"
 	// SignInByIssueTime takes iat, the age of the token. It is the weaker proof, for a provider that signs no
 	// auth_time: it stops a thief with an old access token, and it does not stop one who can refresh, because each
@@ -100,9 +102,9 @@ func NewRecentSignIn(within time.Duration, proof SignInProof, problemBase string
 }
 
 // Holds tells whether the sign-in of the identity is at most the demanded age, by the demanded proof. A token without
-// the claim of the proof never meets the demand.
+// the claim of the proof never meets the demand, and a RecentSignIn that NewRecentSignIn did not make holds for nobody.
 func (s *RecentSignIn) Holds(id Identity) bool {
-	return s != nil && signedInWithin(id, s.within, s.proof, s.now())
+	return s != nil && s.now != nil && signedInWithin(id, s.within, s.proof, s.now())
 }
 
 // Refuse answers a request whose sign-in does not meet the demand (ST-SUP-RP13-LC27): 401 with the challenge of

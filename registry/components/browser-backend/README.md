@@ -361,8 +361,18 @@ provider signs the person in silently all the same, its `auth_time` is older
 than the start of the login: the callback answers 502 with
 `error: sign_in_not_recent`, revokes the new tokens and keeps the session of
 before, so there is no loop. The callback takes an identity token with no
-`auth_time`, and the API decides. See "Let the provider tell when a person
-signed in" in `docs/operations.md` for what each provider needs.
+`auth_time`, and the API decides. The session of before can still end at its next
+renewal: when the provider gave the new tokens in the same session of its own, as
+Keycloak does, to revoke them can end the older ones too. The person then signs in
+again.
+
+Two browser backends can share one session of the provider, such as two consoles
+in one browser. An active sign-in in one gives that session a new `auth_time`. The
+other backend ends its session at the next renewal, because a renewed identity
+token with another `auth_time` is refused. The person signs in there again.
+
+See "Let the provider tell when a person signed in" in `docs/operations.md` for
+what each provider needs.
 
 For a production browser build, run this command from the service project:
 
