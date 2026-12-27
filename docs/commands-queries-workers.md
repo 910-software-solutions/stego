@@ -1234,7 +1234,9 @@ The nearest limit wins: the
 operation, then the `default` of the collection, then the service. The caller
 and the tenant resolve apart, so a route that states only `caller` still takes
 from the tenant limit of the service. A route with a number of its own has a
-count of its own, and does not take from the limit of the service.
+count of its own, and does not take from the limit of the service. So the
+limits of many routes add up, also when each one is low. To lower what one
+caller can send in all, lower the number of the service.
 
 ### The answer over a limit
 
@@ -1275,6 +1277,14 @@ One tenant also holds at most three quarters of the database connections of a
 pod, in each mode. Its other requests wait in a line of its own, at most 5
 seconds, and then get 503 with `Retry-After: 1`. See [the connections of one
 tenant](delivery.md#the-connections-of-one-tenant).
+
+The gRPC server of a pod handles 128 calls and 32 streams at one time. One
+tenant gets a place only while it holds fewer than three times the places that
+are free, so alone it holds at most 96 calls and 24 streams. A call with no
+place gets `RESOURCE_EXHAUSTED` at once.
+
+Both rules protect the tenants from each other. Between the people of one
+tenant, only the limit of the caller protects.
 
 ### Turn the limits on in a service that exists
 

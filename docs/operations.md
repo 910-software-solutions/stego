@@ -268,8 +268,9 @@ The limits of the requests write these:
 - `request.over_limit` (WARN): a request over a limit, with the route, the limit
   (`caller` or `tenant`), the outcome (`refused` or `reported`), the tenant ID
   (`stego.tenant`) and the opaque ID of the caller (`stego.principal`). It comes at most
-  one time a minute for one caller, route and limit, and 20 times a minute for
-  a process; the next one gives the count held back. The counter
+  one time a minute for one caller, route and limit, 3 times a minute for one
+  caller, and 20 times a minute for a process; the next one gives the count held
+  back. The counter
   `request.limited` counts each such request. Its outcome `untracked` is a
   request that was served and not counted, because the table of the limits was
   full.
