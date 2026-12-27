@@ -103,6 +103,7 @@ retired after the first call.
 | 201 with `tenant_id` | The tenant is open. | Send the first request again. |
 | 409 `tenant.provisioned` | The tenant was open already, such as from another browser tab. | Send the first request again. |
 | 409 `tenant.retired` | An operator retired this tenant. It never opens again. | Show that the account is closed. |
+| 409 with no `code` | A call with the same key runs still. | Send it again with the same key after a second. |
 | 404 `denied` | This person may not open a tenant, or sign-up is off. | Show that sign-up is closed. |
 | 503 `tenant.open_busy` | The service has `per_hour` new tenants in the last hour. | Try again after the seconds in `Retry-After`. |
 | 503 with another code | The database or SpiceDB cannot serve now. | Try again after the seconds in `Retry-After`. |
@@ -141,5 +142,9 @@ and the `sub` together. Plan these before the first sign-up:
   is a new issuer. Move the grants before you change it.
 - **A new identity provider.** It gives other subjects, so each person gets a
   new, empty tenant.
+- **A tenant ID that an operator chose.** With `claim: sub`, a person whose
+  `sub` equals the ID of a tenant that an operator added for somebody else
+  belongs to that tenant. Thus let the operator add only a tenant whose ID is
+  the `sub` of its person, never a name such as `acme`.
 - **One issuer for one service.** Never let a second issuer sign for the same
   service: its `alice` would be the `alice` of the first.

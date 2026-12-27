@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -295,6 +296,37 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		w := f.send(t, "ann", "/stego/my-tenants?tenant_id=bob&tenant=bob", "k-2", "{}")
 		if status, _, id := answer(t, w); status != http.StatusCreated || id != "ann" {
 			t.Errorf("a query parameter chose the tenant: %d %q", status, id)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC19-T12 A lock wait that ends in the opening, after its first lock, answers so that a retry can pass and leaves nothing", func(t *testing.T) {
+		f := newOpenFixture(t, "sub", 100)
+		// The key of the request is 409 as for each other command, whose wait for a key is a call that runs still.
+		for table, want := range map[string]int{"idempotency_keys": http.StatusConflict, audit.RecordSchema + "." + audit.HeadsTable: http.StatusServiceUnavailable,
+			"stego_outbox.messages": http.StatusServiceUnavailable} {
+			tx, err := f.admin.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("LOCK TABLE " + table + " IN EXCLUSIVE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			w := f.open(t, "ann", "k-1")
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != want {
+				t.Errorf("with %s locked, the opening answered %d %s, want %d", table, w.Code, w.Body, want)
+			}
+			if _, code, _ := answer(t, w); want == http.StatusServiceUnavailable && (code != ErrorCodeUnavailable || w.Header().Get("Retry-After") == "") {
+				t.Errorf("with %s locked, the opening answered the code %q with Retry-After %q, want %s and a time", table, code, w.Header().Get("Retry-After"), ErrorCodeUnavailable)
+			}
+			if f.left("ann") != [4]int{} {
+				t.Fatalf("with %s locked, the opening left %v (tenants, audit rows, keys, tuples), want nothing", table, f.left("ann"))
+			}
+		}
+		if w := f.open(t, "ann", "k-1"); w.Code != http.StatusCreated {
+			t.Fatalf("the retry under the same key answered %d %s, want 201", w.Code, w.Body)
 		}
 	})
 
