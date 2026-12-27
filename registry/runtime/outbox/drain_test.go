@@ -139,8 +139,26 @@ func TestDrain(t *testing.T) {
 		}
 		finish(t, db, "resource_key = 'failed'")
 		mustRelease(t, db, authz)
-		if n := count(t, db, `SELECT count(*) FROM stego_outbox.destinations WHERE destination = $1`, sending.Destination); n != 0 {
-			t.Fatal("the record keeps the removed job")
+		if n := count(t, db, `SELECT count(*) FROM stego_outbox.destinations WHERE destination = $1 AND declared`, sending.Destination); n != 0 {
+			t.Fatal("the record still names the removed job as one of the release")
+		}
+		if all, err := q.Backlog(context.Background(), nil); err != nil || len(all) != 1 || all[0].Destination != "authz" {
+			t.Fatalf("the backlog after the removal is %+v, %v", all, err)
+		}
+
+		// A message that an old pod sent too late holds no release back, and the release that brings the job back works
+		// it off with the permission of its sender.
+		enqueue(t, db, q, message(sending.Destination, "late"))
+		mustRelease(t, db, authz)
+		if all, err := q.Backlog(context.Background(), nil); err != nil || len(all) != 2 || all[1].State != BacklogUnknown || all[1].Worker != "send-emails" || all[1].Waiting != 1 {
+			t.Fatalf("the backlog with a late message is %+v, %v", all, err)
+		}
+		mustRelease(t, db, authz, retiring)
+		if senders, err := q.Senders(context.Background()); err != nil || senders[sending.Destination]["place-order"] != "order_place" {
+			t.Fatalf("the senders after the return of the job are %v, %v", senders, err)
+		}
+		if err := release(t, db, nil, authz); err == nil {
+			t.Fatal("the job that came back went with its late message open")
 		}
 	})
 

@@ -65,11 +65,13 @@ const (
 // the migration job. The worker role reads it, for the senders of the messages that still wait, and the relay role
 // reads it for the function backlog. It holds no row of a tenant.
 const destinationsTable = `
--- The record of the destinations of this environment: whether the last release sends to each, whether a release ever
--- did, and each sender that a release declared. The migration job writes it last.
+-- The record of the destinations of this environment: whether the last release has each and sends to it, whether a
+-- release ever did, and each sender that a release declared. The migration job writes it last. The row of a removed
+-- destination stays, so a release that brings it back still knows the senders of a message that came too late.
 CREATE TABLE IF NOT EXISTS stego_outbox.destinations (
 	destination text PRIMARY KEY CHECK (destination ~ '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'),
 	worker text NOT NULL,
+	declared boolean NOT NULL,
 	sends boolean NOT NULL,
 	sent boolean NOT NULL,
 	senders jsonb NOT NULL CHECK (jsonb_typeof(senders) = 'object'),
@@ -99,10 +101,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $fn$
 WITH open AS (` + strings.ReplaceAll(openMessages, "{{retired}}", "COALESCE(p_retired, '[]'::jsonb)") + `)
 SELECT COALESCE(d.destination, o.destination), COALESCE(d.worker, ''),
-	CASE WHEN d.destination IS NULL THEN 'unknown' WHEN d.sends THEN 'active' WHEN d.sent THEN 'retiring' ELSE 'new' END,
+	CASE WHEN d.declared IS NOT TRUE THEN 'unknown' WHEN d.sends THEN 'active' WHEN d.sent THEN 'retiring' ELSE 'new' END,
 	COALESCE(o.waiting, 0), COALESCE(o.failed, 0), COALESCE(o.retired, 0),
 	COALESCE(GREATEST(pg_catalog.date_part('epoch', COALESCE(p_now, pg_catalog.clock_timestamp()) - o.oldest), 0), 0)
 FROM stego_outbox.destinations AS d FULL JOIN open AS o ON o.destination = d.destination
+WHERE d.declared OR o.destination IS NOT NULL
 ORDER BY 1
 $fn$;
 `
@@ -218,9 +221,9 @@ func (e *NotDrainedError) FaultRemedy() string { return e.text }
 
 // recorded is one row of the record of the environment.
 type recorded struct {
-	worker      string
-	sends, sent bool
-	senders     map[string]string
+	worker                string
+	declared, sends, sent bool
+	senders               map[string]string
 }
 
 // readRecord reads the record of the environment in tx as the owner role, or none on a database without the table.
@@ -229,7 +232,7 @@ func readRecord(ctx context.Context, tx *sql.Tx) (map[string]recorded, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT pg_catalog.to_regclass('stego_outbox.destinations') IS NOT NULL`).Scan(&there); err != nil || !there {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT destination, worker, sends, sent, senders FROM stego_outbox.destinations`)
+	rows, err := tx.QueryContext(ctx, `SELECT destination, worker, declared, sends, sent, senders FROM stego_outbox.destinations`)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +242,7 @@ func readRecord(ctx context.Context, tx *sql.Tx) (map[string]recorded, error) {
 		var destination string
 		var r recorded
 		var text []byte
-		if err := rows.Scan(&destination, &r.worker, &r.sends, &r.sent, &text); err != nil {
+		if err := rows.Scan(&destination, &r.worker, &r.declared, &r.sends, &r.sent, &text); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(text, &r.senders); err != nil {
@@ -272,8 +275,10 @@ func asRelay(ctx context.Context, tx *sql.Tx, owner, relay string, read func() e
 // destinations of the release, and retired the retired tenants, whose messages hold nothing back. A destination that
 // the record holds and declared does not can go only when the last release of this environment did not send to it, and
 // when no message of it waits and none failed. A destination that the runtime itself sends to has no such release, so
-// only its messages count. The migration job calls it in tx as the owner role before it changes anything, also on a
-// database that an earlier runtime made, which has no record yet.
+// only its messages count. A destination that an earlier release took out holds no later release back: the worker warns
+// of a message of it that came too late. The migration job calls it in tx as the owner role before it changes
+// anything, also on a database that an earlier runtime made, which has no record yet: there each destination with open
+// messages counts.
 func CheckRemoved(ctx context.Context, tx *sql.Tx, owner, relay string, declared []Declared, retired []string) error {
 	record, err := readRecord(ctx, tx)
 	if err != nil {
@@ -313,8 +318,8 @@ func CheckRemoved(ctx context.Context, tx *sql.Tx, owner, relay string, declared
 		return err
 	}
 	gone := map[string]bool{}
-	for destination := range record {
-		gone[destination] = !kept[destination]
+	for destination, r := range record {
+		gone[destination] = r.declared && !kept[destination]
 	}
 	if len(record) == 0 {
 		// No record yet: only the open messages show which destinations an earlier release had.
@@ -353,7 +358,7 @@ func removable(destination string, r recorded, b Backlog) error {
 
 // Record writes the record of the environment for a release that declares the destinations declared: the migration job
 // calls it in tx as the owner role, in its last step. It keeps each sender that an earlier release declared, because
-// its messages can still wait, and removes the row of each destination that the release does not have.
+// its messages can still wait, and marks each destination that the release does not have.
 func Record(ctx context.Context, tx *sql.Tx, owner, relay string, declared []Declared) error {
 	record, err := readRecord(ctx, tx)
 	if err != nil {
@@ -385,9 +390,9 @@ func Record(ctx context.Context, tx *sql.Tx, owner, relay string, declared []Dec
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO stego_outbox.destinations AS d (destination, worker, sends, sent, senders, since)
-			VALUES ($1, $2, $3, $4, $5::jsonb, pg_catalog.now())
-			ON CONFLICT (destination) DO UPDATE SET worker = EXCLUDED.worker, sends = EXCLUDED.sends, sent = EXCLUDED.sent,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO stego_outbox.destinations AS d (destination, worker, declared, sends, sent, senders, since)
+			VALUES ($1, $2, true, $3, $4, $5::jsonb, pg_catalog.now())
+			ON CONFLICT (destination) DO UPDATE SET worker = EXCLUDED.worker, declared = true, sends = EXCLUDED.sends, sent = EXCLUDED.sent,
 				senders = EXCLUDED.senders, since = CASE WHEN d.sends = EXCLUDED.sends THEN d.since ELSE EXCLUDED.since END`,
 			s.Destination, s.Worker, s.sends(), sent, string(text)); err != nil {
 			return err
@@ -397,8 +402,8 @@ func Record(ctx context.Context, tx *sql.Tx, owner, relay string, declared []Dec
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM stego_outbox.destinations
-		WHERE destination NOT IN (SELECT pg_catalog.jsonb_array_elements_text($1::jsonb))`, string(list))
+	_, err = tx.ExecContext(ctx, `UPDATE stego_outbox.destinations SET declared = false, sends = false, since = pg_catalog.now()
+		WHERE declared AND destination NOT IN (SELECT pg_catalog.jsonb_array_elements_text($1::jsonb))`, string(list))
 	return err
 }
 
@@ -535,6 +540,7 @@ func openGauge(meter metric.Meter, w *Worker) (metric.Registration, error) {
 func destinationsManifest(relayRole, workerRole string) manifest.Table {
 	return manifest.Table{Schema: "stego_outbox", Name: "destinations", Columns: []manifest.Column{
 		{Name: "destination", Type: "text", NotNull: true}, {Name: "worker", Type: "text", NotNull: true},
+		{Name: "declared", Type: "boolean", NotNull: true},
 		{Name: "sends", Type: "boolean", NotNull: true}, {Name: "sent", Type: "boolean", NotNull: true},
 		{Name: "senders", Type: "jsonb", NotNull: true}, {Name: "since", Type: "timestamp with time zone", NotNull: true}},
 		Constraints: []manifest.Constraint{

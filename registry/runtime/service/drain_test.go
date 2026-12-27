@@ -162,7 +162,7 @@ func TestMigrateRemovesJob(t *testing.T) {
 			t.Fatalf("the relationship of the other worker went too: %v", err)
 		}
 		var left int
-		if err := f.admin.QueryRow(`SELECT (SELECT count(*) FROM stego_outbox.destinations WHERE destination = $1) * 10 +
+		if err := f.admin.QueryRow(`SELECT (SELECT count(*) FROM stego_outbox.destinations WHERE destination = $1 AND declared) * 10 +
 			(SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = 'gone' AND state = 'pending')`, destination).Scan(&left); err != nil || left != 1 {
 			t.Fatalf("the record and the message of the retired tenant give %d, %v", left, err)
 		}
