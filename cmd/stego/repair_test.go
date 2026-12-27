@@ -96,6 +96,7 @@ name: todo-svc
 archetype: rest-crud
 language: go
 base_path: /api/todo/v1
+rate_limits: {mode: enforce}
 entities:
   - name: Todo
     fields:
@@ -117,6 +118,7 @@ name: todo-svc
 archetype: rest-crud
 language: go
 base_path: /api/todo/v1
+rate_limits: {mode: enforce}
 entities:
   - name: Todo
     fields:

@@ -588,6 +588,21 @@ When the server cannot get the memory of the rule:
   container. Keep free memory for the count of active statements times
   `work_mem`.
 
+### The connections of one tenant
+
+The requests of one tenant hold at most three quarters of the main pool of a
+process: 12 connections of a pool of 16. The rest stays free for the others. A
+request of a tenant that holds its part waits in the line of that tenant, at
+most 5 seconds, and then gets 503 with `Retry-After: 1`. The process then
+writes the warn line `database.share.busy`, at most one in each 10 seconds.
+
+`STEGO_DATABASE_TENANT_CONNECTIONS` changes the number, from 1 to the size of
+the pool. For a service with one large tenant, set it higher or raise the pool.
+The size of the pool shares nothing. The process does not start with a value
+over the size of the pool. A service with `tenancy: {kind: single}` has no
+such part. Workers, the check of the tenant and the audit take their
+connections outside it.
+
 ## Secrets as files
 
 The Component `deploy/components/secret-files/` gives each secret to the service as a file, in place of an

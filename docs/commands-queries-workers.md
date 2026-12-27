@@ -1147,6 +1147,132 @@ Go client (`out/sdk`) and the mixin `cli-application` for a CLI
 (`out/cli/cmd`), with `mixins: [go-sdk, cli-application]`. See the READMEs of [go-sdk](../registry/components/go-sdk/README.md) and
 [cli-application](../registry/components/cli-application/README.md).
 
+## Limit requests
+
+A service counts the requests of each caller and of each tenant, so that one
+program with a fault, or one busy tenant, cannot take the service from the
+others. `stego init` writes the limits into a new `service.yaml`:
+
+```yaml
+rate_limits:
+  mode: enforce                        # enforce, report or none
+  caller: {rate: 20/s, burst: 200}     # one person or one program
+  tenant: {rate: 200/s, burst: 1000}   # all callers of one tenant together
+```
+
+`burst` requests can come at one time, and then as many as `rate` gives. A
+`rate` is a whole number from 1 to 100,000 for each second, minute or hour,
+such as `20/s`, `60/m` or `10/h`. With no `burst`, the burst is the number of
+the rate. The rate must fill the burst in at most one hour. A service with
+`tenancy: {kind: single}` has no limit of a tenant.
+
+The `mode` is one of these:
+
+| Mode | A request over a limit |
+|---|---|
+| `enforce` | gets the answer 429 |
+| `report` | is served, and counted. This is the mode of a service that states none, and `stego validate` warns of it |
+| `none` | is not counted. Give a `reason` in place of the numbers |
+
+Give a route its own limit where the default does not fit it, such as a route
+that sends mail or calls a model that you pay for:
+
+```yaml
+collections:
+  invoices:
+    entity: Invoice
+    operations: [create, read, list]
+    rate_limits:
+      default: {caller: {rate: 10/s, burst: 50}}   # each operation of the collection
+      create: {caller: {rate: 60/m, burst: 20}}    # this operation
+
+commands:
+  - name: send-campaign
+    # ...
+    rate_limit: {caller: {rate: 10/h, burst: 5}, tenant: {rate: 50/h, burst: 20}}
+  - name: ingest-readings
+    # ...
+    rate_limit: {unlimited: true, reason: the devices send in bursts and the gateway limits them}
+```
+
+A query takes the same `rate_limit` as a command. The nearest limit wins: the
+operation, then the `default` of the collection, then the service. The caller
+and the tenant resolve apart, so a route that states only `caller` still takes
+from the tenant limit of the service. A route with a number of its own has a
+count of its own, and does not take from the limit of the service.
+
+### The answer over a limit
+
+| | HTTP | gRPC |
+|---|---|---|
+| Status | 429 | `RESOURCE_EXHAUSTED` |
+| Code | `rate.caller_limited` or `rate.tenant_limited`, in the problem body | the same, as the message |
+| When to try again | `Retry-After`, in whole seconds | `google.rpc.RetryInfo` |
+
+The service refuses the request before it reads the `Idempotency-Key` and
+before it does any work. So send the same request again, with the same key,
+after that time. The answer says that this request did nothing. It says nothing
+of an earlier request with the same key whose answer was lost.
+
+Each generated client knows the answer:
+
+- The CLI waits for a `Retry-After` of at most 5 seconds and sends the request
+  one more time. Else it ends and says when to try again.
+- The Go SDK gives `RateLimited(status, header, body)`, which tells the answer
+  and the time.
+- The TypeScript SDK gives `SDKError` with `status` 429, `apiCode` and
+  `retryAfter`.
+- The browser backend passes the answer to the browser.
+
+### What the limits count
+
+- A caller is the issuer and the subject of a verified token, never an
+  address. A program that calls with a token of its own is a caller too.
+- Each request after the sign-in check counts one: a request to a path that
+  no route has, and a stream or a request with `Prefer: wait`, however long
+  it lasts. The health routes and the API document do not count, and neither
+  do workers, consumers and the relay.
+- Each pod counts for itself, in memory. With 3 pods, a caller can get up to 3
+  times the number, and a restart begins again. So a limit is no quota for a
+  bill.
+
+One tenant also holds at most three quarters of the database connections of a
+pod, in each mode. Its other requests wait in a line of its own, at most 5
+seconds, and then get 503 with `Retry-After: 1`. See [the connections of one
+tenant](delivery.md#the-connections-of-one-tenant).
+
+### Turn the limits on in a service that exists
+
+A service that states nothing starts to count when it takes this release, and
+refuses nobody.
+
+1. Look at the counter `request.limited` for a week of normal work, imports
+   and night jobs too. Its fields are the route, the limit (`caller` or
+   `tenant`) and the outcome. The event `request.over_limit` names the tenant
+   and the opaque ID of the caller.
+2. Give a higher number to each caller and tenant that needs it, in
+   `STEGO_RATE_LIMITS` of the deployment.
+3. Write `mode: enforce`. To try it in one environment first, set
+   `STEGO_RATE_LIMITS={"mode":"enforce"}` there.
+
+To change a number of one deployment, or to stop the refusals in an incident,
+see [the rate limits of a deployment](operations.md#change-the-rate-limits-of-a-deployment).
+`stego compat` warns of a change that can refuse a request which the version
+before served.
+
+### What belongs at the edge
+
+The limits stand after the sign-in check, so they do not do the work of the
+load balancer, the gateway or the CDN in front of the service:
+
+- They do not stop a network flood. When packets, connections or TLS
+  handshakes fill the machine, the request never gets to the service.
+- They do not limit by address, and they do not stop a flood of bad tokens.
+  The service refuses a bad token with no database call, so the flood stays
+  cheap, but only the edge sees the true address of the client.
+- They do not limit the guesses of a password. The sign-in provider does.
+- A person with a hundred accounts has a hundred limits.
+
 ## Declare a worker
 
 <!-- excerpt -->

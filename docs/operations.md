@@ -200,7 +200,8 @@ database whose ledger row is `deleting`.
 
 No line holds a value of a request: no path value, query, header, body,
 token, tenant, principal, resource ID or error text. The route is the
-template, never the path. A line also holds no IP address and no user agent
+template, never the path. The one exception is `request.over_limit`, which
+names the tenant and the opaque ID of the caller that is over a rate limit. A line also holds no IP address and no user agent
 of the client, because these are personal data. To find the source of a
 request, such as of a flood of 401 answers, use the access log of the ingress
 or the router in front of the service.
@@ -258,9 +259,56 @@ each level too:
   and no ID. A refusal, a missing row and a bad request write no line.
 - `command.seal.pass` and `command.reseal.pass` (INFO): a pass of the seal or
   the re-seal of a secret column.
+
+The limits of the requests write these:
+
+- `service.start.rate_limits` (INFO): the mode at the start, whether the
+  deployment changed it (`stego.mode_changed`), and the count of the limits that
+  the deployment changed (`stego.limits_changed`), with no ID and no number.
+- `request.over_limit` (WARN): a request over a limit, with the route, the limit
+  (`caller` or `tenant`), the outcome (`refused` or `reported`), the tenant ID
+  (`stego.tenant`) and the opaque ID of the caller (`stego.principal`). It comes at most
+  one time a minute for one caller, route and limit, and 20 times a minute for
+  a process; the next one gives the count held back. The counter
+  `request.limited` counts each such request. Its outcome `untracked` is a
+  request that was served and not counted, because the table of the limits was
+  full.
+- `database.share.busy` (WARN): a tenant held its part of the database
+  connections, and another request of it waited 5 seconds and got 503.
+
  The export to an OpenTelemetry collector does not
 change with the level: a collector filters the records by severity. Keep the
 migration Job at `info`, so its log shows each step.
+
+## Change the rate limits of a deployment
+
+`STEGO_RATE_LIMITS` changes the [declared limits](commands-queries-workers.md#limit-requests)
+of one deployment with no new build. Give it in the ConfigMap
+`<service>-config` and restart the pods. It holds one JSON object, and each
+member is optional:
+
+```json
+{"mode": "report",
+ "caller": {"rate": "50/s", "burst": 500},
+ "tenant": {"rate": "1000/s", "burst": 5000},
+ "routes": {"commands.send-campaign": {"caller": {"rate": "20/h"}},
+            "collections.invoices.list": {"tenant": {"rate": "100/s", "burst": 300}}},
+ "tenants": {"acme": {"rate": "2000/s", "burst": 10000}},
+ "callers": {"import-service": {"rate": "200/s", "burst": 2000}}}
+```
+
+- `mode` is `enforce` or `report`. When the limits refuse real people, set
+  `{"mode":"report"}`: the service then refuses nobody and still counts.
+- `caller` and `tenant` change the limits of the service.
+- `routes` changes a number that the declaration gives a route. It cannot give
+  a limit to a route that has none.
+- `tenants` and `callers` give one tenant, by its ID, or one caller, by the
+  subject of its token, a number in place of the limit of the service. They do
+  not change the limit of a route.
+
+It cannot remove a limit, and a service whose declaration states the mode
+`none` refuses it. The process does not start with a value that it cannot read,
+and the error names the setting and never shows the value.
 
 ## Where each secret is
 
