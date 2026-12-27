@@ -664,10 +664,10 @@ func insertInOrder[T any](list []T, item T, order []string, name func(T) string)
 // API name of the field before its first rename and the column of its declared name (ST-GEN-UC12-R04): a rename
 // does not rename the field in the API, so every generator of an API, a client or a fill reads Name, and the
 // generators of the tables and the statements read ColumnName. A chain of renames on one entity, From of one being
-// Field of an earlier one, gives the first From. The patchable fields of a collection name a renamed field by its
-// declared name too, and StoredCollections gives them its API name. It refuses a rename of a field that something
-// else names, by the declared name, because those names are not mapped yet: a reference field, a unique_composite,
-// an invariant, the scope, implicit fields or upsert key of a collection, the context fields or the generation fields
+// Field of an earlier one, gives the first From. The count_by of a tree and the patchable fields of a collection
+// name a renamed field by its declared name too: the first gets its API name here, and StoredCollections gives it to
+// the others. It refuses a rename of a field that something else names, by the declared name, because those names are
+// not mapped yet: a reference field, a unique_composite, an invariant, the scope, implicit fields or upsert key of a collection, the context fields or the generation fields
 // of the entity.
 func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, collections []types.Collection, changes []types.SchemaChange) ([]types.Entity, error) {
 	renamed := renames(changes)
@@ -714,6 +714,11 @@ func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, 
 				return nil, fmt.Errorf("the entity %s declares a field %s, which is the API name of the renamed field %s; give the new field another name", entity.Name, from, field.Name)
 			}
 			entity.Fields[j].Name, entity.Fields[j].Column = from, field.Name
+			if entity.Tree != nil && entity.Tree.CountBy == field.Name {
+				tree := *entity.Tree
+				tree.CountBy = from
+				entity.Tree = &tree
+			}
 		}
 		out[i] = entity
 	}

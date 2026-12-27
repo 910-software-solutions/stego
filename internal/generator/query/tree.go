@@ -74,16 +74,15 @@ func renderTree(w *writer, e *entity) {
 	if t == nil {
 		return
 	}
-	parent := t.Parent
+	// The runtime reads columns, and the column of a renamed or a retyped field is not its name.
+	columns := map[string]string{}
 	for _, f := range e.value.Entity.Fields {
-		if f.Name == t.Parent {
-			parent = f.ColumnName()
-		}
+		columns[f.Name] = f.ColumnName()
 	}
-	w.p("Tree: &query.Tree{Parent: %q, Removed: %q, MaxDepth: %d, MaxRows: %d,", parent, types.TreeRemovedColumn, t.Depth(), t.Rows())
+	w.p("Tree: &query.Tree{Parent: %q, Removed: %q, MaxDepth: %d, MaxRows: %d,", columns[t.Parent], types.TreeRemovedColumn, t.Depth(), t.Rows())
 	if e.tree.Counts {
 		if t.CountBy != "" {
-			w.p("CountBy: %q,", t.CountBy)
+			w.p("CountBy: %q,", columns[t.CountBy])
 		}
 		w.p("Counts: true,")
 	}

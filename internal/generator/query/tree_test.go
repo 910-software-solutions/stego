@@ -107,6 +107,30 @@ func TestTreeSpec(t *testing.T) {
 			t.Errorf("a tree whose schema proves no read of the rows below a row is %s, want no counts", got)
 		}
 	})
+	t.Run("ST-SUP-RP11-LC26-T17 A tree counts by the column of a renamed and of a retyped field", func(t *testing.T) {
+		for _, c := range []struct {
+			change         types.SchemaChange
+			column, member string
+		}{
+			// The API keeps the name before the rename, and the column has the declared name.
+			{types.SchemaChange{ID: "node-variant", Kind: "rename", Entity: "Node", Field: "variant", From: "form"}, "variant", "form"},
+			{types.SchemaChange{ID: "node-variant", Kind: "retype", Entity: "Node", Field: "variant", From: "string"}, "variant_enum", "variant"},
+		} {
+			ctx := treeContext()
+			entities, err := gen.StoredNames(ctx.Entities, nil, ctx.Collections, []types.SchemaChange{c.change})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := entities[1].Tree.CountBy; got != c.member || ctx.Entities[1].Tree.CountBy != "variant" {
+				t.Errorf("after the %s the tree counts by the field %s, want %s, and the declaration stays as it is", c.change.Kind, got, c.member)
+			}
+			ctx.Entities = entities
+			source := treeView(t, ctx, "Node")
+			if got := spec(source); !strings.Contains(got, `CountBy: "`+c.column+`",`) || !strings.Contains(source, `"`+c.column+`": query.ColumnText`) {
+				t.Errorf("after the %s the tree is %s, want a count by the column %s", c.change.Kind, got, c.column)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP11-LC26-T18 A read of a tree with no read of its tree is refused, and so is a tree with no schema", func(t *testing.T) {
 		ctx := treeContext()
 		if source, err := ViewFile("data", []string{"Node"}, ctx.Entities, nil, nil, nil, nil); err == nil || source != nil || !strings.Contains(err.Error(), "Node") {
