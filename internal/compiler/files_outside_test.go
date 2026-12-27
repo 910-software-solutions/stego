@@ -15,12 +15,14 @@ import (
 )
 
 // newFilesOutsideProject gives the example service with file fields that keeps them in object storage and scans the
-// sounds.
+// sounds. It has a name of its own, because the database roles of a service carry its name and belong to the server,
+// which the check of the example service without object storage uses at the same time.
 func newFilesOutsideProject(t *testing.T) *wiringProject {
 	t.Helper()
 	p := newFilesProject(t)
 	text := p.read("service.yaml")
 	for old, new := range map[string]string{
+		"name: files-example\n":       "name: files-outside\n",
 		"files: {tenant_bytes: 2GiB}": "files: {tenant_bytes: 2GiB, object_storage: true}",
 		"        max_bytes: 25MiB\n":  "        max_bytes: 100MiB\n        scan: {provider: clamav, keep_refused: 72h}\n",
 		"      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n": "      album_id: {relation: album, permission: edit, at_most: 5}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n",

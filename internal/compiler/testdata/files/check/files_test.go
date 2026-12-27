@@ -262,7 +262,7 @@ func start(t *testing.T, extra ...string) *service {
 	s.operator = s.as(t, "operator", "ops")
 	_, err = v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
-		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: "files-example"}, Relation: "operator",
+		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: strings.ReplaceAll(strings.TrimSuffix(stegoruntime.RuntimeRole, "_runtime"), "_", "-")}, Relation: "operator",
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: s.operator.subject}}}}}})
 	must(t, err)
 	return s
