@@ -115,9 +115,9 @@ type Faults struct {
 	// Service holds the faults of the base path, the convention overrides, the archetype and the idempotency
 	// setting.
 	Service []ValidationError
-	// Entities holds the faults of the field types and of the versioned entities.
+	// Entities holds the faults of the field types and of the settings that are removed.
 	Entities []ValidationError
-	// Collections holds the faults of the unique-when-live keys, the collections and the mixin names.
+	// Collections holds the faults of the collections and the mixin names.
 	Collections []ValidationError
 	// Slots holds the faults of the slot bindings.
 	Slots []ValidationError
@@ -134,7 +134,7 @@ func (f Faults) All() []ValidationError {
 
 // Validate runs the checks that read only the declaration (ST-DECL-QRY01): the fields that the declaration format
 // does not declare, which the strict reading stage found, the base path, the convention overrides, the
-// idempotency setting, the field types, the versioned and unique-when-live entities, the collections and their
+// idempotency setting, the field types, the settings that are removed or not built, the collections and their
 // operations, the mixin names and the slot bindings. It reads no registry, generator or file, and it returns every fault it finds.
 func Validate(service *types.ServiceDeclaration, undeclared ...parser.UndeclaredField) Faults {
 	var faults Faults
@@ -165,6 +165,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Service = append(faults.Service, validateModesAndMixins(service)...)
 	faults.Service = append(faults.Service, validateControllers(service)...)
 	faults.Service = append(faults.Service, validateSettingBounds(service)...)
+	faults.Service = append(faults.Service, validateUnbuiltSettings(service)...)
 	faults.Service = append(faults.Service, validateDelivery(service.Delivery)...)
 	faults.Service = append(faults.Service, validateRateLimits(service)...)
 	faults.Entities = append(faults.Entities, validateFieldTypes(service.Entities)...)
@@ -180,13 +181,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateKeyLength(service)...)
 	faults.Entities = append(faults.Entities, validateKeyBytes(service)...)
 	faults.Entities = append(faults.Entities, validateDeclaredInvariants(service)...)
-	for _, err := range types.ValidateVersioned(service.Entities, service.Collections) {
-		faults.Entities = append(faults.Entities, ValidationError{Category: "field-type", Rule: "versioned-metadata", Path: locate(service, err.Error()), Message: err.Error()})
-	}
-
-	for _, err := range types.ValidateLiveUnique(service.Entities, service.Collections) {
-		faults.Collections = append(faults.Collections, ValidationError{Category: "field-type", Rule: "unique-when-live", Path: locate(service, err.Error()), Message: err.Error()})
-	}
+	faults.Entities = append(faults.Entities, validateRemovedSettings(service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities))...)
 	faults.Collections = append(faults.Collections, validateLedgerCollections(service)...)
@@ -459,21 +454,6 @@ func ReadingFault(err error) ValidationError {
 		fault.Path = fmt.Sprintf("line %d, position %d", fault.Line, fault.Position)
 	}
 	return fault
-}
-
-// locate gives the path of the entity or the collection that a message of the types package names first.
-func locate(service *types.ServiceDeclaration, message string) string {
-	for i, entity := range service.Entities {
-		if strings.HasPrefix(message, fmt.Sprintf("entity %s:", entity.Name)) || strings.HasPrefix(message, fmt.Sprintf("entity %q", entity.Name)) {
-			return entityPath(i)
-		}
-	}
-	for _, collection := range service.Collections {
-		if strings.HasPrefix(message, fmt.Sprintf("collection %s:", collection.Name)) || strings.HasPrefix(message, fmt.Sprintf("collection %q", collection.Name)) {
-			return collectionPath(collection.Name)
-		}
-	}
-	return "entities"
 }
 
 func entityPath(i int) string { return fmt.Sprintf("entities[%d]", i) }

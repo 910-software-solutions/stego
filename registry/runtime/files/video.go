@@ -11,8 +11,9 @@ import (
 
 // A file that is larger than the scanner of its field takes is a video in its form, from its first byte to its last one,
 // or it is refused (ST-SUP-RP31-LC08). A file can be a video and something else too, and no check finds all that hides
-// in the bytes of a picture. The check stops what it can: bytes behind the video, an empty shell of one, and a file that
-// also opens as an archive.
+// in the bytes of a picture. The check stops what it can: bytes behind the video, a shell with no film in it, and a file that
+// also opens as an archive. It reads the form and not the content: who wants to can still put any bytes into the data of a
+// small true video, so such a file keeps the mark too_large, and its download has the ending of a video.
 
 // ErrForm is the class of a large file that is not a video in its form.
 var ErrForm = errors.New("files: the file is not a video from its first byte to its last one")

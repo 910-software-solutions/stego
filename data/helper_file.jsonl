@@ -66,7 +66,6 @@
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_windows.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"cmd/stego/compat_api.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_grpc.go"}
-{"record_id":"ST-GEN-INV46-RL","file":"internal/declaration/api_version.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/build_target.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/declaration_version.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
@@ -141,3 +140,10 @@
 {"record_id":"ST-VO62-VT","file":"internal/gen/go_models.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/http_routes.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/input.go"}
+{"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/api_version.go"}
+{"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/old_names.go"}
+{"record_id":"ST-DECL-INV124-RL","file":"internal/declaration/rate_limit_changes.go"}
+{"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_names.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/rate_limits.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/senders.go"}
+{"record_id":"ST-VO62-VT","file":"internal/gen/api_version.go"}

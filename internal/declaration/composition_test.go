@@ -109,8 +109,8 @@ func TestModesAndMixins(t *testing.T) {
 
 func TestControllerLease(t *testing.T) {
 	const inv29 = "ST-DECL-INV29-T A controller with no lease TTL, sources, resync or replicas, or an unknown source, is refused"
-	t.Run(inv29+": the controller provisioner is accepted", func(t *testing.T) {
-		if faults := Validate(td02Composition(t, "", provisionerWithout(""))).All(); len(faults) != 0 {
+	t.Run(inv29+": the form of the controller provisioner is accepted", func(t *testing.T) {
+		if faults := built(Validate(td02Composition(t, "", provisionerWithout(""))).All()); len(faults) != 0 {
 			t.Errorf("want no fault, got %+v", faults)
 		}
 	})
