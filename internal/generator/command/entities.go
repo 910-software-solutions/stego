@@ -1309,7 +1309,8 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 // entity (ST-SUP-RC32-OC26): the type <Entity>Repo embeds the repository of the runtime, and its GetForUpdate,
 // GetForDelete, Update and Delete take no parent, as the runtime refuses each parent of them, so a wrong parent does
 // not compile. An entity with a reference to an entity with a resource type also gets Move, the update that changes a
-// reference and takes the loaded value of each new referenced row (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17).
+// reference, takes the loaded value of each new referenced row and is decided on the old and on the new row
+// (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17).
 func renderTypedRepository(w *writer, e *entity) {
 	name, loaded := e.goName+"Repo", "command.Loaded["+e.goName+"]"
 	w.f("// %s is the repository of %s, an entity with the resource type %s of its own, which is no child entity: its\n", name, e.decl.Name, e.resourceType)
@@ -1329,7 +1330,7 @@ func renderTypedRepository(w *writer, e *entity) {
 	w.f("// Delete deletes the loaded row from. It takes no parent.\n")
 	w.f("func (r *%s) Delete(ctx context.Context, from %s) error {\n\treturn r.Repository.Delete(ctx, from)\n}\n\n", name, loaded)
 	if len(e.references) > 0 {
-		w.f("// Move writes value over the loaded row from, where value changes a reference: parents are the loaded values of\n// the rows that the changed references name, each decided with the permission of its reference.\n")
+		w.f("// Move writes value over the loaded row from, where value changes a reference: parents are the loaded values of\n// the rows that the changed references name. The permission of each changed reference is decided on the row that it\n// leaves and on the new one, and a deny on either is not found.\n")
 		w.f("func (r *%s) Move(ctx context.Context, from %s, value %s, parents ...command.Ref) (%s, error) {\n\treturn r.Repository.Update(ctx, from, value, parents...)\n}\n\n", name, loaded, e.goName, loaded)
 	}
 }

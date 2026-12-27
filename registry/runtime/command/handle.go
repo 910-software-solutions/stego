@@ -334,8 +334,9 @@ type Relationship[T any] struct {
 }
 
 // Reference is one reference of a row of an entity to a row of another entity, as the declaration states it
-// (ST-DECL-EN02): the referenced entity, the field that holds the referenced ID, the permission that a create and a
-// move decide on the referenced row, and the relation that the runtime writes for the reference (ST-SUP-RP10-LC05).
+// (ST-DECL-EN02): the referenced entity, the field that holds the referenced ID, the permission that a create decides
+// on the referenced row, and a move on the row that it leaves and on the new one, and the relation that the runtime
+// writes for the reference (ST-SUP-RP10-LC05).
 type Reference[T any] struct {
 	// Entity is the name of the referenced entity, such as Customer, and ResourceType its resource type, such as
 	// customer, or empty for an entity with none.
@@ -344,8 +345,9 @@ type Reference[T any] struct {
 	// reference that is not set: it is not decided and has no relation.
 	ID func(value T) string
 	// Permission is the permission that the declaration names for the reference, such as place_order, which a
-	// command decides on the referenced row when it creates the row or moves the reference. Empty is the command's
-	// own permission; a worker always decides its own permission (ST-SUP-RP10-LC17).
+	// command decides on the referenced row when it creates the row, and on the old and the new referenced row when it
+	// moves the reference. Empty is the command's own permission; a worker always decides its own permission
+	// (ST-SUP-RP10-LC17).
 	Permission string
 	// ReadPermission is the read permission of the referenced entity, such as view, for a reference of a child entity
 	// (no resource type of its own) to an entity with a resource type. A command decides it as the caller on the
@@ -1266,11 +1268,60 @@ func (r *Repository[T]) decideParents(ctx context.Context, verb string, parents 
 	return s.allUsed(verb, e.spec.Name, used)
 }
 
+// decideLeft decides a reference that a move changes or clears on the row that it leaves, as decideReference decides it
+// on the new row (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). ref holds the ID of the stored row, and the move takes no loaded
+// value of the row that it leaves. So its token is not known, and the decision is at the floor alone, or fresh while
+// the floor is zero (ST-SUP-RP06-LC09).
+func (s *state) decideLeft(ctx context.Context, ref reference) error {
+	if s.mode != modeConsumer || ref.resourceType == "" {
+		return s.decideReference(ctx, ref, rowRef{st: s, entity: ref.entity, resourceType: ref.resourceType, id: ref.id})
+	}
+	ok, staging, err := s.decideBoth(ctx, ref.resourceType, ref.id, "")
+	if err != nil || ok {
+		return err
+	}
+	// A deny in a consumer is undecided only when the row has no relations yet, which its own token tells
+	// (notePending). A worker that names the entity in neither its writes nor its reads cannot read that token, so its
+	// deny is a deny.
+	for _, entities := range []map[Declared]bool{s.writes, s.reads} {
+		for d := range entities {
+			if row, ok := d.(tokenRow); ok && d.entityName() == ref.entity {
+				token, found, err := row.rowToken(ctx, s, ref.id)
+				if err != nil {
+					return err
+				}
+				if found {
+					s.notePending(ref.id, token)
+				}
+			}
+		}
+	}
+	return &deniedError{entity: ref.entity, id: ref.id, staging: staging}
+}
+
+// tokenRow is a declared entity that reads the authorization token of one of its rows; every *Entity[T] is one.
+type tokenRow interface {
+	rowToken(ctx context.Context, s *state, id string) (token string, found bool, err error)
+}
+
+// rowToken reads the authorization token of the row id of an entity with a resource type, in the transaction of s, with
+// no lock. The statement wraps the row read, so no other column comes back and no sealed value is opened.
+func (e *Entity[T]) rowToken(ctx context.Context, s *state, id string) (token string, found bool, err error) {
+	err = s.queryRow(ctx, "SELECT authz_token FROM ("+e.statements().selectRow+") AS stored", s.tenant.ID(), id).Scan(&token)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", false, nil
+	case err != nil:
+		return "", false, s.failOf(ctx, e, "read "+e.spec.Name, err)
+	}
+	return token, true, nil
+}
+
 // decideMove decides the references of an update. A child decides on each row it refers to before and after the
-// update (decideParents). Any other entity with references, such as one with a resource type of its own, decides on
-// each reference that the update moves, on the new referenced row: parents must hold its loaded value and nothing
-// else; an update that moves no reference takes no parent (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). It gives the moved
-// references and their new rows.
+// update (decideParents). Any other entity with references, such as one with a resource type of its own, decides
+// each reference that the update moves or clears on the row that it leaves, by the stored ID (decideLeft), and on the
+// new referenced row: parents must hold the loaded value of the new row and nothing else; an update that moves no
+// reference takes no parent (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). It gives the moved references and their new rows.
 func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, value T) ([]moved, error) {
 	s, e := r.st, r.entity
 	if r.isChild() || len(e.spec.Parent) == 0 {
@@ -1296,7 +1347,7 @@ func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, val
 	}
 	parents = nonNil(parents)
 	var moves []moved
-	var refs, held []reference
+	var left, refs, held []reference
 	for _, ref := range e.spec.Parent {
 		oldID, newID := ref.ID(from), ref.ID(value)
 		if oldID == newID {
@@ -1310,6 +1361,9 @@ func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, val
 		}
 		m := moved{entity: ref.Entity, resourceType: ref.ResourceType, relation: ref.Relation, oldID: oldID, newID: newID}
 		moves = append(moves, m)
+		if oldID != "" {
+			left = append(left, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: oldID, permission: ref.Permission})
+		}
 		if newID != "" {
 			refs = append(refs, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: newID,
 				permission: ref.Permission, relation: ref.Relation, field: ref.Field, within: ref.Within, key: ref.Key})
@@ -1332,6 +1386,11 @@ func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, val
 	}
 	if err := s.allUsed("move", e.spec.Name, used); err != nil {
 		return nil, err
+	}
+	for _, ref := range left {
+		if err := s.decideLeft(ctx, ref); err != nil {
+			return nil, err
+		}
 	}
 	for i, ref := range refs {
 		if err := s.decideReference(ctx, ref, rows[i]); err != nil {
@@ -2867,7 +2926,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return nil, err
 	}
-	// A child decides on its parent, and an update that moves a reference on the new referenced row too.
+	// A child decides on its parent, and an update that moves a reference on the row that it leaves and the new one too.
 	moves, err := r.decideMove(ctx, parents, from2.value, value)
 	if err != nil {
 		return nil, err

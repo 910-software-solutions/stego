@@ -907,7 +907,7 @@ The repository of an entity with its own resource type is the generated type
 | `GetForDelete(ctx, id)` | As `GetForUpdate`, with `FOR UPDATE`. Use it before a delete, or before a change of a key column. | As `GetForUpdate`. |
 | `Create(ctx, value, parent...)` | Inserts a row, writes its audit row and, in a service with change events, stages its event. `parent` is the loaded row of each reference of the new row. | For each reference of the row: the `permission` that the reference declares, else the permission of the command, on the referenced row. A command create of a row with no reference is covered by the decision before the fill. A worker create of a row with no reference is decided on the tenant resource. |
 | `Update(ctx, from, value)` | Writes the value over the loaded row `from`, only while the row still has the version of `from`. The value keeps each reference of the row. | The permission of the command on the row, or of the worker. |
-| `Move(ctx, from, value, parent...)` | As `Update`, for a value that changes a reference. `parent` is the loaded row that each changed reference names. Only an entity with a reference has it. | As `Update`, and for each changed reference the decision of `Create` on its new row. |
+| `Move(ctx, from, value, parent...)` | As `Update`, for a value that changes a reference. `parent` is the loaded row that each changed reference names. Only an entity with a reference has it. | As `Update`, and for each changed reference the decision of `Create` on the row that it leaves and on its new row. A value that clears an optional reference is decided on the row that it leaves. A deny on either row is `command.ErrNotFound`. |
 | `Delete(ctx, from)` | Deletes the loaded row `from`, with the same version check. | As `Update`. |
 | `List(ctx, list, limit, args...)` | Reads the rows of a declared list, at most `limit`, with no lock. | Keeps only the rows on which the caller has the list permission of the entity (else its read permission), or the worker its permission. |
 | `ListForUpdate(ctx, list, nil, args...)` | Reads the rows of a declared list with `lock: true`, and locks the allowed rows. The parent is `nil`. | As `List`. |
@@ -926,7 +926,9 @@ none.
 A parent that the repository does not take does not compile: `go build` and
 `stego test` give `too many arguments in call to parcels.Update`. For an
 update that keeps the references of the row, give no parent. For an update
-that changes a reference, call `Move` with the new referenced row.
+that changes a reference, call `Move` with the new referenced row. Do not give the
+row that the reference leaves: the runtime decides on it by the ID that the
+stored row holds.
 
 Each read of a row decides a permission. This is also true for a row other
 than the resource member of the command. In the example, the `transfer` fill

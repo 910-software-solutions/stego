@@ -1740,6 +1740,21 @@ A worker can consume the change events of another service through a
 subscription. A service has 1 to 8 subscriptions, and one worker consumes
 each. See [Subscriptions](subscriptions.md).
 
+### Move a row to another parent
+
+An update, an upsert or a `Move` that changes a reference of a row decides
+the permission that `references` names for it on two rows: the row that the
+reference names before the write, and the row that it names after. So a caller
+who may edit a document, but has no right on its folder, cannot take the
+document out of that folder. A write that clears an optional reference
+decides on the row that it leaves. A worker decides its own permission on both
+rows (ST-SUP-RP10-LC05).
+
+A deny on either row answers 404 `not_found`, as for a row that is not there,
+and the write changes nothing. A write that keeps a reference does not decide
+it. To let no write of a collection change a reference after the create, give
+the field `writable: create`; a command can still move such a row.
+
 ### A reference held within a field
 
 A reference can be held within a field that the row and the referenced row
@@ -1979,8 +1994,8 @@ internal error.
   reference is never a witness.
 - **What it does not cover.** The command's own permission on the new row
   (a `Get`, `Update`, `Relate` of it after its create), a move to a new
-  parent, and an update or a delete of a new child are decided at SpiceDB
-  as today. So is every reference while the schema that SpiceDB serves is
+  parent, also from or to a row that this attempt created, and an update or
+  a delete of a new child are decided at SpiceDB as today. So is every reference while the schema that SpiceDB serves is
   not the one compiled into the pod's own release (a rolling deploy of a
   newer schema: up to about 7 s after it is served, an older pod can still
   use its proof), or when SpiceDB does not answer.
