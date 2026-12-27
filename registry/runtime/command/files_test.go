@@ -393,6 +393,31 @@ func TestFilesErased(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC62-T10 A delete removes also a file of the row that its value does not name, and keeps the files of another row and an upload that did not end", func(t *testing.T) {
+		f := newFiler(t, 10, nil)
+		f.add("p1")
+		f.add("p2")
+		f.exec(`INSERT INTO stego_files.files SELECT (jsonb_populate_record(f, jsonb_build_object('id', gen_random_uuid(), 'version', f.version + v.n, 'state', v.state))).*
+			FROM stego_files.files AS f, (VALUES (1, 'ready'), (2, 'staged')) AS v (n, state) WHERE f.row_id = 'p1'`)
+		if n := f.count(`SELECT count(*) FROM stego_files.files WHERE row_id = 'p1'`); n != 3 {
+			t.Fatalf("p1 has %d files, want 3", n)
+		}
+		if err := f.edit("", func(ctx context.Context, h *Handle[testProbe], _ *Repository[picture], _ Loaded[order]) error {
+			r := repo(t, h, f.pictures)
+			from, err := r.GetForDelete(ctx, "p1")
+			if err != nil {
+				return err
+			}
+			return r.Delete(ctx, from)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ready, staged, other := f.count(`SELECT count(*) FROM stego_files.files WHERE row_id = 'p1' AND state = 'ready'`), f.count(`SELECT count(*) FROM stego_files.files WHERE row_id = 'p1' AND state = 'staged'`),
+			f.count(`SELECT count(*) FROM stego_files.files WHERE row_id = 'p2'`); ready != 0 || staged != 1 || other != 1 {
+			t.Errorf("%d files and %d started uploads of the deleted row and %d of the other one are left, want 0, 1 and 1", ready, staged, other)
+		}
+	})
+
 	t.Run("ST-SUP-RP07-LC14-T15 The stored answer of a row with a file and no pii field closes with the row", func(t *testing.T) {
 		f := newFiler(t, 10, nil)
 		create := func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {

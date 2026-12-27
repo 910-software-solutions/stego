@@ -3140,7 +3140,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		s.conflict = &conflictError{text: "the version of a row of " + e.spec.Name + " moved"}
 		return s.conflict
 	}
-	if err := r.deleteFiles(ctx, from2.value); err != nil {
+	if err := r.deleteFiles(ctx, from2); err != nil {
 		return err
 	}
 	return r.deleted(ctx, from2.value, from2.meta)

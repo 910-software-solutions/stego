@@ -276,16 +276,18 @@ func ownFiles(all []files.New, id string) []files.New {
 	return all
 }
 
-// deleteFiles deletes the files of deleted rows with their keys and their pieces in the transaction of the delete
-// (ST-SUP-RP31-LC03, ST-SUP-RP10-LC62), and counts the bytes that they free.
-func (r *Repository[T]) deleteFiles(ctx context.Context, values ...T) error {
+// deleteFiles deletes the files of deleted rows, each version of them, with their keys and their pieces in the
+// transaction of the delete (ST-SUP-RP31-LC03, ST-SUP-RP10-LC62), and counts the bytes that they free.
+func (r *Repository[T]) deleteFiles(ctx context.Context, rows ...view[T]) error {
 	s := r.st
+	all := r.entity.spec.Files
+	if len(all) == 0 {
+		return nil
+	}
 	var ids []string
-	for _, field := range r.entity.spec.Files {
-		for _, value := range values {
-			if f := field.Get(value); !f.IsZero() {
-				ids = append(ids, f.ID())
-			}
+	for _, row := range rows {
+		if slices.ContainsFunc(all, func(field FileField[T]) bool { return !field.Get(row.value).IsZero() }) {
+			ids = append(ids, row.meta.ID)
 		}
 	}
 	if len(ids) == 0 {
@@ -296,7 +298,7 @@ func (r *Repository[T]) deleteFiles(ctx context.Context, values ...T) error {
 		return s.fail(ctx, step, err)
 	}
 	s.rt.stepped("delete files", s.tx)
-	gone, err := files.Delete(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), ids)
+	gone, err := files.DeleteOf(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), all[0].EntityID, ids)
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}

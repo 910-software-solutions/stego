@@ -397,6 +397,7 @@ WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_i
 // database, which Close ends; it holds no connection of the database.
 type Reader struct {
 	file  File
+	of    Owner
 	key   *fileKey
 	store *Store
 	// where and object are the ID of the store of the file and the name of its object there, and outside that store once a
@@ -431,8 +432,8 @@ func (r *Reader) locate(ctx context.Context, tx Tx) error {
 	var where string
 	var object sql.NullString
 	var size int
-	err := tx.QueryRowContext(ctx, `SELECT store, object, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = $3`, r.key.tenant, r.key.id, r.file.state).
-		Scan(&where, &object, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size)
+	err := tx.QueryRowContext(ctx, `SELECT store, object, bytes, media_type, sha256, file_key, piece_bytes, entity_id, row_id, field_id, version FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = $3`, r.key.tenant, r.key.id, r.file.state).
+		Scan(&where, &object, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size, &r.of.EntityID, &r.of.Row, &r.of.FieldID, &r.of.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -454,6 +455,9 @@ func (r *Reader) locate(ctx context.Context, tx Tx) error {
 
 // File gives the file that the reader reads.
 func (r *Reader) File() File { return r.file }
+
+// Of gives the row, the field and the version that the record of the file names.
+func (r *Reader) Of() Owner { return r.of }
 
 // Close ends the reading. The caller defers it from Open on, so that a store that holds a connection for a reader gets
 // it back on each way out. The store in the database holds nothing open.
@@ -523,16 +527,30 @@ type Removed struct {
 // Delete removes the files ids of the tenant with their sealed keys and their pieces, and gives what it removed. The
 // caller gives the bytes back with Release in the same transaction. An ID with no file is no error.
 func Delete(ctx context.Context, tx Tx, tenant string, ids []string) (Removed, error) {
-	var out Removed
 	if len(ids) == 0 {
-		return out, nil
+		return Removed{}, nil
 	}
+	return remove(ctx, tx, `id = ANY($2::uuid[])`, tenant, ids)
+}
+
+// DeleteOf is Delete for each version of each file of the rows of the entity with the permanent ID entityID: a version
+// that the row does not name any more goes with the row too (ST-SUP-RP31-LC03). An upload that did not end stays for its
+// client or for the cleaning.
+func DeleteOf(ctx context.Context, tx Tx, tenant, entityID string, rows []string) (Removed, error) {
+	if len(rows) == 0 {
+		return Removed{}, nil
+	}
+	return remove(ctx, tx, `entity_id = $3 AND row_id = ANY($2::text[]) AND state <> 'staged'`, tenant, rows, entityID)
+}
+
+func remove(ctx context.Context, tx Tx, which string, args ...any) (Removed, error) {
+	var out Removed
 	var outside []byte
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = ANY($2::uuid[]) RETURNING bytes, emptied, store, object, next_store, next_object),
-pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id = ANY($2::uuid[]))
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object),
+pieces AS (DELETE FROM stego_files.chunks AS c USING gone WHERE c.tenant_id = $1 AND c.file_id = gone.id)
 SELECT (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint FROM gone),
 	(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', coalesce(o.object, ''))) FROM (
-		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, tenant, ids).Scan(&out.Bytes, &outside)
+		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, args...).Scan(&out.Bytes, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &out.Outside)
 	}
