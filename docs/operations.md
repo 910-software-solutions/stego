@@ -1388,7 +1388,8 @@ makes an entry again.
 
 1. Take the ID of the person in SpiceDB, such as `aHR0cHM6...`, before you
    delete the row that holds it. It is the `id` of the `actor` in the answers of
-   `viewers` and `activity`.
+   `viewers` and `activity`. When the `type` of the `actor` there is not `user`,
+   write that type in place of `user` in the statement.
 2. Run the statement for each tenant that the person was in, with `psql` and not
    in a transaction of your own. It removes at most 1,000 entries at a time, so
    no read of the service waits, and a delete of a row waits for a moment at most:
