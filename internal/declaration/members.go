@@ -244,3 +244,32 @@ func MemberGivers(service *types.ServiceDeclaration, schema *AuthzSchema, role s
 	slices.Sort(roles)
 	return roles
 }
+
+// FormerRoles gives, in order, each relation of the resource type of the provisioning that can have been a role of an
+// earlier release: one that still admits a person, that is no declared role, and that the provisioning does not write. The
+// runtime takes such a role from a person at the provider too, when the list of members takes it.
+func FormerRoles(service *types.ServiceDeclaration, schema *AuthzSchema) []string {
+	members := declaredMembers(service)
+	if members == nil || schema == nil || service.Tenancy.Provisioning == nil {
+		return nil
+	}
+	p := service.Tenancy.Provisioning
+	var former []string
+	for _, name := range sortedKeys(schema.definitions[p.ResourceType].relations) {
+		if _, declared := members.Roles[name]; declared || name == p.Admin || name == p.Operator || name == p.Opener || name == tenantRelationName ||
+			strings.HasPrefix(name, "worker_") || !schema.admitsPerson(p.ResourceType, name, service.Authorization.SubjectFromIdentity) {
+			continue
+		}
+		former = append(former, name)
+	}
+	return former
+}
+
+// admitsPerson tells whether the relation of the type admits one plain subject of subjectType, and not everyone.
+func (s *AuthzSchema) admitsPerson(typeName, relation, subjectType string) bool {
+	subjects := s.definitions[typeName].subjects[relation]
+	return !slices.ContainsFunc(subjects, func(subject schemaSubject) bool { return subject.wildcard }) &&
+		slices.ContainsFunc(subjects, func(subject schemaSubject) bool {
+			return subject.namespace == subjectType && (subject.relation == "" || subject.relation == "...")
+		})
+}

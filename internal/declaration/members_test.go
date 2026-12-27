@@ -55,6 +55,10 @@ func TestTenantMembers(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-DECL-INV121-T A hold on a person passes when it holds no giver", func(t *testing.T) {
+		expectAccepted(t, check(t, "{permission: manage_members, roles: {editor: {}, suspended: {}}, admin_given_by: manage_admins}",
+			"\trelation suspended: user\n\tpermission edit = admin + manager + (create_document - suspended)\n"))
+	})
 	t.Run("ST-DECL-INV121-T The example of the guide passes, with its schema", func(t *testing.T) {
 		guide, err := os.ReadFile("../../docs/tenant-members.md")
 		if err != nil {
@@ -106,6 +110,9 @@ func TestTenantMembers(t *testing.T) {
 		{"a role that gives itself", "{permission: manage_members, roles: {editor: {given_by: see_members}}, admin_given_by: manage_admins}", "\tpermission ship = admin + editor\n", "tenancy.members.roles.editor.given_by", []string{"manager", "the permission ship of service"}},
 		{"a giver that an intersection holds back", "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}", "\tpermission publish = editor & manager\n", "tenancy.members.roles.editor.given_by", []string{"the permission publish of service"}},
 		{"a giver that the role shuts out", "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}", "\tpermission audit = admin - editor\n", "tenancy.members.roles.editor.given_by", []string{"the permission audit of service"}},
+		{"a role that gives itself, past a hold", "{permission: manage_members, roles: {editor: {given_by: see_members}, trainee: {given_by: manage_admins}}, admin_given_by: manage_admins}", "\trelation trainee: user\n\tpermission edit = admin + manager + (editor - trainee)\n", "tenancy.members.roles.editor.given_by", []string{"editor of the schema", "the permission edit of service"}},
+		{"a role that gives itself, past a second demand", "{permission: manage_members, roles: {editor: {given_by: see_members}, approver: {given_by: manage_admins}}, admin_given_by: manage_admins}", "\trelation approver: user\n\tpermission publish = admin + manager + (editor & approver)\n", "tenancy.members.roles.editor.given_by", []string{"editor of the schema", "the permission publish of service"}},
+		{"a giver that a hold on a permission of the role stops", "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}", "\trelation suspended: user\n\tpermission edit = create_document - suspended\n", "tenancy.members.roles.editor.given_by", []string{"the permission edit of service"}},
 	} {
 		t.Run(inv121+" The members of "+c.name+" are refused", func(t *testing.T) {
 			if fault := expectOneFault(t, check(t, c.members, c.more), "tenant-members", c.texts...); fault.Path != c.path {
@@ -140,7 +147,8 @@ func TestTenantMembers(t *testing.T) {
 		}
 		const base = "definition user {}\ndefinition service {\n\trelation admin: user\n\trelation editor: user\n\trelation field: user\n\tpermission manage = admin\n\tpermission write = manage + editor\n}\n"
 		for _, c := range []struct{ name, more, giver, role, lacks string }{
-			{"an arrow to a permission that both hold", "definition doc {\n\trelation place: service\n\trelation owner: user\n\tpermission edit = owner + place->write\n\tpermission share = edit & place->write\n}", "admin", "editor", ""},
+			{"an arrow to a permission that both hold", "definition doc {\n\trelation place: service\n\trelation owner: user\n\tpermission edit = owner + place->write\n\tpermission share = place->admin + (edit & place->write)\n}", "admin", "editor", ""},
+			{"an intersection of two permissions that both hold", "definition doc {\n\trelation place: service\n\tpermission edit = place->write\n\tpermission share = edit & place->write\n}", "admin", "editor", "the permission share of doc"},
 			{"an arrow to each relation", "definition doc {\n\trelation place: service\n\tpermission edit = place->editor + place->admin\n}", "admin", "editor", ""},
 			{"an arrow to the role and a permission of the giver", "definition doc {\n\trelation place: service\n\tpermission edit = place->editor + place->manage\n}", "admin", "editor", ""},
 			{"an arrow to the role alone", "definition doc {\n\trelation place: service\n\tpermission edit = place->editor\n}", "admin", "editor", "the permission edit of doc"},
@@ -150,6 +158,15 @@ func TestTenantMembers(t *testing.T) {
 			{"an arrow .any()", "definition doc {\n\trelation place: service\n\tpermission edit = place.any(editor) + place.any(admin)\n}", "admin", "editor", ""},
 			{"a subject set of the role", "definition doc {\n\trelation reader: user | service#editor\n}", "admin", "editor", "the relation reader of doc, which admits service#editor"},
 			{"a subject set of a permission of both", "definition doc {\n\trelation reader: user | service#write\n}", "admin", "editor", ""},
+			{"a ban below a permission of both", "definition doc {\n\trelation place: service\n\trelation banned: user\n\tpermission edit = place->write - banned\n}", "admin", "editor", "the permission edit of doc"},
+			{"a ban that does not hold the giver", "definition doc {\n\trelation place: service\n\trelation banned: user\n\tpermission edit = place->manage + (place->write - banned)\n}", "admin", "editor", ""},
+			{"a ban two types below", "definition folder {\n\trelation place: service\n\tpermission edit = place->write\n}\ndefinition doc {\n\trelation folder: folder\n\trelation banned: user\n\tpermission edit = folder->edit\n\tpermission sign = edit - banned\n}", "admin", "editor", "the permission sign of doc"},
+			{"a ban on a subject set of a permission of both", "definition doc {\n\trelation reader: user | service#write\n\trelation banned: user\n\tpermission read = reader - banned\n}", "admin", "editor", "the permission read of doc"},
+			{"folders in folders", "definition folder {\n\trelation place: service\n\trelation parent: folder\n\tpermission edit = place->write + parent->edit\n}", "admin", "editor", ""},
+			{"folders in folders with a ban", "definition folder {\n\trelation place: service\n\trelation parent: folder\n\trelation banned: user\n\tpermission edit = (place->write + parent->edit) - banned\n}", "admin", "editor", "the permission edit of folder"},
+			{"folders in folders with a ban that does not hold the giver", "definition folder {\n\trelation place: service\n\trelation parent: folder\n\trelation banned: user\n\tpermission manage = place->manage + parent->manage\n\tpermission edit = manage + ((place->write + parent->edit) - banned)\n}", "admin", "editor", ""},
+			{"folders in folders where only the first one is the giver's", "definition folder {\n\trelation place: service\n\trelation parent: folder\n\trelation banned: user\n\tpermission edit = place->manage + ((place->write + parent->edit) - banned)\n}", "admin", "editor", "the permission edit of folder"},
+			{"an exclusion that the role ends in two steps", "definition doc {\n\trelation place: service\n\trelation owner: user\n\tpermission shut = place->manage + (owner - place->editor)\n\tpermission open = owner - shut\n}", "admin", "editor", "the permission open of doc"},
 			{"a relation of another type with the name of the role", "definition team {\n\trelation editor: user\n}\ndefinition doc {\n\trelation place: team\n\tpermission edit = place->editor\n}", "admin", "editor", ""},
 		} {
 			if got := strings.Join(compile(t, base+c.more).uncovered("service", giver{relation: c.giver}, c.role), "; "); got != c.lacks {
@@ -167,6 +184,18 @@ func TestTenantMembers(t *testing.T) {
 		}
 		if lacks := above.uncovered("service", givers[0], "viewer"); len(lacks) != 1 || lacks[0] != "the permission read of service" {
 			t.Errorf("the head of the group lacks %v, want read", lacks)
+		}
+	})
+	t.Run("ST-SUP-RP04-LC15-T12 The runtime learns which relations of the schema can have been a role of an earlier release", func(t *testing.T) {
+		compiled, err := CompileAuthzSchema("schema.zed", []byte(with(t, "\trelation support: user\n\trelation crew: user | service#editor\n\trelation guests: user:*\n\trelation place: service\n\trelation worker_sync: user\n")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(FormerRoles(readTD03(t, declared(t, "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}")), compiled), " "); got != "crew manager support" {
+			t.Errorf("the former roles are %q", got)
+		}
+		if got := FormerRoles(readTD03(t, service), compiled); got != nil {
+			t.Errorf("a service with no members has the former roles %v", got)
 		}
 	})
 	t.Run("ST-DECL-INV121-T The runtime learns which roles reach the permission that gives a role, and none when another way reaches it", func(t *testing.T) {

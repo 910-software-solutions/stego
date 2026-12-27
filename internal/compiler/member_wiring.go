@@ -16,6 +16,7 @@ type wiredMembers struct {
 	Permission, View string
 	// Roles are the declared roles and the admin role, in order.
 	Roles        []wiredRole
+	Former       []string
 	Within, Life time.Duration
 	Proof        string
 	Open, Most   int
@@ -46,5 +47,6 @@ func wireMembers(service *types.ServiceDeclaration, authz gen.Context) (*wiredMe
 		wired.Roles = append(wired.Roles, wiredRole{Name: name, GivenBy: members.GivenBy(name), Label: members.Roles[name].Label, Givers: declaration.MemberGivers(service, schema, name)})
 	}
 	wired.Roles = append(wired.Roles, wiredRole{Name: admin, GivenBy: members.AdminGivenBy, Givers: declaration.MemberGivers(service, schema, admin)})
+	wired.Former = declaration.FormerRoles(service, schema)
 	return wired, nil
 }

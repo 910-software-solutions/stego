@@ -223,6 +223,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 				{{printf "%q" .Name}}: {GivenBy: {{printf "%q" .GivenBy}}{{if .Givers}}, Givers: []string{{"{"}}{{range $i, $g := .Givers}}{{if $i}}, {{end}}{{printf "%q" $g}}{{end}}{{"}"}}{{end}}{{if .Label}}, Label: {{printf "%q" .Label}}{{end}}},
 {{- end}}
 			},
+{{- if .Members.Former}}
+			Former: []string{ {{- range $i, $r := .Members.Former}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+{{- end}}
 			SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
 			Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
 		},

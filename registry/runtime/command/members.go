@@ -107,6 +107,9 @@ type MembersSpec struct {
 	Permission, View string
 	// Roles are the declared roles and the admin role, by their relation.
 	Roles map[string]MemberRole
+	// Former are the relations of the resource type that can have been roles of an earlier release, which the schema still
+	// has. A person who loses such a role loses its tuple too.
+	Former []string
 	// Recent is the demand of a recent sign-in, for an invitation, a change of roles and a removal.
 	Recent *authn.RecentSignIn
 	// Life is the life of an invitation, OpenInvitations the most open ones of a tenant, and MaxMembers the most members.
@@ -173,6 +176,12 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 		if name != spec.AdminRelation {
 			m.declared = append(m.declared, name)
 		}
+	}
+	for _, name := range spec.Former {
+		if _, err := authz.ParseRelation(spec.ResourceType + "#" + name); err != nil || name == authz.TenantRelation || strings.HasPrefix(name, WorkerRelationPrefix) {
+			return nil, fmt.Errorf("command: the former role %q is no relation of %s that a person may hold", name, spec.ResourceType)
+		}
+		m.relations = append(m.relations, authz.Relation{ResourceType: spec.ResourceType, Name: name})
 	}
 	slices.Sort(m.declared)
 	slices.SortFunc(m.relations, func(a, b authz.Relation) int { return strings.Compare(a.Name, b.Name) })
@@ -419,11 +428,12 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 		hooked = true
 		return nil
 	}})
+	if hooked && person != "" {
+		// Also when the connection broke at the COMMIT, whose outcome is then not known: this replica reads the list again.
+		m.Members.Forget(person)
+	}
 	switch {
 	case err == nil:
-		if person != "" {
-			m.Members.Forget(person)
-		}
 		if change.finish != nil && result.Problem == "" && !result.Replayed {
 			if result.Response.Body, err = change.finish(result.Response.Body); err != nil {
 				return Result{}, tenantRevocation{}, internalf("the answer was not made")
@@ -541,8 +551,8 @@ func (m *members) relate(ctx context.Context, tx *sql.Tx, req Request, t tenant.
 		write func(context.Context, authz.Tuple) (authz.Revocation, error)
 	}{{written.got, handle.Relate}, {written.lost, handle.Unrelate}} {
 		for _, role := range part.roles {
-			if _, declared := m.Roles[role]; !declared {
-				continue // A role of an earlier release: the schema may lack its relation.
+			if _, declared := m.Roles[role]; !declared && !slices.Contains(m.Former, role) {
+				continue // A role of an earlier release, whose relation the schema lacks, so no tuple of it is there.
 			}
 			if revocation, err = part.write(ctx, authz.Tuple{Resource: resource, Relation: role, Subject: authz.Subject{Type: subjectType, ID: id}}); err != nil {
 				return tenantRevocation{}, fmt.Errorf("command: the tuple %s#%s of a member was not staged: %w", m.ResourceType, role, err)
@@ -802,7 +812,7 @@ func (m *members) setMember(ctx context.Context, q tenant.Querier, t tenant.Tena
 	written := memberWrite{before: states(held), after: states(roles), person: person, got: roles, status: http.StatusOK,
 		answer: memberAnswerItem{Account: m.accountOf(person), Roles: m.roleItems(roles)}}
 	for _, relation := range m.relations {
-		if !slices.Contains(roles, relation.Name) {
+		if !slices.Contains(roles, relation.Name) && (slices.Contains(held, relation.Name) || !slices.Contains(m.Former, relation.Name)) {
 			written.lost = append(written.lost, relation.Name)
 		}
 	}
