@@ -106,6 +106,9 @@ type Spec struct {
 	// it refuses, decides it as a missing row, and answers ErrNotFound, so a malformed key never fails the read
 	// statement with 500 (walkthrough 10, B4). Nil checks no form.
 	ValidID func(id string) bool
+	// Tree declares that the rows of the entity form a tree. Nil is an entity that is no tree: each of its statements
+	// is as it was before trees, and Children, Path, Size and Shared refuse it.
+	Tree *Tree
 }
 
 // ColumnType is the declared type of a column, by which the read audit converts its value (Spec.Types).
@@ -475,11 +478,15 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			return nil, fmt.Errorf("query: the entity %s declares %q in the C collation, which is not one of its text columns other than the key", spec.Name, column)
 		}
 	}
+	if err := spec.checkTree(); err != nil {
+		return nil, err
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
 	spec.Collated = append([]string(nil), spec.Collated...)
 	spec.Unsearched = append([]string(nil), spec.Unsearched...)
 	spec.Prefixed = append([]string(nil), spec.Prefixed...)
 	spec.Types = maps.Clone(spec.Types)
+	spec.Tree = spec.Tree.clone()
 	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii},
 		load: load}, nil
 }
@@ -732,7 +739,8 @@ func (r *Repository[T]) load(row Row, token authz.Token) (Loaded[T], error) {
 // transaction with the tenant predicate, then, for a protected entity, decides the entity's read permission on it
 // at the floor through the authorization handle; a row that is not there and a deny are both ErrNotFound, with no
 // data from the row. A read of an entity with a pii field writes its audit row before Get returns the value
-// (ST-SUP-RP11-LC08).
+// (ST-SUP-RP11-LC08). A row of a tree that is marked, or that is below a marked row, is a missing row: it is not read,
+// and it is decided as one (ST-SUP-RP11-LC26).
 func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -746,8 +754,8 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	// A key that does not have the form of the entity's key is a missing row: no statement reads it, and it is decided
 	// as a missing row is (walkthrough 10, B4).
 	if e.spec.ValidID == nil || e.spec.ValidID(id) {
-		rows, err := c.tx.QueryContext(ctx, "SELECT "+e.selectList+" FROM "+e.table+" WHERE "+TenantColumn+" = $1 AND "+
-			e.spec.Key+" = $2", c.tenant.ID(), id)
+		statement, args := e.rowStatement(id)
+		rows, err := c.tx.QueryContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}

@@ -423,6 +423,38 @@ type Decision interface {
 // ErrNoSearch is the error of Search on a provider that does not search.
 var ErrNoSearch = errors.New("authz: the provider does not search")
 
+// GrantReader is an optional part of a decision provider: it reads the direct grants of a subject, the relationships
+// that name the subject itself, and never one that a permission, a group or a parent gives (ST-SUP-RP06-LC28).
+// Handle.Grants answers ErrNoSearch for a provider that is not one.
+type GrantReader interface {
+	// Grants returns one page of the resources on which the subject holds the relation directly.
+	Grants(ctx context.Context, request GrantRequest) (GrantResult, error)
+}
+
+// GrantRequest is one page of a read of direct grants: the resources of one type, whose ID starts with
+// ResourceIDPrefix, on which the subject holds the relation, at the consistency. It has no caveat context, so a grant
+// that holds only in a context is no result.
+type GrantRequest struct {
+	ResourceType     string
+	ResourceIDPrefix string
+	Relation         string
+	Subject          Subject
+	Consistency      Consistency
+	Page             Page
+}
+
+// GrantResult is one page of a read of direct grants: the resources, the token of the next page, which is zero at
+// the end, and the token the provider read at.
+type GrantResult struct {
+	Resources []Resource
+	Next      PageToken
+	Token     Token
+}
+
+// MaxGrantPage is the most resources of one page of a read of direct grants, and the page of a request with no limit:
+// a read is never without a limit. It is the most relationships that SpiceDB gives for one read by default.
+const MaxGrantPage = 1000
+
 // Tuple is one relationship: the subject, or the subject's relation, holds the relation on the resource.
 type Tuple struct {
 	Resource        Resource
@@ -738,6 +770,35 @@ func (p *Port) search(ctx context.Context, request SearchRequest, floor Token) (
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	return p.provider.Search(ctx, request)
+}
+
+// grants returns one page of a read of direct grants at least as fresh as its consistency, or ErrNoSearch when the
+// provider is no GrantReader. It refuses, before the provider is called, a request with no consistency, no subject or
+// no prefix, a type or a relation that is not a checked name, and a page over MaxGrantPage. It is not exported, as
+// search is not: only Handle.Grants, which keeps the rows of its own tenant, and the conformance suite reach it.
+func (p *Port) grants(ctx context.Context, request GrantRequest) (GrantResult, error) {
+	reader, ok := p.provider.(GrantReader)
+	if !ok {
+		return GrantResult{}, ErrNoSearch
+	}
+	if err := checkRequest(request.Subject, Action{Name: request.Relation}, request.Consistency); err != nil {
+		return GrantResult{}, err
+	}
+	if err := validType("resource", request.ResourceType); err != nil {
+		return GrantResult{}, err
+	}
+	if err := validID("resource prefix", request.ResourceIDPrefix); err != nil {
+		return GrantResult{}, err
+	}
+	switch {
+	case request.Page.Limit < 0 || request.Page.Limit > MaxGrantPage:
+		return GrantResult{}, fmt.Errorf("authz: a page of grants holds 1 to %d resources", MaxGrantPage)
+	case request.Page.Limit == 0:
+		request.Page.Limit = MaxGrantPage
+	}
+	ctx, cancel := p.bound(ctx)
+	defer cancel()
+	return reader.Grants(ctx, request)
 }
 
 func checkRequest(subject Subject, action Action, consistency Consistency) error {
