@@ -198,8 +198,8 @@ func (f *rolesFixture) listed(t *testing.T) string {
 	t.Helper()
 	var page struct {
 		Items []struct {
-			Person string
-			Roles  []struct{ Role string }
+			Account string
+			Roles   []struct{ Role string }
 		}
 	}
 	if err := json.Unmarshal([]byte(f.must(t, http.StatusOK, "items", "ann", "GET /stego/members", "", "")), &page); err != nil {
@@ -207,16 +207,16 @@ func (f *rolesFixture) listed(t *testing.T) string {
 	}
 	var out []string
 	for _, item := range page.Items {
-		sub := item.Person
+		sub := item.Account
 		for _, known := range []string{"ann", "bob", "cid", "dan", "eve"} {
-			if memberSubject(known) == sub {
+			if accounttest.ID(memberIssuer, known) == sub {
 				sub = known
 			}
 		}
 		var roles []string
 		for _, role := range item.Roles {
 			roles = append(roles, role.Role)
-			if !f.holds(t, item.Person, role.Role) {
+			if !f.holds(t, "user:"+item.Account, role.Role) {
 				t.Errorf("the list gives %s the role %s, which the provider does not hold", sub, role.Role)
 			}
 		}
@@ -228,9 +228,9 @@ func (f *rolesFixture) listed(t *testing.T) string {
 
 func personBody(sub, roles string) string {
 	if roles == "" {
-		return `{"person":"` + memberSubject(sub) + `"}`
+		return `{"account":"` + accounttest.ID(memberIssuer, sub) + `"}`
 	}
-	return `{"person":"` + memberSubject(sub) + `","roles":[` + roles + `]}`
+	return `{"account":"` + accounttest.ID(memberIssuer, sub) + `","roles":[` + roles + `]}`
 }
 
 func TestInvitations(t *testing.T) {
@@ -245,7 +245,7 @@ func TestInvitations(t *testing.T) {
 			t.Errorf("the replay is %+v, want the same invitation with no secret", again)
 		}
 		list := f.must(t, http.StatusOK, `"role":"editor","label":"Contributor"`, "ann", "GET /stego/invitations", "", "")
-		if !strings.Contains(list, first.ID) || !strings.Contains(list, memberSubject("ann")) || strings.Contains(list, "secret") || strings.Contains(list, "digest") {
+		if !strings.Contains(list, first.ID) || !strings.Contains(list, `"inviter":"`+accounttest.ID(memberIssuer, "ann")+`"`) || strings.Contains(list, "secret") || strings.Contains(list, "digest") {
 			t.Errorf("the open invitations are %s", list)
 		}
 	})
@@ -501,11 +501,11 @@ func TestMembers(t *testing.T) {
 		f.must(t, http.StatusConflict, ErrorCodeLastAdmin, "ann", "POST /stego/members/leave", "k", "")
 		f.must(t, http.StatusNotFound, ErrorCodeDenied, "ann", "POST /stego/members/roles", "k", personBody("eve", `"editor"`))
 		f.must(t, http.StatusNotFound, ErrorCodeDenied, "bob", "POST /stego/members/roles", "k", personBody("eve", `"editor"`))
-		for _, person := range []string{"", "ann", "user:", "group:x", "user:" + strings.Repeat("x", 255), `user:x\u0000`} {
-			f.must(t, http.StatusBadRequest, PersonField, "ann", "POST /stego/members/remove", "k", `{"person":"`+person+`"}`)
+		for _, person := range []string{"", "ann", memberSubject("bob"), strings.ToUpper(accounttest.ID(memberIssuer, "bob")), "{" + accounttest.ID(memberIssuer, "bob") + "}"} {
+			f.must(t, http.StatusBadRequest, AccountField, "ann", "POST /stego/members/remove", "k", `{"account":"`+person+`"}`)
 		}
 		f.must(t, http.StatusBadRequest, RolesField, "ann", "POST /stego/members/roles", "k", personBody("bob", `"operator"`))
-		f.must(t, http.StatusBadRequest, "", "ann", "POST /stego/members/remove", "k", `{"person":"x","tenant_id":"other"}`)
+		f.must(t, http.StatusBadRequest, "", "ann", "POST /stego/members/remove", "k", `{"account":"x","tenant_id":"other"}`)
 		if got := f.listed(t); got != "ann=admin bob=editor" {
 			t.Errorf("the refused changes left %q", got)
 		}

@@ -14,8 +14,8 @@ import (
 
 // memberRow is one member of the list of members, and invitation the answer of an invitation.
 type memberRow struct {
-	Person string `json:"person"`
-	Roles  []struct {
+	Account string `json:"account"`
+	Roles   []struct {
 		Role  string `json:"role"`
 		Label string `json:"label"`
 	} `json:"roles"`
@@ -53,7 +53,6 @@ func TestRoles(t *testing.T) {
 		t.Helper()
 		return f.send(base, sub, method, path, body, tenantOf(crew), "Prefer: wait=20")
 	}
-	person := func(sub string) string { return "user:" + f.subject(sub) }
 	invite := func(base, sub string, roles ...string) (invitation, answer) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"roles": roles})
@@ -74,9 +73,9 @@ func TestRoles(t *testing.T) {
 	change := func(base, by, sub string, roles ...string) answer {
 		t.Helper()
 		if len(roles) == 0 {
-			return in(base, by, http.MethodPost, "/stego/members/remove", fmt.Sprintf(`{"person":%q}`, person(sub)))
+			return in(base, by, http.MethodPost, "/stego/members/remove", fmt.Sprintf(`{"account":%q}`, f.subject(sub)))
 		}
-		body, _ := json.Marshal(map[string]any{"person": person(sub), "roles": roles})
+		body, _ := json.Marshal(map[string]any{"account": f.subject(sub), "roles": roles})
 		return in(base, by, http.MethodPost, "/stego/members/roles", string(body))
 	}
 	create := func(base, sub string) int {
@@ -89,7 +88,7 @@ func TestRoles(t *testing.T) {
 		for _, item := range in(base, sub, http.MethodGet, "/stego/members", "").body.Items {
 			var row memberRow
 			must(t, json.Unmarshal(item, &row))
-			out[row.Person] = row
+			out[row.Account] = row
 		}
 		return out
 	}
@@ -140,8 +139,8 @@ func TestRoles(t *testing.T) {
 			t.Errorf("the used secret answered eve %d %s", a.status, a.text)
 		}
 		rows := members(f.a, "bob")
-		bob := rows[person("bob")]
-		if len(rows) != 2 || !bob.Me || bob.Invitation != made.ID || len(bob.Roles) != 1 || bob.Roles[0].Role != "editor" || bob.Roles[0].Label != "Can write" || rows[person("ann")].Me {
+		bob := rows[f.subject("bob")]
+		if len(rows) != 2 || !bob.Me || bob.Invitation != made.ID || len(bob.Roles) != 1 || bob.Roles[0].Role != "editor" || bob.Roles[0].Label != "Can write" || rows[f.subject("ann")].Me {
 			t.Errorf("bob lists the members %+v", rows)
 		}
 		if a := change(f.b, "ann", "bob"); a.status != http.StatusOK {

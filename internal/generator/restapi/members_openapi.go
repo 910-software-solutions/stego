@@ -36,7 +36,7 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	}
 	role := object([]string{"role"}, map[string]openAPISchema{"role": text("The name of the role, which a request gives"), "label": text("The declared name of the role for people, when there is one")})
 	roles := list(role, "The roles, in order of their names")
-	person := text("The opaque ID of the person, which the list of members gives")
+	account := openAPISchema{Type: "string", Format: "uuid", Description: "The account of the person, which the list of members gives"}
 	invitation := text("The ID of the invitation, which opens nothing")
 	page := func(item openAPISchema) openAPISchema {
 		return object([]string{"items"}, map[string]openAPISchema{"items": {Type: "array", Items: &item}, "next_cursor": text("The cursor of the next page, when there is one")})
@@ -79,12 +79,12 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	invited := object([]string{"invitation_id", "roles", "expires_at", "secret_shown"}, map[string]openAPISchema{"invitation_id": invitation, "roles": roles,
 		"expires_at": at("The end of the invitation"), "secret": secret, "secret_shown": {Type: "boolean", Description: "False for a replay, whose answer has no secret: withdraw this invitation and make a new one"}})
 	listed := object([]string{"invitation_id", "roles", "inviter", "made_at", "expires_at"}, map[string]openAPISchema{"invitation_id": invitation, "roles": roles,
-		"inviter": text("The opaque ID of the member who made it"), "made_at": at("The time of the invitation"), "expires_at": at("The end of the invitation")})
-	member := object([]string{"person", "roles", "member_since"}, map[string]openAPISchema{"person": person, "roles": roles, "member_since": at("The time when the person became a member"),
+		"inviter": openAPISchema{Type: "string", Format: "uuid", Description: "The account of the member who made it"}, "made_at": at("The time of the invitation"), "expires_at": at("The end of the invitation")})
+	member := object([]string{"account", "roles", "member_since"}, map[string]openAPISchema{"account": account, "roles": roles, "member_since": at("The time when the person became a member"),
 		"invitation_id": text("The ID of the invitation that the person accepted, when they came with one"), "me": {Type: "boolean", Description: "True for the caller"}})
-	set := object([]string{"person", "roles"}, map[string]openAPISchema{"person": person, "roles": names(all, "1 to 8 roles: exactly the roles that the person then has")})
-	removed := object([]string{"person"}, map[string]openAPISchema{"person": person})
-	changed := object([]string{"person", "roles"}, map[string]openAPISchema{"person": person, "roles": roles})
+	set := object([]string{"account", "roles"}, map[string]openAPISchema{"account": account, "roles": names(all, "1 to 8 roles: exactly the roles that the person then has")})
+	removed := object([]string{"account"}, map[string]openAPISchema{"account": account})
+	changed := object([]string{"account", "roles"}, map[string]openAPISchema{"account": account, "roles": roles})
 	state := object([]string{"invitation_id", "state"}, map[string]openAPISchema{"invitation_id": invitation, "state": {Type: "string", Enum: []string{"accepted", "expired", "withdrawn"}}})
 	one := object([]string{"tenant_id"}, map[string]openAPISchema{"tenant_id": {Type: "string"}})
 	const lastAdmin = "Conflict: problem code member.last_admin, the tenant would have no administrator"
