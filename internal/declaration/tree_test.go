@@ -227,6 +227,7 @@ func TestTreeCollections(t *testing.T) {
 			{"a relation of shared with no operation", "size, shared]", "size]", "collections.nodes.shared", []string{"operation shared"}},
 			{"a field can", "{name: name, type: string, max_length: 255}", "{name: can, type: string}", "entities[1].fields[3].name", []string{`"can"`, "another name"}},
 			{"a field children", "{name: name, type: string, max_length: 255}", "{name: children, type: int32}", "entities[1].fields[3].name", []string{`"children"`, "another name"}},
+			{"an implicit field beside a list of children", "    can: [edit, remove]\n", "    can: [edit, remove]\n    implicit: {variant: leaf}\n", "collections.nodes.implicit", []string{"children, path and size", "the rows above and below a row can be in the other part"}},
 			{"a public read", "read: view, list: view, create", "read: public, list: view, create", "entities[1].permissions.read", []string{"children, path, size and shared", "public", "such as view"}},
 		} {
 			service := change(t, treeService, c.old, c.new)

@@ -185,6 +185,11 @@ func validateTreeCollections(service *types.ServiceDeclaration) []ValidationErro
 					operationText(treeOperationsOf(c)), e.Name, state, e.ResourceType))
 			}
 		}
+		// A parent that is an implicit field is a fault of the entity.
+		_, fixed := c.Implicit[e.Tree.Parent]
+		if below := slices.DeleteFunc(treeOperationsOf(c), func(o types.Operation) bool { return o == types.OpShared }); len(below) > 0 && len(c.Implicit) > 0 && !fixed {
+			fault(place+".implicit", strings.Join(sortedKeys(c.Implicit), ", "), fmt.Sprintf("has the operations %s and implicit fields, so it shows a part of the rows of entity %q, and the rows above and below a row can be in the other part; put the operations in a collection with no implicit field", operationText(below), e.Name))
+		}
 		// Only a parent held within the scope field keeps the rows above and below a row of the scope row in it.
 		if scope := c.ScopeField(); scope != "" && scope != e.Tree.Parent {
 			below := slices.DeleteFunc(treeOperationsOf(c), func(o types.Operation) bool { return o == types.OpShared })
