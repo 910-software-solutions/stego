@@ -293,6 +293,11 @@ of 10,000 sessions.
   first one, as before. The callback of the first one gets 400.
 - A change of the session key keeps the pending logins while the old key stays
   in the key file, as it keeps the sessions.
+- At most 8 callbacks exchange a code at one time in each instance, half of
+  the 16 places that the backend has at the identity provider. The renewals of
+  the sessions use the others, so made-up codes do not sign people out. A
+  callback that finds no place gets 503 with `Retry-After: 1` and keeps the
+  login: load the page again.
 - The backend does not limit how many logins one address starts. A program can
   still send very many requests: limit the rate of `/auth/` for each client
   address at the ingress, which sees the true address.
@@ -397,8 +402,13 @@ script policy. The response ETag includes the settings.
 Concurrent requests wait for an active token renewal across backend instances.
 The wait has a two-second deadline and uses the caller's cancellation signal.
 Only the request that claims the stored session can renew its token. A stalled
-renewal returns temporary unavailability and keeps the session cookie. A lost
-or uncertain renewal still requires a new login. Sign-out takes precedence.
+renewal returns temporary unavailability and keeps the session cookie. A
+renewal that the identity provider did not take keeps the session too, and the
+request gets 503 with `Retry-After: 1`: the backend has no free place for it,
+no connection, no verified TLS or no readable client secret, or the provider
+answers 429. Thus an identity provider that is away does not sign people out.
+A lost or uncertain renewal still requires a new login: the provider may have
+used the refresh token. Sign-out takes precedence.
 A cancelled renewal releases its stored claim with a separate five-second
 cleanup deadline. Known tokens that were not saved are revoked within that
 budget. The cancelled request cannot prevent this cleanup.

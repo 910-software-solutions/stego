@@ -36,9 +36,15 @@ func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  if query.Get("error")!=""||query.Get("code")==""||len(query.Get("code"))>4096||query.Get("state")==""||(query.Get("iss")!=""&&query.Get("iss")!=b.provider.options.Issuer){failure(w,400);return}
  pending:=cookieValue(r,LoginCookie);id,value,err:=b.store.pendingLogin(r.Context(),pending)
  if errors.Is(err,errStore){failure(w,503);return};if err!=nil||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
- err=b.store.claimLogin(r.Context(),pending,id,value);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return};clearCookie(w,LoginCookie)
+ // A stranger can send made-up codes. They take at most MaxLoginExchanges places at the provider, so that they cannot
+ // stop the renewals of the sessions. The login is not used yet, so the browser can send the callback again.
+ select{case b.exchanges<-struct{}{}:defer func(){<-b.exchanges}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ err=b.store.claimLogin(r.Context(),pending,id,value);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return}
  token,err:=b.provider.tokens(r.Context(),url.Values{"grant_type":{"authorization_code"},"code":{query.Get("code")},"code_verifier":{value.Verifier},"redirect_uri":{b.origin.String()+"/auth/callback"}})
- if err!=nil{b.store.releaseLogin(r.Context(),id);failure(w,502);return}
+ if err!=nil{b.store.releaseLogin(r.Context(),id)}
+ // The code is still good, so the browser can send the callback again. Only a login of a release before is gone now.
+ if errors.Is(err,errNotAsked)&&pending!=id{w.Header().Set("Retry-After","1");failure(w,503);return}
+ clearCookie(w,LoginCookie);if err!=nil{failure(w,502);return}
  published:=false;defer func(){if !published{_ = b.provider.revoke(r.Context(),session{Access:token.Access,Refresh:token.Refresh})}}()
  active,err:=b.provider.accept(r.Context(),token,value.Nonce,b.config.RolesClaim,nil);if err!=nil{failure(w,502);return}
  sessionID,err:=randomValue();if err!=nil{failure(w,503);return};active.CSRF,err=randomValue();if err!=nil{failure(w,503);return}
@@ -63,6 +69,9 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
  if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){if err:=b.store.finishRefresh(ctx,id,value);err!=nil{b.abandonRefresh(ctx,id,nil);return session{},err};return value,nil}
  if value.Refresh==""{b.abandonRefresh(ctx,id,nil);return session{},errSession}
  token,err:=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{value.Refresh}})
+ // The provider did not do the request, so the refresh token is still good: the session stays, and the browser asks
+ // again (ST-SUP-RC02-OC64). After a lost answer the token can be used, so the session ends.
+ if errors.Is(err,errNotAsked){if err:=b.store.releaseRefresh(ctx,id);err!=nil{return session{},err};return session{},errBusy}
  if err!=nil{b.abandonRefresh(ctx,id,nil);return session{},errSession}
  updated,err:=b.provider.accept(ctx,token,"",b.config.RolesClaim,&value)
  if err!=nil{b.abandonRefresh(ctx,id,&session{Access:token.Access,Refresh:token.Refresh});return session{},errSession}

@@ -174,6 +174,8 @@ type fakeOIDC struct {
 	mode                          string
 	exchanges, refreshes, revokes int
 	entered, release              chan struct{}
+	// holdCodes, when it is set, keeps each exchange of a code until it is closed.
+	holdCodes chan struct{}
 }
 
 func provider(t *testing.T) *fakeOIDC {
@@ -245,6 +247,16 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mode := f.mode
+		if mode == "cut" {
+			// The provider got the whole request, and its answer never arrives.
+			if r.Form.Get("grant_type") == "refresh_token" {
+				f.refreshes++
+			} else {
+				f.exchanges++
+			}
+			f.mu.Unlock()
+			panic(http.ErrAbortHandler)
+		}
 		if r.Form.Get("grant_type") == "refresh_token" {
 			f.refreshes++
 			entered, release := f.entered, f.release
@@ -260,6 +272,10 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			if mode == "busy" {
+				w.WriteHeader(429)
+				return
+			}
 			if mode == "lost-refresh" {
 				w.WriteHeader(503)
 				return
@@ -270,7 +286,19 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 		auth, ok := f.codes[r.Form.Get("code")]
 		delete(f.codes, r.Form.Get("code"))
 		f.exchanges++
+		hold := f.holdCodes
 		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if mode == "busy" {
+			w.WriteHeader(429)
+			return
+		}
 		challenge := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		if !ok || r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("redirect_uri") != auth.redirect || base64.RawURLEncoding.EncodeToString(challenge[:]) != auth.challenge {
 			w.WriteHeader(400)

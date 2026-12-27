@@ -24,11 +24,16 @@ type oauthMetadata struct{EndSession string `json:"end_session_endpoint"`;Author
 type oauthProvider struct{provider *oidc.Provider;metadata oauthMetadata;transport *oauthTransport;options options}
 type oauthTransport struct{mu sync.Mutex;ca string;clients map[string]*client.Client;closed bool}
 type oauthTokens struct{Access string `json:"access_token"`;Refresh string `json:"refresh_token"`;ID string `json:"id_token"`;Type string `json:"token_type"`;Expires int64 `json:"expires_in"`}
+// errNotAsked is the error of a request that the provider did not do: it was never sent, or the provider answered 429.
+// It is no answer about the token or the code, which stay good (ST-SUP-RC02-OC64, ST-SUP-RC02-OC65).
+var errNotAsked=errors.New("browser identity provider did not take the request")
 func httpsURL(value string)(*url.URL,error){u,err:=url.Parse(value);if err!=nil||len(value)>4096||u.Scheme!="https"||u.Host==""||u.User!=nil||u.Fragment!=""||u.Opaque!=""||strings.ContainsAny(value,"\r\n\x00"){return nil,errors.New("browser OAuth requires an HTTPS URL")};for _,r:=range u.Hostname(){if r>127{return nil,errors.New("browser HTTPS URLs require ASCII host names")}};return u,nil}
+// call sends a request with the client of the origin. The documents of the provider, which a GET reads, have a client of
+// their own: the tokens that wait at the provider cannot take the places of the keys that check them.
 func(t *oauthTransport)call(ctx context.Context,method,address string,headers http.Header,body []byte)(client.Response,error){
  u,err:=httpsURL(address);if err!=nil{return client.Response{},err};origin:=u.Scheme+"://"+u.Host
- t.mu.Lock();if t.closed{t.mu.Unlock();return client.Response{},errSession};c:=t.clients[origin]
- if c==nil{if len(t.clients)>=8{t.mu.Unlock();return client.Response{},errors.New("OIDC endpoint limit exceeded")};c,err=client.New(client.Options{BaseURL:origin,CAFile:t.ca,Timeout:15*time.Second});if err!=nil{t.mu.Unlock();return client.Response{},err};t.clients[origin]=c};t.mu.Unlock()
+ t.mu.Lock();if t.closed{t.mu.Unlock();return client.Response{},client.ErrNotSent};c:=t.clients[method+origin]
+ if c==nil{if len(t.clients)>=8{t.mu.Unlock();return client.Response{},errors.New("OIDC endpoint limit exceeded")};c,err=client.New(client.Options{BaseURL:origin,CAFile:t.ca,Timeout:15*time.Second});if err!=nil{t.mu.Unlock();return client.Response{},client.ErrNotSent};t.clients[method+origin]=c};t.mu.Unlock()
  return c.Do(ctx,method,u.RequestURI(),headers,body)
 }
 func(t *oauthTransport)RoundTrip(r *http.Request)(*http.Response,error){
@@ -61,13 +66,15 @@ func plainText(value string,limit int)bool{if len(value)>limit{return false};for
 func clientSecret(file string)(string,error){data,err:=client.ReadPrivateFile(file);if err!=nil{return "",errors.New("cannot read browser OAuth client secret")};value:=strings.TrimSpace(string(data));if len(value)<16||!plainText(value,16384){return "",errors.New("invalid browser OAuth client secret")};return value,nil}
 func bearer(value string)bool{if value==""||len(value)>16384{return false};for _,r:=range value{if !((r>='a'&&r<='z')||(r>='A'&&r<='Z')||(r>='0'&&r<='9')||strings.ContainsRune("-._~+/=",r)){return false}};return true}
 func(p *oauthProvider)post(ctx context.Context,endpoint string,values url.Values)(client.Response,error){
- secret,err:=clientSecret(p.options.SecretFile);if err!=nil{return client.Response{},err}
+ secret,err:=clientSecret(p.options.SecretFile);if err!=nil{return client.Response{},errNotAsked}
  authorization:="Basic "+base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(p.options.ClientID)+":"+url.QueryEscape(secret)))
  body:=[]byte(values.Encode());if len(body)>65536{return client.Response{},errors.New("OIDC request exceeds its limit")}
- return p.transport.call(ctx,"POST",endpoint,http.Header{"Authorization":{authorization},"Content-Type":{"application/x-www-form-urlencoded"},"Accept":{"application/json"}},body)
+ result,err:=p.transport.call(ctx,"POST",endpoint,http.Header{"Authorization":{authorization},"Content-Type":{"application/x-www-form-urlencoded"},"Accept":{"application/json"}},body)
+ if errors.Is(err,client.ErrNotSent)||errors.Is(err,client.ErrUntrusted)||(err==nil&&result.StatusCode==http.StatusTooManyRequests){return client.Response{},errNotAsked}
+ return result,err
 }
 func(p *oauthProvider)tokens(ctx context.Context,values url.Values)(oauthTokens,error){
- result,err:=p.post(ctx,p.metadata.Token,values);if err!=nil{return oauthTokens{},errSession};var token oauthTokens
+ result,err:=p.post(ctx,p.metadata.Token,values);if errors.Is(err,errNotAsked){return oauthTokens{},err};if err!=nil{return oauthTokens{},errSession};var token oauthTokens
  if result.StatusCode!=200||len(result.Body)>65536||!validJSON(result.Body)||json.Unmarshal(result.Body,&token)!=nil||!bearer(token.Access)||!strings.EqualFold(token.Type,"Bearer")||token.Expires<1||token.Expires>86400||!plainText(token.Refresh,16384){return oauthTokens{},errSession}
  return token,nil
 }

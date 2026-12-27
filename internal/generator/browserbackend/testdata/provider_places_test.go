@@ -1,0 +1,245 @@
+package browser
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+// eventually waits until the condition is true.
+func eventually(t *testing.T, condition func() bool, message string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !condition(); time.Sleep(2 * time.Millisecond) {
+		require(t, time.Now().Before(deadline), message)
+	}
+}
+
+// unavailable checks an answer that asks the browser to try again and changes no cookie.
+func unavailable(t *testing.T, name string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1", name+": the answer is not 503 with Retry-After")
+	require(t, len(w.Result().Cookies()) == 0, name+": the answer changed a cookie")
+}
+
+// kept checks that a session is stored as it was: not claimed, and with its refresh token.
+func kept(t *testing.T, f *fixture, name string, active *http.Cookie) {
+	t.Helper()
+	value, state, _, err := f.backend.store.read(context.Background(), active.Value)
+	require(t, err == nil && state == "active" && value.Refresh == "initial-refresh-value", name+": the session was removed, claimed or changed")
+}
+
+func dueSession(t *testing.T, f *fixture) *http.Cookie {
+	t.Helper()
+	active, _ := login(t, f)
+	expireAccess(t, f, active)
+	return active
+}
+
+// holdRenewals fills each place that an instance has at the provider with the renewal of a session, and gives the
+// function that ends them.
+func holdRenewals(t *testing.T, f *fixture, b *Backend) func() {
+	t.Helper()
+	var due []*http.Cookie
+	for range 16 {
+		due = append(due, dueSession(t, f))
+	}
+	_, before, _ := f.oidc.counts()
+	_, release := f.oidc.pauseRefresh()
+	answers := make(chan int, len(due))
+	for _, c := range due {
+		go func() { answers <- send(b, "GET", "/auth/session", "", []*http.Cookie{c}, nil).Code }()
+	}
+	eventually(t, func() bool { _, refreshes, _ := f.oidc.counts(); return refreshes == before+16 }, "the renewals did not reach the provider")
+	return func() {
+		t.Helper()
+		close(release)
+		for range due {
+			require(t, <-answers == 200, "a renewal that waited failed")
+		}
+	}
+}
+
+func withCode(target, code string) string {
+	u, _ := url.Parse(target)
+	q := u.Query()
+	q.Set("code", code)
+	u.RawQuery = q.Encode()
+	return u.RequestURI()
+}
+
+func TestRenewalNotSent(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC64-T01 A renewal that finds no place at the provider keeps the session", func(t *testing.T) {
+		f := setup(t)
+		mine := dueSession(t, f)
+		end := holdRenewals(t, f, f.backend)
+		_, before, _ := f.oidc.counts()
+		for _, path := range []string{"/auth/session", apiPrefix + "/records"} {
+			unavailable(t, path, send(f.backend, "GET", path, "", []*http.Cookie{mine}, nil))
+			kept(t, f, path, mine)
+		}
+		end()
+		require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 201, "the session did not go on")
+		_, after, _ := f.oidc.counts()
+		require(t, after == before+1, "the kept session did not renew one time")
+	})
+	t.Run("ST-SUP-RC02-OC64-T02 A renewal that the provider did not take keeps the session", func(t *testing.T) {
+		f := setup(t)
+		closed := httptest.NewTLSServer(http.NotFoundHandler())
+		closed.Close()
+		// A listener that never answers the TLS handshake.
+		silent, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer silent.Close()
+		options, metadata := f.backend.provider.options, f.backend.provider.metadata
+		for name, change := range map[string]func(){
+			"no connection": func() { f.backend.provider.metadata.Token = closed.URL + "/token" },
+			// The test certificate names 127.0.0.1 and not localhost.
+			"another certificate": func() {
+				f.backend.provider.metadata.Token = strings.Replace(metadata.Token, "127.0.0.1", "localhost", 1)
+			},
+			"no client secret":   func() { f.backend.provider.options.SecretFile = t.TempDir() + "/none" },
+			"too many requests":  func() { f.oidc.setMode("busy") },
+			"the caller is gone": func() { f.backend.provider.metadata.Token = "https://" + silent.Addr().String() + "/token" },
+			"no CA certificates": func() {
+				f.backend.provider.transport.mu.Lock()
+				defer f.backend.provider.transport.mu.Unlock()
+				f.backend.provider.transport.ca = t.TempDir() + "/none"
+				f.backend.provider.metadata.Token = strings.Replace(metadata.Token, "127.0.0.1", "[::1]", 1)
+			},
+		} {
+			mine := dueSession(t, f)
+			_, before, _ := f.oidc.counts()
+			change()
+			ctx, cancel := context.WithCancel(context.Background())
+			if name == "the caller is gone" {
+				time.AfterFunc(100*time.Millisecond, cancel)
+			}
+			r := httptest.NewRequestWithContext(ctx, "GET", origin+apiPrefix+"/records", nil)
+			r.AddCookie(mine)
+			w := httptest.NewRecorder()
+			f.backend.ServeHTTP(w, r)
+			cancel()
+			unavailable(t, name, w)
+			kept(t, f, name, mine)
+			f.backend.provider.options, f.backend.provider.metadata = options, metadata
+			f.backend.provider.transport.mu.Lock()
+			f.backend.provider.transport.ca = f.options.IssuerCA
+			f.backend.provider.transport.mu.Unlock()
+			f.oidc.setMode("")
+			require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 201, name+": the session did not go on")
+			_, after, _ := f.oidc.counts()
+			require(t, after-before <= 2, name+": the renewal went to the provider too often")
+		}
+	})
+	t.Run("ST-SUP-RC02-OC64-T03 A renewal that was not sent brings no session back after the sign-out", func(t *testing.T) {
+		f := setup(t)
+		mine := dueSession(t, f)
+		ctx := context.Background()
+		_, err := f.backend.store.claimRefresh(ctx, mine.Value)
+		require(t, err == nil && f.backend.store.remove(ctx, mine.Value) == nil, "the sign-out failed")
+		require(t, errors.Is(f.backend.store.releaseRefresh(ctx, mine.Value), errSession), "the release found the removed session")
+		require(t, sessionRows(t, f) == 1, "the release brought the session back")
+	})
+}
+
+func TestCutAnswer(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC10-T03 A renewal or a code whose answer is cut is not taken for one that was not sent", func(t *testing.T) {
+		f := setup(t)
+		mine := dueSession(t, f)
+		c, target := startLogin(t, f)
+		f.oidc.setMode("cut")
+		exchanges, refreshes, _ := f.oidc.counts()
+		require(t, comeBack(f.backend, target, c).Code == 502, "a cut answer to a code did not fail")
+		for range 2 {
+			require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 401, "a session stays after a cut answer to its renewal")
+		}
+		e, r, _ := f.oidc.counts()
+		require(t, e == exchanges+1 && r == refreshes+1, "a request with a cut answer was sent again")
+		// Only the row of the first login of this session is left (ST-SUP-RC02-OC24).
+		require(t, sessionRows(t, f) == 1, "a cut answer left a row")
+	})
+}
+
+func TestLoginExchangePlaces(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC65-T01 Made-up codes leave places for the renewals, and a login that finds none goes on later", func(t *testing.T) {
+		f := setup(t)
+		mine := dueSession(t, f)
+		person, back := startLogin(t, f)
+		type start struct {
+			cookie *http.Cookie
+			target string
+		}
+		var starts []start
+		for range 20 {
+			c, target := startLogin(t, f)
+			starts = append(starts, start{c, withCode(target, "made-up")})
+		}
+		f.oidc.mu.Lock()
+		hold := make(chan struct{})
+		f.oidc.holdCodes = hold
+		f.oidc.mu.Unlock()
+		before, _, _ := f.oidc.counts()
+		answers := make(chan *httptest.ResponseRecorder, len(starts))
+		for _, s := range starts {
+			go func() { answers <- comeBack(f.backend, s.target, s.cookie) }()
+		}
+		for range len(starts) - MaxLoginExchanges {
+			select {
+			case w := <-answers:
+				unavailable(t, "a callback with no place", w)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the callbacks take more than their places at the provider")
+			}
+		}
+		eventually(t, func() bool { n, _, _ := f.oidc.counts(); return n == before+MaxLoginExchanges }, "the callbacks did not reach the provider")
+		require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 201, "made-up codes ended the session of another person")
+		unavailable(t, "the login of another person", comeBack(f.backend, back, person))
+		f.oidc.mu.Lock()
+		f.oidc.holdCodes = nil
+		f.oidc.mu.Unlock()
+		close(hold)
+		for range MaxLoginExchanges {
+			require(t, (<-answers).Code == 502, "a made-up code did not fail")
+		}
+		require(t, comeBack(f.backend, back, person).Code == 303, "the login of another person was lost")
+	})
+	t.Run("ST-SUP-RC02-OC65-T02 A login whose code was not sent goes on with the same callback", func(t *testing.T) {
+		f := setup(t)
+		c, target := startLogin(t, f)
+		end := holdRenewals(t, f, f.backend)
+		rows := sessionRows(t, f)
+		unavailable(t, "no place at the provider", comeBack(f.backend, target, c))
+		require(t, sessionRows(t, f) == rows, "a login that was not sent left a row")
+		end()
+		f.oidc.setMode("busy")
+		unavailable(t, "too many requests", comeBack(f.backend, target, c))
+		f.oidc.setMode("")
+		// The provider of the test takes a code one time, also with 429, so only a fresh login can end now.
+		login(t, f)
+		c, target = startLogin(t, f)
+		metadata := f.backend.provider.metadata
+		f.backend.provider.metadata.Token = strings.Replace(metadata.Token, "127.0.0.1", "localhost", 1)
+		unavailable(t, "another certificate", comeBack(f.backend, target, c))
+		f.backend.provider.metadata = metadata
+		require(t, comeBack(f.backend, target, c).Code == 303, "the login did not go on")
+	})
+	t.Run("ST-SUP-RC02-OC65-T03 The keys of the provider load while each place is taken", func(t *testing.T) {
+		f := setup(t)
+		// This instance never loaded the keys.
+		fresh := f.start(t)
+		end := holdRenewals(t, f, fresh)
+		now := time.Now().Unix()
+		token := oauthTokens{Access: "access", ID: f.oidc.sign(map[string]any{"iss": f.oidc.server.URL, "aud": clientID, "sub": "owner-a", "iat": now, "exp": now + 300, "nonce": "one"}), Expires: 300}
+		_, err := fresh.provider.accept(context.Background(), token, "one", fresh.config.RolesClaim, nil)
+		end()
+		require(t, err == nil, "a good identity token was refused because the keys did not load")
+	})
+}
