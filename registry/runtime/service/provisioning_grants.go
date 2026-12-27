@@ -72,51 +72,51 @@ type grantList struct {
 // declaration does not name, a list of operators that is not a list of persons, and everyone when the schema admits no
 // wildcard on the relation. A person with no issuer gets the issuer of the service: the one that the declaration
 // states, or IssuerSetting. Each refusal is a *SettingError that names the setting and no person.
-func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error) {
+func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, error) {
 	p := parts.Provisioning
 	if p == nil {
-		return ProvisioningGrants{}, errors.New("service: the grants of the tenant provisioning need the declared provisioning")
+		return nil, errors.New("service: the grants of the tenant provisioning need the declared provisioning")
 	}
 	if err := p.check(); err != nil {
-		return ProvisioningGrants{}, err
+		return nil, err
 	}
 	resource, err := authz.ServiceResource(p.ResourceType, parts.Service)
 	if err != nil {
-		return ProvisioningGrants{}, err
+		return nil, err
 	}
 	operators, err := listSetting(OperatorsSetting, OperatorsFileSetting)
 	if err != nil {
-		return ProvisioningGrants{}, err
+		return nil, err
 	}
 	openers, err := listSetting(OpenersSetting, OpenersFileSetting)
 	if err != nil {
-		return ProvisioningGrants{}, err
+		return nil, err
 	}
-	grants := ProvisioningGrants{resource: resource}
+	grants := &ProvisioningGrants{resource: resource}
 	if operators.given {
 		if p.OperatorRelation == "" {
-			return ProvisioningGrants{}, noRelation(operators.setting, "tenancy.provisioning.operator")
+			return nil, noRelation(operators.setting, "tenancy.provisioning.operator")
 		}
 		wanted := grantList{relation: p.OperatorRelation}
 		if wanted.persons, err = grantPersons(operators, parts.SubjectType, stated, false); err != nil {
-			return ProvisioningGrants{}, err
+			return nil, err
 		}
 		grants.lists = append(grants.lists, wanted)
 	}
 	if openers.given {
 		if p.OpenerRelation == "" {
-			return ProvisioningGrants{}, noRelation(openers.setting, "tenancy.provisioning.opener")
+			return nil, noRelation(openers.setting, "tenancy.provisioning.opener")
 		}
 		wanted := grantList{relation: p.OpenerRelation}
 		switch {
 		case openers.text == OpenersNone:
 		case openers.text == OpenersEveryone && !p.OpenersMayBeEveryone:
-			return ProvisioningGrants{}, settingError(openers.setting, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+p.OpenerRelation+"; declare it as relation "+p.OpenerRelation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
+			return nil, settingError(openers.setting, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+p.OpenerRelation+"; declare it as relation "+p.OpenerRelation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
 		case openers.text == OpenersEveryone:
 			wanted.everyone = parts.SubjectType
 		default:
 			if wanted.persons, err = grantPersons(openers, parts.SubjectType, stated, true); err != nil {
-				return ProvisioningGrants{}, err
+				return nil, err
 			}
 		}
 		grants.lists = append(grants.lists, wanted)
@@ -222,7 +222,7 @@ func grantPart(value string) bool {
 
 // apply makes each relation hold exactly its list, and writes one line for each with the relation and the counts and
 // no person.
-func (g ProvisioningGrants) apply(ctx context.Context, conn grpc.ClientConnInterface) error {
+func (g *ProvisioningGrants) apply(ctx context.Context, conn grpc.ClientConnInterface) error {
 	for _, list := range g.lists {
 		added, removed, err := list.set(ctx, v1.NewPermissionsServiceClient(conn), g.resource)
 		if err != nil {

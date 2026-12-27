@@ -139,8 +139,8 @@ type MigrationSettings struct {
 	// SpiceDB is how the job reaches SpiceDB to write the schema.
 	SpiceDB SpiceDB
 	// Grants are the operators and the openers that the deployment names, which ReadProvisioningGrants reads for a
-	// service that declares a relation for them; the zero value writes nothing (ST-SUP-RP14-LC15).
-	Grants ProvisioningGrants
+	// service that declares a relation for them; nil writes nothing (ST-SUP-RP14-LC15).
+	Grants *ProvisioningGrants
 }
 
 // SettingError is a missing or malformed setting that ReadSettings or ReadMigrationSettings refused. It names the
