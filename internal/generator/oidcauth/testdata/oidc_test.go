@@ -44,6 +44,8 @@ const (
 	password = "oidc-check"
 	// deploymentForm is the form of oidc-auth whose declaration states no issuer and no audience.
 	deploymentForm = "oidc-auth-deployment"
+	// moveForm is deploymentForm with the subject as the tenant, for a service whose provider gets a new address.
+	moveForm = "oidc-auth-move"
 )
 
 func must(t testing.TB, err error) {
@@ -93,10 +95,13 @@ type service struct {
 	rsa, ec  *authntest.Key
 	es       *authntest.ECKey
 	spice    *grpc.ClientConn
+	admin    *sql.DB
 	base     string
 	env      []string
 	binary   string
 	log      *strings.Builder
+	// stop stops the running service and waits for its end.
+	stop func()
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job, and starts the
@@ -134,6 +139,7 @@ func start(t *testing.T) *service {
 	admin, err := sql.Open("pgx", server.String())
 	must(t, err)
 	t.Cleanup(func() { admin.Close() })
+	s.admin = admin
 	execAll(t, admin, tenancy.Roles)
 	for _, role := range []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole} {
 		execAll(t, admin, "ALTER ROLE "+quote(role)+" LOGIN PASSWORD '"+password+"'")
@@ -159,31 +165,44 @@ func start(t *testing.T) *service {
 	// The tenants of the tokens of the check are provisioned, so the tenant check of the generated service lets their
 	// requests through (ST-SUP-RC27-OC11); this check proves the verifier, so the fixture adds them to the tenant list as
 	// the administrator, not through Provision.
-	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('org-1'), ('org-2') ON CONFLICT DO NOTHING`)
+	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('org-1'), ('org-2'), ('u1'), ('u2') ON CONFLICT DO NOTHING`)
 	cursor := make([]byte, 32)
 	_, _ = rand.Read(cursor)
 	s.env = append(common, "DATABASE_URL="+as(stegoruntime.RuntimeRole), "STEGO_MODE=api",
 		"STEGO_AUTHN_CA_FILE="+s.provider.CAFile(t), "STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor),
 		"STEGO_SERVICE_VERSION=1.0.0", "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", throwawayRing(t)))
 	// The declaration of this form states no issuer and no audience, so the deployment gives both (ST-SUP-RC37-OC01).
-	if os.Getenv("STEGO_OIDC_FORM") == deploymentForm {
+	if form := os.Getenv("STEGO_OIDC_FORM"); form == deploymentForm || form == moveForm {
 		s.env = append(s.env, "STEGO_AUTHN_ISSUER="+s.issuer, "STEGO_AUTHN_AUDIENCE="+audience)
 	}
+	s.serve()
+	return s
+}
+
+// serve starts the service in the api mode with the settings given after those of the service, so a later value of a
+// name wins, until it answers /livez.
+func (s *service) serve(settings ...string) {
+	t := s.t
+	t.Helper()
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
-	process := exec.Command(binary)
-	process.Env = append(append(os.Environ(), s.env...), "PORT="+port)
+	process := exec.Command(s.binary)
+	process.Env = append(append(append(os.Environ(), s.env...), "PORT="+port), settings...)
 	process.Stdout, process.Stderr = s.log, s.log
 	must(t, process.Start())
 	exited := make(chan struct{})
 	go func() { _ = process.Wait(); close(exited) }()
-	t.Cleanup(func() {
+	s.stop = func() {
 		_ = process.Process.Signal(os.Interrupt)
 		select {
 		case <-exited:
 		case <-time.After(10 * time.Second):
 			_ = process.Process.Kill()
+			<-exited
 		}
+	}
+	t.Cleanup(func() {
+		s.stop()
 		if t.Failed() {
 			t.Logf("service log:\n%s", s.log)
 		}
@@ -192,7 +211,7 @@ func start(t *testing.T) *service {
 		if response, err := http.Get(s.base + "/livez"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				return s
+				return
 			}
 		}
 		select {
@@ -300,6 +319,19 @@ func (s *service) identity(org, own, otherTenant, otherSubject string) {
 	if tn.ID() != org {
 		t.Fatalf("the token's tenant is %s, want %s", tn.ID(), org)
 	}
+	s.own(tn, id, subject, own)
+	for name, token := range map[string]string{"another tenant": otherTenant, "another subject": otherSubject} {
+		if r := s.send(token, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusNotFound {
+			t.Errorf("the read with the token of %s gave %d %s, want 404", name, r.status, r.body)
+		}
+	}
+}
+
+// own makes the subject the owner of the order id of the tenant in SpiceDB, and reads the order with the token until
+// SpiceDB serves the grant.
+func (s *service) own(tn tenant.Tenant, id, subject, token string) {
+	t := s.t
+	t.Helper()
 	resourceID, err := authz.ResourceID(tn, id)
 	must(t, err)
 	_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
@@ -309,18 +341,11 @@ func (s *service) identity(org, own, otherTenant, otherSubject string) {
 	must(t, err)
 	var got reply
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if got = s.send(own, http.MethodGet, "/orders/"+id, ""); got.status == http.StatusOK {
-			break
+		if got = s.send(token, http.MethodGet, "/orders/"+id, ""); got.status == http.StatusOK {
+			return
 		}
 	}
-	if got.status != http.StatusOK {
-		t.Fatalf("the owner's read gave %d %s, want 200", got.status, got.body)
-	}
-	for name, token := range map[string]string{"another tenant": otherTenant, "another subject": otherSubject} {
-		if r := s.send(token, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusNotFound {
-			t.Errorf("the read with the token of %s gave %d %s, want 404", name, r.status, r.body)
-		}
-	}
+	t.Fatalf("the owner's read gave %d %s, want 200", got.status, got.body)
 }
 
 // principal is the tenant and the SpiceDB subject of the verified identity of the token, as the tenant and the
@@ -331,7 +356,11 @@ func (s *service) principal(token string) (tenant.Tenant, string) {
 	keys, err := authn.ParseKeys(authntest.Document(s.rsa.JWK(), s.es.JWK()))
 	must(t, err)
 	// The opt-in to an ID token changes no access token, so it maps the ID tokens of ST-SUP-RC37-OC02-T04 too.
-	verifier, err := authn.New(authn.Settings{Issuer: s.issuer, Audience: audience, TenantClaim: "org_id", ProblemCode: "CHECK",
+	claim := "org_id"
+	if os.Getenv("STEGO_OIDC_FORM") == moveForm {
+		claim = "sub"
+	}
+	verifier, err := authn.New(authn.Settings{Issuer: s.issuer, Audience: audience, TenantClaim: claim, ProblemCode: "CHECK",
 		Algorithms: []string{authn.AlgorithmRS256, authn.AlgorithmES256}, AcceptIDToken: true, Keys: keys})
 	must(t, err)
 	defer verifier.Stop()
@@ -425,6 +454,64 @@ func (s *service) refusals(good map[string]any) {
 	}
 }
 
+// move creates an order as the person u1 at the first address of the provider, moves the service to a second address,
+// and sends the requests of u1 with tokens of that address: u1 has the same tenant, the same grants and the same actor
+// of the audit record.
+func (s *service) move() {
+	t := s.t
+	t.Helper()
+	first, second, third := s.issuer, s.provider.Issuer("/realms/shop-2"), s.provider.Issuer("/realms/shop-3")
+	token := func(issuer, subject string) string {
+		c := s.claims(subject, "")
+		c["iss"] = issuer
+		delete(c, "org_id")
+		return s.token("RS256", "r1", c, s.rsa)
+	}
+	created := s.send(token(first, "u1"), http.MethodPost, "/orders", `{"sku":"a-1","qty":1}`)
+	if created.status != http.StatusCreated {
+		t.Fatalf("the create at the first address gave %d %s, want 201", created.status, created.body)
+	}
+	var order struct{ ID string }
+	must(t, json.Unmarshal(created.body, &order))
+	// The grant of the owner, as the service of the first address gives it: the ID holds the first issuer.
+	tn, subject := s.principal(token(first, "u1"))
+	if named, err := authz.PersonSubject("user", first, "u1"); err != nil || subject != named.ID || tn.ID() != "u1" {
+		t.Fatalf("the person u1 is %s in the tenant %s, %v, want %s in u1", subject, tn.ID(), err, named.ID)
+	}
+	s.own(tn, order.ID, subject, token(first, "u1"))
+	s.stop()
+
+	// A new address that nobody stated, and a third one under the statement for the second, start no service.
+	pair := []string{"STEGO_AUTHN_ISSUER=" + second, "STEGO_AUTHN_KNOWN_AS=" + first, "STEGO_AUTHN_KNOWN_AS_FOR=" + second}
+	s.settingFails("a new address that nobody stated", "STEGO_AUTHN_ISSUER", pair[0])
+	s.settingFails("a third address under the statement for the second", "STEGO_AUTHN_KNOWN_AS_FOR", "STEGO_AUTHN_ISSUER="+third, pair[1], pair[2])
+
+	s.serve(pair...)
+	owner := token(second, "u1")
+	if r := s.send(owner, http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusOK || !strings.Contains(string(r.body), order.ID) {
+		t.Fatalf("the owner read the order at the second address with %d %s, want 200", r.status, r.body)
+	}
+	if r := s.send(owner, http.MethodPatch, "/orders/"+order.ID, `{"qty":7}`); r.status != http.StatusOK || !strings.Contains(string(r.body), `"qty":7`) {
+		t.Errorf("the owner changed the order at the second address with %d %s, want 200 and qty 7", r.status, r.body)
+	}
+	if r := s.send(owner, http.MethodGet, "/orders", ""); r.status != http.StatusOK || !strings.Contains(string(r.body), order.ID) {
+		t.Errorf("the list of the owner at the second address gave %d %s, want the order", r.status, r.body)
+	}
+	if r := s.send(token(second, "u2"), http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusNotFound {
+		t.Errorf("a stranger read the order at the second address with %d %s, want 404", r.status, r.body)
+	}
+	for name, issuer := range map[string]string{"the first address": first, "a third address": third} {
+		if r := s.send(token(issuer, "u1"), http.MethodGet, "/orders/"+order.ID, ""); r.status != http.StatusUnauthorized {
+			t.Errorf("a token of %s gave %d %s, want 401", name, r.status, r.body)
+		}
+	}
+	var actors, rows int
+	must(t, s.admin.QueryRow(`SELECT count(DISTINCT actor_id), count(*) FROM audit_event WHERE tenant_id = 'u1' AND outcome = 'ok'`).Scan(&actors, &rows))
+	if actors != 1 || rows < 2 {
+		t.Errorf("the audit record holds %d rows of %d actors for u1, want the create and the change of one actor", rows, actors)
+	}
+}
+
 func TestOIDC(t *testing.T) {
 	s := start(t)
 	form := os.Getenv("STEGO_OIDC_FORM")
@@ -491,6 +578,11 @@ func TestOIDC(t *testing.T) {
 			s.settingFails("no audience", "STEGO_AUTHN_AUDIENCE", "STEGO_AUTHN_AUDIENCE=")
 			s.refusals(good)
 		})
+	case moveForm:
+		t.Run("ST-SUP-RP13-LC25-T06 A person whose provider moved reads and changes their own rows as before, and a stranger does not", func(t *testing.T) {
+			s.t = t
+			s.move()
+		})
 	case "oidc-auth-id-token":
 		t.Run("ST-SUP-RC37-OC02-T04 An ID token with a nonce passes with 200 when the declaration states accept_id_token, and an ID token of two audiences is refused with 401", func(t *testing.T) {
 			s.t = t
@@ -534,7 +626,7 @@ func TestOIDC(t *testing.T) {
 			s.refusals(good)
 		})
 	default:
-		t.Fatalf("STEGO_OIDC_FORM is %q, want oidc-auth, oidc-auth-deployment, oidc-auth-id-token or rh-sso-auth", form)
+		t.Fatalf("STEGO_OIDC_FORM is %q, want oidc-auth, oidc-auth-deployment, oidc-auth-move, oidc-auth-id-token or rh-sso-auth", form)
 	}
 }
 
