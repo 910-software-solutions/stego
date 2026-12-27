@@ -1859,7 +1859,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		s.t = t
 		id, other := "org-svc-"+short(), "org-svc-o-"+short()
 		sub, stranger := "carol-"+short(), "dave-"+short()
-		carol := s.as(sub, id)
+		carol, strangerSubject := s.as(sub, id), s.as(stranger, other).subject
 		for _, p := range []struct{ tenantID, admin string }{{id, sub}, {other, stranger}} {
 			body, err := json.Marshal(map[string]any{"tenant_id": p.tenantID, "admins": []map[string]string{{"subject": p.admin}}})
 			must(t, err)
@@ -1882,7 +1882,6 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		order, err := authz.ResourceID(carol.tenant, created.member(t, "id"))
 		must(t, err)
 		s.awaitUserPermission(t, "order", order, "tenant_view", carol.subject, true)
-		strangerSubject := s.as(stranger, other).subject
 		s.awaitUserPermission(t, "order", order, "tenant_view", strangerSubject, false)
 		// A Retire deletes the tuple with the other tuples of the tenant.
 		if got := s.retire(&s.operator, id, "k-"+uuid.NewString()); got.status != http.StatusOK {
