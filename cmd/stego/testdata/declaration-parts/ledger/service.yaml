@@ -1,0 +1,39 @@
+kind: service
+name: purse
+archetype: rest-crud
+language: go
+base_path: /api/purse/v1
+error_type_base: https://errors.example.test/purse/
+tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+idempotency: {required_on: [create]}
+experimental_acceptances:
+  - {component: idempotency, accepted_until: 2027-04-30, reason: a client sends a transfer again}
+  - {component: ledger, accepted_until: 2027-04-30, reason: the purse keeps money}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+entities:
+  - name: Wallet
+    kind: ledger
+    resource_type: wallet
+    permissions: {create: public, post: edit, void: edit, reverse: edit, read: view, list: view}
+    public_reasons: {create: a new transfer has no resource to decide on before it exists}
+    fields: []
+    ledger:
+      currency: EUR
+      transfer_codes: [topup, purchase, refund]
+      two_phase: true
+      pending_timeout: 15m
+      snapshot_every: 3
+      accounts:
+        - {name: customer_wallet, normal: credit, min_balance: {amount: 0, currency: EUR}, owner: customer, hot: false}
+        - {name: settlement, normal: debit, hot: true}
+  - name: Customer
+    resource_type: customer
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new customer has no resource to decide on before it exists}
+    fields: [{name: title, type: string}]
+collections:
+  customers: {entity: Customer, operations: [create, read, list]}
+  transfers: {entity: Wallet, operations: [create, post, void, reverse, read, list]}

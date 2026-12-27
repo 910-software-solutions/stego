@@ -1,0 +1,83 @@
+kind: service
+declaration_version: "1"
+name: shop
+archetype: rest-crud
+language: go
+base_path: /api/shop/v1
+tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {enabled: true, level: change, pii: keep, retention: 6 months}
+idempotency: {required_on: [create, patch], retention: 48h, fingerprint: body}
+modes: [api, worker, controller]
+error_type_base: https://errors.example.test/shop/
+mixins: [durable-events, kafka-events]
+experimental_acceptances:
+  - {component: idempotency, accepted_until: 2027-04-30, reason: a client sends a create again}
+  - {component: ci-pipeline, accepted_until: 2027-06-30, reason: the pipeline builds the release}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+delivery:
+  ci: github-actions
+  argocd:
+    project: shops
+    source: {repo: https://git.example.test/shop.git, path: deploy/base}
+    environments: {repo: https://git.example.test/environments.git, revision: main, path: "shop/*.yaml"}
+entities:
+  - name: Shelf
+    resource_type: shelf
+    permissions: {create: create_shelf, read: view, list: view, update: edit}
+    expected_cardinality: small
+    relationships:
+      - {relation: keeper, subject_source: field, subject_field: keeper, subject_type: user}
+    fields:
+      - {name: keeper, type: string, max_length: 100}
+      - {name: hall, type: string, max_length: 20, unique_composite: [hall, code]}
+      - {name: code, type: string, max_length: 20, pattern: "^[A-Z]+$", unique_composite: [hall, code]}
+      - {name: opens, type: timestamp, client_set: true}
+      - {name: rank, type: int32, min: 1, max: 9, default: 3}
+      - {name: room, type: string, max_length: 40}
+      - {name: space, type: int64}
+    events: {fields: [code], version: 2}
+  - name: Box
+    resource_type: box
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upsert: edit}
+    public_reasons: {create: a new box is decided on edit of its shelf}
+    references:
+      shelf_id: {relation: shelf, permission: edit, within: none}
+    fields:
+      - {name: shelf_id, type: ref, to: Shelf, searchable: true}
+      - {name: room, type: string, max_length: 40}
+      - {name: label, type: string, max_length: 40, writable: create}
+      - {name: state, type: enum, values: [open, shut]}
+      - {name: generation, type: int64}
+      - {name: serial, type: string, max_length: 10, unique: true}
+      - {name: size, type: int64}
+  - name: Visit
+    resource_type: visit
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new visit has no resource to decide on before it exists}
+    fields:
+      - {name: origin, type: string, max_length: 40}
+      - {name: note, type: string, max_length: 40}
+invariants:
+  - {name: one_open_box, kind: unique, on: Box, by: [shelf_id], where: state = 'open'}
+  - {name: within_space, kind: sum_limit, on: Box.size, parent: Shelf.space}
+collections:
+  day-visits: {entity: Visit, path_prefix: /day-visits, implicit: {origin: day}, operations: [create, read, list]}
+  shelves: {entity: Shelf, operations: [create, read, list, update]}
+  boxes: {entity: Box, scope: {shelf_id: Shelf}, operations: [create, read, list, update, patch, upsert], patchable: [room, state], upsert_key: [shelf_id, label], concurrency: optimistic}
+controllers:
+  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}
+slots:
+  - collection: day-visits
+    slot: before_create
+    chain: [visit-note, visit-policy]
+    short_circuit: true
+  - collection: day-visits
+    slot: after_create
+    fan-out: [visit-mail, visit-count]
+  - collection: boxes
+    slot: before_create
+    gate: [box-policy, box-limit]
+    runs_as: tenant
+    audit_annotations: {policy: boxes}

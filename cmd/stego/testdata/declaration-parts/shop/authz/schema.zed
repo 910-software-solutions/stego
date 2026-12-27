@@ -1,0 +1,36 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	permission provision = operator
+	permission retire = operator
+	permission create_shelf = operator
+	permission close = operator
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+caveat from_address(ip string) {
+	ip != ""
+}
+
+definition shelf {
+	relation keeper: user
+	relation owner: user
+	permission view = keeper + owner
+	permission edit = keeper + owner
+}
+
+definition box {
+	relation shelf: shelf
+	permission view = shelf->view
+	permission edit = shelf->edit
+}
+
+definition visit {
+	relation owner: user
+	permission view = owner
+}

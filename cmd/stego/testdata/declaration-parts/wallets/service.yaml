@@ -1,0 +1,177 @@
+kind: service
+name: wallets
+archetype: rest-crud
+language: go
+base_path: /api/wallets/v1
+error_type_base: https://errors.example.test/wallets/
+
+tenancy:
+  kind: pooled
+  key: tenant_id
+  claim: tenant
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+audit:
+  level: change
+
+entities:
+  - name: Customer
+    resource_type: customer
+    permissions: {create: public, read: view, list: view, update: edit, delete: edit}
+    public_reasons: {create: a new customer has no resource to decide on before it exists}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    fields:
+      - { name: name, type: string, min_length: 1, max_length: 120 }
+      - { name: email, type: string, max_length: 255, sensitivity: pii }
+      - { name: notes, type: string, optional: true, max_length: 4000 }
+      - { name: code, type: string, optional: true, max_length: 40, searchable: false }
+    events:
+      fields: [name, email]
+      pii_reasons: {email: the ledger sends each customer a receipt}
+  - name: Wallet
+    resource_type: wallet
+    permissions: {create: public, read: view, list: view, delete: edit}
+    public_reasons: {create: a new wallet is decided on edit of its customer through the reference customer_id}
+    references:
+      customer_id: {relation: customer, permission: edit}
+    fields:
+      - { name: customer_id, type: ref, to: Customer }
+      - { name: label, type: string, min_length: 1, max_length: 80 }
+      - { name: balance, type: int64, min: 0, default: 0, writable: never }
+      - { name: api_key, type: string, min_length: 16, max_length: 128, sensitivity: secret }
+      - { name: pin, type: string, min_length: 4, max_length: 12, sensitivity: secret, compare_only: true, writable: create, attempts: {limit: 5, unlock_after: 24h} }
+    events:
+      fields: [customer_id, label, balance]
+  - name: Transaction
+    resource_type: wallet_transaction
+    permissions: {read: view, list: view}
+    references:
+      wallet_id: {relation: wallet, permission: view}
+    fields:
+      - { name: wallet_id, type: ref, to: Wallet }
+      - { name: movement, type: enum, values: [deposit, withdrawal, transfer_in, transfer_out] }
+      - { name: amount, type: int64, min: 1 }
+    events:
+      fields: [wallet_id, movement, amount]
+  - name: Campaign
+    resource_type: campaign
+    permissions: {read: view, list: view}
+    fields:
+      - { name: title, type: string, min_length: 1, max_length: 80 }
+  - name: DailyTotal
+    resource_type: daily_total
+    permissions: {read: view, list: view}
+    fields:
+      - { name: wallets, type: int32, min: 0 }
+      - { name: balance, type: int64, min: 0 }
+
+collections:
+  customers:
+    entity: Customer
+    operations: [create, read, update, list]
+  customer-wallets:
+    entity: Wallet
+    scope: { customer_id: Customer }
+    operations: [create, read, list]
+  wallet-transactions:
+    entity: Transaction
+    scope: { wallet_id: Wallet }
+    operations: [read, list]
+
+commands:
+  - name: withdraw
+    writes: [Wallet, Transaction]
+    resource_type: wallet
+    permission: operate
+    resource_member: wallet_id
+    fill: withdraw
+    route: POST /wallets/{wallet_id}/withdrawals
+    refusals:
+      - {name: invalid_amount, code: amount.invalid, status: 422}
+      - {name: wrong_pin, code: pin.wrong, status: 403}
+      - {name: short_balance, code: balance.short, status: 409}
+  - name: transfer
+    writes: [Wallet, Transaction]
+    resource_type: wallet
+    permission: operate
+    resource_member: from_wallet_id
+    fill: transfer
+    route: POST /wallets/{from_wallet_id}/transfers
+    refusals:
+      - {name: no_target, code: transfer.no_target, status: 422}
+      - {name: short_balance, code: balance.short, status: 409}
+  - name: change-pin
+    writes: [Wallet]
+    resource_type: wallet
+    permission: edit
+    resource_member: wallet_id
+    fill: change-pin
+    route: POST /wallets/{wallet_id}/pin:change
+    refusals:
+      - {name: wrong_pin, code: pin.wrong, status: 403}
+  - name: unlock-pin
+    writes: [Wallet]
+    resource_type: wallet
+    permission: unlock_pin
+    resource_member: wallet_id
+    fill: unlock-pin
+    route: POST /wallets/{wallet_id}/pin:unlock
+    resets_attempts: [Wallet.pin]
+  - name: start-campaign
+    writes: [Campaign]
+    resource_type: service
+    permission: start_campaign
+    fill: start-campaign
+    route: POST /campaigns
+
+queries:
+  - name: daily-totals
+    reads: [DailyTotal]
+    resource_type: daily_total
+    permission: view
+    fill: daily-totals
+    route: GET /daily-totals
+
+subscriptions:
+  - name: order-changes
+    source: orders
+    events: [orders.order.created]
+
+workers:
+  - name: record-orders
+    trigger: consumes order-changes
+    writes: [Campaign]
+    resource_type: campaign
+    permission: record_order
+    fill: record-orders
+  - name: sum-balances
+    trigger: every 1h
+    reads: [Wallet]
+    writes: [DailyTotal]
+    resource_type: daily_total
+    permission: record
+    fill: sum-balances
+    lists:
+      - name: funded
+        entity: Wallet
+        filter:
+          - {field: balance, op: greater_than, value: 0}
+
+experimental_acceptances:
+  - {component: kafka-consumer, accepted_until: 2027-05-31, reason: the orders of another service}
+  - {component: worker, accepted_until: 2027-03-31, reason: the daily totals of the balances}
+
+fill_modules:
+  - {module: github.com/google/uuid, reason: fills make request IDs}
+
+mixins:
+  - durable-events
+  - kafka-events
+
+overrides:
+  postgres-adapter: { schema_generation: tables-v1 }
+  command: { proto_files: [{path: proto/wallets.proto, import_path: wallets.proto}] }
