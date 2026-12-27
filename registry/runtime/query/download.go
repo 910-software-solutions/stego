@@ -213,7 +213,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
 		rt.writeCodedProblem(w, http.StatusServiceUnavailable, ErrorCodeFileBusy)
 	}
-	release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
+	release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
 	if release == nil {
 		busy()
 		return

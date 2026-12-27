@@ -278,7 +278,7 @@ func TestResumableUpload(t *testing.T) {
 		u := newResumes(t, nil)
 		address := u.begin("p1", 1000, large[:100])
 		for n := 0; ; n++ {
-			release := u.rt.transfers.Take(fmt.Sprint("other-", n), "a", 0)
+			release := u.rt.transfers.Take(t.Context(), fmt.Sprint("other-", n), "a", 0)
 			if release == nil {
 				break
 			}

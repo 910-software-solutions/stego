@@ -192,7 +192,7 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool
 	if err == nil {
 		ctx := r.Context()
 		if transfer {
-			release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
+			release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
 			if release == nil {
 				refuseUnread(w)
 				rt.writeOutcome(w, errFileBusy.outcome())

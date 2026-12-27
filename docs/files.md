@@ -222,13 +222,22 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 
 - **Places:** each upload and download takes one place of the pod, and a command
   takes one for each 4 MiB of its request. The service decides the permission
-  first, so a person with no permission takes no place. One tenant takes at most
-  three quarters of the places, 12 of 16. The last free place of the pod goes only
-  to a tenant with none, and the last one of a tenant only to a person with none.
-  In a service with `tenancy: {kind: single}`, the one tenant has all places, 16 of
-  16, and its persons share them in the same way.
-  A transfer with no place gets 503 `file.busy` with `Retry-After`. An account that may write can hold its places with a
-  slow connection, so limit the connections of one address before the service.
+  first, so a person with no permission takes no place.
+  - A tenant that is alone can take 14 of the 16 places. An eighth of the places
+    always stays free for a tenant that comes, because a slow transfer can last
+    minutes.
+  - While another tenant is active, a tenant takes at most three quarters, 12 of
+    16. A tenant is active while it has a transfer, and for 5 minutes after its
+    last one. No transfer that runs is ended.
+  - The last place of a tenant goes only to a person with none.
+  - A person with no transfer waits at most 5 seconds for a place. A person who
+    has one gets no more than what is free at that moment.
+  - In a service with `tenancy: {kind: single}`, the one tenant has all places, 16
+    of 16, and its persons share them in the same way.
+
+  A transfer with no place gets 503 `file.busy` with `Retry-After`. An account
+  that may write can hold its places with a slow connection, so limit the
+  connections of one address before the service.
 - **Memory:** one transfer takes at most 8 MiB, also for a file of 25 MiB. All
   places together take at most half of `GOMEMLIMIT`, or the pod does not start.
   The 16 transfers need a `GOMEMLIMIT` of 256 MiB. The generated Deployments set
