@@ -63,7 +63,7 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if len(routes) == 0 {
 		return nil, nil
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, nil, nil, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, nil, nil, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, idempotencyKeys(ctx), ctx.PrefixIndexed, routes)
+	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, idempotencyKeys(ctx), ctx.PrefixIndexed, routes)
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,
@@ -166,7 +166,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
 		refusals(op.Responses, c.Refusals)
-		op = withKeptHeader(op)
+		op = erasable(withKeptHeader(op), ctx.Entities, slices.Concat(c.Writes, c.Reads), ctx.ErrorTypeBase)
 		if err := add(ctx.BasePath+routePath, "post", op); err != nil {
 			return nil, err
 		}

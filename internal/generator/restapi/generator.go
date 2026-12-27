@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -1257,7 +1258,7 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1729,10 +1730,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			itemOps[method] = revocationHeaders(method, op)
 		}
 		if op, ok := collectionOps["post"]; ok {
-			collectionOps["post"] = keys.apply(op, types.OpCreate)
+			collectionOps["post"] = erasable(keys.apply(op, types.OpCreate), entities, []string{eb.Entity}, errorTypeBase)
 		}
 		if op, ok := itemOps["patch"]; ok {
-			itemOps["patch"] = keys.apply(op, types.OpPatch)
+			itemOps["patch"] = erasable(keys.apply(op, types.OpPatch), entities, []string{eb.Entity}, errorTypeBase)
 		}
 		if len(collectionOps) > 0 {
 			spec.Paths[collectionPath] = openAPIPathItem{Operations: collectionOps}
@@ -3504,6 +3505,35 @@ func optionalKey(op openAPIOperation) openAPIOperation {
 		responses["400"] = openAPIResponse{Description: "Bad request: the body or the Idempotency-Key header is not valid"}
 	}
 	responses["422"] = openAPIResponse{Description: "The Idempotency-Key was used with another request"}
+	op.Responses = responses
+	return withKeptHeader(op)
+}
+
+// erasedType is the problem type URI of a stored answer that a delete closed, under the problem base of the service.
+func erasedType(base string) string {
+	if base == "" {
+		return "about:blank"
+	}
+	return base + "idempotency-answer-erased"
+}
+
+// erasable adds the 410 of a closed answer to an operation that keeps the Idempotency-Key, when its answer can hold a
+// row of an entity with a pii field: a delete of the row closes the stored answer (ST-SUP-RP07-LC14, ST-SUP-RC30-OC02).
+func erasable(op openAPIOperation, entities []types.Entity, names []string, base string) openAPIOperation {
+	if !command.ReadsPII(entities, names) {
+		return op
+	}
+	gone := op.Responses["410"]
+	text := "Problem " + erasedType(base) + ": the first request with this key ran, and its answer is no longer kept, because the row was deleted; the request does not run again"
+	if gone.Description != "" {
+		text = gone.Description + "; " + text
+	}
+	gone.Description = text
+	responses := make(map[string]openAPIResponse, len(op.Responses)+1)
+	for code, response := range op.Responses {
+		responses[code] = response
+	}
+	responses["410"] = gone
 	op.Responses = responses
 	return withKeptHeader(op)
 }

@@ -23,6 +23,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
+	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
@@ -853,6 +854,10 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit record: %w", err)
 	}
+	sink, err := auditsink.Manifest(runtimeRole, p.Workers.RetentionMonths)
+	if err != nil {
+		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit sink: %w", err)
+	}
 	queue, err := outbox.Manifest(p.OutboxRelayRole, runtimeRole, p.WorkerRole)
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the outbox: %w", err)
@@ -868,7 +873,7 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
-	want := manifest.Join(p.Schema, record, queue, revocations, keys, identityManifest(p, runtimeRole))
+	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, identityManifest(p, runtimeRole))
 	want.Owner = p.OwnerRole
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err
@@ -878,7 +883,7 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	for _, g := range consumerGrants(&p) {
 		for i := range want.Tables {
 			t := &want.Tables[i]
-			if t.CheckGrants && t.Schema == g.schema && t.Name == g.table && t.Name != "idempotency_keys" {
+			if t.CheckGrants && t.Schema == g.schema && t.Name == g.table && t.Name != "idempotency_keys" && t.Name != idempotency.RowsTable {
 				t.Grants = append(t.Grants, manifest.Grant{Role: p.WorkerRole, Privileges: g.privileges, Columns: g.columns})
 			}
 		}

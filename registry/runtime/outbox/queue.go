@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -92,8 +93,8 @@ func Migration(relayRole, runtimeRole, workerRole string) (string, error) {
 // Manifest gives what the code of the outbox needs of the database that Migration makes for the same roles
 // (ST-SUP-RP15-LC01, ST-SUP-RC01-OC12): the table stego_outbox.messages with its columns, its checks, its unique keys,
 // row-level security and its four policies, each on its own roles, the exact grants of the table and its columns to
-// the runtime, worker and relay roles, and the eight relay functions, each SECURITY DEFINER with its fixed search
-// path, owned by the relay role, with EXECUTE for the worker role and, for resolve, the runtime role.
+// the runtime, worker and relay roles, and the relay functions, each SECURITY DEFINER with its fixed search path, owned
+// by the relay role, with EXECUTE for the worker role and, for resolve and empty_private, the runtime role.
 func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, error) {
 	text, err := Migration(relayRole, runtimeRole, workerRole)
 	if err != nil {
@@ -110,7 +111,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 		"kind", "text", "payload", "bytea", "outgoing_key", "text", "group_id", "text", "principal", "text", "origin", "text",
 		"state", "text", "created_at", "timestamp with time zone", "available_at", "timestamp with time zone",
 		"attempts", "bigint", "conflicts", "bigint", "lookups", "bigint", "must_land", "boolean", "idempotent", "boolean",
-		"failure_code", "text")
+		"private", "boolean", "failure_code", "text")
 	for _, c := range [][2]string{{"lease_token", "uuid"}, {"lease_until", "timestamp with time zone"}, {"last_token", "uuid"},
 		{"dispatched_at", "timestamp with time zone"}, {"parked_from", "text"}, {"parked_at", "timestamp with time zone"},
 		{"done_at", "timestamp with time zone"}, {"resolved_by", "text"}, {"resolved_at", "timestamp with time zone"}, {"resolution", "text"},
@@ -122,7 +123,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 	}
 	// The defaults of the migration; an enqueue leaves these columns out.
 	defaults := map[string]string{"group_id": "''::text", "principal": "''::text", "origin": "''::text", "state": "'pending'::text",
-		"attempts": "0", "conflicts": "0", "lookups": "0", "must_land": "false", "idempotent": "false", "failure_code": "''::text"}
+		"attempts": "0", "conflicts": "0", "lookups": "0", "must_land": "false", "idempotent": "false", "private": "false", "failure_code": "''::text"}
 	for i := range columns {
 		columns[i].Default = defaults[columns[i].Name]
 	}
@@ -172,7 +173,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 	}
 	// The columns that an enqueue writes; the rest are the relay's.
 	inserted := []string{"id", "tenant_id", "destination", "resource_key", "kind", "payload", "outgoing_key", "group_id", "principal",
-		"origin", "created_at", "available_at", "must_land", "idempotent"}
+		"origin", "created_at", "available_at", "must_land", "idempotent", "private"}
 	// Only the worker role, which the Kafka inbox writes on, inserts the source position and the place (security review
 	// of PR #457, L1).
 	workerInserted := append(append([]string{}, inserted...), "source_partition", "source_offset", "place")
@@ -198,7 +199,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 			volatility = "s"
 		}
 		execute := []string{workerRole}
-		if name == "stego_outbox.resolve" {
+		if name == "stego_outbox.resolve" || name == "stego_outbox.empty_private" {
 			execute = append(execute, runtimeRole)
 		}
 		functions = append(functions, manifest.Function{Name: name, Args: args, Language: language, Source: source, SecurityDefiner: true,
@@ -213,6 +214,8 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 				Predicate: "(state <> ALL (ARRAY['done'::text, 'discarded'::text]))"},
 			{Name: "messages_open_place", Columns: []string{"tenant_id", "destination", "resource_key"}, Lookup: true,
 				Predicate: "((state <> ALL (ARRAY['done'::text, 'discarded'::text])) AND (place IS NOT NULL))"},
+			{Name: "messages_open_private", Columns: []string{"tenant_id", "resource_key"}, Lookup: true,
+				Predicate: "(private AND (state <> ALL (ARRAY['done'::text, 'discarded'::text])))"},
 			{Name: "messages_due", Columns: []string{"available_at", "sequence"}, Lookup: true,
 				Predicate: "(state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text]))"},
 			{Name: "messages_done", Columns: []string{"done_at"}, Lookup: true, Predicate: "(state = 'done'::text)"},
@@ -260,6 +263,7 @@ var relayResults = map[string]string{
 	"stego_outbox.oldest":          "TABLE(r_destination text, r_age double precision)",
 	"stego_outbox.resolve":         "TABLE(o_resolved_at timestamp with time zone, o_age_seconds double precision)",
 	"stego_outbox.free_successors": "TABLE(r_id uuid, r_group text)",
+	"stego_outbox.empty_private":   "bigint",
 }
 
 // The relay functions, by their signature, for the grants and the checks.
@@ -276,6 +280,7 @@ var relayFunctions = []string{
 	"stego_outbox.oldest(timestamptz)",
 	"stego_outbox.resolve(timestamptz, uuid, text, text, text)",
 	"stego_outbox.free_successors(timestamptz, uuid, text)",
+	"stego_outbox.empty_private(text)",
 }
 
 const migrationHead = `CREATE SCHEMA IF NOT EXISTS stego_outbox;
@@ -334,6 +339,7 @@ CREATE TABLE IF NOT EXISTS stego_outbox.messages (
 	last_token uuid,
 	must_land boolean NOT NULL DEFAULT false,
 	idempotent boolean NOT NULL DEFAULT false,
+	private boolean NOT NULL DEFAULT false,
 	dispatched_at timestamptz,
 	failure_code text NOT NULL DEFAULT '' CHECK (octet_length(failure_code) <= 128),
 	parked_from text CHECK (parked_from IN ('dispatching', 'outcome_unknown', 'reconciling')),
@@ -391,6 +397,18 @@ BEGIN
 		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS park_cause text CONSTRAINT messages_park_cause_check
 			CHECK (park_cause IN ('refused', 'not_understood', 'attempts_exhausted', 'lookups_exhausted', 'outcome_unknown',
 				'tenant_not_active'));
+	END IF;
+END $do$;
+
+-- A queue of an earlier migration gets the column private, which marks a message whose payload goes when it has no
+-- more use (ST-SUP-RP01-LC41): a constant default, which rewrites no row. Each message that is there keeps false. The
+-- catalog is read first, so a run that changes nothing takes no lock on the queue.
+DO $do$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute AS a WHERE a.attrelid = 'stego_outbox.messages'::regclass
+		AND a.attname = 'private' AND NOT a.attisdropped) THEN
+		PERFORM pg_catalog.set_config('lock_timeout', '1s', true);
+		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS private boolean NOT NULL DEFAULT false;
 	END IF;
 END $do$;
 
@@ -454,6 +472,10 @@ var queueObjects = func() string {
 		// them apart from the sequence range of messages_open_order (security review of PR #457, L4).
 		index("messages_open_place", `CREATE INDEX IF NOT EXISTS messages_open_place ON stego_outbox.messages (tenant_id, destination, resource_key)
 	WHERE state NOT IN ('done', 'discarded') AND place IS NOT NULL;`) +
+		// The open private messages of one resource key, which a delete of the row empties: only a private message is in
+		// the index, so every other enqueue writes nothing to it (ST-SUP-RP01-LC41).
+		index("messages_open_private", `CREATE INDEX IF NOT EXISTS messages_open_private ON stego_outbox.messages (tenant_id, resource_key)
+	WHERE private AND state NOT IN ('done', 'discarded');`) +
 		index("messages_due", `CREATE INDEX IF NOT EXISTS messages_due ON stego_outbox.messages (available_at, sequence)
 	WHERE state IN ('pending', 'dispatching', 'outcome_unknown', 'reconciling');`) +
 		index("messages_done", `CREATE INDEX IF NOT EXISTS messages_done ON stego_outbox.messages (done_at) WHERE state = 'done';`) +
@@ -484,7 +506,7 @@ GRANT USAGE, CREATE ON SCHEMA stego_outbox TO {{relay}};
 REVOKE INSERT, UPDATE, DELETE ON stego_outbox.messages FROM {{runtime}}, {{worker}};
 GRANT SELECT ON stego_outbox.messages TO {{runtime}}, {{worker}};
 GRANT INSERT (id, tenant_id, destination, resource_key, kind, payload, outgoing_key, group_id, principal, origin,
-	must_land, idempotent, created_at, available_at) ON stego_outbox.messages TO {{runtime}}, {{worker}};
+	must_land, idempotent, private, created_at, available_at) ON stego_outbox.messages TO {{runtime}}, {{worker}};
 -- Only the Kafka inbox, on the worker role, writes the source position of a record and its place (ST-SUP-RP01-LC35;
 -- security review of PR #457, L1).
 REVOKE INSERT (source_partition, source_offset, place) ON stego_outbox.messages FROM {{runtime}};
@@ -692,7 +714,10 @@ BEGIN
 		parked_from = CASE WHEN p_to = 'parked' THEN p_from END,
 		parked_at = CASE WHEN p_to = 'parked' THEN v_now END,
 		park_cause = CASE WHEN p_to = 'parked' THEN NULLIF(p_cause, '') END,
-		done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END
+		done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END,
+		-- The payload of a private message has no more use once the message is done (ST-SUP-RP01-LC41). The sink holds
+		-- the entry of a delivered audit message, so its copy here goes too (part (a) of ST-SUP-Q188).
+		payload = CASE WHEN p_to = 'done' AND (m.private OR m.destination = 'audit-sink') THEN '{}'::bytea ELSE m.payload END
 	WHERE m.id = p_id AND m.lease_token = p_token AND m.lease_until > v_now AND m.state = p_from
 		AND (v_tenant IS NULL OR m.tenant_id = v_tenant)
 	RETURNING 'moved', m.state, pg_catalog.date_part('epoch', v_now - m.created_at), m.attempts, m.conflicts,
@@ -797,7 +822,9 @@ BEGIN
 	RETURN QUERY
 	UPDATE stego_outbox.messages AS m SET state = p_to, resolution = p_resolution, resolved_by = p_by,
 		resolved_at = v_now, parked_from = NULL, parked_at = NULL, park_cause = NULL, available_at = v_now, failure_code = '',
-		conflicts = 0, lookups = 0, done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END
+		conflicts = 0, lookups = 0, done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END,
+		-- A private message that a person closes has no more use for its payload (ST-SUP-RP01-LC41).
+		payload = CASE WHEN p_to IN ('done', 'discarded') AND m.private THEN '{}'::bytea ELSE m.payload END
 	WHERE m.id = p_id AND m.state = 'parked' AND m.tenant_id = v_tenant
 	RETURNING v_now, pg_catalog.date_part('epoch', v_now - m.created_at)::float8;
 END
@@ -919,6 +946,35 @@ BEGIN
 END
 $fn$;
 
+-- empty_private empties the open private messages of one resource key of the transaction's tenant and marks them
+-- discarded, for the delete of the row that they are about (ST-SUP-RP01-LC41). It leaves a message that is not
+-- private, and one that a worker holds a live lease of: that one goes when it is done. A message whose lease has
+-- expired is held by no worker, so it is emptied too, and the late move of its last holder finds no lease.
+CREATE OR REPLACE FUNCTION stego_outbox.empty_private(p_resource_key text)
+RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+	v_now timestamptz := pg_catalog.clock_timestamp();
+	v_tenant text := NULLIF(pg_catalog.current_setting('app.tenant', true), '');
+	v_count bigint;
+BEGIN
+	IF v_tenant IS NULL THEN
+		RAISE EXCEPTION 'outbox: private messages are emptied in a transaction of one tenant';
+	END IF;
+	IF p_resource_key IS NULL OR p_resource_key = '' THEN
+		RAISE EXCEPTION 'outbox: private messages are emptied for one resource key';
+	END IF;
+	UPDATE stego_outbox.messages AS m SET state = 'discarded', payload = '{}'::bytea, lease_token = NULL,
+		lease_until = NULL, parked_from = NULL, parked_at = NULL, park_cause = NULL, failure_code = 'row-deleted',
+		resolution = 'discarded', resolved_by = NULL, resolved_at = v_now
+	WHERE m.tenant_id = v_tenant AND m.resource_key = p_resource_key AND m.private
+		AND m.state NOT IN ('done', 'discarded') AND (m.lease_until IS NULL OR m.lease_until <= v_now);
+	GET DIAGNOSTICS v_count = ROW_COUNT;
+	RETURN v_count;
+END
+$fn$;
+
 CREATE OR REPLACE FUNCTION stego_outbox.blocked(p_now timestamptz, p_limit integer)
 RETURNS TABLE (r_tenant text, r_destination text, r_resource_key text, r_state text, r_attempts bigint,
 	r_failure_code text, r_available_at timestamptz, r_created_at timestamptz)
@@ -971,13 +1027,16 @@ BEGIN
 		'stego_outbox.blocked(timestamptz, integer)',
 		'stego_outbox.oldest(timestamptz)',
 		'stego_outbox.resolve(timestamptz, uuid, text, text, text)',
-		'stego_outbox.free_successors(timestamptz, uuid, text)'] LOOP
+		'stego_outbox.free_successors(timestamptz, uuid, text)',
+		'stego_outbox.empty_private(text)'] LOOP
 		EXECUTE 'REVOKE ALL ON FUNCTION ' || f || ' FROM PUBLIC';
 		EXECUTE 'REVOKE ALL ON FUNCTION ' || f || ' FROM {{runtime}}';
 		EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO {{worker}}';
 	END LOOP;
 	-- Resolve runs on the request path too, in a transaction of the message's tenant.
 	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.resolve(timestamptz, uuid, text, text, text) TO {{runtime}}';
+	-- A delete empties the private messages of its row in its own transaction (ST-SUP-RP01-LC41).
+	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.empty_private(text) TO {{runtime}}';
 END
 $do$;
 
@@ -1011,6 +1070,11 @@ type Message struct {
 	// Idempotent is true for a message of a destination registered as idempotent, such as authz: the row keeps it,
 	// and the relay function resolve refuses to resolve it as acted (ST-SUP-RP01-LC13).
 	Idempotent bool
+	// Private is true for a message whose payload holds personal values, which its enqueuer sealed: the payload goes in
+	// the statement that marks the message done or discarded, and EmptyPrivate empties it while it waits or is parked
+	// (ST-SUP-RP01-LC41). A payload of a private message may be larger than the limit of its destination by what the
+	// seal adds (PrivatePayloadLimit).
+	Private bool
 	// Position is the partition and the offset of the Kafka record of a message that the Kafka inbox writes, or nil
 	// for each other message. A message with a source that the queue writes while an open message of its key from
 	// the same partition has a higher offset takes its place just before the first such message, so its key keeps
@@ -1099,6 +1163,36 @@ func (q *Queue) PayloadLimit(destination string) int {
 		return limit
 	}
 	return MaxPayloadBytes
+}
+
+// PrivatePayloadLimit is the largest payload of a private message of a destination that takes limit bytes: a sealed
+// payload is base64 in a JSON object, so it needs a third more and the fixed parts (ST-SUP-RP01-LC41). A message that
+// fits its destination unsealed so fits it sealed, up to what the queue table takes.
+func PrivatePayloadLimit(limit int) int {
+	return min((limit+2)/3*4+256, MaxDestinationPayloadBytes)
+}
+
+// EmptyPrivate empties, in the caller's transaction tx, which tenant.Begin opened, the private messages of each
+// resource key that wait or are parked, and marks them discarded, through the function empty_private: a delete of a
+// row calls it for the key of the row (ST-SUP-RP01-LC41). A message that a worker has claimed goes when it is done. It
+// gives how many messages it emptied.
+func (q *Queue) EmptyPrivate(ctx context.Context, tx *sql.Tx, resourceKeys []string) (int64, error) {
+	if q == nil || tx == nil {
+		return 0, errors.New("outbox: EmptyPrivate needs the queue and the caller's transaction")
+	}
+	if len(resourceKeys) == 0 {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var emptied int64
+	// The keys go in their order, so two deletes of the same rows wait for each other and never in a cycle.
+	keys := slices.Compact(slices.Sorted(slices.Values(resourceKeys)))
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(pg_catalog.sum(stego_outbox.empty_private(k.key)), 0)::bigint
+	FROM pg_catalog.unnest($1::text[]) AS k(key)`, keys).Scan(&emptied); err != nil {
+		return 0, canceled(ctx, fmt.Errorf("outbox: empty the private messages of a row: %w", err))
+	}
+	return emptied, nil
 }
 
 // now is the first argument of every statement that reads the time: the clock's time, or NULL for the database
@@ -1201,7 +1295,11 @@ func (q *Queue) enqueue(ctx context.Context, tx *sql.Tx, once bool, messages []M
 	}
 	seen := make(map[uuid.UUID]bool)
 	for _, message := range messages {
-		if err := validateMessage(message, q.PayloadLimit(message.Destination)); err != nil {
+		limit := q.PayloadLimit(message.Destination)
+		if message.Private {
+			limit = PrivatePayloadLimit(limit)
+		}
+		if err := validateMessage(message, limit); err != nil {
 			return 0, err
 		}
 		if seen[message.ID] {
@@ -1255,6 +1353,13 @@ func (q *Queue) enqueue(ctx context.Context, tx *sql.Tx, once bool, messages []M
 			INSERT INTO stego_outbox.messages (id, tenant_id, destination, resource_key, kind, payload, outgoing_key,
 				group_id, principal, origin, must_land, idempotent, created_at, available_at)
 			SELECT $2, $3, $4, $5, $6, $7::bytea, $8, $9, $10, $11, $12, $13, now.t, now.t FROM now`
+		if message.Private {
+			// Only a private message names the column private, so every other enqueue is as it was before the column.
+			statement = `WITH ` + nowCTE + `
+			INSERT INTO stego_outbox.messages (id, tenant_id, destination, resource_key, kind, payload, outgoing_key,
+				group_id, principal, origin, must_land, idempotent, private, created_at, available_at)
+			SELECT $2, $3, $4, $5, $6, $7::bytea, $8, $9, $10, $11, $12, $13, true, now.t, now.t FROM now`
+		}
 		if message.Position != nil {
 			// Only a message of the Kafka inbox, on the worker role, names the position columns (security review of
 			// PR #457, L1).
@@ -1711,6 +1816,9 @@ func validateMessage(message Message, limit int) error {
 	}
 	if message.Position != nil && (message.Position.Partition < 0 || message.Position.Offset < 0) {
 		return errors.New("outbox: the source partition and offset are 0 or more")
+	}
+	if message.Position != nil && message.Private {
+		return errors.New("outbox: a message of the Kafka inbox is not private")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(message.Payload))
 	decoder.UseNumber()

@@ -1104,7 +1104,9 @@ Do these steps in this order:
 8. Deny each request to the worker pods, then start the worker Deployment
    only. Its relay sends the messages of step 6. When none of them is pending,
    remove each relationship that you wrote down in step 6 (see [The
-   outbox](#the-outbox)), and then remove the policy. The worker pods serve the
+   outbox](#the-outbox)). For a service with a `pii` field, delete again each
+   row that a person deleted after `T0` (see [Delete again what was
+   deleted](#delete-again-what-was-deleted)). Then remove the policy. The worker pods serve the
    same routes as the API pods, and no Service selects them, but a client on
    the pod network can reach them. The kubelet probes are not blocked by this
    policy on most network plugins; check yours:
@@ -1124,6 +1126,42 @@ Do these steps in this order:
 
 9. Start the api Deployment: scale it back, or start the sync of Argo CD again.
 10. Do the checks below for the outbox, SpiceDB and the audit sink.
+
+### Delete again what was deleted
+
+A backup from before a delete brings the row back. Delete each such row again
+before a client reaches the service:
+
+1. Read in the audit sink each entry after `T0` with the action `delete` and the
+   outcome `ok`. Each entry names the tenant, the resource type and the ID of
+   the row. The default sink is in the same database, so it lost these
+   entries with it. **A service that promises erasure needs the HTTPS sink**
+   (`STEGO_AUDIT_SINK_URL`).
+2. Read also each update after `T0` that emptied a `pii` field: its entry names
+   the field in `patch`.
+3. The delete removed the relationships of the row from SpiceDB, and SpiceDB
+   did not go back to `T0`. So give yourself the relation that may delete it,
+   such as `owner`, for each row:
+
+   ```sh
+   zed relationship touch '<resource type>:<base64url of the tenant ID>/<base64url of the row ID>' owner 'user:<your subject ID>'
+   ```
+
+   Your subject ID is the one that the relationships of your own rows hold.
+   Wait 5 seconds (see [Write a grant in SpiceDB
+   yourself](#write-a-grant-in-spicedb-yourself)).
+4. The policy of step 8 denies each request, and `kubectl port-forward` still
+   reaches a worker pod, which serves the same routes as the API. Send the
+   delete of each row to it, with the API or the CLI of the service:
+
+   ```sh
+   kubectl port-forward -n <namespace> deployment/<service>-worker 8080:8080
+   ```
+
+   Use the delete of the service and no SQL. It removes the row, closes the
+   stored answers of the dump that can hold it, empties its slot messages and
+   writes its audit row.
+5. Read each row again. The answer is 404.
 
 ### Drill a restore beside the live database
 
@@ -1249,6 +1287,44 @@ the lost rows.
 
 The audit rows after `T0` are lost in the database. The audit sink holds the
 copies that it got. Keep them as the record of that time.
+
+## What a delete leaves
+
+A delete of a row of an entity with a `pii` field removes in one transaction the
+row and each copy that the runtime keeps of it. If one of them fails, the delete
+fails and changes nothing. This is what is left:
+
+| Copy | After the delete | Stays for |
+|---|---|---|
+| The row | Gone for each query | - |
+| The stored answers of the idempotency keys | Replaced with a 410 with no value | - |
+| The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One that a worker holds is emptied when it is done | Until the worker is done with it |
+| The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
+| The change event of the delete | The ID, and `null` for each `pii` field | - |
+| Earlier change events with a `pii` field that `events` lists | STEGO cannot reach them | 7 days in the outbox after the delivery, the retention of the topic, and as long as each consumer keeps its copy |
+| The bytes of the row in the files of the database | No query reads them | Until a vacuum of the table |
+| The WAL and its archive | They cannot be removed for one row | Until the server uses the file again, and the retention of the archive |
+| Backups and snapshots of the disk | They cannot be removed for one row | Their retention, counted from the vacuum after the delete |
+| Devices, exports, screenshots and mails | STEGO cannot reach them | No limit that STEGO can set |
+
+Keep the backups and the WAL archive for at most 30 days, and tell the people
+that. For example: "Data that you delete is gone from the service at once. It
+can stay in our backups for up to 30 days." After a restore, delete again what
+was deleted: see [Delete again what was
+deleted](#delete-again-what-was-deleted).
+
+These rules hold for a delete through a collection, a command or a worker. A
+delete in SQL by a person closes no copy.
+
+An entry of the default audit sink goes when the retention of the audit rows
+ends. The table `stego_audit_sink.entries` has one partition for each month, and
+the controller drops a month as a whole. The worker role cannot delete an entry.
+An anchor has no time in its ID, so the anchors are in one partition,
+`entries_anchors`, and go one by one.
+
+A pod of a release from before these rules does not take part in this: an answer
+that it stored stays open until the retention of its key ends, 24 hours by
+default, and a slot message that it wrote is not sealed.
 
 ## Provision or retire a tenant on more than one replica
 

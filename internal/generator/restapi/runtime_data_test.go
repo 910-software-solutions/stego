@@ -213,6 +213,8 @@ func crudContext() gen.Context {
 			{Slot: "before_create", Collection: "orders", Chain: []string{"order-gate"}, ShortCircuit: true},
 			{Slot: "after_create", Collection: "orders", Gate: []string{"order-after"}},
 			{Slot: "validate", Collection: "customers", Gate: []string{"customer-gate"}},
+			// Customer has pii fields, so the request of its after slot is sealed (ST-SUP-RC20-OC34-T09).
+			{Slot: "after_create", Collection: "customers", Gate: []string{"customer-after"}},
 			{Slot: "validate", Collection: "folder-settings", Gate: []string{"setting-gate"}},
 			{Slot: "on_entity_changed", Collection: "folder-settings", Gate: []string{"setting-changed"}},
 			// todos has a before_patch gate and an after_patch gate, which see each field that a null clears
@@ -875,6 +877,10 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC37-T05 A before slot that halts writes nothing and fires no after slot",
 	"ST-SUP-RC20-OC37-T06 A failed after slot answers the committed response with no error text",
 	"ST-SUP-RC20-OC34-T03 A failed after slot is retried through the outbox, never reaches the answer, and each failure and retry is visible",
+	"ST-SUP-RC20-OC34-T09 The request of an after slot of an entity with a pii field is sealed in the queue, opens for the fill only, and goes when the slot ran or the row is deleted",
+	"ST-SUP-RP10-LC62-T07 After a delete of a row no column of any table holds a personal value of it, and a retry of its create gives 410 and makes no row",
+	"ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: a grant and the delete of the service",
+	"ST-SUP-RP05-LC14-T05 A create, an update and a patch that the audit record cannot hold answer 413 with the limit and the field, and store nothing",
 	"ST-SUP-RC20-OC35-T01 Every route takes the tenant from the verified identity",
 	"ST-SUP-RC20-OC35-T02 A tenant in a header is not accepted",
 	"ST-SUP-RC20-OC35-T03 A tenant in a query parameter is not accepted",
@@ -900,6 +906,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC58-T01 A read by an ID that is not a UUID and a list with refused parameters put no request value into a log, a metric, a probe or the answer",
 	"ST-SUP-RC20-OC37-T12 An optional field that is NULL is absent from the answer, and an empty or false value is answered",
 	"ST-SUP-RC20-OC06-T03 A create, its replay, a read, a list, an update and a patch answer an int64 above 2^53 and the int64 bounds exactly",
+	"ST-SUP-RC28-OC01-T05 An erasure changes the source row only, and leaves every audit row and the chain as they were",
 	"ST-SUP-RC28-OC01-T06 A secret jsonb field reaches neither the audit rows, the answer nor the stored response",
 	"ST-SUP-RC28-OC01-T07 A pii jsonb field is the redaction marker in the before, the after and the patch",
 	"ST-SUP-RC20-OC24-T05 A scoped collection on the runtime data path checks each row against the parent of the path",
