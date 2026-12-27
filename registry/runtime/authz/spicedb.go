@@ -100,6 +100,47 @@ func (s *SpiceDB) Exists(ctx context.Context, filter Filter) (bool, error) {
 	return true, nil
 }
 
+// SubjectsOf reads, at full consistency, the subjects that hold relation on resource, at most limit of them, through one
+// ReadRelationships call that names the one resource and the one relation. whole is false when there are more, or when a
+// subject is one that no single Tuple of a principal names: a wildcard, or the relation of an object, such as the members
+// of a group. A caller that must reach each holder then uses UnrelateAll.
+func (s *SpiceDB) SubjectsOf(ctx context.Context, resource Resource, relation string, limit int) (subjects []Subject, whole bool, err error) {
+	filter, err := RelationFilter(resource, relation)
+	if err != nil {
+		return nil, false, Refused(err)
+	}
+	if limit < 1 {
+		return nil, false, Refused(errors.New("authz: a read of subjects needs a limit"))
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.permissions.ReadRelationships(ctx, &v1.ReadRelationshipsRequest{
+		Consistency:        &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
+		RelationshipFilter: spiceFilter(filter),
+		OptionalLimit:      uint32(limit) + 1,
+	})
+	if err != nil {
+		return nil, false, spiceError("read the relationships", err)
+	}
+	whole = true
+	for {
+		response, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return subjects, whole, nil
+		}
+		if err != nil {
+			return nil, false, spiceError("read the relationships", err)
+		}
+		holder := response.GetRelationship().GetSubject()
+		subject := Subject{Type: holder.GetObject().GetObjectType(), ID: holder.GetObject().GetObjectId()}
+		if len(subjects) == limit || holder.GetOptionalRelation() != "" || subject.valid() != nil {
+			whole = false
+			continue
+		}
+		subjects = append(subjects, subject)
+	}
+}
+
 // Searches reports that SpiceDB offers a resource search, through LookupResources.
 func (s *SpiceDB) Searches() bool { return true }
 

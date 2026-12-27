@@ -563,43 +563,41 @@ func (h *Handle) DecideTenant(ctx context.Context, action tenant.RequestAction, 
 	return h.DecideTenantPermission(ctx, action, string(action), tenantID, resource, c)
 }
 
-// DecideTenantPermission decides permission, the declared permission of action, provision or retire, on resource at the
-// floor, for a request that names the tenant tenantID (ST-SUP-RP06-LC17, ST-DECL-EN27). resource is the
+// DecideTenantPermission decides permission, the declared permission of action, which is provision, retire, admins or
+// open, on resource at the floor, for a request that names the tenant tenantID, or an opening whose tenant ID the runtime
+// made (ST-SUP-RP06-LC17, ST-DECL-EN27). resource is the
 // service-level resource of ServiceResource, such as service:todo-svc, whose ID is not tenant-qualified: the one
 // exception of ST-SUP-RP06-LC22, so a grant on a resource of one tenant, such as service:<tenant>/todo-svc, never
-// decides a provision or a retire. It refuses a resource whose ID is tenant-qualified with ErrQualifiedService. On an
+// decides one of them. It refuses a resource whose ID is tenant-qualified with ErrQualifiedService. On an
 // allow it returns the decision that tenant.Requested takes, whose mark the internal seal constructor makes with
 // exactly that tenant ID and that action, so the allow serves only the one action on the one tenant, and true; on a
 // deny it returns no decision and false.
 func (h *Handle) DecideTenantPermission(ctx context.Context, action tenant.RequestAction, permission, tenantID string, resource Resource, c Context) (tenant.Decision, bool, error) {
-	if action != tenant.ProvisionAction && action != tenant.RetireAction {
-		return nil, false, errors.New("authz: the tenant action is not provision or retire")
-	}
-	if err := validType("permission", permission); err != nil {
-		return nil, false, err
+	return h.runtime.decideTenant(ctx, h.principal, h.floor, action, permission, tenantID, resource, c)
+}
+
+// DecideTenantFor is DecideTenantPermission for the principal p, who has no tenant: the caller of a provisioning route in
+// a service whose tenancy source is membership, such as an operator, or a person who opens their first tenant
+// (ST-SUP-RP06-LC17). It takes no transaction and no tenant, reads the floor as Port reads it, and reads no table of a
+// tenant.
+func (r *Runtime) DecideTenantFor(ctx context.Context, p Principal, action tenant.RequestAction, permission, tenantID string, resource Resource) (tenant.Decision, bool, error) {
+	return r.decideTenant(ctx, p, r.port.currentFloor, action, permission, tenantID, resource, nil)
+}
+
+// decideTenant decides permission for action on resource, with p as the subject, at the floor that floor reads, and makes
+// the Decision of an allow.
+func (r *Runtime) decideTenant(ctx context.Context, p Principal, floor func(context.Context) (Token, error), action tenant.RequestAction, permission, tenantID string, resource Resource, c Context) (tenant.Decision, bool, error) {
+	switch action {
+	case tenant.ProvisionAction, tenant.RetireAction, tenant.AdminsAction, tenant.OpenAction:
+	default:
+		return nil, false, errors.New("authz: the tenant action is not provision, retire, admins or open")
 	}
 	if tenantID == "" {
 		return nil, false, errors.New("authz: the request names no tenant")
 	}
-	if err := resource.service(); err != nil {
+	allowed, err := r.decideService(ctx, p, floor, permission, resource, c)
+	if err != nil || !allowed {
 		return nil, false, err
-	}
-	floor, err := h.floor(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	result, err := h.runtime.port.evaluateService(ctx, EvaluationRequest{
-		Subject:     h.principal.subject,
-		Action:      Action{Name: permission},
-		Resource:    resource,
-		Context:     c,
-		Consistency: atFloor(floor, Token{}),
-	}, Token{})
-	if err != nil {
-		return nil, false, err
-	}
-	if !result.Allowed {
-		return nil, false, nil
 	}
 	return tenantDecision{DecisionMark: seal.NewDecisionMark(tenantID, string(action))}, true, nil
 }
@@ -608,21 +606,35 @@ func (h *Handle) DecideTenantPermission(ctx context.Context, action tenant.Reque
 // tenant, such as the tenant list of an operator (ST-SUP-RC27-OC16). resource is of ServiceResource, whose ID is not
 // tenant-qualified; it refuses one whose ID is with ErrQualifiedService. It tells whether the permission is allowed.
 func (h *Handle) DecideService(ctx context.Context, permission string, resource Resource) (bool, error) {
+	return h.runtime.decideService(ctx, h.principal, h.floor, permission, resource, nil)
+}
+
+// DecideServiceFor is DecideService for the principal p, who has no tenant, as DecideTenantFor is of
+// DecideTenantPermission.
+func (r *Runtime) DecideServiceFor(ctx context.Context, p Principal, permission string, resource Resource) (bool, error) {
+	return r.decideService(ctx, p, r.port.currentFloor, permission, resource, nil)
+}
+
+func (r *Runtime) decideService(ctx context.Context, p Principal, floor func(context.Context) (Token, error), permission string, resource Resource, c Context) (bool, error) {
+	if p.IsZero() {
+		return false, errors.New("authz: no principal")
+	}
 	if err := validType("permission", permission); err != nil {
 		return false, err
 	}
 	if err := resource.service(); err != nil {
 		return false, err
 	}
-	floor, err := h.floor(ctx)
+	at, err := floor(ctx)
 	if err != nil {
 		return false, err
 	}
-	result, err := h.runtime.port.evaluateService(ctx, EvaluationRequest{
-		Subject:     h.principal.subject,
+	result, err := r.port.evaluateService(ctx, EvaluationRequest{
+		Subject:     p.subject,
 		Action:      Action{Name: permission},
 		Resource:    resource,
-		Consistency: atFloor(floor, Token{}),
+		Context:     c,
+		Consistency: atFloor(at, Token{}),
 	}, Token{})
 	if err != nil {
 		return false, err
