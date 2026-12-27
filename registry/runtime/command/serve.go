@@ -36,6 +36,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -111,12 +112,18 @@ type ServeSpec[Req, Res proto.Message, P any] struct {
 	KeyRequired bool
 	// Retention is how long a completed idempotency key is kept; zero is the runtime's default.
 	Retention time.Duration
+	// Files is the declaration of a command that takes files with its request, or nil (ST-SUP-RC20-OC66). Its request
+	// is multipart/form-data, and its fill gets each file with Handle.File. Such a command has no gRPC form.
+	Files *RequestFiles[Req]
 }
 
 func (s ServeSpec[Req, Res, P]) check(rt *Runtime) error {
 	if rt == nil || s.Command == nil || s.Fill == nil || s.NewRequest == nil || s.NewResponse == nil ||
 		s.Resource == nil || s.SubjectType == "" || s.Status < 200 || s.Status > 299 {
 		return errors.New("command: Serve needs the runtime, the command, the subject type, a 2xx status, the messages, the resource and the fill")
+	}
+	if err := s.Files.check(rt, s.Command.spec.Name); err != nil {
+		return err
 	}
 	// A message member that the proto marks debug_redact is a secret: without the key ring, keyed would store its
 	// fingerprint and its answer in clear (ST-SUP-RP14-LC12, security review of PR #460, L4).
@@ -469,11 +476,6 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			// (ST-SUP-RC32-OC27).
 			w.Header().Set(idempotency.KeptHeader, idempotency.KeptValue)
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
-			return
-		}
 		// member is the member of the body that the request message does not take, when the decode fails on one;
 		// the problem names it as a collection write does (walkthrough 20, U-D).
 		var member string
@@ -492,12 +494,48 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return request, nil
 		}
-		request, err := decode(body)
+		var body, covered []byte
+		var request Req
+		var stored map[string]files.File
+		if s.Files == nil {
+			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody)); err != nil {
+				rt.writeProblem(w, http.StatusBadRequest, "", "")
+				return
+			}
+			covered = body
+			request, err = decode(body)
+		} else {
+			// The files stay in memory until the end of the request, so it takes the places of a transfer
+			// (ST-SUP-RC20-OC65).
+			most := s.Files.most()
+			if r.ContentLength > most {
+				rt.writeOutcome(w, OutcomeOf(s.Files.tooMuch()))
+				return
+			}
+			if r.ContentLength >= 0 {
+				most = r.ContentLength
+			}
+			release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), most)
+			if release == nil {
+				rt.writeOutcome(w, errFileBusy.outcome())
+				return
+			}
+			defer release()
+			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
+			defer cancel()
+			r = r.WithContext(ctx)
+			body, request, stored, covered, err = s.Files.readParts(rt, w, r, b.Tenant.ID(), decode)
+			var refused *FileError
+			if errors.As(err, &refused) || errors.Is(err, ErrInternal) {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
 		if err != nil {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", "", member)
 			return
 		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
+		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, covered)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
@@ -519,7 +557,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
 			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
-			UserAgent: r.UserAgent(), Retention: s.Retention}
+			UserAgent: r.UserAgent(), Retention: s.Retention, Files: stored}
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
 		case failed != nil:
@@ -544,6 +582,9 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P]) (func(context.Context, Req) (Res, error), error) {
 	if err := s.check(rt); err != nil {
 		return nil, err
+	}
+	if s.Files != nil {
+		return nil, fmt.Errorf("command: the command %s takes files with its request, so it has no gRPC form", s.Command.spec.Name)
 	}
 	return func(ctx context.Context, request Req) (Res, error) {
 		var none Res

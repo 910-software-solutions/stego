@@ -140,7 +140,7 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 		return nil, fmt.Errorf("files: the file has no piece %d", number)
 	}
 	if r.body == nil || r.next != number {
-		_ = r.Close()
+		_ = r.drop()
 		body, err := r.outside.Get(ctx, r.object, int64(number)*sealedPiece, sealedSize(r.file.bytes))
 		if err != nil {
 			return nil, err
@@ -149,7 +149,7 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 	}
 	stored := make([]byte, min(sealedPiece, sealedSize(r.file.bytes)-int64(number)*sealedPiece))
 	if _, err := io.ReadFull(r.body, stored); err != nil {
-		_ = r.Close()
+		_ = r.drop()
 		return nil, fmt.Errorf("files: the read of an object stopped: %w", err)
 	}
 	r.next++

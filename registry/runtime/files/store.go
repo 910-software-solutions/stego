@@ -11,6 +11,8 @@ import (
 	"hash"
 	"io"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -68,6 +70,7 @@ type Owner struct {
 type Store struct {
 	ring    *sealed.Ring
 	outside map[string]Outside
+	readers atomic.Int64
 }
 
 // NewStore makes the store with the key ring of the service, which it needs.
@@ -390,6 +393,7 @@ type Reader struct {
 	// body is the open answer of the store outside, and next the piece that it gives next.
 	body io.ReadCloser
 	next int
+	done sync.Once
 }
 
 // Open reads the record of the ready file id of the tenant. Its caller decided the read of the row before.
@@ -398,12 +402,13 @@ func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, er
 	if err := r.locate(ctx, tx); err != nil {
 		return nil, err
 	}
+	s.readers.Add(1)
 	return r, nil
 }
 
 // locate reads the record of the file: its store, and at the first time its key and what the row holds of it.
 func (r *Reader) locate(ctx context.Context, tx Tx) error {
-	_ = r.Close()
+	_ = r.drop()
 	var stored []byte
 	var where string
 	var object sql.NullString
@@ -432,9 +437,15 @@ func (r *Reader) locate(ctx context.Context, tx Tx) error {
 // File gives the file that the reader reads.
 func (r *Reader) File() File { return r.file }
 
-// Close ends the reading. The caller defers it from Open on. The store in the database holds nothing open, so it does
-// nothing there.
+// Close ends the reading. The caller defers it from Open on, so that a store that holds a connection for a reader gets
+// it back on each way out. The store in the database holds nothing open.
 func (r *Reader) Close() error {
+	r.done.Do(func() { r.store.readers.Add(-1) })
+	return r.drop()
+}
+
+// drop ends the open answer of a store outside the database.
+func (r *Reader) drop() error {
 	if r.body == nil {
 		return nil
 	}
@@ -442,6 +453,9 @@ func (r *Reader) Close() error {
 	r.body = nil
 	return body.Close()
 }
+
+// Readers gives the number of readers that are open now.
+func (s *Store) Readers() int64 { return s.readers.Load() }
 
 // Pieces gives the number of pieces of the file.
 func (r *Reader) Pieces() int { return pieces(r.file.bytes) }
