@@ -25,12 +25,16 @@ import (
 // whether a worker consumes it, so each message stores the staging principal and stager (ST-SUP-RP10-LC16). Effects
 // are the effect names that the declaration states for the destination: a command's Stage refuses every other name
 // (ST-SUP-RP10-LC07), and a worker that states none may stage any name, but on the destination kafka, which needs
-// its names (ST-SUP-RP10-LC36).
+// its names (ST-SUP-RP10-LC36). Private is true for a destination whose messages copy personal values of the row: Stage
+// seals each payload with the key ring at the place of its message and marks the message private, so the payload goes
+// when the message is done and when the row is deleted, and the handler of the destination opens it with OpenPrivate
+// (ST-SUP-RC20-OC34, ST-SUP-RP01-LC41).
 type Destination struct {
 	Name       string
 	MustLand   bool
 	Idempotent bool
 	Consumed   bool
+	Private    bool
 	Effects    []string
 }
 
@@ -167,15 +171,19 @@ func JSONValue(value []byte) any {
 	return json.RawMessage(value)
 }
 
-// eventData is the declared event fields of a row and their version (ST-SUP-RP10-LC55).
+// eventData is the declared event fields of a row and their version (ST-SUP-RP10-LC55), and the marks of the scans of its
+// files by the names of their fields (ST-SUP-RP31-LC06).
 type eventData struct {
-	fields  map[string]any
-	version int
+	declared bool
+	fields   map[string]any
+	version  int
+	scans    map[string]string
 }
 
 // changeEventPayload is the payload of a change event: the entity name, the action and the row ID, and, for an entity
 // that declares event fields, those fields of the row as data and their version as data_version; an entity with none
 // gives no field value, so no pii or secret field leaves the service in its event (ST-SUP-RC20-OC40, ST-SUP-RP10-LC55).
+// scan holds the mark of the scan of each file of the row, for a field that declares a scan.
 // A field that does not encode is an error that names no value.
 func changeEventPayload(entity, action, id string, data *eventData) (json.RawMessage, error) {
 	payload := struct {
@@ -184,8 +192,13 @@ func changeEventPayload(entity, action, id string, data *eventData) (json.RawMes
 		ID          string         `json:"id"`
 		Data        map[string]any `json:"data,omitempty"`
 		DataVersion int            `json:"data_version,omitempty"`
+
+		Scan map[string]string `json:"scan,omitempty"`
 	}{Entity: entity, Action: action, ID: id}
 	if data != nil {
+		payload.Scan = data.scans
+	}
+	if data != nil && data.declared {
 		payload.Data, payload.DataVersion = data.fields, data.version
 		if payload.Data == nil {
 			payload.Data = map[string]any{}
@@ -350,6 +363,12 @@ func (f *Effects) Stage(ctx context.Context, destination, effect string, entity 
 	}
 	if err := outbox.ValidateMessage(message); err != nil {
 		return err
+	}
+	if d.Private {
+		if message.Payload, err = s.rt.sealPrivate(s.tenant.ID(), id, message.Payload); err != nil {
+			return s.breakWith(internalf("an effect of %s cannot be sealed: %v", s.action, err))
+		}
+		message.Private = true
 	}
 	s.staged = append(s.staged, message)
 	s.effects++

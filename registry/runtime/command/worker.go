@@ -520,6 +520,10 @@ func RunConsumer[M, P any](ctx context.Context, rt *Runtime, w *Worker[P], tx *s
 		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message has no staging principal", errMessage, w.spec.Name))
 	}
 	stagerPermission, ok := w.spec.Stagers[d.Origin]
+	if !ok {
+		// A sender that an earlier release of this environment declared, whose messages still wait.
+		stagerPermission, ok = rt.formerStager(d.Destination, d.Origin)
+	}
 	if !ok || stagerPermission == "" {
 		return outbox.PermanentRefusal(fmt.Errorf("%w: %s consumes no message that %q stages", errMessage, w.spec.Name, d.Origin))
 	}
@@ -858,7 +862,8 @@ func causeOf(err error) string {
 		return "closed"
 	case errors.As(err, &statement) && statement.statement:
 		return "statement"
-	case errors.As(err, &statement) && statement.data:
+	case errors.As(err, &statement) && statement.data, errors.Is(err, ErrInUse):
+		// A delete of a row that other rows refer to fails on the rows, as each other foreign key does.
 		return "data"
 	case errors.Is(err, ErrInternal):
 		return "internal"

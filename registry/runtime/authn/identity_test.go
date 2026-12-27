@@ -252,7 +252,7 @@ func TestIdentityClaims(t *testing.T) {
 			t.Errorf("the default subject is %q, want sub user-1", id.UserID())
 		}
 		for _, name := range []string{"exp", "iss", "aud", "iat", "nbf", "jti", "a.b", "has space", "email", "preferred_username", "upn", "Sub", "OID"} {
-			_, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: bySub.keys, SubjectClaim: name})
+			_, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: bySub.trusted[0].keys, SubjectClaim: name})
 			if !errors.Is(err, ErrSettings) {
 				t.Errorf("New with the subject claim %q gave %v, want a refusal of the settings", name, err)
 			}
@@ -266,7 +266,7 @@ func TestMutableSubject(t *testing.T) {
 		// (sub attacker-sub) and a victim (sub victim-sub) hold one email that is not verified.
 		key := authntest.NewKey(t, "k1")
 		bySub := staticVerifier(t, nil, key)
-		if _, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: bySub.keys, SubjectClaim: "email"}); !errors.Is(err, ErrSettings) {
+		if _, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: bySub.trusted[0].keys, SubjectClaim: "email"}); !errors.Is(err, ErrSettings) {
 			t.Fatalf("New with the subject claim email gave %v, want a refusal of the settings", err)
 		}
 		mint := func(sub string) Identity {

@@ -37,6 +37,10 @@ type Provisioning struct {
 	// path>/stego/tenants, the tenant list of the operator; with no List, the service serves no tenant list
 	// (ST-SUP-RC27-OC16).
 	List, ListRoute string
+	// RetiringRoute is POST <base path>/stego/retiring/{action}, where action is <destination>:resolve: the operator
+	// sends every failed message of a job that retires again, or drops them, on the Retire permission. Empty, the
+	// generated code is of an earlier runtime, and the service serves no such route.
+	RetiringRoute string
 	// Open is the permission of the self-service of ResourceType, OpenRoute POST <base path>/stego/my-tenants, through
 	// which a signed-in person opens a new tenant, and OpenPerHour the most new tenants of the service in one hour. With no Open, the service serves no such route (ST-SUP-RC27-OC19).
 	Open, OpenRoute string
@@ -81,6 +85,9 @@ func (p *Provisioning) check() error {
 	if p.ListRoute != "" && p.ListRoute != "GET "+base {
 		return fmt.Errorf("service: the route of the tenant list must be GET <base path>%s", TenantsPath)
 	}
+	if p.RetiringRoute != "" && p.RetiringRoute != tenantRoutesTag+strings.TrimSuffix(base, TenantsPath)+RetiringPath {
+		return fmt.Errorf("service: the route of the failed messages of a job that retires must be POST <base path>%s", RetiringPath)
+	}
 	if p.List != "" && p.ListRoute == "" {
 		return errors.New("service: the tenant list needs its route")
 	}
@@ -116,6 +123,8 @@ type tenantProvisioning struct {
 	retire    http.Handler
 	// list is the tenant list of the operator, or nil when the schema declares no list_tenants (ST-SUP-RC27-OC16).
 	list http.Handler
+	// retiring resolves the failed messages of a job that retires, or nil when the parts give it no route.
+	retiring http.Handler
 	// open is the opening of a new tenant by a signed-in person, or nil when the declaration gives no self-service
 	// (ST-SUP-RC27-OC19).
 	open        http.Handler
@@ -152,7 +161,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		subjectType: svc.parts.SubjectType, patterns: map[string]bool{}}
 	// The caller of each route of the provisioning may belong to no tenant: each is decided on the service-level resource,
 	// or gives only what is the caller's own (ST-SUP-RC27-OC11).
-	for _, route := range []string{p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.ListRoute, p.OpenRoute} {
+	for _, route := range []string{p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.ListRoute, p.OpenRoute, p.RetiringRoute} {
 		if route != "" {
 			tp.patterns[route] = true
 			tp.exempt.Handle(route, tp.marker)
@@ -173,6 +182,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		// A tenant that a person opens gets messages at once, on each replica (ST-SUP-RC27-OC12).
 		gate.KeepNoAbsent()
 	}
+
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
@@ -200,7 +210,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	}
 	spec.Action, spec.Permission, spec.AdminRelation = tenant.ProvisionAction, p.Provision, p.AdminRelation
 	// An admin of another issuer than the one the verifier trusts could never call (security review of PR #414, L1).
-	spec.TrustedIssuers = []string{svc.issuer}
+	spec.TrustedIssuers = svc.issuers
 	if tp.provision, err = command.ServeTenant(rt, spec); err != nil {
 		return nil, err
 	}
@@ -411,6 +421,12 @@ func (svc *Service) TenantList() http.Handler {
 	return svc.tenants.list
 }
 
+// RetiringMessages gives the handler of POST <base path>/stego/retiring/{action}, which the generated code registers at
+// Provisioning.RetiringRoute, or nil for a service that has no such route.
+func (svc *Service) RetiringMessages() http.Handler {
+	return svc.tenants.retiring
+}
+
 // OpenTenant gives the handler of the opening of a new tenant by a signed-in person, POST <base
 // path>/stego/my-tenants, which the generated code registers at the route of its entry of the operation-to-permission
 // table, or nil for a service with no self-service (ST-SUP-RC27-OC19).
@@ -424,23 +440,51 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 	return svc.tenants.provision, svc.tenants.retire
 }
 
+// CallTenant gives the function that names the tenant of a call which Authenticate admitted, with which the gRPC
+// transport shares its places among the tenants (ST-SUP-RC07-OC22), or nil for a service of one tenant. A call with no
+// proven membership has the name "", because each handler refuses it.
+func (svc *Service) CallTenant() func(context.Context) string {
+	if svc.single {
+		return nil
+	}
+	return func(ctx context.Context) string { return provenTenant(ctx, svc.parts.SubjectType) }
+}
+
 // Authenticate verifies the credential of a gRPC call, unary or a stream, and refuses a call before any handler that names
 // a tenant to which the verified person does not belong with PERMISSION_DENIED and the code tenant.not_provisioned, and one
 // that does not name one tenant in the metadata key stego-tenant with INVALID_ARGUMENT, the code tenant.required and a
-// detail that names the key (ST-SUP-RC27-OC11). The transport answers any other error as UNAUTHENTICATED.
+// detail that names the key (ST-SUP-RC27-OC11). A call over a rate limit is refused with
+// RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
+// answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	switch {
-	case errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
+	case errors.Is(err, authn.ErrKeysAway), errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
 	case errors.Is(err, authn.ErrAccounts):
 		return nil, status.Error(codes.Internal, command.ErrorCodeInternal)
 	case err != nil:
 		return nil, err
 	}
+	p := passage{}
+	if svc.door != nil {
+		var ok bool
+		if p, ok = callPassage(verified); !ok {
+			return nil, errors.New("service: the call has no verified identity")
+		}
+		if refused := svc.door.caller(ctx, p); refused != nil {
+			return nil, refused.rpcError()
+		}
+	}
 	admitted, err := svc.tenants.admitMember(verified, metadata.ValueFromIncomingContext(verified, tenant.MetadataKey))
 	switch {
 	case err == nil:
+		if svc.door != nil {
+			// The admitted context holds the membership that the tenant check proved, whose tenant pays for the call.
+			if refused := svc.door.tenant(admitted, p); refused != nil {
+				return nil, refused.rpcError()
+			}
+		}
 		return admitted, nil
 	case errors.Is(err, errTenantRequired):
 		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()

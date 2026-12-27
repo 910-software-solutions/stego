@@ -292,6 +292,37 @@ func Entries(ctx context.Context, db *sql.DB, schema, after string, limit int) (
 	return entries, more, nil
 }
 
+// Retired gives the IDs of the retired tenants of the tenant list of schema, in tenant order, or none on a database
+// without the list. from is a pool, a connection or a transaction, so the migration job reads it in its own.
+func Retired(ctx context.Context, from interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, schema string) ([]string, error) {
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return nil, err
+	}
+	table := quotedSchema + ".stego_tenants"
+	var there bool
+	if err := from.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", table).Scan(&there); err != nil || !there {
+		return nil, err
+	}
+	rows, err := from.QueryContext(ctx, "SELECT tenant_id FROM "+table+" WHERE retired_at IS NOT NULL ORDER BY tenant_id")
+	if err != nil {
+		return nil, fmt.Errorf("tenant: read the retired tenants: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("tenant: read the retired tenants: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // ListAfter gives at most limit active tenants of the tenant list of schema whose IDs come after the ID after, in
 // the order of the collation of the column, which the primary key index serves, so a job that visits the list in pages holds one page at a time and resumes after the
 // last tenant of the page before (ST-SUP-RC35-OC13). An empty after starts at the first tenant. It refuses a limit

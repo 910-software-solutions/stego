@@ -57,8 +57,8 @@ func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
 
 // AccountSubject is the subject of a grant to the person of account, an ID that the account runtime gave, such as for a
 // first administrator that Provision names (ST-SUP-RC27-OC13). It is the subject that SubjectOf gives for each sign-in of
-// that account. It refuses each text that has not the form of an account ID, so the sub of a token is never taken for an
-// account, and the subject type service_account.
+// that account. It refuses each text that has not the form of an account ID. A sub that is a UUID has that form, so a caller
+// that got the text from a request asks Accounts.Exists first. It refuses the subject type service_account.
 func AccountSubject(subjectType, account string) (Subject, error) {
 	if !authn.ValidAccount(account) {
 		return Subject{}, errors.New("authz: the text is not an account ID")

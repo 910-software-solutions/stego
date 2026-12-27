@@ -46,7 +46,7 @@ var runtimeDependencies = []string{
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc", "go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric", "go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/sdk/log",
 	"go.opentelemetry.io/otel/sdk/metric", "go.opentelemetry.io/otel/trace", "go.opentelemetry.io/proto/otlp",
-	"golang.org/x/crypto", "golang.org/x/net", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
+	"golang.org/x/crypto", "golang.org/x/net", "golang.org/x/text", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
 	"google.golang.org/protobuf", "gopkg.in/yaml.v3",
 }
 
@@ -244,24 +244,32 @@ var partsClassifiedFor = map[string]string{
 	// line authn.token.refused of a refused token too. Only the source of the package authn changes. Parts and
 	// WorkerParts are those of v0.266.0.
 	"v0.266.1": "h1:R0N2O9fqywgIp6UIL0YE580Qb2/ZzbiH3kcsa4fJJ/g=",
-	// v0.267.0 is v0.266.1 with the opening of a tenant by its own person, and with the operators and the openers that
-	// the deployment names. The source of the packages command, service and tenant changes, with additions only. The
-	// fields of Parts and WorkerParts are those of v0.266.1; the type of Parts.Provisioning has new fields, and a job
-	// that calls service.ReadProvisioningGrants reads the fields of partsReadForGrants.
-	"v0.267.0": "h1:QqVAoE2oISpQYHzpqBdHW5OHmW2Bj+/Xc5OuzFOMtBg=",
+	// v0.267.0 is v0.266.1 with a locked read of a child row that decides the given parent before it reads the row,
+	// and that answers a row under another parent as a missing one. Only the source of the package command changes,
+	// with no new exported name. Parts and WorkerParts are those of v0.266.1.
+	"v0.267.0": "h1:e+3+NBLwTxyE0Ib2l6PuMou1nPHpoJ55FMtxdm6TjZM=",
+	// v0.268.0 is v0.267.0 with the erasure of stored answers, slot messages and sink entries, the activity and the
+	// viewers of a row, a delete of a row in use as an answer of its own, and the page limit of a resource search. The
+	// source of the packages audit, authz, command, idempotency, lease, manifest, outbox, query and service changes.
+	// Parts has the new fields Activity and ViewersKept, which the migration job reads, so they are in no list below.
+	// WorkerParts are those of v0.267.0.
+	"v0.268.0": "h1:h651lE/XWsoHpvuGBYqGSSNzB2XJD3OExOUPjnuMBKA=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
-// partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
-// the roles, AuthzSchema, Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker
-// role), and Members (the tables of the invitations and the roles). The value of a field of this list, in the Parts
-// literal of the wiring, is not part of the identity when it runs no code (it has no call). Every other field is, so a
-// field that a later runtime adds is part of the identity until it is classified.
+// partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Senders
+// (the record of the destinations), Schema, the roles, AuthzSchema, Grants, Activity and ViewersKept (the index of the
+// activity of a row and the tables of the viewers), Workers and Files (the joined schema manifest, the tenant keys, the
+// grants of the worker role, the tables of the files), and Members (the tables of the invitations and the roles). The
+// value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it runs no code (it
+// has no call). Every other field is, so a field that a later runtime adds is part of the identity until it is
+// classified.
 var partsNotRead = []string{
 	"Service", "DeclarationVersion", "Instance", "SchemaSteps", "Migrations", "EarlierMigrations",
 	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
+	"Limits", "SingleTenant",
 }
 
 // partsReadForGrants are the fields of partsNotRead that the job reads after all when the wiring calls

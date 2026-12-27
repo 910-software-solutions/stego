@@ -26,7 +26,8 @@ const (
 // consoleSink writes one line for each record to standard output through its bounded queue. It starts no
 // OpenTelemetry provider and opens no connection (ST-SUP-RP12-LC18). The built-in service and worker events are
 // on it in every setting, as one JSON line (ST-SUP-RP12-LC22); declared observations and the schema backfill
-// observations only when STEGO_PROBE_CONSOLE turns it on (ST-SUP-RP12-LC16).
+// observations only when STEGO_PROBE_CONSOLE turns it on (ST-SUP-RP12-LC16). The event request.over_limit is on it as
+// a worker event is.
 type consoleSink struct {
 	queue    *queue
 	builtins *queue
@@ -154,6 +155,12 @@ func (s *consoleSink) send(r *record) {
 		default:
 			s.builtins.put(r)
 		}
+	case r.obs.class == requestClass:
+		// The event has a bound of its own (overLimits) and never takes the last places of the queue; the counter goes
+		// to no line, because a flood of requests would write one for each (ST-SUP-RP12-LC24).
+		if r.obs.kind == Event && r.obs.severity >= s.level {
+			s.builtins.putBelow(r, BuiltinReserve)
+		}
 	case s.formatOf(r) != formatOff:
 		s.queue.put(r)
 	}
@@ -199,7 +206,7 @@ func (s *consoleSink) drain(ctx context.Context, stopped *record) bool {
 
 func (s *consoleSink) formatOf(r *record) format {
 	switch r.obs.class {
-	case serviceClass, workerClass:
+	case serviceClass, workerClass, requestClass:
 		return formatJSON
 	}
 	return s.format
@@ -330,7 +337,7 @@ func (s *consoleSink) attrs(r *record) []consoleAttr {
 	if text, ok := consoleValue(r); ok {
 		out = append(out, consoleAttr{key: "stego.value", raw: text})
 	}
-	if r.obs.class == declared {
+	if r.obs.class.correlated() {
 		out = append(out, consoleAttr{key: "stego.tenant", text: r.tenant}, consoleAttr{key: "stego.principal", text: r.principal},
 			consoleAttr{key: "stego.operation", text: r.operation})
 	}
@@ -359,7 +366,8 @@ func (s *consoleSink) head(r *record) logline.Head {
 }
 
 // json is the JSON line of a record in the form of internal/logline (ST-SUP-RP12-LC07, ST-SUP-RP12-LC22; walkthrough
-// 25, L-1). A built-in line carries no tenant, principal or operation (ST-SUP-RP12-LC22).
+// 25, L-1). A built-in line carries no tenant, principal or operation (ST-SUP-RP12-LC22), but that of
+// request.over_limit (ST-SUP-RP12-LC24).
 func (s *consoleSink) json(b []byte, r *record) []byte {
 	b = logline.AppendHead(b, s.head(r))
 	attrs := s.attrs(r)

@@ -4428,7 +4428,7 @@ func TestRuntimeProblemAnswers(t *testing.T) {
 		for _, c := range crudContext().Collections {
 			for _, op := range c.Operations {
 				switch op {
-				case types.OpRead, types.OpList:
+				case types.OpRead, types.OpList, types.OpActivity, types.OpViewers:
 					body := handlerMethod(t, files, c.Name, collectionToPascalCase(string(op)))
 					if !strings.Contains(body, `w.Header().Set("Content-Type", "application/json")`) {
 						t.Errorf("%s %s sets no JSON content type", c.Name, op)

@@ -38,5 +38,11 @@ an attribute. Alert on this metric. When it fires, the entity is not small:
 declare it `expected_cardinality: large`, or remove the setting. There is no
 quota at create (ST-SUP-Q116, decided 2026-11-12).
 
+The search also gives what the person reaches in other tenants, because the
+provider cannot search one tenant only. After 10000 such results the list pages
+the table, as for a large entity, and the runtime counts it in the metric
+`query.list.search_abandoned`, with the entity as an attribute. No alert is
+needed: the list is complete, and only its work is larger.
+
 The component needs pooled tenancy with the key tenant_id and the
 domain-probe component. The stage is ga.

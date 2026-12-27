@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -35,7 +36,7 @@ func FromContext(ctx context.Context) (Identity, bool) {
 // token that Verify refuses it writes the line of Middleware (RefusedEvent), under the same limit: the answer of the
 // transport does not tell the reason (ST-SUP-RP13-LC24).
 func (v *Verifier) Authenticate(ctx context.Context, credential string) (context.Context, error) {
-	if v == nil || v.keys == nil {
+	if !v.ready() {
 		return nil, errNotReady
 	}
 	if ctx == nil {
@@ -74,12 +75,13 @@ func (v *Verifier) withAccount(ctx context.Context, id Identity) (Identity, erro
 
 // Middleware verifies the one credential of the configured header and serves the request with the verified Identity
 // in its context, which has the account of its sign-in. It answers a request whose account the database cannot give now
-// with 503 and Retry-After, and never with 401 (ST-SUP-RP33-LC03). It answers every other request with 401, Cache-Control no-store, a WWW-Authenticate header and the
+// with 503 and Retry-After, and so a token whose provider has no keys now (ErrKeysAway), and never with 401
+// (ST-SUP-RP33-LC03, ST-SUP-RP13-LC10). It answers every other request with 401, Cache-Control no-store, a WWW-Authenticate header and the
 // problem document of ST-SUP-RP13-LC17, which holds no token (ST-SUP-RP13-LC14). A nil or zero Verifier denies
 // every request.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if v == nil || v.keys == nil || next == nil {
+		if !v.ready() || next == nil {
 			v.deny(w, r, challengeNone)
 			return
 		}
@@ -107,12 +109,16 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			v.denyWith(w, r, challengeKeyID, detailKeyID)
 			return
 		}
+		if errors.Is(err, ErrKeysAway) {
+			v.away(w, r, true)
+			return
+		}
 		if err != nil {
 			v.deny(w, r, challengeToken)
 			return
 		}
 		if id, err = v.withAccount(r.Context(), id); err != nil {
-			v.unreadable(w, r, err)
+			v.away(w, r, unavailable.Is(err))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, id)))
@@ -250,6 +256,7 @@ var statusNames = map[int]string{
 	http.StatusMethodNotAllowed:      "method-not-allowed",
 	http.StatusConflict:              "conflict",
 	http.StatusPreconditionFailed:    "precondition-failed",
+	http.StatusPreconditionRequired:  "precondition-required",
 	http.StatusUnprocessableEntity:   "unprocessable-content",
 	http.StatusRequestEntityTooLarge: "content-too-large",
 	http.StatusInternalServerError:   "internal",
@@ -303,13 +310,14 @@ func writeUnauthorized(w http.ResponseWriter, challenge string, body problem) {
 	_, _ = w.Write(append(data, '\n'))
 }
 
-// unreadable writes the answer to a good token whose account could not be read: 503 with Retry-After and the code
-// unavailable when the database cannot serve now, and else 500 with the code internal. It holds no value of the request.
-func (v *Verifier) unreadable(w http.ResponseWriter, r *http.Request, err error) {
+// away writes the answer to a token that the service cannot decide on now, because the keys of its provider are away or
+// the account of its sign-in could not be read: 503 with Retry-After and the code unavailable when a later try can pass,
+// and else 500 with the code internal. It holds no value of the request.
+func (v *Verifier) away(w http.ResponseWriter, r *http.Request, again bool) {
 	body := problem{Status: http.StatusInternalServerError, Code: "internal", Detail: "The request failed.",
 		Instance: r.URL.Path, Timestamp: time.Now().UTC().Format(time.RFC3339)}
 	header := w.Header()
-	if unavailable.Is(err) {
+	if again {
 		body.Status, body.Code, body.Detail = http.StatusServiceUnavailable, "unavailable", "The service cannot serve the request now."
 		header.Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
 	}

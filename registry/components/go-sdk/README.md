@@ -45,6 +45,10 @@ a way that the service refuses.
 The SDK never sends a request again. To send a write again after an unknown
 outcome, send it with the same key.
 
+`RateLimited(status, header, body)` tells whether an answer is the 429 of a rate
+limit of the service, and gives the time after which to send the same request
+again, with the same key. Another 429, such as of a proxy, is not that answer.
+
 A secret member of a request, such as a PIN, is never in an answer. When the
 request requires it, it is a plain field, such as `PortalPin string`; when the
 request does not require it, such as on an update that keeps the stored value,
@@ -67,3 +71,12 @@ Version 2 preserves omitted fields, explicit JSON null, and values for nullable
 properties. Nullable model fields use `nullable.Nullable[T]`. Use `Set`,
 `SetNull`, and `SetUnspecified` to select the state. This replaces pointer
 fields from version 1 and requires caller source changes.
+
+An upload takes a `FileUpload`: a reader, the exact number of its bytes and its
+media type. A download takes a writer, and writes to it only for an answer 200.
+After an error, the writer can hold a part of the file. `DownloadName` gives the
+safe name of the file from the headers of the answer. A command with files has a
+second method, such as `AddClipsWithFiles`, which takes a `CommandFile` for each
+name that the body gives. The transfers have 16 places and connections of their
+own, and end after 40 seconds and 1 second for each 64 KiB. See
+[Files](../../../docs/files.md).

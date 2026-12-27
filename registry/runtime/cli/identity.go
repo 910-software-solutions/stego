@@ -88,12 +88,12 @@ func whoami(ctx context.Context, app Application, args []string, output io.Write
 	if cfg.Tenant != "" {
 		headers.Set(tenantHeader, cfg.Tenant)
 	}
-	response, err := transport.Do(ctx, "GET", app.IdentityPath, headers, nil)
+	response, err := new(oneWait).do(ctx, transport, "GET", app.IdentityPath, headers, nil)
 	if err != nil {
 		return err
 	}
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("identity request failed (HTTP %d)", response.StatusCode)
+		return fmt.Errorf("identity request failed (HTTP %d)%s", response.StatusCode, tryAgain(response))
 	}
 	if len(response.Body) > 65536 {
 		return errors.New("identity response exceeds its limit")

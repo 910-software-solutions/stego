@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -48,6 +49,7 @@ func (*Generator) ConsumedSlots() []string {
 // ValidateContext checks collection capabilities, fields, names, and routes, and makes the generated data package,
 // whose commands and queries refuse an entity that they cannot read or write.
 func (*Generator) ValidateContext(ctx gen.Context) error {
+	ctx.Entities = fileValues(ctx.Entities)
 	if err := validateContext(ctx); err != nil || len(ctx.Collections) == 0 {
 		return err
 	}
@@ -203,6 +205,7 @@ func validateContext(ctx gen.Context) error {
 	return gen.ValidateGoPackageNamespace(ctx.OutputNamespace)
 }
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
+	ctx.Entities = fileValues(ctx.Entities)
 	if err := validateContext(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -298,7 +301,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			}
 		}
 		if hasBodyOps {
-			validationFile, err := generateValidation(ctx.OutputNamespace)
+			validationFile, err := generateValidation(ctx.OutputNamespace, uploads(ctx.Collections, ctx.Entities))
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating validation middleware: %w", err)
 			}
@@ -465,6 +468,7 @@ func generateRouter(ns string, entities []types.Entity, collections []types.Coll
 	entityMap := make(map[string]types.Entity, len(entities))
 	needTime := false
 	needJSON := false
+	needFiles := false
 	for _, e := range entities {
 		entityMap[e.Name] = e
 	}
@@ -477,6 +481,7 @@ func generateRouter(ns string, entities []types.Entity, collections []types.Coll
 				if f.Type == types.FieldTypeJsonb {
 					needJSON = true
 				}
+				needFiles = needFiles || f.IsFile()
 			}
 		}
 	}
@@ -494,6 +499,9 @@ func generateRouter(ns string, entities []types.Entity, collections []types.Coll
 	}
 	if needTime {
 		fmt.Fprintf(&buf, "\t\"time\"\n")
+	}
+	if needFiles {
+		fmt.Fprintf(&buf, "\n\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
 	}
 	fmt.Fprintf(&buf, ")\n\n")
 
@@ -667,6 +675,20 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
+	// InUse: a delete of a row that other rows refer to (ST-SUP-RC20-OC72). The code is the one of the command runtime,
+	// so a client reads one code for a collection and for a command.
+	fmt.Fprintf(&buf, "// InUse returns the 409 ServiceError of a delete of a row that other rows refer to. It names only the entity of\n")
+	fmt.Fprintf(&buf, "// the row, since the caller may not see the other rows.\n")
+	fmt.Fprintf(&buf, "func InUse(entityKind string) *ServiceError {\n")
+	fmt.Fprintf(&buf, "\treturn &ServiceError{\n")
+	emitErrorTypeField(&buf, errorTypeBase, "reference-in-use")
+	fmt.Fprintf(&buf, "\t\tTitle:  \"Conflict\",\n")
+	fmt.Fprintf(&buf, "\t\tStatus: http.StatusConflict,\n")
+	fmt.Fprintf(&buf, "\t\tDetail: \"the \" + entityKind + \" was not deleted: something still refers to it\",\n")
+	fmt.Fprintf(&buf, "\t\tCode:   %q,\n", inUseCode)
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+
 	// Validation
 	fmt.Fprintf(&buf, "// Validation returns a 400 ServiceError with per-field validation details.\n")
 	fmt.Fprintf(&buf, "func Validation(errors []ValidationError) *ServiceError {\n")
@@ -833,6 +855,26 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	}, nil
 }
 
+// inUseCode is the problem code of a delete of a row that other rows refer to, which the command runtime gives
+// (command.ErrorCodeInUse).
+const inUseCode = "reference.in_use"
+
+// inUseDescription is the part of the description of a 409 that tells of inUseCode.
+const inUseDescription = "With the problem code " + inUseCode + ": something still refers to the row, so nothing was deleted; remove what refers to it first"
+
+// referredEntities gives the entities that a reference of an entity names, whose rows a delete may find in use.
+func referredEntities(entities []types.Entity) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range entities {
+		for _, f := range e.Fields {
+			if f.Type == types.FieldTypeRef {
+				out[f.To] = true
+			}
+		}
+	}
+	return out
+}
+
 // emitErrorTypeField writes the Type field for a ServiceError constructor.
 // When errorTypeBase is set, the type is the base + slug. Otherwise, "about:blank".
 func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
@@ -870,7 +912,7 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization)\n")
 	fmt.Fprintf(&buf, "//\n")
 	fmt.Fprintf(&buf, "// A request whose Origin is one of the allowed origins gets that origin back in\n")
-	fmt.Fprintf(&buf, "// Access-Control-Allow-Origin; an origin that is not listed gets no CORS header.\n")
+	fmt.Fprintf(&buf, "// Access-Control-Allow-Origin, and may read Retry-After; an origin that is not listed gets no CORS header.\n")
 	fmt.Fprintf(&buf, "// Each answer carries Vary: Origin, and an OPTIONS preflight gets 204 No Content.\n")
 	fmt.Fprintf(&buf, "func NewCORSMiddleware() func(http.Handler) http.Handler {\n")
 	fmt.Fprintf(&buf, "\tallowed := map[string]bool{}\n")
@@ -903,6 +945,8 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Origin\", origin)\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Methods\", allowedMethods)\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Headers\", allowedHeaders)\n")
+	fmt.Fprintf(&buf, "\t\t\t\t// A script of the origin reads after how many seconds to send a refused request again.\n")
+	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Expose-Headers\", \"Retry-After\")\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 	fmt.Fprintf(&buf, "\t\t\tif r.Method == http.MethodOptions {\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.WriteHeader(http.StatusNoContent)\n")
@@ -929,7 +973,13 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 // uses kin-openapi to validate POST, PUT, and PATCH request bodies at runtime.
 // It reads at most MaxRequestBody bytes of a body and answers a larger body
 // with 413; runtime.go declares MaxRequestBody.
-func generateValidation(ns string) (gen.File, error) {
+//
+// withFiles tells that the service has an upload route, whose body, the bytes of a file, the check does not read.
+func generateValidation(ns string, withFiles bool) (gen.File, error) {
+	bypass := ""
+	if withFiles {
+		bypass = fmt.Sprintf(" || route.Operation.Extensions[%q] == true", uploadMarker)
+	}
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -1022,7 +1072,7 @@ func generateValidation(ns string) (gen.File, error) {
 	// The command runtime decodes the body of a command, so the document does not check it (ST-SUP-RC20-OC53). Only
 	// the marker true skips the check: a marker false, or one of another type, leaves it on (security review of PR
 	// #454, INFO).
-	fmt.Fprintf(&buf, "\t\t\tif route.Operation == nil || route.Operation.RequestBody == nil || route.Operation.Extensions[%q] == true {\n", commandMarker)
+	fmt.Fprintf(&buf, "\t\t\tif route.Operation == nil || route.Operation.RequestBody == nil || route.Operation.Extensions[%q] == true%s {\n", commandMarker, bypass)
 	fmt.Fprintf(&buf, "\t\t\t\tnext.ServeHTTP(w, r)\n")
 	fmt.Fprintf(&buf, "\t\t\t\treturn\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
@@ -1265,11 +1315,12 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
 	}
+	referred := referredEntities(entities)
 
 	spec := openAPISpec{
 		OpenAPI: "3.0.3",
@@ -1347,6 +1398,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
+		nameMembers(&schema, e, apiVersion(basePath))
 		spec.Components.Schemas[e.Name] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
@@ -1434,11 +1486,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(createRequired) > 0 {
 			createSchema.Required = createRequired
 		}
+		nameMembers(&createSchema, e, apiVersion(basePath))
 		spec.Components.Schemas[e.Name+"CreateRequest"] = createSchema
 		if hasUpdateRequest(e) {
 			if len(updateRequired) > 0 {
 				updateSchema.Required = updateRequired
 			}
+			nameMembers(&updateSchema, e, apiVersion(basePath))
 			spec.Components.Schemas[e.Name+"UpdateRequest"] = updateSchema
 		}
 	}
@@ -1505,7 +1559,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Name:        "search",
 					In:          "query",
 					Required:    false,
-					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed),
+					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed, apiVersion(basePath)),
 					Schema:      openAPISchema{Type: "string"},
 				})
 				// When scope is set without a parent, the scope value is passed
@@ -1629,6 +1683,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"204": {Description: "Deleted"},
 					},
 				}
+				if referred[eb.Entity] {
+					itemOps["delete"].Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription +
+						". With another code, the row changed during the request"}
+				}
 			case types.OpUpsert:
 				responseSchema := openAPISchema{Ref: ref}
 				if responseFormat == "envelope" {
@@ -1701,6 +1759,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{eb.Entity}, Description: "The name of the entity; a patch may leave it out."}
 				}
 				patchSchema.Closed = true
+				nameMembers(&patchSchema, entity, apiVersion(basePath))
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
@@ -1727,9 +1786,14 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"404": {Description: "Not found"},
 					},
 				}
+			case types.OpActivity, types.OpViewers:
+				feed := revocationHeaders("get", feedOperation(eb, entityMap[eb.Entity], op, tag, collPascal, parentParams))
+				spec.Paths[itemPath+"/"+string(op)] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": feed}}
 			}
 		}
 
+		limitReferences(collectionOps, entityMap[eb.Entity], "post", "put")
+		limitReferences(itemOps, entityMap[eb.Entity], "put", "patch")
 		for method, op := range collectionOps {
 			collectionOps[method] = revocationHeaders(method, op)
 		}
@@ -1737,16 +1801,24 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			itemOps[method] = revocationHeaders(method, op)
 		}
 		if op, ok := collectionOps["post"]; ok {
-			collectionOps["post"] = keys.apply(op, types.OpCreate)
+			collectionOps["post"] = erasable(keys.apply(op, types.OpCreate), entities, []string{eb.Entity}, errorTypeBase)
 		}
 		if op, ok := itemOps["patch"]; ok {
-			itemOps["patch"] = keys.apply(op, types.OpPatch)
+			itemOps["patch"] = erasable(keys.apply(op, types.OpPatch), entities, []string{eb.Entity}, errorTypeBase)
 		}
 		if len(collectionOps) > 0 {
 			spec.Paths[collectionPath] = openAPIPathItem{Operations: collectionOps}
 		}
 		if len(itemOps) > 0 {
 			spec.Paths[itemPath] = openAPIPathItem{Operations: itemOps}
+		}
+		for _, f := range entityMap[eb.Entity].FileFields() {
+			if servesFiles(eb) {
+				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: fileOperations(eb, entityMap[eb.Entity], f, parentParams)}
+				if f.Outside {
+					spec.Paths[itemPath+"/"+f.Name+uploadAddress] = openAPIPathItem{Operations: resumeOperations(eb, entityMap[eb.Entity], f, parentParams)}
+				}
+			}
 		}
 	}
 
@@ -1772,6 +1844,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
 		if err := mergeRoutes(&spec, map[string]map[string]openAPIOperation{strings.TrimSuffix(basePath, "/") + tenancy.OpenPath: own}); err != nil {
 			return gen.File{}, err
+		}
+	}
+	for p, item := range spec.Paths {
+		for method, op := range item.Operations {
+			if limited != nil && limited(strings.ToUpper(method)+" "+p) {
+				addRateLimited(op.Responses)
+			}
 		}
 	}
 
@@ -1929,6 +2008,8 @@ func fieldToOpenAPISchema(f types.Field) openAPISchema {
 		s.Type = "string"
 	case types.FieldTypeJsonb:
 		s.Description = "Arbitrary JSON value"
+	case types.FieldTypeFile:
+		s = fileSchema(f)
 	}
 	if f.Computed {
 		s.ReadOnly = true
@@ -2099,8 +2180,13 @@ func keptPatchDescription(f types.Field, typeDescription string) string {
 //  2. type: timestamp — server-assigned timestamps
 //  3. named "created_by" or "updated_by" — populated from authenticated identity
 //  4. named "generation" — server-managed version counter
+//  5. type: file — set by its upload route or by a command
 func isServerManaged(f types.Field) bool {
 	if f.Computed {
+		return true
+	}
+	// A file is set by its upload route or by a command, never by a body (ST-DECL-INV116).
+	if f.IsFile() {
 		return true
 	}
 	// A timestamp is server-managed unless the declaration marks it client_set (ST-DECL-Q16).
@@ -2126,6 +2212,10 @@ func emitClearServerManagedFields(buf *bytes.Buffer, varName string, entity type
 		}
 		goName := toPascalCase(f.Name)
 		goType := fieldTypeToGo(f.Type)
+		if f.IsFile() {
+			fmt.Fprintf(buf, "\t%s.%s = files.File{}\n", varName, goName)
+			continue
+		}
 		if f.Optional {
 			fmt.Fprintf(buf, "\t%s.%s = nil\n", varName, goName)
 			continue
@@ -2433,6 +2523,8 @@ func fieldTypeToGo(ft types.FieldType) string {
 		return "time.Time"
 	case types.FieldTypeJsonb:
 		return "json.RawMessage"
+	case types.FieldTypeFile:
+		return "files.File"
 	}
 	return "any"
 }
@@ -2469,6 +2561,8 @@ type openAPIOperation struct {
 	Responses   map[string]openAPIResponse `json:"responses"`
 	// Command marks the operation of a command, whose body the request validation does not check (commandMarker).
 	Command bool `json:"x-stego-command,omitempty"`
+	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
+	Upload bool `json:"x-stego-upload,omitempty"`
 }
 
 type openAPIParam struct {
@@ -2535,6 +2629,11 @@ type openAPISchema struct {
 	// OutputOnly marks a member of a create, update or upsert request that the server sets: the body may give it, as
 	// a read gives it, and the server ignores the value (ST-SUP-RC20-OC55).
 	OutputOnly bool `json:"x-output-only,omitempty"`
+	// Deprecated marks a member that a client no longer uses.
+	Deprecated bool `json:"deprecated,omitempty"`
+	// OldNameOf marks an old name of the member that it gives, which holds the same value: a request gives one of the
+	// two (ST-SUP-RC20-OC73).
+	OldNameOf string `json:"x-stego-old-name-of,omitempty"`
 	// Nullable takes null as a value, as an x-output-only member of a request does: a read gives null for an optional
 	// field (OpenAPI 3.0).
 	Nullable bool `json:"nullable,omitempty"`
@@ -3241,6 +3340,9 @@ func fieldToStringExpr(varName, goFieldName, goType string) string {
 		return varName + "." + goFieldName
 	case "[]byte", "json.RawMessage":
 		return "string(" + varName + "." + goFieldName + ")"
+	case "files.File":
+		// A slot gets the state of a file, and nothing else of it.
+		return varName + "." + goFieldName + ".State()"
 	default:
 		// For numeric, bool, time.Time, and other types, use fmt.Sprintf.
 		return "fmt.Sprintf(\"%v\", " + varName + "." + goFieldName + ")"
@@ -3312,7 +3414,7 @@ func needsFmtForSlotFields(entity types.Entity) bool {
 			continue
 		}
 		switch goType {
-		case "string", "[]byte", "json.RawMessage":
+		case "string", "[]byte", "json.RawMessage", "files.File":
 			// These don't need fmt.
 		default:
 			return true
@@ -3555,7 +3657,11 @@ func (k *idempotencyHeader) apply(op openAPIOperation, operation types.Operation
 	}
 	responses["400"] = openAPIResponse{Description: "Problem " + k.missing + ": the Idempotency-Key header is absent; problem " + k.invalid +
 		": the header is not one structured string of 1 to 255 characters"}
-	responses["409"] = openAPIResponse{Description: "Problem " + k.busy + ": a request with this key is not complete"}
+	busy := openAPIResponse{Description: "Problem " + k.busy + ": a request with this key is not complete"}
+	if other, ok := responses["409"]; ok && strings.Contains(other.Description, referenceFullCode) {
+		busy.Description += ". " + other.Description
+	}
+	responses["409"] = busy
 	responses["422"] = openAPIResponse{Description: "Problem " + k.reuse + ": the key was used with another request"}
 	op.Responses = responses
 	return withKeptHeader(op)
@@ -3605,6 +3711,36 @@ func optionalKey(op openAPIOperation) openAPIOperation {
 		responses["400"] = openAPIResponse{Description: "Bad request: the body or the Idempotency-Key header is not valid"}
 	}
 	responses["422"] = openAPIResponse{Description: "The Idempotency-Key was used with another request"}
+	op.Responses = responses
+	return withKeptHeader(op)
+}
+
+// erasedType is the problem type URI of a stored answer that a delete closed, under the problem base of the service.
+func erasedType(base string) string {
+	if base == "" {
+		return "about:blank"
+	}
+	return base + "idempotency-answer-erased"
+}
+
+// erasable adds the 410 of a closed answer to an operation that keeps the Idempotency-Key, when its answer can hold a
+// row of an entity with a pii field: a delete of the row, or an update that empties such a field, closes the stored
+// answer (ST-SUP-RP07-LC14, ST-SUP-RC30-OC02).
+func erasable(op openAPIOperation, entities []types.Entity, names []string, base string) openAPIOperation {
+	if !command.ReadsPII(entities, names) {
+		return op
+	}
+	gone := op.Responses["410"]
+	text := "Problem " + erasedType(base) + ": the first request with this key ran, and its answer is no longer kept, because the row was deleted or changed since; the request does not run again"
+	if gone.Description != "" {
+		text = gone.Description + "; " + text
+	}
+	gone.Description = text
+	responses := make(map[string]openAPIResponse, len(op.Responses)+1)
+	for code, response := range op.Responses {
+		responses[code] = response
+	}
+	responses["410"] = gone
 	op.Responses = responses
 	return withKeptHeader(op)
 }
@@ -3785,12 +3921,12 @@ func nullRequired(body []byte, request *openapi3.RequestBody) string {
 // searchDescription is the description of the search parameter of a list of the entity: conditions field = value
 // joined by and, and field ^= 'text', which matches the start of a string field in any case, on each public string
 // field in the search that is not implicit and has a prefix index (prefixed, ST-SUP-RC20-OC60, decision ST-SUP-Q244).
-func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool) string {
+func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool, version int) string {
 	description := "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false"
 	var prefix []string
 	for _, f := range e.Fields {
 		if _, ok := implicit[f.Name]; !ok && searchKind(f, prefixed != nil && prefixed(e.Name, f.Name)) == "KindString" {
-			prefix = append(prefix, f.Name)
+			prefix = append(prefix, apiNames(f, version)...)
 		}
 	}
 	if len(prefix) > 0 {

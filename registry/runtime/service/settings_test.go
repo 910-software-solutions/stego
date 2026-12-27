@@ -198,7 +198,7 @@ func TestSettings(t *testing.T) {
 		t.Run("ST-SUP-RP14-LC01-T04 The declared opt-in to an ID token reaches the verifier, and no environment variable turns it on", func(t *testing.T) {
 			oidc := Auth{Issuer: "https://declared.example/realms/r1", Discovery: true, AcceptIDToken: true}
 			set(t, with(map[string]string{IssuerSetting: "", KeysURLSetting: ""}))
-			var keys *authn.KeySet
+			keys := []*authn.KeySet{nil}
 			s, err := ReadSettings(oidc)
 			if err != nil || !s.AcceptIDToken || !verifierSettings(s, Parts{}, keys).AcceptIDToken {
 				t.Fatalf("the declared opt-in gave the settings %+v, %v, want the opt-in in the settings and the verifier settings", s, err)

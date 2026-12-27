@@ -164,7 +164,8 @@ carries the header `Idempotency-Kept: 1`. It waits one second first, or follows 
 When the second request gets no success, the outcome is unknown: the first
 request can still be in its transaction, as a 409 answer shows. The service
 gives the stored answer of a write that it did, so the write does not occur
-two times. The CLI does not send a GET, PUT, or DELETE again. It does not send
+two times. The CLI does not send a GET, PUT, or DELETE again, except after a
+rate limit, as told next. It does not send
 a write again after any other answer, after a redirect, after an answer body
 over the client limit, after a certificate of the service that the TLS
 handshake refuses or a handshake alert from the service on a new connection
@@ -172,6 +173,16 @@ handshake refuses or a handshake alert from the service on a new connection
 it. Without the flag, the CLI does not send the write again. After an
 uncertain failure, callers must check resource state before they retry a
 write.
+
+When a rate limit of the service refuses a request (429 with the code
+`rate.caller_limited` or `rate.tenant_limited`), the CLI sends the request one
+more time, with the same key and body, after a `Retry-After` of one to five
+seconds that the deadline of the command allows. It does this for each request,
+with the flag or without it, because the service did no work for the request
+that it refused. After a second such answer or a longer `Retry-After`, the
+command ends and says after how many seconds to try again. Another 429, such as
+of a proxy, is not sent again. When the first request of a write got no answer
+or a 5xx answer and a limit refuses the second one, the outcome stays unknown.
 
 The flag comes from the OpenAPI document that the CLI holds, which is the
 document of the service when the CLI was built. When a later release of the
