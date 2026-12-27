@@ -126,6 +126,8 @@ type Equal struct {
 	Field  string
 	Value  any
 	Prefix bool
+	// null is the condition that the column is NULL, which only the runtime makes, for the top level of a tree.
+	null bool
 }
 
 // MaxFilter is the most conditions of the filter of a list.
@@ -198,6 +200,10 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 	args := make([]any, 0, len(where)+1)
 	for _, w := range where {
 		n := first + len(args)
+		if w.null {
+			b.WriteString(" AND " + w.Field + " IS NULL")
+			continue
+		}
 		if w.Prefix {
 			text, _ := w.Value.(string)
 			b.WriteString(prefixCondition(LowerColumn(w.Field), n, text))
@@ -221,22 +227,34 @@ const collateC = ` COLLATE pg_catalog."C"`
 
 // compared gives the column as a list compares it: with collateC for a column of Collated, and as it is for every
 // other column, as the key and a column that is not text take no collation.
-func (e *entity) compared(column string) string {
+func (e *entity) compared(column string) string { return e.comparedOf("", column) }
+
+// comparedOf is compared for the table under the alias with its period, such as t., or empty for none.
+func (e *entity) comparedOf(alias, column string) string {
 	if slices.Contains(e.spec.Collated, column) {
-		return column + collateC
+		return alias + column + collateC
 	}
-	return column
+	return alias + column
 }
 
 // tenantSQL gives the tenant predicate of a list statement, " WHERE tenant_id = $1". For an entity whose search
 // indexes are in the C collation (CodePoint) it also gives " AND tenant_id COLLATE pg_catalog."C" = $1": the plain
 // predicate is in the default collation of the primary key and of the row-level security policy, and the second
-// one lets the planner use a search index that leads with the tenant column in the C collation.
-func (e *entity) tenantSQL() string {
+// one lets the planner use a search index that leads with the tenant column in the C collation. For a tree it also
+// hides the marked rows, so no list reads one (ST-SUP-RP11-LC26).
+func (e *entity) tenantSQL() string { return e.tenantOf("") }
+
+// tenantOf is tenantSQL for the table under the alias with its period, such as t., or empty for none.
+func (e *entity) tenantOf(alias string) string {
+	column := alias + TenantColumn
+	predicate := " WHERE " + column + " = $1"
 	if e.spec.CodePoint {
-		return " WHERE " + TenantColumn + " = $1 AND " + TenantColumn + collateC + " = $1"
+		predicate += " AND " + column + collateC + " = $1"
 	}
-	return " WHERE " + TenantColumn + " = $1"
+	if e.spec.Tree != nil {
+		predicate += " AND " + alias + e.spec.Tree.Removed + " IS NULL"
+	}
+	return predicate
 }
 
 // prefixCondition gives the predicate of a prefix condition on the lower-case copy of a column, copy, whose text is
@@ -292,6 +310,9 @@ var ErrTooManyKeys = errors.New("query: the resource search gives more keys than
 // the lists over the bound since the last line, so a caller who repeats such a list cannot flood the log.
 var overBound = &boundWarning{every: overBoundEvery, now: time.Now}
 
+// overShared is the warning of a list of shared rows whose grants are over MaxSearchKeys, with the same limit of lines.
+var overShared = &boundWarning{every: overBoundEvery, now: time.Now, shared: true}
+
 // overBoundEvery is the shortest time between two warnings of a list over MaxSearchKeys.
 const overBoundEvery = time.Minute
 
@@ -303,6 +324,8 @@ type boundWarning struct {
 	now   func() time.Time
 	last  time.Time
 	count int
+	// shared is true for the list of shared rows of a tree, which has a line of its own.
+	shared bool
 }
 
 func (b *boundWarning) warn(ctx context.Context, entity string) {
@@ -316,6 +339,11 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 	count := b.count
 	b.last, b.count = now, 0
 	b.mu.Unlock()
+	if b.shared {
+		slog.WarnContext(ctx, "query: a principal has more direct grants on the rows of a tree than the bound of a list of shared rows", otel.SlogEventKey, "query.shared.exceeded",
+			"entity", entity, "bound", MaxSearchKeys, "lists", count)
+		return
+	}
 	slog.WarnContext(ctx, "query: an entity of small expected cardinality has more visible rows than the bound; declare it large", otel.SlogEventKey, "query.cardinality.exceeded",
 		"entity", entity, "bound", MaxSearchKeys, "lists", count)
 }
@@ -368,6 +396,27 @@ func (r *Repository[T]) keysOf(ctx context.Context, keys []string, read func(aut
 type OrderBy struct {
 	Field      string
 	Descending bool
+	// NoCase orders the column with no regard to case: by its lower-case copy (LowerColumn), so it takes only a column
+	// of Spec.Prefixed (ST-SUP-RP11-LC27). Values that differ by case alone are equal, and the next field or the key
+	// orders them.
+	NoCase bool
+}
+
+// column gives the column that the order compares: the lower-case copy with NoCase, and the field otherwise.
+func (o OrderBy) column() string {
+	if o.NoCase {
+		return LowerColumn(o.Field)
+	}
+	return o.Field
+}
+
+// value gives how the order compares the parameter p, the plain value of the field that a cursor holds: with NoCase
+// the database lowers it, with the same case mapping as the copy.
+func (o OrderBy) value(p string) string {
+	if o.NoCase {
+		return "(pg_catalog.lower(" + p + "::pg_catalog.text)" + collateC + ")"
+	}
+	return p
 }
 
 // orderText is the text form of an order, which a cursor holds so that it is refused for another order.
@@ -375,6 +424,9 @@ func orderText(order []OrderBy) string {
 	var b strings.Builder
 	for _, o := range order {
 		b.WriteString(o.Field)
+		if o.NoCase {
+			b.WriteString(" nocase")
+		}
 		if o.Descending {
 			b.WriteString(" desc,")
 		} else {
@@ -518,6 +570,9 @@ func (e *entity) checkOrder(order []OrderBy) error {
 		if slices.Contains(e.spec.Unsearched, o.Field) {
 			return fmt.Errorf("%w: the field %s of %s is out of the search, and a list does not order by it", ErrBadRequest, o.Field, e.spec.Name)
 		}
+		if o.NoCase && !slices.Contains(e.spec.Prefixed, o.Field) {
+			return fmt.Errorf("%w: an order of the field %s of %s with no regard to case needs its lower-case copy", ErrBadRequest, o.Field, e.spec.Name)
+		}
 		seen[o.Field] = true
 	}
 	return nil
@@ -533,9 +588,9 @@ func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, k
 	var by []string
 	for _, o := range order {
 		if o.Descending {
-			by = append(by, e.compared(o.Field)+" DESC NULLS LAST")
+			by = append(by, e.compared(o.column())+" DESC NULLS LAST")
 		} else {
-			by = append(by, e.compared(o.Field)+" ASC NULLS LAST")
+			by = append(by, e.compared(o.column())+" ASC NULLS LAST")
 		}
 	}
 	by = append(by, e.spec.Key+" ASC")
@@ -550,17 +605,17 @@ func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, k
 		for i, o := range order {
 			if values[i] == nil {
 				// Only NULL is at or after NULL, which is last.
-				equal = append(equal, o.Field+" IS NULL")
+				equal = append(equal, o.column()+" IS NULL")
 				continue
 			}
-			p := param(values[i])
+			p := o.value(param(values[i]))
 			cmp := " > "
 			if o.Descending {
 				cmp = " < "
 			}
-			after := "(" + o.Field + " IS NULL OR " + e.compared(o.Field) + cmp + p + ")"
+			after := "(" + o.column() + " IS NULL OR " + e.compared(o.column()) + cmp + p + ")"
 			alternatives = append(alternatives, "("+strings.Join(append(slices.Clone(equal), after), " AND ")+")")
-			equal = append(equal, e.compared(o.Field)+" = "+p)
+			equal = append(equal, e.compared(o.column())+" = "+p)
 		}
 		last := e.spec.Key + " > " + param(key)
 		alternatives = append(alternatives, "("+strings.Join(append(equal, last), " AND ")+")")
