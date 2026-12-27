@@ -215,14 +215,18 @@ func fileSchema() openAPISchema {
 		}}
 }
 
-// binary is the body of a file.
-var binary = openAPISchema{Type: "string", Format: "binary"}
+// binary is the body of a file of at most most bytes, which maxLength states for a generated client.
+func binary(most int64) openAPISchema {
+	n := int(most)
+	return openAPISchema{Type: "string", Format: "binary", MaxLength: &n}
+}
 
 // fileContent gives the body of the file field f for each media type that it takes.
 func fileContent(f types.Field) map[string]openAPIMediaType {
 	out := map[string]openAPIMediaType{}
+	binary := binary(f.FileBytes())
 	if f.MediaTypes.Any() {
-		out["application/octet-stream"] = openAPIMediaType{Schema: binary}
+		out["*/*"] = openAPIMediaType{Schema: binary}
 		return out
 	}
 	for _, name := range f.MediaTypes {
@@ -286,11 +290,12 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 func commandBody(c types.Command, body openAPISchema) *openAPIRequestBody {
 	content := jsonContent(body)
 	if c.Files != nil {
+		file := binary(1 << 20)
 		content["multipart/form-data"] = openAPIMediaType{Schema: openAPISchema{Type: "object", Required: []string{"request"},
 			Description: fmt.Sprintf("The part request, first, holds the JSON of the request. Each file follows in one part, whose name is the text of the member %s that names it. At most %d files, and %d bytes of them together.",
 				strings.Join(c.Files.Members, " or "), c.Files.Count(), c.Files.Bytes()),
 			Properties:           map[string]openAPISchema{"request": body},
-			AdditionalProperties: &binary}}
+			AdditionalProperties: &file}}
 	}
 	return &openAPIRequestBody{Required: true, Content: content}
 }

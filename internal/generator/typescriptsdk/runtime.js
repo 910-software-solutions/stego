@@ -155,11 +155,11 @@ function boundedInput(value, depth = 0, count = { nodes: 0, text: 0 }) {
 export function createBrowserClient() {
   let origin, fetcher;
   try { const url = new URL(globalThis.location.origin); if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) fail("invalid_origin"); origin = url.origin; fetcher = globalThis.fetch.bind(globalThis); } catch { fail("invalid_origin"); }
-  const run = async (options, action) => {
+  const run = async (options, action, time = 20000) => {
     if (activeRequests >= 16) fail("busy");
     activeRequests++;
     const controller = new AbortController(); let timedOut = false, supplied;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 20000);
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, time);
     const abort = () => controller.abort();
     try {
       if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options) || Object.getOwnPropertyNames(options).some(k => k !== "signal" && k !== "traceparent"))) fail("invalid_input");
@@ -172,15 +172,19 @@ export function createBrowserClient() {
     } catch (error) { if (error instanceof SDKError) throw error; fail(timedOut ? "timeout" : controller.signal.aborted ? "cancelled" : "request_failed"); }
     finally { clearTimeout(timer); activeRequests--; try { supplied?.removeEventListener("abort", abort); } catch {} }
   };
-  const request = async (method, path, body, csrf, signal, traceparent, extra) => {
+  // body is the text of a JSON body, or, for an operation with a file, a Blob or a FormData that the browser sends; type
+  // is the media type of a Blob. file is what a download gives, or nothing.
+  const request = async (method, path, body, csrf, signal, traceparent, extra, type, file) => {
     const target = new URL(path, origin);
     if (target.origin !== origin || target.username || target.password || target.hash || target.href.length > 8192) fail("invalid_input");
-    const headers = { Accept: "application/json" };
+    const headers = { Accept: file ? file.types.join(", ") + ", application/problem+json" : "application/json" };
     if (traceparent !== undefined) headers.traceparent = traceparent;
-    if (body !== undefined) { headers["Content-Type"] = "application/json"; if (encoder.encode(body).length > maxRequest) fail("invalid_input"); }
+    if (type !== undefined) headers["Content-Type"] = type;
+    else if (typeof body === "string") { headers["Content-Type"] = "application/json"; if (encoder.encode(body).length > maxRequest) fail("invalid_input"); }
     if (csrf !== undefined) headers["X-CSRF-Token"] = csrf;
     if (extra !== undefined) for (const [name, value] of Object.entries(extra)) headers[name] = value;
     const response = await fetcher(target.href, { method, headers, body, signal, credentials: "same-origin", mode: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
+    if (file && response.ok) return await download(response, file);
     const reader = response.body?.getReader(); let data = "", length = 0;
     const decoder = new TextDecoder("utf-8", { fatal: true });
     if (reader) { try { while (true) { const chunk = await reader.read(); if (chunk.done) break; length += chunk.value.byteLength; if (length > maxResponse) fail("response_limit"); data += decoder.decode(chunk.value, { stream: true }); } data += decoder.decode(); } finally { try { await reader.cancel(); } finally { reader.releaseLock(); } } }
@@ -197,6 +201,40 @@ export function createBrowserClient() {
     return { status: response.status, body: result, etag: response.headers.get("ETag"),
       authzRevocation: responseHeader(response, "Authz-Revocation"), authzRevocationLocation: responseHeader(response, "Authz-Revocation-Location"),
       preferenceApplied: responseHeader(response, "Preference-Applied"), idempotentReplayed: responseHeader(response, "Idempotent-Replayed") === "true" };
+  };
+  // download reads the bytes of a file, at most those that the contract states, and never as a page.
+  const download = async (response, file) => {
+    const type = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+    if (file.types[0] !== "*/*" && !file.types.includes(type)) { await response.body?.cancel(); fail("invalid_response"); }
+    const reader = response.body?.getReader(); const pieces = []; let length = 0;
+    if (reader) { try { while (true) { const chunk = await reader.read(); if (chunk.done) break; length += chunk.value.byteLength; if (length > file.bytes) fail("response_limit"); pieces.push(chunk.value); } } finally { try { await reader.cancel(); } finally { reader.releaseLock(); } } }
+    let fileName = null;
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const named = /;\s*filename\*=utf-8''([A-Za-z0-9!#$&+.^_`|~%-]{1,3072})\s*(?:;|$)/i.exec(disposition) ?? /;\s*filename="?([A-Za-z0-9 !#$&+.^_`|~()-]{1,1024})"?\s*(?:;|$)/i.exec(disposition);
+    if (named) { try { const text = decodeURIComponent(named[1]); if (text !== "." && text !== ".." && !/[/\\\x00-\x1f\x7f]/.test(text)) fileName = text; } catch {} }
+    return { status: response.status, body: new Blob(pieces, { type }), fileName, etag: response.headers.get("ETag"),
+      authzRevocation: responseHeader(response, "Authz-Revocation"), authzRevocationLocation: responseHeader(response, "Authz-Revocation-Location"),
+      preferenceApplied: responseHeader(response, "Preference-Applied"), idempotentReplayed: false };
+  };
+  // A transfer gets the time that the service gives it, 30 seconds and 1 second for each 64 KiB, and 10 seconds more.
+  const transferTime = bytes => 40000 + Math.ceil(bytes / 65536) * 1000;
+  // upload checks the file of an input and gives its media type; parts checks the files of a command and gives the body.
+  const upload = (op, input) => {
+    if (!(input.file instanceof Blob) || input.file.size > op.upload.bytes) fail("invalid_input");
+    const any = op.upload.types[0] === "*/*";
+    const type = own(input, "mediaType") ? input.mediaType : input.file.type.split(";")[0].trim().toLowerCase() || (any ? "application/octet-stream" : "");
+    if (typeof type !== "string" || (any ? !/^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/.test(type) : !op.upload.types.includes(type))) fail("invalid_input");
+    return type;
+  };
+  const checkParts = files => {
+    if (files === null || typeof files !== "object" || Array.isArray(files) || Object.keys(files).length > 1000) fail("invalid_input");
+    let bytes = 0;
+    for (const name of Object.keys(files)) {
+      if (!/^[\x20-\x7e]{1,128}$/.test(name) || /["\\%]/.test(name) || name === "request" || !(files[name] instanceof Blob) || files[name].size > maxRequest) fail("invalid_input");
+      bytes += files[name].size;
+    }
+    if (bytes > 16 * maxRequest) fail("invalid_input");
+    return bytes;
   };
   const session = async (signal, traceparent) => {
     const result = await request("GET", "/auth/session", undefined, undefined, signal, traceparent);
@@ -252,9 +290,20 @@ export function createBrowserClient() {
     });
   }
   for (const [name, op] of Object.entries(contract.operations)) {
-    client[name] = (input = {}, options) => run(options, async (signal, traceparent) => {
+    client[name] = (input = {}, options) => {
+      // The files of the input are no JSON, so they are taken from it before its check.
+      let sent, type, files, time;
+      try {
+        if ((op.upload || op.files) && input !== null && typeof input === "object" && !Array.isArray(input)) {
+          if (op.upload) { type = upload(op, input); sent = input.file; time = transferTime(sent.size); }
+          else if (own(input, "files")) { files = { ...input.files }; time = transferTime(checkParts(input.files)); }
+          const { file: _, mediaType: __, files: ___, ...rest } = input; if (!op.upload && (own(input, "file") || own(input, "mediaType"))) fail("invalid_input"); if (op.upload && own(input, "files")) fail("invalid_input"); input = rest;
+        } else if (op.download) time = transferTime(op.download.bytes);
+      } catch (error) { return Promise.reject(error instanceof SDKError ? error : new SDKError("invalid_input")); }
+      return run(options, async (signal, traceparent) => {
       boundedInput(input);
       if (input === null || typeof input !== "object" || Array.isArray(input)) fail("invalid_input");
+      if (op.upload && sent === undefined) fail("invalid_input");
       const allowed = new Set(op.parameters.map(p => p.name)); if (op.body) allowed.add("body");
       if (Object.keys(input).some(key => !allowed.has(key))) fail("invalid_input");
       let path = op.path; const query = new URLSearchParams(); const extra = {};
@@ -266,19 +315,26 @@ export function createBrowserClient() {
         else if (param.in === "path") { const text = String(value); if (!text || text === "." || text === "..") fail("invalid_input"); path = path.split("{" + param.name + "}").join(encodeURIComponent(text)); }
         else query.set(param.name, String(value));
       }
-      if (op.required && !own(input, "body")) fail("invalid_input");
+      if (op.required && !op.upload && !own(input, "body")) fail("invalid_input");
       if (own(input, "body") && (!op.body || !validate(op.body, input.body, "request"))) fail("invalid_input");
       const suffix = query.toString(); if (suffix) path += "?" + suffix;
       const target = new URL(path, origin); if (target.origin !== origin || target.href.length > 8192) fail("invalid_input");
-      const body = own(input, "body") ? JSON.stringify(input.body) : undefined; if (body !== undefined && encoder.encode(body).length > maxRequest) fail("invalid_input");
+      let body = own(input, "body") ? JSON.stringify(input.body) : undefined; if (body !== undefined && encoder.encode(body).length > maxRequest) fail("invalid_input");
+      if (files !== undefined) {
+        const form = new FormData(); form.append("request", new Blob([body ?? "{}"], { type: "application/json" }));
+        for (const part of Object.keys(files)) form.append(part, files[part]);
+        body = form;
+      } else if (sent !== undefined) body = sent;
       let csrf;
       if (op.method !== "GET" && op.method !== "HEAD") { const value = await session(signal, traceparent); if (!value.authenticated) fail("reauth_required", 401); csrf = value.csrf_token; }
-      const result = await request(op.method, path, body, csrf, signal, traceparent, extra);
+      const result = await request(op.method, path, body, csrf, signal, traceparent, extra, type, op.download);
       if (!own(op.responses, String(result.status))) fail("invalid_response");
+      if (op.download) return Object.freeze(result);
       const schema = op.responses[String(result.status)];
       if (schema === null ? result.body !== undefined : !validate(schema, result.body, "response")) fail("invalid_response");
       return Object.freeze(result);
-    });
+      }, time);
+    };
   }
   return Object.freeze(client);
 }

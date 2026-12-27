@@ -67,8 +67,70 @@ paths:
         - {name: Prefer, in: header, schema: {type: string}}
       responses:
         '204': {description: Archived}
+  /api/records/{id}/scan:
+    get:
+      operationId: downloadScan
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The bytes
+          content:
+            application/pdf: {schema: {type: string, format: binary, maxLength: 3145728}}
+            image/png: {schema: {type: string, format: binary, maxLength: 3145728}}
+        '304': {description: The same file}
+    put:
+      operationId: uploadScan
+      x-stego-upload: true
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: Repr-Digest, in: header, schema: {type: string}}
+        - {name: Prefer, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/pdf: {schema: {type: string, format: binary, maxLength: 3145728}}
+          image/png: {schema: {type: string, format: binary, maxLength: 3145728}}
+      responses:
+        '200': {description: The same file, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /api/records/{id}/anything:
+    put:
+      operationId: uploadAnything
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          '*/*': {schema: {type: string, format: binary, maxLength: 100}}
+      responses:
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /api/records:addScans:
+    post:
+      operationId: addScans
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AddScans'}}
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
 components:
   schemas:
+    File:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties: {state: {type: string}}
+    AddScans:
+      type: object
+      additionalProperties: false
+      properties: {names: {type: array, items: {type: string, maxLength: 100}}}
     Record:
       type: object
       additionalProperties: false
