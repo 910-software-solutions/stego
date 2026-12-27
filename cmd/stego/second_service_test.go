@@ -133,10 +133,12 @@ func TestSecondService(t *testing.T) {
 		check(t, orders, "main")
 
 		// main makes the first release of a service that the branch holds with no record, and the branch leaves it.
-		git(t, r.root, "checkout", "-q", "-B", "main", head)
+		// This history starts here, so no commit of it removed a record.
+		git(t, r.root, "checkout", "-q", "--orphan", "start", head)
 		git(t, r.root, "rm", "-q", "-r", "--cached", "orders")
 		git(t, r.root, "rm", "-q", "--cached", "notes/.stego/state.yaml")
 		git(t, r.root, "commit", "-q", "-m", "notes before its first release")
+		git(t, r.root, "branch", "-f", "main")
 		git(t, r.root, "checkout", "-q", "-f", "-B", "add-orders")
 		r.remove(t, "notes/.stego/state.yaml")
 		r.commit(t, "orders beside the declaration of notes")
@@ -145,6 +147,32 @@ func TestSecondService(t *testing.T) {
 		r.commit(t, "the first release of notes")
 		git(t, r.root, "checkout", "-q", "add-orders")
 		check(t, orders, "main")
+
+		// main moved a released service in a change of its own and removed another one: a new service with a name and a
+		// folder of its own is none of them.
+		git(t, r.root, "checkout", "-q", "main")
+		r.declare(t, "tags", "tags").must(t, "apply")
+		r.commit(t, "tags")
+		r.remove(t, "tags")
+		r.move(t, "notes", "journal")
+		r.commit(t, "tags goes away and notes moves")
+		git(t, r.root, "checkout", "-q", "-b", "add-labels")
+		labels := r.declare(t, "labels", "labels")
+		labels.must(t, "apply")
+		r.commit(t, "labels")
+		check(t, labels, "main")
+
+		// A clone with a cut history keeps the check of a service that the base holds.
+		clone := r.clone(t, "--depth", "1", "--no-single-branch")
+		git(t, clone.root, "checkout", "-q", "add-labels")
+		clone.at("journal").must(t, "plan", "--strict", "--base", "origin/main")
+		if output, code := clone.at("journal").compat(t, "--base", "origin/main"); code != 0 {
+			t.Errorf("compat of the released service in a cut history: exit %d, want 0:\n%s", code, output)
+		}
+		clone.at("journal").write(t, "service.yaml", noteFields(renamedTitle))
+		if output, code := clone.at("journal").compat(t, "--base", "origin/main"); code != 1 || !strings.Contains(output, "note-title-rename") {
+			t.Errorf("compat of the released service in a cut history: exit %d, want 1 and the undeclared rename:\n%s", code, output)
+		}
 	})
 
 	t.Run("ST-GEN-UC14-R02-T05 A service that can be a released one at another path is refused, and the refusal names the folder and the cause", func(t *testing.T) {
@@ -245,7 +273,106 @@ func TestSecondService(t *testing.T) {
 				git(t, clone.root, "checkout", "-q", "add-fresh")
 				r.root = clone.root
 				return "fresh"
-			}, "origin/main", []string{"no common commit", "fetch the whole history"}},
+			}, "origin/main", []string{"the history of this clone is cut", "git fetch --unshallow", "fetch-depth: 0"}},
+			{"a history that is cut, in which the common commit is from before a release", func(t *testing.T, r *serviceRepository) string {
+				// main releases tags, goes on, and merges a side branch from before tags. The branch moves tags.
+				start := git(t, r.root, "rev-parse", "HEAD")
+				r.declare(t, "tags", "tags").must(t, "apply")
+				r.commit(t, "tags")
+				git(t, r.root, "branch", "work")
+				for range 4 {
+					git(t, r.root, "commit", "-q", "--allow-empty", "-m", "main goes on")
+				}
+				git(t, r.root, "checkout", "-q", "-b", "side", start)
+				git(t, r.root, "commit", "-q", "--allow-empty", "-m", "side")
+				git(t, r.root, "checkout", "-q", "main")
+				git(t, r.root, "merge", "-q", "--no-ff", "-m", "side", "side")
+				git(t, r.root, "checkout", "-q", "work")
+				r.move(t, "tags", "labels")
+				r.remove(t, "labels/.stego/state.yaml")
+				r.at("labels").write(t, "service.yaml", strings.Replace(named("labels"), "{name: title, type: string}", "{name: heading, type: string}", 1))
+				r.commit(t, "labels")
+				git(t, r.root, "checkout", "-q", "main")
+				clone := r.clone(t, "--depth", "3", "--no-single-branch")
+				git(t, clone.root, "checkout", "-q", "work")
+				if common := git(t, clone.root, "merge-base", "origin/main", "work"); common != start {
+					t.Fatalf("the common commit of the clone is %s, want %s from before tags", common, start)
+				}
+				r.root = clone.root
+				return "labels"
+			}, "origin/main", []string{"the history of this clone is cut", "git fetch --unshallow"}},
+			{"a base with no commit in common", func(t *testing.T, r *serviceRepository) string {
+				git(t, r.root, "checkout", "-q", "--orphan", "alone")
+				r.declare(t, "fresh", "fresh")
+				r.commit(t, "all in one commit")
+				return "fresh"
+			}, "main", []string{"no common commit"}},
+			{"a service that main removed and that comes back at another path", func(t *testing.T, r *serviceRepository) string {
+				r.at("notes").copyService(t, "repository/again")
+				r.remove(t, "notes")
+				r.remove(t, "again/.stego/state.yaml")
+				git(t, r.root, "add", "notes")
+				git(t, r.root, "commit", "-q", "-m", "notes goes away")
+				return "again"
+			}, "main", []string{"removed the record of a release in notes", `the service "notes"`, "name the last commit that held the service"}},
+			{"a service that main removed and that comes back in its folder with its record", func(t *testing.T, r *serviceRepository) string {
+				kept := r.at("notes").copyService(t, "kept")
+				r.remove(t, "notes")
+				r.commit(t, "notes goes away")
+				r.move(t, kept.service, "notes")
+				return "notes"
+			}, "main", []string{"removed the record of a release in notes", `the service "notes"`}},
+			{"a service that main removed, in its folder with another name", func(t *testing.T, r *serviceRepository) string {
+				r.remove(t, "notes")
+				r.commit(t, "notes goes away")
+				r.declare(t, "notes", "fresh")
+				return "notes"
+			}, "main", []string{"removed the record of a release in notes"}},
+			{"a service that main gained and removed after the base", func(t *testing.T, r *serviceRepository) string {
+				r.remove(t, "orders")
+				r.commit(t, "orders goes away")
+				r.declare(t, "again", "orders")
+				return "again"
+			}, old, []string{"removed the record of a release in orders", `the service "orders"`}},
+			{"a service that a merge removed, with settings of the user that hide it", func(t *testing.T, r *serviceRepository) string {
+				git(t, r.root, "checkout", "-q", "-b", "side")
+				git(t, r.root, "commit", "-q", "--allow-empty", "-m", "side")
+				git(t, r.root, "checkout", "-q", "main")
+				git(t, r.root, "commit", "-q", "--allow-empty", "-m", "main goes on")
+				git(t, r.root, "merge", "-q", "--no-commit", "--no-ff", "side")
+				git(t, r.root, "rm", "-q", "-r", "notes")
+				git(t, r.root, "commit", "-q", "-m", "a merge that removes notes")
+				for _, setting := range [][]string{{"log.diffMerges", "off"}, {"diff.relative", "true"}, {"color.ui", "always"}, {"log.showSignature", "true"}} {
+					git(t, r.root, "config", setting[0], setting[1])
+				}
+				r.declare(t, "again", "notes")
+				return "again"
+			}, "main", []string{"removed the record of a release in notes"}},
+			{"a service that main removed, whose record of format version 1 holds no name", func(t *testing.T, r *serviceRepository) string {
+				r.at("notes").write(t, ".stego/state.yaml", "format_version: 1\nlast_applied:\n  registry_sha: r1\n  service_hash: s1\n")
+				r.commit(t, "an old record")
+				r.remove(t, "notes")
+				r.commit(t, "notes goes away")
+				r.declare(t, "again", "notes")
+				return "again"
+			}, "main", []string{`removed the record of a release in notes, of the service "notes"`}},
+			{"a released folder whose .stego is a symbolic link", func(t *testing.T, r *serviceRepository) string {
+				r.move(t, "notes/.stego", "records")
+				if err := os.Symlink("../records", filepath.Join(r.root, "notes/.stego")); err != nil {
+					t.Fatal(err)
+				}
+				r.commit(t, "a link")
+				r.move(t, "notes", "moved")
+				r.remove(t, "moved/.stego")
+				r.at("moved").write(t, "service.yaml", named("moved"))
+				return "moved"
+			}, "HEAD", []string{"record of a release in notes, which cannot be read"}},
+			{"branches of origin with no known default branch", func(t *testing.T, r *serviceRepository) string {
+				git(t, r.root, "checkout", "-q", "--detach", released)
+				git(t, r.root, "update-ref", "refs/remotes/origin/trunk", released)
+				git(t, r.root, "update-ref", "refs/heads/main", old)
+				return "orders"
+			}, "main", []string{"none of them is known as its default branch", "git remote set-head origin --auto"}},
 			{"a base from before a release of the service", func(t *testing.T, r *serviceRepository) string {
 				return "orders"
 			}, old, []string{"refs/heads/main", "record of a release in orders"}},
@@ -291,6 +418,9 @@ func TestSecondService(t *testing.T) {
 				}
 				if stdout, stderr, err := s.stego(t, "apply", "--base", c.base); err == nil || !strings.Contains(stderr, "holds no service.yaml at the path") {
 					t.Errorf("apply gave exit %d, want the same refusal:\n%s%s", exitCode(t, err), stdout, stderr)
+				}
+				if stdout, stderr, err := s.stego(t, "plan", "--base", c.base); err == nil || !strings.Contains(stderr, "holds no service.yaml at the path") {
+					t.Errorf("plan gave exit %d, want the same refusal:\n%s%s", exitCode(t, err), stdout, stderr)
 				}
 				if !maps.Equal(before, tree(t, repository.root)) {
 					t.Error("a refused command changed a file of the repository")
