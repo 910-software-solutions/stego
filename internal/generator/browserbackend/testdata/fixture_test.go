@@ -369,6 +369,9 @@ type fixture struct {
 	// Authz-Revocation-Location that the API answers.
 	hold, held         chan struct{}
 	revocationLocation string
+	// slow, when set, keeps each request for the record slow at the API until it is closed; slowGot gets one value for
+	// each.
+	slow, slowGot chan struct{}
 	// revocationState, when set, is the state of each revocation that the status route of the test API answers to
 	// the session, with 200; when it is empty, the route answers 404, as for a revocation that another user made.
 	// While it is pending, a request with Authz-Revocation-After and wait=0 answers 404, as the read that the API
@@ -394,6 +397,7 @@ func setup(t *testing.T) *fixture {
 		f.requests = append(f.requests, r.Header.Clone())
 		f.paths = append(f.paths, r.URL.RequestURI())
 		status, limitCode := f.status, f.limitCode
+		slow, slowGot := f.slow, f.slowGot
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
 		f.mu.Unlock()
 		if limitCode != "" {
@@ -402,6 +406,13 @@ func setup(t *testing.T) *fixture {
 			w.WriteHeader(429)
 			io.WriteString(w, `{"status":429,"code":"`+limitCode+`"}`)
 			return
+		}
+		if slow != nil && strings.HasSuffix(r.URL.Path, "/records/slow") {
+			slowGot <- struct{}{}
+			select {
+			case <-slow:
+			case <-f.done:
+			}
 		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
 			if revocationState == "" {

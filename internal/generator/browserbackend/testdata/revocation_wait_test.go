@@ -36,7 +36,7 @@ func requireRevocationPending(t *testing.T, w *httptest.ResponseRecorder, state,
 func TestReadsThatWait(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC07-T03 A read that waits for a revocation asks for a wait below the proxy timeout and holds only a slot of its own pool", func(t *testing.T) {
 		f := setup(t)
-		active, _ := login(t, f)
+		active := person(t, f)
 		last := func() http.Header {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -73,7 +73,7 @@ func TestReadsThatWait(t *testing.T) {
 		require(t, waits >= 1 && waits <= MaxWaitingReads && MaxWaitsPerSession == 1, "the waiting requests of the API have no pool of their own")
 		sessions := make([]*http.Cookie, waits)
 		for i := range sessions {
-			sessions[i], _ = login(t, f)
+			sessions[i] = person(t, f)
 		}
 		f.mu.Lock()
 		f.hold, f.held, f.revocationState = make(chan struct{}), make(chan struct{}, waits+2), "pending"
@@ -163,7 +163,7 @@ func TestReadsThatWait(t *testing.T) {
 func TestReadsOfANewObject(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC07-T04 Six concurrent reads of a new object by one session share one wait and answer after the relay, never 404", func(t *testing.T) {
 		f := setup(t)
-		active, _ := login(t, f)
+		active := person(t, f)
 		const reads = 6
 		require(t, MaxReadsPerWait == reads, "the reads of one session for one revocation do not share one slot")
 		// Each read holds a permit of the API while it waits; past its share of the permits the proxy answers 503
@@ -287,9 +287,9 @@ func sendCancellable(t *testing.T, f *fixture, session *http.Cookie, after strin
 func TestWaitingRequestsOfAnAPI(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC07-T05 The requests that wait on one API stay at most half of its permits, and a read past MaxReadsPerWait on one slot gets 503 revocation_pending and is never sent", func(t *testing.T) {
 		f := setup(t)
-		first, _ := login(t, f)
-		second, _ := login(t, f)
-		other, _ := login(t, f)
+		first := person(t, f)
+		second := person(t, f)
+		other := person(t, f)
 		permits, waits := cap(f.backend.main.permits), cap(f.backend.main.waits)
 		limit := max(1, permits/2)
 		// The reads of one session for one revocation share one slot, so they keep a waiting place for each other
@@ -386,7 +386,7 @@ func TestWaitingRequestsOfAnAPI(t *testing.T) {
 		f.mu.Lock()
 		f.hold, f.held = make(chan struct{}), make(chan struct{}, 2*MaxReadsPerWait)
 		f.mu.Unlock()
-		f.backend.main.permits = make(chan struct{}, 2*MaxReadsPerWait+2)
+		f.backend.main.permits, f.backend.main.people = make(chan struct{}, 2*MaxReadsPerWait+2), personShare(2*MaxReadsPerWait+2)
 		f.backend.main.sessions.mu.Lock()
 		f.backend.main.sessions.limit = MaxReadsPerWait + waits
 		f.backend.main.sessions.mu.Unlock()
@@ -417,7 +417,7 @@ func TestWaitingRequestsOfAnAPI(t *testing.T) {
 func TestRevocationStateOfAnotherID(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC07-T06 A request with no slot whose state read answers for another revocation gets 503 revocation_pending unknown and is never sent", func(t *testing.T) {
 		f := setup(t)
-		active, _ := login(t, f)
+		active := person(t, f)
 		f.mu.Lock()
 		f.hold, f.held, f.revocationState = make(chan struct{}), make(chan struct{}, 2), "complete"
 		f.mu.Unlock()

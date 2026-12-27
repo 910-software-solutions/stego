@@ -121,9 +121,9 @@ func newFileAPI(t *testing.T) *fileAPI {
 }
 
 // unread is a body that no refused request may read.
-type unread struct{ t *testing.T }
+type unreadBody struct{ t *testing.T }
 
-func (u unread) Read([]byte) (int, error) {
+func (u unreadBody) Read([]byte) (int, error) {
 	u.t.Error("the body of a refused request was read")
 	return 0, io.EOF
 }
@@ -219,16 +219,16 @@ func TestFiles(t *testing.T) {
 			status int
 			r      *http.Request
 		}{
-			{"no CSRF value", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del(CSRFHeader) })},
-			{"another CSRF value", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set(CSRFHeader, "x") })},
-			{"no origin", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del("Origin") })},
-			{"no session", 401, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del("Cookie") })},
-			{"a token of its own", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Authorization", "Bearer x") })},
-			{"a part of a file", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Content-Range", "bytes 0-99/200") })},
-			{"a coding", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Content-Encoding", "gzip") })},
-			{"no length", 411, request("PUT", "one", unread{t}, -1, nil)},
-			{"over the largest size", 413, request("PUT", "one", unread{t}, 8<<20+1, nil)},
-			{"a download with a body", 400, request("GET", "one", unread{t}, 5, nil)},
+			{"no CSRF value", 403, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Del(CSRFHeader) })},
+			{"another CSRF value", 403, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set(CSRFHeader, "x") })},
+			{"no origin", 403, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Del("Origin") })},
+			{"no session", 401, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Del("Cookie") })},
+			{"a token of its own", 400, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set("Authorization", "Bearer x") })},
+			{"a part of a file", 400, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set("Content-Range", "bytes 0-99/200") })},
+			{"a coding", 400, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set("Content-Encoding", "gzip") })},
+			{"no length", 411, request("PUT", "one", unreadBody{t}, -1, nil)},
+			{"over the largest size", 413, request("PUT", "one", unreadBody{t}, 8<<20+1, nil)},
+			{"a download with a body", 400, request("GET", "one", unreadBody{t}, 5, nil)},
 		} {
 			if w := serve(c.r); w.Code != c.status {
 				t.Errorf("%s answers %d, want %d", c.name, w.Code, c.status)
@@ -318,7 +318,7 @@ func TestFiles(t *testing.T) {
 			h.Set("Idempotency-Key", "key-1")
 		}))
 		require(t, w.Code == 201 && api.received.Load() == size && (*api.headers.Load()).Get("Idempotency-Key") == "key-1", "the command with files did not pass")
-		w = serve(request("POST", "addScans", unread{t}, partsBytes+1, func(h http.Header) { h.Set("Content-Type", parts.FormDataContentType()) }))
+		w = serve(request("POST", "addScans", unreadBody{t}, partsBytes+1, func(h http.Header) { h.Set("Content-Type", parts.FormDataContentType()) }))
 		require(t, w.Code == 413, "a command over the largest size is taken")
 		w = serve(request("POST", "addScans", &zeros{left: 1<<20 + 1}, 1<<20+1, func(h http.Header) { h.Set("Content-Type", "application/json") }))
 		require(t, w.Code == 413, "the JSON form of a command takes more than 1 MiB")
@@ -404,7 +404,7 @@ func TestFiles(t *testing.T) {
 		for range 4 {
 			<-api.started
 		}
-		w := serve(request("PUT", "held", unread{t}, 10, nil))
+		w := serve(request("PUT", "held", unreadBody{t}, 10, nil))
 		require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1", "a fifth transfer of one session is taken")
 		// The last free place goes only to a session that holds none.
 		for _, c := range []struct {
