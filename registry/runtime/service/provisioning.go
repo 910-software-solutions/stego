@@ -387,7 +387,9 @@ var gateUnavailableLog = authz.NewCauseLog(nil)
 // gated serves next only for a request whose verified tenant is an active tenant of the tenant list, after the
 // verifier and before any handler, decision or fill; the two provisioning routes of the main router are exempt,
 // because they are decided on the service-level resource and not on a tenant (ST-SUP-RC27-OC11), and a request that
-// the main router matches to no route gets the answer of the router (ST-SUP-RC27-OC14). It answers any other request with 403 and the code tenant.not_provisioned, also a verified token with no valid tenant claim, 503
+// the main router matches to no route gets the answer of the router (ST-SUP-RC27-OC14). It answers any other request with 403 and
+// the code tenant.not_provisioned, also a verified token with no valid tenant claim and a request that names another
+// tenant than its claim, 503
 // with Retry-After and the code unavailable when the database cannot serve the list now, or 500 when the list cannot
 // be read for another cause, with Cache-Control no-store.
 func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) http.Handler {
@@ -490,24 +492,22 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 // call whose verified tenant is not an active tenant of the tenant list with PERMISSION_DENIED and the code
 // tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). In a service whose tenancy source is membership, a call
 // that does not name one tenant in the metadata key stego-tenant gets INVALID_ARGUMENT with the code tenant.required and
-// a detail that names the key. The transport answers any other error as
+// a detail that names the key; in each other service a call that names another tenant than the one of its claim gets
+// tenant.not_provisioned. The transport answers any other error as
 // UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	if err != nil {
 		return nil, err
 	}
-	if svc.tenants == nil {
-		return verified, nil
-	}
-	admitted, err := svc.tenants.admitRPC(verified)
+	admitted, err := svc.admitRPC(verified)
 	switch {
 	case err == nil:
 		return admitted, nil
 	case errors.Is(err, errTenantRequired):
 		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()
 	case errors.Is(err, errNotProvisioned):
-		return nil, status.Error(codes.PermissionDenied, tenant.ErrNotProvisionedCode)
+		return nil, notProvisionedRPC()
 	case tenant.Unavailable(err):
 		command.LogUnavailable(ctx, gateUnavailableLog, TenantGateAction, "grpc", err)
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
