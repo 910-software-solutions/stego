@@ -3,6 +3,7 @@ package declaration
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -473,6 +474,35 @@ func TestTreeDepth(t *testing.T) {
 		long := change(t, treeSchema, "\tpermission add = edit\n", "\tpermission add = edit\n"+chain.String()+"\tpermission hop60 = owner\n")
 		if faults := treeFaults(t, treeService, long); len(faults) != 1 || !strings.Contains(faults[0].Message, "no max_depth fits this schema") {
 			t.Errorf("want one fault that no max_depth fits, got %+v", faults)
+		}
+	})
+}
+
+func TestTreeRemovalNames(t *testing.T) {
+	t.Run("ST-DECL-INV118-T Q: no effect names the destination of the removal of a tree, and no worker of a service with a tree has the name of its worker", func(t *testing.T) {
+		// The names are those of the runtime library.
+		runtime, err := os.ReadFile("../../registry/runtime/command/tree.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{`TreeRemovalDestination = "` + treeRemovalDestination + `"`, `TreeRemovalWorker = "` + treeRemovalWorker + `"`} {
+			if !strings.Contains(string(runtime), text) {
+				t.Errorf("the runtime library does not hold %s", text)
+			}
+		}
+		effects := []types.Effect{{Destination: treeRemovalDestination, Name: "tree.remove"}}
+		// Also when a component declares the destination.
+		facts := Facts{Destinations: map[string]bool{treeRemovalDestination: true}}
+		if faults := effectFaults("command", "remove-node", "commands[0]", effects, "", facts); len(faults) != 1 || !strings.Contains(faults[0].Message, "only through the delete of their root") {
+			t.Errorf("the effect gives %+v", faults)
+		}
+		service := &types.ServiceDeclaration{Workers: []types.Worker{{Name: treeRemovalWorker}}, Entities: []types.Entity{{Name: "Node"}}}
+		if faults := validateWorkerNames(service); len(faults) != 0 {
+			t.Errorf("a service with no tree gives %+v", faults)
+		}
+		service.Entities[0].Tree = &types.Tree{Parent: "parent_id"}
+		if faults := validateWorkerNames(service); len(faults) != 1 || faults[0].Path != "workers[0].name" || !strings.Contains(faults[0].Message, "give the worker another name") {
+			t.Errorf("a service with a tree gives %+v", faults)
 		}
 	})
 }
