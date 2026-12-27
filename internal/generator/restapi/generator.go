@@ -1710,7 +1710,14 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					itemOps[method] = treeConflictResponse(e, operation, op)
 				}
 			}
-			for path, op := range treeOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed), trees[e.Name].Counts) {
+			operations, item := treeOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed), trees[e.Name].Counts)
+			if name := treeItemSchema(eb); len(item.AllOf) > 0 {
+				if _, taken := spec.Components.Schemas[name]; taken {
+					return gen.File{}, fmt.Errorf("the schema %s of the items of the tree of the collection %s is also the schema of an entity or a request; give one of them another name", name, eb.Name)
+				}
+				spec.Components.Schemas[name] = item
+			}
+			for path, op := range operations {
 				spec.Paths[path] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationHeaders("get", op)}}
 			}
 		}

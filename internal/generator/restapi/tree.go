@@ -318,7 +318,7 @@ func (w *runtimeHandlerWriter) size() {
 // treeOperations gives the OpenAPI operations of a collection with a tree by their path (ST-SUP-RC20-OC68): list is the
 // operation of a list of the collection, whose parameters children and shared take too, and parents are the parameters
 // of the path.
-func treeOperations(c types.Collection, e types.Entity, base, response string, parents, list []openAPIParam, counts bool) map[string]openAPIOperation {
+func treeOperations(c types.Collection, e types.Entity, base, response string, parents, list []openAPIParam, counts bool) (map[string]openAPIOperation, openAPISchema) {
 	out := map[string]openAPIOperation{}
 	name := collectionToPascalCase(c.Name)
 	ref := "#/components/schemas/" + e.Name
@@ -361,7 +361,8 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 		}
 		extra["children"] = count
 	}
-	item := openAPISchema{AllOf: append(slices.Clone(rowParts(row)), openAPISchema{Type: "object", Properties: extra})}
+	// The pages of children and of shared refer to one schema of their item, so a typed client has one type for them.
+	full, item := openAPISchema{AllOf: append(slices.Clone(rowParts(row)), openAPISchema{Type: "object", Properties: extra})}, openAPISchema{Ref: "#/components/schemas/" + treeItemSchema(c)}
 	operation := func(summary, operationID string, params []openAPIParam, description string, schema openAPISchema) openAPIOperation {
 		return openAPIOperation{Summary: summary, OperationID: operationID, Tags: []string{c.Name}, Parameters: params,
 			Responses: map[string]openAPIResponse{"200": {Description: description, Content: jsonContent(schema)}, "404": missing}}
@@ -397,8 +398,14 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 			out[base+"/shared"] = shared
 		}
 	}
-	return out
+	if !slices.Contains(c.Operations, types.OpChildren) && !slices.Contains(c.Operations, types.OpShared) {
+		full = openAPISchema{}
+	}
+	return out, full
 }
+
+// treeItemSchema is the name of the schema of an item of children and of shared: can is of the collection, so it is too.
+func treeItemSchema(c types.Collection) string { return collectionToPascalCase(c.Name) + "TreeItem" }
 
 // treeChildrenMost is the most rows that the count of the children of a row holds, query.MaxChildren of the runtime.
 const treeChildrenMost = 1000

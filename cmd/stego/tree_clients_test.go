@@ -58,8 +58,15 @@ func Level(ctx context.Context, client *sdk.Client) (count, below int, edit bool
 	if err != nil {
 		return
 	}
-	for _, item := range *level.JSON200 {
-		count, edit = count+item.Children.Count, item.Can.Edit
+	// The lists of a tree have one type for their items.
+	shared, err := client.ListSharedNodesWithResponse(ctx, "s", nil)
+	if err != nil {
+		return
+	}
+	for _, items := range [][]sdk.NodesTreeItem{*level.JSON200, *shared.JSON200} {
+		for _, item := range items {
+			count, edit = count+item.Children.Count, item.Can.Edit
+		}
 	}
 	size, err := client.ReadSizeNodesWithResponse(ctx, "s", "r", nil)
 	if err != nil {
@@ -220,10 +227,12 @@ func TestTreeClientSource(t *testing.T) {
 			}
 		}
 		for _, name := range []string{"listTopNodes", "listChildrenNodes"} {
-			text := string(clients.Operations[name])
-			if !strings.Contains(text, `"created_time"`) || !strings.Contains(text, `"updated_time"`) || strings.Contains(text, `"can"`) || strings.Contains(text, `"children"`) {
-				t.Errorf("the operation %s is %s, want the times, no can and no children", name, text)
+			if text := string(clients.Operations[name]); !strings.Contains(text, `"#/components/schemas/NodesTreeItem"`) {
+				t.Errorf("the operation %s is %s, want the items of the tree", name, text)
 			}
+		}
+		if text := string(clients.Models["NodesTreeItem"]); !strings.Contains(text, `"created_time"`) || !strings.Contains(text, `"updated_time"`) || strings.Contains(text, `"can"`) || strings.Contains(text, `"children"`) {
+			t.Errorf("an item of the tree is %s, want the times, no can and no children", text)
 		}
 	})
 
@@ -259,7 +268,7 @@ func TestTreeClientSource(t *testing.T) {
 		without, with := readClients(t, treeClients(t, flat, treeSchema)), readClients(t, treeClients(t, treeClientsService, treeSchema))
 		for what, got := range map[string][]string{
 			"listChildrenNodes listSharedNodes listTopNodes readPathNodes readSizeNodes": added(t, "operation", without.Operations, with.Operations),
-			"": added(t, "model", without.Models, with.Models),
+			"NodesTreeItem": added(t, "model", without.Models, with.Models),
 			"ListChildrenNodes ListSharedNodes ListTopNodes ReadPathNodes ReadSizeNodes":           added(t, "method", without.methods, with.methods),
 			"list-children-nodes list-shared-nodes list-top-nodes read-path-nodes read-size-nodes": added(t, "command", without.commands, with.commands),
 		} {

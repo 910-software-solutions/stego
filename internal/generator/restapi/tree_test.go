@@ -114,6 +114,12 @@ func (o treeOperation) answer(t *testing.T) string {
 	return jsonText(t, o.Responses["200"].Content["application/json"].Schema)
 }
 
+// treeItem gives the schema of the items of children and of shared of a collection as JSON.
+func (d treeDocument) treeItem(t *testing.T, collection string) string {
+	t.Helper()
+	return jsonText(t, d.Components.Schemas[collection+"TreeItem"])
+}
+
 func jsonText(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -364,13 +370,17 @@ func TestTreeOpenAPI(t *testing.T) {
 			{false, "/api/v1/all-nodes", "AllNodes", "", strings.Replace(item, can, "", 1)},
 		} {
 			document := treeDocumentOf(t, treeContext(c.nested))
+			if got := document.treeItem(t, c.name); got != c.item {
+				t.Errorf("an item of %s is\n%s\nwant\n%s", c.name, got, c.item)
+			}
+			ref := `{"$ref":"#/components/schemas/` + c.name + `TreeItem"}`
 			for path, want := range map[string]struct{ id, parameters, answer, statuses string }{
-				"/children":      {"listTop", c.parent + list, page(c.item, next), "200 400 404 503"},
-				"/{id}/children": {"listChildren", c.parent + "path id, " + list, page(c.item, next), "200 400 404 503"},
+				"/children":      {"listTop", c.parent + list, page(ref, next), "200 400 404 503"},
+				"/{id}/children": {"listChildren", c.parent + "path id, " + list, page(ref, next), "200 400 404 503"},
 				"/{id}/path":     {"readPath", c.parent + "path id", page(envelope+"]}", ""), "200 400 404 503"},
 				"/{id}/size": {"readSize", c.parent + "path id", `{"description":"At most 500 rows are counted; more tells that there are more","properties":{"count":{"type":"integer"},"more":{"type":"boolean"}},"required":["count","more"],"type":"object"}`,
 					"200 400 404 503"},
-				"/shared": {"listShared", c.parent + list, page(c.item, next), "200 400 422 503"},
+				"/shared": {"listShared", c.parent + list, page(ref, next), "200 400 422 503"},
 			} {
 				if path == "/children" && c.parent == "" {
 					want.statuses = "200 400 503" // The top level of a collection with no scope names no row that could be missing.
@@ -416,7 +426,7 @@ func TestTreeOpenAPI(t *testing.T) {
 		unproved := treeContext(false)
 		unproved.Entities[1].Tree.CountBy = ""
 		unproved.Inputs = map[string][]byte{"authz/schema.zed": []byte(strings.Replace(treeSchema, "permission view = viewer + edit + space->view + parent->view", "permission view = viewer + edit + space->view", 1))}
-		if got := treeDocumentOf(t, unproved).Paths["/api/v1/all-nodes/children"]["get"].answer(t); strings.Contains(got, `"children"`) || !strings.Contains(got, times) {
+		if got := treeDocumentOf(t, unproved).treeItem(t, "AllNodes"); strings.Contains(got, `"children"`) || !strings.Contains(got, times) {
 			t.Errorf("a tree with no counts answers %s", got)
 		}
 		renamed := treeContext(false)
@@ -425,8 +435,16 @@ func TestTreeOpenAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		renamed.Entities = entities
-		if got := treeDocumentOf(t, renamed).Paths["/api/v1/all-nodes/children"]["get"].answer(t); !strings.Contains(got, `"by":{"description":"The number of them for each form; a value that is not there has none","properties":{"folder":{"type":"integer"},"leaf":{"type":"integer"}}`) {
+		if got := treeDocumentOf(t, renamed).treeItem(t, "AllNodes"); !strings.Contains(got, `"by":{"description":"The number of them for each form; a value that is not there has none","properties":{"folder":{"type":"integer"},"leaf":{"type":"integer"}}`) {
 			t.Errorf("a tree that counts by a renamed field answers %s", got)
+		}
+	})
+	t.Run("ST-SUP-RC20-OC68-T10 An entity with the name of the items of a tree is refused, naming the collection", func(t *testing.T) {
+		ctx := treeContext(false)
+		ctx.Entities = append(ctx.Entities, types.Entity{Name: "AllNodesTreeItem", EntityAuthorization: types.EntityAuthorization{ResourceType: "node", Permissions: map[types.Operation]string{types.OpRead: "view", types.OpList: "view"}}, Fields: []types.Field{{Name: "name", Type: types.FieldTypeString}}})
+		ctx.Collections = append(ctx.Collections, types.Collection{Name: "others", Entity: "AllNodesTreeItem", Operations: []types.Operation{types.OpRead}})
+		if _, _, err := (&Generator{}).Generate(ctx); err == nil || !strings.Contains(err.Error(), "AllNodesTreeItem") || !strings.Contains(err.Error(), "collection all-nodes") {
+			t.Errorf("the document gives one name to two schemas: %v", err)
 		}
 	})
 	t.Run("ST-SUP-RC20-OC69-T07 Each write of a tree answers 409 with the codes of the tree that it can give, in the service and in the document", func(t *testing.T) {
@@ -472,7 +490,11 @@ func TestTreeOpenAPI(t *testing.T) {
 		ctx.Conventions.ResponseFormat = "bare"
 		bare := strings.Replace(item, envelope, `{"allOf":[{"$ref":"#/components/schemas/Node"}`, 1)
 		document := treeDocumentOf(t, ctx)
-		for path, want := range map[string]string{"/children": bare, "/{id}/children": bare, "/shared": bare, "/{id}/path": `{"$ref":"#/components/schemas/Node"}`} {
+		if got := document.treeItem(t, "SpaceNodes"); got != bare {
+			t.Errorf("an item is\n%s\nwant\n%s", got, bare)
+		}
+		const ref = `{"$ref":"#/components/schemas/SpaceNodesTreeItem"}`
+		for path, want := range map[string]string{"/children": ref, "/{id}/children": ref, "/shared": ref, "/{id}/path": `{"$ref":"#/components/schemas/Node"}`} {
 			if got := document.Paths["/api/v1/spaces/{space_id}/nodes"+path]["get"].answer(t); got != `{"items":`+want+`,"type":"array"}` {
 				t.Errorf("%s answers\n%s\nwant an array of\n%s", path, got, want)
 			}
