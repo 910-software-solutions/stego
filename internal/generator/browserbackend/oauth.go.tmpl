@@ -39,7 +39,7 @@ func httpsURL(value string)(*url.URL,error){u,err:=url.Parse(value);if err!=nil|
 func(t *oauthTransport)call(ctx context.Context,method,address string,headers http.Header,body []byte)(client.Response,error){
  u,err:=httpsURL(address);if err!=nil{return client.Response{},err};origin:=u.Scheme+"://"+u.Host
  t.mu.Lock();if t.closed{t.mu.Unlock();return client.Response{},client.ErrNotSent};c:=t.clients[method+origin]
- if c==nil{if len(t.clients)>=8{t.mu.Unlock();return client.Response{},errors.New("OIDC endpoint limit exceeded")};c,err=client.New(client.Options{BaseURL:origin,CAFile:t.ca,Timeout:15*time.Second});if err!=nil{t.mu.Unlock();return client.Response{},client.ErrNotSent};t.clients[method+origin]=c};t.mu.Unlock()
+ if c==nil{if len(t.clients)>=8{t.mu.Unlock();return client.Response{},errors.New("OIDC endpoint limit exceeded")};c,err=client.New(client.Options{BaseURL:origin,CAFile:t.ca,Timeout:15*time.Second,MaxRequests:ProviderRequests});if err!=nil{t.mu.Unlock();return client.Response{},client.ErrNotSent};t.clients[method+origin]=c};t.mu.Unlock()
  return c.Do(ctx,method,u.RequestURI(),headers,body)
 }
 func(t *oauthTransport)RoundTrip(r *http.Request)(*http.Response,error){

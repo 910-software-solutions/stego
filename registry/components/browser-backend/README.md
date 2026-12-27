@@ -293,12 +293,11 @@ of 10,000 sessions.
   first one, as before. The callback of the first one gets 400.
 - A change of the session key keeps the pending logins while the old key stays
   in the key file, as it keeps the sessions.
-- At most 8 callbacks exchange a code at one time in each instance, half of
-  the 16 places that the backend has at the identity provider. The renewals of
-  the sessions use the others, so made-up codes do not sign people out. A
+- At most 8 callbacks exchange a code at one time in each instance. At most 16
+  renewals of sessions have places of their own at the identity provider, so
+  made-up codes do not sign people out, and renewals do not stop a login. A
   callback that finds no place gets 503 with `Retry-After: 1` and keeps the
-  login: load the page again. The renewals can take all 16 places, so a login
-  can find none also when no callback runs.
+  login: load the page again.
 - The backend does not limit how many logins one address starts. A program can
   still send very many requests: limit the rate of `/auth/` for each client
   address at the ingress, which sees the true address.
@@ -321,7 +320,9 @@ second less than the request timeout of the API prefix: the API prefix sends
 `wait=4` when the browser gives no wait or a longer one. At most 4 such
 requests wait at one time for the whole service, shared among the APIs, so
 that they never take the capacity of the other requests, and one session
-waits for at most one revocation at one time. The requests of one session for
+waits for at most one revocation at one time. One person does not take each
+waiting place of an API that has two or more, whatever number of sessions they
+have. The requests of one session for
 one revocation, such as the reads that a page sends at once after a create,
 share one wait, at most 6 of them. A request past these limits is not sent
 with `wait=0` while its revocation is pending, because its read would not show
@@ -357,6 +358,14 @@ session. The body of a POST to `/auth/logout` is at most 4 KB and must come in
 5 seconds; without it, the request gets 400. An embedded asset or document
 gives its place back before its bytes go out. An ingress in front of the
 service must still limit the connections of each address.
+
+One person, in all their sessions together, takes at most three quarters of the
+16 requests that an instance runs at one time, and of the requests of one API
+when it has two or more. So a slow line, a slow API or a program of one person
+does not shut out the others. A request above that gets 503 with
+`Retry-After: 1`, for a write before the backend reads its body. The backend
+knows a person by the subject of the identity token. A busy instance leaves a
+person who comes later fewer places, so run more instances for more users.
 
 Set `logout_scope: identity_provider` to send a confirmed browser form to the
 identity provider's discovered logout endpoint after local sign-out. The default

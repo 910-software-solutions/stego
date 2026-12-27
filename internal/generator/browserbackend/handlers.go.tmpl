@@ -62,6 +62,8 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
  }
  for{
  value,state,changed,err:=b.store.read(waitCtx,id);if err!=nil{return session{},err};if value.Kind!="active"{return session{},errSession}
+ // The request takes the place of its person before it waits for anything.
+ if !takePlace(ctx,value.Subject){return session{},errBusy}
  if state=="refreshing"{if time.Since(changed)>30*time.Second{b.abandonRefresh(ctx,id,nil);return session{},errSession};if err:=wait();err!=nil{return session{},err};continue}
  if state!="active"{return session{},errSession};if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){return value,nil}
  // A renewal that must wait for the provider writes nothing.
@@ -83,6 +85,7 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
 }
 // renew sends the renewal of a session of one person, unless the provider is away.
 func(b *Backend)renew(ctx context.Context,subject,refresh string)(token oauthTokens,err error){
+ give,ok:=b.renewals.Take(subject);if !ok{return token,errNoPlace};defer give()
  ok,turn:=b.away.ask();if !ok{return token,errNotAsked}
  // A panic counts as a provider that is away, so that the next renewal can ask.
  start,outcome:=time.Now(),providerSilent;defer func(){b.away.answer(subject,turn,outcome)}()
@@ -265,6 +268,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  route:=b.apiPrefix(r.URL.Path);if route==nil{route=&b.main}
  prefix,api:=route.prefix,route.upstream
  select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ give:=route.people.Try(value.Subject,1);if give==nil{w.Header().Set("Retry-After","1");failure(w,503);return};defer give()
  // A request that waits takes a slot of its session for its revocation and a slot of the wait pool of its API. The
  // requests of one session for one revocation share one slot, at most MaxReadsPerWait of them, as the service makes
  // one wait of them (decision ST-SUP-Q238 (c)), and the requests that wait on one API are at most half of its permits
@@ -279,7 +283,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
   case !valid:
    // The API refuses the header at once (400), and does not wait.
    headers.Set("Prefer","wait=0")
-  case route.sessions.take(route.waits,id,revocation):
+  case route.sessions.take(route.waits,value.Subject,id,revocation):
    defer route.sessions.give(route.waits,id,revocation)
   default:
    state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation)

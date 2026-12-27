@@ -467,9 +467,9 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	}
 	configuration, _ := json.Marshal(s)
 	data := struct {
-		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage string
+		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage, Runtime string
 		LocalApplication, EmbeddedAssets                                                  bool
-	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), g.LocalApplicationPort != 0, len(s.Assets) != 0}
+	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), path.Dir(gen.TracingRuntimePackage), g.LocalApplicationPort != 0, len(s.Assets) != 0}
 	schemaSQL, err := sources.ReadFile("schema.sql.tmpl")
 	if err != nil {
 		return nil, nil, err
