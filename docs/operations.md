@@ -1133,7 +1133,10 @@ preshared key on their own machine (ST-SUP-RP14-LC15).
    ```
 
 3. Run the migration job. Argo CD runs it at each sync. With plain
-   `kubectl`, delete the finished Job and apply the base again.
+   `kubectl`, delete the finished Job and apply the base again. If your deploy
+   tool skips the job when the [migration identity](migration-identity.md) is
+   the same, make it run the job after each change of a list: the list is a
+   setting, and the identity does not have it.
 
 What to know:
 
