@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"slices"
@@ -59,6 +60,12 @@ func TestAttach(t *testing.T) {
 		held, err := a.SignIns(ctx, now)
 		if err != nil || len(held) != 2 || held[0].ID != first || held[0].Issuer != microsoft || held[1].ID != id || held[1].Issuer != google || !held[0].Works || !held[1].Works {
 			t.Errorf("the sign-ins are %+v, %v", held, err)
+		}
+		// The digest of the sign-in is the one of the ways into a tenant (command.ServeMembers).
+		digest := sha256.Sum256([]byte(google + "\x00g-1"))
+		var same bool
+		if err := e.owner.QueryRow("SELECT sign_in = $1 FROM public.stego_sign_in_changes", digest[:]).Scan(&same); err != nil || !same {
+			t.Errorf("the row has another digest of the sign-in: %v", err)
 		}
 		if n := e.count(t, "stego_sign_in_changes"); n != 1 {
 			t.Errorf("there are %d rows of changes, want 1", n)

@@ -22,6 +22,15 @@ const (
 	MyAccountPath    = "/stego/my-account"
 	AddSignInPath    = MyAccountPath + "/sign-ins"
 	DetachSignInPath = AddSignInPath + "/{signInId}/detach"
+	// The paths of the routes of the members of a tenant (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25). The path value id is the
+	// one that the command runtime reads.
+	InvitationsPath        = "/stego/invitations"
+	WithdrawInvitationPath = InvitationsPath + "/{id}/withdraw"
+	AcceptInvitationPath   = InvitationsPath + "/accept"
+	MembersPath            = "/stego/members"
+	SetMemberRolesPath     = MembersPath + "/roles"
+	RemoveMemberPath       = MembersPath + "/remove"
+	LeaveTenantPath        = MembersPath + "/leave"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -44,7 +53,47 @@ const (
 	MyAccountOperation    = "my-account"
 	AddSignInOperation    = "add-sign-in"
 	DetachSignInOperation = "detach-sign-in"
+	// The operations of the members of a tenant, which only a service that declares tenancy.members has.
+	InviteOperation             = "invite-member"
+	ListInvitationsOperation    = "list-invitations"
+	WithdrawInvitationOperation = "withdraw-invitation"
+	AcceptInvitationOperation   = "accept-invitation"
+	ListMembersOperation        = "list-members"
+	SetMemberRolesOperation     = "set-member-roles"
+	RemoveMemberOperation       = "remove-member"
+	LeaveTenantOperation        = "leave-tenant"
 )
+
+// MemberOperation is one operation of the members of a tenant: its name in the operation-to-permission table, its route
+// and the permission of the service-level resource of the tenant that decides it, or "" for an operation that only the
+// caller's own membership or secret decides. A change of a role is decided on the permission that gives that role too
+// (ST-SUP-RC27-OC24).
+type MemberOperation struct {
+	Name, Method, Path, Permission string
+}
+
+// MemberOperations gives the operations of the members m of a tenant, or none when the declaration states no members
+// (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+func MemberOperations(m *types.TenantMembers) []MemberOperation {
+	if m == nil {
+		return nil
+	}
+	return []MemberOperation{
+		{InviteOperation, "POST", InvitationsPath, m.Permission},
+		{ListInvitationsOperation, "GET", InvitationsPath, m.Permission},
+		{WithdrawInvitationOperation, "POST", WithdrawInvitationPath, m.Permission},
+		{AcceptInvitationOperation, "POST", AcceptInvitationPath, ""},
+		{ListMembersOperation, "GET", MembersPath, m.ViewPermission()},
+		{SetMemberRolesOperation, "POST", SetMemberRolesPath, m.Permission},
+		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
+		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
+	}
+}
+
+// Route gives the route of the operation in a service whose base path is basePath.
+func (o MemberOperation) Route(basePath string) string {
+	return o.Method + " " + strings.TrimSuffix(basePath, "/") + o.Path
+}
 
 // OpenRoute gives the route of the opening of a tenant of a service whose base path is basePath: POST <base
 // path>/stego/my-tenants (ST-SUP-RC27-OC19).

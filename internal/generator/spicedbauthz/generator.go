@@ -326,6 +326,14 @@ func read(ctx gen.Context) (plan, error) {
 		p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.MyAccountOperation, Route: readAccount, Tenant: "account"},
 			tenantPlan{Operation: tenancy.AddSignInOperation, Route: addSignIn, Tenant: "add-sign-in"},
 			tenantPlan{Operation: tenancy.DetachSignInOperation, Route: detachSignIn, Tenant: "detach-sign-in"})
+		// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+		for _, o := range tenancy.MemberOperations(ctx.Tenancy.Members) {
+			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "members"}
+			if o.Permission != "" {
+				plan.ResourceType = provisioning.ResourceType
+			}
+			p.Tenants = append(p.Tenants, plan)
+		}
 	}
 	names := map[string]string{}
 	for _, e := range p.Entities {

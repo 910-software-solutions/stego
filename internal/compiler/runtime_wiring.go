@@ -101,7 +101,9 @@ type runtimeWiringData struct {
 	Tickers, Consumers bool
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
-	Inbox                                                              string
+	Inbox string
+	// Members are the declared roles of the members and the limits of the invitations, or nil (ST-DECL-EN29).
+	Members                                                            *wiredMembers
 	Service, DeclarationVersion, SubjectType, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -272,6 +274,13 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		data.EveryoneMayOpen = everyone
 	}
+	if svc.Tenancy.Members != nil {
+		members, err := wireMembers(svc, in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.Members = members
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	source, err := renderRuntimeWiring(data)
@@ -355,6 +364,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).
 	readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(svc.BasePath)
 	tenantRoutes = append(tenantRoutes, readAccount, addSignIn, detachSignIn)
+	// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+	for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
+	}
 	for _, route := range tenantRoutes {
 		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
 	}

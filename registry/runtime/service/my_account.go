@@ -46,7 +46,8 @@ const (
 	ErrorCodeSignInOld = "account.sign_in_not_recent"
 )
 
-// DefaultSignInAge is the most age of a sign-in that changes the account of its person, when Parts state none.
+// DefaultSignInAge is the most age of a sign-in that changes the account of its person, in a service that declares no
+// members of a tenant.
 const DefaultSignInAge = 15 * time.Minute
 
 // SignInChangedEvent is the event name of the line of a sign-in that a person added to their account or took from it.
@@ -66,12 +67,18 @@ type myAccount struct {
 	free func(ctx context.Context, account string) (bool, error)
 }
 
-func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error) {
-	within := svc.parts.SignInWithin
-	if within == 0 {
-		within = DefaultSignInAge
+// signInDemand is how recent a sign-in must be that changes the account of its person, and the claim that proves it: the
+// demand that the declaration makes for the changes of the members, or else 15 minutes by auth_time.
+func signInDemand(m *MemberRoles) (time.Duration, authn.SignInProof) {
+	if m == nil {
+		return DefaultSignInAge, authn.SignInByAuthTime
 	}
-	recent, err := authn.NewRecentSignIn(within, svc.parts.SignInProof, svc.parts.ProblemType)
+	return m.SignInWithin, m.SignInProof
+}
+
+func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error) {
+	within, proof := signInDemand(svc.parts.Members)
+	recent, err := authn.NewRecentSignIn(within, proof, svc.parts.ProblemType)
 	if err != nil {
 		return nil, err
 	}
