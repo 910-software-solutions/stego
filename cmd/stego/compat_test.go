@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/compiler"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // compatResult is stego compat --json as the test reads it, with no STEGO code.
@@ -605,6 +609,13 @@ func relaxNotes(fields string) string {
 const relaxBaseFields = "[{name: title, type: string, min_length: 1, max_length: 40}, {name: mood, type: enum, values: [calm, busy]}, {name: size, type: string, max_length: 8}, {name: shade, type: enum, optional: true, values: [a, b]}]"
 
 func TestCompatRateLimits(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A base whose declaration holds a setting that this release has no more is read for the warning of the limits too", func(t *testing.T) {
+		base := compiler.BaseSource{Ref: "main", Declaration: []byte(smallServiceDeclaration + "a_setting_of_before: 1\n")}
+		var stderr bytes.Buffer
+		if err := warnRateLimits(compiler.BaseCheck{Released: true}, base, &types.ServiceDeclaration{}, &stderr); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("ST-DECL-INV124-T F: stego compat warns of a head that enforces a limit or lowers one, with no fault", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)

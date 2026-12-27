@@ -1490,5 +1490,10 @@ func TestBaseOfAnEarlierRelease(t *testing.T) {
 		if err != nil || check.HasFaults() {
 			t.Fatalf("the base of an earlier release gave %+v, %v, want no fault", check.Faults, err)
 		}
+		// The check of the API reads the same base.
+		none := func(string, int64) ([]byte, bool, error) { return nil, false, nil }
+		if api, faults, err := ReadBaseAPI(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)}, none); err != nil || api == nil || len(faults) != 0 {
+			t.Fatalf("the API of the base of an earlier release gave %+v, %+v, %v, want an API and no fault", api, faults, err)
+		}
 	})
 }
