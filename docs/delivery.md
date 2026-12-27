@@ -269,6 +269,10 @@ The service uses two kinds of database role:
   `<service>-database` and `<service>-database-relay`. The runtime role is not the owner role and is no member of
   it: the service does not start when it is.
 
+The role migration makes these roles with no login. [Give the database logins their
+passwords](operations.md#give-the-database-logins-their-passwords) tells how the database administrator gives each
+one its password.
+
 So the platform makes two Secrets for the database: `<service>-database` with the keys `url` and `worker-url`,
 and `<service>-database-owner` with the key `url`. The Deployment, the Component secret-files and their
 projections never reference `<service>-database-owner`. `stego apply` refuses a base where they do. The Job

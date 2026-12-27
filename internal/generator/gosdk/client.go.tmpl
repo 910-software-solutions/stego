@@ -36,6 +36,17 @@ func RevocationPending(status int, header http.Header, body []byte) (time.Durati
  return after, true
 }
 
+// ReferenceInUseCode is the problem code of the answer 409 of a delete of a row that other rows refer to. Nothing was
+// deleted, and the same request gives the same answer until what refers to the row is gone.
+const ReferenceInUseCode = "reference.in_use"
+
+// ReferenceInUse tells whether the answer of status and body is the answer 409 reference.in_use.
+func ReferenceInUse(status int, body []byte) bool {
+ if status != http.StatusConflict { return false }
+ var problem struct{ Code string `json:"code"` }
+ return json.Unmarshal(body, &problem) == nil && problem.Code == ReferenceInUseCode
+}
+
 type Options struct { BaseURL,Token,CAFile string; Timeout time.Duration }
 // Client owns a bounded HTTPS transport. Close releases its resources.
 type Client struct {

@@ -25,12 +25,16 @@ import (
 // whether a worker consumes it, so each message stores the staging principal and stager (ST-SUP-RP10-LC16). Effects
 // are the effect names that the declaration states for the destination: a command's Stage refuses every other name
 // (ST-SUP-RP10-LC07), and a worker that states none may stage any name, but on the destination kafka, which needs
-// its names (ST-SUP-RP10-LC36).
+// its names (ST-SUP-RP10-LC36). Private is true for a destination whose messages copy personal values of the row: Stage
+// seals each payload with the key ring at the place of its message and marks the message private, so the payload goes
+// when the message is done and when the row is deleted, and the handler of the destination opens it with OpenPrivate
+// (ST-SUP-RC20-OC34, ST-SUP-RP01-LC41).
 type Destination struct {
 	Name       string
 	MustLand   bool
 	Idempotent bool
 	Consumed   bool
+	Private    bool
 	Effects    []string
 }
 
@@ -353,6 +357,12 @@ func (f *Effects) Stage(ctx context.Context, destination, effect string, entity 
 	}
 	if err := outbox.ValidateMessage(message); err != nil {
 		return err
+	}
+	if d.Private {
+		if message.Payload, err = s.rt.sealPrivate(s.tenant.ID(), id, message.Payload); err != nil {
+			return s.breakWith(internalf("an effect of %s cannot be sealed: %v", s.action, err))
+		}
+		message.Private = true
 	}
 	s.staged = append(s.staged, message)
 	s.effects++

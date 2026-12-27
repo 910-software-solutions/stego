@@ -41,7 +41,19 @@ var architectureViews = []viewSpec{
 }
 
 // collectionVerbs are the operations of a collection in the order of the matrix of the data model.
-var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert"}
+var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert", "activity", "viewers"}
+
+// optionalVerbs are the operations with a column in the matrix only when a collection of the service offers them.
+var optionalVerbs = []string{"activity", "viewers"}
+
+// matrixVerbs gives the columns of the matrix of the model.
+func matrixVerbs(m *ArchitectureModel) []string {
+	return slices.DeleteFunc(slices.Clone(collectionVerbs), func(verb string) bool {
+		return slices.Contains(optionalVerbs, verb) && !slices.ContainsFunc(m.Collections, func(c ArchCollection) bool {
+			return slices.Contains(c.Operations, "operation:"+c.Name+"."+verb)
+		})
+	})
+}
 
 // grantGlyphs gives the mark of each kind of grant path in a cell of the access matrix, with its meaning.
 var grantGlyphs = []struct{ kind, glyph, meaning string }{
@@ -418,16 +430,17 @@ func dataForm(w formWriter, m *ArchitectureModel) {
 		w.end()
 	}
 	w.h3("Operations each collection offers")
+	verbs := matrixVerbs(m)
 	w.raw("<div class=\"scroll\"><table class=\"matrix\" aria-label=\"Operations each collection offers\"><thead><tr>")
 	w.tag("th", " scope=\"col\"", "Collection")
-	for _, v := range collectionVerbs {
+	for _, v := range verbs {
 		w.tag("th", " scope=\"col\"", v)
 	}
 	w.raw("</tr></thead><tbody>")
 	for _, c := range m.Collections {
 		w.raw("<tr" + attr("data-id", c.ID) + ">")
 		w.tag("th", " scope=\"row\"", c.Name+" ("+shortID(c.Entity)+")")
-		for _, v := range collectionVerbs {
+		for _, v := range verbs {
 			op := "operation:" + c.Name + "." + v
 			has := false
 			for _, id := range c.Operations {

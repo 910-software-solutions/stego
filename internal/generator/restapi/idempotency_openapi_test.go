@@ -235,3 +235,29 @@ func TestIdempotencyKeptHeaderDocument(t *testing.T) {
 		// Without the idempotency component, ST-SUP-RC20-OC56-T01 proves the header on the create and the patch.
 	})
 }
+
+func TestErasedAnswerResponse(t *testing.T) {
+	t.Run("ST-SUP-RC30-OC02-T05 The OpenAPI document names the 410 of a closed answer on the create and the patch of an entity with a pii field only", func(t *testing.T) {
+		for _, pii := range []bool{true, false} {
+			for _, component := range []bool{true, false} {
+				ctx := todoIdempotencyContext(types.OpCreate)
+				if !component {
+					ctx.Idempotency, ctx.PeerNamespaces = nil, nil
+				}
+				if pii {
+					ctx.Entities[0].Fields[0].Sensitivity = "pii"
+				}
+				for name, operation := range todoOperations(t, ctx) {
+					writes := name == "POST /api/todo/v1/todos" || name == "PATCH /api/todo/v1/todos/{id}"
+					gone := operation.Responses["410"]
+					if named := strings.Contains(gone.Description, todoProblemBase+"idempotency-answer-erased"); named != (pii && writes) {
+						t.Errorf("pii %t, component %t: the 410 of %s is %q", pii, component, name, gone.Description)
+					}
+					if _, kept := gone.Headers["Idempotency-Kept"]; pii && writes && !kept {
+						t.Errorf("the 410 of %s does not name the header Idempotency-Kept", name)
+					}
+				}
+			}
+		}
+	})
+}

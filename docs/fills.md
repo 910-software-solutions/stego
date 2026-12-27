@@ -352,8 +352,9 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 
 - `public`: an ordinary value.
 - `pii`: a personal value, such as an email. Answers hold it. The change
-  events never hold it, and the audit rows redact it, unless the declaration
-  sets `audit.pii` to `keep`. The runtime writes an audit row for each row of an
+  events never hold it, and the audit rows redact it. This holds with
+  each value of `audit.pii`: `keep` states only that the row itself keeps the
+  field. The runtime writes an audit row for each row of an
   entity with a `pii` field that a fill reads. The idempotency store keeps
   the answers of the commands, and thus such a value, for 24 hours by
   default. Since runtime v0.138.0 it seals each stored answer of a service
@@ -918,7 +919,12 @@ The repository of a child entity is `*command.Repository[<Entity>]`. Its
 `Delete(ctx, from, parent)` and `ListForUpdate(ctx, list, parent, args...)`
 take the loaded row of the parent, which the fill read through its own
 handle, such as `updated` in the create of a transaction above. The
-decisions are those of the table, on the row of the parent. An entity with
+decisions are those of the table, on the row of the parent. When the row is
+under another parent than the one given, `GetForUpdate` and `GetForDelete`
+give `command.ErrNotFound`, as for a row that is not there, so a caller does
+not learn that the ID exists. They decide on the given parent before they read
+the row, so a row that is not there takes this decision too. With no parent
+they give `command.ErrInternal` for each ID. An entity with
 no resource type and no reference also has the repository
 `*command.Repository[<Entity>]`, and each of its methods takes no parent: pass
 none.
@@ -944,10 +950,11 @@ Other errors of the handle:
 |---|---|
 | `command.ErrConflict` | The row changed since the fill read it, or a lock or a unique key failed. The runtime runs the fill again when the command sets `retry_on_conflict`, else the answer is 409. |
 | `command.ErrInvalid` | A value breaks a declared constraint. The answer is 400 `invalid` with the field. |
+| `command.ErrInUse` | A delete of a row that other rows refer to. The answer is 409 `reference.in_use`, and the fill does not run again. |
 | `command.ErrClosed` | The fill uses the handle after it returned, or with no handle. |
 | `command.ErrInternal` | A fault of the fill or of the generated code, such as a loaded value of another transaction. |
 
-After `ErrConflict`, `ErrInvalid` or `ErrInternal`, each later method of the
+After `ErrConflict`, `ErrInvalid`, `ErrInUse` or `ErrInternal`, each later method of the
 handle gives the same error, and the runtime commits nothing.
 
 In one case the runtime runs a fill again also when the command sets no
@@ -1019,6 +1026,57 @@ read `owner` must declare the relationship:
 With no `relationships`, no create writes `owner`, and only a command with
 `relationships_written` can write it. A command cannot write a relation of
 `relationships`, the relation of a reference, or `tenant`.
+
+Give each of these a relation of its own. `stego validate` refuses an entity
+with two relationships, two references, or a relationship and a reference that
+name one relation: a change of one would take away the relationship of the
+other. For two references to one entity, such as `folder_id` and `shelf_id`,
+declare two relations in the schema, and name both in the permissions that
+need them.
+
+Declare the `owner` relationship in the first release of an entity when you
+may at a later time limit its rows to the person who made them. STEGO writes
+the creator of a row only as this SpiceDB relation, at the create. The row in
+the database does not hold its creator. Thus, when a later release adds a
+relationship with `subject_source: caller`, the rows that are there get no
+owner, and no [relate step](schema-changes.md#relate-steps) can give it to
+them. The relationship gives no access until a permission of the schema reads
+`owner`, so you can declare it early and use it later.
+
+`stego validate` and `stego plan` give the warning `permission-ungranted` for
+a permission that nobody can hold: each path of it goes through a relation
+that no part of the declaration writes. The service would start, answer each
+such request with 404 and give empty lists. The warning names the field, the
+relation and the other fields that the same cause denies. It is a warning
+and not a fault: the exit code stays 0, and `--json` holds it too. The check
+reads only the declaration and the schema, and no relationship in SpiceDB.
+Thus ignore the warning when an operator or another service writes the
+relation to SpiceDB.
+
+The correction depends on the entity:
+
+- **A new entity:** declare the relation in `relationships`, such as the
+  `owner` above, or let the permission go through a reference.
+- **An entity that a release serves already:** do not add a relationship with
+  `subject_source: caller`. No row holds its creator, and `stego plan --base`
+  and `stego apply --base` refuse it (ST-GEN-INV33). Give the permission an
+  arm through a relation that the rows can get: `tenant`, the relation of a
+  reference, or a relationship with `subject_source: field`. Declare a
+  [relate step](schema-changes.md#relate-steps) for it, which gives the rows
+  that are there the relation. For example, `tenant->audit` gives the rows to
+  the first administrators of the tenant (see the type `tenant` of the
+  example).
+- **Each entity:** a command can write the relation for one row at a time,
+  with `relationships_written`.
+
+STEGO gives the warning only for an entity whose rows the
+declaration can make: by a create or an upsert of a collection, or by a
+command or a worker with the entity in `writes`. The rows of an entity that
+the service only reads come from outside STEGO, and their relations too. A
+relation of a type that no entity has, such as `service#operator`,
+`tenant#auditor` or `group#member`, gives no warning: only an operator or
+another service can write it. A relation `worker_<name>` of the
+type `tenant` is different: the runtime writes it only for a declared worker.
 
 The relay writes the tuples after the commit, often in less than one second.
 Until then, a write that is decided on the new row gets 404. See [Write a
@@ -1474,13 +1532,16 @@ events carry (runtime v0.176.0, rest-api 4.32.0):
 
 - `fields` names one to 64 fields of the entity, each once. The event of a
   create and of an update holds the fields of the row after the write, and the
-  event of a delete the row before the delete. A field with no value is
-  `null`. A timestamp is an RFC 3339 text in UTC, bytes are base64, and a
+  event of a delete the row before the delete, with `null` for each `pii`
+  field: a consumer finds its copy by the ID and removes it. A field with no
+  value is `null`. A timestamp is an RFC 3339 text in UTC, bytes are base64, and a
   `jsonb` field is its JSON value.
 - A `secret` field cannot be in `fields`.
 - A `pii` field needs a reason in `pii_reasons`, such as `{email: the ledger
   sends each customer a receipt}`. The audit rows of the service redact the
   field, but the event holds it in clear for each consumer of the topic.
+  The outbox of the service holds it in clear too, until the event is
+  delivered. A delete of the row does not empty an event that still waits.
 - `version` is a whole number from 1, and 1 when you leave it out. The event
   gives it as `data_version`.
 

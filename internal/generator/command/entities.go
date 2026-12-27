@@ -526,6 +526,13 @@ func (e *entity) statements(tenantKey string) (selectRow, forUpdate, forDelete, 
 	return
 }
 
+// unchanged gives the statement that counts the rows of the IDs $2 that still have the versions $3 in the tenant $1
+// (ST-SUP-RP07-LC14).
+func (e *entity) unchanged(tenantKey string) string {
+	return fmt.Sprintf("SELECT pg_catalog.count(*) FROM public.%s AS t JOIN ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::bigint[])) AS r(id, version) "+
+		"ON t.\"id\" = r.id::uuid AND t.\"version\" = r.version WHERE t.%s = $1", quote(e.table), quote(tenantKey))
+}
+
 func quote(name string) string { return `"` + name + `"` }
 
 // columns gives the quoted columns of the field in the order that the statements write and Scan reads them: the
@@ -912,6 +919,9 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 		w.f("\tFields: audit.Fields{%s},\n\tPII: true,\n", strings.Join(sensitive, ", "))
 	}
 	w.f("\tSelect: %q,\n", selectRow)
+	if len(sensitive) > 0 {
+		w.f("\tUnchanged: %q,\n", e.unchanged(tenantKey))
+	}
 	w.f("\tScan: func(row command.Scanner) (%s, command.Meta, error) {\n\t\tvar v %s\n\t\tvar m command.Meta\n", e.goName, e.goName)
 	targets := []string{"&v.ID"}
 	for _, f := range e.fields {
@@ -985,7 +995,8 @@ func renderCounter(w *writer, e *entity, f *entityField) {
 }
 
 // renderEventData writes EventData and EventVersion of an entity that declares event fields (ST-SUP-RC32-OC25): each
-// declared field by its declared name, in the order of the list, as the change event holds it (ST-SUP-RP10-LC55).
+// declared field by its declared name, in the order of the list, as the change event holds it (ST-SUP-RP10-LC55). It
+// writes EventPII too when one of them is pii: their declared names, which the event of a delete holds as null.
 func renderEventData(w *writer, e *entity) {
 	ev := e.decl.Events
 	if ev == nil {
@@ -996,8 +1007,12 @@ func renderEventData(w *writer, e *entity) {
 		byName[f.decl.Name] = f
 	}
 	members := make([]string, 0, len(ev.Fields))
+	var pii []string
 	for _, name := range ev.Fields {
 		f := byName[name]
+		if f.sensitivity == "pii" {
+			pii = append(pii, strconv.Quote(name))
+		}
 		value := "v." + f.goName
 		switch {
 		case f.pointer:
@@ -1011,6 +1026,9 @@ func renderEventData(w *writer, e *entity) {
 	}
 	w.f("\t// The change event of each write holds these fields of the row (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)).\n")
 	w.f("\tEventData: func(v %s) map[string]any {\n\t\treturn map[string]any{%s}\n\t},\n\tEventVersion: %d,\n", e.goName, strings.Join(members, ", "), ev.EventVersion())
+	if len(pii) > 0 {
+		w.f("\tEventPII: []string{%s},\n", strings.Join(pii, ", "))
+	}
 }
 
 // renderEntity writes the Go type, the repository declaration and the repository accessor of one entity.
@@ -1062,6 +1080,9 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 	}
 	w.f("\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", selectRow, forUpdate, forDelete)
 	w.f("\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", insert, update, remove)
+	if e.pii {
+		w.f("\tUnchanged: %q,\n", e.unchanged(tenantKey))
+	}
 	// Scan reads the columns of the statements, and Values gives the values of an insert and an update.
 	renderScanValues(w, e, "\t")
 	state := []string{`"id": v.ID`}
