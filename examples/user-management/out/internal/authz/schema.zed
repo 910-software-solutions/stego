@@ -3,9 +3,12 @@ definition user {}
 // The service-level resource that an operator provisions and retires tenants on, whose ID is the service name.
 definition service {
 	relation operator: user
+	relation auditor: user
 	permission provision = operator
 	permission retire = operator
 	permission list_tenants = operator
+	// Who may see who changed a user that is deleted, in each organization of the tenant.
+	permission see_deleted_history = auditor
 }
 
 definition organization {
@@ -24,6 +27,9 @@ definition member {
 	// organization->view written short.
 	permission view = organization->view
 	permission edit = (owner + organization->edit) & organization->view
+	// Who changed a member and who viewed one name other people, so a view of the member is not enough.
+	permission see_history = organization->edit
+	permission see_viewers = organization->edit
 }
 
 definition org_setting {

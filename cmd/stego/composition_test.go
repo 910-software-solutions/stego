@@ -120,7 +120,7 @@ func TestDeclareComposition(t *testing.T) {
 	})
 
 	t.Run("ST-DECL-UC09-R02-T03 event-publisher is accepted as a deprecated alias, with a warning", func(t *testing.T) {
-		project := td02Project(t, td02+"mixins: [event-publisher]\n")
+		project := td02Project(t, td02Owned+"mixins: [event-publisher]\n")
 		document, run := validateJSON(t, project)
 		if run.code != 0 || !document.Accepted || len(document.Faults) != 0 {
 			t.Fatalf("the mixin event-publisher was refused: exit %d\n%s%s", run.code, run.stdout, run.stderr)
@@ -142,7 +142,7 @@ func TestDeclareComposition(t *testing.T) {
 			t.Errorf("the prose of stego validate gives no warning: exit %d\n%s", prose.code, prose.stdout)
 		}
 		// A declaration with no alias gets no warning.
-		if plain, _ := validateJSON(t, td02Project(t, td02)); plain.Warnings == nil || len(plain.Warnings) != 0 {
+		if plain, _ := validateJSON(t, td02Project(t, td02Owned)); plain.Warnings == nil || len(plain.Warnings) != 0 {
 			t.Errorf("want an empty list of warnings for ST-DECL-TD02, got %+v", plain.Warnings)
 		}
 	})

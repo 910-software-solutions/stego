@@ -481,6 +481,11 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 		if err := unmountedLedgers(source.Service); err != nil {
 			return nil, err
 		}
+		// The contexts of a run that only checks leave out parts of the declaration, so a plan that is written is never
+		// made from them: a part that is left out would be missing in the service with no message (ST-STD-TXN-R17).
+		if source.Resolved.CheckOnly {
+			return nil, errors.New("the plan was prepared as a check, which leaves out parts of the declaration; this is a fault of stego, and nothing is written")
+		}
 	}
 	serviceData, svcDecl, reg := source.ServiceData, source.Service, source.Registry
 	existingState, inputSnapshots, moduleData, err := captureProjectInputs(input.ProjectDir, serviceData)

@@ -12,7 +12,9 @@ name: tenancy
 # an IsolationConfig that it refuses with no runtime role, no owner role or no tenant column. isolation.go emits only
 # IsolationTables, IsolationTenantColumn and Isolation over the runtime. Every check and refusal stays;
 # IsolationReport, ErrIsolation and ErrIsolationRole are the runtime's (docs/upgrade.md).
-version: 2.0.0
+# Version 2.0.1 keeps the login of a role: the role migration makes each role with no login and no longer takes away a
+# login that a deployment gave (ST-SUP-RC27-OC04). To switch a login off, use ALTER ROLE ... NOLOGIN.
+version: 2.0.1
 stage: ga
 output_namespace: internal/tenancy
 

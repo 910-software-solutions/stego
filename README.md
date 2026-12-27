@@ -410,7 +410,9 @@ that a collection serves must not have the name `kind` or `href`: checking
 refuses such a field and names the remedy.
 
 The operations of a collection are `create`, `read`, `update`, `delete`,
-`list`, `upsert` and `patch`. An update (`PUT <path>/{id}`) takes the whole
+`list`, `upsert` and `patch`, and `activity` and `viewers`, which show who
+changed and who viewed a row (see [Show who changed and who viewed a
+row](docs/activity.md)). An update (`PUT <path>/{id}`) takes the whole
 row. A patch (`PATCH <path>/{id}`) changes only the fields that
 its body gives, and only the fields that the collection names in
 `patchable`:

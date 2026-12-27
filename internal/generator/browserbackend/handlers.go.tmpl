@@ -24,22 +24,27 @@ import (
 func(b *Backend)login(w http.ResponseWriter,r *http.Request){
  if !b.sameOrigin(r)&&r.Header.Get("Sec-Fetch-Site")!="same-origin"&&r.Header.Get("Sec-Fetch-Site")!="none"{failure(w,403);return}
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil||len(query)>1||len(query["return_to"])>1{failure(w,400);return};for key:=range query{if key!="return_to"{failure(w,400);return}}
- id,err:=randomValue();if err!=nil{failure(w,503);return};state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
- value:=session{Kind:"login",Expires:time.Now().Add(5*time.Minute).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:cookieID(r,SessionCookie)}
- if old:=cookieID(r,LoginCookie);old!=""{if err:=b.store.remove(r.Context(),old);err!=nil{failure(w,503);return}}
- if err:=b.store.create(r.Context(),id,value);err!=nil{failure(w,503);return}
+ state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
+ value:=session{Kind:"login",Expires:time.Now().Add(loginLifetime).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:cookieID(r,SessionCookie)}
+ pending,err:=b.store.startLogin(value);if err!=nil{failure(w,503);return}
  target,err:=url.Parse(b.provider.metadata.Authorization);if err!=nil{failure(w,503);return};values:=target.Query();challenge:=sha256.Sum256([]byte(verifier))
  for key,value:=range map[string]string{"client_id":b.provider.options.ClientID,"redirect_uri":b.origin.String()+"/auth/callback","response_type":"code","scope":b.config.OAuthScope,"state":state,"nonce":nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
- target.RawQuery=values.Encode();setCookie(w,LoginCookie,id,300);http.Redirect(w,r,target.String(),302)
+ target.RawQuery=values.Encode();setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target.String(),302)
 }
 func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if len(values)!=1{failure(w,400);return};switch key{case "code","state","session_state","iss","error","error_description","error_uri":default:failure(w,400);return}}
  if query.Get("error")!=""||query.Get("code")==""||len(query.Get("code"))>4096||query.Get("state")==""||(query.Get("iss")!=""&&query.Get("iss")!=b.provider.options.Issuer){failure(w,400);return}
- id:=cookieID(r,LoginCookie);value,state,_,err:=b.store.read(r.Context(),id)
- if errors.Is(err,errStore){failure(w,503);return};if err!=nil||state!="login"||value.Kind!="login"||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
- value,err=b.store.consumeLogin(r.Context(),id);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return};clearCookie(w,LoginCookie)
+ pending:=cookieValue(r,LoginCookie);id,value,err:=b.store.pendingLogin(r.Context(),pending)
+ if errors.Is(err,errStore){failure(w,503);return};if err!=nil||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
+ // A stranger can send made-up codes. They take at most MaxLoginExchanges places at the provider, so that they cannot
+ // stop the renewals of the sessions. The login is not used yet, so the browser can send the callback again.
+ select{case b.exchanges<-struct{}{}:defer func(){<-b.exchanges}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ err=b.store.claimLogin(r.Context(),pending,id,value);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return}
  token,err:=b.provider.tokens(r.Context(),url.Values{"grant_type":{"authorization_code"},"code":{query.Get("code")},"code_verifier":{value.Verifier},"redirect_uri":{b.origin.String()+"/auth/callback"}})
- if err!=nil{failure(w,502);return}
+ if err!=nil{b.store.releaseLogin(r.Context(),id)}
+ // The code is still good, so the browser can send the callback again. Only a login of a release before is gone now.
+ if errors.Is(err,errNotAsked)&&pending!=id{w.Header().Set("Retry-After","1");failure(w,503);return}
+ clearCookie(w,LoginCookie);if err!=nil{failure(w,502);return}
  published:=false;defer func(){if !published{_ = b.provider.revoke(r.Context(),session{Access:token.Access,Refresh:token.Refresh})}}()
  active,err:=b.provider.accept(r.Context(),token,value.Nonce,b.config.RolesClaim,nil);if err!=nil{failure(w,502);return}
  sessionID,err:=randomValue();if err!=nil{failure(w,503);return};active.CSRF,err=randomValue();if err!=nil{failure(w,503);return}
@@ -59,17 +64,38 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
  value,state,changed,err:=b.store.read(waitCtx,id);if err!=nil{return session{},err};if value.Kind!="active"{return session{},errSession}
  if state=="refreshing"{if time.Since(changed)>30*time.Second{b.abandonRefresh(ctx,id,nil);return session{},errSession};if err:=wait();err!=nil{return session{},err};continue}
  if state!="active"{return session{},errSession};if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){return value,nil}
+ // A renewal that must wait for the provider writes nothing.
+ if b.away.waiting(value.Subject){return session{},errBusy}
  value,err=b.store.claimRefresh(waitCtx,id);if errors.Is(err,errBusy){if err:=wait();err!=nil{return session{},err};continue};if err!=nil{return session{},err}
  // A previous caller can finish between read and claim. Do not rotate twice.
  if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){if err:=b.store.finishRefresh(ctx,id,value);err!=nil{b.abandonRefresh(ctx,id,nil);return session{},err};return value,nil}
  if value.Refresh==""{b.abandonRefresh(ctx,id,nil);return session{},errSession}
- token,err:=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{value.Refresh}})
+ token,err:=b.renew(ctx,value.Subject,value.Refresh)
+ // The provider did not take the request, so the refresh token is still good: the session stays, and the browser asks
+ // again (ST-SUP-RC02-OC64). After a lost answer the token can be used, so the session ends.
+ if errors.Is(err,errNotAsked){if err:=b.store.releaseRefresh(ctx,id);err!=nil{return session{},err};return session{},errBusy}
  if err!=nil{b.abandonRefresh(ctx,id,nil);return session{},errSession}
  updated,err:=b.provider.accept(ctx,token,"",b.config.RolesClaim,&value)
  if err!=nil{b.abandonRefresh(ctx,id,&session{Access:token.Access,Refresh:token.Refresh});return session{},errSession}
  if err:=b.store.finishRefresh(ctx,id,updated);err!=nil{b.abandonRefresh(ctx,id,&updated);return session{},errSession}
  return updated,nil
  }
+}
+// renew sends the renewal of a session of one person, unless the provider is away.
+func(b *Backend)renew(ctx context.Context,subject,refresh string)(token oauthTokens,err error){
+ ok,turn:=b.away.ask();if !ok{return token,errNotAsked}
+ // A panic counts as a provider that is away, so that the next renewal can ask.
+ start,outcome:=time.Now(),providerSilent;defer func(){b.away.answer(subject,turn,outcome)}()
+ token,err=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{refresh}})
+ // One person must not hold back the renewals of the others, so only a renewal that waited for providerPause does that.
+ quick:=time.Since(start)<providerPause
+ switch{
+ case !errors.Is(err,errNotAsked)&&!errors.Is(err,errLost):outcome=providerAnswered
+ // A full backend and a caller that left at once tell nothing about the provider.
+ case errors.Is(err,errNoPlace)||(quick&&errors.Is(ctx.Err(),context.Canceled)):outcome=providerUnknown
+ case quick:outcome=providerFailed
+ }
+ return token,err
 }
 // A cancelled request must not retain a refresh claim or an unpublished token.
 func(b *Backend)abandonRefresh(ctx context.Context,id string,value *session){
@@ -97,7 +123,7 @@ func(b *Backend)confirmLogout(w http.ResponseWriter,r *http.Request){
  w.Header().Set("Content-Type","text/html; charset=utf-8");_ = logoutPage.Execute(w,struct{CSRF string;Provider bool}{csrf,b.logoutTarget!=""})
 }
 func logoutForm(r *http.Request)(string,bool,error){
- data,err:=io.ReadAll(io.LimitReader(r.Body,4097));if err!=nil||len(data)>4096{return "",false,errSession}
+ data,err:=io.ReadAll(io.LimitReader(r.Body,maxLogoutForm+1));if err!=nil||len(data)>maxLogoutForm{return "",false,errSession}
  if len(r.Header.Values("Content-Type"))>1{return "",false,errSession}
  media:="";if raw:=r.Header.Get("Content-Type");raw!=""{media,_,err=mime.ParseMediaType(raw);if err!=nil{return "",false,errSession}}
  if media==""||media=="application/json"{if len(data)!=0{return "",false,errSession};return "",false,nil}

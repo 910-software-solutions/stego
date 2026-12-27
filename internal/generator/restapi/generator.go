@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -665,6 +666,20 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
+	// InUse: a delete of a row that other rows refer to (ST-SUP-RC20-OC72). The code is the one of the command runtime,
+	// so a client reads one code for a collection and for a command.
+	fmt.Fprintf(&buf, "// InUse returns the 409 ServiceError of a delete of a row that other rows refer to. It names only the entity of\n")
+	fmt.Fprintf(&buf, "// the row, since the caller may not see the other rows.\n")
+	fmt.Fprintf(&buf, "func InUse(entityKind string) *ServiceError {\n")
+	fmt.Fprintf(&buf, "\treturn &ServiceError{\n")
+	emitErrorTypeField(&buf, errorTypeBase, "reference-in-use")
+	fmt.Fprintf(&buf, "\t\tTitle:  \"Conflict\",\n")
+	fmt.Fprintf(&buf, "\t\tStatus: http.StatusConflict,\n")
+	fmt.Fprintf(&buf, "\t\tDetail: \"the \" + entityKind + \" was not deleted: something still refers to it\",\n")
+	fmt.Fprintf(&buf, "\t\tCode:   %q,\n", inUseCode)
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+
 	// Validation
 	fmt.Fprintf(&buf, "// Validation returns a 400 ServiceError with per-field validation details.\n")
 	fmt.Fprintf(&buf, "func Validation(errors []ValidationError) *ServiceError {\n")
@@ -829,6 +844,26 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 		Path:    path.Join(ns, "errors.go"),
 		Content: formatted,
 	}, nil
+}
+
+// inUseCode is the problem code of a delete of a row that other rows refer to, which the command runtime gives
+// (command.ErrorCodeInUse).
+const inUseCode = "reference.in_use"
+
+// inUseDescription is the part of the description of a 409 that tells of inUseCode.
+const inUseDescription = "With the problem code " + inUseCode + ": something still refers to the row, so nothing was deleted; remove what refers to it first"
+
+// referredEntities gives the entities that a reference of an entity names, whose rows a delete may find in use.
+func referredEntities(entities []types.Entity) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range entities {
+		for _, f := range e.Fields {
+			if f.Type == types.FieldTypeRef {
+				out[f.To] = true
+			}
+		}
+	}
+	return out
 }
 
 // emitErrorTypeField writes the Type field for a ServiceError constructor.
@@ -1257,11 +1292,12 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
 	}
+	referred := referredEntities(entities)
 
 	spec := openAPISpec{
 		OpenAPI: "3.0.3",
@@ -1621,6 +1657,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"204": {Description: "Deleted"},
 					},
 				}
+				if referred[eb.Entity] {
+					itemOps["delete"].Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription +
+						". With another code, the row changed during the request"}
+				}
 			case types.OpUpsert:
 				responseSchema := openAPISchema{Ref: ref}
 				if responseFormat == "envelope" {
@@ -1719,6 +1759,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"404": {Description: "Not found"},
 					},
 				}
+			case types.OpActivity, types.OpViewers:
+				feed := revocationHeaders("get", feedOperation(eb, op, tag, collPascal, parentParams))
+				spec.Paths[itemPath+"/"+string(op)] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": feed}}
 			}
 		}
 
@@ -1729,10 +1772,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			itemOps[method] = revocationHeaders(method, op)
 		}
 		if op, ok := collectionOps["post"]; ok {
-			collectionOps["post"] = keys.apply(op, types.OpCreate)
+			collectionOps["post"] = erasable(keys.apply(op, types.OpCreate), entities, []string{eb.Entity}, errorTypeBase)
 		}
 		if op, ok := itemOps["patch"]; ok {
-			itemOps["patch"] = keys.apply(op, types.OpPatch)
+			itemOps["patch"] = erasable(keys.apply(op, types.OpPatch), entities, []string{eb.Entity}, errorTypeBase)
 		}
 		if len(collectionOps) > 0 {
 			spec.Paths[collectionPath] = openAPIPathItem{Operations: collectionOps}
@@ -3504,6 +3547,36 @@ func optionalKey(op openAPIOperation) openAPIOperation {
 		responses["400"] = openAPIResponse{Description: "Bad request: the body or the Idempotency-Key header is not valid"}
 	}
 	responses["422"] = openAPIResponse{Description: "The Idempotency-Key was used with another request"}
+	op.Responses = responses
+	return withKeptHeader(op)
+}
+
+// erasedType is the problem type URI of a stored answer that a delete closed, under the problem base of the service.
+func erasedType(base string) string {
+	if base == "" {
+		return "about:blank"
+	}
+	return base + "idempotency-answer-erased"
+}
+
+// erasable adds the 410 of a closed answer to an operation that keeps the Idempotency-Key, when its answer can hold a
+// row of an entity with a pii field: a delete of the row, or an update that empties such a field, closes the stored
+// answer (ST-SUP-RP07-LC14, ST-SUP-RC30-OC02).
+func erasable(op openAPIOperation, entities []types.Entity, names []string, base string) openAPIOperation {
+	if !command.ReadsPII(entities, names) {
+		return op
+	}
+	gone := op.Responses["410"]
+	text := "Problem " + erasedType(base) + ": the first request with this key ran, and its answer is no longer kept, because the row was deleted or changed since; the request does not run again"
+	if gone.Description != "" {
+		text = gone.Description + "; " + text
+	}
+	gone.Description = text
+	responses := make(map[string]openAPIResponse, len(op.Responses)+1)
+	for code, response := range op.Responses {
+		responses[code] = response
+	}
+	responses["410"] = gone
 	op.Responses = responses
 	return withKeptHeader(op)
 }

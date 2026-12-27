@@ -57,6 +57,10 @@ const (
 	OpList   Operation = "list"
 	OpUpsert Operation = "upsert"
 	OpPatch  Operation = "patch"
+	// OpActivity serves who created, changed and deleted a row, and OpViewers who viewed it and when they last did
+	// (ST-DECL-EN04, ST-SUP-RC20-OC70).
+	OpActivity Operation = "activity"
+	OpViewers  Operation = "viewers"
 )
 
 // ValidOperations is the set of all valid Operation values.
@@ -68,11 +72,18 @@ var ValidOperations = map[Operation]bool{
 	OpList:   true,
 	OpUpsert: true,
 	OpPatch:  true,
+
+	OpActivity: true,
+	OpViewers:  true,
 }
 
 // Field represents a single field within an entity definition.
 type Field struct {
-	Name            string    `yaml:"name"`
+	Name string `yaml:"name"`
+	// ID is the permanent ID of the field as the author wrote it, or empty when it is the name. Reading puts the ID in
+	// Name, and in Label the written name when it is another (ST-DECL-EN03, ST-DECL-INV125).
+	ID              string    `yaml:"id,omitempty" json:"-"`
+	Label           string    `yaml:"-" json:"-"`
 	Type            FieldType `yaml:"type"`
 	MinLength       *int      `yaml:"min_length,omitempty"`
 	MaxLength       *int      `yaml:"max_length,omitempty"`
@@ -276,7 +287,11 @@ func (f Field) ColumnName() string {
 
 // Entity represents a domain entity with its fields.
 type Entity struct {
-	Name             string              `yaml:"name"`
+	Name string `yaml:"name"`
+	// ID is the permanent ID of the entity as the author wrote it, or empty when it is the name. Reading puts the ID
+	// in Name, and in Label the written name when it is another (ST-DECL-EN02, ST-DECL-INV125).
+	ID               string              `yaml:"id,omitempty" json:"-"`
+	Label            string              `yaml:"-" json:"-"`
 	Fields           []Field             `yaml:"fields"`
 	Versioned        bool                `yaml:"versioned,omitempty"`
 	GenerationFields []string            `yaml:"generation_fields,omitempty"`
@@ -304,6 +319,9 @@ type Entity struct {
 	// Events are the fields that each change event of the entity carries, or nil for an event with no field value
 	// (ST-DECL-EN02, ST-DECL-INV105, decision ST-SUP-Q184 (c)).
 	Events *EntityEvents `yaml:"events,omitempty" json:"Events,omitempty"`
+	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
+	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
+	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`
 }
 
 // Convention captures the archetype's conventions.
@@ -555,8 +573,12 @@ type ServiceDeclaration struct {
 	ComponentNamespaces map[string]string `yaml:"component_namespaces,omitempty"`
 	Kind                string            `yaml:"kind"`
 	Name                string            `yaml:"name"`
-	Archetype           string            `yaml:"archetype"`
-	Language            string            `yaml:"language"`
+	// ID is the permanent ID of the service when the author states one, and Label the name that the author wrote when
+	// it is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID        string `yaml:"id,omitempty" json:"-"`
+	Label     string `yaml:"-" json:"-"`
+	Archetype string `yaml:"archetype"`
+	Language  string `yaml:"language"`
 	// DeclarationVersion is the declaration version the file is written in (ST-DECL-EN01, Declaration version). A
 	// declaration that states none is at version 1, the version of every declaration before the field
 	// (ST-GEN-UC10, ST-GEN-Q56).
@@ -607,6 +629,13 @@ type ServiceDeclaration struct {
 	// Delivery stanza, ST-DLV-Q12 (A)). It has no field for a cluster, a namespace, an overlay, a pipeline
 	// reference or a signer, so the strict decoder refuses each of them with its path.
 	Delivery *Delivery `yaml:"delivery,omitempty"`
+	// IdentityFaults are the faults of the ids and the names that reading found (ST-DECL-INV126); checking gives them.
+	IdentityFaults []IdentityFault `yaml:"-" json:"-"`
+}
+
+// Serves tells whether a collection of the declaration serves the operation.
+func (s *ServiceDeclaration) Serves(operation Operation) bool {
+	return slices.ContainsFunc(s.Collections, func(c Collection) bool { return slices.Contains(c.Operations, operation) })
 }
 
 // Delivery is the delivery stanza of a declaration. Without CI, apply writes no CI file; without ArgoCD, it writes
@@ -683,6 +712,7 @@ func (sd *ServiceDeclaration) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	*sd = ServiceDeclaration(raw)
+	sd.identify()
 	sd.splitDropped()
 	return nil
 }
@@ -753,8 +783,10 @@ func inOrder[T any](live, dropped []T, order []string, name func(T) string) []T 
 }
 
 // MarshalYAML implements custom YAML marshaling for ServiceDeclaration.
-// It serializes Collections as an ordered map under the `collections:` key.
+// It serializes Collections as an ordered map under the `collections:` key, and each entity and field by the name that
+// the author wrote, with its id.
 func (sd ServiceDeclaration) MarshalYAML() (any, error) {
+	sd = sd.asWritten()
 	// Build an ordered map for collections.
 	collMap := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for _, c := range sd.AllCollections() {
@@ -786,6 +818,9 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 
 	addField("kind", sd.Kind)
 	addField("name", sd.Name)
+	if sd.ID != "" {
+		addField("id", sd.ID)
+	}
 	addField("archetype", sd.Archetype)
 	addField("language", sd.Language)
 	if sd.DeclarationVersion != "" {
