@@ -1213,7 +1213,90 @@ func (s *state) decideReference(ctx context.Context, ref reference, p rowRef) er
 	return s.decideWrite(ctx, p.resourceType, p.entity, p.id, p.token)
 }
 
-// decideParents decides, for a locked read, a list, an update or a delete of a child, on each row that each of
+// checkParents refuses, before a locked read of a child reads its row, parents that fit no row at all: none, one of
+// another transaction, one of an entity that no reference names, and one given twice. The refusal is an internal error
+// and depends only on what the fill gave, so it is the same whether the row exists or not. Each row of a child refers
+// to at least one parent (ST-DECL-INV85), so a call with none fits no row.
+func (r *Repository[T]) checkParents(parents []Ref) error {
+	s, e := r.st, r.entity
+	parents = nonNil(parents)
+	if len(parents) == 0 {
+		return s.breakWith(internalf("the locked read of %s needs the loaded value of each row that the row refers to", e.spec.Name))
+	}
+	for i, p := range parents {
+		pr := refOf(p)
+		if pr.st != s {
+			return s.breakWith(internalf("a parent of the locked read of %s is a loaded value of another transaction", e.spec.Name))
+		}
+		if !slices.ContainsFunc(e.spec.Parent, func(ref Reference[T]) bool { return ref.Entity == pr.entity && ref.ResourceType == pr.resourceType }) {
+			return s.breakWith(internalf("the locked read of %s takes a parent of %s, which no reference of it names", e.spec.Name, pr.entity))
+		}
+		if slices.ContainsFunc(parents[:i], func(q Ref) bool { o := refOf(q); return o.entity == pr.entity && o.id == pr.id }) {
+			return s.breakWith(internalf("the locked read of %s takes the same parent twice", e.spec.Name))
+		}
+	}
+	return nil
+}
+
+// parentDecision names one decision on a parent of a locked read: the referenced row and the permission of the
+// reference.
+type parentDecision struct{ entity, resourceType, id, permission string }
+
+// decideGiven decides, before a locked read of a child reads its row, each of parents with the permission of each
+// reference that names its entity, once for each permission (decideReference), and gives the answers. It reads nothing
+// of the row, so a row under these parents, a row under another parent and a missing row take the same decisions, and
+// a deny or a provider that fails gives the same error for each (ST-SUP-RP10-LC05). A parent on which every decision
+// is a deny ends the read, because it fits no row that the caller may act on.
+func (r *Repository[T]) decideGiven(ctx context.Context, parents []Ref) (map[parentDecision]bool, error) {
+	decided := map[parentDecision]bool{}
+	for _, p := range nonNil(parents) {
+		pr := refOf(p)
+		allowed := false
+		var denied error
+		for _, ref := range r.entity.spec.Parent {
+			key := parentDecision{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}
+			if _, done := decided[key]; done || ref.Entity != pr.entity || ref.ResourceType != pr.resourceType {
+				continue
+			}
+			err := r.st.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}, pr)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+			decided[key] = err == nil
+			if err == nil {
+				allowed = true
+			} else {
+				denied = err
+			}
+		}
+		if !allowed {
+			return nil, denied
+		}
+	}
+	return decided, nil
+}
+
+// under tells whether parents are exactly the rows that value, a row of a child, refers to, each allowed in decided
+// with the permission of its reference.
+func (r *Repository[T]) under(value T, parents []Ref, decided map[parentDecision]bool) bool {
+	refs := r.entity.references(value)
+	for _, ref := range refs {
+		if !decided[parentDecision{entity: ref.entity, resourceType: ref.resourceType, id: ref.id, permission: ref.permission}] {
+			return false
+		}
+	}
+	for _, p := range nonNil(parents) {
+		pr := refOf(p)
+		if !slices.ContainsFunc(refs, func(ref reference) bool {
+			return pr.entity == ref.entity && pr.id == ref.id && pr.resourceType == ref.resourceType
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// decideParents decides, for a locked list, an update or a delete of a child, on each row that each of
 // values refers to, as a create does (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17): parents must hold the loaded value of each
 // such row, and nothing else. Each row and permission is decided once. An entity that is not a child takes no
 // parent. A deny is not found.
@@ -2151,6 +2234,16 @@ func (r *Repository[T]) GetForDelete(ctx context.Context, id string, parent ...R
 
 func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, parents []Ref) (Loaded[T], error) {
 	s, e := r.st, r.entity
+	var decided map[parentDecision]bool
+	if lock != lockNone && r.isChild() {
+		if err := r.checkParents(parents); err != nil {
+			return nil, err
+		}
+		var err error
+		if decided, err = r.decideGiven(ctx, parents); err != nil {
+			return nil, err
+		}
+	}
 	var value T
 	var meta Meta
 	err := sql.ErrNoRows
@@ -2180,7 +2273,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		return nil, err
 	}
 	if lock == lockNone {
-		// A locked read of a child decides on its loaded parents (decideParents below).
+		// A locked read of a child decided on its loaded parents (decideGiven above).
 		if err := r.decideChildRead(ctx, &value, id); err != nil {
 			return nil, err
 		}
@@ -2189,14 +2282,20 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		if err := s.checkCommandOn(ctx, e.spec.ResourceType, e.spec.Name, meta.ID, meta.Token); err != nil {
 			return nil, err
 		}
-		if err := r.decideParents(ctx, "locked read", parents, value); err != nil {
-			return nil, err
+		// A child row under another parent than the fill gave is a row that no decision covers. Any other answer than
+		// that of a missing row would tell a caller of the given parent that the ID exists (ST-SUP-RP10-LC05,
+		// ST-SUP-RP10-LC23).
+		if r.isChild() && !r.under(value, parents, decided) {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, e.spec.Name)
+		}
+		if !r.isChild() && len(nonNil(parents)) > 0 {
+			return nil, s.breakWith(internalf("the locked read of %s takes no parent: it is not a child entity", e.spec.Name))
 		}
 		statement := e.statements().forUpdate
 		if lock == lockDelete {
 			statement = e.statements().forDelete
 		}
-		decided := value
+		before := value
 		value, meta, err = lockOne(ctx, s, e, statement, id, meta)
 		if err != nil {
 			return nil, err
@@ -2204,7 +2303,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		// A child has no authorization token that tells of a change, and its decision is on the rows that it referred to
 		// before the lock. A row that another transaction moved in between has a parent that no one decided on, so
 		// the fill gets no row but a conflict (ST-SUP-RP10-LC05); a run again reads the row as it is now.
-		if r.isChild() && !slices.Equal(e.references(decided), e.references(value)) {
+		if r.isChild() && !slices.Equal(e.references(before), e.references(value)) {
 			if s.conflict == nil {
 				s.conflict = &conflictError{text: "a row of " + e.spec.Name + " moved to another parent before its lock"}
 			}
