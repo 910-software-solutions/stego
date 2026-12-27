@@ -1,7 +1,8 @@
 package {{.Package}}
 
 import (
- "bytes"
+ "bytes"{{if .Uploads}}
+ "context"{{end}}
  "encoding/json"
  "io"
  "mime"
@@ -11,7 +12,8 @@ import (
  "regexp"
  "slices"
  "strconv"
- "strings"
+ "strings"{{if .Uploads}}
+ "sync/atomic"{{end}}
  "time"
  "{{.Runtime}}/files"
  "{{.Runtime}}/httpclient"
@@ -104,21 +106,35 @@ func(f *fileRoute)begin(w http.ResponseWriter,r *http.Request)(io.Reader,bool){
 // The checks of the session, the CSRF value, the length and the wait of the request are done before.
 func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,route *apiRoute,file *fileRoute,headers http.Header,session string){
  {{if .Uploads}}if !file.uploads(r,headers){failure(w,400);return}
- {{end}}release:=b.transfers.Try(session,1)
- if release==nil{w.Header().Set("Retry-After","1");failure(w,503);return}
- defer release()
- size:=max(r.ContentLength,0);limit:=size
+ {{end}}size:=max(r.ContentLength,0);limit:=size
  if file.Method==http.MethodGet{limit=file.Bytes}
+ {{if .Uploads}}// A long transfer has places of its own, so that slow ones leave the others to the other files. The size of a
+ // download is known with its answer, so it takes an ordinary place first.
+ places:=b.transfers;long:=size>longBytes
+ if long{places=b.longTransfers}
+ release:=places.Try(session,1){{else}}release:=b.transfers.Try(session,1){{end}}
+ if release==nil{w.Header().Set("Retry-After","1");failure(w,503);return}
+ defer {{if .Uploads}}func(){release()}(){{else}}release(){{end}}
  files.Extend(w,limit){{if .Uploads}}
- // A file of more than 100 MiB can take hours, so its time counts for each 8 MiB.
- long:=limit>files.LargeBytes
- if long&&body!=nil{body=files.Steady(w,body)}{{end}}
+ // A file of more than 100 MiB can take hours, so its time counts for each 8 MiB, and it ends with the session, such as
+ // at a sign-out, as it ends at the API when the permission goes.
+ ctx,cancel:=context.WithCancel(r.Context());defer cancel()
+ var ended atomic.Bool
+ watch:=func()func(){
+  _,stop:=files.Watch(ctx,func(){
+   ended.Store(true);cancel();c:=http.NewResponseController(w);_ = c.SetReadDeadline(time.Now())
+   if file.Method==http.MethodGet{_ = c.SetWriteDeadline(time.Now())}
+  },sessionEvery,func(ctx context.Context)error{_,_,_,err:=b.store.read(ctx,session);return err})
+  return stop
+ }
+ if long{defer watch()();if body!=nil{body=files.Steady(w,body)}}{{end}}
  // With Expect the API answers a request that it refuses before a byte of the body, and does not wait for the rest of a
  // small one, so a refused transfer keeps no place. The client sends the body at once.
  if body!=nil{headers.Set("Expect","100-continue")}
  // The answer header can come 30 seconds after the last byte of the request (newFileClient).
- answer,err:=route.files.Transfer(r.Context(),httpclient.Transfer{Method:r.Method,Path:r.URL.RequestURI(),Header:headers,Body:body,Size:size,Limit:files.TransferTime(limit)+30*time.Second})
- if err!=nil{failure(w,502);return}
+ answer,err:=route.files.Transfer({{if .Uploads}}ctx{{else}}r.Context(){{end}},httpclient.Transfer{Method:r.Method,Path:r.URL.RequestURI(),Header:headers,Body:body,Size:size,Limit:files.TransferTime(limit)+30*time.Second})
+ {{if .Uploads}}if ended.Load(){if err==nil{answer.Body.Close()};failure(w,401);return}
+ {{end}}if err!=nil{failure(w,502);return}
  defer answer.Body.Close()
  bytes:=file.Method==http.MethodGet&&answer.StatusCode==http.StatusOK{{if .Uploads}}
  part:=file.Method==http.MethodGet&&file.Uploads!=""&&answer.StatusCode==http.StatusPartialContent
@@ -139,6 +155,12 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
   if !contentRange.MatchString(answer.Header.Get("Content-Range")){failure(w,502);return}
   w.Header().Set("Content-Range",answer.Header.Get("Content-Range"))
  }
+ if long=answer.Length>longBytes;long{
+  other:=b.longTransfers.Try(session,1)
+  if other==nil{w.Header().Del("Content-Range");w.Header().Set("Retry-After","1");failure(w,503);return}
+  release();release=other
+  defer watch()()
+ }else{files.Extend(w,answer.Length)}
  if file.Uploads!=""{w.Header().Set("Accept-Ranges","bytes")}{{end}}
  forwardAnswer(w,answer.Header)
  w.Header().Set("Content-Disposition",answer.Header.Get("Content-Disposition"))
@@ -153,6 +175,10 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  {{if .Uploads}}if long{_,_=io.CopyN(w,files.Steady(w,answer.Body),answer.Length);return}
  {{end}}_,_=io.CopyN(w,answer.Body,answer.Length)
 }{{if .Uploads}}
+
+// longBytes is the size above which a transfer is a long one, and sessionEvery the time after which one looks for its
+// session again. A test sets other ones.
+var longBytes,sessionEvery=int64(files.LargeBytes),files.DecideEvery
 
 // uploadLocation is the only form of the address of an upload that the backend gives to the browser: a path relative to
 // that of the file, with the name of the field before it.
