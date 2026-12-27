@@ -626,8 +626,11 @@ stops at that pod, and the pods before go on. There are three answers:
   at the new provider, who can be somebody else.
 
 A pod records an issuer only when each other step of its start passed. So a
-new issuer that does not answer, or SpiceDB that is down, changes nothing, and
-the issuer before still starts. `jwt-auth` does not ask the provider for its
+new issuer that does not answer, or SpiceDB that is down, records nothing, and
+the issuer before still starts. With `STEGO_AUTHN_REPLACES` and a list of
+operators or openers, the migration job ran before that pod and gave their
+grants to the people of the new issuer. Set the issuer back and run the
+migration job again, so that the operators get their grants back. `jwt-auth` does not ask the provider for its
 issuer. When a first install with a wrong issuer started, nobody could sign
 in yet: set the right issuer, with `STEGO_AUTHN_REPLACES` set to the wrong
 one for one release.
