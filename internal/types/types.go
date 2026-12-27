@@ -314,6 +314,9 @@ type Entity struct {
 	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
 	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
 	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`
+	// ViewersAfterErasure is the permission of the same resource type that a caller needs to read who viewed a row
+	// among the persons who were erased since, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
+	ViewersAfterErasure string `yaml:"viewers_after_erasure,omitempty" json:"ViewersAfterErasure,omitempty"`
 }
 
 // Convention captures the archetype's conventions.

@@ -331,8 +331,8 @@ func (d *deriver) access() error {
 		entities[e.Name] = i
 	}
 	first := types.FirstCollections(svc.Collections)
-	// afterDelete names, by the check of an operation activity, the permission of the activity of a deleted row
-	// (ST-SUP-RC20-OC70).
+	// afterDelete names, by the check of an operation activity or viewers, the permission of the activity of a deleted
+	// row or of the erased viewers (ST-SUP-RC20-OC70).
 	afterDelete := map[string]string{}
 	for _, c := range svc.Collections {
 		i, ok := entities[c.Entity]
@@ -358,6 +358,8 @@ func (d *deriver) access() error {
 			check.Ancestors = ancestors
 			if p := tenantProvisioning(svc); p != nil && op == types.OpActivity && e.ActivityAfterDelete != "" {
 				afterDelete[check.ID] = fmt.Sprintf(" When the row does not exist, it decides the permission %s on the %s of the service in the tenant of the caller.", e.ActivityAfterDelete, p.ResourceType)
+			} else if p != nil && op == types.OpViewers && e.ViewersAfterErasure != "" {
+				afterDelete[check.ID] = fmt.Sprintf(" For the erased persons, it decides the permission %s on the %s of the service in the tenant of the caller instead.", e.ViewersAfterErasure, p.ResourceType)
 			}
 			d.checks[subject] = check
 			m.Access.Checks[len(m.Access.Checks)-1] = check

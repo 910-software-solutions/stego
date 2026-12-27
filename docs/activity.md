@@ -21,6 +21,7 @@ entities:
     resource_type: document
     permissions: {create: public, read: view, list: view, update: edit, delete: edit, activity: see_history, viewers: see_viewers}
     activity_after_delete: see_deleted_history   # optional
+    viewers_after_erasure: see_erased_viewers    # optional
     ...
 
 collections:
@@ -35,6 +36,7 @@ Then give the permissions in the schema:
 definition service {
 	relation auditor: user
 	permission see_deleted_history = auditor
+	permission see_erased_viewers = auditor
 }
 
 definition document {
@@ -58,6 +60,10 @@ definition document {
   wildcard subject such as `user:*` is refused: everybody would see it. On a collection with a
   `scope`, the deleted row is found under the parent that it had, while that
   parent is there.
+- `viewers_after_erasure` names a permission of the same resource type, under the
+  same rules. A holder of it can read who viewed a row among the persons that the
+  app erased since. With no such setting nobody can (see [When a person is
+  erased](#when-a-person-is-erased)).
 - `viewers` needs a collection over the entity that serves `read`.
 - `stego validate` and `stego plan` give the warning `feed-wildcard` when the
   permission of `activity` or `viewers` reaches a wildcard subject such as
@@ -125,13 +131,40 @@ declared query, a command, and a read of `activity` or `viewers`.
 - An entry goes when the last view is older than `audit.viewers_kept`, and when
   the row is deleted. The controller removes old entries each hour, so a service
   with `viewers` needs its controller.
-- When a person asks you to erase their data, remove their entries: see [When a
-  person asks you to erase their
-  data](operations.md#when-a-person-asks-you-to-erase-their-data).
 
 Changes come from the audit rows, so the activity of a row starts as far back as
 the audit goes, also for the time before you turned it on. It ends with
 `audit.retention`.
+
+## When a person is erased
+
+The command of your app that erases a person names them once, in the tenant of
+the command:
+
+```go
+err := h.ForgetViewer(ctx, person) // an authz.Subject, such as {Type: "user", ID: "aHR0cHM6..."}
+```
+
+- From the commit of the command, the person is on no list of `viewers`, for
+  each caller. It takes one row, however many rows the person viewed. A command
+  that runs again changes nothing that a caller sees.
+- `person` is the `actor` of the entries. For the caller of the command it is
+  `h.Principal().Subject()`. Name the person in each tenant that they were in.
+- The entries stay as a record for the auditors, until `audit.viewers_kept` after
+  the last view, 90 days when omitted. They hold the ID and the times, and no
+  name. Only a holder of the permission `viewers_after_erasure` reads them, with
+  `GET <path>/{id}/viewers?erased=true`. Each entry has the member `erased`, the
+  time when the person was erased. A delete of the row removes them too.
+- A view after that time counts again, and the list then shows no time from
+  before. So erase a person when they can no longer sign in.
+- A worker that consumes messages cannot do it: do it in the command that stages
+  the message.
+
+Keep these entries only when you need them, such as to look into a leak of data,
+and tell the people for how long. When you do not need them, set a short
+`audit.viewers_kept`, or remove the entries of the person with the statement of
+[When a person asks you to erase their
+data](operations.md#when-a-person-asks-you-to-erase-their-data).
 
 ## Before you turn it on
 

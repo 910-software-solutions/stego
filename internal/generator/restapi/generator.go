@@ -1721,7 +1721,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					},
 				}
 			case types.OpActivity, types.OpViewers:
-				feed := revocationHeaders("get", feedOperation(eb, op, tag, collPascal, parentParams))
+				feed := revocationHeaders("get", feedOperation(eb, op, tag, collPascal, parentParams, op == types.OpViewers && entityMap[eb.Entity].ViewersAfterErasure != ""))
 				spec.Paths[itemPath+"/"+string(op)] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": feed}}
 			}
 		}

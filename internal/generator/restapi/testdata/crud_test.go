@@ -90,6 +90,7 @@ definition order {
 definition service {
 	relation auditor: user
 	permission see_deleted = auditor
+	permission see_erased = auditor
 }
 
 definition customer {
@@ -5487,6 +5488,61 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		} {
 			if got := e.send(refused.who, http.MethodGet, refused.path+"/activity", "", ""); got.status != http.StatusNotFound {
 				t.Errorf("%s: %d %s, want 404", name, got.status, got.body)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC70-T21 An erased viewer is off the list of the generated route at once, and only the tenant-wide permission gives the entry, with erased=true", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a, reader, auditor, far := e.as("u-1", tn), e.as("u-reader", tn), e.as("u-auditor", tn), e.as("u-auditor", newTenant())
+		e.relate(auditor, "auditor", "service", "crud")
+		e.relate(far, "auditor", "service", "crud")
+		f := e.create(a, "folders", "folder", `{"name":"f"}`)
+		r := e.createUnder(a, "/folders/"+f+"/racks", "rack", "folder", f, `{"name":"r"}`)
+		c := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards", "card", "rack", r, `{"title":"c"}`)
+		c2 := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards", "card", "rack", r, `{"title":"c2"}`)
+		m := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards/"+c+"/marks", "mark", "card", c, `{"label":"l","note":"n"}`)
+		e.own(a, "mark", m)
+		e.relate(reader, "viewer", "mark", m)
+		cards := "/api/v1/folders/" + f + "/racks/" + r + "/cards/"
+		viewers := cards + c + "/marks/" + m + "/viewers"
+		for _, who := range []caller{a, reader} {
+			if got := e.send(who, http.MethodGet, cards+c+"/marks/"+m, "", ""); got.status != http.StatusOK {
+				t.Fatalf("the read answered %d %s", got.status, got.body)
+			}
+		}
+		e.eventually("the reads did not count as views", func() bool {
+			return e.count(`SELECT count(*) FROM stego_viewers.entries WHERE tenant_id = $1 AND resource_id = $2`, tn, m) == 2
+		})
+		_, err := e.admin.ExecContext(e.ctx, `INSERT INTO stego_viewers.forgotten VALUES ($1, $2, clock_timestamp())`, tn, reader.principal.Subject().String())
+		must(t, err)
+		for name, want := range map[string]struct {
+			who     caller
+			path    string
+			status  int
+			subject caller
+			erased  bool
+		}{
+			"the owner":                           {a, viewers, 200, a, false},
+			"the owner, erased=false":             {a, viewers + "?erased=false", 200, a, false},
+			"the auditor, erased=true":            {auditor, viewers + "?erased=true", 200, reader, true},
+			"the auditor, the list":               {auditor, viewers, 404, caller{}, false},
+			"the owner, erased=true":              {a, viewers + "?erased=true", 404, caller{}, false},
+			"the auditor of another tenant":       {far, viewers + "?erased=true", 404, caller{}, false},
+			"the auditor, under another parent":   {auditor, cards + c2 + "/marks/" + m + "/viewers?erased=true", 404, caller{}, false},
+			"the auditor, a row that never was":   {auditor, cards + c + "/marks/" + uuid.NewString() + "/viewers?erased=true", 404, caller{}, false},
+			"another value":                       {auditor, viewers + "?erased=1", 400, caller{}, false},
+			"the activity, which takes no erased": {a, cards + c + "/marks/" + m + "/activity?erased=true", 400, caller{}, false},
+		} {
+			got := e.send(want.who, http.MethodGet, want.path, "", "")
+			if got.status != want.status {
+				t.Errorf("%s: %d %s, want %d", name, got.status, got.body, want.status)
+			} else if want.status == http.StatusOK {
+				items := feedItems(t, got)
+				if len(items) != 1 || items[0]["actor"].(map[string]any)["id"] != want.subject.principal.Subject().ID || (items[0]["erased"] != nil) != want.erased {
+					t.Errorf("%s: %v, want one entry with erased %t", name, items, want.erased)
+				}
 			}
 		}
 	})
