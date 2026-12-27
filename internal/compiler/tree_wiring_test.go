@@ -1,8 +1,13 @@
 package compiler
 
 import (
+	"io/fs"
+	"maps"
+	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,5 +176,73 @@ func TestTreeWiring(t *testing.T) {
 			t.Errorf("the wiring of the service is\n%s", wiring)
 		}
 		p.goCommand("vet", "-trimpath", "./out/internal/...")
+	})
+}
+
+// treeWords are the words that the generated files of a service with a tree and with a value_from field hold, and that
+// those of any other service do not.
+var treeWords = []string{"treeItem", "treeConflicts", "treePage", "TreeRequest", "query.Tree{", "command.Tree{", "tree_removed_at", "LockTree", "AboveAll", "SelectMarked",
+	"CallerField", "TreeTables", "tree.depth", "tree.not_empty", "tree.too_many_shared", "/children", "/shared"}
+
+// generatedText gives each file that an apply wrote in the project, by its path: the output and the architecture.
+func (p *wiringProject) generatedText() map[string]string {
+	p.t.Helper()
+	files := map[string]string{}
+	for _, folder := range []string{"out", "architecture"} {
+		if err := filepath.WalkDir(filepath.Join(p.dir, folder), func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(name)
+			files[strings.TrimPrefix(name, p.dir+"/")] = string(data)
+			return err
+		}); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+	return files
+}
+
+func TestNoTree(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC68-T09 The output of a service that declares no tree and no value_from holds no word of them, with each generator that a tree changes and the clients", func(t *testing.T) {
+		if testing.Short() {
+			t.Skip("generates two services")
+		}
+		// The shop has collections, a command, a query, two workers, change events, and here each client.
+		shop := newWiringProject(t, stegoBinary(t), runtimeArchetype)
+		shop.write("service.yaml", strings.Replace(shop.read("service.yaml"), "  - event-publisher\n", "  - event-publisher\n  - go-sdk\n  - cli-application\n  - typescript-sdk\n", 1))
+		shop.stego("apply")
+		plain := shop.generatedText()
+		for _, part := range []string{"out/commands/", "out/queries/", "out/workers/", "out/internal/api/data/", "out/internal/idempotency/", "out/internal/authz/", "out/internal/storage/", "out/internal/stegoruntime/", "out/sdk/", "out/tssdk/", "out/cli/", "architecture/"} {
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(plain)), func(name string) bool { return strings.HasPrefix(name, part) }) {
+				t.Errorf("the service has no file under %s, so the check does not hold for it: %q", part, slices.Sorted(maps.Keys(plain)))
+			}
+		}
+		// The index method btree is the one word with tree in it.
+		anyTree := regexp.MustCompile(`(?i)[^\n]{0,60}(^|[^b])tree[^\n]{0,60}`)
+		for _, name := range slices.Sorted(maps.Keys(plain)) {
+			for _, word := range treeWords {
+				if strings.Contains(plain[name], word) {
+					t.Errorf("%s of a service with no tree holds %s", name, word)
+				}
+			}
+			if found := anyTree.FindString(plain[name]); found != "" {
+				t.Errorf("%s of a service with no tree names one: %s", name, found)
+			}
+		}
+
+		// The same words are in the output of a service with a tree, so none of them is out of date.
+		tree := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
+		treed := strings.Replace(treeWiringService, "operations: [create, read, list, delete]", "operations: [create, read, list, delete, children, path, size, shared]\n    shared: [owner]", 1)
+		treed = strings.Replace(treed, "      - {name: name, type: string, max_length: 255}\n", "      - {name: name, type: string, max_length: 255}\n      - {name: made_by, type: string, value_from: caller_id}\n", 1)
+		tree.write("service.yaml", treed)
+		tree.write("authz/schema.zed", treeWiringSchema)
+		tree.stego("apply")
+		all := strings.Join(slices.Collect(maps.Values(tree.generatedText())), "\n")
+		for _, word := range treeWords {
+			if !strings.Contains(all, word) {
+				t.Errorf("the output of a service with a tree does not hold %s, so the check of it proves nothing", word)
+			}
+		}
 	})
 }
