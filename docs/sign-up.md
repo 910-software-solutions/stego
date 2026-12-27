@@ -86,12 +86,17 @@ Make the call one time, when a person has signed in and the service answers
 ```bash
 curl -X POST https://<host>/api/notes/v1/stego/my-tenants \
   -H "Authorization: Bearer $TOKEN" \
-  -H 'Idempotency-Key: "open-my-tenant"' \
+  -H "Idempotency-Key: \"$(uuidgen)\"" \
   -H 'Prefer: wait=10'
 ```
 
 The request names no tenant and no person: the tenant is the one that the
 token names, and the caller becomes its administrator. Send no body, or `{}`.
+
+Make a new `Idempotency-Key` for each sign-up, and keep it only for the
+retries of that call. The service gives the stored answer to a key that it
+knows. Thus a fixed key could still answer 201 for a tenant that an operator
+retired after the first call.
 
 | Answer | Meaning | What the app does |
 |---|---|---|
