@@ -77,8 +77,26 @@ func (f File) View() View {
 	return View{State: f.state, Bytes: &f.bytes, MediaType: f.mediaType, SHA256: f.sha256}
 }
 
+// Audited gives the file for the audit state of its row: its state and, for a row with a file, its size, its media type
+// and its hash, and never its ID or a byte of it. The audit record redacts it when the field is personal.
+func (f File) Audited() map[string]any {
+	if f.state == "" {
+		return map[string]any{"state": Empty}
+	}
+	return map[string]any{"state": f.state, "bytes": f.bytes, "media_type": f.mediaType, "sha256": f.sha256}
+}
+
 // IsNew tells whether the file is a new one that no row holds yet.
 func (f File) IsNew() bool { return f.content != nil }
+
+// ToCheck gives the new file in the state Checking, for a field whose files a provider checks before anyone reads them.
+// Put stores it in this state, and no reader opens it.
+func (f File) ToCheck() File {
+	if f.IsNew() {
+		f.state = Checking
+	}
+	return f
+}
 
 // Same tells whether both files hold the same bytes: a repeated upload of them changes nothing (ST-SUP-RC20-OC63).
 func (f File) Same(o File) bool { return f.sha256 != "" && f.sha256 == o.sha256 && f.bytes == o.bytes }
@@ -142,3 +160,9 @@ func (i into) Scan(value any) error {
 	*i.file = File{id: s.ID, state: s.State, bytes: s.Bytes, mediaType: s.MediaType, sha256: s.SHA256}
 	return nil
 }
+
+// SizeSQL and TypeSQL give the SQL expressions of the size and the media type of the file column of a row, each NULL
+// for a row with no file. An index over the tenant, the expression and the key gives a list in this order. column is a
+// name that needs no check, such as of the generated code.
+func SizeSQL(column string) string { return "((" + column + "->>'bytes')::bigint)" }
+func TypeSQL(column string) string { return "(" + column + "->>'media_type')" }

@@ -168,6 +168,7 @@ func (e *env) read(t *testing.T, of, id string) ([]byte, error) {
 		if err != nil {
 			return err
 		}
+		defer r.Close()
 		for n := range r.Pieces() {
 			piece, err := r.Piece(ctx, tx, n)
 			if err != nil {
@@ -345,27 +346,34 @@ func TestStore(t *testing.T) {
 			start("a", fmt.Sprint("old-", k))
 		}
 		oldB, live := start("b", "old"), start("a", "live")
-		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET touched_at = now() - interval '61 minutes' WHERE row_id LIKE 'old%' OR row_id = 'ready'`); err != nil {
+		dayOld, resumed := start("a", "old-resumable"), start("a", "live-resumable")
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET resumable = true, touched_at = now() - CASE row_id WHEN 'old-resumable' THEN interval '25 hours' ELSE interval '23 hours' END WHERE row_id LIKE '%resumable'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET touched_at = now() - interval '61 minutes' WHERE row_id LIKE 'old%' AND NOT resumable OR row_id = 'ready'`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
 			t.Fatal(err)
 		}
 		n, err := Clean(ctx, e.db, "public")
-		if err != nil || n != CleanBatch+2 {
-			t.Fatalf("Clean = %d, %v; want %d", n, err, CleanBatch+2)
+		if err != nil || n != CleanBatch+3 {
+			t.Fatalf("Clean = %d, %v; want %d", n, err, CleanBatch+3)
 		}
-		if left := e.count(t, `SELECT count(*) FROM stego_files.files`); left != 2 {
-			t.Errorf("%d files are left, want the ready and the live one", left)
+		if left := e.count(t, `SELECT count(*) FROM stego_files.files`); left != 3 {
+			t.Errorf("%d files are left, want the ready one and the two live ones", left)
 		}
-		if left := e.count(t, `SELECT count(*) FROM stego_files.chunks WHERE file_id NOT IN ($1, $2)`, ready.id, live.ID()); left != 0 {
+		if left := e.count(t, `SELECT count(*) FROM stego_files.chunks WHERE file_id NOT IN ($1, $2, $3)`, ready.id, live.ID(), resumed.ID()); left != 0 {
 			t.Errorf("%d pieces of removed uploads are left", left)
 		}
-		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 3*PieceBytes || b != 0 {
+		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 5*PieceBytes || b != 0 {
 			t.Errorf("the space after the cleaning is %d and %d", a, b)
 		}
 		if err := e.in(t, "b", func(ctx context.Context, tx Tx) error { return oldB.Append(ctx, tx, bytesOf(PieceBytes)) }); !errors.Is(err, ErrGone) {
 			t.Errorf("a piece after the cleaning gave %v", err)
+		}
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return dayOld.Append(ctx, tx, bytesOf(PieceBytes)) }); !errors.Is(err, ErrGone) {
+			t.Errorf("a piece of a resumable upload after 25 hours gave %v", err)
 		}
 	})
 
@@ -452,6 +460,84 @@ func TestStore(t *testing.T) {
 			return err
 		}); err != nil {
 			t.Error(err)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC02-T08 A version of a field has one file from the end of its upload, also while it is checked, and no reader opens a file that is not ready", func(t *testing.T) {
+		e := newEnv(t)
+		put := func(f File) error {
+			return e.in(t, "a", func(ctx context.Context, tx Tx) error {
+				_, err := e.store.Put(ctx, tx, "a", []New{{Owner: owner("r"), File: f}})
+				return err
+			})
+		}
+		small, err := e.store.Prepare("a", "image/png", bytesOf(10))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := put(small.ToCheck()); err != nil {
+			t.Fatal(err)
+		}
+		second, err := e.store.Prepare("a", "image/png", bytesOf(10))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := put(second); code(err) != "23505" {
+			t.Errorf("a second file of a version that is checked gave %v, want a unique violation", err)
+		}
+		large := bytesOf(PieceBytes + 1)
+		var u *Upload
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) (err error) {
+			if u, err = e.store.Stage(ctx, tx, "a", owner("large"), "image/png", int64(len(large)), DefaultTenantBytes); err != nil {
+				return err
+			}
+			return errors.Join(u.Append(ctx, tx, large[:PieceBytes]), u.Append(ctx, tx, large[PieceBytes:]))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		done, err := u.Done()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+			_, err := e.store.Put(ctx, tx, "a", []New{{Owner: owner("large"), File: done.ToCheck()}})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{small.id, done.id} {
+			if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id = $1 AND state = 'checking'`, id); n != 1 {
+				t.Errorf("the file %s is not in the state checking", id)
+			}
+			if _, err := e.read(t, "a", id); !errors.Is(err, ErrNotFound) {
+				t.Errorf("a read of a file that is checked gave %v, want no such file", err)
+			}
+		}
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET state = 'refused'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.read(t, "a", small.id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a read of a refused file gave %v, want no such file", err)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC03-T02 A delete does not free the bytes of a file that was emptied a second time, and names each object of a move that did not end", func(t *testing.T) {
+		e := newEnv(t)
+		one, two := e.upload(t, "a", "one", bytesOf(100)), e.upload(t, "a", "two", bytesOf(30))
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET state = 'refused', emptied = true WHERE id = $1`, one.id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET next_store = 'bucket-1', next_object = 'o-2' WHERE id = $1`, two.id); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+			gone, err := Delete(ctx, tx, "a", []string{one.id, two.id})
+			if want := (Removed{Bytes: 30, Outside: []Object{{Store: "bucket-1", Name: "o-2"}}}); fmt.Sprint(gone) != fmt.Sprint(want) {
+				t.Errorf("the delete removed %+v, want %+v", gone, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -614,6 +700,103 @@ func TestTypesAndNames(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSortedLists(t *testing.T) {
+	t.Run("ST-SUP-RP31-LC02-T07 A list of rows pages by the size and by the type of their files in the order of an index with the tenant first, and rows with no file come last", func(t *testing.T) {
+		e := newEnv(t)
+		ctx := context.Background()
+		exec := func(text string, args ...any) {
+			t.Helper()
+			if _, err := e.admin.ExecContext(ctx, text, args...); err != nil {
+				t.Fatalf("%v in %s", err, text)
+			}
+		}
+		exec(`CREATE SCHEMA sorted; CREATE TABLE sorted.docs (tenant_id text NOT NULL, id uuid NOT NULL, content jsonb, PRIMARY KEY (tenant_id, id))`)
+		t.Cleanup(func() { _, _ = e.admin.ExecContext(ctx, `DROP SCHEMA sorted CASCADE`) })
+		// Each size and each type is there many times, and one row of ten has no file.
+		exec(`INSERT INTO sorted.docs SELECT t, gen_random_uuid(), CASE WHEN i % 10 > 0 THEN jsonb_build_object('id', gen_random_uuid(), 'state', 'ready',
+			'bytes', (i * 7919) % 500, 'media_type', (ARRAY['image/png', 'image/jpeg', 'application/pdf'])[i % 3 + 1], 'sha256', '') END
+			FROM generate_series(1, 3000) AS i, (VALUES ('a'), ('b')) AS v(t)`)
+		for name, c := range map[string]struct{ by, direction, compare string }{
+			"size up": {SizeSQL("content"), "ASC", ">"}, "size down": {SizeSQL("content"), "DESC", "<"}, "type up": {TypeSQL("content") + ` COLLATE "C"`, "ASC", ">"},
+		} {
+			index := "by_" + strings.ReplaceAll(name, " ", "_")
+			exec(`CREATE INDEX ` + index + ` ON sorted.docs (tenant_id, (` + c.by + `) ` + c.direction + ` NULLS LAST, id); ANALYZE sorted.docs`)
+			// The statement of a list page of the query runtime: the rows after the last value and key, with NULL last.
+			page := func(at any, id string) (string, []any) {
+				text := `SELECT docs.id::text, ` + c.by + ` FROM sorted.docs WHERE tenant_id = 'a'`
+				var args []any
+				switch {
+				case id != "" && at == nil:
+					text, args = text+` AND `+c.by+` IS NULL AND id > $1`, []any{id}
+				case id != "":
+					text, args = text+` AND ((`+c.by+` IS NULL OR `+c.by+` `+c.compare+` $1) OR (`+c.by+` = $1 AND id > $2))`, []any{at, id}
+				}
+				return text + ` ORDER BY ` + c.by + ` ` + c.direction + ` NULLS LAST, docs.id LIMIT 100`, args
+			}
+			rows := func(text string, args []any) (out [][2]any) {
+				t.Helper()
+				r, err := e.admin.QueryContext(ctx, text, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				for r.Next() {
+					var one [2]any
+					if err := r.Scan(&one[0], &one[1]); err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, one)
+				}
+				return out
+			}
+			var got [][2]any
+			for at, id := any(nil), ""; ; {
+				text, args := page(at, id)
+				var plan strings.Builder
+				for _, line := range explain(t, e, text, args) {
+					plan.WriteString(line + "\n")
+				}
+				// Near the end, the planner may read the few rows that are left through the index and sort them.
+				if !strings.Contains(plan.String(), index) || strings.Contains(plan.String(), "Seq Scan") || (len(got) < 1500 && strings.Contains(plan.String(), "Sort")) {
+					t.Fatalf("%s: a page after %v does not walk the index:\n%s", name, at, plan.String())
+				}
+				next := rows(text, args)
+				got = append(got, next...)
+				if len(next) < 100 {
+					break
+				}
+				id, at = next[len(next)-1][0].(string), next[len(next)-1][1]
+			}
+			text, _ := page(nil, "")
+			want := rows(strings.TrimSuffix(text, " LIMIT 100"), nil)
+			if len(got) != 3000 || !slices.Equal(got, want) {
+				t.Errorf("%s: the pages gave %d rows in another order than the whole list", name, len(got))
+			}
+			if last := got[2700:]; slices.ContainsFunc(last, func(r [2]any) bool { return r[1] != nil }) || got[2699][1] == nil {
+				t.Errorf("%s: the rows with no file are not the last ones", name)
+			}
+		}
+	})
+}
+
+// explain gives the lines of the plan of a statement.
+func explain(t *testing.T, e *env, text string, args []any) (out []string) {
+	t.Helper()
+	r, err := e.admin.QueryContext(context.Background(), "EXPLAIN "+text, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for r.Next() {
+		var line string
+		if err := r.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func TestFileColumn(t *testing.T) {

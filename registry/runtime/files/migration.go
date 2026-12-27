@@ -69,6 +69,12 @@ var grants = map[string][]string{
 // tables of their large values, wait for few dead rows.
 const vacuumSettings = `autovacuum_vacuum_threshold = 1, autovacuum_vacuum_scale_factor = 0.01, toast.autovacuum_vacuum_threshold = 1, toast.autovacuum_vacuum_scale_factor = 0.01`
 
+// migration makes the tables. In a record, store and object say where a reader finds the pieces, and next_store and
+// next_object where a move writes a copy of them. resumable keeps an upload for ResumableFor after its last piece.
+// received and sum_state say how far a resumable upload came: the state of a SHA-256 can hold up to 63 bytes of the
+// file in clear, so it is written only after a full piece, whose end is also the end of a block. emptied tells that
+// the bytes of a refused file are gone and are not in the space of the tenant any more, while its record stays. A
+// version of a field has one file from the moment that its upload ended, also while it is checked (files_ready).
 const migration = `CREATE SCHEMA IF NOT EXISTS stego_files;
 CREATE TABLE IF NOT EXISTS stego_files.files (
 	tenant_id text NOT NULL,
@@ -80,11 +86,17 @@ CREATE TABLE IF NOT EXISTS stego_files.files (
 	state text NOT NULL,
 	store text NOT NULL,
 	object text,
+	next_store text,
+	next_object text,
 	bytes bigint NOT NULL,
 	media_type text NOT NULL,
 	sha256 text,
 	file_key bytea NOT NULL,
 	piece_bytes integer NOT NULL,
+	resumable boolean NOT NULL DEFAULT false,
+	received bigint NOT NULL DEFAULT 0,
+	sum_state bytea,
+	emptied boolean NOT NULL DEFAULT false,
 	created_at timestamp with time zone NOT NULL DEFAULT pg_catalog.clock_timestamp(),
 	touched_at timestamp with time zone NOT NULL DEFAULT pg_catalog.clock_timestamp(),
 	CONSTRAINT files_pkey PRIMARY KEY (tenant_id, id),
@@ -110,7 +122,7 @@ CREATE TABLE IF NOT EXISTS stego_files.usage (
 );
 DO $catalog$ BEGIN
 IF pg_catalog.to_regclass('stego_files.files_ready') IS NULL THEN
-	CREATE UNIQUE INDEX IF NOT EXISTS files_ready ON stego_files.files (tenant_id, entity, row_id, field, version) WHERE state = 'ready';
+	CREATE UNIQUE INDEX IF NOT EXISTS files_ready ON stego_files.files (tenant_id, entity, row_id, field, version) WHERE state <> 'staged';
 END IF;
 IF pg_catalog.to_regclass('stego_files.files_staged') IS NULL THEN
 	CREATE INDEX IF NOT EXISTS files_staged ON stego_files.files (tenant_id, touched_at) WHERE state = 'staged';
@@ -143,6 +155,9 @@ func Manifest(roles ...string) (manifest.Manifest, error) {
 	files := append(text("tenant_id", "entity", "row_id", "field", "state", "store", "media_type"),
 		manifest.Column{Name: "id", Type: "uuid", NotNull: true}, manifest.Column{Name: "version", Type: "integer", NotNull: true},
 		manifest.Column{Name: "bytes", Type: "bigint", NotNull: true}, manifest.Column{Name: "sha256", Type: "text"}, manifest.Column{Name: "object", Type: "text"},
+		manifest.Column{Name: "next_store", Type: "text"}, manifest.Column{Name: "next_object", Type: "text"},
+		manifest.Column{Name: "resumable", Type: "boolean", NotNull: true, Default: "false"}, manifest.Column{Name: "received", Type: "bigint", NotNull: true, Default: "0"},
+		manifest.Column{Name: "sum_state", Type: "bytea"}, manifest.Column{Name: "emptied", Type: "boolean", NotNull: true, Default: "false"},
 		manifest.Column{Name: "file_key", Type: "bytea", NotNull: true}, manifest.Column{Name: "piece_bytes", Type: "integer", NotNull: true},
 		manifest.Column{Name: "created_at", Type: now, NotNull: true, Default: "clock_timestamp()"},
 		manifest.Column{Name: "touched_at", Type: now, NotNull: true, Default: "clock_timestamp()"})
@@ -155,7 +170,7 @@ func Manifest(roles ...string) (manifest.Manifest, error) {
 				{Name: "files_bytes_check", Kind: manifest.KindCheck, Definition: "CHECK ((bytes >= 0))"},
 				{Name: "files_state_check", Kind: manifest.KindCheck, Definition: "CHECK (((state = 'staged'::text) OR ((state = ANY (ARRAY['checking'::text, 'ready'::text, 'refused'::text])) AND (sha256 IS NOT NULL))))"},
 			}, []manifest.Index{{Name: "files_pkey", Columns: []string{"tenant_id", "id"}},
-				{Name: "files_ready", Columns: []string{"tenant_id", "entity", "row_id", "field", "version"}, Predicate: "(state = 'ready'::text)"},
+				{Name: "files_ready", Columns: []string{"tenant_id", "entity", "row_id", "field", "version"}, Predicate: "(state <> 'staged'::text)"},
 				// The lookup index of the cleaning.
 				{Name: "files_staged", Columns: []string{"tenant_id", "touched_at"}, Predicate: "(state = 'staged'::text)", Lookup: true}}),
 			table("chunks", append(text("tenant_id"), manifest.Column{Name: "file_id", Type: "uuid", NotNull: true},

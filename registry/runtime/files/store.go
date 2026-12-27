@@ -134,27 +134,28 @@ type New struct {
 const putBatch = 16
 
 const putFilesSQL = `INSERT INTO stego_files.files (tenant_id, id, entity, row_id, field, version, state, store, bytes, media_type, sha256, file_key, piece_bytes)
-SELECT $1, f.id, f.entity, f.row_id, f.field, f.version, 'ready', 'database', f.bytes, f.media_type, f.sha256, f.file_key, $10
+SELECT $1, f.id, f.entity, f.row_id, f.field, f.version, f.state, 'database', f.bytes, f.media_type, f.sha256, f.file_key, $10
 FROM ROWS FROM (pg_catalog.unnest($2::uuid[]), pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::text[]), pg_catalog.unnest($5::text[]),
-	pg_catalog.unnest($6::integer[]), pg_catalog.unnest($7::bigint[]), pg_catalog.unnest($8::text[]), pg_catalog.unnest($9::text[]), pg_catalog.unnest($11::bytea[]))
-	AS f(id, entity, row_id, field, version, bytes, media_type, sha256, file_key)`
+	pg_catalog.unnest($6::integer[]), pg_catalog.unnest($7::bigint[]), pg_catalog.unnest($8::text[]), pg_catalog.unnest($9::text[]), pg_catalog.unnest($11::bytea[]),
+	pg_catalog.unnest($12::text[])) AS f(id, entity, row_id, field, version, bytes, media_type, sha256, file_key, state)`
 
 const putPiecesSQL = `INSERT INTO stego_files.chunks (tenant_id, file_id, number, sealed)
 SELECT $1, c.file_id, c.number, c.sealed
 FROM ROWS FROM (pg_catalog.unnest($2::uuid[]), pg_catalog.unnest($3::integer[]), pg_catalog.unnest($4::bytea[])) AS c(file_id, number, sealed)`
 
-// Put stores new files, ready at the commit of the caller's transaction: the content of each file of Prepare, and the
+// Put stores new files, each in the state of its File, ready or checking, from the commit of the caller's transaction:
+// the content of each file of Prepare, and the
 // new state of the record of each upload that ended (Upload.Done), or ErrGone when the cleaning took it. It gives the
 // bytes that the files of Prepare add to the space of the tenant; an upload took its space at its start. The caller
 // takes that space with Reserve in the same transaction, as late as it can, because Reserve locks the space of the
 // tenant until the end of the transaction.
 func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64, error) {
 	var (
-		ids, entities, rows, fields, types, sums []string
-		versions                                 []int32
-		sizes                                    []int64
-		keys                                     [][]byte
-		total                                    int64
+		ids, entities, rows, fields, types, sums, states []string
+		versions                                         []int32
+		sizes                                            []int64
+		keys                                             [][]byte
+		total                                            int64
 	)
 	for _, n := range all {
 		if !n.File.IsNew() || n.File.content.tenant != tenant {
@@ -171,13 +172,13 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 		}
 		ids, entities, rows, fields = append(ids, n.File.id), append(entities, n.Owner.Entity), append(rows, n.Owner.Row), append(fields, n.Owner.Field)
 		versions, sizes = append(versions, int32(n.Owner.Version)), append(sizes, n.File.bytes)
-		types, sums, keys = append(types, n.File.mediaType), append(sums, n.File.sha256), append(keys, n.File.content.key)
+		types, sums, keys, states = append(types, n.File.mediaType), append(sums, n.File.sha256), append(keys, n.File.content.key), append(states, n.File.state)
 		total += n.File.bytes
 	}
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	if _, err := tx.ExecContext(ctx, putFilesSQL, tenant, ids, entities, rows, fields, versions, sizes, types, sums, PieceBytes, keys); err != nil {
+	if _, err := tx.ExecContext(ctx, putFilesSQL, tenant, ids, entities, rows, fields, versions, sizes, types, sums, PieceBytes, keys, states); err != nil {
 		return 0, err
 	}
 	var (
@@ -339,13 +340,13 @@ func (u *Upload) Done() (File, error) {
 		content: &content{tenant: u.tenant, stated: u.mediaType, staged: true}}, nil
 }
 
-// finish makes the staged file ready, in the transaction that sets it on its row. It fails with ErrGone when the
+// finish gives the staged file the state of its File, ready or checking, in the transaction that sets it on its row. It fails with ErrGone when the
 // record, or a piece of it, is not there, or when the record names another row or field than the one that takes it.
 func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 	f := n.File
-	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = 'ready', sha256 = $3, touched_at = pg_catalog.clock_timestamp()
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, touched_at = pg_catalog.clock_timestamp()
 WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity = $5 AND f.row_id = $6 AND f.field = $7 AND f.version = $8
-	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.Entity, n.Owner.Row, n.Owner.Field, n.Owner.Version)
+	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.Entity, n.Owner.Row, n.Owner.Field, n.Owner.Version, f.state)
 	if err != nil {
 		return err
 	}
@@ -387,6 +388,10 @@ func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, er
 // File gives the file that the reader reads.
 func (r *Reader) File() File { return r.file }
 
+// Close ends the reading. The caller defers it from Open on. The store in the database holds nothing open, so it does
+// nothing there.
+func (r *Reader) Close() error { return nil }
+
 // Pieces gives the number of pieces of the file.
 func (r *Reader) Pieces() int { return pieces(r.file.bytes) }
 
@@ -420,7 +425,8 @@ func (r *Reader) Piece(ctx context.Context, tx Tx, number int) ([]byte, error) {
 type Object struct{ Store, Name string }
 
 // Removed is what Delete removed: the bytes that it freed in the space of the tenant, and the objects in a store
-// outside the database, whose bytes the caller must have removed after its commit (ST-SUP-RP31-LC03).
+// outside the database, those of a move that did not end too, whose bytes the caller must have removed after its
+// commit (ST-SUP-RP31-LC03).
 type Removed struct {
 	Bytes   int64
 	Outside []Object
@@ -434,10 +440,11 @@ func Delete(ctx context.Context, tx Tx, tenant string, ids []string) (Removed, e
 		return out, nil
 	}
 	var outside []byte
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = ANY($2::uuid[]) RETURNING bytes, store, object),
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = ANY($2::uuid[]) RETURNING bytes, emptied, store, object, next_store, next_object),
 pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id = ANY($2::uuid[]))
-SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint,
-	pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', store, 'Name', coalesce(object, ''))) FILTER (WHERE store <> 'database') FROM gone`, tenant, ids).Scan(&out.Bytes, &outside)
+SELECT (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint FROM gone),
+	(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', coalesce(o.object, ''))) FROM (
+		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, tenant, ids).Scan(&out.Bytes, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &out.Outside)
 	}
