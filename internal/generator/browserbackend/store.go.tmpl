@@ -23,6 +23,7 @@ type session struct {
  Kind string
  Expires int64
  State,Verifier,Nonce,ReturnTo,Previous string
+ // Subject on a pending login is the person whom the login asks to sign in again, and empty when it asks nobody.
  Access,Refresh,Subject,CSRF string
  AccessExpires,AuthTime int64
  // SignInAfter is set only on a pending login that asks for an active sign-in: the earliest auth_time that its

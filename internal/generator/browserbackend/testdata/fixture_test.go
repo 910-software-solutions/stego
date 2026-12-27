@@ -300,6 +300,8 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			claims["auth_time"] = now - 3600
 		case "epoch":
 			claims["auth_time"] = 0
+		case "other":
+			claims["sub"] = "owner-b"
 		case "no-auth-time":
 			delete(claims, "auth_time")
 		case "roles":

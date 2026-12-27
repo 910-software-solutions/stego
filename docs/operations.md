@@ -81,7 +81,7 @@ the keys under `attributes`:
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
-| `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time`, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
+| `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time` that is a whole number of seconds, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
 | `service.authn.former_issuer_refused` | A start whose former issuer gives no key set, so its tokens are refused until the pod starts again (see [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth)) | none | WARN |
 | `service.authn.former_issuer_ended` | A start whose former issuer has an end time that is past | none | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
@@ -146,7 +146,7 @@ reasons are:
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
 | `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
-| `sign-in time` | The token holds an `auth_time` that is not a whole number of seconds, or that is in the future: the clock of the provider or of the pod is wrong. |
+| `sign-in time` | The token holds an `auth_time` that is in the future: the clock of the provider or of the pod is wrong. |
 | `format` | The credential is not a JWT, such as an opaque access token. |
 
 The line holds no token, claim, key ID, path, method or argument, so it does
@@ -1025,7 +1025,9 @@ again with the new token. The browser backend does this through its `login_url`.
 
 **A token with no `auth_time` is never recent.** Each such request is refused,
 also straight after a sign-in, and the service writes the WARN line
-`auth.auth_time_missing`. Set the provider first. The weaker proof takes the age
+`auth.auth_time_missing`. The same is true for an `auth_time` that is not a whole
+number of seconds, such as a text or a number of milliseconds. The other
+operations take that token. Set the provider first. The weaker proof takes the age
 of the token (`iat`) and works with each provider, but a thief who can renew a
 token passes it, because each renewed token is young.
 

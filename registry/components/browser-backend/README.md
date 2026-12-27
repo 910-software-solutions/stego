@@ -355,6 +355,12 @@ browser gets HTTP 401 with `error: sign_in_not_recent`,
    person typed. If the API refuses again, show it and do not open `login_url`
    again by itself.
 
+When another person signs in at that link, the browser comes to `/` and not to
+`return_to`, with the session of that person. So set a `return_to` other than
+`/`, send the kept request only on that route, and drop it on each other one.
+Else the request that the first person prepared goes out in the name of the
+second.
+
 That login sends `prompt=login` and `max_age` to the identity provider. When the
 provider signs the person in silently all the same, its `auth_time` is older
 than the start of the login: the callback answers 502 with
