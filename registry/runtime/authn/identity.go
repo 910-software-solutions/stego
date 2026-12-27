@@ -50,6 +50,10 @@ type Identity struct {
 	givenName  string
 	familyName string
 	expires    time.Time
+	issued     time.Time
+	// authTime is the time of the active sign-in, and hasAuthTime whether the token holds it (ST-SUP-RP13-LC27).
+	authTime    time.Time
+	hasAuthTime bool
 }
 
 // Principal is the verified issuer and subject pair that names the caller (ST-SUP-RP13-LC13).

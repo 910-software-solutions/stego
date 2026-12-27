@@ -70,13 +70,17 @@ type grantList struct {
 	everyone string
 }
 
+// OpenToEveryoneEvent is the event name of the line of a migration job whose deployment lets everyone open a tenant.
+// docs/operations.md describes it.
+const OpenToEveryoneEvent = "migrate.provisioning.open_to_everyone"
+
 // ReadProvisioningGrants reads the operators and the openers that the deployment names, for the relations that the
 // tenant provisioning of parts declares (ST-SUP-RP14-LC15). The generated migration job of a service that declares one
 // calls it before it opens the database, so a refused list changes nothing. It refuses a list that does not parse, one
 // with no person, more than MaxGrantPersons persons or the same person twice, a list for a relation that the
 // declaration does not name, a list of operators that is not a list of persons, and everyone when the schema admits no
 // wildcard on the relation. A person with no issuer gets the issuer of the service: the one that the declaration
-// states, or IssuerSetting. Each refusal is a *SettingError that names the setting and no person.
+// states, IssuerSetting, or the one of a list with one provider (soleIssuer). Each refusal is a *SettingError that names the setting and no person.
 func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, error) {
 	p := parts.Provisioning
 	if p == nil {
@@ -119,6 +123,9 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, erro
 			return nil, settingError(openers.setting, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+p.OpenerRelation+"; declare it as relation "+p.OpenerRelation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
 		case openers.text == OpenersEveryone:
 			wanted.everyone = parts.SubjectType
+			// A provider that anybody can join makes everyone a stranger too. An app may want that, so it is no refusal.
+			slog.Warn("service: each person of each sign-in provider may open a tenant; name the persons when a provider lets anybody make an account",
+				otel.SlogEventKey, OpenToEveryoneEvent, "setting", openers.setting)
 		default:
 			if wanted.persons, err = grantPersons(openers, stated, true); err != nil {
 				return nil, err
@@ -192,9 +199,12 @@ func grantPersons(list listText, stated Auth, openers bool) ([]account.SignIn, e
 	for i, person := range persons {
 		at := fmt.Sprintf("the person %d of the list", i+1)
 		if person.Issuer == "" {
-			issuer, err := declared(IssuerSetting, stated.Issuer)
+			issuer, err := soleIssuer(stated)
+			if errors.Is(err, errManyIssuers) {
+				return nil, settingError(name, "has no issuer at "+at+": the service has more than one sign-in provider, so name the issuer of each person")
+			}
 			if err != nil {
-				return nil, ofComponent(err, stated)
+				return nil, err
 			}
 			person.Issuer = issuer
 		}

@@ -197,7 +197,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	}
 	spec.Action, spec.Permission, spec.AdminRelation = tenant.ProvisionAction, p.Provision, p.AdminRelation
 	// An admin of another issuer than the one the verifier trusts could never call (security review of PR #414, L1).
-	spec.TrustedIssuers = []string{svc.issuer}
+	spec.TrustedIssuers = svc.issuers
 	if tp.provision, err = command.ServeTenant(rt, spec); err != nil {
 		return nil, err
 	}
@@ -446,7 +446,7 @@ func (svc *Service) CallTenant() func(context.Context) string {
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	switch {
-	case errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
+	case errors.Is(err, authn.ErrKeysAway), errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
 	case errors.Is(err, authn.ErrAccounts):
 		return nil, status.Error(codes.Internal, command.ErrorCodeInternal)

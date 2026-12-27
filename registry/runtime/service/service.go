@@ -242,12 +242,15 @@ type Service struct {
 	pool, auditDB *sql.DB
 	// chargeDB is the small pool of the charges of checks of counted values (ST-SUP-RP10-LC54).
 	chargeDB *sql.DB
-	keys     *authn.KeySet
+	keys     *keySets
 	verifier *authn.Verifier
 	accounts *account.Accounts
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
-	issuer      string
+	// signIn is the public document that names the sign-in providers (ST-SUP-RP14-LC16).
+	signIn signInDocument
+	// issuers are the issuers of the sign-in providers that the service trusts.
+	issuers     []string
 	spice       *grpc.ClientConn
 	telemetry   *otel.Runtime
 	probes      *probe.Runtime
@@ -271,13 +274,20 @@ type Service struct {
 	blocked string
 }
 
-// verifierSettings are the settings of the verifier of the service: the issuer, the audience, the algorithms, the
+// verifierSettings are the settings of the verifier of the service: the list of the providers, or the issuer, the audience, the algorithms, the
 // subject claim, the header, the role claim and the opt-in to an ID token of the settings, the
-// problem type and code of the parts, and the key set (ST-SUP-RP14-LC02, ST-SUP-Q218).
-func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
+// problem type and code of the parts, and the key set of each provider (ST-SUP-RP14-LC02, ST-SUP-RP14-LC24, ST-SUP-Q218).
+func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings {
+	if len(s.Providers) > 0 {
+		trusted := authn.Settings{Header: s.Header, ProblemType: p.ProblemType, ProblemCode: p.ProblemCode}
+		for i, provider := range s.Providers {
+			trusted.Providers = append(trusted.Providers, provider.trust(keys[i]))
+		}
+		return trusted
+	}
 	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
 		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
-		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys}
+		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys[0]}
 }
 
 // New wires the runtimes of one service from its settings and its declared parts (ST-SUP-RP14-LC02): it opens the
@@ -309,7 +319,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := limits.forIssuers(s.issuers()); err != nil {
+		return nil, err
+	}
 	svc := &Service{parts: p}
+	if svc.signIn, err = newSignInDocument(s.PublicURL, s.issuers(), s.Header); err != nil {
+		return nil, err
+	}
 	identifyLog(p.Service, "")
 	stages := newStartStages()
 	var running []abandoner
@@ -329,10 +345,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	// The key set loads at the same time as the steps of the database, as a key URL or a discovery document is a
 	// fetch over the network that does not depend on them; New takes it at its place below.
-	keys := keySource(s)
-	keys.Timed = stages.timed(ctx)
-	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*authn.KeySet, error) { return authn.NewKeySet(ctx, keys) },
-		func(keys *authn.KeySet) { keys.Stop() })
+	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*keySets, error) { return loadKeys(ctx, s, stages.timed(ctx)) }, (*keySets).stop)
 	running = append(running, keysLoad)
 	stage := stages.begin(StageMainPool)
 	if svc.pool, err = pgconn.Open(ctx, pools); err != nil {
@@ -444,13 +457,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	limits.log(ctx, declaredLimits)
 	svc.door, svc.single = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType), p.SingleTenant
-	svc.issuer = s.Issuer
+	svc.issuers = s.issuers()
 	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
 	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
-	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, []string{s.Issuer}); err != nil {
+	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {
 		return nil, err
 	}
-	trust := verifierSettings(s, p, svc.keys)
+	trust := verifierSettings(s, p, svc.keys.of)
 	trust.Accounts = svc.accounts
 	if svc.verifier, err = authn.New(trust); err != nil {
 		return nil, err
@@ -1373,9 +1386,7 @@ func (svc *Service) Close() error {
 	if svc.verifier != nil {
 		svc.verifier.Stop()
 	}
-	if svc.keys != nil {
-		svc.keys.Stop()
-	}
+	svc.keys.stop()
 	if svc.spice != nil {
 		errs = append(errs, svc.spice.Close())
 	}

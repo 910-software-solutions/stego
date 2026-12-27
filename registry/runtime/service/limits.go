@@ -142,6 +142,15 @@ func newLimits(declared Limits, single bool, value *string) (*limits, error) {
 // limitsFault is a fault of the value of RateLimitsSetting. Its text holds fixed member names and never a value.
 func limitsFault(problem string) error { return settingError(RateLimitsSetting, problem) }
 
+// forIssuers refuses a budget of one caller, which the setting names by its subject alone, in a service that trusts more
+// than one issuer: each issuer gives its own subjects, so the budget could go to another person (ST-SUP-RP14-LC20).
+func (l *limits) forIssuers(issuers []string) error {
+	if len(l.callers) > 0 && len(issuers) > 1 {
+		return limitsFault("must not hold callers: the service has more than one sign-in provider")
+	}
+	return nil
+}
+
 // deploy changes the limits by the value of RateLimitsSetting, and logs which parts it changed, by count.
 func (l *limits) deploy(value string, single bool, byName map[string]*routeLimit) error {
 	if l.mode == LimitNone {

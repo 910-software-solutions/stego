@@ -367,6 +367,14 @@ func TestRateLimitsSetting(t *testing.T) {
 		refused(Limits{Mode: LimitNone}, false, `{}`)
 		refused(Limits{}, true, `{"tenant":{"rate":"1/s"}}`)
 		refused(Limits{}, true, `{"tenants":{"t1":{"rate":"1/s"}}}`)
+		// A subject alone names one person only where one issuer is trusted.
+		one := `{"callers":{"s3cret":{"rate":"1/s"}}}`
+		l, err := newLimits(declared, false, &one)
+		if err != nil || l.forIssuers([]string{"https://a.example"}) != nil {
+			t.Errorf("a budget of one caller beside one issuer gave %v", err)
+		} else if err := l.forIssuers([]string{"https://a.example", "https://b.example"}); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("a budget of one caller beside two issuers gave %v", err)
+		}
 	})
 
 	t.Run("ST-SUP-RP14-LC20-T02 The deployment changes the mode and the numbers and cannot remove a limit, and the start tells what differs with no ID", func(t *testing.T) {
