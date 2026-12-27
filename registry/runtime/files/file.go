@@ -1,6 +1,7 @@
 package files
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -20,51 +21,113 @@ const (
 func States() []string { return []string{Empty, Checking, Ready, Refused} }
 
 // File is what the row of an entity holds of its file: which file it is, its state, its size, its media type and the
-// SHA-256 of its bytes in hexadecimal. It holds no byte of the file. The column of the field holds it as JSON. A nil
-// *File is a row with no file.
+// SHA-256 of its bytes in hexadecimal. It holds no byte of the file, and only this package makes and changes one. The
+// zero File is a row with no file. The column of the field holds it as JSON, or NULL (Column, Into). Its JSON form in a
+// response is a View, which names no ID, because the ID is of no use to a client.
 type File struct {
+	id        string
+	state     string
+	bytes     int64
+	mediaType string
+	sha256    string
+
+	// content is what a new file still has to store: a file of Prepare, or an upload that ended.
+	content *content
+}
+
+// View is what the API gives of a file: File with no ID.
+type View struct {
+	State     string `json:"state"`
+	Bytes     *int64 `json:"bytes,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+}
+
+// stored is the JSON form of the column.
+type stored struct {
 	ID        string `json:"id"`
 	State     string `json:"state"`
 	Bytes     int64  `json:"bytes"`
 	MediaType string `json:"media_type"`
 	SHA256    string `json:"sha256"`
-
-	// content is the sealed content of a new file, which Prepare made and which no transaction stored yet.
-	content *content
 }
 
-// View is what the API gives of a file: File with no ID, because the ID is of no use to a client.
-type View struct {
-	State     string `json:"state"`
-	Bytes     int64  `json:"bytes,omitempty"`
-	MediaType string `json:"media_type,omitempty"`
-	SHA256    string `json:"sha256,omitempty"`
+// ID gives the ID of the file in the store, State its state, Bytes its size, MediaType its media type and SHA256 the
+// SHA-256 of its bytes in hexadecimal.
+func (f File) ID() string { return f.id }
+
+func (f File) State() string {
+	if f.state == "" {
+		return Empty
+	}
+	return f.state
 }
+func (f File) Bytes() int64      { return f.bytes }
+func (f File) MediaType() string { return f.mediaType }
+func (f File) SHA256() string    { return f.sha256 }
+
+// IsZero tells whether the row has no file.
+func (f File) IsZero() bool { return f.id == "" }
 
 // View gives what the API gives of the file, and the state Empty for a row with no file.
-func (f *File) View() View {
-	if f == nil {
+func (f File) View() View {
+	if f.state == "" {
 		return View{State: Empty}
 	}
-	return View{State: f.State, Bytes: f.Bytes, MediaType: f.MediaType, SHA256: f.SHA256}
+	return View{State: f.state, Bytes: &f.bytes, MediaType: f.mediaType, SHA256: f.sha256}
 }
 
-// IsNew tells whether the file is a new one that its row does not hold yet.
-func (f *File) IsNew() bool { return f != nil && f.content != nil }
+// IsNew tells whether the file is a new one that no row holds yet.
+func (f File) IsNew() bool { return f.content != nil }
 
-// Value gives the JSON that the column holds, or NULL for a row with no file.
-func (f *File) Value() (driver.Value, error) {
-	if f == nil {
+// Same tells whether both files hold the same bytes: a repeated upload of them changes nothing (ST-SUP-RC20-OC63).
+func (f File) Same(o File) bool { return f.sha256 != "" && f.sha256 == o.sha256 && f.bytes == o.bytes }
+
+// MarshalJSON gives the View of the file.
+func (f File) MarshalJSON() ([]byte, error) { return json.Marshal(f.View()) }
+
+// UnmarshalJSON reads a View: a file with no ID, such as in the request of a slot, which no row can take.
+func (f *File) UnmarshalJSON(text []byte) error {
+	var v View
+	if err := json.Unmarshal(text, &v); err != nil {
+		return err
+	}
+	*f = File{}
+	if v.State != Empty {
+		*f = File{state: v.State, mediaType: v.MediaType, sha256: v.SHA256}
+		if v.Bytes != nil {
+			f.bytes = *v.Bytes
+		}
+	}
+	return nil
+}
+
+// column is the value of a file column in a statement, and into its scan target.
+type (
+	column File
+	into   struct{ file *File }
+)
+
+// Column gives the statement value of the column of the file f: its JSON, or NULL for a row with no file.
+func Column(f File) driver.Valuer { return column(f) }
+
+// Into gives the scan target of the column of a file, which it reads into f.
+func Into(f *File) sql.Scanner { return into{file: f} }
+
+func (c column) Value() (driver.Value, error) {
+	if c.id == "" {
 		return nil, nil
 	}
-	text, err := json.Marshal(f)
+	text, err := json.Marshal(stored{ID: c.id, State: c.state, Bytes: c.bytes, MediaType: c.mediaType, SHA256: c.sha256})
 	return string(text), err
 }
 
-// Scan reads the JSON of the column. A *File in a row is read through **File, so NULL gives nil.
-func (f *File) Scan(value any) error {
+func (i into) Scan(value any) error {
 	var text []byte
 	switch v := value.(type) {
+	case nil:
+		*i.file = File{}
+		return nil
 	case []byte:
 		text = v
 	case string:
@@ -72,9 +135,10 @@ func (f *File) Scan(value any) error {
 	default:
 		return fmt.Errorf("files: a file column holds a %T", value)
 	}
-	*f = File{}
-	if err := json.Unmarshal(text, f); err != nil || f.ID == "" || f.State == "" {
+	var s stored
+	if err := json.Unmarshal(text, &s); err != nil || s.ID == "" || s.State == "" {
 		return errors.New("files: a file column does not hold a file")
 	}
+	*i.file = File{id: s.ID, state: s.State, bytes: s.Bytes, mediaType: s.MediaType, sha256: s.SHA256}
 	return nil
 }

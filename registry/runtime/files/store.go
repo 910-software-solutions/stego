@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -71,34 +73,41 @@ func NewStore(ring *sealed.Ring) (*Store, error) {
 	return &Store{ring: ring}, nil
 }
 
-// content is the sealed content of a new small file.
+// content is what a new file still has to store: the sealed key and pieces of a small file in memory, or nothing but
+// the change of its record for an upload whose pieces are stored (staged). stated is the media type that its maker or
+// its client states.
 type content struct {
-	tenant string
-	key    []byte
-	pieces [][]byte
+	tenant, stated string
+	staged         bool
+	key            []byte
+	pieces         [][]byte
 }
 
+// ErrLarge is the error of a file in memory of more than SmallBytes.
+var ErrLarge = errors.New("files: a file in memory holds more than 1 MiB")
+
 // Prepare seals a small file in memory for the tenant, with no statement, so a caller does this work before it begins
-// its transaction. Put then stores it. The media type is one that Accept gave.
-func (s *Store) Prepare(tenant, mediaType string, data []byte) (*File, error) {
+// its transaction. Put then stores it. stated is the media type that the client or the maker of the file states; the
+// media type of the file is the one that its first bytes show (Type), and Accepted checks it for a field.
+func (s *Store) Prepare(tenant, stated string, data []byte) (File, error) {
 	if len(data) > SmallBytes {
-		return nil, fmt.Errorf("files: a file of %d bytes is not a small file", len(data))
+		return File{}, ErrLarge
 	}
-	if tenant == "" || mediaType == "" {
-		return nil, errors.New("files: a file needs its tenant and its media type")
+	if tenant == "" {
+		return File{}, errors.New("files: a file needs its tenant")
 	}
 	sum := sha256.Sum256(data)
-	f := &File{ID: uuid.NewString(), State: Ready, Bytes: int64(len(data)), MediaType: mediaType, SHA256: hex.EncodeToString(sum[:])}
-	key, stored, err := newKey(s.ring, tenant, f.ID)
+	f := File{id: uuid.NewString(), state: Ready, bytes: int64(len(data)), mediaType: Type(data[:min(len(data), SniffBytes)]), sha256: hex.EncodeToString(sum[:])}
+	key, stored, err := newKey(s.ring, tenant, f.id)
 	if err != nil {
-		return nil, err
+		return File{}, err
 	}
-	c := &content{tenant: tenant, key: stored}
-	for n, count := 0, pieces(f.Bytes); n < count; n++ {
+	c := &content{tenant: tenant, stated: stated, key: stored}
+	for n, count := 0, pieces(f.bytes); n < count; n++ {
 		end := min(len(data), (n+1)*PieceBytes)
 		piece, err := key.seal(data[n*PieceBytes:end], n, n == count-1)
 		if err != nil {
-			return nil, err
+			return File{}, err
 		}
 		c.pieces = append(c.pieces, piece)
 	}
@@ -106,10 +115,19 @@ func (s *Store) Prepare(tenant, mediaType string, data []byte) (*File, error) {
 	return f, nil
 }
 
-// New is one new file of Prepare with the row that it belongs to.
+// Accepted tells whether a field that declares the media types declared takes the new file: for a list, its first
+// bytes show one of the types and its maker states the same one; for Any, each file (ST-DECL-INV116).
+func (f File) Accepted(declared []string) bool {
+	if len(declared) == 1 && declared[0] == Any {
+		return true
+	}
+	return f.content != nil && f.mediaType != Binary && slices.Contains(declared, f.mediaType) && base(f.content.stated) == f.mediaType
+}
+
+// New is one new file with the row that it belongs to.
 type New struct {
 	Owner Owner
-	File  *File
+	File  File
 }
 
 // putBatch is the most pieces that one statement of Put writes: 4 MiB.
@@ -125,14 +143,12 @@ const putPiecesSQL = `INSERT INTO stego_files.chunks (tenant_id, file_id, number
 SELECT $1, c.file_id, c.number, c.sealed
 FROM ROWS FROM (pg_catalog.unnest($2::uuid[]), pg_catalog.unnest($3::integer[]), pg_catalog.unnest($4::bytea[])) AS c(file_id, number, sealed)`
 
-// Put stores new files of Prepare, ready at the commit of the caller's transaction, and gives the bytes that they
-// add to the space of the tenant. The caller takes that space with Reserve in the same transaction, as late as it can,
-// because Reserve locks the space of the tenant until the end of the transaction. It gives each file back as stored,
-// with no content.
+// Put stores new files, ready at the commit of the caller's transaction: the content of each file of Prepare, and the
+// new state of the record of each upload that ended (Upload.Done), or ErrGone when the cleaning took it. It gives the
+// bytes that the files of Prepare add to the space of the tenant; an upload took its space at its start. The caller
+// takes that space with Reserve in the same transaction, as late as it can, because Reserve locks the space of the
+// tenant until the end of the transaction.
 func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64, error) {
-	if len(all) == 0 {
-		return 0, nil
-	}
 	var (
 		ids, entities, rows, fields, types, sums []string
 		versions                                 []int32
@@ -147,10 +163,19 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 		if err := n.Owner.check(); err != nil {
 			return 0, err
 		}
-		ids, entities, rows, fields = append(ids, n.File.ID), append(entities, n.Owner.Entity), append(rows, n.Owner.Row), append(fields, n.Owner.Field)
-		versions, sizes = append(versions, int32(n.Owner.Version)), append(sizes, n.File.Bytes)
-		types, sums, keys = append(types, n.File.MediaType), append(sums, n.File.SHA256), append(keys, n.File.content.key)
-		total += n.File.Bytes
+		if n.File.content.staged {
+			if err := finish(ctx, tx, tenant, n); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		ids, entities, rows, fields = append(ids, n.File.id), append(entities, n.Owner.Entity), append(rows, n.Owner.Row), append(fields, n.Owner.Field)
+		versions, sizes = append(versions, int32(n.Owner.Version)), append(sizes, n.File.bytes)
+		types, sums, keys = append(types, n.File.mediaType), append(sums, n.File.sha256), append(keys, n.File.content.key)
+		total += n.File.bytes
+	}
+	if len(ids) == 0 {
+		return 0, nil
 	}
 	if _, err := tx.ExecContext(ctx, putFilesSQL, tenant, ids, entities, rows, fields, versions, sizes, types, sums, PieceBytes, keys); err != nil {
 		return 0, err
@@ -171,7 +196,7 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 	size := 0
 	for _, n := range all {
 		for k, piece := range n.File.content.pieces {
-			of, numbers, sealed = append(of, n.File.ID), append(numbers, int32(k)), append(sealed, piece)
+			of, numbers, sealed = append(of, n.File.id), append(numbers, int32(k)), append(sealed, piece)
 			if size += len(piece); size >= putBatch*PieceBytes {
 				if err := flush(); err != nil {
 					return 0, err
@@ -181,16 +206,6 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 		}
 	}
 	return total, flush()
-}
-
-// Stored forgets the content of a new file after the commit that stored it.
-func (f *File) Stored() *File {
-	if f == nil {
-		return nil
-	}
-	out := *f
-	out.content = nil
-	return &out
 }
 
 func (o Owner) check() error {
@@ -315,20 +330,22 @@ func (u *Upload) Append(ctx context.Context, tx Tx, piece []byte) error {
 	return nil
 }
 
-// Done gives the file of an upload whose bytes are all stored, for the row, or ErrIncomplete.
-func (u *Upload) Done() (*File, error) {
+// Done gives the new file of an upload whose bytes are all stored, for the row, or ErrIncomplete.
+func (u *Upload) Done() (File, error) {
 	if u.sent != u.size || u.next != pieces(u.size) {
-		return nil, ErrIncomplete
+		return File{}, ErrIncomplete
 	}
-	return &File{ID: u.id, State: Ready, Bytes: u.size, MediaType: u.mediaType, SHA256: hex.EncodeToString(u.sum.Sum(nil))}, nil
+	return File{id: u.id, state: Ready, bytes: u.size, mediaType: u.mediaType, sha256: hex.EncodeToString(u.sum.Sum(nil)),
+		content: &content{tenant: u.tenant, stated: u.mediaType, staged: true}}, nil
 }
 
-// Finish makes the staged file f of Done ready, in the transaction that sets it on its row. It fails with ErrGone when
-// the record, or a piece of it, is not there.
-func Finish(ctx context.Context, tx Tx, tenant string, f *File) error {
+// finish makes the staged file ready, in the transaction that sets it on its row. It fails with ErrGone when the
+// record, or a piece of it, is not there, or when the record names another row or field than the one that takes it.
+func finish(ctx context.Context, tx Tx, tenant string, n New) error {
+	f := n.File
 	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = 'ready', sha256 = $3, touched_at = pg_catalog.clock_timestamp()
-WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged'
-	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.ID, f.SHA256, pieces(f.Bytes))
+WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity = $5 AND f.row_id = $6 AND f.field = $7 AND f.version = $8
+	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.Entity, n.Owner.Row, n.Owner.Field, n.Owner.Version)
 	if err != nil {
 		return err
 	}
@@ -347,11 +364,11 @@ type Reader struct {
 
 // Open reads the record of the ready file id of the tenant. Its caller decided the read of the row before.
 func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, error) {
-	r := &Reader{file: File{ID: id, State: Ready}}
+	r := &Reader{file: File{id: id, state: Ready}}
 	var stored []byte
 	var where string
 	err := tx.QueryRowContext(ctx, `SELECT store, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, tenant, id).
-		Scan(&where, &r.file.Bytes, &r.file.MediaType, &r.file.SHA256, &stored, &r.size)
+		Scan(&where, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &r.size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -371,7 +388,7 @@ func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, er
 func (r *Reader) File() File { return r.file }
 
 // Pieces gives the number of pieces of the file.
-func (r *Reader) Pieces() int { return pieces(r.file.Bytes) }
+func (r *Reader) Pieces() int { return pieces(r.file.bytes) }
 
 // Piece reads and opens the piece number, from 0. It gives ErrNotFound when the file went in the meantime, and ErrOpen
 // for a piece that does not open: the caller then ends the connection, so no client takes a part for the whole file
@@ -393,21 +410,36 @@ func (r *Reader) Piece(ctx context.Context, tx Tx, number int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if want := min(int64(PieceBytes), r.file.Bytes-int64(number)*PieceBytes); int64(len(piece)) != want {
+	if want := min(int64(PieceBytes), r.file.bytes-int64(number)*PieceBytes); int64(len(piece)) != want {
 		return nil, fmt.Errorf("%w: the piece %d of the file %s has another size", ErrOpen, number, r.key.id)
 	}
 	return piece, nil
 }
 
-// Delete removes the files ids of the tenant with their keys and their pieces, and gives the bytes that it freed, which
-// the caller gives back with Release in the same transaction (ST-SUP-RP31-LC03). An ID with no file is no error.
-func Delete(ctx context.Context, tx Tx, tenant string, ids []string) (int64, error) {
+// Object names what a deleted file leaves in a store outside the database: the name of the store and of the object.
+type Object struct{ Store, Name string }
+
+// Removed is what Delete removed: the bytes that it freed in the space of the tenant, and the objects in a store
+// outside the database, whose bytes the caller must have removed after its commit (ST-SUP-RP31-LC03).
+type Removed struct {
+	Bytes   int64
+	Outside []Object
+}
+
+// Delete removes the files ids of the tenant with their sealed keys and their pieces, and gives what it removed. The
+// caller gives the bytes back with Release in the same transaction. An ID with no file is no error.
+func Delete(ctx context.Context, tx Tx, tenant string, ids []string) (Removed, error) {
+	var out Removed
 	if len(ids) == 0 {
-		return 0, nil
+		return out, nil
 	}
-	var freed int64
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = ANY($2::uuid[]) RETURNING bytes),
+	var outside []byte
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = ANY($2::uuid[]) RETURNING bytes, store, object),
 pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id = ANY($2::uuid[]))
-SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenant, ids).Scan(&freed)
-	return freed, err
+SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint,
+	pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', store, 'Name', coalesce(object, ''))) FILTER (WHERE store <> 'database') FROM gone`, tenant, ids).Scan(&out.Bytes, &outside)
+	if err == nil && outside != nil {
+		err = json.Unmarshal(outside, &out.Outside)
+	}
+	return out, err
 }

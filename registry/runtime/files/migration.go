@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS stego_files.files (
 	version integer NOT NULL,
 	state text NOT NULL,
 	store text NOT NULL,
+	object text,
 	bytes bigint NOT NULL,
 	media_type text NOT NULL,
 	sha256 text,
@@ -89,7 +90,7 @@ CREATE TABLE IF NOT EXISTS stego_files.files (
 	CONSTRAINT files_pkey PRIMARY KEY (tenant_id, id),
 	CONSTRAINT files_version_check CHECK (version >= 1),
 	CONSTRAINT files_bytes_check CHECK (bytes >= 0),
-	CONSTRAINT files_state_check CHECK (state = 'staged' OR (state = 'ready' AND sha256 IS NOT NULL))
+	CONSTRAINT files_state_check CHECK (state = 'staged' OR (state IN ('checking', 'ready', 'refused') AND sha256 IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS stego_files.chunks (
 	tenant_id text NOT NULL,
@@ -141,7 +142,7 @@ func Manifest(roles ...string) (manifest.Manifest, error) {
 	const now = "timestamp with time zone"
 	files := append(text("tenant_id", "entity", "row_id", "field", "state", "store", "media_type"),
 		manifest.Column{Name: "id", Type: "uuid", NotNull: true}, manifest.Column{Name: "version", Type: "integer", NotNull: true},
-		manifest.Column{Name: "bytes", Type: "bigint", NotNull: true}, manifest.Column{Name: "sha256", Type: "text"},
+		manifest.Column{Name: "bytes", Type: "bigint", NotNull: true}, manifest.Column{Name: "sha256", Type: "text"}, manifest.Column{Name: "object", Type: "text"},
 		manifest.Column{Name: "file_key", Type: "bytea", NotNull: true}, manifest.Column{Name: "piece_bytes", Type: "integer", NotNull: true},
 		manifest.Column{Name: "created_at", Type: now, NotNull: true, Default: "clock_timestamp()"},
 		manifest.Column{Name: "touched_at", Type: now, NotNull: true, Default: "clock_timestamp()"})
@@ -152,7 +153,7 @@ func Manifest(roles ...string) (manifest.Manifest, error) {
 				{Name: "files_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (tenant_id, id)"},
 				{Name: "files_version_check", Kind: manifest.KindCheck, Definition: "CHECK ((version >= 1))"},
 				{Name: "files_bytes_check", Kind: manifest.KindCheck, Definition: "CHECK ((bytes >= 0))"},
-				{Name: "files_state_check", Kind: manifest.KindCheck, Definition: "CHECK (((state = 'staged'::text) OR ((state = 'ready'::text) AND (sha256 IS NOT NULL))))"},
+				{Name: "files_state_check", Kind: manifest.KindCheck, Definition: "CHECK (((state = 'staged'::text) OR ((state = ANY (ARRAY['checking'::text, 'ready'::text, 'refused'::text])) AND (sha256 IS NOT NULL))))"},
 			}, []manifest.Index{{Name: "files_pkey", Columns: []string{"tenant_id", "id"}},
 				{Name: "files_ready", Columns: []string{"tenant_id", "entity", "row_id", "field", "version"}, Predicate: "(state = 'ready'::text)"},
 				// The lookup index of the cleaning.

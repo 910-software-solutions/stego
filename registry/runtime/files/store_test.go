@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -131,7 +132,7 @@ func bytesOf(n int) []byte {
 }
 
 // upload stores data as a staged upload, piece by piece, each in a transaction of its own, and finishes it.
-func (e *env) upload(t *testing.T, of, row string, data []byte) *File {
+func (e *env) upload(t *testing.T, of, row string, data []byte) File {
 	t.Helper()
 	var u *Upload
 	must := func(err error) {
@@ -151,7 +152,10 @@ func (e *env) upload(t *testing.T, of, row string, data []byte) *File {
 	}
 	f, err := u.Done()
 	must(err)
-	must(e.in(t, of, func(ctx context.Context, tx Tx) error { return Finish(ctx, tx, of, f) }))
+	must(e.in(t, of, func(ctx context.Context, tx Tx) error {
+		_, err := e.store.Put(ctx, tx, of, []New{{Owner: owner(row), File: f}})
+		return err
+	}))
 	return f
 }
 
@@ -188,7 +192,7 @@ func TestStore(t *testing.T) {
 				copy(data[size-len(mark):], mark)
 			}
 			f := e.upload(t, "a", fmt.Sprint("large-", size), data)
-			var small *File
+			var small File
 			if err := e.in(t, "a", func(ctx context.Context, tx Tx) (err error) {
 				if small, err = e.store.Prepare("a", "image/png", data); err != nil {
 					return err
@@ -198,12 +202,12 @@ func TestStore(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			for _, got := range []*File{f, small} {
-				back, err := e.read(t, "a", got.ID)
+			for _, got := range []File{f, small} {
+				back, err := e.read(t, "a", got.id)
 				if err != nil || !bytes.Equal(back, data) {
 					t.Fatalf("a file of %d bytes came back with %d bytes, %v", size, len(back), err)
 				}
-				if sum := sha256.Sum256(data); got.SHA256 != hex.EncodeToString(sum[:]) || got.Bytes != int64(size) {
+				if sum := sha256.Sum256(data); got.sha256 != hex.EncodeToString(sum[:]) || got.bytes != int64(size) {
 					t.Fatalf("the file of %d bytes says %+v", size, got.View())
 				}
 			}
@@ -223,19 +227,19 @@ func TestStore(t *testing.T) {
 			"a changed nonce":       `UPDATE stego_files.chunks SET sealed = set_byte(sealed, 0, get_byte(sealed, 0) # 1) WHERE file_id = $1 AND number = 1`,
 			"a cut piece":           `UPDATE stego_files.chunks SET sealed = substr(sealed, 1, 20) WHERE file_id = $1 AND number = 1`,
 			"two pieces in turn":    `UPDATE stego_files.chunks c SET sealed = o.sealed FROM stego_files.chunks o WHERE c.file_id = $1 AND o.file_id = $1 AND c.number + o.number = 1`,
-			"a piece of a file":     `UPDATE stego_files.chunks c SET sealed = o.sealed FROM stego_files.chunks o WHERE c.file_id = $1 AND o.file_id = '` + two.ID + `' AND c.number = o.number AND c.number = 1`,
-			"a piece of a tenant":   `UPDATE stego_files.chunks c SET sealed = o.sealed FROM stego_files.chunks o WHERE c.file_id = $1 AND o.file_id = '` + other.ID + `' AND c.number = o.number AND c.number = 1`,
-			"the key of a file":     `UPDATE stego_files.files c SET file_key = o.file_key FROM stego_files.files o WHERE c.id = $1 AND o.id = '` + two.ID + `'`,
+			"a piece of a file":     `UPDATE stego_files.chunks c SET sealed = o.sealed FROM stego_files.chunks o WHERE c.file_id = $1 AND o.file_id = '` + two.id + `' AND c.number = o.number AND c.number = 1`,
+			"a piece of a tenant":   `UPDATE stego_files.chunks c SET sealed = o.sealed FROM stego_files.chunks o WHERE c.file_id = $1 AND o.file_id = '` + other.id + `' AND c.number = o.number AND c.number = 1`,
+			"the key of a file":     `UPDATE stego_files.files c SET file_key = o.file_key FROM stego_files.files o WHERE c.id = $1 AND o.id = '` + two.id + `'`,
 			"a size without a tail": `UPDATE stego_files.files SET bytes = bytes - 262144 WHERE id = $1`,
 		} {
 			tx, err := e.admin.BeginTx(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tx.ExecContext(ctx, change, one.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, change, one.id); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			r, err := e.store.Open(ctx, tx, "a", one.ID)
+			r, err := e.store.Open(ctx, tx, "a", one.id)
 			for n := 0; err == nil && n < r.Pieces(); n++ {
 				_, err = r.Piece(ctx, tx, n)
 			}
@@ -244,7 +248,7 @@ func TestStore(t *testing.T) {
 			}
 			_ = tx.Rollback()
 		}
-		if back, err := e.read(t, "a", one.ID); err != nil || !bytes.Equal(back, data) {
+		if back, err := e.read(t, "a", one.id); err != nil || !bytes.Equal(back, data) {
 			t.Errorf("the file that nothing changed gave %d bytes, %v", len(back), err)
 		}
 	})
@@ -294,9 +298,31 @@ func TestStore(t *testing.T) {
 		if _, err := e.read(t, "a", u.ID()); !errors.Is(err, ErrNotFound) {
 			t.Errorf("a read of a staged file gave %v, want no such file", err)
 		}
-		half := &File{ID: u.ID(), Bytes: 2 * PieceBytes, SHA256: strings.Repeat("0", 64)}
-		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return Finish(ctx, tx, "a", half) }); !errors.Is(err, ErrGone) {
+		put := func(row string, f File) error {
+			return e.in(t, "a", func(ctx context.Context, tx Tx) error {
+				_, err := e.store.Put(ctx, tx, "a", []New{{Owner: owner(row), File: f}})
+				return err
+			})
+		}
+		half := File{id: u.ID(), bytes: 2 * PieceBytes, sha256: strings.Repeat("0", 64), content: &content{tenant: "a", staged: true}}
+		if err := put("r", half); !errors.Is(err, ErrGone) {
 			t.Errorf("a finish with a missing piece gave %v", err)
+		}
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Append(ctx, tx, bytesOf(PieceBytes)) }); err != nil {
+			t.Fatal(err)
+		}
+		whole, err := u.Done()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := put("other", whole); !errors.Is(err, ErrGone) {
+			t.Errorf("another row took the upload: %v", err)
+		}
+		if err := put("r", whole); err != nil {
+			t.Error(err)
+		}
+		if err := put("r", File{id: whole.id, state: Ready}); err == nil {
+			t.Error("a file that is not new was stored again")
 		}
 	})
 
@@ -332,7 +358,7 @@ func TestStore(t *testing.T) {
 		if left := e.count(t, `SELECT count(*) FROM stego_files.files`); left != 2 {
 			t.Errorf("%d files are left, want the ready and the live one", left)
 		}
-		if left := e.count(t, `SELECT count(*) FROM stego_files.chunks WHERE file_id NOT IN ($1, $2)`, ready.ID, live.ID()); left != 0 {
+		if left := e.count(t, `SELECT count(*) FROM stego_files.chunks WHERE file_id NOT IN ($1, $2)`, ready.id, live.ID()); left != 0 {
 			t.Errorf("%d pieces of removed uploads are left", left)
 		}
 		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 3*PieceBytes || b != 0 {
@@ -346,12 +372,12 @@ func TestStore(t *testing.T) {
 	t.Run("ST-SUP-RP31-LC02-T03 A role of one tenant reads, writes and deletes no file of another one, and changes no piece", func(t *testing.T) {
 		e := newEnv(t)
 		f := e.upload(t, "a", "r", bytesOf(PieceBytes+1))
-		if _, err := e.read(t, "b", f.ID); !errors.Is(err, ErrNotFound) {
+		if _, err := e.read(t, "b", f.id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("tenant b read the file of a: %v", err)
 		}
 		err := e.in(t, "b", func(ctx context.Context, tx Tx) error {
-			if freed, err := Delete(ctx, tx, "a", []string{f.ID}); err != nil || freed != 0 {
-				t.Errorf("tenant b deleted %d bytes of a: %v", freed, err)
+			if freed, err := Delete(ctx, tx, "a", []string{f.id}); err != nil || freed.Bytes != 0 {
+				t.Errorf("tenant b deleted %+v of a: %v", freed, err)
 			}
 			for _, table := range tables {
 				var n int
@@ -415,8 +441,17 @@ func TestStore(t *testing.T) {
 		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET store = 'bucket-1'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.read(t, "a", f.ID); !errors.Is(err, ErrOtherStore) {
+		if _, err := e.read(t, "a", f.id); !errors.Is(err, ErrOtherStore) {
 			t.Errorf("the read gave %v, want the error of another store", err)
+		}
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+			gone, err := Delete(ctx, tx, "a", []string{f.id})
+			if len(gone.Outside) != 1 || gone.Outside[0].Store != "bucket-1" {
+				t.Errorf("the delete names %+v, want the object in the other store", gone)
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
 		}
 	})
 
@@ -424,26 +459,26 @@ func TestStore(t *testing.T) {
 		e := newEnv(t)
 		one, two := e.upload(t, "a", "one", bytesOf(2*PieceBytes)), e.upload(t, "a", "two", bytesOf(5))
 		remove := func(ctx context.Context, tx Tx) error {
-			freed, err := Delete(ctx, tx, "a", []string{one.ID, one.ID, "00000000-0000-0000-0000-000000000001"})
-			if err != nil || freed != 2*PieceBytes {
-				t.Errorf("Delete = %d, %v", freed, err)
+			freed, err := Delete(ctx, tx, "a", []string{one.id, one.id, "00000000-0000-0000-0000-000000000001"})
+			if err != nil || freed.Bytes != 2*PieceBytes || freed.Outside != nil {
+				t.Errorf("Delete = %+v, %v", freed, err)
 			}
-			return Release(ctx, tx, "a", freed)
+			return Release(ctx, tx, "a", freed.Bytes)
 		}
 		stop := errors.New("stop")
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return errors.Join(remove(ctx, tx), stop) }); !errors.Is(err, stop) {
 			t.Fatal(err)
 		}
-		if _, err := e.read(t, "a", one.ID); err != nil {
+		if _, err := e.read(t, "a", one.id); err != nil {
 			t.Fatalf("a delete that rolled back took the file: %v", err)
 		}
 		if err := e.in(t, "a", remove); err != nil {
 			t.Fatal(err)
 		}
-		if n := e.count(t, `SELECT (SELECT count(*) FROM stego_files.files WHERE id = $1) + (SELECT count(*) FROM stego_files.chunks WHERE file_id = $1)`, one.ID); n != 0 {
+		if n := e.count(t, `SELECT (SELECT count(*) FROM stego_files.files WHERE id = $1) + (SELECT count(*) FROM stego_files.chunks WHERE file_id = $1)`, one.id); n != 0 {
 			t.Errorf("%d rows of the deleted file are left", n)
 		}
-		if _, err := e.read(t, "a", two.ID); err != nil {
+		if _, err := e.read(t, "a", two.id); err != nil {
 			t.Errorf("the other file: %v", err)
 		}
 		if n := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`); n != 5 {
@@ -521,7 +556,7 @@ func TestTypesAndNames(t *testing.T) {
 		"application/pdf": "%PDF-1.7", "audio/flac": "fLaC\x00", "audio/wav": "RIFF\x00\x00\x00\x00WAVE",
 	}
 
-	t.Run("ST-DECL-INV116-T01 Each type that a declaration may name is known by its first bytes, and a file that its bytes do not fit is refused", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC63-T01 Each type that a declaration may name is known by its first bytes, and a file that its bytes do not fit is refused", func(t *testing.T) {
 		for _, name := range Types() {
 			head, ok := heads[name]
 			if !ok {
@@ -542,7 +577,7 @@ func TestTypesAndNames(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-DECL-INV116-T02 With any, each file is taken, its type is what its bytes show, and never what the client states", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC63-T02 With any, each file is taken, its type is what its bytes show, and never what the client states", func(t *testing.T) {
 		for stated, want := range map[string]string{"text/html": Binary, "image/svg+xml": Binary, "image/png": Binary, "": Binary, "not a type": Binary} {
 			if got, ok := Accept([]string{Any}, stated, []byte("<html><script>")); !ok || got != want || !Stated([]string{Any}, stated) {
 				t.Errorf("a page stated as %q gave %s, %t", stated, got, ok)
@@ -553,7 +588,7 @@ func TestTypesAndNames(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-DECL-INV116-T03 A name of a file is refused when it is a path, hides its ending or is not in NFC", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC64-T02 A name of a file is refused when it is a path, hides its ending or is not in NFC", func(t *testing.T) {
 		for _, good := range []string{"Kitchen plan.pdf", "IMG_0001.HEIC", "Plan (final) – v2.pdf", "Küche.jpg", "计划.pdf", "a..b", ".profile", "👩\u200d🔧.png"} {
 			if why, ok := SafeName(good); !ok {
 				t.Errorf("%q is refused: %s", good, why)
@@ -591,19 +626,30 @@ func TestFileColumn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		value, err := f.Value()
+		value, err := Column(f).Value()
 		if err != nil {
 			t.Fatal(err)
 		}
 		var back File
-		if err := back.Scan(value); err != nil || back.ID != f.ID || back.View() != f.View() || back.IsNew() || !f.IsNew() {
+		if err := Into(&back).Scan(value); err != nil || back.id != f.id || fmt.Sprint(back.state, back.bytes, back.mediaType, back.sha256) != fmt.Sprint(f.state, f.bytes, f.mediaType, f.sha256) || back.IsNew() || !f.IsNew() {
 			t.Errorf("the column gave %+v, %v", back, err)
 		}
-		if strings.Contains(fmt.Sprint(value), "some bytes") || strings.Contains(fmt.Sprintf("%+v", f.View()), f.ID) {
-			t.Errorf("the column or the view holds too much: %v, %+v", value, f.View())
+		text, err := json.Marshal(map[string]File{"a": f, "none": {}})
+		if want := `{"a":{"state":"ready","bytes":10,"media_type":"application/octet-stream","sha256":"` + f.sha256 + `"},"none":{"state":"empty"}}`; err != nil || string(text) != want {
+			t.Errorf("the API gives %s, %v; want %s", text, err, want)
 		}
-		if none := (*File)(nil); none.View() != (View{State: Empty}) {
-			t.Errorf("a row with no file gave %+v", none.View())
+		if strings.Contains(fmt.Sprint(value), "some bytes") {
+			t.Errorf("the column holds the bytes: %v", value)
+		}
+		var none, given File
+		if value, err := Column(none).Value(); value != nil || err != nil || Into(&given).Scan(nil) != nil || !given.IsZero() {
+			t.Errorf("a row with no file gave %v, %v", value, err)
+		}
+		if err := json.Unmarshal([]byte(`{"state":"ready","bytes":10,"id":"x"}`), &given); err != nil || !given.IsZero() || given.State() != Ready || none.State() != Empty || given.bytes != 10 {
+			t.Errorf("a file from JSON gave %+v, %v", given, err)
+		}
+		if !f.Accepted([]string{Any}) || f.Accepted([]string{"image/png"}) {
+			t.Error("a file whose bytes show no type is taken by a list, or refused by any")
 		}
 		if _, err := NewStore(nil); err == nil {
 			t.Error("a store with no key ring was made")
