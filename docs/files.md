@@ -118,6 +118,10 @@ from who only saw its row. The row has the action `read` and the operation
 the file (with `audit.level: metadata` an audit row holds no state). With no
 audit row, the service sends no byte.
 
+When a collection of the entity serves `viewers`, a download also shows the
+person among [who viewed the row](activity.md#what-counts-as-a-view), with the
+time in `last_downloaded`.
+
 A download is a read of personal data when the field is `pii`, or when the field
 of `name_from` is `pii`. Then the answer has `Cache-Control: no-store`, and a
 request that gets no byte, such as a `HEAD`, writes an audit row with the

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -46,6 +48,8 @@ type downloads struct {
 	server *httptest.Server
 	tokens map[string]string
 	denied atomic.Pointer[string]
+	// busy counts the requests that are served.
+	busy atomic.Int64
 }
 
 func newDownloads(t *testing.T, places int) *downloads {
@@ -104,7 +108,8 @@ func newDownloads(t *testing.T, places int) *downloads {
 	mux := http.NewServeMux()
 	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {},
 		"ranged":  {Personal: true, Ranges: true},
-		"preview": {Preview: true}, "personal-preview": {Personal: true, Preview: true}} {
+		"preview": {Preview: true}, "personal-preview": {Personal: true, Preview: true},
+		"viewed": {Personal: true, Viewed: true}, "viewed-open": {Viewed: true}, "viewed-preview": {Personal: true, Preview: true, Viewed: true}} {
 		spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, d.photos), d.photos, func(p photo) files.File { return p.Content }
 		spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }
 		h, err := ServeDownload(d.rt, spec)
@@ -128,7 +133,12 @@ func newDownloads(t *testing.T, places int) *downloads {
 		claims["tenant"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}
-	d.server = httptest.NewServer(verifier.Middleware(mux))
+	served := verifier.Middleware(mux)
+	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.busy.Add(1)
+		defer d.busy.Add(-1)
+		served.ServeHTTP(w, r)
+	}))
 	t.Cleanup(d.server.Close)
 	return d
 }
@@ -194,6 +204,28 @@ func (d *downloads) ask(t *testing.T, method, tenantID, id, path string, header 
 func (d *downloads) reads(t *testing.T, operation string) int {
 	t.Helper()
 	return d.count(t, `SELECT count(*) FROM audit_event WHERE action = 'read' AND operation = $1`, operation)
+}
+
+// person is the principal of the tokens of the test.
+func (d *downloads) person(t *testing.T) authz.Principal {
+	t.Helper()
+	subject, err := authz.PersonSubject("user", "https://issuer.example", "u-7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustPrincipal(t, subject.String())
+}
+
+// idle waits until no request is served: each connection of the server is idle or closed.
+func (d *downloads) idle(t *testing.T) {
+	t.Helper()
+	for range 500 {
+		if d.busy.Load() == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("a request is still served")
 }
 
 // closed fails the test when a reader of a file, or a connection of the pool, is still in use.
@@ -435,6 +467,136 @@ func TestDownload(t *testing.T) {
 			if n, all := d.reads(t, OperationDownload), d.count(t, `SELECT count(*) FROM audit_event`); n != i || all != i {
 				t.Errorf("after %s there are %d downloads in %d audit rows, want %d", path, n, all, i)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RP11-LC28-T16 A download that sends a file counts as a view and is kept as a download, also shortly after a view or beside one, and a preview, a HEAD, a 304 and a refused request do not", func(t *testing.T) {
+		d := newDownloads(t, 1)
+		text, err := ViewersMigration(d.runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.insert(t, text)
+		d.insert(t, "GRANT UPDATE ON app.photos TO "+d.runtime)
+		t.Cleanup(func() { _, _ = d.admin.Exec("DROP SCHEMA IF EXISTS stego_viewers CASCADE") })
+		data := append(jpeg(100), make([]byte, 2*files.PieceBytes)...)
+		d.put(t, "p1", "a.jpg", data)
+		tag := `"` + fmt.Sprintf("%x", sha256.Sum256(data)) + `"`
+		tn := mustTenant(t, "t1")
+		// viewers gives the entries of p1 in the list, or among the erased persons.
+		viewers := func(erased bool) []Viewer {
+			t.Helper()
+			tx, err := tenant.Begin(context.Background(), d.db, tn, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			read := Viewers
+			if erased {
+				read = ErasedViewers
+			}
+			got, _, err := read(context.Background(), tx, tn, "photo", "p1", time.Now().Add(-24*time.Hour), ViewerPosition{}, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		get := func(path string, status int, header ...string) {
+			t.Helper()
+			if response, body, err := d.ask(t, http.MethodGet, "t1", "p1", path, header...); err != nil || response.StatusCode != status || status == http.StatusOK && !bytes.Equal(body, data) {
+				t.Fatalf("%s gave %v, %v and %d bytes", path, response, err, len(body))
+			}
+			// The view is written after the client has the file, so wait until the handler gave its connection back.
+			d.server.Client().CloseIdleConnections()
+			d.closed(t, path)
+			d.idle(t)
+		}
+		for path, header := range map[string][]string{"viewed": {"If-None-Match", tag}, "viewed-open": {"If-None-Match", tag}} {
+			get(path, http.StatusNotModified, header...)
+		}
+		if response, _, err := d.ask(t, http.MethodHead, "t1", "p1", "viewed"); err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("HEAD gave %v, %v", response, err)
+		}
+		no := "p1"
+		d.denied.Store(&no)
+		get("viewed", http.StatusNotFound)
+		d.denied.Store(nil)
+		for _, path := range []string{"viewed-preview", "content"} {
+			get(path, http.StatusOK)
+		}
+		if got := viewers(false); len(got) != 0 {
+			t.Fatalf("the requests that are no download of a counted field gave the viewers %+v", got)
+		}
+		// A person views the row, and downloads its file inside the 15 minutes.
+		person := d.person(t)
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); len(got) != 1 || !got[0].LastDownloaded.IsZero() {
+			t.Fatalf("after a view the viewers are %+v, want one with no download", got)
+		}
+		get("viewed-open", http.StatusOK)
+		first := viewers(false)
+		if len(first) != 1 || first[0].LastDownloaded.IsZero() || !first[0].LastDownloaded.Equal(first[0].LastViewed) || !first[0].FirstViewed.Before(first[0].LastViewed) {
+			t.Fatalf("after the download the viewers are %+v, want the download as the last view", first)
+		}
+		get("viewed", http.StatusOK)
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); !slices.Equal(got, first) {
+			t.Errorf("a second download and a view inside the 15 minutes changed %+v to %+v", first, got)
+		}
+		// A view later moves the last view only.
+		d.insert(t, "UPDATE stego_viewers.entries SET first_viewed_at = first_viewed_at - interval '1 hour', last_viewed_at = last_viewed_at - interval '1 hour', last_downloaded_at = last_downloaded_at - interval '1 hour'")
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); len(got) != 1 || !got[0].LastDownloaded.Equal(first[0].LastDownloaded.Add(-time.Hour)) || !got[0].LastViewed.After(first[0].LastViewed) {
+			t.Errorf("a later view gave %+v, want the download of before", got)
+		}
+		// The person is erased. The audit rows of the downloads stay, and bring nobody back.
+		forget := func() {
+			t.Helper()
+			tx, err := tenant.Begin(context.Background(), d.db, tn, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := ForgetViewer(context.Background(), tx, tn, person.Subject()); err != nil {
+				t.Fatal(err)
+			}
+			if err := tenant.Commit(context.Background(), tx, tn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		forget()
+		rows := d.reads(t, OperationDownload)
+		if got, kept := viewers(false), viewers(true); len(got) != 0 || len(kept) != 1 || kept[0].LastDownloaded.IsZero() || rows == 0 {
+			t.Errorf("after the erasure the viewers are %+v, the erased ones %+v, and there are %d audit rows of a download", got, kept, rows)
+		}
+		get("viewed-preview", http.StatusOK)
+		if got := viewers(false); len(got) != 0 || d.reads(t, OperationDownload) != rows+1 {
+			t.Errorf("the audit row of a personal preview brought %+v back, or was not written", got)
+		}
+		// A view after the erasure shows no download from before it, and a download after it is written at once.
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); len(got) != 1 || !got[0].LastDownloaded.IsZero() {
+			t.Errorf("a view after the erasure gave %+v, want no download from before it", got)
+		}
+		d.insert(t, "UPDATE stego_viewers.entries SET last_downloaded_at = f.forgotten_at - interval '1 second' FROM stego_viewers.forgotten f")
+		get("viewed", http.StatusOK)
+		if got := viewers(false); len(got) != 1 || got[0].LastDownloaded.IsZero() {
+			t.Errorf("a download after the erasure gave %+v, want its time", got)
+		}
+		// A download beside a view of the same person waits for it, since the view does not tell of the download.
+		d.insert(t, "DELETE FROM stego_viewers.entries")
+		tx, err := d.admin.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec("SELECT " + strings.NewReplacer("$1", "'t1'", "$2", "'photo'", "$3", "'p1'", "$4", "'"+person.Subject().String()+"'").Replace("pg_advisory_xact_lock("+viewLock+")")); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(20*time.Millisecond, func() { _ = tx.Rollback() })
+		get("viewed", http.StatusOK)
+		if got := viewers(false); len(got) != 1 || got[0].LastDownloaded.IsZero() {
+			t.Errorf("a download beside a view gave %+v, want its time", got)
 		}
 	})
 
