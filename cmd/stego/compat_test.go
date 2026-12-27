@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // compatResult is stego compat --json as the test reads it, with no STEGO code.
@@ -818,6 +819,65 @@ func TestCompatAPI(t *testing.T) {
 		s.write(t, "service.yaml", strings.Replace(broken, "Note.color, reason", "Note.title, reason", 1))
 		if output, code := s.compat(t, "--base", "HEAD"); code != 1 || !strings.Contains(output, "the entry of api_breaks for Note.title names no change of the API in this release") {
 			t.Fatalf("compat with an entry that names no change gave exit %d, want 1 and its fault:\n%s", code, output)
+		}
+	})
+	t.Run("ST-DECL-INV129-T compat takes version 2 beside version 1, and lets version 1 go only after its last day", func(t *testing.T) {
+		t.Parallel()
+		s := released(t)
+		day := func(days int) string { return time.Now().UTC().AddDate(0, 0, days).Format("2006-01-02") }
+		// two is version 2 with no color, beside version 1 up to the day until.
+		two := func(declaration, until string) string {
+			out := strings.Replace(declaration, "base_path: /api/v1\n", "base_path: /api/v2\n", 1)
+			if until != "" {
+				out += "earlier_versions:\n  - {version: 1, deprecated: " + day(-60) + ", until: " + until + "}\n"
+			}
+			return out
+		}
+		hidden := noteFields(strings.Replace(color, "max_length: 20}", "max_length: 20, last_version: 1}", 1))
+		refused := func(declaration string, rule string, wants ...string) {
+			t.Helper()
+			s.write(t, "service.yaml", declaration)
+			output, code := s.compat(t, "--base", "HEAD")
+			if code != 1 {
+				t.Fatalf("compat gave exit %d, want 1:\n%s", code, output)
+			}
+			for _, want := range append(wants, "fault "+rule) {
+				if !strings.Contains(output, want) {
+					t.Errorf("compat does not say %q:\n%s", want, output)
+				}
+			}
+		}
+		release := func(declaration, message string) {
+			t.Helper()
+			s.write(t, "service.yaml", declaration)
+			s.must(t, "apply", "--base", "HEAD")
+			git(t, s.service, "add", "-A")
+			git(t, s.service, "commit", "-q", "-m", message)
+		}
+		// Version 2 with no version 1 beside it, and version 2 whose version 1 has no color any more.
+		refused(two(noteFields(color), ""), "ST-DECL-INV129", "the head no longer serves it", "earlier_versions: [{version: 1, deprecated: "+day(0))
+		refused(two(smallServiceDeclaration+drop, day(30)), "ST-GEN-INV46 Note.color", "an answer no longer gives the member Note.color: GET /api/v1/notes")
+		// An until that is over already gives clients no day to count on.
+		refused(two(hidden, day(-1)), "ST-DECL-INV129")
+		release(two(hidden, day(30)), "version 2 beside version 1")
+		refused(two(hidden, day(20)), "ST-DECL-INV129", "moves from "+day(30)+" to "+day(20))
+		refused(two(smallServiceDeclaration+drop, ""), "ST-DECL-INV129", day(30)+" is the last day (UTC)")
+		// The base is a release whose version 1 is over since yesterday, as the check reads the clock: version 1 goes, and
+		// with it the color.
+		if err := os.RemoveAll(filepath.Join(s.service, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		s.write(t, "service.yaml", two(hidden, day(-1)))
+		s.must(t, "apply")
+		git(t, s.service, "init", "-q")
+		git(t, s.service, "add", "-A")
+		git(t, s.service, "commit", "-q", "-m", "the last day of version 1 is over")
+		if output := s.must(t, "validate"); !strings.Contains(output, day(-1)) {
+			t.Errorf("validate does not say that version 1 is over:\n%s", output)
+		}
+		s.write(t, "service.yaml", two(smallServiceDeclaration+drop, ""))
+		if output, code := s.compat(t, "--base", "HEAD"); code != 0 {
+			t.Fatalf("compat refuses to take version 1 away after its last day:\n%s", output)
 		}
 	})
 	t.Run("ST-GEN-INV46-T A base whose OpenAPI document is not the one that its record names is refused", func(t *testing.T) {
