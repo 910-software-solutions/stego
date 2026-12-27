@@ -142,7 +142,7 @@ type Migration struct {
 	// WriteSchema writes the authorization schema of the release to SpiceDB, which refuses a schema that removes a
 	// definition or a relation that has relationships (ST-SUP-RC29-OC23).
 	WriteSchema func(ctx context.Context, conn grpc.ClientConnInterface) error
-	// ServiceMark is the empty definition of the schema that names the service. Before each WriteSchema the job reads
+	// ServiceMark is the empty definition of the schema that names the service by its permanent ID. Before each WriteSchema the job reads
 	// the schema that SpiceDB serves, and refuses the SpiceDB of another service, writing nothing (ST-SUP-RP14-LC21).
 	// The generator gives it for each service; empty checks nothing, for the job of an earlier generator.
 	ServiceMark string
@@ -486,13 +486,17 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 	}
 	defer unlock()
+	tenants := m.TenantSchema
+	if tenants == "" {
+		tenants = "public"
+	}
 	guard := schemaGuard{mark: m.ServiceMark, takeOver: s.SpiceDBTakeOver}
 	if err := step(StepLedgerCheck, func() error {
 		if err := m.LedgerCheck(ctx, conn); err != nil {
 			return err
 		}
 		var err error
-		guard.released, err = ledgerHoldsRelease(ctx, conn)
+		guard.released, err = holdsRelease(ctx, conn, tenants)
 		return err
 	}); err != nil {
 		return err
@@ -516,10 +520,6 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return m.WriteSchema(ctx, spice)
 	}); err != nil {
 		return err
-	}
-	tenants := m.TenantSchema
-	if tenants == "" {
-		tenants = "public"
 	}
 	tenantList, err := tenant.Migration(tenants, m.RuntimeRole)
 	if err != nil {

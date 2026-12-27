@@ -49,7 +49,7 @@ const (
 	// optional (ST-SUP-RP14-LC14).
 	SpiceDBCAFileSetting = "STEGO_SPICEDB_CA_FILE"
 	// SpiceDBTakeOverSetting lets the migration job take over, once, a SpiceDB that belongs to another service: its
-	// value is the service that the served schema names, or TakeOverNoService when the schema names none
+	// value is the ID of the service that the served schema names, or TakeOverNoService when the schema names none
 	// (ST-SUP-RP14-LC21). It is optional, and only the migration job reads it.
 	SpiceDBTakeOverSetting = "STEGO_SPICEDB_TAKE_OVER"
 	// CursorKeyFileSetting is the file of the key of the list cursors: at least query.MinCursorKey bytes, the same in
@@ -142,7 +142,7 @@ type MigrationSettings struct {
 	DatabaseURL string
 	// SpiceDB is how the job reaches SpiceDB to write the schema.
 	SpiceDB SpiceDB
-	// SpiceDBTakeOver names the other service whose SpiceDB the job may take over, TakeOverNoService for a schema that
+	// SpiceDBTakeOver is the ID of the other service whose SpiceDB the job may take over, TakeOverNoService for a schema that
 	// names none, or empty (ST-SUP-RP14-LC21).
 	SpiceDBTakeOver string
 }
@@ -313,7 +313,7 @@ func ReadMigrationSettings() (MigrationSettings, error) {
 	}
 	takeOver := os.Getenv(SpiceDBTakeOverSetting)
 	if takeOver != "" && !takeOverForm.MatchString(takeOver) {
-		return MigrationSettings{}, settingError(SpiceDBTakeOverSetting, "must be the name of the service whose SpiceDB the job takes over, or "+TakeOverNoService)
+		return MigrationSettings{}, settingError(SpiceDBTakeOverSetting, "must be the ID of the service whose SpiceDB the job takes over, or "+TakeOverNoService)
 	}
 	return MigrationSettings{DatabaseURL: url, SpiceDB: spice, SpiceDBTakeOver: takeOver}, nil
 }

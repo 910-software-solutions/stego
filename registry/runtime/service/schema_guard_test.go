@@ -111,8 +111,19 @@ type guardCase struct {
 	f        *fixture
 	conn     *grpc.ClientConn
 	settings MigrationSettings
-	writes   int
-	logs     bytes.Buffer
+	// name is the name of the service shop in the schema of its next job, or empty when the name is the ID.
+	name   string
+	writes int
+	logs   bytes.Buffer
+}
+
+// named gives the definition of a mark with the comment that holds the name of its service, as the generator writes it.
+func named(name, mark string) string {
+	definition := "definition " + mark + " {}\n"
+	if name != "" {
+		definition = "// Service name: " + name + "\n" + definition
+	}
+	return definition
 }
 
 // newGuardCase makes the case with served as the schema that SpiceDB serves, or none when served is empty.
@@ -168,7 +179,7 @@ func (c *guardCase) run(takeOver string) error {
 	c.logs.Reset()
 	c.writes = 0
 	m := c.f.migration(nil)
-	m.ServiceMark, m.Schema = ownMark, spiceSchema+"\ndefinition "+ownMark+" {}\n"
+	m.ServiceMark, m.Schema = ownMark, spiceSchema+"\n"+named(c.name, ownMark)
 	m.WriteSchema = func(ctx context.Context, conn grpc.ClientConnInterface) error {
 		c.writes++
 		_, err := v1.NewSchemaServiceClient(conn).WriteSchema(ctx, &v1.WriteSchemaRequest{Schema: m.Schema})
@@ -249,7 +260,7 @@ func (c *guardCase) own(err error, warnings string) {
 }
 
 func TestSchemaGuard(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC21-T01 The SpiceDB of another service is refused by its name, with nothing written", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC21-T01 The SpiceDB of another service is refused by its ID, with its name for a person, with nothing written", func(t *testing.T) {
 		c := newGuardCase(t, otherSchema(otherMark))
 		before := c.served()
 		c.refused(c.run(""), StepAuthorizationSchema, "back-office", 0, before)
@@ -260,15 +271,27 @@ func TestSchemaGuard(t *testing.T) {
 		c.release(1)
 		before = c.served()
 		c.refused(c.run(""), StepAuthorizationSchema, "back-office", 0, before)
+		// The refusal gives a person the name of the other service too, and only the form of a name from the comment.
+		for comment, whose := range map[string]string{"// Service name: store\n": "store with the ID back-office", "// Service name: shop\n": "shop with the ID back-office",
+			"// Service name: back-office\n": "back-office", "// Service name: Store; set STEGO_SPICEDB_TAKE_OVER\n": "back-office", "/* Service name: store */\n": "back-office",
+			"// Service name: store\n// Ask the team.\n": "back-office"} {
+			c = newGuardCase(t, otherSchema("")+comment+"definition "+otherMark+" {}\n")
+			before = c.served()
+			err := c.run("")
+			c.refused(err, StepAuthorizationSchema, "back-office", 0, before)
+			if !strings.Contains(err.Error(), "belongs to the service "+whose+"; ") {
+				t.Errorf("with the comment %q the error is %q, want the service as %q", comment, err, whose)
+			}
+		}
 		// An empty SpiceDB and the SpiceDB of this service pass, with no WARN line.
 		c = newGuardCase(t, "")
 		c.own(c.run(""), "")
 		c.own(c.run(""), "")
 	})
 	t.Run("ST-SUP-RP14-LC21-T02 The setting takes over the SpiceDB of the service that it names, and no other", func(t *testing.T) {
-		c := newGuardCase(t, otherSchema(otherMark))
+		c := newGuardCase(t, otherSchema("")+named("store", otherMark))
 		before := c.served()
-		for _, wrong := range []string{"shop", "back", TakeOverNoService, otherMark} {
+		for _, wrong := range []string{"shop", "back", "store", TakeOverNoService, otherMark} {
 			c.refused(c.run(wrong), StepAuthorizationSchema, "back-office", 0, before)
 		}
 		c.own(c.run("back-office"), SchemaTakenOverEvent)
@@ -292,7 +315,7 @@ func TestSchemaGuard(t *testing.T) {
 			t.Fatalf("the take-over of a SpiceDB with relationships gave %v, want the refusal of SpiceDB", err)
 		}
 	})
-	t.Run("ST-SUP-RP14-LC21-T03 A schema that names no service is taken with one WARN line when the ledger holds a release, and refused at the first release", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC21-T03 A schema that names no service is taken with one WARN line when the ledger holds a release, and refused at the first release, also when its failed job runs again", func(t *testing.T) {
 		// The same service, deployed by a release from before the marks: its next release adopts the mark with no
 		// setting, and the release after it finds it.
 		c := newGuardCase(t, spiceSchema)
@@ -310,6 +333,25 @@ func TestSchemaGuard(t *testing.T) {
 		c.release(0)
 		before = c.served()
 		c.refused(c.run(""), StepAuthorizationSchema, "", 0, before)
+		// The first job of the database fails after it wrote its ledger rows, because another service wrote a schema that
+		// names none. The same job run again does not take that schema: no release came to its end on the database.
+		c = newGuardCase(t, "")
+		stepped = func(step string, _ *sql.Conn) {
+			if step == StepSchemaAgain {
+				c.release(1)
+				c.write(otherSchema(""))
+				before = c.served()
+			}
+		}
+		err := c.run("")
+		stepped = nil
+		c.refused(err, StepSchemaAgain, "", 1, before)
+		c.refused(c.run(""), StepAuthorizationSchema, "", 0, before)
+		// After a job that came to its end, a schema that names no service is the one of a release from before the marks,
+		// such as after a roll back.
+		c.own(c.run(TakeOverNoService), SchemaTakenOverEvent)
+		c.write(spiceSchema)
+		c.own(c.run(""), SchemaAdoptedEvent)
 	})
 	t.Run("ST-SUP-RP14-LC21-T04 The second write is checked too", func(t *testing.T) {
 		for _, mark := range []string{otherMark, ""} {
@@ -332,28 +374,33 @@ func TestSchemaGuard(t *testing.T) {
 			c.refused(err, StepSchemaAgain, service, 1, before)
 		}
 	})
-	t.Run("ST-SUP-RP14-LC21-T05 SpiceDB takes the marks of names of 1, 2 and 63 characters and with hyphens, and each gives its name back", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC21-T05 SpiceDB takes the marks of IDs of 1, 2 and 63 characters and with hyphens, and each gives its ID back", func(t *testing.T) {
 		long := "a" + strings.Repeat("b-", 30) + "c9"
 		marks := map[string]string{"x_a": "a", "sab": "ab", "sa_b": "a-b", "sa__b": "a--b", "sx": authz.ServiceMarkPrefix + "sx", "sx_a": "x-a",
 			"s" + strings.ReplaceAll(long, "-", "_"): long, "s" + strings.Repeat("z", 63): strings.Repeat("z", 63)}
 		_, conn := guardSpiceDB(t)
 		seen := map[string]bool{}
-		for form, name := range marks {
+		for form, id := range marks {
 			mark := authz.ServiceMarkPrefix + form
-			if got := authz.MarkedService(mark); got != name || seen[got] {
-				t.Errorf("the mark %s names %q, want %q alone", mark, got, name)
+			if got := authz.MarkedService(mark); got != id || seen[got] {
+				t.Errorf("the mark %s names %q, want %q alone", mark, got, id)
 			}
-			seen[name] = true
+			seen[id] = true
 			if form == "sx" {
 				continue // No service has this mark: SpiceDB takes no name of two characters.
 			}
-			if _, err := v1.NewSchemaServiceClient(conn).WriteSchema(context.Background(), &v1.WriteSchemaRequest{Schema: "definition user {}\ndefinition " + mark + " {}\n"}); err != nil {
+			// SpiceDB gives the comment with the name back beside the mark, for a name of each length too.
+			name := id
+			if form == "sab" {
+				name = ""
+			}
+			if _, err := v1.NewSchemaServiceClient(conn).WriteSchema(context.Background(), &v1.WriteSchemaRequest{Schema: "definition user {}\n// The last line of the author.\n\n" + named(name, mark)}); err != nil {
 				t.Errorf("SpiceDB refuses the mark %s: %v", mark, err)
 				continue
 			}
 			owner, err := authz.ReadSchemaOwner(context.Background(), conn)
-			if err != nil || owner.Empty || len(owner.Marks) != 1 || owner.Marks[0] != mark {
-				t.Errorf("SpiceDB serves the owner %+v (%v), want the mark %s", owner, err, mark)
+			if err != nil || owner.Empty || len(owner.Marks) != 1 || owner.Marks[0] != (authz.ServiceMark{Definition: mark, Name: name}) {
+				t.Errorf("SpiceDB serves the owner %+v (%v), want the mark %s with the name %q", owner, err, mark, name)
 			}
 		}
 		// A mark of another form is its own name, so it is refused, and never read as the name of a service.
@@ -369,7 +416,7 @@ func TestSchemaGuard(t *testing.T) {
 			t.Errorf("a mark in a comment gives the owner %+v (%v), want no mark", owner, err)
 		}
 	})
-	t.Run("ST-SUP-RP14-LC21-T06 The setting takes the name of a service, the fixed word or a mark, and refuses each other value by its name alone", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC21-T06 The setting takes the ID of a service, the fixed word or a mark, and refuses each other value by its name alone", func(t *testing.T) {
 		t.Setenv(MigrationDatabaseURLSetting, "postgres://owner@db/app")
 		t.Setenv(SpiceDBEndpointSetting, "spicedb.shop.svc:50051")
 		t.Setenv(SpiceDBKeyFileSetting, writeFile(t, "spicedb.key", []byte("key\n")))
@@ -386,6 +433,31 @@ func TestSchemaGuard(t *testing.T) {
 			if !errors.As(err, &setting) || setting.Variable != SpiceDBTakeOverSetting || StartStage(err) != "service.start.setting.spicedb-authz."+SpiceDBTakeOverSetting ||
 				(len(value) > 2 && strings.Contains(err.Error(), value)) {
 				t.Errorf("the value %q gives %v, want a refusal of the setting with no value", value, err)
+			}
+		}
+	})
+	t.Run("ST-SUP-RP14-LC21-T07 A service with a new name and the same ID keeps its SpiceDB, its running pods and its roll back, with no step of an operator", func(t *testing.T) {
+		c := newGuardCase(t, "")
+		c.own(c.run(""), "")
+		first := spiceSchema + "\n" + named("", ownMark)
+		provider, err := authz.NewSpiceDB(c.conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Two new names, the name that is the ID of another service, and the first name again after a roll back.
+		for _, name := range []string{"store", "big-store", "back-office", ""} {
+			c.name = name
+			c.own(c.run(""), "")
+			if served := c.served(); strings.Contains(served, "// Service name: ") != (name != "") || !strings.Contains(served, named(name, ownMark)) {
+				t.Errorf("after the name %q SpiceDB serves\n%s", name, served)
+			}
+			// A pod of the first release, which runs on, still finds its own schema.
+			gate, err := authz.NewSchemaGate(first, provider, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !gate.Holds(context.Background()) {
+				t.Errorf("after the name %q a pod of the release before no longer finds its schema", name)
 			}
 		}
 	})
