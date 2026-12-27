@@ -273,6 +273,7 @@ func TestBaseCompat(t *testing.T) {
 			"  - {id: user-priority-require, kind: require, entity: User, field: priority, fill_value: 0}\n",
 			"  - {change: user-priority-require, phase: expand}\n")
 		teamAdded := withChanges(addTeam(td01), teamAdd, teamAddExpand)
+		uniqueName := strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, min_length: 1, max_length: 100, unique: true }", 1)
 		// Pool and Draw are entities that no schema change of the base touches, so the adapter emits an invariant over
 		// them.
 		seated := strings.Replace(td01, "entities:\n", "entities:\n  - name: Pool\n    fields:\n      - { name: seats, type: int64 }\n"+
@@ -288,14 +289,12 @@ func TestBaseCompat(t *testing.T) {
 			{"required field retyped", required, strings.Replace(required, "{ name: priority, type: int64 }", "{ name: priority, type: string, max_length: 1 }", 1), "changes the stored shape of User.priority"},
 			{"field of an added entity retyped", teamAdded, strings.Replace(teamAdded, "{ name: label, type: string }", "{ name: label, type: int64, unique: true }", 1), "changes the stored shape of Team.label"},
 			{"declared add of a unique field with a default", td01, withChanges(strings.Replace(td01, metadata, metadata+"      - { name: code, type: string, unique: true, default: x }\n", 1), "  - {id: add-user-code, kind: add, entity: User, field: code}\n", "  - {change: add-user-code, phase: expand}\n"), "both unique and a default"},
-			{"entity made versioned", td01, strings.Replace(td01, "  - name: User\n", "  - name: User\n    versioned: true\n", 1), "changes the table settings of User"},
 			{"base unique invariant removed", withInvariant, td01, "removes or changes the invariant user-email-org"},
 			// Security review of PR #75, I1: the fault names the invariant that the head adds or removes, not the
 			// collections.
 			{"sum_limit invariant added on base entities", seated, withLimit, "the head adds the invariant within_seats (sum_limit on Draw.amount); the migration emits a declared invariant in 001_initial of its table only"},
 			{"sum_limit invariant removed from base entities", withLimit, seated, "the head removes the invariant within_seats (sum_limit on Draw.amount); the migration emits a declared invariant in 001_initial of its table only"},
 			{"new unique change takes over a base invariant's name", withInvariant, withChanges(strings.Replace(withInvariant, "by: [email, org_id]", "by: [display_name]", 1), "  - {id: user-email-org-unique, kind: unique, entity: User, field: user-email-org}\n", "  - {change: user-email-org-unique, phase: expand}\n"), "names user-email-org, an invariant that the base declares"},
-			{"declared add of a field unique when live with a default", td01, withChanges(strings.Replace(td01, metadata, metadata+"      - { name: code, type: string, unique_when_live: true, default: x }\n", 1), "  - {id: add-user-code, kind: add, entity: User, field: code}\n", "  - {change: add-user-code, phase: expand}\n"), "both unique and a default"},
 			{"constraints of a base field changed with its type kept", td01, strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, max_length: 5, unique: true }", 1), "keeps its type"},
 			{"entity tenant changed", td01, strings.Replace(td01, "  - name: OrgSetting\n", "  - name: OrgSetting\n    tenant: shared\n", 1), "changes the table settings of OrgSetting"},
 		}
@@ -319,6 +318,9 @@ func TestBaseCompat(t *testing.T) {
 		for _, c := range []struct{ name, base, head string }{
 			{"the base itself, with its add", added, added},
 			{"the base with its retype", retyped, retyped},
+			// The settings of the removed store changed no table, so a service takes them out with no schema change.
+			{"versioned taken out", strings.Replace(td01, "  - name: User\n", "  - name: User\n    versioned: true\n    generation_fields: [display_name]\n", 1), td01},
+			{"unique_when_live taken out", strings.Replace(uniqueName, "unique: true", "unique: true, unique_when_live: true", 1), uniqueName},
 			{"a new add after the base's add", added, withChanges(addNickname(addTeam(td01)), nicknameAdd+teamAdd, nicknameAddExpand+teamAddExpand)},
 		} {
 			base := []byte(c.base)
@@ -1054,7 +1056,6 @@ func TestBaseUniqueOfField(t *testing.T) {
 		}{
 			{"unique: true with its unique step", relaxUser(t, td01, displayName, "{ name: display_name, type: string, min_length: 1, max_length: 100, unique: true }", unique), false, ""},
 			{"a unique_composite with its unique step", relaxUser(t, td01, displayName, "{ name: display_name, type: string, min_length: 1, max_length: 100, unique_composite: [display_name, role] }", unique), false, ""},
-			{"unique_when_live with its unique step", relaxUser(t, td01, displayName, "{ name: display_name, type: string, min_length: 1, max_length: 100, unique: true, unique_when_live: true }", unique), false, ""},
 			{"unique: true with no step", relaxUser(t, td01, displayName, "{ name: display_name, type: string, min_length: 1, max_length: 100, unique: true }", ""), true, "the head makes User.display_name unique, which no schema step declares"},
 			{"unique: true and a longer max_length with a unique step", relaxUser(t, td01, displayName, "{ name: display_name, type: string, min_length: 1, max_length: 200, unique: true }", unique), true, "User.display_name"},
 		}

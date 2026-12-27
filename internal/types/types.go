@@ -326,8 +326,11 @@ type Entity struct {
 	Name string `yaml:"name"`
 	// ID is the permanent ID of the entity as the author wrote it, or empty when it is the name. Reading puts the ID
 	// in Name, and in Label the written name when it is another (ST-DECL-EN02, ST-DECL-INV125).
-	ID               string              `yaml:"id,omitempty" json:"-"`
-	Label            string              `yaml:"-" json:"-"`
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
+	// OldNames are the earlier names of the entity that the API still serves: the address of its collections and the
+	// kind of its rows (ST-SUP-RC20-OC77).
+	OldNames         []OldName           `yaml:"old_names,omitempty" json:"-"`
 	Fields           []Field             `yaml:"fields"`
 	Versioned        bool                `yaml:"versioned,omitempty"`
 	GenerationFields []string            `yaml:"generation_fields,omitempty"`
@@ -464,8 +467,10 @@ var ValidConcurrencyModes = map[ConcurrencyMode]bool{
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
-	Name        string            `yaml:"-"`
-	Entity      string            `yaml:"entity"`
+	Name   string `yaml:"-"`
+	Entity string `yaml:"entity"`
+	// EntityLabel is the written name of the entity, only when it is not its ID (Entity.Label).
+	EntityLabel string            `yaml:"-" json:"-"`
 	Operations  []Operation       `yaml:"operations"`
 	Scope       map[string]string `yaml:"scope,omitempty"`
 	Implicit    map[string]string `yaml:"implicit,omitempty"`

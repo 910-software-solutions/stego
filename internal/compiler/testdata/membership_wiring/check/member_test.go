@@ -2,6 +2,7 @@ package opencheck
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -195,6 +196,62 @@ func TestMembers(t *testing.T) {
 	if !shared {
 		return
 	}
+
+	t.Run("ST-SUP-RC27-OC34-T05 A person adds a sign-in and takes the first one off on two replicas of a generated service, and a fill gets the same person", func(t *testing.T) {
+		fay := tenantID("fay")
+		person := f.subject("fay")
+		var made answer
+		f.eventually("the create of fay", func() bool {
+			made = f.send(f.a, "fay", http.MethodPost, "/documents", `{"title":"garden"}`, tenantOf(fay))
+			return made.status == http.StatusCreated
+		})
+		// card gives the answer of a fill, which holds the caller that the fill sees.
+		card := func(base, sub string) answer {
+			return f.send(base, sub, http.MethodGet, "/documents/"+made.body.ID+"/card", "", tenantOf(fay))
+		}
+		f.eventually("the card of fay", func() bool { return card(f.a, "fay").status == http.StatusOK })
+		if a := card(f.b, "fay-new"); a.status != http.StatusForbidden {
+			t.Fatalf("a sign-in with no account reads the card: %d %s", a.status, a.text)
+		}
+		if a := f.send(f.a, "fay", http.MethodPost, "/stego/my-account/sign-ins", `{"token":"`+f.token("fay-new")+`"}`); a.status != http.StatusCreated {
+			t.Fatalf("the addition answered %d %s", a.status, a.text)
+		}
+		for _, base := range []string{f.a, f.b} {
+			for _, sub := range []string{"fay", "fay-new"} {
+				if a := card(base, sub); a.status != http.StatusOK || !strings.Contains(a.text, `"caller":"user:`+person+`"`) {
+					t.Errorf("the fill gets for %s %d %s, want the caller user:%s", sub, a.status, a.text, person)
+				}
+			}
+		}
+		own := f.send(f.b, "fay-new", http.MethodGet, "/stego/my-account", "")
+		var held struct {
+			SignIns []struct {
+				ID      string `json:"id"`
+				ThisOne bool   `json:"this_one"`
+			} `json:"sign_ins"`
+		}
+		must(t, json.Unmarshal([]byte(own.text), &held))
+		if own.status != http.StatusOK || len(held.SignIns) != 2 || held.SignIns[0].ThisOne || !held.SignIns[1].ThisOne {
+			t.Fatalf("the account answered %d %s", own.status, own.text)
+		}
+		first := "/stego/my-account/sign-ins/" + held.SignIns[0].ID + "/detach"
+		if a := f.send(f.a, "bob", http.MethodPost, first, ""); a.status != http.StatusNotFound {
+			t.Errorf("another person ends a sign-in: %d %s", a.status, a.text)
+		}
+		if a := f.send(f.b, "fay-new", http.MethodPost, first, ""); a.status != http.StatusOK {
+			t.Fatalf("the end of the first sign-in answered %d %s", a.status, a.text)
+		}
+		ended := time.Now()
+		for _, base := range []string{f.b, f.a} {
+			f.eventually("the refusal of the sign-in that was taken off", func() bool { return card(base, "fay").status == http.StatusForbidden })
+		}
+		if d := time.Since(ended); d > 7*time.Second {
+			t.Errorf("a replica admitted the sign-in for %s, want at most the 5 s of the cache", d)
+		}
+		if a := card(f.a, "fay-new"); a.status != http.StatusOK || !strings.Contains(a.text, person) {
+			t.Errorf("the sign-in that stays gets %d %s", a.status, a.text)
+		}
+	})
 
 	t.Run("ST-SUP-RC27-OC21-T06 The administrators are exactly those of the last call, with the relay and a real SpiceDB, while who stays is never refused", func(t *testing.T) {
 		list := func(base, sub string) int {

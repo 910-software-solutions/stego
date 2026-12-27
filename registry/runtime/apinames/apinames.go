@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -280,7 +279,24 @@ func (f Field) same(a, b json.RawMessage) bool {
 	}
 	av, aok := exact(a)
 	bv, bok := exact(b)
-	return aok && bok && reflect.DeepEqual(av, bv)
+	return aok && bok && equal(av, bv)
+}
+
+// equal compares two values that exact gave.
+func equal(a, b any) bool {
+	switch a := a.(type) {
+	case []any:
+		b, ok := b.([]any)
+		return ok && slices.EqualFunc(a, b, equal)
+	case map[string]any:
+		b, ok := b.(map[string]any)
+		return ok && maps.EqualFunc(a, b, equal)
+	}
+	switch b.(type) {
+	case []any, map[string]any:
+		return false
+	}
+	return a == b
 }
 
 func instant(raw json.RawMessage) (time.Time, bool) {

@@ -42,7 +42,7 @@ func TestAuditValues(t *testing.T) {
 	}
 	for _, c := range refused {
 		t.Run("ST-DECL-INV21-T "+c.name+" is refused, naming the value found", func(t *testing.T) {
-			faults := faultsOf(readDeclaration(t, c.service))
+			faults := built(faultsOf(readDeclaration(t, c.service)))
 			if len(faults) != 1 || faults[0].Found != c.found {
 				t.Fatalf("want one fault that names %q, got %+v", c.found, faults)
 			}
@@ -51,9 +51,9 @@ func TestAuditValues(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ST-DECL-INV21-T level metadata, a bound sink, pii on title and the annotations reason=over-limit are accepted", func(t *testing.T) {
+	t.Run("ST-DECL-INV21-T level metadata, a bound sink, pii on title and the form of the annotations reason=over-limit are accepted", func(t *testing.T) {
 		service := withTitleSensitivity("pii") + "overrides:\n  audit-sink: audit-sink-adapter\naudit: {level: metadata, sink: audit-sink}\n" + todosBinding("{reason: over-limit}")
-		if faults := faultsOf(readDeclaration(t, service)); len(faults) != 0 {
+		if faults := built(faultsOf(readDeclaration(t, service))); len(faults) != 0 {
 			t.Fatalf("want no fault, got %+v", faults)
 		}
 	})

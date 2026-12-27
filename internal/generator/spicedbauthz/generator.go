@@ -328,6 +328,12 @@ func read(ctx gen.Context) (plan, error) {
 			}
 			p.Tenants = append(p.Tenants, plan)
 		}
+		// The caller's own account, which needs no decision either: each route gives and changes only what is the caller's
+		// own (ST-SUP-RC27-OC34).
+		readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(ctx.BasePath)
+		p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.MyAccountOperation, Route: readAccount, Tenant: "account"},
+			tenantPlan{Operation: tenancy.AddSignInOperation, Route: addSignIn, Tenant: "add-sign-in"},
+			tenantPlan{Operation: tenancy.DetachSignInOperation, Route: detachSignIn, Tenant: "detach-sign-in"})
 	}
 	names := map[string]string{}
 	for _, e := range p.Entities {
