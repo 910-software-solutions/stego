@@ -119,6 +119,7 @@ const (
 	errNotBefore     = refusal("not before")
 	errRoles         = refusal("role claim")
 	errTenant        = refusal("tenant claim")
+	errAuthTime      = refusal("sign-in time")
 	errContext       = refusal("context")
 )
 
@@ -127,6 +128,12 @@ const (
 type Settings struct {
 	// Issuer is the HTTPS URL that the iss claim must equal exactly.
 	Issuer string
+	// KnownAs states the issuer that the persons of Issuer keep in their IDs, when it is not Issuer
+	// (ST-SUP-RP13-LC25). The zero value: Issuer itself.
+	KnownAs KnownAs
+	// Former is a second issuer whose tokens the verifier accepts until a fixed time, for the days in which the persons
+	// move from it to Issuer (ST-SUP-RP13-LC26). The zero value: none.
+	Former Former
 	// Audience is the value that the aud claim, or one member of it, must equal exactly.
 	Audience string
 	// Algorithms are the algorithms that the verifier accepts, each from the fixed allow list RS256 and ES256 and
@@ -165,11 +172,22 @@ type Settings struct {
 	Keys *KeySet
 }
 
-// Verifier verifies JWT bearer tokens against one issuer, one audience and one key set. It is safe for concurrent
-// use (ST-SUP-RP13-LC15). A zero Verifier denies every token.
+// trust is what one issuer needs of a token: the issuer, the audience and the key set, which are one unit. A check
+// takes all three from one trust, so no token of one issuer passes with a key or the audience of the other.
+type trust struct {
+	issuer   string
+	audience string
+	keys     *KeySet
+}
+
+// Verifier verifies JWT bearer tokens against one issuer, one audience and one key set, and until its end time against
+// those of a former issuer. It is safe for concurrent use (ST-SUP-RP13-LC15). A zero Verifier denies every token.
 type Verifier struct {
-	issuer     string
-	audience   string
+	trust
+	// former is the former issuer until its end time, or nil (ST-SUP-RP13-LC26).
+	former *formerTrust
+	// person is the person issuer of each identity that the verifier gives (ST-SUP-RP13-LC25).
+	person     string
 	algorithms []string
 	subject    string
 	skew       time.Duration
@@ -181,7 +199,6 @@ type Verifier struct {
 	idToken    bool
 	problem    string
 	code       string
-	keys       *KeySet
 	now        func() time.Time
 	// refused holds back the lines of the refused tokens of Middleware and Authenticate, one limit for both.
 	refused refusalLog
@@ -192,10 +209,12 @@ type Verifier struct {
 func New(s Settings) (*Verifier, error) { return newVerifier(s, time.Now) }
 
 func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
-	issuer, err := url.Parse(s.Issuer)
-	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.Fragment != "" ||
-		issuer.RawQuery != "" || issuer.ForceQuery || issuer.Opaque != "" || !httpsURL(s.Issuer) {
+	if !issuerURL(s.Issuer) {
 		return nil, setting("the issuer is not an HTTPS URL")
+	}
+	person, err := PersonIssuer(s.Issuer, s.KnownAs)
+	if err != nil {
+		return nil, err
 	}
 	if s.Audience == "" || !clean(s.Audience) {
 		return nil, setting("the audience is empty")
@@ -266,9 +285,13 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 	if s.Keys == nil {
 		return nil, setting("the key set is missing")
 	}
-	return &Verifier{issuer: s.Issuer, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
+	former, err := newFormerTrust(s, now())
+	if err != nil {
+		return nil, err
+	}
+	return &Verifier{trust: trust{issuer: s.Issuer, audience: s.Audience, keys: s.Keys}, former: former, person: person, algorithms: algorithms, subject: subject, skew: s.Skew,
 		rolePath: rolePath, tenantPath: tenantPath, attributes: slices.Clone(s.AttributeClaims), header: header,
-		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, now: now}, nil
+		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", now: now}, nil
 }
 
 // problemPrefix reports whether the prefix is 1 to 32 upper-case letters and digits (ST-SUP-RC20-OC03).
@@ -284,18 +307,20 @@ func problemPrefix(prefix string) bool {
 	return true
 }
 
-// Stop stops the key set of the verifier: after Stop, Verify denies every token, and a key retrieval that runs is
+// Stop stops the key sets of the verifier: after Stop, Verify denies every token, and a key retrieval that runs is
 // cancelled (ST-SUP-RP13-LC11). A repeat Stop is safe.
 func (v *Verifier) Stop() {
 	if v == nil {
 		return
 	}
 	v.keys.Stop()
+	v.former.stop()
 }
 
 // Verify verifies the token and gives its identity. It reads no claim before the signature, the issuer, the
 // audience, the subject, the issue time and the expiry all pass, and it gives a zero Identity with every error
-// (ST-SUP-RP13-LC02). It is the only way to make an Identity that holds a claim (ST-SUP-RP13-LC01).
+// (ST-SUP-RP13-LC02); with a former issuer, it reads iss first, only to choose the one trust that each check then takes
+// (ST-SUP-RP13-LC26). It is the only way to make an Identity that holds a claim (ST-SUP-RP13-LC01).
 func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if v == nil || v.keys == nil || v.now == nil {
 		return Identity{}, errNotReady
@@ -329,7 +354,8 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	key, err := v.keys.lookup(ctx, kid, hasKid)
+	trusted, former := v.trustOf(payloadJSON)
+	key, err := trusted.keys.lookup(ctx, kid, hasKid)
 	// A kid that is not the declared key ID of a PEM key file is refused after each other check, so only a token
 	// that the one key signed and that passes every other check learns that cause, and no other caller can find the
 	// declared key ID by trial (ST-SUP-RP13-LC19).
@@ -350,12 +376,21 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	if err := v.tokenKind(claims); err != nil {
+	if err := v.tokenKind(claims, trusted.audience); err != nil {
 		return Identity{}, err
 	}
-	issuer, subject, expires, err := v.registered(claims)
+	issuer, subject, expires, err := v.registered(claims, trusted)
 	if err != nil {
 		return Identity{}, err
+	}
+	if former {
+		// The wait for a key can pass the end time, and what holds an identity, such as a stream, ends with it.
+		if !v.now().Before(v.former.until) {
+			return Identity{}, errIssuer
+		}
+		if expires.After(v.former.until) {
+			expires = v.former.until
+		}
 	}
 	roles, err := readRoles(claims, v.rolePath)
 	if err != nil {
@@ -369,12 +404,18 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
+	authTime, hasAuthTime, err := v.authTime(claims)
+	if err != nil {
+		return Identity{}, err
+	}
+	// registered has checked iat.
+	issued, _ := numericDate(claims, "iat")
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
-	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, subject: subject, roles: roles,
+	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, person: v.person, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
-		familyName: p.familyName, expires: expires}, nil
+		familyName: p.familyName, expires: expires, issued: issued, authTime: authTime, hasAuthTime: hasAuthTime}, nil
 }
 
 // tokenKind refuses a token that is no access token (ST-SUP-RP13-LC03): a logout token, which holds events, always;
@@ -383,7 +424,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 // must name the audience as its one audience, and its azp, when present, must be the audience: OpenID Connect Core
 // 1.0 section 2 requires an azp for an ID token of more than one audience, and the verifier takes no such token
 // (ST-SUP-Q218). The other checks of Verify apply to an ID token as to an access token.
-func (v *Verifier) tokenKind(claims map[string]json.RawMessage) error {
+func (v *Verifier) tokenKind(claims map[string]json.RawMessage, audience string) error {
 	if _, present := claims[logoutClaim]; present {
 		return errIDToken
 	}
@@ -412,21 +453,21 @@ func (v *Verifier) tokenKind(claims map[string]json.RawMessage) error {
 	if !v.idToken {
 		return errIDToken
 	}
-	if !v.soleAudience(claims["aud"]) {
+	if !soleAudience(claims["aud"], audience) {
 		return errAudience
 	}
 	if party, present := claims["azp"]; present {
 		var name string
-		if len(party) == 0 || party[0] != '"' || json.Unmarshal(party, &name) != nil || name != v.audience {
+		if len(party) == 0 || party[0] != '"' || json.Unmarshal(party, &name) != nil || name != audience {
 			return errAudience
 		}
 	}
 	return nil
 }
 
-// soleAudience reports whether the aud claim names the audience of the verifier and no other: a string equal to it,
+// soleAudience reports whether the aud claim names the audience and no other: a string equal to it,
 // or an array of exactly one member equal to it (ST-SUP-Q218).
-func (v *Verifier) soleAudience(raw json.RawMessage) bool {
+func soleAudience(raw json.RawMessage, audience string) bool {
 	if len(raw) > 0 && raw[0] == '[' {
 		var many []json.RawMessage
 		if json.Unmarshal(raw, &many) != nil || len(many) != 1 {
@@ -435,7 +476,7 @@ func (v *Verifier) soleAudience(raw json.RawMessage) bool {
 		raw = many[0]
 	}
 	var one string
-	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &one) == nil && one == v.audience
+	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &one) == nil && one == audience
 }
 
 // tokenText reports whether the raw token holds only the base64url alphabet and dots (ST-SUP-RP13-LC06).
@@ -511,14 +552,14 @@ func (k publicKey) verifies(digest, signature []byte) bool {
 	return false
 }
 
-// registered checks the issuer, the audience, the subject, the issue time, the expiry and the not-before time
+// registered checks the issuer and the audience of the trust, the subject, the issue time, the expiry and the not-before time
 // (ST-SUP-RP13-LC05).
-func (v *Verifier) registered(claims map[string]json.RawMessage) (string, string, time.Time, error) {
+func (v *Verifier) registered(claims map[string]json.RawMessage, trusted trust) (string, string, time.Time, error) {
 	issuer, ok := stringMember(claims, "iss")
-	if !ok || issuer != v.issuer {
+	if !ok || issuer != trusted.issuer {
 		return "", "", time.Time{}, errIssuer
 	}
-	if !v.audienceHolds(claims["aud"]) {
+	if !audienceHolds(claims["aud"], trusted.audience) {
 		return "", "", time.Time{}, errAudience
 	}
 	subject, ok := stringMember(claims, v.subject)
@@ -543,13 +584,13 @@ func (v *Verifier) registered(claims map[string]json.RawMessage) (string, string
 	return issuer, subject, expires, nil
 }
 
-func (v *Verifier) audienceHolds(raw json.RawMessage) bool {
+func audienceHolds(raw json.RawMessage, audience string) bool {
 	if raw == nil {
 		return false
 	}
 	if len(raw) > 0 && raw[0] == '"' {
 		var one string
-		return json.Unmarshal(raw, &one) == nil && one == v.audience
+		return json.Unmarshal(raw, &one) == nil && one == audience
 	}
 	var many []json.RawMessage
 	if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &many) != nil {
@@ -557,11 +598,11 @@ func (v *Verifier) audienceHolds(raw json.RawMessage) bool {
 	}
 	found := false
 	for _, member := range many {
-		var audience string
-		if len(member) == 0 || member[0] != '"' || json.Unmarshal(member, &audience) != nil {
+		var one string
+		if len(member) == 0 || member[0] != '"' || json.Unmarshal(member, &one) != nil {
 			return false
 		}
-		found = found || audience == v.audience
+		found = found || one == audience
 	}
 	return found
 }

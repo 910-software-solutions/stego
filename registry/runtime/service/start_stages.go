@@ -24,12 +24,14 @@ const (
 const (
 	StageMainPool        = "runtime.database.main"
 	StageMigrationLedger = "runtime.migration_ledger"
+	StagePersonIssuer    = "runtime.person_issuer"
 	StageReleaseReport   = "runtime.release_report"
 	StageSchemaManifest  = "runtime.schema_manifest"
 	StageAuditPool       = "runtime.database.audit"
 	StageChargesPool     = "runtime.database.charges"
 	StageSpiceDB         = "runtime.spicedb"
 	StageKeySet          = "runtime.authn"
+	StageFormerKeySet    = "runtime.authn.former"
 	// StageDiscovery and StageKeyDocument are the loads of the key set, which run in its stage StageKeySet.
 	StageDiscovery   = "runtime.authn." + authn.LoadDiscovery
 	StageKeyDocument = "runtime.authn." + authn.LoadKeyDocument

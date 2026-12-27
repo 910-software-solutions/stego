@@ -144,7 +144,9 @@ and the `sub` together. Plan these before the first sign-up:
 - **A new issuer.** A person with the same `sub` from another issuer reaches
   the same tenant, but has none of its grants. Kanidm puts the client ID in
   the issuer, `https://<host>/oauth2/openid/<client ID>`, so a new client ID
-  is a new issuer. Move the grants before you change it.
+  is a new issuer. When it names the same people, state the issuer before as
+  the known-as issuer, and each person keeps their grants: see
+  [Move the sign-in provider to a new address](operations.md#move-the-sign-in-provider-to-a-new-address).
 - **A new identity provider.** It gives other subjects, so each person gets a
   new, empty tenant.
 - **A tenant ID that an operator chose.** With `claim: sub`, a person whose

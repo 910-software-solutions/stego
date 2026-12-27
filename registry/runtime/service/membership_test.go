@@ -270,7 +270,7 @@ func TestMembershipStart(t *testing.T) {
 		change(job.Parts)
 		var err error
 		logs, _ := startCaptured(t, func() {
-			err = Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice, MembersIssuer: issuer}, job)
+			err = Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice, MembersIssuer: PersonIssuer{person: issuer}}, job)
 		})
 		return err, logs
 	}
@@ -334,6 +334,18 @@ func TestMembershipStart(t *testing.T) {
 		}
 		if err := start(t, f, func(p *Parts) { p.Membership = &Membership{FromSubject: true} }); err != nil {
 			t.Errorf("the start gave %v", err)
+		}
+		// The persons of the database have the IDs of another issuer, so the job writes no member (ST-SUP-RP14-LC18).
+		if _, err := db.Exec("INSERT INTO " + tenant.PersonIssuerTable + " (issuer) VALUES ('https://idm.example/before') ON CONFLICT (only_row) DO UPDATE SET issuer = EXCLUDED.issuer"); err != nil {
+			t.Fatal(err)
+		}
+		if err, _ := migrate(t, f, memberIssuer, membership(true)); err == nil || !strings.Contains(err.Error(), ReplacesSetting) {
+			t.Errorf("a fill with the persons of another issuer gave %v, want a refusal that names %s", err, ReplacesSetting)
+		}
+		// After a move of the provider the persons keep the IDs of the first issuer (ST-SUP-RP13-LC25).
+		moved := &Service{issuer: "https://idm.example/after", person: memberIssuer, parts: Parts{SubjectType: "user", Membership: &Membership{FromSubject: true}}}
+		if id, ok := moved.ownTenant()(memberSubject("ann")); !ok || id != "ann" {
+			t.Errorf("after a move of the provider the own tenant of ann is %q %t", id, ok)
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T13 Parts state one tenancy source, and only a membership has its routes", func(t *testing.T) {

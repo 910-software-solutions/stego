@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -17,15 +19,19 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The settings of the migration job that name who may manage the tenants of the service and who may open one
 // (ST-SUP-RP14-LC15). Each is the list itself or the absolute path of a file that holds it, and each is optional.
 const (
 	// OperatorsSetting is a JSON list of 1 to MaxGrantPersons persons, such as [{"subject": "ann"}]: subject is the sub
-	// claim of the person, and issuer the issuer of their tokens, which is the issuer of the service when it is left out.
+	// claim of the person, and issuer the issuer of their tokens, which is the issuer of the service when it is left
+	// out. The grant holds the person issuer, so the present issuer, the known-as issuer and the former issuer name the
+	// same person, and any other issuer is refused (ST-SUP-RP13-LC25, LC26, ST-SUP-RP14-LC15).
 	OperatorsSetting     = "STEGO_PROVISIONING_OPERATORS"
 	OperatorsFileSetting = "STEGO_PROVISIONING_OPERATORS_FILE"
 	// OpenersSetting is OpenersNone, OpenersEveryone or a list of the form of OperatorsSetting.
@@ -54,6 +60,33 @@ const GrantsEvent = "migrate.provisioning.grants_set"
 type ProvisioningGrants struct {
 	resource authz.Resource
 	lists    []grantList
+	// issuer is empty when the deployment gives no issuer: then no list names a person, and there is nothing to compare.
+	issuer PersonIssuer
+}
+
+// PersonIssuer is the person issuer of the settings of the migration job, whose persons the job writes, and the value of
+// ReplacesSetting. The job compares both with the person issuer row before it writes (ST-SUP-RP14-LC18).
+type PersonIssuer struct {
+	person, replaces string
+	// component is the auth provider, which a refusal names.
+	component string
+}
+
+// readPersonIssuer reads the person issuer of the service from the declaration and the environment.
+func readPersonIssuer(stated Auth) (PersonIssuer, error) {
+	issuer, err := declared(IssuerSetting, stated.Issuer)
+	if err != nil {
+		return PersonIssuer{}, ofComponent(err, stated)
+	}
+	known, err := readKnownAs(stated, issuer)
+	if err != nil {
+		return PersonIssuer{}, ofComponent(err, stated)
+	}
+	person, err := authn.PersonIssuer(issuer, known)
+	if err != nil {
+		return PersonIssuer{}, err
+	}
+	return PersonIssuer{person: person, replaces: os.Getenv(ReplacesSetting), component: stated.Component}, nil
 }
 
 // grantList is the exact list of the persons of one relation of the service-level resource.
@@ -71,7 +104,9 @@ type grantList struct {
 // with no person, more than MaxGrantPersons persons or the same person twice, a list for a relation that the
 // declaration does not name, a list of operators that is not a list of persons, and everyone when the schema admits no
 // wildcard on the relation. A person with no issuer gets the issuer of the service: the one that the declaration
-// states, or IssuerSetting. Each refusal is a *SettingError that names the setting and no person.
+// states, or IssuerSetting. A person of that issuer gets the person issuer, as the verifier gives it to the caller, so
+// it also refuses a known-as issuer that ReadSettings refuses (ST-SUP-RP13-LC25), and an issuer that differs from the
+// declared one. Each refusal is a *SettingError that names the setting and no person.
 func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, error) {
 	p := parts.Provisioning
 	if p == nil {
@@ -121,7 +156,27 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, erro
 		}
 		grants.lists = append(grants.lists, wanted)
 	}
+	if len(grants.lists) > 0 && (stated.Issuer != "" || os.Getenv(IssuerSetting) != "") {
+		if grants.issuer, err = readPersonIssuer(stated); err != nil {
+			return nil, err
+		}
+	}
 	return grants, nil
+}
+
+// check refuses the job when the database holds the persons of another person issuer than the one of the settings
+// and ReplacesSetting does not name it, as the start of a pod does (ST-SUP-RP14-LC18). It reads the row and writes
+// nothing.
+func (p PersonIssuer) check(ctx context.Context, conn *sql.Conn, schema string) error {
+	err := tenant.CheckPersonIssuer(ctx, conn, schema, p.person, p.replaces)
+	switch {
+	case errors.Is(err, tenant.ErrPersonIssuer):
+		return changedIssuer(p.component)
+	case errors.Is(err, tenant.ErrNoPersonIssuer):
+		// A first install, or the first job of the release that brings the table: no start has recorded an issuer.
+		return nil
+	}
+	return err
 }
 
 // noRelation is the refusal of a list for which the declaration names no relation.
@@ -182,15 +237,27 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 	if len(persons) > MaxGrantPersons {
 		return nil, settingError(name, fmt.Sprintf("names more than %d persons", MaxGrantPersons))
 	}
+	issuer, err := declared(IssuerSetting, stated.Issuer)
+	if err != nil {
+		return nil, ofComponent(err, stated)
+	}
+	known, err := readKnownAs(stated, issuer)
+	if err != nil {
+		return nil, ofComponent(err, stated)
+	}
+	personIssuer, err := authn.PersonIssuer(issuer, known)
+	if err != nil {
+		return nil, err
+	}
+	former, _, err := readFormer(stated, issuer, stated.Audience, known, time.Now())
+	if err != nil {
+		return nil, ofComponent(err, stated)
+	}
 	subjects := make([]authz.Subject, 0, len(persons))
 	seen := make(map[authz.Subject]bool, len(persons))
 	for i, person := range persons {
 		at := fmt.Sprintf("the person %d of the list", i+1)
 		if person.Issuer == "" {
-			issuer, err := declared(IssuerSetting, stated.Issuer)
-			if err != nil {
-				return nil, ofComponent(err, stated)
-			}
 			person.Issuer = issuer
 		}
 		switch {
@@ -198,6 +265,15 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 			return nil, settingError(name, "has a wildcard at "+at+"; name each person")
 		case !grantPart(person.Subject) || !grantPart(person.Issuer):
 			return nil, settingError(name, fmt.Sprintf("has no valid subject or issuer at %s: each is text of 1 to %d bytes with no control character", at, maxGrantPart))
+		}
+		// The service accepts no token of another issuer, so a grant to a person of one would wait for nobody, and an entry
+		// that names an address from between two moves would take the grant from its person (ST-SUP-RP14-LC15).
+		switch person.Issuer {
+		case issuer, former.Issuer:
+			person.Issuer = personIssuer
+		case personIssuer:
+		default:
+			return nil, settingError(name, "names an issuer at "+at+" that is not the present, the known-as or the former issuer of the service; leave the issuer out")
 		}
 		subject, err := authz.PersonSubject(subjectType, person.Issuer, person.Subject)
 		switch {

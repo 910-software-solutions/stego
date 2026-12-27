@@ -214,7 +214,13 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	spec.Action, spec.Permission, spec.AdminRelation = tenant.ProvisionAction, p.Provision, p.AdminRelation
 	if p.AdminRelation != "" {
 		// An admin of another issuer than the one the verifier trusts could never call (security review of PR #414, L1).
-		spec.TrustedIssuers = []string{svc.issuer}
+		// The known-as issuer names the same persons, and each grant holds it (ST-SUP-RP13-LC25).
+		spec.TrustedIssuers, spec.PersonIssuer = []string{svc.issuer}, svc.person
+		if svc.person != svc.issuer {
+			spec.TrustedIssuers = append(spec.TrustedIssuers, svc.person)
+			// The former issuer names them too, until its end time (ST-SUP-RP13-LC26).
+			spec.Accepts = svc.verifier.Accepts
+		}
 	}
 	if tp.provision, err = command.ServeTenant(rt, spec); err != nil {
 		return nil, err
@@ -230,7 +236,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		// The change of the administrators writes the members and the admin tuples only: the operator who may provision a
 		// tenant may name who administers it (ST-SUP-RC27-OC21).
 		admins := command.TenantSpec{Action: tenant.AdminsAction, ResourceType: p.ResourceType, Permission: p.Provision, Schema: schema,
-			SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Holders: svc.provider}
+			SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, PersonIssuer: spec.PersonIssuer, Accepts: spec.Accepts, Members: tp.members, Holders: svc.provider}
 		if tp.admins, err = command.ServeTenant(rt, admins); err != nil {
 			return nil, err
 		}

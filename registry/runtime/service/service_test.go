@@ -287,6 +287,9 @@ func TestNew(t *testing.T) {
 			issuer := provider.Issuer("/realms/todo")
 			oidc := settings
 			oidc.KeysFile, oidc.Issuer, oidc.Discovery, oidc.CAFile = "", issuer, true, provider.CAFile(t)
+			// The database holds the persons of the issuer of the starts before, whom this provider names too
+			// (ST-SUP-RP14-LC17).
+			oidc.KnownAs = authn.KnownAs{Issuer: settings.Issuer, For: issuer}
 			oidc.Algorithms, oidc.SubjectClaim = []string{authn.AlgorithmES256}, "oid"
 			svc, err := New(context.Background(), oidc, parts(nil, nil))
 			if err != nil {

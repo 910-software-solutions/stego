@@ -61,11 +61,16 @@ func checkMembers(ctx context.Context, db *sql.DB, service, schema string) error
 
 // members gives the reader of the list of members of the service.
 func (svc *Service) members(schema string) (*tenant.Members, error) {
-	var own func(person string) (string, bool)
-	if svc.parts.Membership.FromSubject {
-		own = ownTenantOf(svc.parts.SubjectType, svc.issuer)
+	return tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge, svc.ownTenant())
+}
+
+// ownTenant gives ownTenantOf for the person issuer of the service, whose persons the verifier gives
+// (ST-SUP-RP13-LC25), or nil for a service that does not fill the list of members from the subject claim.
+func (svc *Service) ownTenant() func(person string) (string, bool) {
+	if !svc.parts.Membership.FromSubject {
+		return nil
 	}
-	return tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge, own)
+	return ownTenantOf(svc.parts.SubjectType, svc.person)
 }
 
 // ownTenantOf gives the tenant ID that is the subject claim of a person of issuer, in a service whose tenancy claim was
@@ -92,16 +97,10 @@ func personOfTenant(subjectType, issuer string) func(tenantID string) (string, e
 	}
 }
 
-// ReadMembersIssuer reads the issuer of the persons whom the migration job writes in the list of members: the one that
-// the declaration states, or IssuerSetting. The generated migration job of a service with Membership.FromSubject calls
-// it before it opens the database, and gives it to Migrate in MigrationSettings.
-func ReadMembersIssuer(stated Auth) (string, error) {
-	issuer, err := declared(IssuerSetting, stated.Issuer)
-	if err != nil {
-		return "", ofComponent(err, stated)
-	}
-	return issuer, nil
-}
+// ReadMembersIssuer reads the person issuer of the persons whom the migration job writes in the list of members, from the
+// declaration or the environment as ReadSettings does (ST-SUP-RP13-LC25). The generated migration job of a service with
+// Membership.FromSubject calls it before it opens the database, and gives it to Migrate in MigrationSettings.
+func ReadMembersIssuer(stated Auth) (PersonIssuer, error) { return readPersonIssuer(stated) }
 
 // MembersFilledEvent is the event name of the line that the migration job writes after it filled the list of members.
 const MembersFilledEvent = "migrate.members.filled"

@@ -1100,8 +1100,9 @@ definition organization {
 
 The field holds the subject ID of the user, as the authorization provider
 holds it for the caller: the base64url of the issuer (the `iss` claim byte
-for byte), a `|`, and the base64url of the `sub` claim, both with no `=`
-padding. The create permission is decided on the tenant-qualified ID of the
+for byte, or the first issuer of a service whose [sign-in provider
+moved](operations.md#move-the-sign-in-provider-to-a-new-address)), a `|`, and
+the base64url of the `sub` claim, both with no `=` padding. The create permission is decided on the tenant-qualified ID of the
 service-level resource: the base64url of the tenant ID, a `/`, and the
 base64url of the service name. A grant on `service:<service name>` gives
 nothing, and each create of the user gets 404. For the service

@@ -41,7 +41,9 @@ type mark = seal.IdentityMark
 // (ST-SUP-RP13-LC01). It has no setter. The zero Identity holds no claim and no tenant.
 type Identity struct {
 	mark
-	issuer     string
+	issuer string
+	// person is the issuer that the person keeps in their ID (ST-SUP-RP13-LC25).
+	person     string
 	subject    string
 	roles      []string
 	attributes map[string]string
@@ -50,22 +52,30 @@ type Identity struct {
 	givenName  string
 	familyName string
 	expires    time.Time
+	issued     time.Time
+	// authTime is the time of the active sign-in, and hasAuthTime whether the token holds it (ST-SUP-RP13-LC27).
+	authTime    time.Time
+	hasAuthTime bool
 }
 
-// Principal is the verified issuer and subject pair that names the caller (ST-SUP-RP13-LC13).
+// Principal is the person issuer and the verified subject, the pair that names the caller (ST-SUP-RP13-LC13).
 type Principal struct {
 	Issuer  string
 	Subject string
 }
 
-// Issuer is the verified issuer.
+// Issuer is the verified issuer, the iss claim of the token. It is not a part of the person's ID: PersonIssuer is.
 func (id Identity) Issuer() string { return id.issuer }
+
+// PersonIssuer is the issuer that the person keeps in their ID: the known-as issuer when the settings of the verifier
+// state one, else the verified issuer (ST-SUP-RP13-LC25).
+func (id Identity) PersonIssuer() string { return id.person }
 
 // UserID is the verified subject.
 func (id Identity) UserID() string { return id.subject }
 
-// Principal is the verified issuer and subject pair.
-func (id Identity) Principal() Principal { return Principal{Issuer: id.issuer, Subject: id.subject} }
+// Principal is the person issuer and the verified subject.
+func (id Identity) Principal() Principal { return Principal{Issuer: id.person, Subject: id.subject} }
 
 // Roles is a copy of the roles of the configured role claim; nil when the claim is absent.
 func (id Identity) Roles() []string { return slices.Clone(id.roles) }

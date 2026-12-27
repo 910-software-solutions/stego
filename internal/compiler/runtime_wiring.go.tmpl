@@ -157,6 +157,12 @@ type Runtime struct {
 // declared are the settings of the verifier that the declaration states.
 var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, Header: declaredHeader, KeyFile: declaredKeyFile,
 	{{- if .KeyID}} KeyID: {{printf "%q" .KeyID}},{{end}}
+	{{- if .KnownAs}}
+	// The persons of the issuer keep the IDs that they have at the first one (ST-SUP-RP13-LC25).
+	KnownAs: {{printf "%q" .KnownAs}}, KnownAsFor: {{printf "%q" .KnownAsFor}},{{end}}
+	{{- if .FormerIssuer}}
+	// The tokens of the issuer before the move pass until the end time (ST-SUP-RP13-LC26).
+	FormerIssuer: {{printf "%q" .FormerIssuer}}, FormerAudience: {{printf "%q" .FormerAudience}}, FormerUntil: {{printf "%q" .FormerUntil}},{{end}}
 	RoleClaim: declaredRoleClaim, Component: declaredAuthComponent{{if .Discovery}}, Discovery: true, CAFile: declaredCAFile, SubjectClaim: declaredSubjectClaim,
 	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{end}}
 	{{- if and (not .Discovery) .Algorithms}}, Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{end}}}
@@ -651,6 +657,10 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
+
+// SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
+// no public URL (ST-SUP-RP14-LC16).
+func (rt *Runtime) SignIn() http.Handler { return rt.svc.SignIn() }
 
 // Readiness answers the readiness of the worker and controller modes that the process runs, and names each worker
 // that stopped and each job that is not healthy (ST-SUP-RP09-LC05); before Run started the workers they are not
