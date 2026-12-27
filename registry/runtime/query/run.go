@@ -60,7 +60,8 @@ type Config struct {
 	ProblemBase string
 	// Meter, when it is not nil, records the metric query.list.over_bound: the count of ordered lists of an entity of
 	// small expected cardinality whose resource search gave more than MaxSearchKeys keys, by entity
-	// (ST-SUP-RP11-LC20). Nil records no metric.
+	// (ST-SUP-RP11-LC20); and query.view.failed, the count of the views that were not written, by entity
+	// (ST-SUP-RP11-LC28). Nil records no metric.
 	Meter metric.MeterProvider
 }
 
@@ -77,6 +78,8 @@ type Runtime struct {
 	dropped              atomic.Uint64
 	// overBound counts the lists over MaxSearchKeys by entity; nil without a Meter.
 	overBound metric.Int64Counter
+	// viewsFailed counts the views that were not written, by entity; nil without a Meter (ST-SUP-RP11-LC28).
+	viewsFailed metric.Int64Counter
 
 	cursorAEAD cipher.AEAD
 	// problemBase is Config.ProblemBase.
@@ -139,6 +142,10 @@ func New(cfg Config) (*Runtime, error) {
 			return nil, err
 		}
 		rt.overBound = counter
+		if rt.viewsFailed, err = cfg.Meter.Meter(instrumentation).Int64Counter("query.view.failed",
+			metric.WithDescription("The views of a row that were not written, so the viewers of the row do not show them, by entity.")); err != nil {
+			return nil, err
+		}
 	}
 	if len(cfg.CursorKey) > 0 {
 		aead, err := newCursorAEAD(cfg.CursorKey)

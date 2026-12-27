@@ -115,6 +115,9 @@ type Config struct {
 	// sync trigger of each copies the new column into the old one (ST-SUP-RC01-OC23, decision on finding F3,
 	// orchestrator under the owner's delegation, 2026-11-13).
 	SchemaSteps []string
+	// Viewers tells that a collection of the service serves the viewers of a row: a delete of a row then removes the
+	// entries of the row from the table of the viewers in its transaction (ST-SUP-RP11-LC28).
+	Viewers bool
 	// Tenants, when it is not nil, tells whether a tenant is an active tenant of the tenant list, such as the tenant
 	// gate of a service that declares its provisioning. RunConsumer refuses a message of a tenant that it does not
 	// hold as active with a permanent refusal before the fill, so the outbox parks it (ST-SUP-RC27-OC12). Nil checks

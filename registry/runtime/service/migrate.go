@@ -27,6 +27,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -97,9 +98,17 @@ const StepAuthorizationIndex = "authorization_index"
 // (ST-SUP-RC28-OC10). A job with neither to do has no such step.
 const StepAuditActivityIndex = "audit_activity_index"
 
+// StepViewers is the step that makes the table of the viewers of the rows for a service whose collection serves them,
+// and that drops the table of an earlier release for one whose collections do not (ST-SUP-RP11-LC28). A job with
+// neither to do has no such step.
+const StepViewers = "viewers"
+
 // The features of the release reports of a process (lease.ServingLabel): a later release that serves none keeps the
-// index of the activity while a process with the feature reports itself.
-const servesActivity = "activity"
+// index of the activity, or the table of the viewers, while a process with that feature reports itself.
+const (
+	servesActivity = "activity"
+	servesViewers  = "viewers"
+)
 
 // BackfillTimeout is the longest time that the backfill step of the migration job runs when Migration gives none.
 // A job that it stops resumes from the checkpoint on its next run.
@@ -353,7 +362,7 @@ const (
 // VALID (StepTenantKeys) and then validated (StepTenantKeysValidate); the outbox, audit, idempotency and authorization migrations, each in one transaction, the audit step
 // with the lease table and the row of the controller lease (ControllerLease); the grants of
 // the runtime role; the audit partitions of this month and the next; for a service that
-// serves the activity of a row, its index of the audit table (StepAuditActivityIndex); the delete of the release reports older than
+// serves the activity of a row, its index of the audit table (StepAuditActivityIndex); for one that serves the viewers of a row, their table (StepViewers); the delete of the release reports older than
 // one day (lease.CleanReleases); WriteSchema again, so the release ends on
 // its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
 // manifest check again (StepManifest). It stops at the first step that fails, with a StepError that names the step. After the owner role
@@ -589,6 +598,9 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return err
 	}
 	if err := activityIndexStep(ctx, conn, m, step); err != nil {
+		return err
+	}
+	if err := viewersStep(ctx, conn, m, step); err != nil {
 		return err
 	}
 	// The job, not the runtime role, deletes the old release reports, and passes over a row that a session holds
@@ -1216,19 +1228,45 @@ func activityIndexStep(ctx context.Context, conn *sql.Conn, m Migration, step fu
 			return audit.BuildActivityIndex(ctx, conn, locked)
 		})
 	}
-	var has bool
-	if err := ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) (err error) {
-		has, err = audit.HasActivityIndex(ctx, tx)
-		return err
-	}); err != nil {
-		return failed(StepAuditActivityIndex, err)
+	return unservedStep(ctx, conn, m, step, StepAuditActivityIndex, servesActivity,
+		func(tx *sql.Tx) (bool, error) { return audit.HasActivityIndex(ctx, tx) }, func(tx *sql.Tx) error { return audit.DropActivityIndex(ctx, tx) })
+}
+
+// viewersStep makes the table of the viewers with the step StepViewers when a collection of the service serves them,
+// and the release reports of the processes that serve them, and drops the table of an earlier release when none does,
+// as activityIndexStep does with the index (ST-SUP-RP11-LC28).
+func viewersStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error) error {
+	if m.Parts.ViewersKept > 0 {
+		text, err := query.ViewersMigration(m.RuntimeRole)
+		if err != nil {
+			return failed(StepSettings, err)
+		}
+		return step(StepViewers, func() error {
+			return lockedStep(ctx, conn, m.OwnerRole, StepViewers, func(tx *sql.Tx) error {
+				if err := lease.EnsureReleases(ctx, tx, m.RuntimeRole); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, text)
+				return err
+			})
+		})
 	}
-	if !has {
+	return unservedStep(ctx, conn, m, step, StepViewers, servesViewers,
+		func(tx *sql.Tx) (bool, error) { return query.HasViewers(ctx, tx) }, func(tx *sql.Tx) error { return query.DropViewers(ctx, tx) })
+}
+
+// unservedStep runs drop in the step name when the database has what only a process that serves the feature reads, as
+// has tells, and no step at all when it has not.
+func unservedStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error, name, feature string,
+	has func(tx *sql.Tx) (bool, error), drop func(tx *sql.Tx) error) error {
+	var there bool
+	if err := ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) (err error) { there, err = has(tx); return err }); err != nil {
+		return failed(name, err)
+	}
+	if !there {
 		return nil
 	}
-	return step(StepAuditActivityIndex, func() error {
-		return dropUnserved(ctx, conn, m.OwnerRole, servesActivity, func(tx *sql.Tx) error { return audit.DropActivityIndex(ctx, tx) })
-	})
+	return step(name, func() error { return dropUnserved(ctx, conn, m.OwnerRole, feature, drop) })
 }
 
 // dropUnserved runs drop, which drops what only a process that serves the feature reads, in one transaction of the

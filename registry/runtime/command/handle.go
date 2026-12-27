@@ -20,6 +20,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -2047,6 +2048,13 @@ func (s *state) exec(ctx context.Context, query string, args ...any) (sql.Result
 	return s.tx.ExecContext(ctx, query, args...)
 }
 
+// stepExec runs a statement of another package of the runtime in the transaction of the attempt.
+type stepExec struct{ s *state }
+
+func (e stepExec) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return e.s.exec(ctx, query, args...)
+}
+
 func (s *state) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
 	s.rt.record(query, args)
 	return s.tx.QueryRowContext(ctx, query, args...)
@@ -2977,6 +2985,13 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 			return s.fail(ctx, "delete the attempts of "+e.spec.Name, err)
 		}
 		s.markPurged(e.spec.Name, from2.meta.ID)
+	}
+	// Who viewed the row goes with the row, in its transaction: this one holds the row, so no view is written now, and
+	// a view that committed before is in the snapshot of this statement (ST-SUP-RP11-LC28).
+	if s.rt.cfg.Viewers && e.spec.ResourceType != "" {
+		if err := query.ForgetViews(ctx, stepExec{s}, s.tenant, e.spec.ResourceType, from2.meta.ID); err != nil {
+			return s.fail(ctx, "delete the viewers of "+e.spec.Name, err)
+		}
 	}
 	if err := r.unrelateAll(ctx, from2.meta.ID); err != nil {
 		return err

@@ -158,6 +158,12 @@ type Parts struct {
 	// the index of the audit table that it reads, the schema manifest names that index, and each process says in its
 	// release report that it serves it (ST-SUP-RC28-OC10).
 	Activity bool
+	// ViewersKept is how long the entry of a person who viewed a row is kept after the latest view, for a service with
+	// a collection that serves the viewers of its rows, and zero for one with none (ST-SUP-RP11-LC28). With it, the
+	// migration job makes the table of the viewers, the schema manifest names it, a delete of a row removes its
+	// entries, the controller mode removes the entries that are older, and each process says in its release report
+	// that it serves viewers.
+	ViewersKept time.Duration
 }
 
 // serves gives the features that a process of the parts names in its release report (lease.ServingLabel).
@@ -165,6 +171,9 @@ func (p Parts) serves() []string {
 	var features []string
 	if p.Activity {
 		features = append(features, servesActivity)
+	}
+	if p.ViewersKept > 0 {
+		features = append(features, servesViewers)
 	}
 	return features
 }
@@ -399,7 +408,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		// Each command runtime logs through the log provider of the service, so the lines command.attempts.failed and
 		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
 		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
-		Logger: svc.telemetry.LoggerProvider()}
+		Logger: svc.telemetry.LoggerProvider(),
+		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
+		Viewers: p.ViewersKept > 0}
 	// The counter of the charges of counted checks that cannot commit (ST-SUP-RP10-LC54; security review of PR #482, I4).
 	config.Meter = svc.telemetry.MeterProvider()
 	// The pod computes the canonical digest of the schema of its own release once, at start, and a reference to a
@@ -887,7 +898,13 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
-	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, identityManifest(p, runtimeRole))
+	var viewers manifest.Manifest
+	if p.ViewersKept > 0 {
+		if viewers, err = query.ViewersManifest(runtimeRole); err != nil {
+			return manifest.Manifest{}, fmt.Errorf("service: the manifest of the viewers: %w", err)
+		}
+	}
+	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, viewers, identityManifest(p, runtimeRole))
 	want.Owner = p.OwnerRole
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err
