@@ -223,6 +223,20 @@ const filesSample = `
               additionalProperties: {type: string, format: binary, maxLength: 1048576}
       responses:
         '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /scans:import:
+    post:
+      operationId: importScans
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
 components:
   schemas:
     File: {type: object, required: [state], properties: {state: {type: string}}}

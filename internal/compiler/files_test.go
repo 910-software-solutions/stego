@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
 
@@ -88,6 +90,7 @@ var filesChecks = []string{
 	"ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays",
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
+	"ST-SUP-RP31-LC02-T16 The controller removes the file of a row that a release with no file field deleted, and gives its space back",
 	"ST-SUP-RC20-OC65-T10 A setting of the files that is no number, or that the memory cannot hold, stops the start at its stage",
 	"ST-SUP-RP31-LC02-T13 The record of each file holds the ID of its entity and of its field, and no other name",
 	"ST-SUP-RC01-OC47-T03 A drop of a file field waits while a file of it is left, and then leaves no file and no used space",
@@ -105,6 +108,25 @@ func TestFilesService(t *testing.T) {
 	p := newFilesProject(t)
 	p.useLocalRuntime()
 	p.stego("apply")
+	t.Run("ST-SUP-RC20-OC66-T09 The API document gives a command with files the one body that the service takes", func(t *testing.T) {
+		document, err := openapi3.NewLoader().LoadFromData([]byte(p.read("out/internal/api/openapi.json")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for path, item := range document.Paths.Map() {
+			if strings.HasSuffix(path, "/clips:add") {
+				content := item.Post.RequestBody.Value.Content
+				if form := content["multipart/form-data"]; found || len(content) != 1 || form == nil || form.Schema.Value.Properties["request"] == nil {
+					t.Errorf("%s takes %v", path, content)
+				}
+				found = true
+			}
+		}
+		if !found {
+			t.Error("the document has no command clips:add")
+		}
+	})
 	check, err := os.ReadFile(filepath.Join(filesFixture, "check", "files_test.go"))
 	if err != nil {
 		t.Fatal(err)

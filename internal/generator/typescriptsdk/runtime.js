@@ -296,7 +296,7 @@ export function createBrowserClient() {
       try {
         if ((op.upload || op.files) && input !== null && typeof input === "object" && !Array.isArray(input)) {
           if (op.upload) { type = upload(op, input); sent = input.file; time = transferTime(sent.size); }
-          else if (own(input, "files")) { files = { ...input.files }; time = transferTime(checkParts(input.files)); }
+          else if (own(input, "files") || op.form) { const parts = own(input, "files") ? input.files : {}; files = { ...parts }; time = transferTime(checkParts(parts)); }
           const { file: _, mediaType: __, files: ___, ...rest } = input; if (!op.upload && (own(input, "file") || own(input, "mediaType"))) fail("invalid_input"); if (op.upload && own(input, "files")) fail("invalid_input"); input = rest;
         } else if (op.download) time = transferTime(op.download.bytes);
       } catch (error) { return Promise.reject(error instanceof SDKError ? error : new SDKError("invalid_input")); }
