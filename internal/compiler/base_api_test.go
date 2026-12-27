@@ -174,10 +174,13 @@ func TestAPIFaults(t *testing.T) {
 			schema(t, d, "OrgSetting", "properties", "generation")["format"] = "int32"
 		}, want: []string{"the type of the member OrgSetting.generation changed from integer (int32) to integer (int64)"}},
 		{name: "a wider integer whose bounds are still those of int32", base: func(t *testing.T, d map[string]any) {
-			schema(t, d, "OrgSetting", "properties", "generation")["format"] = "int32"
+			for _, name := range []string{"OrgSetting", "OrgSettingCreateRequest"} {
+				schema(t, d, name, "properties")["generation"] = map[string]any{"type": "integer", "format": "int32"}
+			}
 		}, head: func(t *testing.T, d map[string]any) {
-			generation := schema(t, d, "OrgSetting", "properties", "generation")
-			generation["minimum"], generation["maximum"] = -2147483648, 2147483647
+			for _, name := range []string{"OrgSetting", "OrgSettingCreateRequest"} {
+				schema(t, d, name, "properties")["generation"] = map[string]any{"type": "integer", "format": "int64", "minimum": -2147483648, "maximum": 2147483647}
+			}
 		}},
 		{name: "a value of an enum that a request no longer takes", head: func(t *testing.T, d map[string]any) {
 			role := schema(t, d, "UserCreateRequest", "properties", "role")
@@ -267,7 +270,7 @@ func TestAPIBreaks(t *testing.T) {
 		{"an entry that the base holds already lets nothing go", []types.APIBreak{role}, []types.APIBreak{role, remove}, []string{"User.role", "User.role", "User.role"}, 1},
 		{"an entry that names no change is a fault", nil, []types.APIBreak{role, remove, {Field: "User.email", Reason: "a slip"}}, []string{"."}, 2},
 	} {
-		t.Run("ST-GEN-INV46-T06 "+c.name, func(t *testing.T) {
+		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
 			faults, notes, err := APIFaults(service(t, c.base, nil), service(t, c.head, withoutRole))
 			if err != nil {
 				t.Fatal(err)
@@ -335,7 +338,7 @@ func TestAPIFaultsGRPC(t *testing.T) {
 		{"a value of an enum that is gone, and another number", replaced("CODE_LATE = 1;", "CODE_LATE = 2;"), []string{"the value CODE_LATE (number 1) of the enum shop.v1.Code now has the number 2"}},
 		{"another message of the answer", replaced("rpc Close(CloseRequest) returns (CloseResponse);", "rpc Close(CloseRequest) returns (Line);"), []string{"the message of the answer changed from shop.v1.CloseResponse to shop.v1.Line: shop.v1.Orders/Close"}},
 	} {
-		t.Run("ST-GEN-INV46-T02 "+c.name, func(t *testing.T) {
+		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
 			faults, _, err := APIFaults(served(t, grpcProcessComponent, shopProto), served(t, grpcProcessComponent, c.head))
 			if err != nil {
 				t.Fatal(err)
@@ -350,7 +353,7 @@ func TestAPIFaultsGRPC(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ST-GEN-INV46-T02 grpc-application serves the methods that a command or a query names, and no other", func(t *testing.T) {
+	t.Run("ST-GEN-INV46-T grpc-application serves the methods that a command or a query names, and no other", func(t *testing.T) {
 		base := served(t, grpcComponent, shopProto, "shop.v1.Orders/Close")
 		if len(base.Methods) != 1 || base.Methods[0].Name != "shop.v1.Orders/Close" {
 			t.Fatalf("the API holds the methods %+v, want shop.v1.Orders/Close alone", base.Methods)

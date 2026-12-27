@@ -625,6 +625,25 @@ func typeName(keys map[string]any) string {
 	return kind + " (" + format + ")"
 }
 
+// limit gives the limit of the key of a schema. The format int32 is a limit of its own.
+func limit(keys map[string]any, key string) (float64, bool) {
+	given, there := jsonNumber(keys[key])
+	if jsonText(keys["format"]) != "int32" {
+		return given, there
+	}
+	switch key {
+	case "minimum":
+		if !there || given < leastInt32 {
+			return leastInt32, true
+		}
+	case "maximum":
+		if !there || given > mostInt32 {
+			return mostInt32, true
+		}
+	}
+	return given, there
+}
+
 // values compares what the two schemas allow for one value.
 func (c *apiComparison) values(way direction, what string, before, after map[string]any) {
 	if way == inAnswer {
@@ -649,11 +668,11 @@ func (c *apiComparison) values(way direction, what string, before, after map[str
 		key  string
 		most bool
 	}{{"minLength", false}, {"maxLength", true}, {"minItems", false}, {"maxItems", true}, {"minProperties", false}, {"maxProperties", true}, {"minimum", false}, {"maximum", true}} {
-		now, bounded := jsonNumber(after[bound.key])
+		now, bounded := limit(after, bound.key)
 		if !bounded {
 			continue
 		}
-		was, had := jsonNumber(before[bound.key])
+		was, had := limit(before, bound.key)
 		if !had && bound.key != "minimum" && !bound.most {
 			was, had = 0, true
 		}

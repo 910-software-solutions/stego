@@ -21,7 +21,7 @@ func TestValidateAPIBreaks(t *testing.T) {
 		{"no reason", []types.APIBreak{{Field: "Customer.fax", Reason: " "}}, "gives the reason"},
 		{"the same field twice", []types.APIBreak{good, {Field: "Customer.fax", Reason: "another"}}, "name the same"},
 	} {
-		t.Run("ST-GEN-INV46-T07 "+c.name, func(t *testing.T) {
+		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
 			faults := validateAPIBreaks(&types.ServiceDeclaration{APIBreaks: c.breaks})
 			if c.says == "" {
 				if len(faults) != 0 {

@@ -602,7 +602,7 @@ func TestCompatAPI(t *testing.T) {
 		git(t, s.service, "commit", "-q", "-m", "notes with a color")
 		return s
 	}
-	t.Run("ST-GEN-INV46-T03 compat, plan and apply refuse a declared drop of a field that the API shows, and write nothing", func(t *testing.T) {
+	t.Run("ST-GEN-INV46-T compat, plan and apply refuse a declared drop of a field that the API shows, and write nothing", func(t *testing.T) {
 		t.Parallel()
 		s := released(t)
 		s.write(t, "service.yaml", smallServiceDeclaration+drop)
@@ -626,7 +626,7 @@ func TestCompatAPI(t *testing.T) {
 			t.Error("a refused plan or apply changed a file")
 		}
 	})
-	t.Run("ST-GEN-INV46-T04 An entry of api_breaks with its reason lets the one field go in one release, and each check prints it", func(t *testing.T) {
+	t.Run("ST-GEN-INV46-T An entry of api_breaks with its reason lets the one field go in one release, and each check prints it", func(t *testing.T) {
 		t.Parallel()
 		s := released(t)
 		broken := smallServiceDeclaration + drop + "api_breaks:\n  - {field: Note.color, reason: it shows a private value}\n"
@@ -655,7 +655,7 @@ func TestCompatAPI(t *testing.T) {
 			t.Fatalf("compat with an entry that names no change gave exit %d, want 1 and its fault:\n%s", code, output)
 		}
 	})
-	t.Run("ST-GEN-INV46-T05 A base whose OpenAPI document is not the one that its record names is refused", func(t *testing.T) {
+	t.Run("ST-GEN-INV46-T A base whose OpenAPI document is not the one that its record names is refused", func(t *testing.T) {
 		t.Parallel()
 		s := released(t)
 		const document = "out/internal/api/openapi.json"

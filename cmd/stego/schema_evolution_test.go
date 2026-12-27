@@ -86,12 +86,11 @@ var evolutionV3 = [2]string{"  - {change: organization-quota-retype, phase: expa
 		"  - {change: orgsetting-rank-retype, phase: contract}\n  - {change: user-locale-require, phase: contract}\n  - {change: organization-quota-retype, phase: contract}\n"}
 
 // The api_breaks of v2 and of v3 (ST-GEN-INV46): ST-GEN-TD04 proves the steps of the stored shape, and its releases
-// change fields that the one version of the API shows, so each release states the fields that it breaks. The widening of
-// quota reaches a client at its contract step, in v3.
+// change fields that the one version of the API shows, so each release states the fields that it breaks. The rename has no
+// entry, because the API keeps the first name of a field. The widening reaches a client at its contract step, in v3.
 const (
-	evolutionV2Breaks = "api_breaks:\n  - {field: User.email, reason: the rename of ST-GEN-TD04}\n  - {field: User.contact_email, reason: the rename of ST-GEN-TD04}\n" +
-		"  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
-	evolutionV3Breaks = "  - {field: Organization.quota, reason: the contract step of the widening of ST-GEN-TD04}\n"
+	evolutionV2Breaks = "api_breaks:\n  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
+	evolutionV3Breaks = "  - {field: Organization.quota, reason: the widening of ST-GEN-TD04}\n"
 )
 
 // newEvolution makes the repository of ST-GEN-TD04 with the commit v1, the example as it is, and the commit v2,

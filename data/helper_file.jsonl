@@ -59,6 +59,9 @@
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_other.go"}
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_unix.go"}
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_windows.go"}
+{"record_id":"ST-GEN-INV46-RL","file":"cmd/stego/compat_api.go"}
+{"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_grpc.go"}
+{"record_id":"ST-GEN-INV46-RL","file":"internal/declaration/api_version.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/build_target.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/declaration_version.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
