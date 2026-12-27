@@ -363,8 +363,8 @@ with no parent is then decided on the service-level resource of the tenant
 A create under a parent is decided on the parent through its reference, so it
 stays `public`. A pooled service also names its tenant
 provisioning: the resource type, with a definition of its own, on which an operator
-is allowed to provision and retire tenants. The operator's own grant is written to SpiceDB one time for each service
-(see [Tenants and the first grant](registry/archetypes/rpc-service/README.md#tenants-and-the-first-grant)).
+is allowed to provision and retire tenants. The deployment names the operators
+(see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
 When each person has a tenant of their own, people can open it themselves (see
 [Let people open their own tenant](docs/sign-up.md)).
 

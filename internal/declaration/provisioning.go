@@ -80,6 +80,79 @@ func checkAdminRelation(service *types.ServiceDeclaration, schema *AuthzSchema, 
 	return nil
 }
 
+// checkGrantRelations holds the operator relation and the opener relation of the tenant provisioning to the schema
+// (ST-DECL-EN27): each is a relation of the provisioning resource type that admits the subject type of the persons, and
+// a grant of it does what its name says. The operator relation is one that the Provision or the Retire permission
+// reaches; the opener relation is one that the permission of the self-service reaches, so a provisioning with no
+// self-service names none. So the two are never one relation (ST-DECL-INV113). A provisioning that names none passes.
+func checkGrantRelations(service *types.ServiceDeclaration, schema *AuthzSchema, definition schemaDefinition) []ValidationError {
+	provisioning, subjectType := service.Tenancy.Provisioning, service.Authorization.SubjectFromIdentity
+	var opens []string
+	if self := declaredSelfService(service); self != nil {
+		opens = []string{self.Permission}
+	}
+	var faults []ValidationError
+	for _, part := range []struct {
+		key, relation, who string
+		permissions        []string
+	}{
+		{"operator", provisioning.Operator, "the operators", []string{provisioning.Provision, provisioning.Retire}},
+		{"opener", provisioning.Opener, "the people who may open a tenant", opens},
+	} {
+		if part.relation == "" {
+			continue
+		}
+		fault := func(allowed []string, format string, args ...any) {
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "tenant-provisioning", Path: "tenancy.provisioning." + part.key, Found: part.relation, Allowed: allowed,
+				Message: fmt.Sprintf("the tenant provisioning names the relation %q for %s, ", part.relation, part.who) + fmt.Sprintf(format, args...)})
+		}
+		switch {
+		case part.key == "opener" && len(opens) == 0:
+			fault(nil, "and declares no self-service; add tenancy.provisioning.self_service, or remove opener")
+			continue
+		case !hasRelation(definition, part.relation):
+			fault(sortedKeys(definition.relations), "which the resource type %s of the schema %s lacks; add it, such as relation %s: %s", provisioning.ResourceType, schema.Path, part.relation, subjectType)
+			continue
+		case !admitsPerson(schema, provisioning.ResourceType, part.relation, subjectType):
+			fault(nil, "which does not admit the subject type %s of the persons; declare it as relation %s: %s", subjectType, part.relation, subjectType)
+			continue
+		}
+		reached := false
+		for _, permission := range part.permissions {
+			// An unknown or a public permission is a fault of its own.
+			reached = reached || !definition.permissions[permission] || schema.expandPermission(provisioning.ResourceType, permission).leaves[provisioning.ResourceType+"#"+part.relation]
+		}
+		if !reached {
+			fault(nil, "which gives them nothing: the schema %s does not use it in the permission %s; name the relation that the permission uses", schema.Path, strings.Join(part.permissions, " or "))
+		}
+	}
+	return faults
+}
+
+// admitsPerson tells whether the relation of the type admits one plain subject of the subject type: the migration job
+// writes no caveat, no expiration and no relation of the subject.
+func admitsPerson(schema *AuthzSchema, typeName, relation, subjectType string) bool {
+	subjects, _ := schema.RelationSubjects(typeName, relation)
+	for _, subject := range subjects {
+		if plainSubject(subject, subjectType) {
+			return true
+		}
+	}
+	return false
+}
+
+// AdmitsEveryone tells whether the relation of the type admits the plain wildcard of the subject type, such as user:*,
+// so the deployment may name everyone in place of persons (ST-SUP-RP14-LC15).
+func (s *AuthzSchema) AdmitsEveryone(typeName, relation, subjectType string) bool {
+	subjects, _ := s.RelationSubjects(typeName, relation)
+	for _, subject := range subjects {
+		if subject.Type == subjectType && subject.Wildcard && subject.Caveat == "" && !subject.Expiration {
+			return true
+		}
+	}
+	return false
+}
+
 // hasRelation tells whether the definition declares the relation.
 func hasRelation(definition schemaDefinition, relation string) bool {
 	_, ok := definition.relations[relation]
@@ -130,6 +203,7 @@ func checkProvisioningSchema(service *types.ServiceDeclaration, schema *AuthzSch
 			Message: fmt.Sprintf("the permission %q of the resource type %s reaches a wildcard subject of the schema %s, so anyone could list the tenants; the tenant list is never public", listTenantsPermission, provisioning.ResourceType, schema.Path)})
 	}
 	faults = append(faults, checkAdminRelation(service, schema, definition)...)
+	faults = append(faults, checkGrantRelations(service, schema, definition)...)
 	return append(faults, checkSelfServiceSchema(service, schema, definition)...)
 }
 

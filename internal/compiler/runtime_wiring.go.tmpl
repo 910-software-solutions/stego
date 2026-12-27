@@ -358,6 +358,14 @@ func provisioning() *service.Provisioning {
 	// Provision gives each first administrator that its body names this relation in the new tenant (ST-SUP-RC27-OC13).
 	p.AdminRelation = {{printf "%q" .AdminRelation}}
 {{- end}}
+{{- if .OperatorRelation}}
+	// The migration job gives the operators that the deployment names this relation (ST-SUP-RP14-LC15).
+	p.OperatorRelation = {{printf "%q" .OperatorRelation}}
+{{- end}}
+{{- if .OpenerRelation}}
+	// The migration job gives the people who may open a tenant this relation (ST-SUP-RP14-LC15).
+	p.OpenerRelation, p.OpenersMayBeEveryone = {{printf "%q" .OpenerRelation}}, {{.EveryoneMayOpen}}
+{{- end}}
 	return p
 }
 {{- end}}
@@ -734,6 +742,13 @@ func Migrate(ctx context.Context) error {
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts({{if .API}}nil{{end}})
+{{- if or .OperatorRelation .OpenerRelation}}
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+{{- end}}
 	return service.Migrate(ctx, settings, service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },
