@@ -11,9 +11,10 @@ the component generates the package internal/authz with:
   stego_floor { relation marker: stego_floor } added, so the author never
   writes it, and the same text as schema.zed. Generation never writes the
   schema to the provider;
-- ServiceMark, the one empty definition of Schema that names the service,
-  such as stego_service/sorders. By it the migration job refuses the SpiceDB
-  of another service. Give each service its own SpiceDB: see "One SpiceDB for
+- ServiceMark, the one empty definition of Schema that names the service by its
+  permanent ID, such as stego_service/sorders. By it the migration job refuses
+  the SpiceDB of another service. A service whose name is not its ID also has
+  its name there, in a comment that only tells a person. Give each service its own SpiceDB: see "One SpiceDB for
   each service" in docs/operations.md;
 - Operations, the permission of each operation of each collection, or the
   reason of a public operation;

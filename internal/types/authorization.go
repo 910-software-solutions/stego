@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -120,25 +119,26 @@ const FloorMarkerType = "stego_floor"
 // reads the served schema by the same prefix (authz.ServiceMarkPrefix of the runtime library).
 const ServiceMarkPrefix = "stego_service/"
 
-// serviceMarkName is the form of a service name (ST-DECL-INV86), which ServiceMark takes. It has no underscore, so
-// two names never give one mark.
-var serviceMarkName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-// ServiceMark gives the name of the one empty definition that names the service in its emitted schema, by which the
-// migration job knows the SpiceDB of its own service (ST-SUP-RP14-LC21). It is the one place that turns the identity
-// of a service into the mark: a service has a name only today, and a permanent ID of the service replaces the name
-// here. SpiceDB takes a type name of 3 to 64 lower-case letters, digits and underscores, so the mark is
-// stego_service/s<name with _ for ->, and stego_service/x_<letter> for a name of one letter. authz.MarkedService of the
-// runtime library is its inverse.
-func ServiceMark(service string) (string, error) {
-	if !serviceMarkName.MatchString(service) {
-		return "", fmt.Errorf("the service name %q does not match %s", service, serviceMarkName)
+// ServiceMark gives the name of the one empty definition that names the service in its emitted schema by its permanent ID
+// (ST-DECL-INV125), by which the migration job knows the SpiceDB of its own service (ST-SUP-RP14-LC21). A new name of
+// the service does not change it. An ID has the form of a service name (ServiceNameForm), which has no underscore, so
+// two IDs never give one mark. SpiceDB takes a type name of 3 to 64 lower-case letters, digits and underscores, so the
+// mark is stego_service/s<ID with _ for ->, and stego_service/x_<letter> for an ID of one letter. authz.MarkedService of
+// the runtime library is its inverse.
+func ServiceMark(id string) (string, error) {
+	if !ServiceNameForm.MatchString(id) {
+		return "", fmt.Errorf("the service ID %q does not match %s", id, ServiceNameForm)
 	}
-	if len(service) == 1 {
-		return ServiceMarkPrefix + "x_" + service, nil
+	if len(id) == 1 {
+		return ServiceMarkPrefix + "x_" + id, nil
 	}
-	return ServiceMarkPrefix + "s" + strings.ReplaceAll(service, "-", "_"), nil
+	return ServiceMarkPrefix + "s" + strings.ReplaceAll(id, "-", "_"), nil
 }
+
+// ServiceNameComment starts the comment on the definition ServiceMark that tells a person the name of a service whose
+// name is not its ID. It decides nothing: authz.ReadSchemaOwner of the runtime library reads it only for the text of a
+// refusal, so a new name of the service needs no step of an operator.
+const ServiceNameComment = "// Service name: "
 
 // SlotAuthorization holds what a slot binding states for authorization (part of ST-DECL-EN05): the relations, as
 // resource_type#relation, that its fills may write. It is inline in SlotDeclaration.

@@ -196,6 +196,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			AuthPackage:    authPackage,
 			BasePath:       svcDecl.BasePath,
 			ServiceName:    svcDecl.Name,
+			ServiceLabel:   svcDecl.Label,
 			ErrorTypeBase:  svcDecl.ErrorTypeBase,
 			Audit:          svcDecl.Audit,
 			PortBindings:   portBindings,

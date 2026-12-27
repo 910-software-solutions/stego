@@ -63,8 +63,8 @@ definition stego_floor {
 }
 `
 
-// ServiceMark is the definition of Schema that names the service. The migration job reads it in the schema that
-// SpiceDB serves before each write, and refuses the SpiceDB of another service (ST-SUP-RP14-LC21).
+// ServiceMark is the definition of Schema that names the service by its permanent ID. The migration job reads it in
+// the schema that SpiceDB serves before each write, and refuses the SpiceDB of another service (ST-SUP-RP14-LC21).
 const ServiceMark = "stego_service/sdocuments"
 
 // Definitions are the definitions of Schema but ServiceMark, which is no resource type. After the migration

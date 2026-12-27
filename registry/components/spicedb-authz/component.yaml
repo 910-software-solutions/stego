@@ -88,7 +88,7 @@ environment:
   - name: STEGO_SPICEDB_TAKE_OVER
     type: string
     required: false
-    description: "The name of the service whose SpiceDB the migration job takes over once, or no_service for a schema that names none. When it has no value, the job refuses the SpiceDB of another service."
+    description: "The permanent ID of the service whose SpiceDB the migration job takes over once, or no_service for a schema that names none. When it has no value, the job refuses the SpiceDB of another service."
     secret: false
     read_by_mode: migrate
     example: "old-orders"

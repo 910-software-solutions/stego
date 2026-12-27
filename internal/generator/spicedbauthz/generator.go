@@ -39,8 +39,15 @@ const MarkerDefinition = "definition " + types.FloorMarkerType + " {\n\trelation
 
 // MarkDefinition gives the definition that names the service in the schema that the generator emits, with no relation
 // and no permission: by it the migration job refuses the SpiceDB of another service (ST-SUP-RC29-OC23,
-// ST-SUP-RP14-LC21). types.ServiceMark gives its name.
-func MarkDefinition(mark string) string { return "definition " + mark + " {}\n" }
+// ST-SUP-RP14-LC21). types.ServiceMark gives its name from the ID of the service. label is the name of the service when
+// it is not the ID, else empty: the comment on the definition holds it, for the text of a refusal only.
+func MarkDefinition(mark, label string) string {
+	definition := "definition " + mark + " {}\n"
+	if label != "" {
+		definition = types.ServiceNameComment + label + "\n" + definition
+	}
+	return definition
+}
 
 // TenantColumn is the tenant column on which the relay stores a token on its owning row (ST-SUP-RP06-LC22).
 const TenantColumn = "tenant_id"
@@ -200,7 +207,11 @@ func read(ctx gen.Context) (plan, error) {
 	if p.ServiceMark, err = types.ServiceMark(ctx.ServiceName); err != nil {
 		return plan{}, fmt.Errorf("spicedb-authz: %w", err)
 	}
-	p.Schema = withDefinitions(string(source), MarkDefinition(p.ServiceMark), MarkerDefinition)
+	// The name goes into a comment of the schema, so it must have the form of a name, with no line end.
+	if ctx.ServiceLabel != "" && !types.ServiceNameForm.MatchString(ctx.ServiceLabel) {
+		return plan{}, fmt.Errorf("spicedb-authz: the service name %q does not match %s", ctx.ServiceLabel, types.ServiceNameForm)
+	}
+	p.Schema = withDefinitions(string(source), MarkDefinition(p.ServiceMark, ctx.ServiceLabel), MarkerDefinition)
 	p.Definitions = compiled.TypeNames()
 	for _, definition := range p.Definitions {
 		if definition == types.FloorMarkerType {
@@ -480,7 +491,7 @@ func render(p plan) []byte {
 	fmt.Fprintf(&b, "// Schema is the service's schema %s with two definitions added: ServiceMark, and the floor\n// marker %s, which the relay touches to raise the revocation floor (ST-SUP-RP06-LC13);\n", p.SchemaPath, types.FloorMarkerType)
 	b.WriteString("// schema.zed holds the same text. The migration job writes it to the provider with WriteSchema\n// (ST-SUP-RC29-OC23); generation never does (ST-SUP-RC29-OC13).\n")
 	fmt.Fprintf(&b, "const Schema = %s\n\n", goText(p.Schema))
-	b.WriteString("// ServiceMark is the definition of Schema that names the service. The migration job reads it in the schema that\n// SpiceDB serves before each write, and refuses the SpiceDB of another service (ST-SUP-RP14-LC21).\n")
+	b.WriteString("// ServiceMark is the definition of Schema that names the service by its permanent ID. The migration job reads it in\n// the schema that SpiceDB serves before each write, and refuses the SpiceDB of another service (ST-SUP-RP14-LC21).\n")
 	fmt.Fprintf(&b, "const ServiceMark = %q\n\n", p.ServiceMark)
 	b.WriteString("// Definitions are the definitions of Schema but ServiceMark, which is no resource type. After the migration\n// job writes Schema, it waits until SpiceDB serves each of them, so the release does not start while a read of a\n// new resource type fails (ST-SUP-Q140).\n")
 	b.WriteString("var Definitions = []string{")

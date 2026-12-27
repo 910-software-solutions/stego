@@ -170,8 +170,9 @@ func (r reply) member(t *testing.T, name string) string {
 
 func TestList(t *testing.T) {
 	proxy := startCalls(t, os.Getenv("STEGO_TEST_SPICEDB"))
-	// Before its first migration job, the SpiceDB of the service belongs to the service back-office: it serves that mark
-	// beside what an earlier check on a running server left. The job runs once on it, and the mark then goes away.
+	// Before its first migration job, the SpiceDB of the service belongs to the service back-office, whose name is store
+	// now: it serves that mark beside what an earlier check on a running server left. The job runs once on it, and the
+	// mark then goes away.
 	var refused struct {
 		output        string
 		err           error
@@ -192,7 +193,7 @@ func TestList(t *testing.T) {
 			must(t, err)
 		}
 		held := read()
-		write(held + "\n\ndefinition stego_service/sback_office {}\n")
+		write(held + "\n\n// Service name: store\ndefinition stego_service/sback_office {}\n")
 		refused.before = read()
 		output, err := migrate()
 		refused.output, refused.err, refused.after = string(output), err, read()
@@ -201,7 +202,7 @@ func TestList(t *testing.T) {
 	s := startWith(t, proxy.addr)
 	beforeMigration = nil
 	t.Run("ST-SUP-RC29-OC23-T04 The generated migration job refuses the SpiceDB of another service and writes nothing to it", func(t *testing.T) {
-		for _, want := range []string{`"stego.stage":"migrate.authorization_schema"`, `"stego.fault":"spicedb.schema_owner"`, "belongs to the service back-office"} {
+		for _, want := range []string{`"stego.stage":"migrate.authorization_schema"`, `"stego.fault":"spicedb.schema_owner"`, "belongs to the service store with the ID back-office", "STEGO_SPICEDB_TAKE_OVER to back-office "} {
 			if refused.err == nil || !strings.Contains(refused.output, want) {
 				t.Errorf("the migration job on the SpiceDB of another service gave %v, want a refusal with %s:\n%s", refused.err, want, refused.output)
 			}

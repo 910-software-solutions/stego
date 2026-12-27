@@ -566,8 +566,8 @@ func TestMigration(t *testing.T) {
 }
 
 func TestServiceMark(t *testing.T) {
-	t.Run("ST-SUP-RC29-OC23-T03 The emitted schema holds one empty definition that names the service, which is no resource type, and two names never give one definition", func(t *testing.T) {
-		// The runtime test ST-SUP-RP14-LC21-T05 writes the same forms to a real SpiceDB and reads the names back.
+	t.Run("ST-SUP-RC29-OC23-T03 The emitted schema holds one empty definition that names the service by its ID, which is no resource type, and two IDs never give one definition", func(t *testing.T) {
+		// The runtime test ST-SUP-RP14-LC21-T05 writes the same forms to a real SpiceDB and reads the IDs back.
 		long := "a" + strings.Repeat("b-", 30) + "c9"
 		for name, form := range map[string]string{"a": "x_a", "ab": "sab", "a-b": "sa_b", "a--b": "sa__b", "x-a": "sx_a",
 			long: "s" + strings.ReplaceAll(long, "-", "_"), strings.Repeat("z", 63): "s" + strings.Repeat("z", 63)} {
@@ -575,7 +575,7 @@ func TestServiceMark(t *testing.T) {
 			if err != nil || mark != "stego_service/"+form {
 				t.Errorf("the service %s gives the mark %q (%v), want stego_service/%s", name, mark, err, form)
 			}
-			if _, err := declaration.CompileAuthzSchema("schema.zed", []byte(MarkDefinition(mark))); err != nil {
+			if _, err := declaration.CompileAuthzSchema("schema.zed", []byte(MarkDefinition(mark, name))); err != nil {
 				t.Errorf("the definition of the service %s does not compile: %v", name, err)
 			}
 		}
@@ -592,7 +592,7 @@ func TestServiceMark(t *testing.T) {
 			for _, name := range names {
 				mark, err := types.ServiceMark(name)
 				if err != nil {
-					continue // The name is no service name.
+					continue // The text is no ID of a service.
 				}
 				if other, taken := marks[mark]; taken {
 					t.Fatalf("the services %s and %s give one mark %s", name, other, mark)
@@ -621,7 +621,18 @@ func TestServiceMark(t *testing.T) {
 				t.Errorf("the mark of the service is taken for a type: %s", line)
 			}
 		}
-		ctx.ServiceName = "back_office"
+		// A new name of the service changes the schema by its comment alone, and the mark not at all.
+		ctx.ServiceLabel = "store"
+		files = generate(t, ctx)
+		if got := emitted(t, files, "schema.zed"); got != strings.Replace(schema, "definition stego_service/", "// Service name: store\ndefinition stego_service/", 1) {
+			t.Errorf("the emitted schema of the service with a new name is\n%s", got)
+		}
+		if got := emitted(t, files, "authz.go"); strings.Replace(got, "// Service name: store\n", "", 1) != source {
+			t.Errorf("a new name of the service changes more than the comment of the emitted package")
+		}
+		ctx.ServiceLabel = "store\ndefinition user {}"
+		refused(t, ctx, "definition user")
+		ctx.ServiceName, ctx.ServiceLabel = "back_office", ""
 		refused(t, ctx, "back_office")
 	})
 }
