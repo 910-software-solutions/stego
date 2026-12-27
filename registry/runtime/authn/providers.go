@@ -10,7 +10,7 @@ import (
 const MaxProviders = 10
 
 // Provider is what a verifier trusts of one sign-in provider: its issuer, and the audience, the algorithms, the claims
-// and the key set that hold for the tokens of that issuer only (ST-SUP-RP13-LC27). Each field has the meaning and the
+// and the key set that hold for the tokens of that issuer only (ST-SUP-RP13-LC28). Each field has the meaning and the
 // default of the field of Settings with its name.
 type Provider struct {
 	Issuer        string
@@ -105,7 +105,7 @@ func (s Settings) trusts() ([]trust, error) {
 
 // trustOf gives the one provider whose issuer is the iss of the claims, which nobody has verified yet. The caller uses
 // it for nothing but the choice of what each check of the token takes: a token that lies about its issuer meets the keys
-// of a provider that did not sign it (ST-SUP-RP13-LC27).
+// of a provider that did not sign it (ST-SUP-RP13-LC28).
 func (v *Verifier) trustOf(claims map[string]json.RawMessage) (trust, error) {
 	issuer, ok := stringMember(claims, "iss")
 	if ok {
