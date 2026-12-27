@@ -24,6 +24,11 @@ func SocketControlHandlers(cancel context.CancelFunc)(func(context.Context,[]byt
 }
 var ErrSocketCapacity = errors.New("WebSocket capacity exceeded")
 
+// SocketRefusal is the answer of an application that refused a handshake. Its
+// text holds no header of the answer.
+type SocketRefusal struct{Header http.Header}
+func(*SocketRefusal)Error()string{return "WebSocket application handshake failed"}
+
 // Socket opens one authenticated connection to the configured application.
 // The callback owns the connection only until it returns. It must honor ctx.
 // The transport closes the connection on cancellation, shutdown, or return.
@@ -47,6 +52,7 @@ func(c *Client)Socket(ctx context.Context,relative,token string,consume func(con
  ping,pong:=SocketControlHandlers(cancel)
  conn,response,err:=websocket.Dial(work,strings.TrimRight(c.base.String(),"/")+relative,&websocket.DialOptions{HTTPClient:c.http,HTTPHeader:headers,CompressionMode:websocket.CompressionDisabled,OnPingReceived:ping,OnPongReceived:pong})
  if response!=nil{status=response.StatusCode}
+ if err!=nil&&response!=nil{return fail("transport",&SocketRefusal{Header:response.Header})}
  if err!=nil{return fail("transport",errors.New("WebSocket application handshake failed"))}
  defer conn.CloseNow()
  conn.SetReadLimit(SocketMessageBytes)
