@@ -28,6 +28,9 @@ const (
 	// FieldTypeMoney is an amount in integer minor units with the ISO 4217 currency that the field names
 	// (ST-VO61, ST-DECL-INV26).
 	FieldTypeMoney FieldType = "money"
+	// FieldTypeFile is a binary content that has its own upload and download route and is never in a JSON body
+	// (ST-DECL-EN03, ST-DECL-INV116).
+	FieldTypeFile FieldType = "file"
 )
 
 // ValidFieldTypes is the set of all valid FieldType values.
@@ -44,6 +47,7 @@ var ValidFieldTypes = map[FieldType]bool{
 	FieldTypeRef:       true,
 	FieldTypeJsonb:     true,
 	FieldTypeMoney:     true,
+	FieldTypeFile:      true,
 }
 
 // Operation enumerates the CRUD+ operations.
@@ -57,6 +61,9 @@ const (
 	OpList   Operation = "list"
 	OpUpsert Operation = "upsert"
 	OpPatch  Operation = "patch"
+	// OpUpload is the operation of the upload routes of the file fields of an entity. It has a permission as each other
+	// operation, and no collection lists it: a file field has its upload route by itself (ST-DECL-EN02).
+	OpUpload Operation = "upload"
 )
 
 // ValidOperations is the set of all valid Operation values.
@@ -119,6 +126,17 @@ type Field struct {
 	// Generation also sets true on the field before a relax with the item searchable, whose step drops the search
 	// index (types.SchemaChange.RelaxedFrom).
 	Searchable *bool `yaml:"searchable,omitempty" json:"Searchable,omitempty"`
+	// MaxBytes is, for a file field only, the most bytes of the file, 10 MiB when omitted, MediaTypes the media types that
+	// an upload may have, or any alone, and NameFrom the string field of the entity that gives the file name of a
+	// download (ST-DECL-EN03, ST-DECL-INV116).
+	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
+	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
+	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
+	// (ST-DECL-EN03).
+	Format string `yaml:"format,omitempty" json:"Format,omitempty"`
+	// SensitivityOmitted tells that the declaration states no sensitivity of a file field, which then is pii.
+	SensitivityOmitted bool `yaml:"-" json:"-"`
 	// Column is the stored column of the field when it is not Name: generation names a renamed field in the API by
 	// its name before its first rename, and stores it in the column of its declared name (ST-GEN-UC12-R04). The
 	// declaration never sets it.
@@ -581,6 +599,8 @@ type ServiceDeclaration struct {
 	Tenancy            *Tenancy          `yaml:"tenancy,omitempty"`
 	Audit              *Audit            `yaml:"audit,omitempty"`
 	Controllers        []Controller      `yaml:"controllers,omitempty"`
+	// Files are the settings of the files of the service, for one with a file field (ST-DECL-EN01).
+	Files *ServiceFiles `yaml:"files,omitempty"`
 	// Commands are the business commands that the service's own code carries out (ST-DECL-EN18).
 	Commands []Command `yaml:"commands,omitempty"`
 	// Queries are the reads that the service's own code carries out (ST-DECL-EN19).
@@ -683,6 +703,7 @@ func (sd *ServiceDeclaration) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	*sd = ServiceDeclaration(raw)
+	sd.settleFiles()
 	sd.splitDropped()
 	return nil
 }
@@ -867,6 +888,18 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 		m.Content = append(m.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "idempotency"},
 			iNode,
+		)
+	}
+
+	// Files.
+	if sd.Files != nil {
+		fNode := &yaml.Node{}
+		if err := fNode.Encode(sd.Files); err != nil {
+			return nil, err
+		}
+		m.Content = append(m.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "files"},
+			fNode,
 		)
 	}
 

@@ -80,6 +80,11 @@ func entitySettings(service *types.ServiceDeclaration) []Setting {
 	for i, entity := range service.Entities {
 		settings = append(settings, resolved(entityPath(i)+".tenant", entity.Tenant, tenantOwned))
 		for j, field := range entity.Fields {
+			if field.SensitivityOmitted {
+				// A file field with no sensitivity is pii (ST-DECL-EN03).
+				settings = append(settings, Setting{Path: fieldPath(i, j) + ".sensitivity", Value: field.Sensitivity, Default: true})
+				continue
+			}
 			settings = append(settings, resolved(fieldPath(i, j)+".sensitivity", field.Sensitivity, "public"))
 		}
 	}
