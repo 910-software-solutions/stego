@@ -1,7 +1,6 @@
 package command
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -177,7 +176,7 @@ func (c *FileChecks) Run(ctx context.Context) error {
 		case t := <-r.ended:
 			delete(r.active, t.ID())
 			if ctx.Err() == nil {
-				r.one(ctx, t, &waits{})
+				r.one(ctx, t, &waits{on: map[string]bool{}})
 			}
 		case <-next.C:
 			if ctx.Err() == nil {
@@ -201,11 +200,12 @@ type round struct {
 	found waits
 }
 
-// waits is what a look at the tenants found: the longest wait of a file, and whether one waits for a scan that its
-// field does not declare.
+// waits is what a look at the tenants found: the longest wait of a file, whether one waits for a scan that its field does
+// not declare, and the providers that files wait for.
 type waits struct {
 	oldest time.Duration
 	lost   bool
+	on     map[string]bool
 }
 
 // all looks at each tenant of the tenant list, and tells what the job cannot do.
@@ -218,7 +218,7 @@ func (r *round) all(ctx context.Context) error {
 	for name := range c.scanners {
 		c.checkProvider(ctx, name, false)
 	}
-	var found waits
+	found := waits{on: map[string]bool{}}
 	for _, t := range tenants {
 		if ctx.Err() != nil {
 			return nil
@@ -284,6 +284,7 @@ func (c *FileChecks) waiting(ctx context.Context, t tenant.Tenant, found *waits)
 			found.oldest = max(found.oldest, w.Waited)
 			field, ok := c.fields[[2]string{w.Owner.EntityID, w.Owner.FieldID}]
 			found.lost = found.lost || !ok
+			found.on[field.Provider] = true
 			if ok && c.answers(field.Provider) && c.due(w.ID) {
 				due = append(due, w)
 			}
@@ -302,7 +303,12 @@ func (c *FileChecks) tell(found waits) {
 	defer c.mu.Unlock()
 	c.reasons = nil
 	for _, name := range slices.Sorted(maps.Keys(c.scanners)) {
-		if why := cmp.Or(c.silent[name], c.fault[name]); why != "" {
+		why := c.silent[name]
+		if why == "" && found.on[name] {
+			// The file that got no answer can be gone, and a fault with no file that waits says nothing.
+			why = c.fault[name]
+		}
+		if why != "" {
 			c.reasons = append(c.reasons, "the scanner "+name+" gives no answer: "+why)
 		} else if why := c.weak[name]; why != "" {
 			c.reasons = append(c.reasons, why)

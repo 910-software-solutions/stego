@@ -204,6 +204,18 @@ func TestFairScans(t *testing.T) {
 		if why := s.check(); why != "" || s.count(waitsFor, "t1") != 0 {
 			t.Errorf("after the provider came back %d files wait, and the job says %q", s.count(waitsFor, "t1"), why)
 		}
+		// A file with no answer that its person deletes leaves nothing in the health.
+		s.scanner.set(func() {
+			s.scanner.fault = func(int64) error { return fmt.Errorf("%w: clamd says nothing", files.ErrScanner) }
+		})
+		s.other("t2", "v2", 77)
+		if why := s.check(); !strings.Contains(why, "clamd says nothing") {
+			t.Errorf("a file with no answer gives %q", why)
+		}
+		s.exec(`DELETE FROM stego_files.chunks WHERE file_id = (SELECT id FROM stego_files.files WHERE row_id = 'v2')`, `DELETE FROM stego_files.files WHERE row_id = 'v2'`)
+		if why := s.check(); why != "" {
+			t.Errorf("after the delete of the file the job says %q", why)
+		}
 	})
 }
 
