@@ -63,6 +63,7 @@ func Warnings(service *types.ServiceDeclaration) []ValidationError {
 	}
 	warnings = append(warnings, AttemptsWarnings(service)...)
 	warnings = append(warnings, RelateWarnings(service)...)
+	warnings = append(warnings, FileWarnings(service)...)
 	return append(warnings, WithinWarnings(service)...)
 }
 

@@ -62,3 +62,12 @@ Version 2 preserves omitted fields, explicit JSON null, and values for nullable
 properties. Nullable model fields use `nullable.Nullable[T]`. Use `Set`,
 `SetNull`, and `SetUnspecified` to select the state. This replaces pointer
 fields from version 1 and requires caller source changes.
+
+An upload takes a `FileUpload`: a reader, the exact number of its bytes and its
+media type. A download takes a writer, and writes to it only for an answer 200.
+After an error, the writer can hold a part of the file. `DownloadName` gives the
+safe name of the file from the headers of the answer. A command with files has a
+second method, such as `AddClipsWithFiles`, which takes a `CommandFile` for each
+name that the body gives. The transfers have 16 places and connections of their
+own, and end after 40 seconds and 1 second for each 64 KiB. See
+[Files](../../../docs/files.md).

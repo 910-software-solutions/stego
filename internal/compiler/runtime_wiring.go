@@ -156,10 +156,13 @@ type runtimeWiringData struct {
 	// Secret is true when an entity has any secret field: the serving modes read the key ring, which also keys the
 	// fingerprints of the idempotency keys, since a request body can hold a secret (ST-SUP-RP16-LC05).
 	Secret bool
-	// Ring is true when an entity has a secret or a pii field: the serving modes read the key ring, which also seals
+	// Ring is true when an entity has a secret, a pii or a file field: the serving modes read the key ring, which also seals
 	// the stored answers of the idempotency keys, since an answer can hold such a field (ST-SUP-RP14-LC12,
 	// ST-SUP-RP07-LC13, decision on ST-SUP-Q182 (b)).
 	Ring bool
+	// Files are the parts of a service with a file field, or nil for a service with none, whose wiring names nothing of
+	// the files (ST-SUP-RP31-LC02).
+	Files *fileWiring
 	// Seals are the IDs of the seal changes whose step is open: the controller seals their rows under the backfill
 	// lease of each, which the migration job makes (ST-SUP-RP10-LC50).
 	Seals []string
@@ -217,6 +220,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 	}
 	data.schemaSteps(svc)
+	data.Files = fileParts(svc)
 	if !data.Ring && len(svc.Commands) > 0 {
 		var err error
 		if data.Ring, err = commandSecrets(in.Contexts[commandComponent]); err != nil {
@@ -378,7 +382,7 @@ func parkedRoutes(basePath string) []string {
 func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 	for _, e := range svc.Entities {
 		for _, f := range e.Fields {
-			ring = ring || f.Secret() || f.Sensitivity == "pii"
+			ring = ring || f.Secret() || f.Sensitivity == "pii" || f.IsFile()
 		}
 	}
 	contracted := map[string]bool{}
@@ -393,6 +397,36 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 		}
 	}
 	return ring, seals
+}
+
+// fileWiring is what the runtime wiring gives the service runtime for the files: the declared most bytes of a tenant,
+// or zero, and the tables of the entities with a file field.
+type fileWiring struct {
+	TenantBytes int64
+	Entities    []fileEntity
+	// OneTenant tells that the tenancy kind of the service is single.
+	OneTenant bool
+}
+
+// fileEntity is an entity with a file field: its permanent ID and its table.
+type fileEntity struct{ ID, Table string }
+
+// fileParts gives the parts of the files of a service, or nil for a service with no file field.
+func fileParts(svc *types.ServiceDeclaration) *fileWiring {
+	var entities []fileEntity
+	for _, e := range svc.Entities {
+		if slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.IsFile() }) {
+			entities = append(entities, fileEntity{e.Name, command.TableName(e.Name)})
+		}
+	}
+	if entities == nil {
+		return nil
+	}
+	w := &fileWiring{Entities: entities, OneTenant: svc.Tenancy != nil && svc.Tenancy.Kind == "single"}
+	if svc.Files != nil && svc.Files.TenantBytes != nil {
+		w.TenantBytes = svc.Files.TenantBytes.Bytes
+	}
+	return w
 }
 
 // Leases gives the IDs of the open seals and of the relate steps, whose backfill lease the migration job makes.

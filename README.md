@@ -646,7 +646,8 @@ To declare commands, queries, workers and observations, and to write their
 fills, see [docs/commands-queries-workers.md](docs/commands-queries-workers.md). For the settings of a
 field, the secret fields, the methods of a handle and the decision of each, the change events and the
 tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To take the change events
-of another service, see [docs/subscriptions.md](docs/subscriptions.md).
+of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give a row a photo, a PDF or
+another file, see [docs/files.md](docs/files.md).
 
 New fill methods return an error until you implement them. They use the generated
 slot types and include a constructor and an interface check. STEGO does not

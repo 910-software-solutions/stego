@@ -25,6 +25,9 @@ import (
 {{- if or .API .Commands}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
+{{- if .Files}}
+	"github.com/910-software-solutions/stego/registry/runtime/files"
+{{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -308,8 +311,13 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		Reseal: svcstorage.ResealColumns,
 {{- end}}
 {{- if .Ring}}
-		// A secret or a pii field: the service does not start without the key ring (ST-SUP-RP14-LC12).
+		// A secret, a pii{{if .Files}} or a file{{end}} field: the service does not start without the key ring (ST-SUP-RP14-LC12).
 		KeyRing: true,
+{{- end}}
+{{- if .Files}}
+		// The files of the service: the declared most bytes of a tenant, or zero, and the entities with a file field, whose
+		// files the controller removes when their row is gone.
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Entities: []files.Entity{ {{- range $i, $e := .Files.Entities}}{{if $i}}, {{end}}{ID: {{printf "%q" $e.ID}}, Table: {{printf "%q" $e.Table}}}{{end -}} }},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).
@@ -448,6 +456,12 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		return nil, err
 	}
 	settings.Ring = ring
+{{- end}}
+{{- if .Files}}
+	// The settings of the files, which the deployment may set (ST-SUP-RC20-OC65).
+	if settings.Files, err = service.ReadFileSettings({{.Files.OneTenant}}); err != nil {
+		return nil, err
+	}
 {{- end}}
 	var workerSettings service.WorkerSettings
 	if selection.Has(modes.Worker) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -588,17 +589,21 @@ func (svc *Service) workerReconcile() (*command.WorkerReconcile, error) {
 	return r, nil
 }
 
-// resealJob gives the re-seal job of the readable secret fields of the service, or nil for a service with none
+// resealJob gives the re-seal job of the readable secret fields and of the file keys of the service, or nil for a service with none
 // (ST-SUP-RP14-LC12).
 func (svc *Service) resealJob() (*command.Reseal, error) {
 	p := svc.parts
-	if len(p.Reseal) == 0 {
+	columns := p.Reseal
+	if p.Files != nil {
+		columns = append(slices.Clone(columns), fileKeyColumn())
+	}
+	if len(columns) == 0 {
 		return nil, nil
 	}
 	if p.Workers.TenantSchema == "" {
 		return nil, errors.New("service: the re-seal job of the secret fields needs the schema of the tenant list")
 	}
-	return command.NewReseal(svc.pool, p.Workers.TenantSchema, svc.ring, p.Reseal)
+	return command.NewReseal(svc.pool, p.Workers.TenantSchema, svc.ring, columns)
 }
 
 // sealJob gives the seal job of the open seal steps of the service, or nil for a service with none
@@ -654,7 +659,11 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 		return nil, err
 	}
 	kept := svc.parts.ViewersKept
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && kept == 0 {
+	clean, err := svc.fileCleanJob()
+	if err != nil {
+		return nil, err
+	}
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && kept == 0 {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -737,6 +746,9 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			_, err := query.CleanViewers(ctx, svc.pool, p.TenantSchema, kept)
 			return err
 		}})
+	}
+	if clean != nil {
+		jobs = append(jobs, *clean)
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {
 		return nil, err

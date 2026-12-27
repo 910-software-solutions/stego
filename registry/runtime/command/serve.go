@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"regexp"
@@ -36,6 +37,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -111,12 +113,18 @@ type ServeSpec[Req, Res proto.Message, P any] struct {
 	KeyRequired bool
 	// Retention is how long a completed idempotency key is kept; zero is the runtime's default.
 	Retention time.Duration
+	// Files is the declaration of a command that takes files with its request, or nil (ST-SUP-RC20-OC66). Its request
+	// is multipart/form-data, and its fill gets each file with Handle.File. Such a command has no gRPC form.
+	Files *RequestFiles[Req]
 }
 
 func (s ServeSpec[Req, Res, P]) check(rt *Runtime) error {
 	if rt == nil || s.Command == nil || s.Fill == nil || s.NewRequest == nil || s.NewResponse == nil ||
 		s.Resource == nil || s.SubjectType == "" || s.Status < 200 || s.Status > 299 {
 		return errors.New("command: Serve needs the runtime, the command, the subject type, a 2xx status, the messages, the resource and the fill")
+	}
+	if err := s.Files.check(rt, s.Command.spec.Name); err != nil {
+		return err
 	}
 	// A message member that the proto marks debug_redact is a secret: without the key ring, keyed would store its
 	// fingerprint and its answer in clear (ST-SUP-RP14-LC12, security review of PR #460, L4).
@@ -267,6 +275,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		// A fill that returns the not-found error of its handle: a row that is not there and a row that the caller
 		// may not read give the same answer (ST-SUP-RP10-LC13, ST-SUP-RP10-LC51).
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotFound, Audit: audit.OutcomeFailed}
+	}
+	var refusedFile *FileError
+	if errors.As(err, &refusedFile) {
+		return refusedFile.outcome()
 	}
 	var large *tooLargeError
 	if errors.As(err, &large) {
@@ -431,6 +443,30 @@ func serveRun[Req, Res proto.Message, P any](ctx context.Context, rt *Runtime, s
 	return result, &o
 }
 
+// errDecided ends the run of decideFirst, which writes nothing, once the permission is decided.
+var errDecided = errors.New("command: the permission is decided")
+
+// decideFirst decides the permission of a command with files before a byte of a file is read, in a transaction of its
+// own that rolls back, and gives the outcome of a refusal, with its audit row, or nil. The run of the command decides
+// again. A command that declares no permission has nothing to decide.
+func decideFirst[Req, Res proto.Message, P any](ctx context.Context, rt *Runtime, s ServeSpec[Req, Res, P], req Request) *Outcome {
+	if s.Command.spec.Resource == nil {
+		return nil
+	}
+	first := req
+	first.Key, first.Body = "", nil
+	_, err := Run(ctx, rt, s.Command, first, func([]byte) (struct{}, error) { return struct{}{}, nil },
+		func(context.Context, struct{}, *Handle[P]) (idempotency.Response, error) {
+			return idempotency.Response{}, errDecided
+		})
+	if errors.Is(err, errDecided) {
+		return nil
+	}
+	o := OutcomeOf(err, s.Refusals...)
+	_ = rt.RecordFailure(ctx, req, s.Command.spec.Name, s.ResourceType, o)
+	return &o
+}
+
 // Serve gives the HTTP handler of one command (ST-SUP-RP10-LC33). It binds the verified tenant and principal before
 // any transaction (401 when it cannot), reads the Idempotency-Key header (400 when it is required and missing or
 // malformed) and marks each later answer to a request with a key Idempotency-Kept: 1 (ST-SUP-RC32-OC27), decodes the
@@ -465,11 +501,6 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			// (ST-SUP-RC32-OC27).
 			w.Header().Set(idempotency.KeptHeader, idempotency.KeptValue)
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
-			return
-		}
 		// member is the member of the body that the request message does not take, when the decode fails on one;
 		// the problem names it as a collection write does (walkthrough 20, U-D).
 		var member string
@@ -488,14 +519,29 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return request, nil
 		}
-		request, err := decode(body)
+		var body, covered []byte
+		var request Req
+		var waits map[string]bool
+		var parts *multipart.Reader
+		if s.Files == nil {
+			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody)); err != nil {
+				rt.writeProblem(w, http.StatusBadRequest, "", "")
+				return
+			}
+			covered = body
+			request, err = decode(body)
+		} else {
+			// The JSON part comes in the time of an ordinary request and names the resource, so the permission is
+			// decided before the files, below.
+			body, request, waits, parts, err = s.Files.readRequest(w, r, decode)
+			var refused *FileError
+			if errors.As(err, &refused) {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
 		if err != nil {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", "", member)
-			return
-		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
 		// A command after the caller's own write waits for its revocation before its decision (ST-SUP-RP10-LC47).
@@ -513,13 +559,44 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return
 		}
-		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
+		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Body: body,
 			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Retention: s.Retention}
+		if s.Files != nil {
+			if refused := decideFirst(r.Context(), rt, s, req); refused != nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, *refused)
+				return
+			}
+			// The files stay in memory until the end of the request, so it takes the places of a transfer
+			// (ST-SUP-RC20-OC65), and only after the decision, so a caller with no permission takes none.
+			most := s.Files.most()
+			if r.ContentLength >= 0 {
+				most = r.ContentLength
+			}
+			release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), most)
+			if release == nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, errFileBusy.outcome())
+				return
+			}
+			defer release()
+			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
+			defer cancel()
+			r = r.WithContext(ctx)
+			if req.Files, covered, err = s.Files.readFiles(rt, parts, b.Tenant.ID(), body, waits); err != nil {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
+		if req.Fingerprint, err = idempotency.Fingerprint(r.Method, r.URL.Path, covered); err != nil {
+			rt.writeProblem(w, http.StatusBadRequest, "", "")
+			return
+		}
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
 		case failed != nil:
-			rt.writeFieldProblem(w, failed.Status, "", failed.AnswerCode(), failed.Field)
+			rt.writeOutcome(w, *failed)
 		case result.Problem != "":
 			rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		default:
@@ -540,6 +617,9 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P]) (func(context.Context, Req) (Res, error), error) {
 	if err := s.check(rt); err != nil {
 		return nil, err
+	}
+	if s.Files != nil {
+		return nil, fmt.Errorf("command: the command %s takes files with its request, so it has no gRPC form", s.Command.spec.Name)
 	}
 	return func(ctx context.Context, request Req) (Res, error) {
 		var none Res
@@ -789,6 +869,22 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, httpStatus int, problemTy
 
 // writeFieldProblem is writeProblem with the declared field that an ErrInvalid names, when field is not empty.
 func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, problemType, code, field string) {
+	rt.writeProblemDetail(w, httpStatus, problemType, code, field, "")
+}
+
+// writeOutcome writes the problem of an outcome. The refusal of a file tells its limits in the detail
+// (ST-SUP-RC20-OC65).
+func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
+	detail := ""
+	if strings.HasPrefix(o.Code, "file.") {
+		detail = o.Reason
+	}
+	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail)
+}
+
+// writeProblemDetail is writeFieldProblem with a detail, a fixed text that can hold limits and counts and never a value
+// of the request or of a row.
+func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, problemType, code, field, detail string) {
 	switch {
 	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
 		// The revocation that the command waits for was still pending: the client sends it again after a second
@@ -812,7 +908,7 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
-	body := problemBody(httpStatus, title, problemType, code, field)
+	body := problemBody(httpStatus, title, problemType, code, field, detail)
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -821,11 +917,14 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 }
 
 // problemBody is the body of a problem response.
-func problemBody(httpStatus int, title, problemType, code, field string) string {
+func problemBody(httpStatus int, title, problemType, code, field, detail string) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
 		b.WriteString(",\"code\":" + jsonString(code))
+	}
+	if detail != "" {
+		b.WriteString(",\"detail\":" + jsonString(detail))
 	}
 	if field != "" {
 		b.WriteString(",\"field\":" + jsonString(field))
@@ -977,6 +1076,9 @@ func Finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value
 
 // OneOf reports whether value is one of the declared values of an enum field.
 func OneOf(value string, values ...string) bool { return slices.Contains(values, value) }
+
+// FileName reports whether value is a safe name of a file, for a field with the format file_name (files.SafeName).
+func FileName(value string) bool { _, ok := files.SafeName(value); return ok }
 
 // MustPattern compiles the declared pattern of a field, an RE2 expression that matches anywhere in the value as a
 // JSON Schema pattern does, and panics when it does not compile. The generated code calls it once for each pattern,

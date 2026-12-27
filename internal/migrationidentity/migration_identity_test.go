@@ -238,7 +238,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"subject type":              changed(t, base, wiring, "subjectType        = \"user\"", "subjectType        = \"person\""),
 			"generated test file":       changed(t, base, "out/internal/storage/migrate_test.go", "", "package storage\n"),
 			"service declaration":       changed(t, base, "service.yaml", "", "description: more\n"),
-			"go.mod of other modules":   changed(t, base, "go.mod", "", "\nrequire golang.org/x/text v0.30.0\n"),
+			"go.mod of other modules":   changed(t, base, "go.mod", "", "\nrequire golang.org/x/sys v0.30.0\n"),
 		}
 		for name, files := range cases {
 			if got := mustIdentity(t, files); got.Digest != want.Digest {
@@ -660,7 +660,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 	t.Run("ST-DLV-DS03-T06 Each field of the Parts of the runtime library is classified as read or not read by the job", func(t *testing.T) {
 		read := map[string][]string{
 			"Parts": {"Release", "WorkerNames", "Workers", "OwnerRole", "WorkerRole", "OutboxRelayRole", "RelayRole",
-				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Activity", "ViewersKept"},
+				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Activity", "ViewersKept", "Files"},
 			"WorkerParts": {"AnchorPeriod", "RetentionMonths", "TenantSchema", "Consumers", "ConsumerTables", "ConsumerReadTables"},
 		}
 		notRead := map[string][]string{"Parts": partsNotRead, "WorkerParts": workerPartsNotRead}
@@ -696,7 +696,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		// A module that the checked runtime library does not require (sec-97 K5): not a part with the checked runtime
 		// library, a part with any other, which may require it.
 		otherModule := func(files map[string]string, version string) map[string]string {
-			return changed(t, changed(t, files, "go.mod", "", "\nrequire golang.org/x/text "+version+" // indirect\n"), "go.sum", "", "golang.org/x/text "+version+" h1:FOO=\n")
+			return changed(t, changed(t, files, "go.mod", "", "\nrequire golang.org/x/sys "+version+" // indirect\n"), "go.sum", "", "golang.org/x/sys "+version+" h1:FOO=\n")
 		}
 		if a, b := mustIdentity(t, otherModule(base, "v0.30.0")), mustIdentity(t, otherModule(base, "v0.31.0")); a.Digest != b.Digest {
 			t.Errorf("with the checked runtime library a module that it does not require changed the identity")
