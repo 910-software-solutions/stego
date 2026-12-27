@@ -85,6 +85,10 @@ func TestRecentSignIn(t *testing.T) {
 		if demand, err := NewRecentSignIn(within, SignInByAuthTime, ""); err != nil || !demand.Holds(id) || demand.Holds(expectAccepted(t, v, token(t, at(-time.Hour)))) {
 			t.Errorf("on the clock of the process a sign-in of now is not recent, or one of an hour ago is: %v", err)
 		}
+		// A demand that NewRecentSignIn did not make has no clock.
+		if (&RecentSignIn{}).Holds(id) || (&RecentSignIn{within: within, proof: SignInByAuthTime}).Holds(id) {
+			t.Error("a demand with no clock holds")
+		}
 		absent := expectAccepted(t, v, token(t, ""))
 		for _, age := range []time.Duration{time.Second, within, MaxSignInAge, 200 * 365 * 24 * time.Hour} {
 			if signedInWithin(absent, age, SignInByAuthTime, start) || signedInWithin(absent, age, "", start) {

@@ -59,6 +59,7 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateOperationRoutes(service, facts)...)
 	faults = append(faults, validateOwnRoutes(service)...)
 	faults = append(faults, validateSelfServiceProvider(service, facts)...)
+	faults = append(faults, validateMembersServed(service, facts)...)
 	faults = append(faults, validateOperationRefusals(service)...)
 	faults = append(faults, validateCommandRetry(service.Commands)...)
 	faults = append(faults, validateWorkerNames(service)...)

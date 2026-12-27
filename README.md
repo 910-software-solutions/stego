@@ -61,7 +61,7 @@ jwt-auth or oidc-auth; when the declaration states none, it reads `STEGO_AUTHN_I
 document of the issuer. With jwt-auth, when the declaration states no public key file, it reads
 the key document of the issuer from `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE`.
 With rh-sso-auth it finds the key document through the discovery document of the
-declared issuer, a Red Hat SSO realm, takes the tenant from the claim `org_id`, and
+declared issuer, a Red Hat SSO realm, and
 reads no key document setting. `STEGO_AUTHN_CA_FILE` adds certificate authorities
 for the key document or the discovery document.
 With `provider_list: true` of oidc-auth, the service trusts the 1 to 10 providers of the
@@ -329,8 +329,7 @@ error_type_base: https://api.example.com/errors/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -369,9 +368,8 @@ stays `public`. A pooled service also names its tenant
 provisioning: the resource type, with a definition of its own, on which an operator
 is allowed to provision and retire tenants. The deployment names the operators
 (see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
-When each person has a tenant of their own, people can open it themselves (see
-[Let people open their own tenant](docs/sign-up.md)). When several people share
-a tenant, the service can keep the list of who belongs to it (see
+The service keeps the list of who belongs to which tenant, and a signed-in person
+can open a tenant and invite others (see
 [Let several people share one tenant](docs/tenant-members.md)).
 
 A collection is served at a path that STEGO makes from its entity name, not
@@ -525,6 +523,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }

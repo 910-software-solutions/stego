@@ -5,6 +5,8 @@
 {"source_id":"ST-DECL-INV112-T","target_id":"ST-DECL-TD02"}
 {"source_id":"ST-DECL-INV113-T","target_id":"ST-DECL-TD03"}
 {"source_id":"ST-DECL-INV123-T","target_id":"ST-DECL-TD03"}
+{"source_id":"ST-DECL-INV121-T","target_id":"ST-DECL-TD03"}
+{"source_id":"ST-DECL-INV122-T","target_id":"ST-DECL-TD03"}
 {"source_id":"ST-DECL-INV13-T","target_id":"ST-DECL-TD02"}
 {"source_id":"ST-DECL-INV14-T","target_id":"ST-DECL-TD01"}
 {"source_id":"ST-DECL-INV14-T","target_id":"ST-DECL-TD02"}
@@ -202,6 +204,7 @@
 {"source_id":"ST-DECL-UC06-R01-T05","target_id":"ST-DECL-TD01"}
 {"source_id":"ST-DECL-UC06-R01-T05","target_id":"ST-DECL-TD03"}
 {"source_id":"ST-DECL-UC06-R01-T06","target_id":"ST-DECL-TD03"}
+{"source_id":"ST-DECL-UC06-R01-T07","target_id":"ST-DECL-TD03"}
 {"source_id":"ST-DECL-UC06-R02-T01","target_id":"ST-DECL-TD01"}
 {"source_id":"ST-DECL-UC06-R02-T01","target_id":"ST-DECL-TD03"}
 {"source_id":"ST-DECL-UC06-R02-T02","target_id":"ST-DECL-TD01"}
