@@ -63,7 +63,7 @@ requirements:
       - kafka-producer
   - kind: identity issuer
     name: user-management-issuer
-    variable: STEGO_AUTH_ISSUER
+    variable: STEGO_AUTHN_ISSUER
     components:
       - jwt-auth
   - kind: ingress
