@@ -116,6 +116,14 @@ A read of one row by a person, through a collection of the entity, counts. These
 do not: a list, a search, a write, a refused read, a read by a program, a
 declared query, a command, and a read of `activity` or `viewers`.
 
+A download of a [file](files.md#download) of the row counts too. The entry then
+also has `last_downloaded`, the time of the latest download of any file of the
+row, so the list tells a person who has the file from one who only saw the row.
+Which file and which version is in the audit alone. A preview with
+`counts_as_view: false` does not count, also when it is personal data, and
+neither does a request that gets no byte, such as a `HEAD` or an answer 304. A
+download that broke off counts, because the person got a part of the file.
+
 - A person has one entry for each row. A second view less than 15 minutes after
   the last one changes nothing, so `last_viewed` can be 15 minutes early.
 - STEGO writes the view after it sent the answer, and never makes a read fail or
@@ -149,7 +157,8 @@ err := h.ForgetViewer(ctx, person) // an authz.Subject, such as {Type: "user", I
   each caller. It takes one row, however many rows the person viewed. A command
   that runs again changes nothing that a caller sees.
 - `person` is the `actor` of the entries. For the caller of the command it is
-  `h.Principal().Subject()`. Name the person in each tenant that they were in.
+  `h.Principal().Subject()`, and for another person
+  `authz.PersonSubject("user", issuer, sub)`. Name the person in each tenant that they were in.
 - The entries stay as a record for the auditors, until `audit.viewers_kept` after
   the last view, 90 days when omitted. They hold the ID and the times, and no
   name. Only a holder of the permission `viewers_after_erasure` reads them, with

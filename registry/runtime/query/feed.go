@@ -126,13 +126,14 @@ type ActivityItem struct {
 	Fields     []string   `json:"fields,omitzero"`
 }
 
-// ViewerItem is one person who viewed a row as the API gives it (ST-SUP-RP11-LC28). Erased is there only for the
-// entry of an erased person.
+// ViewerItem is one person who viewed a row as the API gives it (ST-SUP-RP11-LC28). LastDownloaded is there only for a
+// person who downloaded a file of the row, and Erased only for the entry of an erased person.
 type ViewerItem struct {
-	Actor       FeedActor  `json:"actor"`
-	FirstViewed time.Time  `json:"first_viewed"`
-	LastViewed  time.Time  `json:"last_viewed"`
-	Erased      *time.Time `json:"erased,omitempty"`
+	Actor          FeedActor  `json:"actor"`
+	FirstViewed    time.Time  `json:"first_viewed"`
+	LastViewed     time.Time  `json:"last_viewed"`
+	LastDownloaded *time.Time `json:"last_downloaded,omitempty"`
+	Erased         *time.Time `json:"erased,omitempty"`
 }
 
 // ReadActivity gives one page of the activity of a row through the query handle h (ST-SUP-RC20-OC70). It decides
@@ -250,6 +251,9 @@ func ReadViewers[P any](ctx context.Context, h *Handle[P], f *Feed, request Feed
 	page := FeedPage[ViewerItem]{Since: since, Items: make([]ViewerItem, 0, len(viewers))}
 	for _, v := range viewers {
 		item := ViewerItem{Actor: FeedActor(v.Actor), FirstViewed: v.FirstViewed, LastViewed: v.LastViewed}
+		if !v.LastDownloaded.IsZero() {
+			item.LastDownloaded = &v.LastDownloaded
+		}
 		if !v.Erased.IsZero() {
 			item.Erased = &v.Erased
 		}

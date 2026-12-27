@@ -71,6 +71,7 @@ func ViewersMigration(runtimeRole string) (string, error) {
 	last_viewed_at timestamp with time zone NOT NULL,
 	PRIMARY KEY (tenant_id, resource_type, resource_id, actor_id)
 );`) +
+		catalogfirst.Unless(catalogfirst.Column("'"+viewersTable+"'", "last_downloaded_at"), `ALTER TABLE `+viewersTable+` ADD COLUMN last_downloaded_at timestamp with time zone;`) +
 		catalogfirst.Unless(catalogfirst.Exists("'"+ViewersSchema+".entries_last_viewed'"), `CREATE INDEX entries_last_viewed ON `+viewersTable+` (tenant_id, last_viewed_at);`) +
 		catalogfirst.Unless(catalogfirst.Exists("'"+forgottenTable+"'"), `CREATE TABLE `+forgottenTable+` (
 	tenant_id text NOT NULL,
@@ -119,10 +120,12 @@ func ViewersManifest(runtimeRole string) (manifest.Manifest, error) {
 			Grants:      []manifest.Grant{{Role: runtimeRole, Privileges: []string{"SELECT", "INSERT", "UPDATE", "DELETE"}}},
 		}
 	}
+	entries := table(ViewersTable, []string{"tenant_id", "resource_type", "resource_id", "actor_id"}, "first_viewed_at", "last_viewed_at")
+	entries.Columns = append(entries.Columns, manifest.Column{Name: "last_downloaded_at", Type: "timestamp with time zone"})
 	return manifest.Manifest{
 		Schemas: []manifest.Schema{{Name: ViewersSchema, Usage: []string{runtimeRole}}},
 		Tables: []manifest.Table{
-			table(ViewersTable, []string{"tenant_id", "resource_type", "resource_id", "actor_id"}, "first_viewed_at", "last_viewed_at"),
+			entries,
 			table(ForgottenTable, []string{"tenant_id", "actor_id"}, "forgotten_at")}}, nil
 }
 
@@ -142,21 +145,28 @@ func DropViewers(ctx context.Context, tx *sql.Tx) error {
 }
 
 // viewLimits bound the transaction of one view inside ViewTimeout, so that the server ends the statement before the
-// client gives the connection up. No statement of a view waits for a lock; the lock timeout is the bound for one that
-// a change of the table takes.
+// client gives the connection up. No statement of a view waits for the lock of a row; the lock timeout is the bound for
+// one that a change of the table takes, and for the view of the same person that a download waits for.
 const viewLimits = "SET LOCAL statement_timeout = '400ms'; SET LOCAL lock_timeout = '50ms'"
 
 // viewDue tells whether the entry of the person and the resource is to be written: it is not there or older than
 // ViewQuiet or from before the mark of the person, and no other transaction writes it now. That other transaction is a
-// view of the same person, whose entry says the same, so the call does not wait for it.
+// view of the same person, whose entry says the same, so the call does not wait for it. For a download, $5, the time of
+// the latest download counts in place of the one of the latest view, so a download shortly after a view is written;
+// and it waits for the view that is written now, which does not say that it was a download, at most the lock timeout.
 var viewDue = `SELECT NOT EXISTS (SELECT 1 FROM ` + viewersTable + ` e WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4
- AND last_viewed_at > pg_catalog.now() - ` + quietInterval + `
- AND NOT EXISTS (SELECT 1 FROM ` + forgottenTable + ` f WHERE f.tenant_id = e.tenant_id AND f.actor_id = e.actor_id AND f.forgotten_at >= e.last_viewed_at))
- AND pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('stego.view:' || pg_catalog.jsonb_build_array($1::pg_catalog.text, $2::pg_catalog.text, $3::pg_catalog.text, $4::pg_catalog.text)::pg_catalog.text, 0))`
+ AND ` + viewLatest + ` > pg_catalog.now() - ` + quietInterval + `
+ AND NOT EXISTS (SELECT 1 FROM ` + forgottenTable + ` f WHERE f.tenant_id = e.tenant_id AND f.actor_id = e.actor_id AND f.forgotten_at >= ` + viewLatest + `))
+ AND CASE WHEN $5 THEN pg_catalog.pg_advisory_xact_lock(` + viewLock + `) IS NOT NULL ELSE pg_catalog.pg_try_advisory_xact_lock(` + viewLock + `) END`
+
+const viewLock = `pg_catalog.hashtextextended('stego.view:' || pg_catalog.jsonb_build_array($1::pg_catalog.text, $2::pg_catalog.text, $3::pg_catalog.text, $4::pg_catalog.text)::pg_catalog.text, 0)`
+
+const viewLatest = "CASE WHEN $5 THEN e.last_downloaded_at ELSE e.last_viewed_at END"
 
 var quietInterval = "interval '" + strconv.Itoa(int(ViewQuiet/time.Second)) + " seconds'"
 
-// viewWrite gives the statement that writes the entry of a view of the row $5 of the table of the entity.
+// viewWrite gives the statement that writes the entry of a view of the row $5 of the table of the entity, which is a
+// download of a file of the row when $6 is true.
 // It locks the row FOR KEY SHARE and passes over one that another transaction holds: a delete of the row, or a command
 // that will delete it, holds the row until it commits, and then the row is gone, so no entry is written after the
 // delete; and a delete that comes later waits for this transaction and removes its entry (ForgetViews). An update of
@@ -167,10 +177,10 @@ func viewWrite(e *entity) string {
 	return `WITH row_there AS MATERIALIZED (SELECT 1 FROM ` + e.table + ` WHERE ` + TenantColumn + ` = $1 AND ` + e.spec.Key + ` = $5 FOR KEY SHARE SKIP LOCKED),
  entry AS MATERIALIZED (SELECT 1 FROM ` + viewersTable + ` WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4),
  free AS MATERIALIZED (SELECT 1 FROM ` + viewersTable + ` WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4 FOR UPDATE SKIP LOCKED),
- renewed AS (UPDATE ` + viewersTable + ` SET last_viewed_at = pg_catalog.now() WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4
+ renewed AS (UPDATE ` + viewersTable + ` SET last_viewed_at = pg_catalog.now(), last_downloaded_at = CASE WHEN $6 THEN pg_catalog.now() ELSE last_downloaded_at END WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4
   AND EXISTS (SELECT 1 FROM row_there) AND EXISTS (SELECT 1 FROM free) RETURNING 1),
- made AS (INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_id, first_viewed_at, last_viewed_at)
-  SELECT $1, $2, $3, $4, pg_catalog.now(), pg_catalog.now() FROM row_there WHERE NOT EXISTS (SELECT 1 FROM entry) RETURNING 1)
+ made AS (INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_id, first_viewed_at, last_viewed_at, last_downloaded_at)
+  SELECT $1, $2, $3, $4, pg_catalog.now(), pg_catalog.now(), CASE WHEN $6 THEN pg_catalog.now() END FROM row_there WHERE NOT EXISTS (SELECT 1 FROM entry) RETURNING 1)
 SELECT EXISTS (SELECT 1 FROM renewed) OR EXISTS (SELECT 1 FROM made)
  OR NOT EXISTS (SELECT 1 FROM ` + e.table + ` WHERE ` + TenantColumn + ` = $1 AND ` + e.spec.Key + ` = $5)`
 }
@@ -195,15 +205,23 @@ func AnswerNow(w http.ResponseWriter, value any) {
 // of a collection, after the read answered that row to them (ST-SUP-RP11-LC28). It counts a person only: a service
 // account writes nothing. It writes in a short transaction of its own on the store pool, at most ViewTimeout, that
 // waits for no lock of a row, and it goes on when the caller went away, since the caller got the row. It never fails
-// the read: a view that was not written, or that was left out for such a lock, counts in the metric query.view.failed and is logged with no ID.
+// the read: a view that was not written, or that was left out for such a lock, counts in the metric query.view.failed
+// and is logged with no ID.
 func (rt *Runtime) RecordView(ctx context.Context, t tenant.Tenant, p authz.Principal, r Readable, id string) {
-	if rt == nil || r == nil || r.info() == nil || p.IsZero() || p.Subject().Type == authz.ServiceAccountType {
+	if rt != nil && r != nil && r.info() != nil {
+		rt.countView(ctx, t, p, r.info(), id, false)
+	}
+}
+
+// countView is RecordView for the entity e. A download of a file of the row is a view that the entry also keeps as a
+// download, with its latest time.
+func (rt *Runtime) countView(ctx context.Context, t tenant.Tenant, p authz.Principal, e *entity, id string, download bool) {
+	if p.IsZero() || p.Subject().Type == authz.ServiceAccountType {
 		return
 	}
-	e := r.info()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ViewTimeout)
 	defer cancel()
-	if err := rt.recordView(ctx, t, p.Subject().String(), e, id); err != nil {
+	if err := rt.recordView(ctx, t, p.Subject().String(), e, id, download); err != nil {
 		if rt.viewsFailed != nil {
 			rt.viewsFailed.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
 		}
@@ -220,7 +238,7 @@ var viewLog = authz.NewCauseLog(nil)
 // errViewLeftOut is the cause of a view that passed over a row or an entry that another transaction holds.
 var errViewLeftOut = errors.New("query: another transaction holds the row or the entry of the view")
 
-func (rt *Runtime) recordView(ctx context.Context, t tenant.Tenant, actor string, e *entity, id string) error {
+func (rt *Runtime) recordView(ctx context.Context, t tenant.Tenant, actor string, e *entity, id string, download bool) error {
 	tx, err := tenant.Begin(ctx, rt.db, t, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
@@ -230,11 +248,11 @@ func (rt *Runtime) recordView(ctx context.Context, t tenant.Tenant, actor string
 		return err
 	}
 	var due bool
-	if err := tx.QueryRowContext(ctx, viewDue, t.ID(), e.spec.ResourceType, id, actor).Scan(&due); err != nil || !due {
+	if err := tx.QueryRowContext(ctx, viewDue, t.ID(), e.spec.ResourceType, id, actor, download).Scan(&due); err != nil || !due {
 		return err
 	}
 	var settled bool
-	if err := tx.QueryRowContext(ctx, viewWrite(e), t.ID(), e.spec.ResourceType, id, actor, id).Scan(&settled); err != nil {
+	if err := tx.QueryRowContext(ctx, viewWrite(e), t.ID(), e.spec.ResourceType, id, actor, id, download).Scan(&settled); err != nil {
 		return err
 	}
 	if !settled {
@@ -264,12 +282,14 @@ func ForgetViewer(ctx context.Context, tx interface {
 }
 
 // Viewer is one person who viewed a row, with the first and the latest view that the service still keeps. The ID of
-// the actor is personal data. Erased is the time of the mark for an entry of ErasedViewers, and else zero.
+// the actor is personal data. LastDownloaded is the latest download of a file of the row, which is also a view, and
+// zero when the entry holds none. Erased is the time of the mark for an entry of ErasedViewers, and else zero.
 type Viewer struct {
-	Actor       authz.Subject
-	FirstViewed time.Time
-	LastViewed  time.Time
-	Erased      time.Time
+	Actor          authz.Subject
+	FirstViewed    time.Time
+	LastViewed     time.Time
+	LastDownloaded time.Time
+	Erased         time.Time
 }
 
 // ViewerPosition is the place of an entry in the viewers of a resource, after which the next call goes on. The zero
@@ -311,13 +331,13 @@ func ParseViewerPosition(text string) (ViewerPosition, error) {
 // caller decides the permission first.
 func Viewers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, resourceType, id string, since time.Time, after ViewerPosition, limit int) ([]Viewer, ViewerPosition, error) {
 	return readViewers(ctx, tx, t, resourceType, id, since, after, limit, "(f.forgotten_at IS NULL OR e.last_viewed_at > f.forgotten_at)",
-		"CASE WHEN e.first_viewed_at <= f.forgotten_at THEN e.last_viewed_at ELSE e.first_viewed_at END, e.last_viewed_at, NULL::timestamp with time zone")
+		"CASE WHEN e.first_viewed_at <= f.forgotten_at THEN e.last_viewed_at ELSE e.first_viewed_at END, e.last_viewed_at, CASE WHEN f.forgotten_at IS NULL OR e.last_downloaded_at > f.forgotten_at THEN e.last_downloaded_at END, NULL::timestamp with time zone")
 }
 
 // ErasedViewers is Viewers for the persons whom Viewers leaves out: those with no view after their mark, each with
 // the time of the mark. Only the audit permission of the entity opens it (FeedSpec.ViewersAfterErasure).
 func ErasedViewers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, resourceType, id string, since time.Time, after ViewerPosition, limit int) ([]Viewer, ViewerPosition, error) {
-	return readViewers(ctx, tx, t, resourceType, id, since, after, limit, "e.last_viewed_at <= f.forgotten_at", "e.first_viewed_at, e.last_viewed_at, f.forgotten_at")
+	return readViewers(ctx, tx, t, resourceType, id, since, after, limit, "e.last_viewed_at <= f.forgotten_at", "e.first_viewed_at, e.last_viewed_at, e.last_downloaded_at, f.forgotten_at")
 }
 
 // readViewers reads the entries that keep the condition, with the columns of their times.
@@ -349,8 +369,8 @@ func readViewers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, resourceType,
 	for rows.Next() {
 		var v Viewer
 		var actor string
-		var erased sql.NullTime
-		if err := rows.Scan(&actor, &v.FirstViewed, &v.LastViewed, &erased); err != nil {
+		var downloaded, erased sql.NullTime
+		if err := rows.Scan(&actor, &v.FirstViewed, &v.LastViewed, &downloaded, &erased); err != nil {
 			return nil, ViewerPosition{}, fmt.Errorf("query: read the viewers: %w", err)
 		}
 		if len(viewers) == limit {
@@ -358,6 +378,9 @@ func readViewers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, resourceType,
 		}
 		v.Actor.Type, v.Actor.ID, _ = strings.Cut(actor, ":")
 		v.FirstViewed, v.LastViewed = v.FirstViewed.UTC(), v.LastViewed.UTC()
+		if downloaded.Valid {
+			v.LastDownloaded = downloaded.Time.UTC()
+		}
 		if erased.Valid {
 			v.Erased = erased.Time.UTC()
 		}
