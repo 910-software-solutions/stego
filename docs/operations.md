@@ -1158,6 +1158,9 @@ What to know:
   change of the code. The job writes one line
   `migrate.provisioning.grants_set` for each relation, with the counts and no
   person: the history of the deployment is the record of who was named.
+- **To remove a relation from the schema**, first remove its grants: set the
+  openers to `none` and run the job, or delete the operators with `zed`.
+  SpiceDB refuses a schema that drops a relation which somebody holds.
 - A new or a removed grant can take up to 5 seconds to work (see
   [Write a grant in SpiceDB yourself](#write-a-grant-in-spicedb-yourself)).
 
