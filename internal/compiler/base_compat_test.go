@@ -1421,3 +1421,14 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 		}
 	})
 }
+
+func TestBaseOfAnEarlierRelease(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A base whose declaration holds a setting that this release has no more is compared with the head", func(t *testing.T) {
+		td01 := string(userManagementBase(t))
+		base := []byte(td01 + "tenancy: {kind: pooled, key: tenant_id, claim: org_id}\n")
+		check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)}, parseHead(t, td01))
+		if err != nil || check.HasFaults() {
+			t.Fatalf("the base of an earlier release gave %+v, %v, want no fault", check.Faults, err)
+		}
+	})
+}

@@ -128,7 +128,9 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		check.Faults = append(check.Faults, BaseFault{Rule: BaseRecordRule, Message: fmt.Sprintf("the declaration at the base ref %s (commit %s) has the digest %s, and the record there names the declaration digest %s; the base was changed without stego apply, so it is not the version that runs. Run stego apply on the base and commit the record", base.Ref, base.Commit, digest, state.LastApplied.ServiceHash)})
 		return check, nil
 	}
-	declaration, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	// The release that applied the base took its declaration, so a field that this release has no more is no fault of it:
+	// the check compares what both know.
+	declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 	if err != nil {
 		return check, err
 	}
@@ -2283,7 +2285,7 @@ func RelateFaults(check BaseCheck, base BaseSource, head *types.ServiceDeclarati
 	if !check.Released || headSchema == nil || base.Declaration == nil || slices.ContainsFunc(check.Faults, func(f BaseFault) bool { return f.Rule == BaseRecordRule }) {
 		return nil, nil
 	}
-	declared, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 	if err != nil {
 		return nil, err
 	}
