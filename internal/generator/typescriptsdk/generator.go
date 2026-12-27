@@ -130,8 +130,11 @@ func errorCodes(config map[string]any) ([]string, error) {
 	}
 	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
 	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
-	if !slices.Contains(codes, revocationPendingCode) {
-		codes = append(codes, revocationPendingCode)
+	// The two answers 429 of the rate limits are such answers too, with the retryAfter of the limit (ST-SUP-RC24-OC17).
+	for _, code := range []string{revocationPendingCode, "rate.caller_limited", "rate.tenant_limited"} {
+		if !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
 	}
 	sort.Strings(codes)
 	return codes, nil

@@ -92,7 +92,10 @@ overrides:
     error_codes: [shipment.not_draft, shipment.not_found]
 ```
 
-`SDKError.apiCode` contains only a declared code. The client reads the member
+`SDKError.apiCode` contains only a declared code, or a code that each service
+can give: `revocation_pending`, `rate.caller_limited` and `rate.tenant_limited`.
+For the last two, the status is 429, and `SDKError.retryAfter` gives the seconds
+after which to send the same request again. The client reads the member
 `code` of an error answer of the media type `application/json` or
 `application/problem+json`, as a command refusal gives it. Error bodies and
 private diagnostic fields stay hidden.

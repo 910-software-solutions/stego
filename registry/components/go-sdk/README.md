@@ -40,6 +40,10 @@ a way that the service refuses.
 The SDK never sends a request again. To send a write again after an unknown
 outcome, send it with the same key.
 
+`RateLimited(status, header, body)` tells whether an answer is the 429 of a rate
+limit of the service, and gives the time after which to send the same request
+again, with the same key. Another 429, such as of a proxy, is not that answer.
+
 A secret member of a request, such as a PIN, is never in an answer. When the
 request requires it, it is a plain field, such as `PortalPin string`; when the
 request does not require it, such as on an update that keeps the stored value,

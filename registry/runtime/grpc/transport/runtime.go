@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
+
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 )
 
 const RequestTimeout = 10 * time.Second
@@ -118,6 +120,9 @@ type Authenticate func(context.Context, string) (context.Context, error)
 // IdentityInfo reads only claims that Authenticate has verified.
 type Options struct {
 	IdentityInfo func(context.Context) (string, time.Time)
+	// Tenant gives the tenant of the identity that Authenticate verified. With it, the calls and the streams of one
+	// tenant leave places for those of the others (ST-SUP-RC07-OC22). Nil is for a service of one tenant.
+	Tenant func(context.Context) string
 	// TraceRPC observes a registered call before authentication. It must preserve
 	// cancellation and return a completion function that does not block.
 	TraceRPC func(context.Context, string) (context.Context, func(error))
@@ -142,7 +147,9 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	}
 	var info func(context.Context) (string, time.Time)
 	var traceRPC func(context.Context, string) (context.Context, func(error))
+	var tenantOf func(context.Context) string
 	if len(options) == 1 {
+		tenantOf = options[0].Tenant
 		info = options[0].IdentityInfo
 		traceRPC = options[0].TraceRPC
 	}
@@ -170,6 +177,15 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	tracker := &trackingListener{connections: map[string]*trackedConnection{}}
 	unaryPermits := make(chan struct{}, 128)
 	streamPermits := make(chan struct{}, 32)
+	// The permits above bound the calls of the process, also those before the verification. The slots share them among
+	// the tenants of the verified calls: a tenant holds a slot while it waits in the line of its tenant for the database,
+	// so without them one tenant fills the permits (security review of 01a2b7e1, M1; ST-SUP-RC07-OC22).
+	var unarySlots, streamSlots *limit.Slots
+	if tenantOf == nil {
+		tenantOf = func(context.Context) string { return "" }
+	} else {
+		unarySlots, streamSlots = limit.NewSlots(cap(unaryPermits)), limit.NewSlots(cap(streamPermits))
+	}
 	var streamMu sync.Mutex
 	identities := map[string]int{}
 	verify := func(ctx context.Context) (context.Context, error) {
@@ -186,7 +202,10 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			return nil, status.Error(codes.Unauthenticated, "authentication is required")
 		}
 		verified, err := authenticate(ctx, fields[1])
-		if code := status.Code(err); err != nil && (code == codes.PermissionDenied || code == codes.Internal || code == codes.Unavailable) {
+		// A refusal of the rate limits keeps its status and its details, such as the time to wait: a client that got
+		// UNAUTHENTICATED would sign in again and again (ST-SUP-RC07-OC21).
+		switch status.Code(err) {
+		case codes.PermissionDenied, codes.Internal, codes.Unavailable, codes.ResourceExhausted:
 			return nil, err
 		}
 		if err != nil || verified == nil {
@@ -223,6 +242,11 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			if err != nil {
 				return nil, err
 			}
+			give, ok := unarySlots.Take(tenantOf(verified))
+			if !ok {
+				return nil, status.Error(codes.ResourceExhausted, "tenant request capacity exceeded")
+			}
+			defer give()
 			result, err = handler(verified, req)
 			if verified.Err() != nil {
 				return nil, status.FromContextError(verified.Err()).Err()
@@ -282,9 +306,18 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 				stop()
 				return status.Error(codes.ResourceExhausted, "identity stream capacity exceeded")
 			}
+			give, ok := streamSlots.Take(tenantOf(verified))
+			if !ok {
+				streamMu.Unlock()
+				cancel(context.Canceled)
+				expire()
+				stop()
+				return status.Error(codes.ResourceExhausted, "tenant stream capacity exceeded")
+			}
 			identities[identity]++
 			streamMu.Unlock()
 			release := func() {
+				give()
 				streamMu.Lock()
 				identities[identity]--
 				if identities[identity] == 0 {

@@ -1,0 +1,84 @@
+package restapi
+
+import (
+	"context"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/910-software-solutions/stego/internal/types"
+)
+
+func TestRateLimitedOperations(t *testing.T) {
+	document := func(t *testing.T, none bool, command, list *types.RouteLimit) (*openapi3.T, []byte) {
+		t.Helper()
+		ctx := routesContext()
+		ctx.NoRateLimits = none
+		ctx.Commands = slices.Clone(ctx.Commands)
+		ctx.Commands[0].RateLimit = command
+		ctx.Collections = slices.Clone(ctx.Collections)
+		ctx.Collections[0].RateLimits = map[string]*types.RouteLimit{"list": list}
+		if list == nil {
+			ctx.Collections[0].RateLimits = nil
+		}
+		data, err := new(Generator).OpenAPIDocument(onRuntime(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := openapi3.NewLoader().LoadFromData(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := doc.Validate(context.Background()); err != nil {
+			t.Fatalf("the document is not valid OpenAPI: %v", err)
+		}
+		return doc, data
+	}
+	// limited gives each operation with a 429 answer, and each with none.
+	limited := func(t *testing.T, doc *openapi3.T) (with, without []string) {
+		t.Helper()
+		for path, item := range doc.Paths.Map() {
+			for method, op := range item.Operations() {
+				response := op.Responses.Value("429")
+				if response == nil {
+					without = append(without, method+" "+path)
+					continue
+				}
+				with = append(with, method+" "+path)
+				description := *response.Value.Description
+				if !strings.Contains(description, "rate.caller_limited") || !strings.Contains(description, "rate.tenant_limited") || response.Value.Headers["Retry-After"] == nil {
+					t.Errorf("the 429 answer of %s %s is %q with the headers %v", method, path, description, response.Value.Headers)
+				}
+			}
+		}
+		return with, without
+	}
+
+	t.Run("ST-SUP-RC20-OC71-T01 Each operation has the 429 answer with its codes and Retry-After, and the document states no number", func(t *testing.T) {
+		number := &types.RouteLimit{Caller: &types.RateLimit{Rate: "4711/h", Burst: "815"}}
+		doc, data := document(t, false, number, number)
+		with, without := limited(t, doc)
+		if len(with) < 5 || len(without) != 0 {
+			t.Errorf("%d operations have the 429 answer and these do not: %q", len(with), without)
+		}
+		if regexp.MustCompile("4711|815").Match(data) {
+			t.Error("the document states a number of a limit")
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC71-T02 An unlimited route has no such answer, and with the mode none no operation has it", func(t *testing.T) {
+		unlimited := &types.RouteLimit{Unlimited: true, Reason: "the gateway limits it"}
+		doc, _ := document(t, false, unlimited, unlimited)
+		with, without := limited(t, doc)
+		if len(with) < 3 || len(without) != 2 {
+			t.Errorf("the operations %q have the 429 answer and %q do not, want the command and the list without it", with, without)
+		}
+		doc, _ = document(t, true, nil, nil)
+		if with, _ := limited(t, doc); len(with) != 0 {
+			t.Errorf("with the mode none, the operations %q have the 429 answer", with)
+		}
+	})
+}

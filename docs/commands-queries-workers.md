@@ -59,6 +59,10 @@ authorization:
   subject_from_identity: user
 audit:
   level: change
+rate_limits:
+  mode: enforce                        # enforce, report or none
+  caller: {rate: 20/s, burst: 200}     # one person or one program
+  tenant: {rate: 200/s, burst: 1000}   # all callers of one tenant together
 
 entities:
   - name: Warehouse
@@ -118,6 +122,9 @@ collections:
     entity: Order
     scope: { warehouse_id: Warehouse }
     operations: [create, read, list]
+    rate_limits:
+      default: {caller: {rate: 10/s, burst: 50}}   # each operation of the collection
+      create: {caller: {rate: 60/m, burst: 20}}    # this operation
 
 commands:
   - name: place-order
@@ -160,6 +167,7 @@ commands:
     fill: grant-clerk
     route: POST /warehouses/{warehouse_id}/clerks
     relationships_written: [warehouse#clerk]
+    rate_limit: {caller: {rate: 100/h, burst: 20}, tenant: {rate: 500/h, burst: 100}}
 
 queries:
   - name: open-orders
@@ -175,6 +183,7 @@ queries:
     resource_member: orderId
     fill: order-summary
     route: GET /orders/{orderId}/summary
+    rate_limit: {unlimited: true, reason: the displays of a warehouse read it each second}
 
 workers:
   - name: fulfill-orders
@@ -453,6 +462,7 @@ commands:
 | `relationships_written` | The SpiceDB relations that the fill can write, as `resource_type#relation`. Optional. |
 | `retry_on_conflict` | How many times the runtime runs the fill again after a write conflict: 0 to 3. The default is 0. |
 | `lock_timeout` | How long a statement waits for a row lock: from `100ms` to `10s`. The default is `2s`. |
+| `rate_limit` | The limit of its route, in place of that of the service. See [Limit requests](#limit-requests). Optional. |
 | `waits_for_own_writes` | `true` makes the command wait, before its decision, until the relay wrote the relationships of the caller's own earlier writes. The default is `false`. See [See your own earlier writes in a later command](#see-your-own-earlier-writes-in-a-later-command). Optional. |
 
 ### The route and the resource member
@@ -972,6 +982,7 @@ queries:
 | `route` | `GET` and a path under `base_path`. |
 | `fill` | The name of the one fill. |
 | `refusals` | The refusals that the fill can return, as for a command. Optional. |
+| `rate_limit` | The limit of its route, in place of that of the service. See [Limit requests](#limit-requests). Optional. |
 
 ### A get query and a list query
 
@@ -1146,6 +1157,167 @@ The generated clients come from this document. Bind the mixin `go-sdk` for a
 Go client (`out/sdk`) and the mixin `cli-application` for a CLI
 (`out/cli/cmd`), with `mixins: [go-sdk, cli-application]`. See the READMEs of [go-sdk](../registry/components/go-sdk/README.md) and
 [cli-application](../registry/components/cli-application/README.md).
+
+## Limit requests
+
+A service counts the requests of each caller and of each tenant, so that one
+program with a fault, or one busy tenant, cannot take the service from the
+others. `stego init` writes the limits into a new `service.yaml`:
+
+<!-- excerpt -->
+```yaml
+rate_limits:
+  mode: enforce                        # enforce, report or none
+  caller: {rate: 20/s, burst: 200}     # one person or one program
+  tenant: {rate: 200/s, burst: 1000}   # all callers of one tenant together
+```
+
+`burst` requests can come at one time, and then as many as `rate` gives. A
+`rate` is a whole number from 1 to 100,000 for each second, minute or hour,
+such as `20/s`, `60/m` or `10/h`. With no `burst`, the burst is the number of
+the rate. The rate must fill the burst in at most one hour. A service with
+`tenancy: {kind: single}` has no limit of a tenant.
+
+The `mode` is one of these:
+
+| Mode | A request over a limit |
+|---|---|
+| `enforce` | gets the answer 429 |
+| `report` | is served, and counted. This is the mode of a service that states none, and `stego validate` warns of it |
+| `none` | is not counted. Give a `reason` in place of the numbers |
+
+Give a route its own limit where the default does not fit it, such as a route
+that sends mail or calls a model that you pay for. A collection has a limit for
+each operation, and `default` for the operations that it does not name:
+
+<!-- excerpt -->
+```yaml
+  warehouse-orders:
+    entity: Order
+    scope: { warehouse_id: Warehouse }
+    operations: [create, read, list]
+    rate_limits:
+      default: {caller: {rate: 10/s, burst: 50}}   # each operation of the collection
+      create: {caller: {rate: 60/m, burst: 20}}    # this operation
+```
+
+A command and a query have one:
+
+<!-- excerpt -->
+```yaml
+  - name: grant-clerk
+    writes: [Warehouse]
+    resource_type: warehouse
+    permission: manage
+    resource_member: warehouse_id
+    fill: grant-clerk
+    route: POST /warehouses/{warehouse_id}/clerks
+    relationships_written: [warehouse#clerk]
+    rate_limit: {caller: {rate: 100/h, burst: 20}, tenant: {rate: 500/h, burst: 100}}
+```
+
+A route can have no limit, with a reason:
+
+<!-- excerpt -->
+```yaml
+  - name: order-summary
+    reads: [Order]
+    resource_type: order
+    permission: view
+    resource_member: orderId
+    fill: order-summary
+    route: GET /orders/{orderId}/summary
+    rate_limit: {unlimited: true, reason: the displays of a warehouse read it each second}
+```
+
+The nearest limit wins: the
+operation, then the `default` of the collection, then the service. The caller
+and the tenant resolve apart, so a route that states only `caller` still takes
+from the tenant limit of the service. A route with a number of its own has a
+count of its own, and does not take from the limit of the service. So the
+limits of many routes add up, also when each one is low. To lower what one
+caller can send in all, lower the number of the service.
+
+### The answer over a limit
+
+| | HTTP | gRPC |
+|---|---|---|
+| Status | 429 | `RESOURCE_EXHAUSTED` |
+| Code | `rate.caller_limited` or `rate.tenant_limited`, in the problem body | the same, as the message |
+| When to try again | `Retry-After`, in whole seconds | `google.rpc.RetryInfo` |
+
+The service refuses the request before it reads the `Idempotency-Key` and
+before it does any work. So send the same request again, with the same key,
+after that time. The answer says that this request did nothing. It says nothing
+of an earlier request with the same key whose answer was lost.
+
+Each generated client knows the answer:
+
+- The CLI waits for a `Retry-After` of at most 5 seconds and sends the request
+  one more time. Else it ends and says when to try again.
+- The Go SDK gives `RateLimited(status, header, body)`, which tells the answer
+  and the time.
+- The TypeScript SDK gives `SDKError` with `status` 429, `apiCode` and
+  `retryAfter`.
+- The browser backend passes the answer to the browser.
+
+### What the limits count
+
+- A caller is the issuer and the subject of a verified token, never an
+  address. A program that calls with a token of its own is a caller too.
+- Each request after the sign-in check counts one: a request to a path that
+  no route has, and a stream or a request with `Prefer: wait`, however long
+  it lasts. The health routes and the API document do not count, and neither
+  do workers, consumers and the relay.
+- Each pod counts for itself, in memory. With 3 pods, a caller can get up to 3
+  times the number, and a restart begins again. So a limit is no quota for a
+  bill.
+
+One tenant also holds at most three quarters of the database connections of a
+pod, in each mode. Its other requests wait in a line of its own, at most 5
+seconds, and then get 503 with `Retry-After: 1`. See [the connections of one
+tenant](delivery.md#the-connections-of-one-tenant).
+
+The gRPC server of a pod handles 128 calls and 32 streams at one time. One
+tenant alone holds at most 96 calls and 24 streams, and more busy tenants hold
+about equal parts. The last 16 calls and 4 streams stay for tenants that hold
+few or none. A call with no place gets `RESOURCE_EXHAUSTED` at once. An RPC
+process of its own (`grpc-processes`) has no such part.
+
+Both rules protect the tenants from each other. Between the people of one
+tenant, only the limit of the caller protects.
+
+### Turn the limits on in a service that exists
+
+A service that states nothing starts to count when it takes this release, and
+refuses nobody.
+
+1. Look at the counter `request.limited` for a week of normal work, imports
+   and night jobs too. Its fields are the route, the limit (`caller` or
+   `tenant`) and the outcome. The event `request.over_limit` names the tenant
+   and the opaque ID of the caller.
+2. Give a higher number to each caller and tenant that needs it, in
+   `STEGO_RATE_LIMITS` of the deployment.
+3. Write `mode: enforce`. To try it in one environment first, set
+   `STEGO_RATE_LIMITS={"mode":"enforce"}` there.
+
+To change a number of one deployment, or to stop the refusals in an incident,
+see [the rate limits of a deployment](operations.md#change-the-rate-limits-of-a-deployment).
+`stego compat` warns of a change that can refuse a request which the version
+before served.
+
+### What belongs at the edge
+
+The limits stand after the sign-in check, so they do not do the work of the
+load balancer, the gateway or the CDN in front of the service:
+
+- They do not stop a network flood. When packets, connections or TLS
+  handshakes fill the machine, the request never gets to the service.
+- They do not limit by address, and they do not stop a flood of bad tokens.
+  The service refuses a bad token with no database call, so the flood stays
+  cheap, but only the edge sees the true address of the client.
+- They do not limit the guesses of a password. The sign-in provider does.
+- A person with a hundred accounts has a hundred limits.
 
 ## Declare a worker
 
