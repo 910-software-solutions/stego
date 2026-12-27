@@ -428,11 +428,13 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 		wiring.ConstructorCollections[index] = c.decl.Name
 		wiring.ConstructorDeps[index] = []string{RuntimeService}
 		for _, op := range c.decl.Operations {
-			route, err := collectionHTTPRoute(op, c.hrefBase)
+			routes, err := collectionHTTPRoutes(op, c.hrefBase)
 			if err != nil {
 				return err
 			}
-			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
+			for _, route := range routes {
+				wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
+			}
 		}
 	}
 	return nil
@@ -606,9 +608,18 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		fmt.Fprintf(&b, "data.%sEntity", name)
 	}
 	b.WriteString("}\n}\n\n")
-	b.WriteString(runtimeHelpers)
+	// The parts of a tree are only in a service that declares one (ST-SUP-RC20-OC68).
+	tree := slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool { return e.Tree != nil })
+	helpers := runtimeHelpers
+	if tree {
+		helpers = strings.Replace(helpers, treeConflictPlace, treeConflictPlace+treeConflictAnswer, 1)
+	}
+	b.WriteString(helpers)
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
+	if tree {
+		b.WriteString(treeHelpers)
+	}
 	if hasSlots {
 		b.WriteString(slotCallerHelper)
 	}
@@ -1408,7 +1419,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		w.f("\t\"io\"\n")
 	}
 	w.f("\t\"net/http\"\n")
-	if c.ops[types.OpList] || w.checksKept() && keptJSON(e) {
+	if c.decl.Lists() || w.checksKept() && keptJSON(e) {
 		w.f("\t\"strconv\"\n")
 	}
 	if w.checksKept() && keptJSON(e) {
@@ -1429,7 +1440,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if hasWrite {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
 	}
-	if c.ops[types.OpRead] || c.ops[types.OpList] {
+	if c.ops[types.OpRead] || c.ops[types.OpList] || c.decl.HasTreeOperation() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n")
 	}
 	if w.hasSecret() {
@@ -1482,6 +1493,14 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 			w.remove()
 		case types.OpUpsert:
 			w.upsert()
+		case types.OpChildren:
+			w.children()
+		case types.OpPath:
+			w.path()
+		case types.OpSize:
+			w.size()
+		case types.OpShared:
+			w.shared()
 		}
 	}
 	formatted, err := format.Source(w.Bytes())
@@ -1493,8 +1512,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 
 // commandVar is the variable of an operation's command or query declaration.
 func (w *runtimeHandlerWriter) commandVar(op types.Operation) string {
-	switch op {
-	case types.OpRead, types.OpList:
+	if op == types.OpRead || op == types.OpList || op.OfTree() {
 		return w.c.camel + collectionToPascalCase(string(op)) + "Query"
 	}
 	return w.c.camel + collectionToPascalCase(string(op)) + "Command"
@@ -1512,6 +1530,8 @@ func (w *runtimeHandlerWriter) declarations() {
 			w.f("// %s is the query of a read of %s (ST-SUP-RP11).\nvar %s = mustQuery(query.NewQuery(%q, data.Entity%sView()%s))\n\n", w.commandVar(op), c.decl.Name, w.commandVar(op), string(op), e.Name, w.ancestorViews(false))
 		case types.OpList:
 			w.f("// %s is the query of a list of %s, on the list permission of %s (ST-SUP-RP11-LC07).\nvar %s = mustQuery(query.NewListQuery(%q, data.Entity%sView(), %q%s))\n\n", w.commandVar(op), c.decl.Name, e.Name, w.commandVar(op), string(op), e.Name, e.Permissions[types.OpList], w.ancestorViews(true))
+		case types.OpChildren, types.OpPath, types.OpSize, types.OpShared:
+			w.treeQuery(op)
 		default:
 			w.f("// %s is the generated command of a %s of %s (ST-SUP-RC20-OC37).\n", w.commandVar(op), op, c.decl.Name)
 			writes := []string{"data." + e.Name + "Entity"}
@@ -1575,7 +1595,7 @@ func (w *runtimeHandlerWriter) declarations() {
 	if c.ops[types.OpUpsert] {
 		w.f("// %sUpsertKey finds the row of an upsert by %s: its natural key, with its scope and implicit fields\n// (ST-SUP-RC20-OC13). It is a list of the upsert command over the entity of this release, whose parameters the\n// handler binds (ST-SUP-RP10-LC38).\nvar %sUpsertKey = command.Must(command.NewList(data.%sEntity, command.ListSpec{Name: \"upsert-key\", Read: %q,\n\tValues: command.DeclaredValues(%s)}))\n\n", c.camel, strings.Join(c.decl.UpsertLookup(), ", "), c.camel, e.Name, w.upsertList.Read, strings.Join(w.upsertList.Values, ", "))
 	}
-	if c.ops[types.OpList] {
+	if c.decl.Lists() {
 		w.f("// %sSearchFields are the fields that a list search may name, with the kind of their values: the declared\n// fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).\nvar %sSearchFields = map[string]query.FieldKind{", c.camel, c.camel)
 		implicit := map[string]bool{}
 		for _, kv := range c.implicit {
@@ -2241,6 +2261,9 @@ func (w *runtimeHandlerWriter) populateCreate() {
 	for _, f := range c.entity.Fields {
 		name := toPascalCase(f.Name)
 		switch {
+		case f.FromCaller():
+			// The subject ID of the caller, as the command runtime stores it (ST-SUP-RP10-LC70): the before slots see it.
+			w.setField(f, "b.Principal.Subject().ID")
 		case f.Name == "created_by" || f.Name == "updated_by":
 			w.setField(f, "callerName(r.Context())")
 		case f.Type == types.FieldTypeTimestamp && !f.ClientSetTime():
@@ -2282,7 +2305,7 @@ func (w *runtimeHandlerWriter) populateUpdate() {
 		}
 		name := toPascalCase(f.Name)
 		switch {
-		case f.Name == "updated_by":
+		case f.Name == "updated_by" && !f.FromCaller():
 			w.setField(f, "callerName(r.Context())")
 		case f.Name == "updated_time" && f.Type == types.FieldTypeTimestamp:
 			w.setField(f, "time.Now().UTC()")
@@ -2576,7 +2599,7 @@ func (w *runtimeHandlerWriter) update() {
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, func(ctx context.Context, %s %s, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpUpdate), c.pascal, c.lower, e.Name)
 	w.ancestors(false, "idempotency.Response{}", false)
-	w.lockRow()
+	w.lockRow(types.OpUpdate)
 	w.f("\t\t%s.ID = id\n", c.lower)
 	w.keptUpdate()
 	w.populateUpdate()
@@ -2777,6 +2800,7 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.after(types.OpUpsert, "persisted", "created", nil)
 	w.respond("http.StatusCreated", "persisted")
 	w.f("\t\t}\n")
+	w.lockTree(types.OpUpsert, "found[0].ID()")
 	w.f("\t\tfrom, err := repo.GetForUpdate(ctx, found[0].ID())\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
 	w.f("\t\t// A stored row is decided on the upsert permission; a deny is not found (ST-SUP-RP11-LC06).\n")
 	w.f("\t\tallowed, err := ch.Authz().Evaluate(ctx, %q, from, nil)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n\t\tif !allowed {\n\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t}\n", e.Permissions[types.OpUpsert])
@@ -2804,9 +2828,10 @@ func (w *runtimeHandlerWriter) upsert() {
 }
 
 // lockRow writes the locked read of the row of the path's ID in a command's fill, as stored.
-func (w *runtimeHandlerWriter) lockRow() {
+func (w *runtimeHandlerWriter) lockRow(op types.Operation) {
 	e := w.c.entity
 	w.f("\t\trepo, err := data.%sRepository(ch)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", e.Name)
+	w.lockTree(op, "id")
 	w.f("\t\tfrom, err := repo.GetForDelete(ctx, id)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
 	w.f("\t\tstored := %s\n\t\t_ = stored\n", w.fromData("from.Value()"))
 	w.notInCollection()
@@ -2841,7 +2866,7 @@ func (w *runtimeHandlerWriter) patch() {
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%sPatch, func(ctx context.Context, patch %sPatchRequest, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpPatch), c.pascal, c.pascal)
 	w.ancestors(false, "idempotency.Response{}", false)
-	w.lockRow()
+	w.lockRow(types.OpPatch)
 	w.f("\t\t%s := stored\n", c.lower)
 	if w.checksKept() {
 		// A patch keeps each field that a collection write cannot change: a body that names it with another value
@@ -2861,7 +2886,7 @@ func (w *runtimeHandlerWriter) patch() {
 	w.forceScope("stored." + toPascalCase(c.scope))
 	for _, f := range e.Fields {
 		switch {
-		case f.Name == "updated_by":
+		case f.Name == "updated_by" && !f.FromCaller():
 			w.setField(f, "callerName(r.Context())")
 		case f.Name == "updated_time" && f.Type == types.FieldTypeTimestamp:
 			w.setField(f, "time.Now().UTC()")
@@ -2887,7 +2912,7 @@ func (w *runtimeHandlerWriter) remove() {
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpDelete))
 	w.ancestors(false, "idempotency.Response{}", false)
-	w.lockRow()
+	w.lockRow(types.OpDelete)
 	w.before(types.OpDelete, nil)
 	w.f("\t\tif err := repo.Delete(ctx, from); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
 	w.after(types.OpDelete, "", "from", nil)
@@ -2945,13 +2970,12 @@ func (w *runtimeHandlerWriter) awaitWrite() {
 	w.f("\tif err := h.rt.Queries.AwaitWrite(w, r, b.Tenant, b.Principal); err != nil {\n\t\tif errors.Is(err, query.ErrBadRequest) {\n\t\t\thandleError(w, r, BadRequest(\"the Authz-Revocation-After header is not the identity of a revocation\"))\n\t\t\treturn\n\t\t}\n\t\tif r.Context().Err() != nil {\n\t\t\treturn\n\t\t}\n\t\tanswerWaitFailure(w, r, err)\n\t\treturn\n\t}\n")
 }
 
-func (w *runtimeHandlerWriter) list() {
+// listRequest writes the read of the query string of a list whose query is q: the limit, the order, the field
+// selection, the filter where and the position after. With times, the list of a tree, the order and the selection also
+// name the times of a row, and an order of a string field with a lower-case copy has no regard to case
+// (ST-SUP-RC20-OC68).
+func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 	c, e := w.c, w.c.entity
-	q := w.commandVar(types.OpList)
-	w.f("// %sPage is one page of a list of %s.\ntype %sPage struct {\n\titems []%s\n\tnext  query.Cursor\n\tmore  bool\n}\n\n", c.camel, c.decl.Name, c.camel, e.Name)
-	w.f("// List runs the query list of %s through query.Run: it pages by the sealed cursor of the query runtime, at\n// most pageSize values a page, and keeps only the rows that the caller may see (ST-SUP-RP11-LC07, ST-SUP-RP11-LC15).\n", c.decl.Name)
-	w.f("func (h *%sHandler) List(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
-	w.start(false)
 	// A parameter that the list does not read is refused, not ignored, before the list reads a row (ST-SUP-RC20-OC51).
 	// The query string is parsed once, and each parameter is read from that one parse.
 	w.f("\tparameters, detail := listQuery(r)\n\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
@@ -2973,11 +2997,21 @@ func (w *runtimeHandlerWriter) list() {
 	if unsearched {
 		named = fmt.Sprintf("\t\tif name := unsearchedOrder(parameters.Get(\"orderBy\"), %sUnsearchedFields); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"orderBy\", name)))\n\t\t\treturn\n\t\t}\n", c.camel)
 	}
+	if times {
+		for _, name := range treeTimes {
+			fields = append(fields, fmt.Sprintf("%q: true", name))
+		}
+	}
 	w.f("\torder, err := listOrder(parameters.Get(\"orderBy\"), map[string]bool{%s})\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(fields, ", "), named)
 	// A field selection names declared fields; a secret field is cleared in each presented value (ST-SUP-RC20-OC12).
 	var declared []string
 	for _, f := range e.Fields {
 		declared = append(declared, fmt.Sprintf("%q: true", f.Name))
+	}
+	if times {
+		for _, name := range treeTimes {
+			declared = append(declared, fmt.Sprintf("%q: true", name))
+		}
 	}
 	w.f("\tfields, err := listFields(parameters.Get(\"fields\"), map[string]bool{%s})\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(declared, ", "))
 	// The filter of the list: the conditions of the search, then the scope field and the implicit fields, which
@@ -3019,6 +3053,16 @@ func (w *runtimeHandlerWriter) list() {
 		w.f("\twhere = append(where, query.Equal{Field: %q, Value: %q})\n", kv[0], kv[1])
 	}
 	w.f("\tvar after query.Cursor\n\tif text := parameters.Get(\"cursor\"); text != \"\" {\n\t\tif after, err = h.rt.Queries.ParseCursor(%s, b.Tenant, b.Principal, text); err != nil {\n\t\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\t\treturn\n\t\t}\n\t}\n", q)
+}
+
+func (w *runtimeHandlerWriter) list() {
+	c, e := w.c, w.c.entity
+	q := w.commandVar(types.OpList)
+	w.f("// %sPage is one page of a list of %s.\ntype %sPage struct {\n\titems []%s\n\tnext  query.Cursor\n\tmore  bool\n}\n\n", c.camel, c.decl.Name, c.camel, e.Name)
+	w.f("// List runs the query list of %s through query.Run: it pages by the sealed cursor of the query runtime, at\n// most pageSize values a page, and keeps only the rows that the caller may see (ST-SUP-RP11-LC07, ST-SUP-RP11-LC15).\n", c.decl.Name)
+	w.f("func (h *%sHandler) List(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
+	w.start(false)
+	w.listRequest(q, false)
 	// A list that names the caller's own write in Authz-Revocation-After waits for that write's revocation before it
 	// opens its transaction, so it shows the write (ST-SUP-RC20-OC41, ST-SUP-RP11-LC21, ST-SUP-Q119).
 	w.awaitWrite()
@@ -3069,7 +3113,7 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 		for _, level := range c.chain {
 			pairs = append(pairs, [3]string{level.linkType, level.entity, level.link})
 		}
-		if len(c.chain) > 0 && (c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete]) {
+		if len(c.chain) > 0 && (c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete] || c.readsRowLink()) {
 			pairs = append(pairs, [3]string{c.rowLink, c.entity.Name, c.scope})
 		}
 		// Two links of one Go name, such as the link CardRackLink of the entity CardRack and the link of Card by its

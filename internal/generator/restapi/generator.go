@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/query"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -1257,7 +1258,7 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1463,43 +1464,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 
 			switch op {
 			case types.OpList:
-				listParams := append([]openAPIParam{}, parentParams...)
-				// The list pages by pageSize and the sealed cursor of the query runtime, and orders by orderBy
-				// (ST-SUP-RC20-OC38).
-				listParams = append(listParams, openAPIParam{
-					Name:     "pageSize",
-					In:       "query",
-					Required: false,
-					Schema:   openAPISchema{Type: "integer", Default: 100},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "cursor",
-					In:          "query",
-					Required:    false,
-					Description: "The next value of the previous page",
-					Schema:      openAPISchema{Type: "string"},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "orderBy",
-					In:          "query",
-					Required:    false,
-					Description: "Comma-separated list of field_name or field_name asc|desc",
-					Schema:      openAPISchema{Type: "string"},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "fields",
-					In:          "query",
-					Required:    false,
-					Description: "Comma-separated field names for sparse fieldset selection",
-					Schema:      openAPISchema{Type: "string"},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "search",
-					In:          "query",
-					Required:    false,
-					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed),
-					Schema:      openAPISchema{Type: "string"},
-				})
+				listParams := append(append([]openAPIParam{}, parentParams...), listQueryParams(entityMap[eb.Entity], eb.Implicit, prefixed)...)
 				// When scope is set without a parent, the scope value is passed
 				// as a query parameter — declare it in the OpenAPI spec.
 				if len(eb.Scope) > 0 && eb.ParentEntity() == "" {
@@ -1734,6 +1699,21 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if op, ok := itemOps["patch"]; ok {
 			itemOps["patch"] = keys.apply(op, types.OpPatch)
 		}
+		if e := entityMap[eb.Entity]; e.Tree != nil {
+			for method, operation := range map[string]types.Operation{"post": types.OpCreate, "put": types.OpUpsert} {
+				if op, ok := collectionOps[method]; ok {
+					collectionOps[method] = treeConflictResponse(e, operation, op)
+				}
+			}
+			for method, operation := range map[string]types.Operation{"patch": types.OpPatch, "put": types.OpUpdate, "delete": types.OpDelete} {
+				if op, ok := itemOps[method]; ok {
+					itemOps[method] = treeConflictResponse(e, operation, op)
+				}
+			}
+			for path, op := range treeOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed), trees[e.Name].Counts) {
+				spec.Paths[path] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationHeaders("get", op)}}
+			}
+		}
 		if len(collectionOps) > 0 {
 			spec.Paths[collectionPath] = openAPIPathItem{Operations: collectionOps}
 		}
@@ -1761,6 +1741,48 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		Path:    path.Join(ns, "openapi.json"),
 		Content: data,
 	}, nil
+}
+
+// listQueryParams gives the query parameters of a list of the entity of a collection with the implicit fields.
+func listQueryParams(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool) []openAPIParam {
+	var listParams []openAPIParam
+	// The list pages by pageSize and the sealed cursor of the query runtime, and orders by orderBy
+	// (ST-SUP-RC20-OC38).
+	listParams = append(listParams, openAPIParam{
+		Name:     "pageSize",
+		In:       "query",
+		Required: false,
+		Schema:   openAPISchema{Type: "integer", Default: 100},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "cursor",
+		In:          "query",
+		Required:    false,
+		Description: "The next value of the previous page",
+		Schema:      openAPISchema{Type: "string"},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "orderBy",
+		In:          "query",
+		Required:    false,
+		Description: "Comma-separated list of field_name or field_name asc|desc",
+		Schema:      openAPISchema{Type: "string"},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "fields",
+		In:          "query",
+		Required:    false,
+		Description: "Comma-separated field names for sparse fieldset selection",
+		Schema:      openAPISchema{Type: "string"},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "search",
+		In:          "query",
+		Required:    false,
+		Description: searchDescription(e, implicit, prefixed),
+		Schema:      openAPISchema{Type: "string"},
+	})
+	return listParams
 }
 
 // extractPathParams returns the list of {param} placeholders in a URL template,
@@ -1998,6 +2020,7 @@ func keptPatchDescription(f types.Field, typeDescription string) string {
 //  2. type: timestamp — server-assigned timestamps
 //  3. named "created_by" or "updated_by" — populated from authenticated identity
 //  4. named "generation" — server-managed version counter
+//  5. value_from — the subject ID of the caller of the create (ST-DECL-INV119)
 func isServerManaged(f types.Field) bool {
 	if f.Computed {
 		return true
@@ -2006,7 +2029,7 @@ func isServerManaged(f types.Field) bool {
 	if f.Type == types.FieldTypeTimestamp && !f.ClientSetTime() {
 		return true
 	}
-	if f.Name == "created_by" || f.Name == "updated_by" {
+	if f.Name == "created_by" || f.Name == "updated_by" || f.FromCaller() {
 		return true
 	}
 	if f.Name == "generation" {
