@@ -300,6 +300,27 @@ func TestRelay(t *testing.T) {
 		env.waitState(t, id, outbox.Parked)
 	})
 
+	t.Run("ST-SUP-RP06-LC06-T12 The relay leaves out a tuple of a worker relation that the served schema does not have, and holds one of a relation that a newer release added", func(t *testing.T) {
+		env := newPG(t)
+		fake := &relationSchema{served: []string{"worker_kept", "worker_newer"}}
+		worker := env.newWorker(t, env.relay(t, fake), nil)
+		run(t, worker)
+		of := func(relation, tenantID string) Tuple {
+			return Tuple{Resource: Resource{Type: TenantType, ID: qualify(tenantID, "self")}, Relation: relation, Subject: Subject{Type: "service_account", ID: "w"}}
+		}
+		// The controller of the release before stages the two for a worker that the running release took out.
+		touch := env.enqueue(t, "t1", OperationTouch, of("worker_gone", "t1"))
+		env.waitState(t, touch, outbox.Done)
+		env.waitState(t, env.enqueue(t, "t1", OperationDelete, of("worker_gone", "t1")), outbox.Done)
+		newer := env.enqueue(t, "t1", OperationTouch, of("worker_newer", "t1"))
+		waitFor(t, func() bool { return leftFor(t, env, newer, UnknownRelationCode) })
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if len(fake.touches)+len(fake.deletes) != 0 {
+			t.Fatalf("the provider got %v and %v", fake.touches, fake.deletes)
+		}
+	})
+
 	t.Run("ST-SUP-RP06-LC06-T06 The relay parks a tuple of the floor marker, leaves a tuple of a relation that is not on its allow list, and writes neither", func(t *testing.T) {
 		env := newPG(t)
 		fake := &fakeRelationships{}
@@ -688,6 +709,14 @@ func waitFor(t *testing.T, condition func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// relationSchema is a relationships port that also reads the relations of the type tenant of its served schema.
+type relationSchema struct {
+	fakeRelationships
+	served []string
+}
+
+func (r *relationSchema) RelationsOf(context.Context, string) ([]string, error) { return r.served, nil }
 
 // leftFor tells whether the message id is pending with no attempt and the failure code code, as the relay leaves a
 // message that it cannot read; a message that is parked or done fails the test at once.

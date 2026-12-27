@@ -178,6 +178,9 @@ type Runtime struct {
 	// FromRequest refuses (ST-SUP-RP10-LC32).
 	slots           *slotSeal
 	outcomeFailures atomic.Int64
+	// former are the senders of each destination that an earlier release declared (AddFormerStagers).
+	formerMu sync.RWMutex
+	former   map[string]map[string]string
 	// unlistedOutcomes counts the provisioning outcomes of callers whose tenant is not active, which write no row.
 	unlistedOutcomes atomic.Int64
 	// provisionWaitMu and provisionWaits count the Provision waits of each principal, over all the tenants that it

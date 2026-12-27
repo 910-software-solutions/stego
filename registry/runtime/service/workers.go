@@ -422,6 +422,10 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		// not active (ST-SUP-RC27-OC12).
 		config.Tenants = svc.tenants.gate
 	}
+	if schema := p.TenantSchema; schema != "" {
+		// The messages of a retired tenant stay, and count apart from those that a job still works off.
+		config.Retired = func(ctx context.Context) ([]string, error) { return tenant.Retired(ctx, svc.pool, schema) }
+	}
 	cfg, err := svc.parts.TenantConfig(c.Workers.WorkerDatabaseURL)
 	if err != nil {
 		return nil, err
@@ -459,6 +463,12 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		if svc.workers == nil {
 			return nil, errors.New("service: the consuming workers need the command runtime of the workers")
 		}
+		// A message that waits can be of a sender that this release does not have any more.
+		former, err := queue.Senders(ctx)
+		if err != nil {
+			return nil, err
+		}
+		svc.workers.AddFormerStagers(former)
 		if err := p.Consumers(svc.workers, w.worker, func(name string) command.WorkerObserver { return svc.probes.Worker(name) }); err != nil {
 			return nil, err
 		}
