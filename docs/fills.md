@@ -352,8 +352,9 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 
 - `public`: an ordinary value.
 - `pii`: a personal value, such as an email. Answers hold it. The change
-  events never hold it, and the audit rows redact it, unless the declaration
-  sets `audit.pii` to `keep`. The runtime writes an audit row for each row of an
+  events never hold it, and the audit rows redact it. This holds with
+  each value of `audit.pii`: `keep` states only that the row itself keeps the
+  field. The runtime writes an audit row for each row of an
   entity with a `pii` field that a fill reads. The idempotency store keeps
   the answers of the commands, and thus such a value, for 24 hours by
   default. Since runtime v0.138.0 it seals each stored answer of a service
