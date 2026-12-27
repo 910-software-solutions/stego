@@ -100,7 +100,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
   authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
  });if err!=nil{provider.close();upstream.Close();closeAPIs(apis);return nil,err}
- b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges),people:limit.NewSlots(client.MaxConcurrentRequests),reservePeople:limit.NewSlots(ReservedRequests),renewals:limit.NewSlots(MaxRenewals)}
+ b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges),people:personSlots(client.MaxConcurrentRequests),reservePeople:personSlots(ReservedRequests),renewals:personSlots(MaxRenewals)}
  b.main=apiRoute{upstream:upstream};poolAPIs(&b.main,b.apis)
  err=startupStep(ctx,telemetry.StartupBrowserRoutes,func(context.Context)error{
   if json.Unmarshal([]byte(generatedConfiguration),&b.config)!=nil{return errors.New("invalid generated browser configuration")}
@@ -147,8 +147,12 @@ func(s *waitSessions)give(pool chan struct{},id,revocation string){
  if s.shared[key]--;s.shared[key]>0{return}
  delete(s.shared,key);s.gives[key]();delete(s.gives,key);<-pool;if s.held[id]--;s.held[id]<=0{delete(s.held,id)}
 }
-// personShare shares the places of an API among the persons: one person holds at most three quarters of the permits and of the waiting reads, when there are two or more.
-func personShare(places int)*limit.Share{return limit.NewShare(places,max(1,places*3/4))}
+// personShare shares the places of an API among the persons, the permits or the waiting reads, when there are two or
+// more. Beside other persons one person holds at most three quarters of them. A person who is alone holds each one but an
+// eighth, at least one: a place can stay taken for as long as the API is slow, so some always stay for the next person.
+func personShare(places int)*limit.Share{return limit.NewShare(places,max(1,places*3/4)).Lend(max(1,places/8))}
+// personSlots is personShare for n places, a multiple of 8, that a request takes while it holds a permit: it never waits.
+func personSlots(n int)*limit.Slots{return limit.NewSlots(n,n/8,0)}
 // poolAPIs gives the API of api_prefix and each declared API a pool of permits and a pool of waiting reads of its
 // own, so that a slow API cannot take the capacity of another, with at least one of each for each API. The 1 to 16
 // APIs (MaxAPIs) keep the permits at most client.MaxConcurrentRequests in total; a waiting read holds a permit too,
@@ -261,16 +265,16 @@ const MaxRenewals=client.MaxConcurrentRequests
 // ProviderRequests is the most POST requests at the identity provider at one time: the renewals and the callbacks have
 // places of their own, so neither takes those of the other, and the rest is for the sign-outs.
 const ProviderRequests=2*client.MaxConcurrentRequests
-// personPlace is the place of a request among those of its person. One person takes at most three quarters of the
-// permits of the backend, of its reserve, of the renewals and of each API, whatever number of sessions they have, so a
-// person who sends slowly or a slow API of one person leaves places for the others. The key is the subject that the
-// login verified.
+// personPlace is the place of a request among those of its person. One person never takes each of the permits of the
+// backend, of its reserve, of the renewals or of an API (personSlots, personShare), whatever number of sessions they
+// have, so a person who sends slowly or a slow API of one person leaves places for the others. The key is the subject
+// that the login verified.
 type personPlace struct{slots *limit.Slots;give func()}
 type personPlaceKey struct{}
 // takePlace takes the place of the person for the request of ctx, one time. A socket has none: it has limits of its own.
 func takePlace(ctx context.Context,subject string)bool{
  p,ok:=ctx.Value(personPlaceKey{}).(*personPlace);if !ok||p.give!=nil{return true}
- p.give,ok=p.slots.Take(subject);return ok
+ p.give,ok=p.slots.Take(ctx,subject);return ok
 }
 // providerAway holds back the renewals after one that waited for providerPause and got no answer about its token: for
 // providerPause nobody asks, and then one renewal at a time asks, until the provider answers one. The sessions stay, so

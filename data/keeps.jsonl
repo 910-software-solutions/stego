@@ -432,3 +432,5 @@
 {"source_id":"ST-SUP-RP32-LF03","target_id":"ST-SUP-RP32-LC03"}
 {"source_id":"ST-SUP-RP32-LF03","target_id":"ST-SUP-RP32-LC05"}
 {"source_id":"ST-SUP-RP32-LF04","target_id":"ST-SUP-RP32-LC04"}
+{"source_id":"ST-SUP-RP32-LF05","target_id":"ST-SUP-RP32-LC03"}
+{"source_id":"ST-SUP-RP32-LF05","target_id":"ST-SUP-RP32-LC04"}

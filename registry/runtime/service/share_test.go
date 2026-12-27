@@ -38,7 +38,12 @@ func TestSharedPool(t *testing.T) {
 			if share == nil {
 				continue
 			}
-			// One tenant takes places until it waits.
+			// Another tenant is here, and one tenant takes places until it waits.
+			give, err := share.Take(context.Background(), "t2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			give()
 			held := 0
 			for ; held <= c.size; held++ {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Millisecond)
@@ -130,8 +135,16 @@ func TestNewShare(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// While a query of the tenant t1 holds the one place of t1, a command of t1 waits in the line of t1.
+			// While the tenant t2 is active and a query of the tenant t1 holds the one place of t1, a command of t1 waits in
+			// the line of t1.
 			tn, subject := mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")
+			other := query.Bound[struct{}]{Tenant: mustTenant(t, "t2"), Principal: subject, Call: svc.Probes().Bind(context.Background(), "t2", subject.Subject().String(), q.Name()),
+				Probe: func(*probe.Probe) struct{} { return struct{}{} }}
+			if _, err := query.Run(context.Background(), svc.Queries(), q, other, struct{}{}, func(context.Context, struct{}, *query.Handle[struct{}]) (struct{}, error) {
+				return struct{}{}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
 			b := query.Bound[struct{}]{Tenant: tn, Principal: subject, Call: svc.Probes().Bind(context.Background(), "t1", subject.Subject().String(), q.Name()),
 				Probe: func(*probe.Probe) struct{} { return struct{}{} }}
 			if _, err := query.Run(context.Background(), svc.Queries(), q, b, struct{}{}, func(context.Context, struct{}, *query.Handle[struct{}]) (struct{}, error) {

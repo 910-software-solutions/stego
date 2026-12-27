@@ -359,11 +359,13 @@ session. The body of a POST to `/auth/logout` is at most 4 KB and must come in
 gives its place back before its bytes go out. An ingress in front of the
 service must still limit the connections of each address.
 
-One person, in all their sessions together, takes at most three quarters of the
-16 requests that an instance runs at one time, and of the requests of one API
-when it has two or more. So a slow line, a slow API or a program of one person
-does not shut out the others. A request above that gets 503 with
-`Retry-After: 1`, for a write before the backend reads its body. The backend
+One person, in all their sessions together, never takes each of the 16 requests
+that an instance runs at one time, or each request of one API when it has two or
+more. While other persons use the instance (in the last 5 minutes), one person
+takes at most three quarters of them. A person who is alone takes 14 of the 16;
+the others stay free for the next person. So a slow line, a slow API or a
+program of one person does not shut out the others. A request above that gets
+503 with `Retry-After: 1`, for a write before the backend reads its body. The backend
 knows a person by the subject of the identity token. A busy instance leaves a
 person who comes later fewer places, so run more instances for more users.
 

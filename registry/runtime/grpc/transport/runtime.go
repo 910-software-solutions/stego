@@ -30,6 +30,32 @@ const RequestTimeout = 10 * time.Second
 const MaxRequestBytes = 64 << 10
 const MaxResponseBytes = 8 << 20
 
+// maxCalls and maxStreams are the calls and the streams that a process handles at one time, callWait the longest wait of
+// a call of a tenant that holds few for one of them, and streamsKept the default number of streams that a tenant with no
+// other one beside it leaves free (ST-SUP-RC07-OC22).
+const (
+	maxCalls    = 128
+	maxStreams  = 32
+	callWait    = 2 * time.Second
+	streamsKept = maxStreams / 8
+)
+
+// StreamsKeptSetting is the number of streams that a process keeps for a tenant that comes while another one holds the
+// rest, from 0 to a quarter of all streams.
+const StreamsKeptSetting = "STEGO_GRPC_STREAMS_KEPT"
+
+func keptStreams() (int, error) {
+	raw := os.Getenv(StreamsKeptSetting)
+	if raw == "" {
+		return streamsKept, nil
+	}
+	kept, err := strconv.Atoi(raw)
+	if err != nil || kept < 0 || kept > maxStreams/4 || strconv.Itoa(kept) != raw {
+		return 0, fmt.Errorf("invalid %s", StreamsKeptSetting)
+	}
+	return kept, nil
+}
+
 // ResourceVersion reads a canonical, positive revision precondition. Applications
 // must enforce it in the transaction that checks access and changes the row.
 func ResourceVersion(ctx context.Context) (int64, bool, error) {
@@ -161,6 +187,10 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	if err != nil {
 		return nil, err
 	}
+	kept, err := keptStreams()
+	if err != nil {
+		return nil, err
+	}
 	cert, err := readTLSFile(os.Getenv("STEGO_GRPC_TLS_CERT"))
 	if err != nil {
 		return nil, err
@@ -175,17 +205,20 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	}
 	lifetime, cancelStreams := context.WithCancel(context.Background())
 	tracker := &trackingListener{connections: map[string]*trackedConnection{}}
-	unaryPermits := make(chan struct{}, 128)
-	streamPermits := make(chan struct{}, 32)
-	// The permits above bound the calls of the process, also those before the verification. The slots share them among
-	// the tenants of the verified calls: a tenant holds a slot while it waits in the line of its tenant for the database,
-	// so without them one tenant fills the permits (security review of 01a2b7e1, M1; ST-SUP-RC07-OC22).
+	// The slots share the calls and the streams that the server handles among the tenants of the verified calls: a call
+	// holds a slot while it waits in the line of its tenant for the database, so without them one tenant fills the server
+	// (security review of 01a2b7e1, M1; ST-SUP-RC07-OC22). Calls end soon, so a tenant that is alone gets each of them, and
+	// the next tenant waits a moment. Streams stay for minutes, so some are kept for the next tenant.
 	var unarySlots, streamSlots *limit.Slots
 	if tenantOf == nil {
 		tenantOf = func(context.Context) string { return "" }
 	} else {
-		unarySlots, streamSlots = limit.NewSlots(cap(unaryPermits)), limit.NewSlots(cap(streamPermits))
+		unarySlots, streamSlots = limit.NewSlots(maxCalls, 0, callWait), limit.NewSlots(maxStreams, kept, 0)
 	}
+	// The permits bound the calls and the streams of the process, also those before the verification and those that wait
+	// for a slot.
+	unaryPermits := make(chan struct{}, maxCalls+unarySlots.Room())
+	streamPermits := make(chan struct{}, maxStreams)
 	var streamMu sync.Mutex
 	identities := map[string]int{}
 	verify := func(ctx context.Context) (context.Context, error) {
@@ -242,7 +275,7 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			if err != nil {
 				return nil, err
 			}
-			give, ok := unarySlots.Take(tenantOf(verified))
+			give, ok := unarySlots.Take(verified, tenantOf(verified))
 			if !ok {
 				return nil, status.Error(codes.ResourceExhausted, "tenant request capacity exceeded")
 			}
@@ -306,7 +339,7 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 				stop()
 				return status.Error(codes.ResourceExhausted, "identity stream capacity exceeded")
 			}
-			give, ok := streamSlots.Take(tenantOf(verified))
+			give, ok := streamSlots.Take(verified, tenantOf(verified))
 			if !ok {
 				streamMu.Unlock()
 				cancel(context.Canceled)

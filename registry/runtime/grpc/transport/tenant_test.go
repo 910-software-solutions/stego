@@ -141,6 +141,10 @@ func TestTenantsShareTheTransport(t *testing.T) {
 		t.Run(c.id, func(t *testing.T) {
 			dial, entered, free := tenantServer(t, roots, true)
 			quiet := dial()
+			// The quiet tenant was here a moment ago, so the busy one is not alone.
+			if err := c.send(quiet, "quiet/one"); err != nil {
+				t.Fatal(err)
+			}
 			held, refused, done := busy(t, dial, entered, "busy", c.n, c.send)
 			defer func() { free(); done.Wait() }()
 			if held != c.most || refused != c.n-c.most {
@@ -168,6 +172,9 @@ func TestTenantsShareTheTransport(t *testing.T) {
 				d.Wait()
 			}
 		}()
+		if err := watch(dial(), "quiet/one"); err != nil {
+			t.Fatal(err)
+		}
 		for i, want := range []int{24, 4, 1} {
 			held, _, d := busy(t, dial, entered, fmt.Sprint("busy", i), 32, watch)
 			done = append(done, d)
@@ -179,6 +186,47 @@ func TestTenantsShareTheTransport(t *testing.T) {
 		for i := range 20 {
 			if err := watch(c, fmt.Sprintf("quiet%d/one", i)); err != nil {
 				t.Fatalf("a stream of the quiet tenant %d gave %v", i, err)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC07-OC22-T07 A tenant that is alone gets each call and all streams but the kept ones, and the next tenant gets the first call that comes free", func(t *testing.T) {
+		dial, entered, free := tenantServer(t, roots, true)
+		held, refused, done := busy(t, dial, entered, "busy", 128, get)
+		if held != 128 || refused != 0 {
+			t.Errorf("a tenant alone holds %d calls and %d were refused, want 128 and none", held, refused)
+		}
+		c, start := dial(), time.Now()
+		if err := get(c, "quiet/one"); status.Code(err) != codes.ResourceExhausted || time.Since(start) < callWait {
+			t.Errorf("a call of the next tenant with no free place gave %v after %s, want RESOURCE_EXHAUSTED after %s", err, time.Since(start), callWait)
+		}
+		// A call of the large tenant does not wait.
+		if err := c.Invoke(as("busy/pZ"), "/test.v1.Tenants/Get", &emptypb.Empty{}, &emptypb.Empty{}); status.Convert(err).Message() != "tenant request capacity exceeded" {
+			t.Errorf("one more call of the large tenant gave %v", err)
+		}
+		answers := make(chan error, 1)
+		go func() { answers <- get(c, "quiet/one") }()
+		time.Sleep(100 * time.Millisecond)
+		free()
+		if err := <-answers; err != nil {
+			t.Errorf("a call of the next tenant that waited for a free place gave %v", err)
+		}
+		done.Wait()
+	})
+	t.Run("ST-SUP-RC07-OC22-T08 The deployment sets how many streams stay free beside a tenant that is alone, from 0 to 8", func(t *testing.T) {
+		for value, want := range map[string]int{"": 28, "0": 32, "8": 24} {
+			t.Setenv(StreamsKeptSetting, value)
+			dial, entered, free := tenantServer(t, roots, true)
+			held, _, done := busy(t, dial, entered, "busy", 32, watch)
+			if held != want {
+				t.Errorf("with the value %q a tenant alone holds %d streams, want %d", value, held, want)
+			}
+			free()
+			done.Wait()
+		}
+		for _, value := range []string{"-1", "9", "+1", "04", "4.0", " 4", "all"} {
+			t.Setenv(StreamsKeptSetting, value)
+			if _, err := keptStreams(); err == nil || err.Error() != "invalid "+StreamsKeptSetting {
+				t.Errorf("the value %q gave %v", value, err)
 			}
 		}
 	})

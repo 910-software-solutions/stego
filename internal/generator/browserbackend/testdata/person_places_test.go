@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,46 +40,56 @@ func sessionsOf(t *testing.T, f *fixture, n int, change func(*session)) []*http.
 
 func TestOnePerson(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC67-T01 One person who sends slowly in many sessions shuts out nobody else", func(t *testing.T) {
-		f := setup(t)
-		other, _ := login(t, f)
-		busy := sessionsOf(t, f, 4, nil)
-		body := stalled{reads: make(chan struct{}, slowClients), stop: make(chan struct{})}
-		answers := make(chan *httptest.ResponseRecorder, slowClients)
-		tokens := map[*http.Cookie]string{}
-		for _, c := range busy {
-			tokens[c] = csrfOf(t, f, c)
+		for _, alone := range []bool{true, false} {
+			f := setup(t)
+			other, _ := login(t, f)
+			places := cap(f.backend.permits)
+			want := places - places/8
+			if !alone {
+				want = places * 3 / 4
+				require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{other}, nil).Code == 201, "the other person got no answer")
+			}
+			busy := sessionsOf(t, f, 4, nil)
+			body := stalled{reads: make(chan struct{}, slowClients), stop: make(chan struct{})}
+			answers := make(chan *httptest.ResponseRecorder, slowClients)
+			tokens := map[*http.Cookie]string{}
+			for _, c := range busy {
+				tokens[c] = csrfOf(t, f, c)
+			}
+			for i := range slowClients {
+				c := busy[i%len(busy)]
+				r := httptest.NewRequest("POST", origin+apiPrefix+"/records", body)
+				r.ContentLength = 100
+				r.AddCookie(c)
+				r.Header.Set("Origin", origin)
+				r.Header.Set(CSRFHeader, tokens[c])
+				go func() {
+					w := httptest.NewRecorder()
+					f.backend.ServeHTTP(w, r)
+					answers <- w
+				}()
+				// Each one waits for its body or got its refusal before the next one comes.
+				eventually(t, func() bool { return len(body.reads)+len(answers) == i+1 }, "a request of the busy person got no answer and no place")
+			}
+			require(t, len(body.reads) == want, fmt.Sprintf("one person, alone %t, holds %d places and not %d", alone, len(body.reads), want))
+			others(t, f, other, "slow bodies of one person")
+			require(t, send(f.backend, "GET", "/auth/session", "", busy[:1], nil).Code == 200, "the busy person got no answer from the reserve")
+			for range len(answers) {
+				unavailable(t, "a request of the busy person above their share", <-answers)
+			}
+			close(body.stop)
+			for range len(body.reads) {
+				<-answers
+			}
+			require(t, send(f.backend, "GET", apiPrefix+"/records", "", busy[:1], nil).Code == 201, "the places of the busy person did not come back")
 		}
-		for i := range slowClients {
-			c := busy[i%len(busy)]
-			r := httptest.NewRequest("POST", origin+apiPrefix+"/records", body)
-			r.ContentLength = 100
-			r.AddCookie(c)
-			r.Header.Set("Origin", origin)
-			r.Header.Set(CSRFHeader, tokens[c])
-			go func() {
-				w := httptest.NewRecorder()
-				f.backend.ServeHTTP(w, r)
-				answers <- w
-			}()
-			// Each one waits for its body or got its refusal before the next one comes.
-			eventually(t, func() bool { return len(body.reads)+len(answers) == i+1 }, "a request of the busy person got no answer and no place")
-		}
-		require(t, len(body.reads) == cap(f.backend.permits)*3/4, "one person holds another number of places than three quarters")
-		others(t, f, other, "slow bodies of one person")
-		require(t, send(f.backend, "GET", "/auth/session", "", busy[:1], nil).Code == 200, "the busy person got no answer from the reserve")
-		for range len(answers) {
-			unavailable(t, "a request of the busy person above their share", <-answers)
-		}
-		close(body.stop)
-		for range len(body.reads) {
-			<-answers
-		}
-		require(t, send(f.backend, "GET", apiPrefix+"/records", "", busy[:1], nil).Code == 201, "the places of the busy person did not come back")
 	})
 	t.Run("ST-SUP-RC02-OC67-T02 One person does not take each place of a slow API, and not each place of the reads that wait", func(t *testing.T) {
 		f := setup(t)
 		other, _ := login(t, f)
 		busy := sessionsOf(t, f, cap(f.backend.main.permits), nil)
+		// The other person is there, so the busy one has the part of a person beside others.
+		require(t, send(f.backend, "GET", apiPrefix+"/records/record-1", "", []*http.Cookie{other}, nil).Code == 201, "the other person got no answer")
 		f.mu.Lock()
 		f.slow, f.slowGot = make(chan struct{}), make(chan struct{}, slowClients)
 		f.mu.Unlock()
