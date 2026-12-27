@@ -38,8 +38,8 @@ func TestRoles(t *testing.T) {
 		switch {
 		case stale[sub]:
 			claims["auth_time"] = time.Now().Add(-time.Hour).Unix()
-		case !silent[sub]:
-			claims["auth_time"] = time.Now().Unix()
+		case silent[sub]:
+			delete(claims, "auth_time")
 		}
 	}
 	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")

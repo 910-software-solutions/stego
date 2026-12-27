@@ -269,6 +269,7 @@ var partsNotRead = []string{
 	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
+	"SignInWithin", "SignInProof",
 	"Limits", "SingleTenant",
 }
 

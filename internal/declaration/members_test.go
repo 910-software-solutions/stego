@@ -191,7 +191,7 @@ func TestTenantMembers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Join(FormerRoles(readTD03(t, declared(t, "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}")), compiled), " "); got != "crew manager support" {
+		if got := strings.Join(FormerRoles(readTD03(t, declared(t, "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}")), compiled), " "); got != "crew manager opener operator support" {
 			t.Errorf("the former roles are %q", got)
 		}
 		if got := FormerRoles(readTD03(t, service), compiled); got != nil {
