@@ -528,6 +528,11 @@ func TestMigratePersonIssuer(t *testing.T) {
 		// New persons: the job gives the grant to the new ID, before and after the first pod records the new issuer.
 		state(t, second, "", "", first)
 		passes(t, g, operator(second))
+		// The first new pod fails, and the deployment sets the issuer back: the job gives the grant back.
+		state(t, first, "", "", "")
+		passes(t, g, operator(first))
+		state(t, second, "", "", first)
+		passes(t, g, operator(second))
 		started(t, second, first)
 		passes(t, g, operator(second))
 		state(t, second, "", "", "")
