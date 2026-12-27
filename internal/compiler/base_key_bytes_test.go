@@ -27,7 +27,7 @@ func TestBaseKeyBytes(t *testing.T) {
 			}
 			return found
 		}
-		const tail = ", more than the 2000 bytes of an index entry, so the write of long values fails at its unique index; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop"
+		const tail = ", more than the 2000 bytes of an index entry, so the write of long values fails at its unique index; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop; copy the values that you need to the new fields before the contract step of the drop, which deletes the old ones for good"
 		const message = `the base runs the unique field "name" of the entity Organization, which can hold 2055 bytes` + tail
 		faults := keyFaults(long, long)
 		if len(faults) != 1 || faults[0].Entity != "Organization" || faults[0].Field != "name" || faults[0].Message != message {
@@ -64,7 +64,7 @@ func TestBaseKeyBytes(t *testing.T) {
 		}
 		// A bytes field in a key has no bound.
 		bytes := strings.Replace(td01, key, "{ name: key, type: bytes }", 1)
-		const bytesMessage = `the base runs the upsert key of the collection org-settings [org_id, key] of the entity OrgSetting, which holds the field "key" of type bytes, whose values have no bound, so the write of a long value fails at its unique index; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop`
+		const bytesMessage = `the base runs the upsert key of the collection org-settings [org_id, key] of the entity OrgSetting, which holds the field "key" of type bytes, whose values have no bound, so the write of a long value fails at its unique index; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop; copy the values that you need to the new fields before the contract step of the drop, which deletes the old ones for good`
 		if faults := keyFaults(bytes, bytes); len(faults) != 1 || faults[0].Message != bytesMessage {
 			t.Errorf("a base and a head with OrgSetting.key of type bytes in an upsert key: got %+v, want one %s fault with the message %q", faults, KeyBytesRule, bytesMessage)
 		}

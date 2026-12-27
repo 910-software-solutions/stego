@@ -54,6 +54,12 @@ When the base ref has a record, the check refuses:
 - A new schema step when the base runs postgres-adapter before 6.1.0. Deploy
   a release with postgres-adapter 6.1.0 or later first.
 
+A new name of a field or an entity looks like a removal. So a fault that names
+a `drop` first says how to keep the values under a new name: a schema change of
+kind `rename`, or the old name for now. Declare the `drop` only when the values
+can go, because its contract step deletes them for good. See
+[Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name).
+
 Each fault names the entity, the field, the rule and the schema change and
 phase to declare. See [schema changes](schema-changes.md).
 

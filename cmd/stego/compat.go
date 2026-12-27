@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -530,12 +531,17 @@ type baseGate struct {
 // a branch that holds a declaration committed before apply, while the version that runs is a release tag: the remedy
 // then also names --base <release tag> (walkthrough 8 and 9, rank 3).
 func baseRemedy(check compiler.BaseCheck) string {
-	record := false
+	record, declare, drop := false, false, false
 	for _, fault := range check.Faults {
-		if len(fault.Declare) > 0 {
-			return "declare the schema changes that it names"
-		}
+		declare = declare || len(fault.Declare) > 0
+		drop = drop || slices.ContainsFunc(fault.Declare, func(c compiler.SuggestedChange) bool { return c.Kind == "drop" })
 		record = record || fault.Rule == compiler.BaseRecordRule
+	}
+	if drop {
+		return "declare the schema changes that it names, but a drop only when its stored values can go, because its contract step deletes them for good; for a field or an entity that only has a new name, do what the fault says of the name"
+	}
+	if declare {
+		return "declare the schema changes that it names"
 	}
 	if record {
 		return fmt.Sprintf("correct each fault as its text says; or, if the version that runs is a release tag and not %s, name that tag with --base <release tag>", check.BaseRef)

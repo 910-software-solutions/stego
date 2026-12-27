@@ -88,7 +88,28 @@ func (c SuggestedChange) String() string {
 	if c.Needs != "" {
 		text += " with " + c.Needs
 	}
-	return text + " at " + c.Phase
+	text += " at " + c.Phase
+	if c.Kind == "drop" {
+		// The author can copy this line and not read the message, so the line itself tells the loss.
+		text += ", only when the stored values can go: " + dropLoss
+	}
+	return text
+}
+
+// dropLoss tells what a drop does to the values, for each fault that names a drop: an author who gave a thing a new
+// name and declares the drop loses them.
+const dropLoss = "the contract step of a drop deletes them for good"
+
+// copyFirst is the end of a fault whose remedy is a new field in the place of an old one.
+const copyFirst = "copy the values that you need to the new field before the contract step of the drop, which deletes the old ones for good"
+
+// renamedField tells the author of a head that lacks a field of the base what to do when the field only has a new
+// name, before the fault names a drop.
+func renamedField(field storedField) string {
+	if field.Shape.Secret {
+		return fmt.Sprintf("If you only gave the field a new name, declare no drop and keep the name %s for now: this version cannot rename a secret field, because each sealed value is bound to its column (ST-DECL-INV101)", field.Name)
+	}
+	return fmt.Sprintf("If you only gave the field a new name, declare no drop: declare a schema change of kind rename with from: %s and change nothing else of the field, or keep the name %s for now when stego validate or stego plan refuses that rename", field.Name, field.Name)
 }
 
 // RecordsRelease tells whether the bytes of a record name a release of its service: an apply that wrote it.
@@ -186,8 +207,8 @@ func longKeyFaults(base, head *types.ServiceDeclaration) []BaseFault {
 			if now < 0 || len(declaration.LongKeyUses(head, head.Entities[at], head.Entities[at].Fields[now])) == 0 {
 				continue
 			}
-			faults = append(faults, BaseFault{Rule: LongKeyRule, Entity: entity.Name, Field: field.Name, Message: fmt.Sprintf("the base runs %s.%s as %s with a max_length of %d, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most %d in its place, and drop this field with a schema change of kind drop",
-				entity.Name, field.Name, strings.Join(uses, " and "), *field.MaxLength, types.SearchIndexBytes/types.UTF8Bytes)})
+			faults = append(faults, BaseFault{Rule: LongKeyRule, Entity: entity.Name, Field: field.Name, Message: fmt.Sprintf("the base runs %s.%s as %s with a max_length of %d, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most %d in its place, and drop this field with a schema change of kind drop; %s",
+				entity.Name, field.Name, strings.Join(uses, " and "), *field.MaxLength, types.SearchIndexBytes/types.UTF8Bytes, copyFirst)})
 		}
 	}
 	return faults
@@ -215,7 +236,7 @@ func keyBytesFaults(base, head *types.ServiceDeclaration) []BaseFault {
 		if len(key.Unbounded) > 0 {
 			what = "holds " + strings.Join(key.Unbounded, " and ") + ", whose values have no bound, so the write of a long value fails at its unique index"
 		}
-		faults = append(faults, BaseFault{Rule: KeyBytesRule, Entity: key.Entity, Field: key.Fields[0], Message: fmt.Sprintf("the base runs %s of the entity %s, which %s; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop",
+		faults = append(faults, BaseFault{Rule: KeyBytesRule, Entity: key.Entity, Field: key.Fields[0], Message: fmt.Sprintf("the base runs %s of the entity %s, which %s; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop; copy the values that you need to the new fields before the contract step of the drop, which deletes the old ones for good",
 			key.Describe, key.Entity, what)})
 	}
 	return faults
@@ -1511,7 +1532,7 @@ func baselineFaults(base, head []*storedEntity) []BaseFault {
 			}
 		}
 		if now == nil {
-			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: entity.Name, Message: fmt.Sprintf("the head removes the entity %s, which no schema step declares; the release that runs now still reads and writes its table, so keep the entity and its collections as they are, with dropped_by: %s-drop", entity.Name, kebab(entity.Name)),
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: entity.Name, Message: fmt.Sprintf("the head removes the entity %s, which no schema step declares; the release that runs now still reads and writes its table, so keep the entity and its collections as they are. If you only gave the entity a new name, declare no drop and keep the name %s for now: this version cannot rename an entity. To remove the entity and its rows, keep it with dropped_by: %s-drop; %s", entity.Name, entity.Name, kebab(entity.Name), dropLoss),
 				Declare: []SuggestedChange{{ID: kebab(entity.Name) + "-drop", Kind: "drop", Entity: entity.Name, Needs: "the entity kept with dropped_by", Phase: "expand"}}})
 		}
 	}
@@ -1519,9 +1540,10 @@ func baselineFaults(base, head []*storedEntity) []BaseFault {
 }
 
 // fieldFaults compares the fields of one entity in the base's and the head's baselines. A field of the base that
-// the head does not have, with a new field of the same shape, is a rename; with none, it is a drop, and the fault
-// also names the add or require of each new field. A field whose shape changes is a retype. A new field that is
-// optional or has a default is an add, and a new required field with no default is a require.
+// the head does not have, with a new field of the same shape, is a rename; with none, the fault tells how to give the
+// field a new name, then names the drop and what it deletes, and the add or require of each new field. A field whose
+// shape changes is a retype. A new field that is optional or has a default is an add, and a new required field with
+// no default is a require.
 func fieldFaults(base, head *storedEntity) []BaseFault {
 	var faults []BaseFault
 	var added []storedField
@@ -1535,20 +1557,19 @@ func fieldFaults(base, head *storedEntity) []BaseFault {
 		at := head.field(field.Name)
 		if at < 0 {
 			// A secret field is never renamed, because its sealed values are bound to its column (ST-DECL-INV101): its
-			// new name is a drop and an add.
-			pair := slices.IndexFunc(added, func(a storedField) bool {
-				// A rename keeps the search index of its field, so its state does not tell a pair apart.
-				one, other := a.Shape, field.Shape
-				one.Unsearched, other.Unsearched = false, false
-				return !field.Loose && !a.Loose && !field.Shape.Secret && reflect.DeepEqual(one, other)
-			})
+			// fault tells to keep the name.
+			pair := slices.IndexFunc(added, func(a storedField) bool { return renamePair(field, a) })
 			if pair < 0 {
 				dropped = append(dropped, field)
 				continue
 			}
 			to := added[pair].Name
 			added = slices.Delete(added, pair, pair+1)
-			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head renames %s.%s to %s, which no schema step declares; the release that runs now still reads and writes the column %s", head.Name, field.Name, to, field.Name),
+			unsure := ""
+			if gone, fits := missing(base, head, field), missing(head, base, field); len(gone) > 1 || len(fits) > 1 {
+				unsure = fmt.Sprintf(". STEGO cannot tell which new name is which here: %s left the entity and %s came to it, all with one stored shape. Give each rename the new name of its own field, because a wrong pair puts the values of one field under the name of another, and drop a field only when its values can go", strings.Join(gone, ", "), strings.Join(fits, ", "))
+			}
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head renames %s.%s to %s, which no schema step declares; the release that runs now still reads and writes the column %s. The rename keeps the stored values; when stego validate or stego plan refuses it, keep the name %s for now and declare no drop%s", head.Name, field.Name, to, field.Name, field.Name, unsure),
 				Declare: []SuggestedChange{{ID: kebab(head.Name) + "-" + kebab(field.Name) + "-rename", Kind: "rename", Entity: head.Name, Field: to, From: field.Name, Phase: "expand"}}})
 			continue
 		}
@@ -1569,7 +1590,7 @@ func fieldFaults(base, head *storedEntity) []BaseFault {
 					Declare: []SuggestedChange{{ID: kebab(head.Name) + "-" + kebab(field.Name) + "-seal", Kind: "seal", Entity: head.Name, Field: field.Name, Needs: "from: the sensitivity of the field in the base, public or pii, or secret when the generator of the base stored the secret field in clear", Phase: "expand"}}})
 				continue
 			}
-			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head changes the secret form of %s.%s (sensitivity secret or compare_only), which changes what its column holds; only a seal moves a field, with no other change, from the clear form to a readable secret (ST-SUP-RC01-OC49), so keep the form that the base stores, or add a new secret field and drop this one", head.Name, field.Name)})
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head changes the secret form of %s.%s (sensitivity secret or compare_only), which changes what its column holds; only a seal moves a field, with no other change, from the clear form to a readable secret (ST-SUP-RC01-OC49), so keep the form that the base stores, or add a new secret field and drop this one: %s", head.Name, field.Name, copyFirst)})
 			continue
 		}
 		if field.Loose || now.Loose {
@@ -1598,7 +1619,7 @@ func fieldFaults(base, head *storedEntity) []BaseFault {
 		if field.Shape.Type == now.Shape.Type {
 			// Only a relax changes the constraints of a field that keeps its type: a longer max_length, more enum
 			// values, a new default or an optional field. A narrowing is no schema change.
-			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head changes the stored shape of %s.%s from %s and keeps its type, which no schema step declares; a relax only makes a max_length longer, adds enum values, gives a default to a field with none or makes a field optional, so keep the other constraints, or add a new field with the new constraints and drop this one", head.Name, field.Name, definitionOf(field.Shape))})
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head changes the stored shape of %s.%s from %s and keeps its type, which no schema step declares; a relax only makes a max_length longer, adds enum values, gives a default to a field with none or makes a field optional, so keep the other constraints, or add a new field with the new constraints and drop this one: %s", head.Name, field.Name, definitionOf(field.Shape), copyFirst)})
 			continue
 		}
 		faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head changes the stored shape of %s.%s from %s, which no schema step declares; a new column takes the new shape, and the release that runs now keeps the old one", head.Name, field.Name, definitionOf(field.Shape)),
@@ -1637,6 +1658,7 @@ func fieldFaults(base, head *storedEntity) []BaseFault {
 			message += fmt.Sprintf(", and adds %s, which no schema step declares either", strings.Join(names, ", "))
 			added = nil
 		}
+		message += ". " + renamedField(field) + ". To remove the field and its values, declare the drop; " + dropLoss
 		faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: message, Declare: declare})
 	}
 	for _, field := range added {
@@ -1648,6 +1670,26 @@ func fieldFaults(base, head *storedEntity) []BaseFault {
 		faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: message, Declare: []SuggestedChange{suggested}})
 	}
 	return faults
+}
+
+// renamePair tells whether a field that left the entity and one that came to it can be one renamed field: they have
+// one stored shape, and it is no secret. A rename keeps the search index of its field, so its state does not tell a
+// pair apart.
+func renamePair(gone, came storedField) bool {
+	one, other := came.Shape, gone.Shape
+	one.Unsearched, other.Unsearched = false, false
+	return !gone.Loose && !came.Loose && !gone.Shape.Secret && reflect.DeepEqual(one, other)
+}
+
+// missing names the fields of an entity that the other declaration does not have and that can be a pair of the field.
+func missing(entity, other *storedEntity, field storedField) []string {
+	var names []string
+	for _, f := range entity.Fields {
+		if other.field(f.Name) < 0 && renamePair(field, f) {
+			names = append(names, f.Name)
+		}
+	}
+	return names
 }
 
 // madeUnique tells whether a stored field is unique or in a unique_composite.
