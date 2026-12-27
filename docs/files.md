@@ -224,6 +224,7 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 | `STEGO_FILES_TRANSFERS` | The most uploads and downloads of a pod at one time: 1 to 256, and 16 with no value |
 | `STEGO_FILES_TRANSFERS_PER_PRINCIPAL` | The most of them for one principal: 4 with no value |
 | `STEGO_FILES_ROW_GONE_WAIT` | How long a file stays whose row is gone while no delete named it: `0s` to `720h`, and `24h` with no value. A delete of a row never waits |
+| `STEGO_FILES_REMOVE_SHARE` | The largest share of the files, in percent, that one cleaning may remove because their rows are gone: 1 to 100, and 10 with no value |
 
 - **Places:** each upload and download takes one place of the pod, and a command
   takes one for each 4 MiB of its request. The service decides the permission
@@ -259,6 +260,19 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
   dropped or rows that were deleted by hand cost no file when you put them back in
   this time. The log then has `files.row.gone` with the number of files. Set
   another time with `STEGO_FILES_ROW_GONE_WAIT`.
+- **A cleaning that stops:** the cleaning removes no file of an entity whose rows
+  seem to be gone in these cases. The daily search of the [object
+  storage](object-storage.md) follows the same rules for its objects.
+  - The tables, their policies or the rights of the service are not as the schema
+    states. The log names each difference. Run the migration Job, or put back what
+    was changed by hand.
+  - More than 10 percent of the files would go in one run, or all of them. Up to 10
+    files can always go beside others that stay. If the rows went on purpose, such
+    as with a large delete by hand, set `STEGO_FILES_REMOVE_SHARE` to `100` until
+    the files are gone.
+
+  The log then has `files.removal.stopped`, and the health of the controller tells
+  the reason. Nothing else stops: a delete of a row removes its file as always.
 - **Keys:** each file has a key of its own, sealed with the first key of the key
   ring. A rotation of the ring seals the keys of the files again, and does not
   write the bytes again.

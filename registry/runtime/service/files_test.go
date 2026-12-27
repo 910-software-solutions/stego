@@ -18,7 +18,7 @@ import (
 
 func TestFileSettings(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T11 The settings of the files are optional, and a wrong one is refused with its name and without its value", func(t *testing.T) {
-		names := []string{FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting, FileRowGoneSetting}
+		names := []string{FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting, FileRowGoneSetting, FileRemoveShareSetting}
 		for _, name := range names {
 			t.Setenv(name, "")
 		}
@@ -35,10 +35,17 @@ func TestFileSettings(t *testing.T) {
 		if s, err = ReadFileSettings(false); err != nil || s.RowGone != 0 {
 			t.Fatalf("ReadFileSettings gives %+v and %v, want no wait", s, err)
 		}
+		t.Setenv(FileRowGoneSetting, "")
+		t.Setenv(FileRemoveShareSetting, "100")
+		if s, err = ReadFileSettings(false); err != nil || s.RemoveShare != 100 {
+			t.Fatalf("ReadFileSettings gives %+v and %v, want a share of 100", s, err)
+		}
+		t.Setenv(FileRemoveShareSetting, "")
 		for _, c := range []struct{ name, value string }{
 			{FileTenantBytesSetting, "0"}, {FileTenantBytesSetting, "-51"}, {FileTenantBytesSetting, "51GiB"}, {FileTenantBytesSetting, "99999999999999999999"},
 			{FileTransfersSetting, "0"}, {FileTransfersSetting, "257"}, {FileTransfersEachSetting, "4294967297"}, {FileTransfersEachSetting, "many"},
 			{FileRowGoneSetting, "-1s"}, {FileRowGoneSetting, "721h"}, {FileRowGoneSetting, "25"},
+			{FileRemoveShareSetting, "0"}, {FileRemoveShareSetting, "101"}, {FileRemoveShareSetting, "10%"},
 		} {
 			t.Setenv(c.name, c.value)
 			_, err := ReadFileSettings(false)

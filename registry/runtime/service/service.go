@@ -238,10 +238,12 @@ type Service struct {
 	files      *files.Store
 	fileStores *FileStoreSettings
 	// fileRowGone is how long a file stays whose row is gone.
-	fileRowGone   time.Duration
-	scanners      []files.Scanner
-	provider      *authz.SpiceDB
-	pool, auditDB *sql.DB
+	fileRowGone time.Duration
+	// fileRemoveShare is the largest share of the files that one run of a cleaning removes.
+	fileRemoveShare int
+	scanners        []files.Scanner
+	provider        *authz.SpiceDB
+	pool, auditDB   *sql.DB
 	// chargeDB is the small pool of the charges of checks of counted values (ST-SUP-RP10-LC54).
 	chargeDB *sql.DB
 	keys     *authn.KeySet
@@ -500,7 +502,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		if config.FileSpace = s.Files.TenantBytes; config.FileSpace == 0 {
 			config.FileSpace = p.Files.TenantBytes
 		}
-		config.Transfers, svc.fileRowGone = s.Files.Transfers, s.Files.RowGone
+		config.Transfers, svc.fileRowGone, svc.fileRemoveShare = s.Files.Transfers, s.Files.RowGone, s.Files.RemoveShare
 		if p.Files.ObjectStorage {
 			if fileStore, err = svc.openFileStore(ctx, fileStore, s.Files.Outside); err != nil {
 				return nil, err

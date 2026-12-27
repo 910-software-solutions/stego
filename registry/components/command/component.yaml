@@ -232,6 +232,13 @@ environment:
     secret: false
     read_with: files
     example: "24h"
+  - name: STEGO_FILES_REMOVE_SHARE
+    type: integer
+    required: false
+    description: "The largest share of the files, in percent, that one cleaning may remove because their rows or records are gone, or 10 with no value. Above it the cleaning stops and removes none."
+    secret: false
+    read_with: files
+    example: "10"
   # The object storage of the files, for a service that declares files.object_storage (ST-SUP-RP31-LC04).
   - name: STEGO_FILES_STORE_URL
     type: url
