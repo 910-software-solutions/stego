@@ -87,7 +87,7 @@ var filesChecks = []string{
 	"ST-SUP-RC20-OC63-T15 In a generated service the same bytes change nothing and other bytes give 409",
 	"ST-SUP-RC20-OC66-T05 A generated command takes 1,000 files in one request, and a replay gives the same answer",
 	"ST-SUP-RC20-OC66-T06 A generated command whose files do not fit its request adds nothing",
-	"ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row when it is personal data",
+	"ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row that names the field and the version",
 	"ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays",
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
