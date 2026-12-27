@@ -59,6 +59,7 @@ const (
 	StepOwnerRole           = "owner_role"
 	StepJobLock             = "job_lock"
 	StepLedgerCheck         = "ledger_check"
+	StepPersonIssuer        = "person_issuer"
 	StepAuthorizationSchema = "authorization_schema"
 	StepTables              = "tables"
 	StepTenantKeys          = "tenant_keys"
@@ -336,7 +337,8 @@ const (
 // Migrate runs the migration job of a service (tenant.MigrationJob) on one connection, with a time limit
 // (ST-SUP-RP14-LC03). It opens the database with the migration settings through pgconn.OpenOwner and the adapter's
 // connection configuration, and runs, as the owner role and in this order: the read-only ledger check, which
-// refuses a database whose tables this release did not make and writes nothing; WriteSchema, which SpiceDB refuses
+// refuses a database whose tables this release did not make and writes nothing; with a grant that the deployment names,
+// the check of the person issuer (StepPersonIssuer), which writes nothing; WriteSchema, which SpiceDB refuses
 // for a schema that removes what has relationships, so a refused schema leaves the database as it was; the ledger of
 // the adapter and then the tenant list of the tenant runtime (tenant.Migration) in TenantSchema; the foreign key of
 // each owned table to the tenant list that the joined schema manifest names (manifest.Table.TenantKey), added NOT
@@ -463,6 +465,18 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
 		return err
 	}
+	tenants := m.TenantSchema
+	if tenants == "" {
+		tenants = "public"
+	}
+	// A job that gives grants to persons, and whose issuer changed by mistake, would move the grants of the operators to
+	// IDs that no pod accepts, and each new pod would then refuse to start. So the job stops here, before its first
+	// write (ST-SUP-RP14-LC18).
+	if s.Grants.person != "" {
+		if err := step(StepPersonIssuer, func() error { return s.Grants.checkIssuer(ctx, conn, tenants) }); err != nil {
+			return err
+		}
+	}
 	spice, err := DialSpiceDB(s.SpiceDB)
 	if err != nil {
 		return failed(StepAuthorizationSchema, err)
@@ -479,10 +493,6 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return m.WriteSchema(ctx, spice)
 	}); err != nil {
 		return err
-	}
-	tenants := m.TenantSchema
-	if tenants == "" {
-		tenants = "public"
 	}
 	tenantList, err := tenant.Migration(tenants, m.RuntimeRole)
 	if err != nil {

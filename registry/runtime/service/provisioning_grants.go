@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The settings of the migration job that name who may manage the tenants of the service and who may open one
@@ -58,6 +60,10 @@ const GrantsEvent = "migrate.provisioning.grants_set"
 type ProvisioningGrants struct {
 	resource authz.Resource
 	lists    []grantList
+	// person is the person issuer of the settings, and replaces the value of ReplacesSetting, which the job compares with
+	// the person issuer row before it writes (ST-SUP-RP14-LC18). person is empty when the deployment gives no issuer:
+	// then each person of a list has one of their own, and there is nothing to compare. component is the auth provider.
+	person, replaces, component string
 }
 
 // grantList is the exact list of the persons of one relation of the service-level resource.
@@ -76,7 +82,8 @@ type grantList struct {
 // declaration does not name, a list of operators that is not a list of persons, and everyone when the schema admits no
 // wildcard on the relation. A person with no issuer gets the issuer of the service: the one that the declaration
 // states, or IssuerSetting. A person of that issuer gets the person issuer, as the verifier gives it to the caller, so
-// it also refuses a known-as issuer that ReadSettings refuses (ST-SUP-RP13-LC25). Each refusal is a *SettingError that names the setting and no person.
+// it also refuses a known-as issuer that ReadSettings refuses (ST-SUP-RP13-LC25), and an issuer that differs from the
+// declared one. Each refusal is a *SettingError that names the setting and no person.
 func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error) {
 	p := parts.Provisioning
 	if p == nil {
@@ -126,7 +133,32 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error
 		}
 		grants.lists = append(grants.lists, wanted)
 	}
+	if len(grants.lists) > 0 && (stated.Issuer != "" || os.Getenv(IssuerSetting) != "") {
+		issuer, err := declared(IssuerSetting, stated.Issuer)
+		if err != nil {
+			return ProvisioningGrants{}, ofComponent(err, stated)
+		}
+		known, err := readKnownAs(stated, issuer)
+		if err != nil {
+			return ProvisioningGrants{}, ofComponent(err, stated)
+		}
+		if grants.person, err = authn.PersonIssuer(issuer, known); err != nil {
+			return ProvisioningGrants{}, err
+		}
+		grants.replaces, grants.component = os.Getenv(ReplacesSetting), stated.Component
+	}
 	return grants, nil
+}
+
+// checkIssuer refuses the job when the database holds the persons of another person issuer than the one of the settings
+// and ReplacesSetting does not name it, as the start of a pod does (ST-SUP-RP14-LC18). It reads the row and writes
+// nothing.
+func (g ProvisioningGrants) checkIssuer(ctx context.Context, conn *sql.Conn, schema string) error {
+	err := tenant.CheckPersonIssuer(ctx, conn, schema, g.person, g.replaces)
+	if errors.Is(err, tenant.ErrPersonIssuer) {
+		return changedIssuer(g.component)
+	}
+	return err
 }
 
 // noRelation is the refusal of a list for which the declaration names no relation.

@@ -614,10 +614,13 @@ stops at that pod, and the pods before go on. There are three answers:
 
 When the deployment
 [names the operators or the openers](#name-the-operators-of-a-service-in-its-deployment),
-the migration job ran before that pod and gave their grants to the IDs of the
-new issuer. So the operators can have no access until the next run of the job.
-Set the issuer back or state it, and run the job again: it gives the grants to
-the right IDs.
+the migration job makes the same check, so the deploy stops before the first
+new pod. The job stops at the stage `migrate.person_issuer`, before its first
+write: the schema, the database and each grant stay as they are, and the pods
+before go on. The failure record names `stego_authn_issuer`. Give one of the
+three answers above, and run the job again. A job without such a list has no
+grant to move, so there the pod is the first to refuse. The first job on an
+empty database, and a job before the first start of a pod, are not stopped.
 
 ### The ID of a person after a move
 

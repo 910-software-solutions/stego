@@ -70,7 +70,7 @@ func PersonIssuerMigration(schema, runtimeRole string) (string, error) {
 	return strings.ReplaceAll(text, runtimeRolePlaceholder, quotedRole), nil
 }
 
-// ErrPersonIssuer is the error of HoldPersonIssuer on a database whose row holds another person issuer: the persons
+// ErrPersonIssuer is the error of HoldPersonIssuer and of CheckPersonIssuer on a database whose row holds another person issuer: the persons
 // of its grants, tenants and audit rows have the IDs of that one.
 var ErrPersonIssuer = errors.New("tenant: the database holds the persons of another issuer")
 
@@ -113,6 +113,35 @@ func HoldPersonIssuer(ctx context.Context, db *sql.DB, schema, issuer, replaces 
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("tenant: hold the person issuer: %w", err)
+	}
+	return nil
+}
+
+// CheckPersonIssuer reads the person issuer row of schema for the migration job, on its connection as the owner role,
+// and writes nothing (ST-SUP-RP14-LC18). It returns ErrPersonIssuer when the row holds another issuer than issuer and
+// replaces is not that value. A database with no table or no row passes, because no start has given its issuer to it
+// yet: a first install, or the first job of a release that has the table. No error holds an issuer.
+func CheckPersonIssuer(ctx context.Context, conn *sql.Conn, schema, issuer, replaces string) error {
+	if conn == nil {
+		return errors.New("tenant: no database")
+	}
+	if issuer == "" {
+		return errors.New("tenant: no person issuer")
+	}
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return err
+	}
+	var held string
+	err = conn.QueryRowContext(ctx, "SELECT issuer FROM "+quotedSchema+"."+PersonIssuerTable+" WHERE only_row").Scan(&held)
+	var state interface{ SQLState() string }
+	switch {
+	case errors.Is(err, sql.ErrNoRows), errors.As(err, &state) && state.SQLState() == "42P01":
+		return nil
+	case err != nil:
+		return fmt.Errorf("tenant: read the person issuer: %w", err)
+	case held != issuer && held != replaces:
+		return ErrPersonIssuer
 	}
 	return nil
 }
