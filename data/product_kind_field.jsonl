@@ -1,22 +1,22 @@
 {"kind":"cli_command","position":1,"name":"usage","type":"text","required":true,"description":"The invocation with its flags and arguments, such as assure gate change --commit <sha> --base <sha>."}
-{"kind":"shared_generator_library","position":2,"name":"description","type":"text","required":true,"description":"What in the file the generators or the assembler use, and which contracts it keeps, by name."}
-{"kind":"shared_generator_library","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root."}
-{"kind":"shared_generator_library","position":2,"name":"description","type":"text","required":true,"description":"What in the file the generators or the assembler use, and which contracts it keeps, by name."}
-{"kind":"shared_generator_library","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root."}
-{"kind":"shared_generator_library","position":2,"name":"description","type":"text","required":true,"description":"What in the file the generators or the assembler use, and which contracts it keeps, by name."}
-{"kind":"output_contract","position":1,"name":"statement","type":"text","required":true,"description":"The contract, stated with MUST, MUST NOT, SHOULD or MAY, in one sentence."}
-{"kind":"output_contract","position":4,"name":"group_name","type":"text","required":false,"description":"A short heading the contract is shown under among its siblings, such as Transport or Audit."}
-{"kind":"shared_generator_library","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root."}
-{"kind":"output_contract_test","position":3,"name":"when","type":"text","required":false,"description":"What the test does."}
-{"kind":"output_contract_test","position":4,"name":"then","type":"text","required":false,"description":"What the test expects."}
-{"kind":"output_contract_test","position":5,"name":"notes","type":"text","required":false,"description":"Anything a reader needs, such as a gate the test needs to run."}
-{"kind":"shared_generator_library","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root."}
-{"kind":"shared_generator_library","position":2,"name":"description","type":"text","required":true,"description":"What in the file the generators or the assembler use, and which contracts it keeps, by name."}
+{"kind":"cli_command","position":2,"name":"description","type":"text","required":true,"description":"Its flags and its output in brief."}
+{"kind":"cli_handler","position":1,"name":"file","type":"text","required":true,"description":"The file that parses it, from the product root."}
+{"kind":"cli_handler","position":2,"name":"description","type":"text","required":true,"description":"What in the file parses which invocations."}
+{"kind":"generator","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root."}
+{"kind":"generator","position":2,"name":"description","type":"text","required":true,"description":"What in the file implements which contracts, by name."}
+{"kind":"library_contract","position":1,"name":"statement","type":"text","required":true,"description":"The promise, in one sentence with MUST, MUST NOT, SHOULD or MAY."}
+{"kind":"library_contract","position":2,"name":"group_name","type":"text","required":false,"description":"A short heading it is shown under among its siblings."}
+{"kind":"library_contract_test","position":1,"name":"file","type":"text","required":false,"description":"The test file, from the product root, once it exists; it names the test ID in a test or subtest name. Empty while the test is still the emitted code's test, named in notes."}
+{"kind":"library_contract_test","position":2,"name":"when","type":"text","required":false,"description":"What the test does."}
+{"kind":"library_contract_test","position":3,"name":"then","type":"text","required":false,"description":"What the test expects."}
+{"kind":"library_contract_test","position":4,"name":"notes","type":"text","required":false,"description":"Anything a reader needs, such as which test function still needs the ID."}
+{"kind":"library_file","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root; it may not exist yet."}
+{"kind":"library_file","position":2,"name":"description","type":"text","required":true,"description":"What in the file keeps which contracts, by name."}
 {"kind":"output_contract","position":1,"name":"statement","type":"text","required":true,"description":"The contract, stated with MUST, MUST NOT, SHOULD or MAY, in one sentence."}
 {"kind":"output_contract","position":2,"name":"introduced_in","type":"text","required":false,"description":"The component version that introduced the contract."}
 {"kind":"output_contract","position":3,"name":"spec_doc","type":"text","required":false,"description":"The document in specs/ that recorded the contract before it became data."}
 {"kind":"output_contract","position":4,"name":"group_name","type":"text","required":false,"description":"A short heading the contract is shown under among its siblings, such as Transport or Audit."}
-{"kind":"shared_generator_library","position":1,"name":"file","type":"text","required":true,"description":"The file, from the product root."}
+{"kind":"output_contract_test","position":1,"name":"file","type":"text","required":false,"description":"The test file, from the product root, once it exists. It names the test ID at the start of a test name. Empty while the test is not automated yet; notes then name the level and the planned file."}
 {"kind":"output_contract_test","position":2,"name":"given","type":"text","required":false,"description":"The state the test starts from."}
 {"kind":"output_contract_test","position":3,"name":"when","type":"text","required":false,"description":"What the test does."}
 {"kind":"output_contract_test","position":4,"name":"then","type":"text","required":false,"description":"What the test expects."}

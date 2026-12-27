@@ -62,8 +62,8 @@
 {"id":"ST-DECL-UC05-FL-S01","title":"The author writes the tenancy and audit settings, marks each entity owned, shared or system, and marks each sensitive field pii or secret","flow_id":"ST-DECL-UC05-FL","path":"main","position":1}
 {"id":"ST-DECL-UC05-FL-S02","title":"The author asks STEGO to check the declaration, and STEGO accepts it with the defaults it filled in","flow_id":"ST-DECL-UC05-FL","path":"main","position":2}
 {"id":"ST-DECL-UC05-FL-S03","title":"A declaration that says tenancy kind single or audit off and gives no reason is refused, naming the setting","flow_id":"ST-DECL-UC05-FL","path":"refused","position":1}
-{"id":"ST-DECL-UC05-FL-S05","title":"A controller that declares tenants none is refused, naming the controller","flow_id":"ST-DECL-UC05-FL","path":"refused","position":3}
-{"id":"ST-DECL-UC05-FL-S06","title":"A collection over a system entity is refused, naming the collection and the entity","flow_id":"ST-DECL-UC05-FL","path":"refused","position":4}
+{"id":"ST-DECL-UC05-FL-S05","title":"A controller that declares tenants none is refused, naming the controller","flow_id":"ST-DECL-UC05-FL","path":"refused","position":2}
+{"id":"ST-DECL-UC05-FL-S06","title":"A collection over a system entity is refused, naming the collection and the entity","flow_id":"ST-DECL-UC05-FL","path":"refused","position":3}
 {"id":"ST-DECL-UC06-FL-S01","title":"The author names the provider, the schema path and the subject mapping, and gives each protected entity its resource type, permissions and relationships","flow_id":"ST-DECL-UC06-FL","path":"main","position":1}
 {"id":"ST-DECL-UC06-FL-S02","title":"The author lists on each slot binding the relations its fills may write, as resource_type#relation","flow_id":"ST-DECL-UC06-FL","path":"main","position":2}
 {"id":"ST-DECL-UC06-FL-S03","title":"The author asks STEGO to check the declaration; STEGO compiles the schema and accepts the declaration","flow_id":"ST-DECL-UC06-FL","path":"main","position":3}
