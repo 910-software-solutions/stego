@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,15 +21,15 @@ import (
 type tenantKey struct{}
 type personKey struct{}
 
-// tenantServer runs a transport whose calls and streams of the tenant busy stay until free ends. The token of a call is
-// <tenant>/<person>. entered counts the calls and streams of busy that reached their handler.
+// tenantServer runs a transport whose calls and streams of a busy tenant stay until free ends. The token of a call is
+// <tenant>/<person>, and a tenant whose name begins with busy is busy. entered counts the calls and streams of busy tenants that reached their handler.
 func tenantServer(t *testing.T, roots *x509.CertPool, shared bool) (dial func() *grpc.ClientConn, entered *atomic.Int64, free context.CancelFunc) {
 	t.Helper()
 	t.Setenv("STEGO_GRPC_ADDR", "127.0.0.1:0")
 	held, free := context.WithCancel(context.Background())
 	entered = &atomic.Int64{}
 	stay := func(ctx context.Context) {
-		if ctx.Value(tenantKey{}) == "busy" {
+		if tenant, _ := ctx.Value(tenantKey{}).(string); strings.HasPrefix(tenant, "busy") {
 			entered.Add(1)
 			<-held.Done()
 		}
@@ -100,11 +101,12 @@ func TestTenantsShareTheTransport(t *testing.T) {
 		_ = s.CloseSend()
 		return s.RecvMsg(&emptypb.Empty{})
 	}
-	// busy sends n calls of the tenant busy at one time, over connections of 32 calls, as persons of 4 calls each. It
+	// busy sends n calls of a busy tenant at one time, over connections of 32 calls, as persons of 4 calls each. It
 	// gives how many reached the handler and how many were refused, once each of them did one of the two.
-	busy := func(t *testing.T, dial func() *grpc.ClientConn, entered *atomic.Int64, n int, send func(*grpc.ClientConn, string) error) (int, int, *sync.WaitGroup) {
+	busy := func(t *testing.T, dial func() *grpc.ClientConn, entered *atomic.Int64, tenant string, n int, send func(*grpc.ClientConn, string) error) (int, int, *sync.WaitGroup) {
 		t.Helper()
 		var refused atomic.Int64
+		before := entered.Load()
 		var wg sync.WaitGroup
 		var c *grpc.ClientConn
 		for i := range n {
@@ -113,7 +115,7 @@ func TestTenantsShareTheTransport(t *testing.T) {
 			}
 			conn := c
 			wg.Go(func() {
-				if err := send(conn, "busy/p"+string(rune('A'+i/4))); err != nil {
+				if err := send(conn, tenant+"/p"+string(rune('A'+i/4))); err != nil {
 					if status.Code(err) != codes.ResourceExhausted {
 						t.Errorf("a call of the busy tenant gave %v", err)
 					}
@@ -121,12 +123,12 @@ func TestTenantsShareTheTransport(t *testing.T) {
 				}
 			})
 		}
-		for deadline := time.Now().Add(8 * time.Second); entered.Load()+refused.Load() < int64(n); time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(8 * time.Second); entered.Load()-before+refused.Load() < int64(n); time.Sleep(time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Fatalf("%d calls reached the handler and %d were refused, want %d in all", entered.Load(), refused.Load(), n)
+				t.Fatalf("%d calls reached the handler and %d were refused, want %d in all", entered.Load()-before, refused.Load(), n)
 			}
 		}
-		return int(entered.Load()), int(refused.Load()), &wg
+		return int(entered.Load() - before), int(refused.Load()), &wg
 	}
 	for _, c := range []struct {
 		id, what string
@@ -139,7 +141,7 @@ func TestTenantsShareTheTransport(t *testing.T) {
 		t.Run(c.id, func(t *testing.T) {
 			dial, entered, free := tenantServer(t, roots, true)
 			quiet := dial()
-			held, refused, done := busy(t, dial, entered, c.n, c.send)
+			held, refused, done := busy(t, dial, entered, "busy", c.n, c.send)
 			defer func() { free(); done.Wait() }()
 			if held != c.most || refused != c.n-c.most {
 				t.Errorf("the busy tenant holds %d %s and %d were refused, want %d and %d", held, c.what, refused, c.most, c.n-c.most)
@@ -157,9 +159,32 @@ func TestTenantsShareTheTransport(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ST-SUP-RC07-OC22-T06 Three tenants with a stream in each place they can get leave places for the streams of the tenants after them", func(t *testing.T) {
+		dial, entered, free := tenantServer(t, roots, true)
+		var done []*sync.WaitGroup
+		defer func() {
+			free()
+			for _, d := range done {
+				d.Wait()
+			}
+		}()
+		for i, want := range []int{24, 4, 1} {
+			held, _, d := busy(t, dial, entered, fmt.Sprint("busy", i), 32, watch)
+			done = append(done, d)
+			if held != want {
+				t.Errorf("tenant %d holds %d streams, want %d", i, held, want)
+			}
+		}
+		c := dial()
+		for i := range 20 {
+			if err := watch(c, fmt.Sprintf("quiet%d/one", i)); err != nil {
+				t.Fatalf("a stream of the quiet tenant %d gave %v", i, err)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC07-OC22-T03 With no tenant function, as in a service of one tenant, each place serves the one tenant", func(t *testing.T) {
 		dial, entered, free := tenantServer(t, roots, false)
-		held, refused, done := busy(t, dial, entered, 128, get)
+		held, refused, done := busy(t, dial, entered, "busy", 128, get)
 		if held != 128 || refused != 0 {
 			t.Errorf("the one tenant holds %d calls and %d were refused, want 128 and none", held, refused)
 		}

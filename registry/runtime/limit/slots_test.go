@@ -3,6 +3,7 @@ package limit
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -20,11 +21,74 @@ func TestSlots(t *testing.T) {
 		}
 	}
 	t.Run("ST-SUP-RP32-LC04-T01 One tenant holds at most three quarters of the slots, and each later tenant still gets one", func(t *testing.T) {
-		for _, c := range []struct{ slots, first, second, third int }{{128, 96, 24, 6}, {32, 24, 6, 2}, {16, 12, 3, 1}} {
+		for _, c := range []struct{ slots, first, second, third int }{{128, 96, 14, 4}, {32, 24, 4, 1}, {16, 12, 2, 1}} {
 			s := NewSlots(c.slots)
 			first, second, third := fill(s, "a"), fill(s, "b"), fill(s, "c")
 			if len(first) != c.first || len(second) != c.second || len(third) != c.third {
 				t.Errorf("of %d slots, three busy tenants hold %d, %d and %d, want %d, %d and %d", c.slots, len(first), len(second), len(third), c.first, c.second, c.third)
+			}
+		}
+	})
+	t.Run("ST-SUP-RP32-LC04-T04 Tenants whose work stays leave places for the tenants that come after them", func(t *testing.T) {
+		for _, c := range []struct {
+			slots, tenants int
+			first          []int
+		}{{128, 11, []int{96, 14, 4, 3}}, {32, 6, []int{24, 4, 1, 1}}, {16, 4, []int{12, 2, 1, 1}}} {
+			s, tenants := NewSlots(c.slots), 0
+			var got []int
+			for ; ; tenants++ {
+				n := len(fill(s, fmt.Sprint("t", tenants)))
+				if n == 0 {
+					break
+				}
+				got = append(got, n)
+			}
+			if tenants != c.tenants || !slices.Equal(got[:min(4, len(got))], c.first) {
+				t.Errorf("of %d slots, %d tenants one after the other hold %v, want %d tenants that begin with %v", c.slots, tenants, got, c.tenants, c.first)
+			}
+		}
+	})
+	t.Run("ST-SUP-RP32-LC04-T05 As more tenants are busy each one gets about an equal part, and one that asks ten times as often gets no more than twice it", func(t *testing.T) {
+		for _, n := range []int{2, 4, 8, 16} {
+			// In the rest each busy tenant holds six times the slots that are free over the last eighth: x, with 112 = 6nx + x.
+			part := 6 * 112 / (6*n + 1)
+			s, r := NewSlots(128), rand.New(rand.NewPCG(1, 2))
+			held, sum, rounds := make([][]func(), n), make([]int, n), 4_000
+			for round := range 2 * rounds {
+				// One place ends, of a tenant by its part of them, and then each tenant asks, the first one ten times and before
+				// the others.
+				if i := r.IntN(128); true {
+					for tenant := range held {
+						if i < len(held[tenant]) {
+							held[tenant][i]()
+							held[tenant] = slices.Delete(held[tenant], i, i+1)
+							break
+						}
+						i -= len(held[tenant])
+					}
+				}
+				for ask := range 10 + n - 1 {
+					tenant := max(0, ask-9)
+					if give, ok := s.Take(fmt.Sprint("t", tenant)); ok {
+						held[tenant] = append(held[tenant], give)
+					}
+				}
+				if give, ok := s.Take("quiet"); !ok {
+					t.Fatalf("beside %d busy tenants, a tenant that holds nothing got no slot", n)
+				} else {
+					give()
+				}
+				if round >= rounds {
+					for tenant := range held {
+						sum[tenant] += len(held[tenant])
+					}
+				}
+			}
+			for tenant := range sum {
+				// The rule counts whole slots, so with many tenants the part is less exact.
+				if mean := sum[tenant] / rounds; mean < part/2 || mean > 2*part {
+					t.Errorf("of %d busy tenants, tenant %d holds %d slots in the mean, want about %d", n, tenant, mean, part)
+				}
 			}
 		}
 	})
