@@ -18,7 +18,8 @@ type BaseWarning struct {
 	Entity  string `json:"entity"`
 	Field   string `json:"field"`
 	Message string `json:"message"`
-	// Stores is each store that can still hold an old value of the field, with how long it does.
+	// Stores is each store that can still hold an old value of the field, with how long it does. It is empty for
+	// a warning that is not about old values.
 	Stores []OldCopy `json:"stores"`
 }
 

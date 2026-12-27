@@ -2,6 +2,7 @@ package declaration
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/types"
@@ -37,6 +38,9 @@ func validateAuthorizationCoverage(service *types.ServiceDeclaration) []Validati
 			if operation.OfTree() {
 				continue // The permission of read decides it, and validateTreeCollections checks that (ST-DECL-INV118).
 			}
+			if operation.OfMarks() {
+				continue // It is never public: validateMarks and validateMarkCollections check it (ST-DECL-INV128).
+			}
 			place := fmt.Sprintf("entities[%d].permissions.%s", ei, operation)
 			permission, named := entity.Permissions[operation]
 			switch {
@@ -56,7 +60,10 @@ func validateAuthorizationCoverage(service *types.ServiceDeclaration) []Validati
 // collection reads an entity with no resource type or allows an operation that names neither a permission nor
 // public with a reason.
 func operationUnprotected(service *types.ServiceDeclaration) bool {
-	return len(validateAuthorizationCoverage(service)) > 0
+	return len(validateAuthorizationCoverage(service)) > 0 || service.Authorization != nil && slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
+		_, e := entityIndex(service.Entities, c.Entity)
+		return e != nil && slices.ContainsFunc(c.Operations, func(op types.Operation) bool { return op.OfMarks() && unprotected(*e, op.DecidedBy()) })
+	})
 }
 
 // entityIndex gives the index and the entity of the name, or nil.

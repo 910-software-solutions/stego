@@ -25,7 +25,8 @@ var tokenClaimPath = regexp.MustCompile(`^[A-Za-z0-9_:/-]+(\.[A-Za-z0-9_:/-]+)*$
 var requestParts = []string{"header", "headers", "body", "request", "query", "path", "cookie"}
 
 // writeOperations are the collection operations that write the entity.
-var writeOperations = map[types.Operation]bool{types.OpCreate: true, types.OpUpdate: true, types.OpDelete: true, types.OpUpsert: true, types.OpPatch: true}
+var writeOperations = map[types.Operation]bool{types.OpCreate: true, types.OpUpdate: true, types.OpDelete: true, types.OpUpsert: true, types.OpPatch: true,
+	types.OpTrash: true, types.OpRestore: true, types.OpArchive: true, types.OpUnarchive: true}
 
 // TenantFromClientField is satisfied by a declaration whose tenancy claim has a first name that is a request part,
 // in any letter case (ST-DECL-SP02).

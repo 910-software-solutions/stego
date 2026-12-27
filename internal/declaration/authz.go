@@ -1210,7 +1210,8 @@ func (g *reachGraph) run() map[string]bool {
 // scopedOperations are the operations of a scoped collection that decide a permission on the row and only check that
 // its ancestors exist. The operation shared is not among them: it lists the rows that the caller holds itself, whatever
 // the caller may read above them (ST-DECL-INV118).
-var scopedOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpChildren, types.OpPath, types.OpSize}
+var scopedOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpChildren, types.OpPath, types.OpSize,
+	types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive}
 
 // ScopedAccessWarnings gives one warning for each permission that a read, an update, a patch or a delete of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the

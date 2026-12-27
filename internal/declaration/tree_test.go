@@ -356,7 +356,7 @@ func TestTreeCollections(t *testing.T) {
 			if operationMethods[op] == "" {
 				t.Errorf("the operation %s has no method", op)
 			}
-			if !op.OfTree() && op.DecidedBy() != op {
+			if !op.OfTree() && op != types.OpListTrash && op != types.OpListArchive && op.DecidedBy() != op {
 				t.Errorf("the operation %s is decided by %s", op, op.DecidedBy())
 			}
 		}
