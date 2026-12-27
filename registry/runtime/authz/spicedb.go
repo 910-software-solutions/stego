@@ -290,13 +290,13 @@ func (s *SpiceDB) inForce(ctx context.Context, check EvaluationRequest, resource
 	return allowed, token, nil
 }
 
-// Grants returns one page of a read of direct grants with ReadRelationships (ST-SUP-RP06-LC28). The filter names the
-// resource type, the start of the resource ID, the relation, and the subject with no subject relation, so a
-// relationship of a group that holds the subject is no result; a relationship with a caveat holds only in a context,
-// which the request does not have, so it is no result either. The page token is that of Search: the
-// after_result_cursor with the consistency of the first page. SpiceDB reads a later page at the revision of the first
-// one, so the results of a later page are filtered with one CheckBulkPermissions call for the relation at the
-// request's consistency, and a grant that was removed since is no result.
+// Grants returns one page of a read of direct grants with ReadRelationships, at most request.Page.Limit and at most
+// MaxGrantPage (ST-SUP-RP06-LC28). The filter names the resource type, the start of the resource ID, the relation, and
+// the subject with no subject relation, so a relationship of a group that holds the subject is no result; a
+// relationship with a caveat holds only in a context, which the request does not have, so it is no result either. The
+// page token is that of Search: the after_result_cursor with the consistency of the first page. SpiceDB reads a later
+// page at the revision of the first one, so the results of a later page are filtered with one CheckBulkPermissions call
+// for the relation at the request's consistency, and a grant that was removed since is no result.
 func (s *SpiceDB) Grants(ctx context.Context, request GrantRequest) (GrantResult, error) {
 	if request.ResourceType == "" || request.ResourceIDPrefix == "" || request.Relation == "" || request.Page.Limit <= 0 {
 		return GrantResult{}, Refused(errors.New("authz: a read of grants must name one resource type, one prefix, one relation and a limit"))
@@ -321,7 +321,9 @@ func (s *SpiceDB) Grants(ctx context.Context, request GrantRequest) (GrantResult
 			OptionalSubjectFilter: &v1.SubjectFilter{SubjectType: request.Subject.Type, OptionalSubjectId: request.Subject.ID,
 				OptionalRelation: &v1.SubjectFilter_RelationFilter{}},
 		},
-		OptionalLimit: uint32(request.Page.Limit),
+		// SpiceDB binds the limit of a call into its cursors and refuses a cursor with another limit, but the limit of a
+		// page can change during one read. So each call sends the same limit, and the stream ends with the page.
+		OptionalLimit: MaxGrantPage,
 	}
 	if later {
 		read.OptionalCursor = &v1.Cursor{Token: cursor}
@@ -334,8 +336,8 @@ func (s *SpiceDB) Grants(ctx context.Context, request GrantRequest) (GrantResult
 	}
 	var result GrantResult
 	var last string
-	found := 0
-	for {
+	found, wanted := 0, min(request.Page.Limit, MaxGrantPage)
+	for found < wanted {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			break
@@ -355,7 +357,7 @@ func (s *SpiceDB) Grants(ctx context.Context, request GrantRequest) (GrantResult
 		result.Resources = append(result.Resources, Resource{Type: object.GetObjectType(), ID: object.GetObjectId()})
 	}
 	// A full page may have more after it; a short page is the end.
-	if found == request.Page.Limit && last != "" {
+	if found == wanted && last != "" {
 		result.Next = NewPageToken(spiceDBName, last, readConsistency)
 	}
 	if later && len(result.Resources) > 0 {

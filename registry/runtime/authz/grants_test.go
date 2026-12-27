@@ -127,6 +127,39 @@ func TestGrants(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP06-LC28-T06 The limit of a page can change during a read of the grants, and each row comes once", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		var tuples []Tuple
+		var want []string
+		for i := range 9 {
+			key := fmt.Sprintf("d%d", i)
+			want = append(want, key)
+			tuples = append(tuples, grant(doc(key), "viewer", alice.Subject()), grant(docIn("t2", key), "viewer", alice.Subject()))
+		}
+		if _, err := db.provider.Touch(ctx, tuples, nil); err != nil {
+			t.Fatal(err)
+		}
+		handle := bindUnit(t, newUnitRuntime(t, db.provider), nil, alice)
+		for _, limits := range [][]int{{1}, {9}, {2, 1, 5, 3}, {4, MaxGrantPage}} {
+			var got []string
+			var token PageToken
+			for n := 0; n == 0 || !token.IsZero(); n++ {
+				limit := limits[min(n, len(limits)-1)]
+				page, err := handle.Grants(ctx, "document", "viewer", Page{Token: token, Limit: limit})
+				if err != nil {
+					t.Fatalf("the limits %v: page %d with the limit %d: %v", limits, n+1, limit, err)
+				}
+				if len(page.Keys) > limit || len(page.Keys) < limit && !page.Next.IsZero() {
+					t.Fatalf("the limits %v: page %d holds %v with a next page %t, want %d keys before the end", limits, n+1, page.Keys, !page.Next.IsZero(), limit)
+				}
+				got, token = append(got, page.Keys...), page.Next
+			}
+			if slices.Sort(got); !slices.Equal(got, want) {
+				t.Errorf("the limits %v: the pages hold %v, want each of %v once", limits, got, want)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP06-LC28-T03 A provider that reads no grants gives ErrNoSearch, and a request that is not complete does not reach a provider", func(t *testing.T) {
 		if _, err := bindUnit(t, newUnitRuntime(t, &recorder{}), nil, alice).Grants(ctx, "document", "viewer", Page{}); !errors.Is(err, ErrNoSearch) {
 			t.Errorf("a provider with no Grants gave %v, want ErrNoSearch", err)
