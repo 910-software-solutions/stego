@@ -456,7 +456,7 @@ func TestCompat(t *testing.T) {
 			}
 		}
 		// The remedy of each fault is taken, and each run names what the new names show.
-		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title", "name: token", "name: api_token, id: token", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
+		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title, old_names: [{name: title, last_version: 1}]", "name: token", "name: api_token, id: token, old_names: [{name: token, last_version: 1}]", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
 		for _, command := range []string{"compat", "plan"} {
 			stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
 			for _, want := range []string{"renamed: Note.heading has the id title", "renamed: Note.api_token has the id token", "renamed: Label has the id Tag"} {
@@ -561,9 +561,9 @@ func TestCompat(t *testing.T) {
 	})
 	t.Run("ST-GEN-UC14-FL-T A new name with no id is refused against the base, and the same name with its id is accepted", func(t *testing.T) {
 		t.Parallel()
-		s := newHiddenNotes(t)
+		s := newSmallService(t)
 		commit := git(t, s.service, "rev-parse", "HEAD")
-		s.write(t, "service.yaml", hiddenNotes(noteFields(renamedTitle)))
+		s.write(t, "service.yaml", noteFields(renamedTitle))
 		output, code := s.compat(t, "--base", "HEAD")
 		if code != 1 {
 			t.Fatalf("undeclared rename: exit %d, want 1:\n%s", code, output)
@@ -573,7 +573,7 @@ func TestCompat(t *testing.T) {
 				t.Errorf("undeclared rename: the output does not name %q:\n%s", want, output)
 			}
 		}
-		s.write(t, "service.yaml", hiddenNotes(noteFields("[{name: heading, id: title, type: string}]")))
+		s.write(t, "service.yaml", noteFields("[{name: heading, id: title, old_names: [{name: title, last_version: 1}], type: string}]"))
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 0 || !strings.Contains(output, commit) {
 			t.Errorf("a new name with its id: exit %d, want 0 and the commit %s:\n%s", code, commit, output)
@@ -582,12 +582,12 @@ func TestCompat(t *testing.T) {
 		if err := os.MkdirAll(fresh, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, fresh, "service.yaml", hiddenNotes(smallServiceDeclaration), 0o644)
+		writeFile(t, fresh, "service.yaml", smallServiceDeclaration, 0o644)
 		git(t, fresh, "init", "-q")
 		git(t, fresh, "add", "-A")
 		git(t, fresh, "commit", "-q", "-m", "first release, no record")
 		freshCommit := git(t, fresh, "rev-parse", "HEAD")
-		writeFile(t, fresh, "service.yaml", hiddenNotes(noteFields(renamedTitle)), 0o644)
+		writeFile(t, fresh, "service.yaml", noteFields(renamedTitle), 0o644)
 		s.service = fresh
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 0 || !strings.Contains(output, freshCommit) {

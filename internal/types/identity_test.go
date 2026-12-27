@@ -138,6 +138,7 @@ var declarationKeys = map[string]string{
 	"ListTerm.op":                                  "none",
 	"ListTerm.param":                               "none",
 	"ListTerm.value":                               "none",
+	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Money.currency":                               "none",
 	"Observation.counts":                           "none",
 	"Observation.emitted_by":                       "none", // commands, queries, workers and slot bindings
@@ -323,7 +324,7 @@ entities:
     fields:
       - {name: new_buyer, id: old_buyer, type: ref, to: NewCustomer}
       - {name: new_group, id: old_group, type: string}
-      - {name: new_total, id: old_total, type: int64}
+      - {name: new_total, id: old_total, type: int64, old_names: [{name: total_before, last_version: 1}]}
       - {name: new_state, id: old_state, type: string}
       - {name: new_start, id: old_start, type: timestamp}
       - {name: new_end, id: old_end, type: timestamp}
@@ -456,7 +457,7 @@ func testDeclarationIsWrittenBackByItsNames(t *testing.T) {
 		t.Errorf("the entities or the collections changed on the way:\n%s", data)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(strings.ToLower(line), "old") && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
+		if strings.Contains(strings.ToLower(line), "old") && strings.TrimSpace(line) != "old_names:" && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
 			t.Errorf("the line %q holds an ID outside an id", line)
 		}
 	}

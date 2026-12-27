@@ -104,3 +104,38 @@ func TestPermanentIDFaults(t *testing.T) {
 		}
 	})
 }
+
+func TestOldNameFaults(t *testing.T) {
+	t.Parallel()
+	faults := func(t *testing.T, names string) []ValidationError {
+		t.Helper()
+		text := strings.Replace(identityDeclaration, "{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: ["+names+"],", 1)
+		text = strings.Replace(text, "language: go\n", "language: go\nbase_path: /api/shop/v2\n", 1)
+		var service types.ServiceDeclaration
+		if err := yaml.Unmarshal([]byte(text), &service); err != nil {
+			t.Fatal(err)
+		}
+		return validateOldNames(&service)
+	}
+	t.Run("ST-SUP-RC20-OC73-T04 An old name of a field up to a major version of the API is accepted", func(t *testing.T) {
+		if got := faults(t, "{name: last_name, last_version: 2}, {name: family, last_version: 1}"); len(got) != 0 {
+			t.Errorf("want no fault, got %+v", got)
+		}
+	})
+	t.Run("ST-SUP-RC20-OC73-T04 An old name that stands for two fields, has a wrong form or names no major version so far is refused", func(t *testing.T) {
+		for _, c := range []struct{ name, names, says string }{
+			{"the name of another field", "{name: city, last_version: 2}", "the API would show city for the field surname and for the field city"},
+			{"the present name", "{name: surname, last_version: 2}", "the API would show surname"},
+			{"one name twice", "{name: last_name, last_version: 2}, {name: last_name, last_version: 2}", "the API would show last_name"},
+			{"a wrong form", "{name: LastName, last_version: 2}", "does not match"},
+			{"no version", "{name: last_name}", "has the last version 0"},
+			{"a version that is not there yet", "{name: last_name, last_version: 3}", "from 1 to 2, the version of the base path"},
+			{"a member of each entity", "{name: kind, last_version: 2}", "a member kind of its own"},
+		} {
+			got := faults(t, c.names)
+			if len(got) != 1 || !strings.Contains(got[0].Message, c.says) {
+				t.Errorf("%s: want one fault that says %q, got %+v", c.name, c.says, got)
+			}
+		}
+	})
+}

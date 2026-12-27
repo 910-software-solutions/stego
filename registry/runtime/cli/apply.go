@@ -386,6 +386,17 @@ func prepareApply(app Application, documents []map[string]json.RawMessage) ([]ap
 			}
 			body[key] = value
 		}
+		seenOld := map[string]bool{}
+		for _, set := range [][]Field{r.CreateFields, r.PatchFields} {
+			for _, f := range set {
+				if !seenOld[f.Key] {
+					seenOld[f.Key] = true
+					if err := presentNames([]Field{f}, body); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 		// Check the union now. After lookup, check the selected operation before any write.
 		for key, value := range body {
 			valid := false

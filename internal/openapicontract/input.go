@@ -101,7 +101,9 @@ func checkDocument(data []byte) error {
 					// (ST-SUP-RC20-OC46), x-stego-opaque a command answer with an opaque protobuf member
 					// (ST-SUP-RC20-OC54), x-output-only a request member that the server sets (ST-SUP-RC20-OC55), and
 					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63).
-					if !documentMarks[key.Value] || value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
+					// x-stego-old-name-of names the member that a deprecated member is an old name of (ST-SUP-RC20-OC73).
+					oldName := key.Value == "x-stego-old-name-of" && value.Tag == "!!str" && len(value.Value) <= 63
+					if value.Kind != yaml.ScalarNode || !oldName && (!documentMarks[key.Value] || value.Tag != "!!bool") {
 						return fmt.Errorf("unsupported OpenAPI extension")
 					}
 					// All body fields are excluded from diagnostics, including sensitive fields.

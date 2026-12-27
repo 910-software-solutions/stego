@@ -18,7 +18,7 @@ func TestRename(t *testing.T) {
 	owner := s.as("u-"+uuid.NewString()[:8], "t-"+uuid.NewString()[:8])
 	s.provisioned(t, owner.tenant.ID())
 	create := func(token, pin string) string {
-		got := s.send(&owner, http.MethodPost, "/orders", "k-"+uuid.NewString(), `{"sku":"v","qty":1,"api_token":"`+token+`","pin":"`+pin+`"}`)
+		got := s.send(&owner, http.MethodPost, "/orders", "k-"+uuid.NewString(), `{"sku":"v-`+uuid.NewString()[:8]+`","qty":1,"api_token":"`+token+`","pin":"`+pin+`"}`)
 		if got.status != http.StatusCreated {
 			t.Fatalf("create: %d %s", got.status, got.body)
 		}
