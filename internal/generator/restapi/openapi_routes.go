@@ -112,6 +112,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			return nil, err
 		}
 	}
+	referred := referredEntities(ctx.Entities)
 	for _, c := range ctx.Commands {
 		verb, routePath, ok := strings.Cut(c.Route, " ")
 		if !ok || verb != "POST" {
@@ -165,6 +166,9 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		}
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
+		if slices.ContainsFunc(c.Writes, func(entity string) bool { return referred[entity] }) {
+			op.Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription}
+		}
 		refusals(op.Responses, c.Refusals)
 		op = withKeptHeader(op)
 		if err := add(ctx.BasePath+routePath, "post", op); err != nil {

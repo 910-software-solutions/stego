@@ -1045,8 +1045,8 @@ func (rt *Runtime) boundQuery(ctx context.Context, b command.Bound, q *query.Que
 
 // answerWrite answers an error of Run and writes the audit row of the denied or failed write in its own short
 // transaction (ST-SUP-RC28-OC03): a slot refusal is the slot's status and outcome denied, a deny is 404, the same
-// answer as a missing row, a refused field value 400 naming the field (ST-SUP-Q118), a conflict 409 and every other
-// error 500. A row that is not there is 404 and outcome
+// answer as a missing row, a refused field value 400 naming the field (ST-SUP-Q118), a conflict 409, a delete of a row that
+// other rows refer to 409 with a code of its own (ST-SUP-RC20-OC72), and every other error 500. A row that is not there is 404 and outcome
 // denied for an operation that decides a permission, as a deny is, so the answer never tells that a row exists or
 // once existed (ST-SUP-RC20-OC37, ST-SUP-RP10-LC31), and 404 not_found otherwise. No error text reaches the answer or
 // the audit row.
@@ -1088,6 +1088,10 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	case http.StatusNotFound:
 		handleError(w, r, missing(kind, req))
 	case http.StatusConflict:
+		if o.Code == command.ErrorCodeInUse {
+			handleError(w, r, InUse(kind))
+			return
+		}
 		if o.Field != "" {
 			// A unique violation names the fields of the key, never a value (ST-SUP-RC20-OC50, ST-SUP-RP10-LC48).
 			handleError(w, r, Conflict("the "+kind+" was not written: another "+kind+" has the same "+o.Field+", which must be unique"))
