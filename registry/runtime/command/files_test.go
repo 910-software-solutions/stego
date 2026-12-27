@@ -355,7 +355,7 @@ func TestFilesOfARow(t *testing.T) {
 }
 
 func TestFilesErased(t *testing.T) {
-	t.Run("ST-SUP-RP10-LC62-T03 A delete in a command and in a worker removes the files with the row, and a store that fails keeps both", func(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC62-T09 A delete in a command and in a worker removes the files with the row, and a store that fails keeps both", func(t *testing.T) {
 		f := newFiler(t, 10, nil)
 		f.add("p1")
 		f.add("p2")
@@ -393,7 +393,7 @@ func TestFilesErased(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP07-LC14-T14 The stored answer of a row with a file and no pii field closes with the row", func(t *testing.T) {
+	t.Run("ST-SUP-RP07-LC14-T15 The stored answer of a row with a file and no pii field closes with the row", func(t *testing.T) {
 		f := newFiler(t, 10, nil)
 		create := func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
 			o, err := repo(t, h, f.orders).Get(ctx, "o1")
