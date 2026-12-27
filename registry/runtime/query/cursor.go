@@ -30,12 +30,14 @@ var errBadSeal = errors.New("query: no cursor key opens the cursor")
 // ErrNoCursorKey is the error of a cursor text with a runtime that has no cursor key.
 var ErrNoCursorKey = errors.New("query: the runtime has no cursor key")
 
-// The parts of the text form of a cursor.
+// The parts of the text form of a cursor. The kind 1 was a search cursor of a runtime whose provider calls had the limit
+// of the page: SpiceDB refuses such a cursor now that each call has one fixed limit, so ParseCursor refuses the kind
+// and the caller starts the list again.
 const (
 	cursorVersion = 3
 	cursorTable   = 0
-	cursorSearch  = 1
 	cursorOrdered = 2
+	cursorSearch  = 3
 
 	consistencyNone    = 0
 	consistencyFresh   = 1

@@ -273,6 +273,33 @@ func TestCursor(t *testing.T) {
 			t.Fatal("a cursor key with no service name was accepted")
 		}
 	})
+
+	t.Run("ST-SUP-RP11-LC15-T02 A search cursor of the runtime before the fixed provider limit is refused", func(t *testing.T) {
+		e := newEnv(t)
+		decision := &fakeDecision{decide: allowAll}
+		rt := e.servedRuntime(t, decision)
+		orders := orderEntity(t, false)
+		q := mustListQuery(t, "list-orders", orders, "view")
+		var fills atomic.Int64
+		h := listOrders(t, rt, q, orders, &fills)
+		// position is the sealed text of a search cursor of the kind given: the provider, its cursor and the fresh
+		// consistency of the first page.
+		position := func(kind byte) string {
+			payload := appendText(appendText([]byte{cursorVersion, kind}, "spicedb"), "page-2")
+			payload = append(payload, consistencyFresh)
+			nonce := make([]byte, rt.cursorAEAD.NonceSize())
+			sealed := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")))
+			return base64.RawURLEncoding.EncodeToString(append([]byte{cursorVersion}, sealed...))
+		}
+		if back, err := rt.ParseCursor(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), position(cursorSearch)); err != nil ||
+			back != (Cursor{page: authz.NewPageToken("spicedb", "page-2", authz.Fresh())}) {
+			t.Fatalf("the search cursor of this runtime came back as %+v, %v", back, err)
+		}
+		wantProblem(t, get(t, h, cursorPath(position(1)), "t1", "user:u-7"), http.StatusBadRequest)
+		if fills.Load() != 0 || len(decision.recorded()) != 0 {
+			t.Fatal("the old search cursor reached the fill or the decision port")
+		}
+	})
 }
 
 func TestServe(t *testing.T) {

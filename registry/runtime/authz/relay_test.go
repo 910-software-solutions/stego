@@ -1396,6 +1396,44 @@ func TestTenantResources(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP06-LC22-T10 A person with grants in two tenants reads each page of a search in one of them", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		bob := mustPerson(t, "bob")
+		var tuples []Tuple
+		var want []string
+		for i := range 9 {
+			key := fmt.Sprintf("o-%d", i)
+			want = append(want, key)
+			for _, tenantID := range []string{"t1", "t2", "t3"} {
+				tuples = append(tuples, Tuple{Resource: order(t, tenantID, key), Relation: "viewer", Subject: bob.Subject()})
+			}
+		}
+		if _, err := db.provider.Touch(ctx, tuples, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, limits := range [][]int{{1}, {2}, {4}, {5}, {8}, {100}, {1, 4, 2, 100}} {
+			handle := bindUnit(t, newUnitRuntime(t, db.provider), nil, bob)
+			var got []string
+			var token PageToken
+			for n := 0; n == 0 || !token.IsZero(); n++ {
+				limit := limits[min(n, len(limits)-1)]
+				page, err := handle.Search(ctx, "view", "order", nil, Page{Token: token, Limit: limit})
+				if err != nil {
+					t.Fatalf("the limits %v: page %d with the limit %d: %v", limits, n+1, limit, err)
+				}
+				if len(page.Keys) > limit || (len(page.Keys) < limit && !page.Next.IsZero()) {
+					t.Fatalf("the limits %v: page %d holds %v with a next page %t, want %d keys before the end", limits, n+1, page.Keys, !page.Next.IsZero(), limit)
+				}
+				got = append(got, page.Keys...)
+				token = page.Next
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("the limits %v: the pages in t1 hold %v, want each of %v once", limits, got, want)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP06-LC22-T03 A resource ID of another tenant, or one without a tenant, is refused before the provider and the outbox", func(t *testing.T) {
 		fake := &recorder{allow: func(EvaluationRequest) bool { return true }}
 		rt := newUnitRuntime(t, fake)
