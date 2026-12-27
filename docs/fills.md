@@ -921,8 +921,9 @@ handle, such as `updated` in the create of a transaction above. The
 decisions are those of the table, on the row of the parent. When the row is
 under another parent than the one given, `GetForUpdate` and `GetForDelete`
 give `command.ErrNotFound`, as for a row that is not there, so a caller does
-not learn that the ID exists. With no parent they give `command.ErrInternal`
-for each ID. An entity with
+not learn that the ID exists. They decide on the given parent before they read
+the row, so a row that is not there takes this decision too. With no parent
+they give `command.ErrInternal` for each ID. An entity with
 no resource type and no reference also has the repository
 `*command.Repository[<Entity>]`, and each of its methods takes no parent: pass
 none.
