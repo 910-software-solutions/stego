@@ -2928,17 +2928,36 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if from2.lock == lockUpdate {
 		return s.breakWith(internalf("a delete of %s needs a value that GetForDelete locked, not GetForUpdate", e.spec.Name))
 	}
+	if e.spec.Tree != nil {
+		if err := r.lockTree(ctx, false); err != nil {
+			return err
+		}
+	}
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return err
 	}
 	if err := r.decideParents(ctx, "delete", parent, from2.value); err != nil {
 		return err
 	}
-	step := "delete " + e.spec.Name
+	if e.spec.Tree != nil {
+		if done, err := r.deleteTree(ctx, from2); err != nil || done {
+			return err
+		}
+	}
+	if err := r.changeOne(ctx, "delete "+e.spec.Name, e.spec.Delete, from2.meta); err != nil {
+		return err
+	}
+	return r.deleted(ctx, from2.value, from2.meta.ID)
+}
+
+// changeOne runs a statement of the entity that changes the row of meta only while it has the version of meta, such as
+// Delete (ST-SUP-RP10-LC24).
+func (r *Repository[T]) changeOne(ctx context.Context, step, statement string, meta Meta) error {
+	s, e := r.st, r.entity
 	if err := s.setLockTimeout(ctx); err != nil {
 		return s.fail(ctx, step, err)
 	}
-	result, err := s.exec(ctx, e.spec.Delete, s.tenant.ID(), from2.meta.ID, from2.meta.Version)
+	result, err := s.exec(ctx, statement, s.tenant.ID(), meta.ID, meta.Version)
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}
@@ -2950,24 +2969,31 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		s.conflict = &conflictError{text: "the version of a row of " + e.spec.Name + " moved"}
 		return s.conflict
 	}
+	return nil
+}
+
+// deleted does what goes with the delete of the row id, which held value, after its row statement: its counts, its
+// relationships, its audit row and its change event.
+func (r *Repository[T]) deleted(ctx context.Context, value T, id string) error {
+	s, e := r.st, r.entity
 	// The counts of wrong attempts of the row go with the row, in its transaction (decision ST-SUP-Q216 (a)).
 	if counters := countersOf(e.spec.Name); len(counters) > 0 {
-		if _, err := s.exec(ctx, purgeRowStatement, s.tenant.ID(), counters, strings.ToLower(from2.meta.ID)); err != nil {
+		if _, err := s.exec(ctx, purgeRowStatement, s.tenant.ID(), counters, strings.ToLower(id)); err != nil {
 			return s.fail(ctx, "delete the attempts of "+e.spec.Name, err)
 		}
-		s.markPurged(e.spec.Name, from2.meta.ID)
+		s.markPurged(e.spec.Name, id)
 	}
-	if err := r.unrelateAll(ctx, from2.meta.ID); err != nil {
+	if err := r.unrelateAll(ctx, id); err != nil {
 		return err
 	}
-	if err := s.buffer(e.auditType(), e.spec.Fields, from2.meta.ID, e.spec.State(from2.value), nil); err != nil {
+	if err := s.buffer(e.auditType(), e.spec.Fields, id, e.spec.State(value), nil); err != nil {
 		return err
 	}
-	if err := s.stageChange(e.spec.Name, e.spec.ResourceType, from2.meta.ID, ActionDeleted, e.eventData(from2.value)); err != nil {
+	if err := s.stageChange(e.spec.Name, e.spec.ResourceType, id, ActionDeleted, e.eventData(value)); err != nil {
 		return err
 	}
-	s.written[rowKey{e.spec.Name, from2.meta.ID}] = -1
-	s.closeCreated(e.spec.Name, from2.meta.ID)
+	s.written[rowKey{e.spec.Name, id}] = -1
+	s.closeCreated(e.spec.Name, id)
 	s.nextWrite()
 	return nil
 }
