@@ -2,6 +2,7 @@ package files
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"math"
@@ -172,6 +173,37 @@ func TestTransfers(t *testing.T) {
 		}
 		if need := TransferTime(MaxLargeBytes) + time.Minute; need > httpclient.MaxTransferTime {
 			t.Errorf("the largest file takes up to %v, and a transfer ends after %v", need, httpclient.MaxTransferTime)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC67-T13 A decision that fails one time ends no long request, and one that fails two times ends it", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			fails int
+			ends  bool
+		}{"one time": {1, false}, "two times": {2, true}} {
+			asked, cut := make(chan int, 100), make(chan struct{})
+			n := 0
+			ctx, stop := Watch(context.Background(), func() { close(cut) }, 5*time.Millisecond, func(context.Context) error {
+				n++
+				asked <- n
+				if n <= c.fails {
+					return ErrUnreachable
+				}
+				return nil
+			})
+			if c.ends {
+				<-cut
+				if !errors.Is(context.Cause(ctx), ErrUnreachable) {
+					t.Errorf("%s: the request ends with %v", name, context.Cause(ctx))
+				}
+			} else {
+				for <-asked < 5 {
+				}
+				if ctx.Err() != nil {
+					t.Errorf("%s: the request ended with %v", name, context.Cause(ctx))
+				}
+			}
+			stop()
 		}
 	})
 

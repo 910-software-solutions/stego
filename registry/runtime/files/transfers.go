@@ -247,9 +247,9 @@ func ReadPiece(body io.Reader, buffer []byte, left int64) ([]byte, error) {
 const DecideEvery = 9 * time.Minute
 
 // Watch decides the permission of a long request again, each time after every, while the request runs. When decide gives an
-// error, the context that Watch gives ends with it (context.Cause), and so does the connection of the request. The caller
-// calls stop at the end, which waits for a decision that runs.
-func Watch(ctx context.Context, w http.ResponseWriter, every time.Duration, decide func(ctx context.Context) error) (watched context.Context, stop func()) {
+// error, the context that Watch gives ends with it (context.Cause), and cut ends the read or the write that waits for the client. The
+// caller calls stop at the end, which waits for a decision that runs. decide can run two times for one answer.
+func Watch(ctx context.Context, cut func(), every time.Duration, decide func(ctx context.Context) error) (watched context.Context, stop func()) {
 	watched, end := context.WithCancelCause(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -262,13 +262,22 @@ func Watch(ctx context.Context, w http.ResponseWriter, every time.Duration, deci
 				return
 			case <-next.C:
 			}
-			once, cancel := context.WithTimeout(watched, decideTime)
-			err := decide(once)
-			cancel()
+			err := errors.New("files: no decision yet")
+			// A decision that fails is asked for one time again, so that a short stop of a server ends no long transfer.
+			for try := 0; err != nil && try < 2 && watched.Err() == nil; try++ {
+				if try > 0 {
+					select {
+					case <-watched.Done():
+					case <-time.After(min(every, decideAgain)):
+					}
+				}
+				once, cancel := context.WithTimeout(watched, decideTime)
+				err = decide(once)
+				cancel()
+			}
 			if err != nil && watched.Err() == nil {
 				end(err)
-				// A read of the body that waits for the client ends now.
-				_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+				cut()
 				return
 			}
 		}
@@ -276,5 +285,9 @@ func Watch(ctx context.Context, w http.ResponseWriter, every time.Duration, deci
 	return watched, func() { end(nil); <-done }
 }
 
-// decideTime is the most time of a decision of Watch.
-const decideTime = 45 * time.Second
+// decideTime is the most time of a decision of Watch, and decideAgain the pause before its second try. With DecideEvery
+// they end before 10 minutes.
+const (
+	decideTime  = 20 * time.Second
+	decideAgain = 5 * time.Second
+)
