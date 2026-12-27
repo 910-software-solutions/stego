@@ -2443,6 +2443,8 @@ type openAPISchema struct {
 	// OldNameOf marks an old name of the member that it gives, which holds the same value: a request gives one of the
 	// two (ST-SUP-RC20-OC73).
 	OldNameOf string `json:"x-stego-old-name-of,omitempty"`
+	// OtherDefault is the default of a member with two names, which has no default of its own (nameMembers).
+	OtherDefault any `json:"x-stego-default,omitempty"`
 	// Nullable takes null as a value, as an x-output-only member of a request does: a read gives null for an optional
 	// field (OpenAPI 3.0).
 	Nullable bool `json:"nullable,omitempty"`
