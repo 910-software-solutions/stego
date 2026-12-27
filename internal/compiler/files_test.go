@@ -138,8 +138,8 @@ func TestFilesService(t *testing.T) {
 	endpoint, key := startWiringSpiceDB(t)
 	run := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout=480s", "-v", "./out/filescheck")
 	run.Dir = p.dir
-	run.Env = append(localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
-		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary), next...)
+	run.Env = localtest.GoEnv(append([]string{wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t),
+		"STEGO_TEST_SPICEDB=" + endpoint, "STEGO_TEST_SPICEDB_KEY=" + key, "STEGO_FILES_BINARY=" + binary}, next...)...)
 	output, err := run.CombinedOutput()
 	if err != nil {
 		t.Errorf("the check of the generated service: %v\n%s", err, output)
