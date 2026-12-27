@@ -67,6 +67,11 @@ config:
   logout_scope:
     type: string
     optional: true
+  # The most sessions of one person at one time, 1 to 500 and 50 when it is omitted; a new sign-in ends the oldest one
+  # above it (ST-SUP-RC02-OC68).
+  sessions_per_person:
+    type: int
+    optional: true
   roles_claim:
     type: string
     optional: true

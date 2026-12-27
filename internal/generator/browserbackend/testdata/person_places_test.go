@@ -24,6 +24,8 @@ func (s stalled) Read([]byte) (int, error) {
 // sessionsOf gives n sessions of one person.
 func sessionsOf(t *testing.T, f *fixture, n int, change func(*session)) []*http.Cookie {
 	t.Helper()
+	// All sign-ins of the fixture are of one person, and the store limits the sessions of one person too.
+	f.backend.store.perPerson = max(MaxSessionsPerPerson, 2*n)
 	var all []*http.Cookie
 	for range n {
 		c, _ := login(t, f)
