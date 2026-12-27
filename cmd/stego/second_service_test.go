@@ -339,8 +339,9 @@ func TestSecondService(t *testing.T) {
 				if err := os.Symlink("../records", filepath.Join(r.root, "notes/.stego")); err != nil {
 					t.Fatal(err)
 				}
-				git(t, r.root, "add", "-A")
-				git(t, r.root, "commit", "-q", "--amend", "-m", "a link from the first release on")
+				git(t, r.root, "checkout", "-q", "--orphan", "linked")
+				r.commit(t, "a link from the first release on")
+				git(t, r.root, "checkout", "-q", "-B", "main")
 				r.remove(t, "notes")
 				r.commit(t, "notes goes away")
 				r.declare(t, "again", "notes")
@@ -524,6 +525,16 @@ func TestReleaseOutOfTheBase(t *testing.T) {
 				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
 				return "notes", base
 			}, []string{undeclared, "refs/heads/main holds the record of a release in notes"}},
+			{"a base with a record that names no release, from before the release that main holds", func(t *testing.T, r *serviceRepository) (string, string) {
+				record := r.at("notes").read(t, ".stego/state.yaml")
+				format, _, _ := strings.Cut(record, "last_applied:")
+				r.at("notes").write(t, ".stego/state.yaml", sealRecord(format))
+				git(t, r.root, "checkout", "-q", "--orphan", "early")
+				base := r.commit(t, "notes before its first release")
+				git(t, r.root, "checkout", "-q", "-B", "work", "main")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", base
+			}, []string{undeclared, "refs/heads/main holds the record of a release in notes"}},
 			{"a service that moved onto a declaration that the base holds", func(t *testing.T, r *serviceRepository) (string, string) {
 				if err := os.Mkdir(filepath.Join(r.root, "moved"), 0o755); err != nil {
 					t.Fatal(err)
@@ -561,6 +572,18 @@ func TestReleaseOutOfTheBase(t *testing.T) {
 				r.commit(t, "two services of one name")
 				return "notes", base
 			}, []string{undeclared, "refs/heads/main holds the record of a release in other"}},
+			{"a service that main removed, back with its record in a clone with a cut history", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.move(t, "notes", "../removed")
+				if err := os.WriteFile(filepath.Join(r.root, "README"), []byte("no service\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				r.commit(t, "main removes notes")
+				removed := filepath.Join(filepath.Dir(r.root), "removed")
+				r.root = r.clone(t, "--depth", "1").root
+				r.move(t, removed, "notes")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", "origin/main"
+			}, []string{"holds no service.yaml at the path", "the history of this clone is cut", "git fetch --unshallow"}},
 			{"a clone with a cut history, where the base holds another release", func(t *testing.T, r *serviceRepository) (string, string) {
 				r.declare(t, "orders", "orders")
 				r.commit(t, "orders with no release")
