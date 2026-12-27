@@ -521,6 +521,10 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 				return
 			}
 			defer release()
+			if err := rt.filesWait(r.Context()); err != nil {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
 			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
 			defer cancel()
 			r = r.WithContext(ctx)

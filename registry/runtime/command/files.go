@@ -10,6 +10,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 )
 
 // The files of a row (ST-SUP-RP31, ST-SUP-Q320). The Go value of a file field is a files.File, which holds no byte.
@@ -59,6 +60,7 @@ const (
 	CodeFileDigest   = "file.digest"
 	CodeFileParts    = "file.parts"
 	CodeFileBusy     = "file.busy"
+	CodeFileWaiting  = "file.waiting"
 )
 
 func fileExists(field string) *FileError {
@@ -227,10 +229,15 @@ func (r *Repository[T]) deleteFiles(ctx context.Context, values ...T) error {
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}
-	if len(gone.Outside) > 0 {
+	if slices.ContainsFunc(gone.Outside, func(o files.Object) bool { return !s.rt.files.Knows(o.Store) }) {
 		// A release that knows no store outside the database cannot remove the bytes there, such as after a rollback.
 		return s.breakWith(internalf("a deleted file of %s is in a store that this release does not know", r.entity.spec.Name))
 	}
+	left, err := filesoutbox.Messages(gone.Outside)
+	if err != nil {
+		return s.fail(ctx, step, err)
+	}
+	s.staged = append(s.staged, left...)
 	s.fileBytes -= gone.Bytes
 	return nil
 }
@@ -271,6 +278,29 @@ func spaceRefusal(err error) error {
 	}
 	return &FileError{Status: http.StatusRequestEntityTooLarge, Code: CodeFileSpace,
 		Reason: fmt.Sprintf("the files of the tenant use %d of %d bytes, and the new file does not fit", full.Used, full.Limit)}
+}
+
+// filesWait refuses a request with new files while too many bytes wait in the database for the store outside it
+// (ST-SUP-RP31-LC04). It holds no connection when it returns.
+func (rt *Runtime) filesWait(ctx context.Context) error {
+	if rt.cfg.FilesTo == "" {
+		return nil
+	}
+	limit := rt.cfg.FilesWaiting
+	if limit == 0 {
+		limit = files.WaitingBytes
+	}
+	err := files.Full(ctx, rt.cfg.DB, rt.cfg.FilesTo, limit)
+	switch {
+	case errors.Is(err, files.ErrWaiting):
+		return &FileError{Status: http.StatusServiceUnavailable, Code: CodeFileWaiting,
+			Reason: "too many files wait for the store outside the database; try again after Retry-After"}
+	case err != nil && statementUnavailable(ctx, err):
+		return unavailablef("the waiting files were not counted")
+	case err != nil:
+		return internalf("the waiting files were not counted")
+	}
+	return nil
 }
 
 // fileSpace is the most bytes of the files of a tenant that has no limit of its own.

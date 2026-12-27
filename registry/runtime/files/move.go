@@ -47,8 +47,8 @@ type MoveConfig struct {
 	TakeOver string
 	// Leave queues the removal of objects, in the transaction of the tenant that frees them (ST-SUP-RP31-LC03).
 	Leave func(ctx context.Context, tx *sql.Tx, objects []Object) error
-	// Oldest gives the age of the oldest removal that waits, or nil.
-	Oldest func(ctx context.Context) (time.Duration, error)
+	// Oldest gives the age of the oldest removal of the tenant of tx that waits, or nil.
+	Oldest func(ctx context.Context, tx Tx, tenant string) (time.Duration, error)
 }
 
 // Mover is the job that moves files between stores with no stop, holds the mark of each store and removes the objects
@@ -141,9 +141,18 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 		}
 	}
 	if m.cfg.Oldest != nil {
-		if age, err := m.cfg.Oldest(ctx); err != nil {
-			failed = append(failed, err)
-		} else if age > removalLate {
+		var oldest time.Duration
+		for _, t := range tenants {
+			if err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
+				age, err := m.cfg.Oldest(ctx, tx, t.ID())
+				oldest = max(oldest, age)
+				return err
+			}); err != nil {
+				failed = append(failed, err)
+				break
+			}
+		}
+		if oldest > removalLate {
 			reasons = append(reasons, "the bytes of a deleted file wait for more than 24 hours for their removal from the store")
 		}
 	}

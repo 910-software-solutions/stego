@@ -103,6 +103,9 @@ func (s *Store) WithOutside(outside ...Outside) (*Store, error) {
 	return out, nil
 }
 
+// Knows tells whether the store reads the files of the store outside with the name.
+func (s *Store) Knows(name string) bool { return s.outside[name] != nil }
+
 // InDatabase tells whether the file is in the database now, so that a transaction that is open can read a piece of it.
 func (r *Reader) InDatabase() bool { return r.outside == nil }
 

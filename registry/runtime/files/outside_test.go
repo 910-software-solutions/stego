@@ -545,7 +545,7 @@ func TestRemoval(t *testing.T) {
 		}
 		b.check = nil
 		age := 23 * time.Hour
-		e.mover.cfg.Oldest = func(context.Context) (time.Duration, error) { return age, nil }
+		e.mover.cfg.Oldest = func(context.Context, Tx, string) (time.Duration, error) { return age, nil }
 		if why := e.run(t, e.mover); why != "" {
 			t.Errorf("the job says %q", why)
 		}

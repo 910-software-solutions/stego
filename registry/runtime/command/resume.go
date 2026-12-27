@@ -98,6 +98,9 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 		_, err := u.checkHeaders(r)
 		return err
 	}, func(ctx context.Context, req Request) (Result, error) {
+		if err := u.rt.filesWait(ctx); err != nil {
+			return Result{}, err
+		}
 		there, err := u.decide(ctx, req)
 		if err != nil {
 			return Result{}, err

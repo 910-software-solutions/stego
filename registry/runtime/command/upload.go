@@ -94,6 +94,9 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 		digest, err = u.checkHeaders(r)
 		return err
 	}, func(ctx context.Context, req Request) (Result, error) {
+		if err := u.rt.filesWait(ctx); err != nil {
+			return Result{}, err
+		}
 		if r.ContentLength <= files.SmallBytes {
 			return u.small(ctx, r, req, digest)
 		}
