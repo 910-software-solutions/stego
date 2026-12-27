@@ -49,6 +49,12 @@ config:
   accept_id_token:
     type: bool
     default: false
+  # With true, the service trusts a list of 1 to 10 sign-in providers, which the deployment gives in the file of
+  # STEGO_SIGN_IN_PROVIDERS_FILE (ST-SUP-RC37-OC05). Each entry holds the settings of its own provider, so the declaration
+  # then states none of them: issuer, audience, algorithms, subject_claim, roles_claim, ca_file and accept_id_token.
+  provider_list:
+    type: bool
+    default: false
 
 requires: []
 
@@ -70,7 +76,7 @@ environment:
     type: url
     required: false
     default: "{settings.issuer}"
-    description: "The issuer that each bearer token must name, which must be equal to the issuer setting when the declaration states one. When the declaration states none, the deployment must give it."
+    description: "The issuer that each bearer token must name, equal to the issuer setting when one is stated. With none stated, the deployment must give it, unless provider_list is true."
     secret: false
     example: "https://sso.example.com/realms/main"
   - name: STEGO_AUTHN_AUDIENCE
@@ -80,6 +86,13 @@ environment:
     description: "The audience that each bearer token must name, which must be equal to the audience setting when the declaration states one. When the declaration states none, the deployment must give it."
     secret: false
     example: "my-service"
+  - name: STEGO_SIGN_IN_PROVIDERS_FILE
+    type: path
+    required: false
+    required_when: "provider_list of oidc-auth is true"
+    description: "The YAML file of the 1 to 10 sign-in providers that the service trusts, each with its own settings. With provider_list, the issuer, audience, key and CA settings have no value."
+    secret: false
+    example: "/etc/stego/authn/providers.yaml"
   - name: STEGO_PUBLIC_URL
     type: url
     required: false

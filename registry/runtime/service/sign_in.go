@@ -14,17 +14,17 @@ import (
 const ProtectedResourcePath = "/.well-known/oauth-protected-resource"
 
 // signInDocument is the protected resource metadata of the service (RFC 9728): the one public document that names the
-// provider at which an app signs a person in (ST-SUP-RP14-LC16). New makes it once, from the settings alone. The zero
+// providers at which an app signs a person in (ST-SUP-RP14-LC16). New makes it once, from the settings alone. The zero
 // value is no document.
 type signInDocument struct {
 	path string
 	body []byte
 }
 
-// newSignInDocument makes the document of the public URL, or none when it is empty. It names the issuer that the
-// verifier accepts, and nothing else of the trust settings: no audience, algorithm or role.
+// newSignInDocument makes the document of the public URL, or none when it is empty. It names the issuers that the
+// verifier accepts, in the order of the settings, and nothing else of the trust settings: no audience, algorithm or role.
 // header is the request header of the token, empty for Authorization, the one header that RFC 6750 names.
-func newSignInDocument(publicURL, issuer, header string) (signInDocument, error) {
+func newSignInDocument(publicURL string, issuers []string, header string) (signInDocument, error) {
 	if publicURL == "" {
 		return signInDocument{}, nil
 	}
@@ -36,7 +36,7 @@ func newSignInDocument(publicURL, issuer, header string) (signInDocument, error)
 		Resource string   `json:"resource"`
 		Servers  []string `json:"authorization_servers"`
 		Methods  []string `json:"bearer_methods_supported,omitempty"`
-	}{Resource: publicURL, Servers: []string{issuer}}
+	}{Resource: publicURL, Servers: issuers}
 	if header == "" || http.CanonicalHeaderKey(header) == "Authorization" {
 		document.Methods = []string{"header"}
 	}
@@ -63,7 +63,7 @@ func (d signInDocument) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(d.body)
 }
 
-// SignIn answers the public document that names the sign-in provider of the service, for the generated code to serve on
+// SignIn answers the public document that names the sign-in providers of the service, for the generated code to serve on
 // GET ProtectedResourcePath and each path under it, outside the verifier (ST-SUP-RP14-LC16).
 func (svc *Service) SignIn() http.Handler { return svc.signIn }
 

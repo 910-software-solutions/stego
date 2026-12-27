@@ -154,7 +154,7 @@ type Runtime struct {
 var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, Header: declaredHeader, KeyFile: declaredKeyFile,
 	{{- if .KeyID}} KeyID: {{printf "%q" .KeyID}},{{end}}
 	RoleClaim: declaredRoleClaim, Component: declaredAuthComponent{{if .Discovery}}, Discovery: true, CAFile: declaredCAFile, SubjectClaim: declaredSubjectClaim,
-	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{end}}
+	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{if .ProviderList}}, ProviderList: true{{end}}{{end}}
 	{{- if and (not .Discovery) .Algorithms}}, Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{end}}}
 
 // StartStage names the stage of a start that a setting, the database pool, the key source or the schema manifest

@@ -119,6 +119,8 @@ type runtimeWiringData struct {
 	Algorithms           []string
 	// AcceptIDToken is the declared opt-in of the auth provider to an ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
+	// ProviderList is the declared list of sign-in providers that the deployment gives (ST-SUP-RP14-LC19).
+	ProviderList bool
 	// CreatesWithChildren is true when a command or a worker declares creates_with_children: the parts give the
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads
 	// the schema back (ST-SUP-RP10-LC59). A service with no opt-in keeps its generated wiring.
@@ -619,7 +621,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			}
 			data.Issuer, data.Audience, data.Header, data.RoleClaim = auth.Issuer, auth.Audience, auth.Header, auth.RoleClaim
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms
-			data.AcceptIDToken = auth.AcceptIDToken
+			data.AcceptIDToken, data.ProviderList = auth.AcceptIDToken, auth.ProviderList
 			continue
 		}
 		if name != jwtAuthComponent {

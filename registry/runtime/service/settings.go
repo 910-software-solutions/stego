@@ -84,6 +84,10 @@ type Auth struct {
 	// AcceptIDToken is the declared opt-in of oidc-auth to an OpenID Connect ID token as the bearer
 	// (accept_id_token, ST-SUP-Q218). Only the declaration sets it: no setting of the environment turns it on.
 	AcceptIDToken bool
+	// ProviderList states that the deployment gives the list of the sign-in providers in the file of
+	// ProvidersFileSetting, as provider_list of oidc-auth states it (ST-SUP-RP14-LC19). The declaration then states none
+	// of the settings of one provider.
+	ProviderList bool
 	// Component is the registry component of the auth provider, such as jwt-auth, oidc-auth or rh-sso-auth, which
 	// the stage of a refused verifier setting names; empty is jwt-auth.
 	Component string
@@ -104,6 +108,9 @@ type SpiceDB struct {
 type Settings struct {
 	// DatabaseURL is the connection string of the runtime role.
 	DatabaseURL string
+	// Providers are the sign-in providers of the file of ProvidersFileSetting, or none for a service with the one
+	// provider that the fields from Issuer to AcceptIDToken and RoleClaim state (ST-SUP-RP14-LC19).
+	Providers []SignInProvider
 	// Issuer and Audience are the issuer and the audience of the bearer tokens.
 	Issuer, Audience string
 	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
@@ -192,7 +199,7 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, ProvidersFileSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -250,40 +257,18 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	if s.DatabaseURL, err = connectionString(DatabaseURLSetting, DatabaseURLFileSetting); err != nil {
 		return Settings{}, err
 	}
-	if s.Issuer, err = declared(IssuerSetting, stated.Issuer); err != nil {
-		return Settings{}, err
-	}
-	if s.Audience, err = declared(AudienceSetting, stated.Audience); err != nil {
-		return Settings{}, err
-	}
-	s.Header, s.RoleClaim = stated.Header, stated.RoleClaim
-	s.Algorithms, s.SubjectClaim = slices.Clone(stated.Algorithms), stated.SubjectClaim
-	s.AcceptIDToken = stated.AcceptIDToken
-	// A key ID with no public key file goes on too, and the key set refuses the start with it.
-	s.KeyID = stated.KeyID
-	s.KeysURL, s.KeysFile = os.Getenv(KeysURLSetting), os.Getenv(KeysFileSetting)
-	if s.CAFile = os.Getenv(CAFileSetting); stated.CAFile != "" {
-		if s.CAFile != "" && s.CAFile != stated.CAFile {
-			return Settings{}, settingError(CAFileSetting, "differs from the value that the declaration states, which wins")
+	s.Header = stated.Header
+	if stated.ProviderList {
+		if s.Providers, err = readProviders(); err != nil {
+			return Settings{}, err
 		}
-		s.CAFile = stated.CAFile
-	}
-	switch {
-	case stated.Discovery && stated.KeyFile != "":
-		return Settings{}, settingError(KeysURLSetting+" or "+KeysFileSetting, "has no source: the declaration states both discovery and a public key file")
-	case stated.Discovery && (s.KeysURL != "" || s.KeysFile != ""):
-		return Settings{}, settingError(KeysURLSetting+" or "+KeysFileSetting, "must not be set: the declaration states discovery through the issuer")
-	case stated.Discovery:
-		s.Discovery = true
-	case stated.KeyFile != "" && (s.KeysURL != "" || s.KeysFile != ""):
-		return Settings{}, settingError(KeysURLSetting+" or "+KeysFileSetting, "must not be set: the declaration states a public key file")
-	case stated.KeyFile != "":
-		s.KeyFile = stated.KeyFile
-	case (s.KeysURL == "") == (s.KeysFile == ""):
-		return Settings{}, settingError(KeysURLSetting+" or "+KeysFileSetting, "must be set, one of the two")
-	}
-	if s.CAFile != "" && s.KeysURL == "" && !s.Discovery {
-		return Settings{}, settingError(CAFileSetting, "is only for a key URL or discovery through the issuer")
+		for _, name := range []string{IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting} {
+			if os.Getenv(name) != "" {
+				return Settings{}, settingError(name, "must not be set: the declaration states a list of sign-in providers, which "+ProvidersFileSetting+" gives")
+			}
+		}
+	} else if err = s.readProvider(stated); err != nil {
+		return Settings{}, err
 	}
 	if s.SpiceDB, err = readSpiceDB(); err != nil {
 		return Settings{}, err
@@ -302,6 +287,47 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	}
 	s.ServiceVersion = os.Getenv(VersionSetting)
 	return s, nil
+}
+
+// readProvider reads the settings of the one sign-in provider of a service with no list of them.
+func (s *Settings) readProvider(stated Auth) error {
+	var err error
+	if s.Issuer, err = declared(IssuerSetting, stated.Issuer); err != nil {
+		return err
+	}
+	if s.Audience, err = declared(AudienceSetting, stated.Audience); err != nil {
+		return err
+	}
+	s.RoleClaim = stated.RoleClaim
+	s.Algorithms, s.SubjectClaim = slices.Clone(stated.Algorithms), stated.SubjectClaim
+	s.AcceptIDToken = stated.AcceptIDToken
+	// A key ID with no public key file goes on too, and the key set refuses the start with it.
+	s.KeyID = stated.KeyID
+	s.KeysURL, s.KeysFile = os.Getenv(KeysURLSetting), os.Getenv(KeysFileSetting)
+	if s.CAFile = os.Getenv(CAFileSetting); stated.CAFile != "" {
+		if s.CAFile != "" && s.CAFile != stated.CAFile {
+			return settingError(CAFileSetting, "differs from the value that the declaration states, which wins")
+		}
+		s.CAFile = stated.CAFile
+	}
+	switch {
+	case stated.Discovery && stated.KeyFile != "":
+		return settingError(KeysURLSetting+" or "+KeysFileSetting, "has no source: the declaration states both discovery and a public key file")
+	case stated.Discovery && (s.KeysURL != "" || s.KeysFile != ""):
+		return settingError(KeysURLSetting+" or "+KeysFileSetting, "must not be set: the declaration states discovery through the issuer")
+	case stated.Discovery:
+		s.Discovery = true
+	case stated.KeyFile != "" && (s.KeysURL != "" || s.KeysFile != ""):
+		return settingError(KeysURLSetting+" or "+KeysFileSetting, "must not be set: the declaration states a public key file")
+	case stated.KeyFile != "":
+		s.KeyFile = stated.KeyFile
+	case (s.KeysURL == "") == (s.KeysFile == ""):
+		return settingError(KeysURLSetting+" or "+KeysFileSetting, "must be set, one of the two")
+	}
+	if s.CAFile != "" && s.KeysURL == "" && !s.Discovery {
+		return settingError(CAFileSetting, "is only for a key URL or discovery through the issuer")
+	}
+	return nil
 }
 
 // ReadMigrationSettings reads the settings of the migration job from the process environment by their fixed names

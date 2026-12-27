@@ -71,7 +71,7 @@ type grantList struct {
 // with no person, more than MaxGrantPersons persons or the same person twice, a list for a relation that the
 // declaration does not name, a list of operators that is not a list of persons, and everyone when the schema admits no
 // wildcard on the relation. A person with no issuer gets the issuer of the service: the one that the declaration
-// states, or IssuerSetting. Each refusal is a *SettingError that names the setting and no person.
+// states, IssuerSetting, or the one of a list with one provider (soleIssuer). Each refusal is a *SettingError that names the setting and no person.
 func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, error) {
 	p := parts.Provisioning
 	if p == nil {
@@ -187,9 +187,12 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 	for i, person := range persons {
 		at := fmt.Sprintf("the person %d of the list", i+1)
 		if person.Issuer == "" {
-			issuer, err := declared(IssuerSetting, stated.Issuer)
+			issuer, err := soleIssuer(stated)
+			if errors.Is(err, errManyIssuers) {
+				return nil, settingError(name, "has no issuer at "+at+": the service has more than one sign-in provider, so name the issuer of each person")
+			}
 			if err != nil {
-				return nil, ofComponent(err, stated)
+				return nil, err
 			}
 			person.Issuer = issuer
 		}

@@ -52,7 +52,8 @@ func (g *Generator) ValidateContext(ctx gen.Context) error {
 }
 
 // RuntimeAuth reads the settings of oidc-auth from the declaration and gives them to the runtime wiring, with the
-// opt-in accept_id_token, which must be true or false and is false when absent (ST-SUP-Q218). A declaration that
+// opt-in accept_id_token, which must be true or false and is false when absent (ST-SUP-Q218). With provider_list, the
+// deployment gives the list of the providers (ST-SUP-RC37-OC05). A declaration that
 // states no issuer or no audience passes, and the deployment gives it (ST-SUP-RC37-OC01). It refuses
 // a service with no entity, no command and no query: the runtime verifier guards the generated commands and queries,
 // and such a service has none, so oidc-auth would verify nothing (ST-SUP-RC37-OC04).
@@ -89,7 +90,38 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 		}
 		c.AcceptIDToken = accept
 	}
+	list, ok := false, true
+	if raw, present := ctx.ComponentConfig["provider_list"]; present && raw != nil {
+		list, ok = raw.(bool)
+	}
+	switch {
+	case !ok:
+		return gen.RuntimeAuth{}, SettingFault(Component, "provider_list", "the setting provider_list of %s must be true or false", Component)
+	case list:
+		return providerList(c)
+	}
 	return Configure(Component, c)
+}
+
+// providerList gives the settings of a declaration that leaves the list of the sign-in providers to the deployment
+// (ST-SUP-RC37-OC05): the header alone. It refuses each setting of one provider that is not at its default, because the
+// entries of the file state them, each for its own provider.
+func providerList(c Config) (gen.RuntimeAuth, error) {
+	for _, s := range []struct {
+		name   string
+		stated bool
+	}{{"issuer", c.Issuer != ""}, {"audience", c.Audience != ""}, {"roles_claim", c.RoleClaim != ""}, {"ca_file", c.CAFile != ""},
+		{"algorithms", len(c.Algorithms) > 0 && !slices.Equal(c.Algorithms, []string{"RS256"})},
+		{"subject_claim", c.SubjectClaim != "" && c.SubjectClaim != "sub"}, {"accept_id_token", c.AcceptIDToken}} {
+		if s.stated {
+			return gen.RuntimeAuth{}, SettingFault(Component, s.name, "the setting %s of %s is for one provider, and provider_list is true: state it for each provider in the file of STEGO_SIGN_IN_PROVIDERS_FILE", s.name, Component)
+		}
+	}
+	auth, err := Configure(Component, Config{Header: c.Header, FromDeployment: true})
+	if err != nil {
+		return gen.RuntimeAuth{}, err
+	}
+	return gen.RuntimeAuth{Header: auth.Header, ProviderList: true}, nil
 }
 
 // Generate checks the declaration and emits no file: the runtime verifier does the verification (ST-SUP-RC37-OC04),

@@ -64,10 +64,13 @@ With rh-sso-auth it finds the key document through the discovery document of the
 declared issuer, a Red Hat SSO realm, takes the tenant from the claim `org_id`, and
 reads no key document setting. `STEGO_AUTHN_CA_FILE` adds certificate authorities
 for the key document or the discovery document.
+With `provider_list: true` of oidc-auth, the service trusts the 1 to 10 providers of the
+file `STEGO_SIGN_IN_PROVIDERS_FILE`, each with its own settings and keys. See
+[Let one service trust several sign-in providers](docs/operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth).
 With oidc-auth, `accept_id_token: true` in the declaration lets the verifier accept
 an OpenID Connect ID token as the bearer, for a web client and an API that share one
 client ID at a provider with no JWT access token, such as tsidp. No environment
-variable turns it on. The ID token rules apply to a token with a `nonce`, `at_hash`, `c_hash`
+variable turns it on for the one provider of a declaration. The ID token rules apply to a token with a `nonce`, `at_hash`, `c_hash`
 or the payload `typ` `ID`, so the web client must send a `nonce` in every authorization
 request. See [Accept an ID token as the bearer](docs/operations.md#accept-an-id-token-as-the-bearer-oidc-auth).
 The binary runs the modes that the `--mode` option or `STEGO_MODE` selects: api,

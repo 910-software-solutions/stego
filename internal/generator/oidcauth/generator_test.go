@@ -1,6 +1,7 @@
 package oidcauth
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -158,6 +159,40 @@ func TestTrustOfTheDeployment(t *testing.T) {
 		} {
 			if _, err := Configure("rh-sso-auth", config); err == nil || !strings.Contains(err.Error(), "rh-sso-auth") {
 				t.Errorf("Configure with %s and no FromDeployment gave %v, want a refusal", name, err)
+			}
+		}
+	})
+}
+
+func TestProviderList(t *testing.T) {
+	t.Run("ST-SUP-RC37-OC05-T01 A declaration leaves the list of providers to the deployment, and then states no setting of one provider", func(t *testing.T) {
+		g := &Generator{}
+		// The registry fills the defaults of the settings that the declaration does not state.
+		list := func(key string, value any) map[string]any {
+			config := map[string]any{"provider_list": true, "algorithms": []any{"RS256"}, "subject_claim": "sub", "accept_id_token": false, "header": "X-Token"}
+			if key != "" {
+				config[key] = value
+			}
+			return config
+		}
+		auth, err := g.RuntimeAuth(context(list("", nil)))
+		if err != nil || !auth.ProviderList || auth.Header != "X-Token" || auth.Issuer+auth.Audience+auth.RoleClaim+auth.SubjectClaim+auth.CAFile != "" || auth.Algorithms != nil || auth.AcceptIDToken {
+			t.Fatalf("the list gave %+v, %v, want the header and the list alone", auth, err)
+		}
+		if auth, err := g.RuntimeAuth(context(with("provider_list", false))); err != nil || auth.ProviderList || auth.Issuer == "" {
+			t.Errorf("no list gave %+v, %v", auth, err)
+		}
+		for key, value := range map[string]any{"issuer": "https://sso.example.com", "audience": "orders-api", "roles_claim": "roles", "ca_file": "/etc/ca.pem",
+			"algorithms": []any{"ES256"}, "subject_claim": "oid", "accept_id_token": true} {
+			var fault *gen.InputFault
+			if err := g.ValidateContext(context(list(key, value))); !errors.As(err, &fault) || fault.Setting != key || !strings.Contains(err.Error(), "STEGO_SIGN_IN_PROVIDERS_FILE") {
+				t.Errorf("%s beside the list gave %v, want a refusal of that setting that names the file", key, err)
+			}
+		}
+		for key, value := range map[string]any{"header": "X Token", "provider_list": "yes"} {
+			var fault *gen.InputFault
+			if err := g.ValidateContext(context(list(key, value))); !errors.As(err, &fault) || fault.Setting != key {
+				t.Errorf("%s %v gave %v, want a refusal of that setting", key, value, err)
 			}
 		}
 	})

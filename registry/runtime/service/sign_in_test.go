@@ -12,7 +12,7 @@ import (
 func TestSignInDocument(t *testing.T) {
 	const issuer = "https://idm.example/oauth2/openid/tasks"
 	for name, value := range map[string]string{DatabaseURLSetting: "postgres://rt@db/app", DatabaseURLFileSetting: "", AudienceSetting: "tasks-audience",
-		IssuerSetting: issuer,
+		IssuerSetting:  issuer,
 		KeysURLSetting: "", KeysFileSetting: "", CAFileSetting: "", SpiceDBEndpointSetting: "127.0.0.1:50051",
 		SpiceDBKeyFileSetting: writeFile(t, "spicedb.key", []byte("key")), SpiceDBInsecureLoopbackSetting: "", SpiceDBCAFileSetting: "", VersionSetting: "",
 		CursorKeyFileSetting: writeFile(t, "cursor.key", []byte(strings.Repeat("k", 32))), ExtraCursorKeyFileSetting: ""} {
@@ -26,7 +26,7 @@ func TestSignInDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		document, err := newSignInDocument(s.PublicURL, s.Issuer, s.Header)
+		document, err := newSignInDocument(s.PublicURL, s.issuers(), s.Header)
 		if err != nil {
 			t.Fatal(err)
 		}

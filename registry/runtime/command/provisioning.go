@@ -146,7 +146,7 @@ var errAdmins = errors.New("command: the admins of the provision request are not
 
 // adminSubjects checks the admins of a Provision body against the spec and gives the subject of each, in order: a
 // spec with an admin relation needs 1 to MaxAdmins persons, each once, with a subject and an issuer (the caller's
-// issuer when it is left out) that are not empty, are at most 1024 bytes and hold no control character; so does a
+// issuer when it is left out, in a service that trusts one issuer) that are not empty, are at most 1024 bytes and hold no control character; so does a
 // change of the administrators; a Retire takes no admins (ST-SUP-RC27-OC13).
 func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer string) ([]authz.Subject, error) {
 	if s.Action == tenant.RetireAction {
@@ -163,6 +163,10 @@ func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer strin
 	for _, admin := range admins {
 		issuer := admin.Issuer
 		if issuer == "" {
+			if len(s.TrustedIssuers) > 1 {
+				// Each provider gives its own subjects, so a subject alone names nobody here (ST-SUP-RP14-LC19).
+				return nil, errAdmins
+			}
 			issuer = callerIssuer
 		}
 		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
