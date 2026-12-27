@@ -98,10 +98,14 @@ type TenantSpec struct {
 	// new tenant that its body names, on the tenant-qualified service-level resource of that tenant only, or "" when
 	// the provisioning declares none (ST-SUP-RC27-OC13, ST-DECL-EN27).
 	AdminRelation string
-	// TrustedIssuers are the issuers whose tokens the verifier of the service accepts. A Provision refuses an admin
-	// whose issuer is not one of them, so no grant waits for a person whom no trusted issuer can name
-	// (ST-SUP-RC27-OC13, security review of PR #414, L1). With an admin relation, it holds at least one issuer.
+	// TrustedIssuers are the issuers whose tokens the verifier of the service accepts, and its known-as issuer. A
+	// Provision refuses an admin whose issuer is not one of them, so no grant waits for a person whom no trusted issuer
+	// can name (ST-SUP-RC27-OC13, security review of PR #414, L1). With an admin relation, it holds at least one issuer.
 	TrustedIssuers []string
+	// PersonIssuer is the person issuer of the persons of each of TrustedIssuers (authn.PersonIssuer), which the tuple
+	// of an admin holds in place of the issuer that names them, so the grant reaches the person that the verifier maps
+	// from their token (ST-SUP-RP13-LC25). Empty: the issuer that names the admin.
+	PersonIssuer string
 	// TenantTypes are the resource types whose resource IDs are tenant-qualified (ST-SUP-RP06-LC22): each definition
 	// of the schema but the subject type, service_account and ResourceType. A Retire stages, for each, the delete of
 	// every relationship of the retired tenant, so no tuple of its rows stays in SpiceDB (ST-SUP-RC27-OC15).
@@ -126,7 +130,8 @@ const (
 )
 
 // Admin is one first administrator of a new tenant that the body of a Provision names: the subject (sub) claim of
-// the person, and the issuer of the person's tokens, which defaults to the issuer of the verified caller.
+// the person, and the issuer of the person's tokens or the known-as issuer, which defaults to the issuer of the
+// verified caller.
 type Admin struct {
 	Subject string `json:"subject"`
 	Issuer  string `json:"issuer,omitempty"`
@@ -137,7 +142,8 @@ var errAdmins = errors.New("command: the admins of the provision request are not
 
 // adminSubjects checks the admins of a Provision body against the spec and gives the subject of each, in order: a
 // spec with an admin relation needs 1 to MaxAdmins persons, each once, with a subject and an issuer (the caller's
-// issuer when it is left out) that are not empty, are at most 1024 bytes and hold no control character; a spec with
+// issuer when it is left out) that are not empty, are at most 1024 bytes and hold no control character. The subject
+// holds the person issuer, so one person that two issuers of the spec name is the same person twice; a spec with
 // no admin relation, and a Retire, take no admins (ST-SUP-RC27-OC13).
 func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer string) ([]authz.Subject, error) {
 	if s.Action != tenant.ProvisionAction || s.AdminRelation == "" {
@@ -158,6 +164,9 @@ func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer strin
 		}
 		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
 			return nil, errAdmins
+		}
+		if s.PersonIssuer != "" {
+			issuer = s.PersonIssuer
 		}
 		subject, err := authz.PersonSubject(s.SubjectType, issuer, admin.Subject)
 		if err != nil || seen[subject] {
@@ -429,6 +438,9 @@ func (s TenantSpec) check(rt *Runtime) error {
 	}
 	if s.AdminRelation != "" && len(s.TrustedIssuers) == 0 {
 		return errors.New("command: the admin relation of the tenant provisioning needs the trusted issuers of the verifier")
+	}
+	if s.PersonIssuer != "" && !slices.Contains(s.TrustedIssuers, s.PersonIssuer) {
+		return errors.New("command: the person issuer of the tenant provisioning is not one of its trusted issuers")
 	}
 	if s.AdminRelation != "" {
 		// The relation tenant and each worker relation are the runtime's own (ST-DECL-INV95).

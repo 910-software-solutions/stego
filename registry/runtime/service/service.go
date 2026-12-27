@@ -199,9 +199,11 @@ type Service struct {
 	chargeDB *sql.DB
 	keys     *authn.KeySet
 	verifier *authn.Verifier
-	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
+	// issuer is the issuer whose tokens the verifier accepts, one of the two that may name an admin of Provision
 	// (ST-SUP-RC27-OC13).
-	issuer      string
+	issuer string
+	// person is the person issuer in the ID of each person of the service (ST-SUP-RP13-LC25).
+	person      string
 	spice       *grpc.ClientConn
 	telemetry   *otel.Runtime
 	probes      *probe.Runtime
@@ -251,7 +253,10 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := p.check(); err != nil {
 		return nil, err
 	}
-	svc := &Service{parts: p}
+	svc := &Service{parts: p, issuer: s.Issuer}
+	if svc.person, err = authn.PersonIssuer(s.Issuer, s.KnownAs); err != nil {
+		return nil, err
+	}
 	identifyLog(p.Service, "")
 	stages := newStartStages()
 	var running []abandoner
@@ -375,7 +380,6 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
-	svc.issuer = s.Issuer
 	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
 		return nil, err
 	}

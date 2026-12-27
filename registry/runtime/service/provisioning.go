@@ -130,7 +130,11 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	spec.Action, spec.Permission, spec.AdminRelation = tenant.ProvisionAction, p.Provision, p.AdminRelation
 	if p.AdminRelation != "" {
 		// An admin of another issuer than the one the verifier trusts could never call (security review of PR #414, L1).
-		spec.TrustedIssuers = []string{svc.issuer}
+		// The known-as issuer names the same persons, and each grant holds it (ST-SUP-RP13-LC25).
+		spec.TrustedIssuers, spec.PersonIssuer = []string{svc.issuer}, svc.person
+		if svc.person != svc.issuer {
+			spec.TrustedIssuers = append(spec.TrustedIssuers, svc.person)
+		}
 	}
 	if tp.provision, err = command.ServeTenant(rt, spec); err != nil {
 		return nil, err

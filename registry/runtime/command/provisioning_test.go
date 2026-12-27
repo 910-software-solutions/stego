@@ -627,6 +627,80 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 			}
 		}
 	})
+	t.Run("ST-SUP-RC27-OC13-T05 An admin of the issuer and of the known-as issuer gets one tuple with the known-as issuer", func(t *testing.T) {
+		const present, first = "https://idm.example/client/2", "https://idm.example/client/1"
+		e := newEnv(t)
+		migration, err := tenant.Migration("public", e.roles[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.exec(migration)
+		rt := e.runtime(func(c *Config) { c.Entities = nil })
+		handler, err := ServeTenant(rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision", Schema: "public",
+			SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{present, first}, PersonIssuer: first})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signing := authntest.NewKey(t, "k1")
+		keys, err := authn.ParseKeys(authntest.Document(signing.JWK()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifier, err := authn.New(authn.Settings{Issuer: present, KnownAs: authn.KnownAs{Issuer: first, For: present}, Audience: "orders",
+			ProblemCode: "ORDERS", Keys: keys, TenantClaim: "tenant"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(verifier.Stop)
+		claims := authntest.Claims(present, "orders", "op-1", time.Now())
+		claims["tenant"] = "ops"
+		token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
+		mux := http.NewServeMux()
+		mux.Handle("POST /stego/tenants", handler)
+		send := func(tenantID, admins string) int {
+			r := httptest.NewRequest(http.MethodPost, "/stego/tenants", strings.NewReader(`{"tenant_id":"`+tenantID+`","admins":[`+admins+`]}`))
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("Idempotency-Key", `"k-`+NewID()+`"`)
+			w := httptest.NewRecorder()
+			verifier.Middleware(mux).ServeHTTP(w, r)
+			return w.Code
+		}
+		alice, err := authz.PersonSubject("user", first, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The caller's own issuer is the present one, so an admin with no issuer is a person of it too.
+		for tenantID, admin := range map[string]string{"org-none": `{"subject":"alice"}`, "org-present": `{"subject":"alice","issuer":"` + present + `"}`,
+			"org-first": `{"subject":"alice","issuer":"` + first + `"}`} {
+			if got := send(tenantID, admin); got != http.StatusCreated {
+				t.Fatalf("the provision of %s answered %d, want 201", tenantID, got)
+			}
+			var subject string
+			if err := e.admin.QueryRowContext(e.ctx, `SELECT string_agg((p->'tuple'->>'subject_type') || ':' || (p->'tuple'->>'subject_id'), ' ')
+ FROM (SELECT convert_from(payload, 'UTF8')::jsonb AS p FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'authz') m`, tenantID).Scan(&subject); err != nil {
+				t.Fatal(err)
+			}
+			if subject != alice.String() {
+				t.Errorf("the provision of %s staged the subjects %s, want %s alone", tenantID, subject, alice)
+			}
+		}
+		for name, admins := range map[string]string{
+			"an issuer that is neither":       `{"subject":"alice","issuer":"https://idm.example/client/3"}`,
+			"one person by the two issuers":   `{"subject":"alice","issuer":"` + present + `"},{"subject":"alice","issuer":"` + first + `"}`,
+			"the known-as issuer with a / on": `{"subject":"alice","issuer":"` + first + `/"}`,
+		} {
+			if got := send("org-refused", admins); got != http.StatusBadRequest {
+				t.Errorf("%s answered %d, want 400", name, got)
+			}
+		}
+		if _, err := ServeTenant(rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision", Schema: "public",
+			SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{present}, PersonIssuer: first}); err == nil {
+			t.Error("a person issuer that is not trusted was accepted")
+		}
+		if e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-refused'`) != 0 {
+			t.Error("a refused body changed the tenant list")
+		}
+	})
 	t.Run("ST-SUP-RC27-OC13-T02 Provision checks its admins, stages their grants in the new tenant only, and a replay with other admins is refused", func(t *testing.T) {
 		e := newEnv(t)
 		migration, err := tenant.Migration("public", e.roles[0])
