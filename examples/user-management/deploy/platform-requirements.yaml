@@ -1137,38 +1137,6 @@ environment:
     description: The format of the domain probe values on standard output. When it has no value, the probes write nothing to standard output.
     secret: false
     allowed: json, logfmt, off
-  - name: STEGO_PROVISIONING_OPENERS
-    read_by:
-      - tenancy
-    type: string
-    required: false
-    description: 'The people who may open a tenant, for tenancy.provisioning.opener: none, everyone, or a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are.'
-    secret: false
-    read_by_mode: migrate
-  - name: STEGO_PROVISIONING_OPENERS_FILE
-    read_by:
-      - tenancy
-    type: path
-    required: false
-    description: The file that holds the value of STEGO_PROVISIONING_OPENERS. Give it or STEGO_PROVISIONING_OPENERS, not the two.
-    secret: false
-    read_by_mode: migrate
-  - name: STEGO_PROVISIONING_OPERATORS
-    read_by:
-      - tenancy
-    type: string
-    required: false
-    description: 'The operators of the service, for tenancy.provisioning.operator: a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are.'
-    secret: false
-    read_by_mode: migrate
-  - name: STEGO_PROVISIONING_OPERATORS_FILE
-    read_by:
-      - tenancy
-    type: path
-    required: false
-    description: The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two.
-    secret: false
-    read_by_mode: migrate
   - name: STEGO_QUERY_CURSOR_EXTRA_KEY_FILE
     read_by:
       - query
