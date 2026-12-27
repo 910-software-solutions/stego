@@ -65,9 +65,9 @@ func signedInWithin(id Identity, age time.Duration, proof SignInProof, now time.
 	case SignInByIssueTime:
 		at = id.issued
 	}
-	// The zero time is the claim of no token. A time that is later than the clock by more than the largest skew is no
-	// proof: the clock went back after Verify.
-	if at.IsZero() || age <= 0 || at.After(now.Add(MaxSkew)) {
+	// A time that is later than the clock by more than the largest skew is no proof: the clock went back after Verify.
+	// The zero Identity holds the year 1, which no age reaches.
+	if age <= 0 || at.After(now.Add(MaxSkew)) {
 		return false
 	}
 	return !now.After(at.Add(age))
