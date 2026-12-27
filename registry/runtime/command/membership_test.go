@@ -644,7 +644,7 @@ func TestSetAdmins(t *testing.T) {
 		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`)
 		f.exec(`CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
 		f.want(t, http.StatusInternalServerError, "", "op", route, "k-1", adminsBody("", "bob", "cid"))
-		f.exec(`DELETE FROM public.stego_members WHERE person = '`+memberSubject("ann")+`'`)
+		f.exec(`DELETE FROM public.stego_members WHERE person = '` + memberSubject("ann") + `'`)
 		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "org-a"); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v, want a new read of the list", err)
 		}
