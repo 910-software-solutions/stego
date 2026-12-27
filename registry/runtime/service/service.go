@@ -154,6 +154,28 @@ type Parts struct {
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
 	// digest (authz.SchemaGate, ST-SUP-RP10-LC59). Empty never proves, so every reference is decided at the provider.
 	SchemaText string
+	// Activity tells that a collection of the service serves the activity of its rows: the migration job then builds
+	// the index of the audit table that it reads, the schema manifest names that index, and each process says in its
+	// release report that it serves it (ST-SUP-RC28-OC10).
+	Activity bool
+	// ViewersKept is how long the entry of a person who viewed a row is kept after the latest view, for a service with
+	// a collection that serves the viewers of its rows, and zero for one with none (ST-SUP-RP11-LC28). With it, the
+	// migration job makes the table of the viewers, the schema manifest names it, a delete of a row removes its
+	// entries, the controller mode removes the entries that are older, and each process says in its release report
+	// that it serves viewers.
+	ViewersKept time.Duration
+}
+
+// serves gives the features that a process of the parts names in its release report (lease.ServingLabel).
+func (p Parts) serves() []string {
+	var features []string
+	if p.Activity {
+		features = append(features, servesActivity)
+	}
+	if p.ViewersKept > 0 {
+		features = append(features, servesViewers)
+	}
+	return features
 }
 
 func (p Parts) check() error {
@@ -296,7 +318,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	// alerts (decision on finding F8, owner, 2026-11-13).
 	if p.Release != "" {
 		stage := stages.begin(StageReleaseReport)
-		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, s.ServiceVersion); err != nil {
+		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, lease.ServingLabel(s.ServiceVersion, p.serves()...)); err != nil {
 			return nil, err
 		}
 		stages.end(ctx, stage)
@@ -386,7 +408,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		// Each command runtime logs through the log provider of the service, so the lines command.attempts.failed and
 		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
 		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
-		Logger: svc.telemetry.LoggerProvider()}
+		Logger: svc.telemetry.LoggerProvider(),
+		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
+		Viewers: p.ViewersKept > 0}
 	// The counter of the charges of counted checks that cannot commit (ST-SUP-RP10-LC54; security review of PR #482, I4).
 	config.Meter = svc.telemetry.MeterProvider()
 	// The pod computes the canonical digest of the schema of its own release once, at start, and a reference to a
@@ -451,7 +475,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
-	if svc.queries, err = query.New(query.Config{DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
+	activityMonths := 0
+	if p.Activity {
+		activityMonths = p.Workers.RetentionMonths
+	}
+	if svc.queries, err = query.New(query.Config{ActivityMonths: activityMonths, ViewersKept: p.ViewersKept, DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
 		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
 		DeclarationVersion: p.DeclarationVersion, CursorKey: s.CursorKey,
 		ExtraCursorKeys: extraKeys(s.ExtraCursorKey), ProblemBase: p.ProblemType,
@@ -850,7 +878,8 @@ func (svc *Service) Ping(ctx context.Context) error {
 // manifest of the declared parts (Parts.Schema) joined with the manifests of the audit record, the outbox, the
 // authorization runtime and the key table for the runtime role runtimeRole, owned by the owner role of the parts.
 func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
-	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole})
+	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole,
+		Activity: p.Activity})
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit record: %w", err)
 	}
@@ -873,7 +902,13 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
-	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, identityManifest(p, runtimeRole))
+	var viewers manifest.Manifest
+	if p.ViewersKept > 0 {
+		if viewers, err = query.ViewersManifest(runtimeRole); err != nil {
+			return manifest.Manifest{}, fmt.Errorf("service: the manifest of the viewers: %w", err)
+		}
+	}
+	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, viewers, identityManifest(p, runtimeRole))
 	want.Owner = p.OwnerRole
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err

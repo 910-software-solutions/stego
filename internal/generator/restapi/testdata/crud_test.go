@@ -86,9 +86,16 @@ definition order {
 	permission edit = owner
 }
 
+// The service-level resource in each tenant: its auditors may see the activity of a deleted row (ST-SUP-RC20-OC70).
+definition service {
+	relation auditor: user
+	permission see_deleted = auditor
+}
+
 definition customer {
 	relation owner: user
 	relation viewer: user
+	permission see_history = owner
 	permission view = owner + viewer
 	permission edit = owner
 }
@@ -117,6 +124,10 @@ definition folder {
 definition book {
 	relation folder: folder
 	relation owner: user
+	relation historian: user
+	relation counter: user
+	permission see_history = owner + historian
+	permission see_viewers = owner + counter
 	permission view = owner + folder->view
 	permission edit = owner + folder->edit
 }
@@ -155,12 +166,20 @@ definition mark {
 	relation parent: card
 	relation owner: user
 	relation viewer: user
+	relation historian: user
+	relation counter: user
+	permission see_history = owner + historian
+	permission see_viewers = owner + counter
 	permission view = owner + viewer + parent->view
 	permission edit = owner + parent->edit
 }
 
 definition event {
 	relation owner: user
+	relation historian: user
+	relation counter: user
+	permission see_history = owner + historian
+	permission see_viewers = owner + counter
 	permission view = owner
 	permission edit = owner
 }
@@ -472,7 +491,10 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	// The idempotency purge role of the test service, one role of the server, which the migration makes.
 	keysDDL, err := idempotency.Migration("crud_check_idempotency_purge", roles[0])
 	must(t, err)
+	viewersDDL, err := query.ViewersMigration(roles[0])
+	must(t, err)
 	setup := []string{
+		viewersDDL,
 		queueDDL,
 		"CREATE SCHEMA authz",
 		"GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
@@ -543,12 +565,12 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	e.ring = ring
 	commands, err := command.New(e.ctx, command.Config{DB: pool, AuditDB: auditDB, Outbox: queue, Authz: az, Audit: writer,
 		AuditSettings: settings, Service: "crud", ServiceVersion: "1.0.0", DeclarationVersion: "d1",
-		Entities: api.Entities(), Probes: probes, Ring: ring, ProblemBase: "https://errors.example.com/crud/"})
+		Entities: api.Entities(), Probes: probes, Ring: ring, ProblemBase: "https://errors.example.com/crud/", Viewers: true})
 	must(t, err)
 	cursorKey := make([]byte, query.MinCursorKey)
 	_, _ = rand.Read(cursorKey)
 	queries, err := query.New(query.Config{DB: pool, AuditDB: auditDB, Audit: writer, AuditSettings: settings, Authz: az,
-		Service: "crud", CursorKey: cursorKey})
+		Service: "crud", CursorKey: cursorKey, ActivityMonths: 12, ViewersKept: 90 * 24 * time.Hour})
 	must(t, err)
 	// The after slots run in the outbox worker on the worker role, as the service runtime runs them
 	// (ST-SUP-RC20-OC34), with a metric reader and the log of the service.
@@ -622,6 +644,14 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	mux.HandleFunc("PATCH "+marks+"/{id}", cardMarks.Patch)
 	mux.HandleFunc("DELETE "+marks+"/{id}", cardMarks.Delete)
 	mux.HandleFunc("PUT "+marks, cardMarks.Upsert)
+	// Who changed and who viewed a row (ST-SUP-RC20-OC70).
+	mux.HandleFunc("GET "+marks+"/{id}/activity", cardMarks.Activity)
+	mux.HandleFunc("GET "+marks+"/{id}/viewers", cardMarks.Viewers)
+	mux.HandleFunc("GET /api/v1/customers/{id}/activity", customers.Activity)
+	mux.HandleFunc("GET /api/v1/folders/{folder_id}/books/{id}/activity", books.Activity)
+	mux.HandleFunc("GET /api/v1/folders/{folder_id}/books/{id}/viewers", books.Viewers)
+	mux.HandleFunc("GET /api/v1/red-events/{id}/activity", redEvents.Activity)
+	mux.HandleFunc("GET /api/v1/red-events/{id}/viewers", redEvents.Viewers)
 	mux.HandleFunc("POST /api/v1/folders", folders.Create)
 	mux.HandleFunc("GET /api/v1/folders/{id}", folders.Read)
 	mux.HandleFunc("GET /api/v1/folders", folders.List)
@@ -5317,4 +5347,270 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			t.Errorf("%d ticket rows of the refused upsert, want 0", n)
 		}
 	})
+
+	t.Run("ST-SUP-RC20-OC70-T08 The generated routes give who changed and who viewed a row under its ancestors, each on its own permission, and a caller who may only read the row gets 404", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a, reader, historian, counter, other := e.as("u-1", tn), e.as("u-reader", tn), e.as("u-historian", tn), e.as("u-counter", tn), e.as("u-1", newTenant())
+		f := e.create(a, "folders", "folder", `{"name":"f"}`)
+		r := e.createUnder(a, "/folders/"+f+"/racks", "rack", "folder", f, `{"name":"r"}`)
+		c := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards", "card", "rack", r, `{"title":"c"}`)
+		c2 := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards", "card", "rack", r, `{"title":"c2"}`)
+		m := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards/"+c+"/marks", "mark", "card", c, `{"label":"l","note":"secretmarker1"}`)
+		e.own(a, "mark", m)
+		e.relate(reader, "viewer", "mark", m)
+		e.relate(historian, "historian", "mark", m)
+		e.relate(counter, "counter", "mark", m)
+		mark := "/api/v1/folders/" + f + "/racks/" + r + "/cards/" + c + "/marks/" + m
+		if got := e.send(a, http.MethodPatch, mark, "k-"+uuid.NewString(), `{"note":"secretmarker2"}`); got.status != http.StatusOK {
+			t.Fatalf("the patch answered %d %s", got.status, got.body)
+		}
+		if got := e.send(reader, http.MethodGet, mark, "", ""); got.status != http.StatusOK {
+			t.Fatalf("the read answered %d %s", got.status, got.body)
+		}
+		// The answer goes out before the view is written.
+		e.eventually("the read did not count as a view", func() bool {
+			return e.count(`SELECT count(*) FROM stego_viewers.entries WHERE tenant_id = $1 AND resource_id = $2`, tn, m) == 1
+		})
+		// The owner and the historian see the two changes, the latest first, with the name of the changed field and no value.
+		for name, who := range map[string]caller{"the owner": a, "the historian": historian} {
+			got := e.send(who, http.MethodGet, mark+"/activity", "", "")
+			if got.status != http.StatusOK || got.member(t, "kind") != "MarkActivityList" || got.member(t, "since") == "" || strings.Contains(string(got.body), "secretmarker") {
+				t.Fatalf("%s read the activity with %d %s", name, got.status, got.body)
+			}
+			items := feedItems(t, got)
+			if len(items) != 2 || items[0]["action"] != "updated" || items[0]["operation"] != "patch" || fmt.Sprint(items[0]["fields"]) != "[note]" ||
+				items[1]["action"] != "created" || items[1]["operation"] != "create" {
+				t.Errorf("%s read the activity %v, want the update of note and then the create", name, items)
+			}
+			for _, item := range items {
+				if actor, _ := item["actor"].(map[string]any); actor["type"] != "user" || actor["id"] != a.principal.Subject().ID {
+					t.Errorf("%s: the actor of %v is not the caller of the change", name, item)
+				}
+			}
+		}
+		// The owner and the counter see the one viewer.
+		for name, who := range map[string]caller{"the owner": a, "the counter": counter} {
+			got := e.send(who, http.MethodGet, mark+"/viewers", "", "")
+			if got.status != http.StatusOK || got.member(t, "kind") != "MarkViewerList" || got.member(t, "since") == "" {
+				t.Fatalf("%s read the viewers with %d %s", name, got.status, got.body)
+			}
+			items := feedItems(t, got)
+			if len(items) != 1 || items[0]["actor"].(map[string]any)["id"] != reader.principal.Subject().ID || items[0]["last_viewed"] == nil || items[0]["first_viewed"] == nil {
+				t.Errorf("%s read the viewers %v, want the reader alone", name, items)
+			}
+		}
+		elsewhere := "/api/v1/folders/" + f + "/racks/" + r + "/cards/" + c2 + "/marks/" + m
+		// The caller may see f2 and r2, and neither is above the mark.
+		f2 := e.create(a, "folders", "folder", `{"name":"f2"}`)
+		r2 := e.createUnder(a, "/folders/"+f+"/racks", "rack", "folder", f, `{"name":"r2"}`)
+		otherFolder := "/api/v1/folders/" + f2 + "/racks/" + r + "/cards/" + c + "/marks/" + m
+		otherRack := "/api/v1/folders/" + f + "/racks/" + r2 + "/cards/" + c + "/marks/" + m
+		above := "/api/v1/folders/" + uuid.NewString() + "/racks/" + r + "/cards/" + c + "/marks/" + m
+		for _, refused := range []struct {
+			name string
+			who  caller
+			path string
+		}{
+			{"a caller who may only read the row, the activity", reader, mark + "/activity"},
+			{"a caller who may only read the row, the viewers", reader, mark + "/viewers"},
+			{"the historian, the viewers", historian, mark + "/viewers"},
+			{"the counter, the activity", counter, mark + "/activity"},
+			{"another tenant, the activity", other, mark + "/activity"},
+			{"another tenant, the viewers", other, mark + "/viewers"},
+			{"another parent, the activity", a, elsewhere + "/activity"},
+			{"another parent, the viewers", a, elsewhere + "/viewers"},
+			{"a folder that is not there, the activity", a, above + "/activity"},
+			{"a folder that is not there, the viewers", a, above + "/viewers"},
+			{"another folder, the activity", a, otherFolder + "/activity"},
+			{"another folder, the viewers", a, otherFolder + "/viewers"},
+			{"another rack, the activity", a, otherRack + "/activity"},
+			{"another rack, the viewers", a, otherRack + "/viewers"},
+			{"a row that is not an ID, the activity", a, mark + "x/activity"},
+		} {
+			before := e.decision.callsOf(refused.who)
+			got := e.send(refused.who, http.MethodGet, refused.path, "", "")
+			if got.status != http.StatusNotFound || strings.Contains(string(got.body), "items") || strings.Contains(string(got.body), a.principal.Subject().ID) {
+				t.Errorf("%s: %d %s, want 404", refused.name, got.status, got.body)
+			}
+			if calls := e.decision.callsOf(refused.who) - before; calls > 1 {
+				t.Errorf("%s: %d calls to the authorization port, want at most one", refused.name, calls)
+			}
+		}
+		// Each answer has its read audit row, and names no state.
+		for op, want := range map[string]int{"activity": 2, "viewers": 2} {
+			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'read' AND operation = $3 AND outcome = 'ok' AND before IS NULL AND after IS NULL`, tn, m, op); n != want {
+				t.Errorf("%d audit rows of the answered reads of %s, want %d", n, op, want)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC70-T09 The activity of a deleted row is given on the tenant-wide permission alone, and no answer holds a value of a field", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a, auditor, far := e.as("u-1", tn), e.as("u-auditor", tn), e.as("u-auditor", newTenant())
+		e.relate(auditor, "auditor", "service", "crud")
+		id := e.create(a, "customers", "customer", `{"name":"feedmarker name","api_token":"feedmarker token","plan":"feedmarker plan"}`)
+		path := "/api/v1/customers/" + id
+		if got := e.send(a, http.MethodPut, path, "", `{"name":"feedmarker other","api_token":"feedmarker token2","plan":"feedmarker plan"}`); got.status != http.StatusOK {
+			t.Fatalf("the update answered %d %s", got.status, got.body)
+		}
+		live := e.send(a, http.MethodGet, path+"/activity", "", "")
+		if live.status != http.StatusOK || strings.Contains(string(live.body), "feedmarker") || strings.Contains(string(live.body), "api_token") {
+			t.Fatalf("the activity answered %d %s, want 200 with no value and no secret field", live.status, live.body)
+		}
+		if items := feedItems(t, live); len(items) != 2 || fmt.Sprint(items[0]["fields"]) != "[name]" {
+			t.Errorf("the activity gave %v, want the update of name and the create", items)
+		}
+		// The tenant-wide permission gives nothing of a row that is there.
+		if got := e.send(auditor, http.MethodGet, path+"/activity", "", ""); got.status != http.StatusNotFound {
+			t.Errorf("the auditor read the activity of a row that is there with %d %s, want 404", got.status, got.body)
+		}
+		if got := e.send(a, http.MethodDelete, path, "", ""); got.status != http.StatusNoContent {
+			t.Fatalf("the delete answered %d %s", got.status, got.body)
+		}
+		got := e.send(auditor, http.MethodGet, path+"/activity", "", "")
+		if got.status != http.StatusOK || strings.Contains(string(got.body), "feedmarker") {
+			t.Fatalf("the auditor read the activity of the deleted row with %d %s, want 200 with no value", got.status, got.body)
+		}
+		if items := feedItems(t, got); len(items) != 3 || items[0]["action"] != "deleted" {
+			t.Errorf("the activity of the deleted row gave %v, want the delete first", items)
+		}
+		// The old owner still has the relation in SpiceDB, because the relay of the check does not run.
+		for name, refused := range map[string]struct {
+			who  caller
+			path string
+		}{
+			"the owner of the deleted row":  {a, path},
+			"the auditor of another tenant": {far, path},
+			"a row that never was":          {auditor, "/api/v1/customers/" + uuid.NewString()},
+		} {
+			if got := e.send(refused.who, http.MethodGet, refused.path+"/activity", "", ""); got.status != http.StatusNotFound {
+				t.Errorf("%s: %d %s, want 404", name, got.status, got.body)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC70-T10 A read in each collection of the entity counts as a view, and a list, a write, a refused read and a read of a feed do not", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a, stranger := e.as("u-1", tn), e.as("u-stranger", tn)
+		f := e.create(a, "folders", "folder", `{"name":"f"}`)
+		under := "/api/v1/folders/" + f + "/books"
+		created := e.send(a, http.MethodPost, under, "k-"+uuid.NewString(), `{"title":"t"}`)
+		if created.status != http.StatusCreated {
+			t.Fatalf("the create answered %d %s", created.status, created.body)
+		}
+		id := created.member(t, "id")
+		e.own(a, "book", id)
+		views := func() int {
+			return e.count(`SELECT count(*) FROM stego_viewers.entries WHERE tenant_id = $1 AND resource_type = 'book' AND resource_id = $2`, tn, id)
+		}
+		for _, step := range []struct {
+			who                caller
+			method, path, body string
+			want               int
+		}{
+			{a, http.MethodGet, under, "", http.StatusOK},
+			{a, http.MethodPatch, under + "/" + id, `{"title":"t2"}`, http.StatusOK},
+			{a, http.MethodPut, under + "/" + id, `{"title":"t3"}`, http.StatusOK},
+			{a, http.MethodGet, under + "/" + id + "/activity", "", http.StatusOK},
+			{a, http.MethodGet, under + "/" + id + "/viewers", "", http.StatusOK},
+			{stranger, http.MethodGet, under + "/" + id, "", http.StatusNotFound},
+			{stranger, http.MethodGet, "/api/v1/books/" + id, "", http.StatusNotFound},
+		} {
+			if got := e.send(step.who, step.method, step.path, "k-"+uuid.NewString(), step.body); got.status != step.want {
+				t.Fatalf("%s %s answered %d %s, want %d", step.method, step.path, got.status, got.body, step.want)
+			}
+			if n := views(); n != 0 {
+				t.Fatalf("%d views after %s %s, want 0", n, step.method, step.path)
+			}
+		}
+		// The other collection of the entity serves no viewers, and a read in it counts.
+		if got := e.send(a, http.MethodGet, "/api/v1/books/"+id, "", ""); got.status != http.StatusOK {
+			t.Fatalf("the read answered %d %s", got.status, got.body)
+		}
+		// The answer goes out before the view is written.
+		e.eventually("the read did not count as a view", func() bool { return views() == 1 })
+		if n := views(); n != 1 {
+			t.Errorf("%d views after the read, want 1", n)
+		}
+		// The delete of the row removes who viewed it.
+		if got := e.send(a, http.MethodDelete, under+"/"+id, "", ""); got.status != http.StatusNoContent {
+			t.Fatalf("the delete answered %d %s", got.status, got.body)
+		}
+		if n := views(); n != 0 {
+			t.Errorf("%d views after the delete, want 0", n)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC70-T11 The generated routes page with a cursor of their own, and refuse another parameter, another cursor and a wrong page size with 400", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a := e.as("u-1", tn)
+		id := e.create(a, "red-events", "event", `{"note":"n0"}`)
+		path := "/api/v1/red-events/" + id
+		for i := range 2 {
+			if got := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), fmt.Sprintf(`{"note":"n%d"}`, i+1)); got.status != http.StatusOK {
+				t.Fatalf("the patch answered %d %s", got.status, got.body)
+			}
+		}
+		var actions []string
+		next, first := "", ""
+		for page := 0; page < 5; page++ {
+			target := path + "/activity?pageSize=1"
+			if next != "" {
+				target += "&cursor=" + url.QueryEscape(next)
+			}
+			got := e.send(a, http.MethodGet, target, "", "")
+			if got.status != http.StatusOK {
+				t.Fatalf("the page %d answered %d %s", page, got.status, got.body)
+			}
+			for _, item := range feedItems(t, got) {
+				actions = append(actions, fmt.Sprint(item["action"]))
+			}
+			if next = got.member(t, "next"); next == "" {
+				break
+			}
+			if first == "" {
+				first = next
+			}
+		}
+		if !slices.Equal(actions, []string{"updated", "updated", "created"}) {
+			t.Errorf("the pages gave %v, want two updates and the create", actions)
+		}
+		other := e.create(a, "red-events", "event", `{"note":"x"}`)
+		for _, target := range []string{
+			path + "/activity?search=a", path + "/viewers?orderBy=time", path + "/activity?pageSize=0", path + "/viewers?pageSize=x",
+			path + "/activity?cursor=x",
+			// The cursor of the activity is not one of the viewers, of a list or of another row.
+			path + "/viewers?cursor=" + url.QueryEscape(first), "/api/v1/red-events?cursor=" + url.QueryEscape(first),
+			"/api/v1/red-events/" + other + "/activity?cursor=" + url.QueryEscape(first),
+		} {
+			if got := e.send(a, http.MethodGet, target, "", ""); got.status != http.StatusBadRequest {
+				t.Errorf("%s answered %d %s, want 400", target, got.status, got.body)
+			}
+		}
+		// The implicit field of the collection holds for the feed: a row of the blue collection is not found here.
+		blue := e.create(a, "blue-events", "event", `{"note":"b"}`)
+		for _, feed := range []string{"/activity", "/viewers"} {
+			if got := e.send(a, http.MethodGet, "/api/v1/red-events/"+blue+feed, "", ""); got.status != http.StatusNotFound {
+				t.Errorf("%s of a row of the other collection answered %d %s, want 404", feed, got.status, got.body)
+			}
+		}
+	})
+}
+
+// feedItems gives the entries of a page of a feed.
+func feedItems(t *testing.T, r reply) []map[string]any {
+	t.Helper()
+	var page struct {
+		Size  int              `json:"size"`
+		Items []map[string]any `json:"items"`
+	}
+	must(t, json.Unmarshal(r.body, &page))
+	if page.Size != len(page.Items) {
+		t.Errorf("the page has the size %d and %d entries", page.Size, len(page.Items))
+	}
+	return page.Items
 }
