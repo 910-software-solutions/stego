@@ -77,6 +77,15 @@ func (v *Value[T]) ID() string {
 	return v.ref.ID
 }
 
+// Version returns the version of the row as this value was read or written, which the next change of the row names
+// (ST-SUP-RP33). A nil value, and a value that a query handle loaded, gives 0: a query reads the column version.
+func (v *Value[T]) Version() int64 {
+	if v == nil {
+		return 0
+	}
+	return v.ref.Version
+}
+
 func (v *Value[T]) loadedRef() (Ref, bool) {
 	if v == nil {
 		return Ref{}, false
