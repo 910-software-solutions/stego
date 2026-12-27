@@ -175,22 +175,23 @@ func (m *guestModel) above(typeName string) string {
 }
 
 // checkUndecidedReads refuses a command and a query that a guest reaches and that reads an entity whose read decides
-// nothing: its fill could give the guest any row of the tenant.
+// nothing: its fill could give the guest any row of the tenant. A query decides only the read of the entity itself, and a
+// command also that of the row above it (ST-SUP-RP10-LC13).
 func (m *guestModel) checkUndecidedReads(operations []guestOperation) []ValidationError {
 	var faults []ValidationError
-	check := func(text, path, key string, names []string) {
+	check := func(text, path, key string, names []string, decides func(types.Entity) bool) {
 		for i, name := range names {
-			if _, e := entityIndex(m.service.Entities, name); e != nil && !m.decidesRead(*e) {
+			if _, e := entityIndex(m.service.Entities, name); e != nil && !decides(*e) {
 				faults = append(faults, m.fault(fmt.Sprintf("%s.%s[%d]", path, key, i), name, "%s is open to a guest and reads %s, whose read decides no permission, so its fill could show the guest each row of the tenant; give %s a read permission of the schema, or decide the operation on a permission that no share opens", text, e.WrittenName(), e.WrittenName()))
 			}
 		}
 	}
 	for _, o := range operations {
 		if o.command >= 0 {
-			check(o.text, commandPath(o.command), "writes", m.service.Commands[o.command].Writes)
-			check(o.text, commandPath(o.command), "reads", m.service.Commands[o.command].Reads)
+			check(o.text, commandPath(o.command), "writes", m.service.Commands[o.command].Writes, m.decidesRead)
+			check(o.text, commandPath(o.command), "reads", m.service.Commands[o.command].Reads, m.decidesRead)
 		} else if o.query >= 0 {
-			check(o.text, queryPath(o.query), "reads", m.service.Queries[o.query].Reads)
+			check(o.text, queryPath(o.query), "reads", m.service.Queries[o.query].Reads, decidesOwnRead)
 		}
 	}
 	return faults
@@ -199,16 +200,18 @@ func (m *guestModel) checkUndecidedReads(operations []guestOperation) []Validati
 // decidesRead tells whether the read of a row of the entity decides a permission: its own, or that of a row that it
 // always refers to.
 func (m *guestModel) decidesRead(e types.Entity) bool {
-	decided := func(e types.Entity) bool {
-		return e.ResourceType != "" && e.Permissions[types.OpRead] != "" && e.Permissions[types.OpRead] != types.PermissionPublic
-	}
 	if e.ResourceType != "" {
-		return decided(e)
+		return decidesOwnRead(e)
 	}
 	return slices.ContainsFunc(e.Fields, func(f types.Field) bool {
 		_, to := entityIndex(m.service.Entities, f.To)
-		return f.Type == types.FieldTypeRef && !f.Optional && to != nil && decided(*to)
+		return f.Type == types.FieldTypeRef && !f.Optional && to != nil && decidesOwnRead(*to)
 	})
+}
+
+// decidesOwnRead tells whether the read of a row of the entity decides a permission of that row.
+func decidesOwnRead(e types.Entity) bool {
+	return e.ResourceType != "" && e.Permissions[types.OpRead] != "" && e.Permissions[types.OpRead] != types.PermissionPublic
 }
 
 // checkGivenRelations refuses an operation that a guest reaches and that puts a person of the guest's choice in a

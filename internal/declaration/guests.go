@@ -104,6 +104,11 @@ func validateGuests(service *types.ServiceDeclaration) []ValidationError {
 			fault(guestsPath+"."+n.key, strconv.Itoa(n.n), "%s is a whole number from 1 to %d", n.key, n.high)
 		}
 	}
+	for i, e := range service.Entities {
+		if e.ResourceType == types.GuestSubjectType {
+			fault(fmt.Sprintf("entities[%d].resource_type", i), e.ResourceType, "the entity %s has the resource type %s, which is the type of the people who are guests in a service with guests; give the entity another resource type", e.Name, types.GuestSubjectType)
+		}
+	}
 	for _, s := range shares {
 		if s.entity.ResourceType == "" {
 			fault(s.path(), s.relation, "the entity %s has shares and no resource type, so no relation of it exists; add resource_type, or share the row above it", s.entity.Name)
@@ -150,6 +155,12 @@ func (s *AuthzSchema) admitsGuest(typeName, relation string) bool {
 	return slices.ContainsFunc(s.definitions[typeName].subjects[relation], func(subject schemaSubject) bool {
 		return subject.namespace == types.GuestSubjectType
 	})
+}
+
+// AdmitsPlainGuest tells whether the relation of the type admits a guest, and only as itself. The runtime writes the
+// relation of the caller for a guest who creates a row only when it does.
+func (s *AuthzSchema) AdmitsPlainGuest(typeName, relation string) bool {
+	return s.admitsGuest(typeName, relation) && s.plainGuest(typeName, relation)
 }
 
 // plainGuest tells whether the relation admits a guest only as itself: no wildcard, no caveat and no expiration.

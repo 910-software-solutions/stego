@@ -1206,6 +1206,8 @@ type Tenancy struct {
 	Key string
 	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
+	// Guests are the declared guests (ST-DECL-EN32), or nil for a service with none.
+	Guests *types.TenantGuests
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

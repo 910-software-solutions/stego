@@ -388,6 +388,7 @@ func pooledTenancy(service *types.ServiceDeclaration, componentNames []string) *
 		if tenancy.Key != "" {
 			pooled.Key = tenancy.Key
 		}
+		pooled.Guests = tenancy.Guests
 		if p := tenancy.Provisioning; p != nil {
 			provisioning := *p
 			pooled.Provisioning = &provisioning
