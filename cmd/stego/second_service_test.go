@@ -706,7 +706,7 @@ func TestRareReleaseHistories(t *testing.T) {
 			t.Errorf("a new service on the branch: exit %d:\n%s", code, output)
 		}
 		// So is one beside a service that keeps its id under a new name (ST-DECL-INV125).
-		r.at("tags").write(t, "service.yaml", strings.Replace(named("tags"), "name: tags\n", "name: markers\nid: tags\n", 1))
+		r.at("notes").write(t, "service.yaml", strings.Replace(named("notes"), "name: notes\n", "name: journal\nid: notes\n", 1))
 		if output, code := r.at("labels").compat(t, "--base", "main"); code != 0 || !strings.Contains(output, "No fault") {
 			t.Errorf("a new service beside a renamed one: exit %d:\n%s", code, output)
 		}
