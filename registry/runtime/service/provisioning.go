@@ -41,6 +41,11 @@ type Provisioning struct {
 	// service in one hour. With no Open, the service serves no such route (ST-SUP-RC27-OC19).
 	Open, OpenRoute string
 	OpenPerHour     int
+	// OperatorRelation and OpenerRelation are the declared relations of ResourceType that the migration job gives the
+	// operators, and the people who may open a tenant, that the deployment names, or "" (ST-SUP-RP14-LC15).
+	// OpenersMayBeEveryone is true when the schema admits the wildcard of the persons on OpenerRelation.
+	OperatorRelation, OpenerRelation string
+	OpenersMayBeEveryone             bool
 }
 
 // The path of the provisioning routes after the base path.
@@ -67,6 +72,10 @@ func (p *Provisioning) check() error {
 	}
 	if p.List != "" && p.ListRoute == "" {
 		return errors.New("service: the tenant list needs its route")
+	}
+	if p.OperatorRelation != "" && p.OperatorRelation == p.OpenerRelation {
+		// The exact list of the one would take the grants of the other away, and an opener would be an operator.
+		return fmt.Errorf("service: the operators and the openers of the tenant provisioning have the same relation %s; each needs its own", p.OperatorRelation)
 	}
 	if p.Open == "" {
 		if p.OpenRoute != "" {
