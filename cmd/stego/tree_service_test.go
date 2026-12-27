@@ -97,21 +97,28 @@ var treeChecks = []string{
 	"ST-SUP-RC20-OC69-T04 A built service stores the caller as the maker of a row, and no request changes it",
 }
 
-// TestTree generates the service of treeService, builds it with the pinned Go SDK, and runs the checks of a tree against
-// it over HTTP. A missing server fails the test: a missing result is not a pass.
+// TestTree generates the service of treeService with its clients, builds it with the pinned Go SDK, and runs the checks
+// of a tree against it over HTTP and through each client. A missing server fails the test: a missing result
+// is not a pass.
 func TestTree(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	project := td02Project(t, treeService)
+	project := td02Project(t, treeClientsService)
 	putFile(t, project, "authz/schema.zed", treeSchema)
 	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
 		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
 	}
 	// The helpers of the checks are in fingerprint_test.go, which the check of a tree takes too.
-	output, runErr := runServiceCheck(t, project, "TestTree", "fingerprint_test.go", "list_test.go", "tree_test.go")
+	output, runErr := runServiceCheck(t, project, "(TestTree|TestTreeClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_clients_test.go", "tree_clients.mjs")
 	for _, check := range treeChecks {
 		t.Run(strings.SplitN(check, " ", 2)[0], func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", check) })
+	}
+	for _, check := range treeClientChecks {
+		t.Run(strings.SplitN(check, " ", 2)[0], func(t *testing.T) {
+			skipWithoutNode(t, check)
+			checkPassed(t, output, runErr, "TestTreeClients", check)
+		})
 	}
 }
