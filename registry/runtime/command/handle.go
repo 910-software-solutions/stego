@@ -291,8 +291,8 @@ type EntitySpec[T any] struct {
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
 	// ReadOnly marks the read-only declaration of an entity that a worker or a command reads (ST-SUP-RP10-LC53, decision
-	// ST-SUP-Q186 (a)): it has only Select, Scan, Clone and ValidID, its value holds no secret field, and only ReadRepo
-	// reaches it, with Get and List.
+	// ST-SUP-Q186 (a)): it has only Select, Scan, Clone and ValidID, and for a tree the Above of Tree, its value holds no
+	// secret field, and only ReadRepo reaches it, with Get and List.
 	ReadOnly bool
 	// EventData gives the declared event fields of a value by their declared names, and EventVersion their version
 	// from 1: the change event of each write of the entity then holds them as data and data_version
@@ -308,6 +308,8 @@ type EntitySpec[T any] struct {
 	// permission such as sync = tenant->worker_<name> reaches the rows of that tenant only. Only the runtime writes
 	// this relation, and a delete clears it (ST-SUP-RP10-LC05, ST-SUP-Q132). It needs a resource type on the entity.
 	Tenant bool
+	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
+	Tree *Tree
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject
@@ -736,6 +738,11 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 			return nil, fmt.Errorf("command: a schema relation of %s: %w", spec.Name, err)
 		}
 	}
+	tree, err := checkTree(spec)
+	if err != nil {
+		return nil, err
+	}
+	spec.Tree = tree
 	spec.Parent = slices.Clone(spec.Parent)
 	spec.Relationships = slices.Clone(spec.Relationships)
 	spec.Relations = slices.Clone(spec.Relations)
@@ -762,6 +769,11 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 			return nil, fmt.Errorf("command: a reference of %s needs the referenced entity and the reader of its ID", spec.Name)
 		}
 	}
+	tree, err := checkTree(spec)
+	if err != nil {
+		return nil, err
+	}
+	spec.Tree = tree
 	spec.Parent = slices.Clone(spec.Parent)
 	return &Entity[T]{spec: spec}, nil
 }
@@ -1806,6 +1818,9 @@ type state struct {
 	writeSeq     uint64
 	created      map[rowKey]*createdRecord
 	createTokens map[uint64]bool
+	// trees holds the entity of each tree lock that the transaction holds, and whether it holds it alone
+	// (ST-SUP-RP10-LC66).
+	trees map[string]bool
 
 	deadline    time.Time
 	lockTimeout time.Duration
@@ -2184,6 +2199,9 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		if err := r.decideChildRead(ctx, &value, id); err != nil {
 			return nil, err
 		}
+	}
+	if err := r.readTree(ctx, value); err != nil {
+		return nil, err
 	}
 	if lock != lockNone {
 		if err := s.checkCommandOn(ctx, e.spec.ResourceType, e.spec.Name, meta.ID, meta.Token); err != nil {
@@ -2696,6 +2714,14 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	if err != nil {
 		return nil, err
 	}
+	// The lock of the tree comes before each decision, so the place that is checked below is the one that commits
+	// (ST-SUP-RP10-LC66).
+	treeParent := e.treeParent(value)
+	if treeParent != "" {
+		if err := r.lockTree(ctx, true); err != nil {
+			return nil, err
+		}
+	}
 	// records are the witness records of the create, for its created-by-Create record (ST-SUP-RP10-LC59).
 	var records []witnessRecord
 	if s.mode != modeCommand && e.spec.ResourceType != "" && len(rows) == 0 {
@@ -2738,6 +2764,11 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	// (ST-SUP-RP10-LC37). A worker's create that gives no parent is held by the composite key alone.
 	for i, p := range rows {
 		if err := r.checkWithin(value, refs[i], p); err != nil {
+			return nil, err
+		}
+	}
+	if treeParent != "" {
+		if err := r.checkTreePlace(ctx, treeParent, "", 0); err != nil {
 			return nil, err
 		}
 	}
@@ -2808,6 +2839,14 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if e.spec.KeyChanged(from2.value, value) && from2.lock != lockDelete {
 		return nil, s.breakWith(internalf("an update of a key column of %s needs a value that GetForDelete locked", e.spec.Name))
 	}
+	// An update that keeps the parent of a row of a tree changes no place in it and takes no lock of it. A move takes the
+	// lock before each decision (ST-SUP-RP10-LC66).
+	treeFrom, treeTo := e.treeParent(from2.value), e.treeParent(value)
+	if treeFrom != treeTo {
+		if err := r.lockTree(ctx, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return nil, err
 	}
@@ -2815,6 +2854,11 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	moves, err := r.decideMove(ctx, parents, from2.value, value)
 	if err != nil {
 		return nil, err
+	}
+	if treeFrom != treeTo {
+		if err := r.checkTreeMove(ctx, from2.meta.ID, treeFrom, treeTo); err != nil {
+			return nil, err
+		}
 	}
 	// The subject of a field-sourced relationship is set at create and does not change (ST-SUP-Q118).
 	for _, rel := range e.spec.Relationships {

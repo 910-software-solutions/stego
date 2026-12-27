@@ -233,7 +233,8 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// field it names (ST-SUP-Q118); a refusal of a tree is 409 with its own code (ErrTreeCircle, ErrTreeDepth,
+// ErrTreeNotEmpty); a conflict after the last attempt is 409 conflict; a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -264,6 +265,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 	if errors.As(err, &invalid) {
 		return Outcome{Status: http.StatusBadRequest, Code: ErrorCodeInvalid, Audit: audit.OutcomeFailed,
 			Field: invalid.field, Reason: invalid.reason}
+	}
+	if code := treeCode(err); code != "" {
+		// The state of the tree refuses the write, and no other write raced it (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67).
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
 	code := ErrorCode(err)
 	if code == audit.ErrorCodeConflict {
@@ -304,6 +309,11 @@ func unavailableNow(err error) bool {
 // the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request.
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
+	switch o.Code {
+	case ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty:
+		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
+		st.Code = int32(codes.FailedPrecondition)
+	}
 	if o.Field != "" {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}
