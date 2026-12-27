@@ -39,6 +39,7 @@ type downloads struct {
 	rt     *Runtime
 	store  *files.Store
 	photos *Entity[photo]
+	mux    *http.ServeMux
 	server *httptest.Server
 	tokens map[string]string
 	denied atomic.Pointer[string]
@@ -97,28 +98,9 @@ func newDownloads(t *testing.T, places int) *downloads {
 		}); err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
+	d.mux = http.NewServeMux()
 	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {}} {
-		spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, d.photos), d.photos, func(p photo) files.File { return p.Content }
-		spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }
-		h, err := ServeDownload(d.rt, spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mux.Handle("/photos/{id}/"+path, h)
-		// The field also keeps its versions: the same routes serve them below it.
-		spec.Query = mustQuery(t, "download-"+path+"-version", d.photos)
-		spec.Of, spec.Number = files.Owner{EntityID: "Doc", FieldID: "content"}, func(r *http.Request) string { return r.PathValue("version") }
-		if h, err = ServeDownload(d.rt, spec); err != nil {
-			t.Fatal(err)
-		}
-		mux.Handle("/photos/{id}/"+path+"/versions/{version}", h)
-		spec.Query = mustQuery(t, "list-"+path+"-versions", d.photos)
-		kind := map[string]string{"content": "FileVersionList"}[path]
-		if h, err = ServeVersions(d.rt, spec, kind); err != nil {
-			t.Fatal(err)
-		}
-		mux.Handle("/photos/{id}/"+path+"/versions", h)
+		d.mount(t, path, d.photos, spec)
 	}
 	key := authntest.NewKey(t, "k1")
 	set, err := authn.ParseKeys(authntest.Document(key.JWK()))
@@ -135,9 +117,34 @@ func newDownloads(t *testing.T, places int) *downloads {
 		claims["tenant"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}
-	d.server = httptest.NewServer(verifier.Middleware(mux))
+	d.server = httptest.NewServer(verifier.Middleware(d.mux))
 	t.Cleanup(d.server.Close)
 	return d
+}
+
+// mount serves the routes of the file of a photo at path, as spec says, and those of its versions below it.
+func (d *downloads) mount(t *testing.T, path string, photos *Entity[photo], spec DownloadSpec[photo]) {
+	t.Helper()
+	spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, photos), photos, func(p photo) files.File { return p.Content }
+	spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }
+	h, err := ServeDownload(d.rt, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mux.Handle("/photos/{id}/"+path, h)
+	// The field also keeps its versions: the same routes serve them below it.
+	spec.Query = mustQuery(t, "download-"+path+"-version", photos)
+	spec.Of, spec.Number = files.Owner{EntityID: "Doc", FieldID: "content"}, func(r *http.Request) string { return r.PathValue("version") }
+	if h, err = ServeDownload(d.rt, spec); err != nil {
+		t.Fatal(err)
+	}
+	d.mux.Handle("/photos/{id}/"+path+"/versions/{version}", h)
+	spec.Query = mustQuery(t, "list-"+path+"-versions", photos)
+	kind := map[string]string{"content": "FileVersionList"}[path]
+	if h, err = ServeVersions(d.rt, spec, kind); err != nil {
+		t.Fatal(err)
+	}
+	d.mux.Handle("/photos/{id}/"+path+"/versions", h)
 }
 
 // put stores the photo id of t1 with a file of data, as an upload does.
