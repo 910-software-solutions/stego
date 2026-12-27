@@ -231,6 +231,65 @@ func TestFilesOutside(t *testing.T) {
 		eventually(t, "an object of the large file is left", func() bool { return objects() == 1 })
 	})
 
+	t.Run("ST-SUP-RC20-OC74-T20 In a generated service a version that came in parts and an earlier one in the bucket are read by the old and the new name of the field, and go with their row", func(t *testing.T) {
+		eventually(t, "the bucket holds a file of a deleted row", func() bool { return objects() == 1 })
+		path := create(t, "/documents", `{"album_id":"`+strings.TrimPrefix(album, "/albums/")+`","name":"plan.pdf"}`)
+		pdf := func(size int, fill byte) []byte {
+			return append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte{fill}, size)...)
+		}
+		ready := func(name string, version int) func() bool {
+			return func() bool {
+				file, _ := s.get(t, owner, path).want(t, "the read of the document", http.StatusOK).json(t)[name].(map[string]any)
+				return file["state"] == "ready" && fmt.Sprint(file["version"]) == fmt.Sprint(version)
+			}
+		}
+		one, two := pdf(2<<20, 'a'), pdf(9<<20, 'b')
+		first := s.put(t, owner, path+"/content", "application/pdf", one).want(t, "the upload by the old name", http.StatusCreated)
+		eventually(t, "the first version is not ready by the new name", ready("paper", 1))
+
+		// The second version comes in parts by the new name, and the service starts again between them.
+		began := s.send(t, owner, http.MethodPut, path+"/paper", bytes.NewReader(two[:4<<20]), "Content-Type", "application/pdf", "Upload-Complete", "?0",
+			"Upload-Length", fmt.Sprint(len(two)), "If-Match", first.header.Get("ETag")).want(t, "the start of the second version", http.StatusCreated)
+		at := path + "/" + began.header.Get("Location")
+		s.restart(t)
+		second := s.send(t, owner, http.MethodPatch, at, bytes.NewReader(two[4<<20:]), "Content-Type", "application/partial-upload",
+			"Upload-Offset", fmt.Sprint(4<<20), "Upload-Complete", "?1").want(t, "the end of the second version", http.StatusCreated)
+		eventually(t, "the second version is not ready by the old name", ready("content", 2))
+		s.send(t, owner, http.MethodPut, path+"/content", bytes.NewReader(two), "Content-Type", "application/pdf", "If-Match", second.header.Get("ETag")).
+			want(t, "the same bytes again", http.StatusOK)
+		s.send(t, owner, http.MethodPut, path+"/paper", bytes.NewReader(pdf(10, 'c')), "Content-Type", "application/pdf", "If-Match", first.header.Get("ETag")).
+			want(t, "an upload that saw the first version only", http.StatusPreconditionFailed)
+		for _, name := range []string{"content", "paper"} {
+			got := s.put(t, owner, path+"/"+name, "text/plain", []byte("no plan")).want(t, "a file of another type", http.StatusUnsupportedMediaType).json(t)
+			if got["field"] != name {
+				t.Errorf("the refusal of an upload to %s names the field %v", name, got["field"])
+			}
+		}
+
+		s.restart(t)
+		eventually(t, "the two versions are not in the bucket", func() bool {
+			return objects() == 3 && s.count(t, "SELECT count(*) FROM stego_files.chunks") == 0
+		})
+		for _, name := range []string{"content", "paper"} {
+			if got := s.get(t, owner, path+"/"+name).want(t, "the download of the current version", http.StatusOK); !bytes.Equal(got.body, two) {
+				t.Errorf("%s gave other bytes than the second version", name)
+			}
+			old := s.get(t, owner, path+"/"+name+"/versions/1", "Range", "bytes=1000000-1000099").want(t, "a part of the first version", http.StatusPartialContent)
+			if !bytes.Equal(old.body, one[1000000:1000100]) || old.header.Get("Content-Range") != fmt.Sprintf("bytes 1000000-1000099/%d", len(one)) {
+				t.Errorf("the part of the first version by the name %s came with %v", name, old.header)
+			}
+			if list := s.get(t, owner, path+"/"+name+"/versions").want(t, "the versions", http.StatusOK).json(t); fmt.Sprint(list["size"]) != "2" {
+				t.Errorf("%s has the versions %v", name, list)
+			}
+			s.get(t, stranger, path+"/"+name+"/versions/1").want(t, "the first version for a stranger", http.StatusNotFound)
+		}
+		if n := s.count(t, "SELECT count(*) FROM stego_files.files WHERE entity_id = 'Document' AND field_id = 'content'"); n != 2 {
+			t.Errorf("the field has %d stored files, want its two versions", n)
+		}
+		s.send(t, owner, http.MethodDelete, path, nil).want(t, "the delete of the document", http.StatusNoContent)
+		eventually(t, "an object of a version is left", func() bool { return objects() == 1 })
+	})
+
 	t.Run("ST-SUP-RP31-LC04-T20 In a generated service the operator brings the files back to the database", func(t *testing.T) {
 		eventually(t, "the bucket holds a file of a deleted row", func() bool { return objects() == 1 })
 		s.restart(t, "STEGO_FILES_HOME=database")

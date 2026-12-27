@@ -142,7 +142,10 @@ func WithoutOldAddresses(doc *openapi3.T) {
 	var old []string
 	for p, item := range doc.Paths.Map() {
 		for method, operation := range item.Operations() {
-			if operation.Extensions[mark] == true {
+			if operation.Extensions["x-stego-old-name-of"] != nil {
+				// The operation of a file field at an old name of the field: its present name has one too.
+				item.SetOperation(method, nil)
+			} else if operation.Extensions[mark] == true {
 				old = append(old, operation.OperationID)
 				item.SetOperation(method, nil)
 			}

@@ -26,6 +26,11 @@ func newFilesOutsideProject(t *testing.T) *wiringProject {
 		"files: {tenant_bytes: 2GiB}": "files: {tenant_bytes: 2GiB, object_storage: true}",
 		"        max_bytes: 25MiB\n":  "        max_bytes: 5GiB\n        scan: {provider: clamav, keep_refused: 72h, too_large: accept_video_not_scanned}\n",
 		"[audio/flac, audio/wav]":     "[audio/flac, audio/wav, video/mp4]",
+		// The album of this service has no file, so that the sound of a clip is the last file field of the drops.
+		"      # A list of albums shows the preview of each one, and nobody opened the album.\n      - { name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false }\n": "",
+		"upload: edit, delete: edit, viewers: edit}\n    public_reasons: {create: a new album": "delete: edit, viewers: edit}\n    public_reasons: {create: a new album",
+		// The file of a document keeps its versions, and has a new name beside its old one in the same version of the API.
+		"{ name: content, type: file, ": "{ name: paper, id: content, old_names: [{name: content, last_version: 1}], type: file, versions: keep, ",
 		"      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n": "      album_id: {relation: album, permission: edit, at_most: 5}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n",
 	} {
 		if strings.Count(text, old) != 1 {
@@ -43,6 +48,7 @@ var filesOutsideChecks = []string{
 	"ST-SUP-RP31-LC04-T19 In a generated service a file goes to the bucket, a download reads it and a part of it there, and it goes with its row",
 	"ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, and only for a person who may upload",
 	"ST-SUP-RP31-LC07-T07 In a generated service a file of more than 100 MiB goes straight to the bucket, is scanned and read there, and goes with its row",
+	"ST-SUP-RC20-OC74-T20 In a generated service a version that came in parts and an earlier one in the bucket are read by the old and the new name of the field, and go with their row",
 	"ST-SUP-RP31-LC04-T20 In a generated service the operator brings the files back to the database",
 	"ST-SUP-RC32-OC33-T01 In a generated service 20 creates at one time give an album its 5 clips and no more, and each other one is a 409 that names the field",
 	"ST-SUP-RP14-LC01-T05 A generated service with object storage does not start with a missing or a wrong setting of it, and names the setting",
@@ -83,7 +89,7 @@ func filesOutsideRelease(t *testing.T, i int) *wiringProject {
 	cut("  - name: add-cover-sheet\n", "  - name: empty-album\n", "")
 	fill("add-cover-sheet")
 	cut("      # No sensitivity:", "\ncollections:", "")
-	cut("upload: edit, delete: edit}\n    public_reasons: {create: a new document", "delete: edit}\n    public_reasons: {create: a new document", "")
+	cut("upload: edit, delete: edit, viewers: edit}\n    public_reasons: {create: a new document", "delete: edit, viewers: edit}\n    public_reasons: {create: a new document", "")
 	if filesOutsideReleases[i].change == "clip-sound-drop" {
 		changes += "  - {id: clip-sound-drop, kind: drop, entity: Clip, field: sound, definition: \"file, after seconds\"}\n"
 		cut("  - name: add-clips\n", "  - name: empty-album\n", "")
@@ -207,12 +213,12 @@ func TestNoFilesOutside(t *testing.T) {
 					text.Write(file.Bytes())
 				}
 			}
-			for _, word := range []string{"uploadClipsSound", "downloadClipsSound"} {
+			for _, word := range []string{"uploadClipsSound", "downloadClipsSound", "uploadDocumentsPaper", "downloadDocumentsPaperVersion", "listDocumentsPaperVersions"} {
 				if !strings.Contains(strings.ToLower(text.String()), strings.ToLower(word)) {
 					t.Errorf("the %s client has no %s", name, word)
 				}
 			}
-			for _, word := range []string{"checkClipsSoundUpload", "continueClipsSoundUpload", "cancelClipsSoundUpload"} {
+			for _, word := range []string{"checkClipsSoundUpload", "continueClipsSoundUpload", "cancelClipsSoundUpload", "DocumentsContent"} {
 				if strings.Contains(strings.ToLower(text.String()), strings.ToLower(word)) {
 					t.Errorf("the %s client has %s", name, word)
 				}

@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,6 +62,9 @@ type UploadSpec[T any] struct {
 	Entity  *Entity[T]
 	// Field is the name of the file field, and SubjectType the subject type that a verified identity maps to.
 	Field, SubjectType string
+	// Names are the names that the API shows for a field with a new name, each the last part of the path of a file: a
+	// problem names the field as the request did (ST-SUP-RC20-OC73). It is empty for a field whose name never changed.
+	Names []string
 	// ID gives the ID of the row that the path names.
 	ID func(r *http.Request) string
 	// Check refuses, with ErrNotFound, a decided row that is not one of the collection that the path names, or is nil
@@ -201,7 +205,7 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer tran
 		return
 	}
 	if err := check(); err != nil {
-		rt.writeOutcome(w, OutcomeOf(err))
+		rt.writeOutcome(w, u.shown(r, OutcomeOf(err)))
 		return
 	}
 	for _, wait := range []func() error{
@@ -231,7 +235,7 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer tran
 		}
 		o := OutcomeOf(err)
 		_ = rt.RecordFailure(r.Context(), req, u.spec.Command.spec.Name, u.spec.Entity.auditType(), o)
-		rt.writeOutcome(w, o)
+		rt.writeOutcome(w, u.shown(r, o))
 		return
 	}
 	for name, values := range result.Response.Header {
@@ -324,6 +328,19 @@ func (u *upload[T]) checkScan(r *http.Request, size int64) error {
 // videos are the types of the field whose files may be larger than its scanner takes.
 func (u *upload[T]) videos() []string {
 	return slices.DeleteFunc(files.Videos(), func(name string) bool { return !u.field.LargeVideo || !files.Stated(u.field.MediaTypes, name) })
+}
+
+// shown gives the outcome o with the name of the field that the path of the request r gives.
+func (u *upload[T]) shown(r *http.Request, o Outcome) Outcome {
+	if len(u.spec.Names) == 0 || o.Field != u.field.Name {
+		return o
+	}
+	file, _, _ := strings.Cut(r.URL.Path, "/uploads/")
+	o.Field = u.spec.Names[0]
+	if name := path.Base(file); slices.Contains(u.spec.Names, name) {
+		o.Field = name
+	}
+	return o
 }
 
 // named gives the refusal e with the name of the field.

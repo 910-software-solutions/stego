@@ -194,6 +194,8 @@ download of an old version has the name that the row has now.
   refused stays in the list, and nobody can read it.
 - **A new name of the field:** a field with `old_names` has all routes of this page
   under each of its names, with the same versions.
+  A refusal names the field as the request did. A client that you generate now has the
+  methods of the new name alone.
 
 ## Commands and workers
 

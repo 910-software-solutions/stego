@@ -83,7 +83,7 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 	if ok && complete {
 		// The whole file is in this request. It needs no address: the client gets the answer or sends the file again.
 		if size, ok = uploadNumber(r.Header, UploadLengthHeader); ok && size != r.ContentLength {
-			u.rt.writeOutcome(w, u.named(errUploadHeaders).outcome())
+			u.rt.writeOutcome(w, u.shown(r, u.named(errUploadHeaders).outcome()))
 			return
 		}
 		u.serve(&completing{ResponseWriter: w}, r)

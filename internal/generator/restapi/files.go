@@ -196,6 +196,9 @@ func (w *runtimeHandlerWriter) fileHandlers() {
 		}
 		w.f("\t%s(rt.Commands, command.UploadSpec[data.%s]{\n", start, e.Name)
 		w.f("\t\tCommand: %sUploadCommand,\n\t\tEntity: data.%sEntity,\n\t\tField: %q,\n\t\tSubjectType: subjectType,\n\t\tID: rowID,\n", c.camel, e.Name, f.Name)
+		if gen.RenamedInAPI(f, w.version()) {
+			w.f("\t\tNames: %#v,\n", apiNames(f, w.version()))
+		}
 		if w.checksPath() {
 			w.f("\t\tCheck: %sUploadPath,\n", c.camel)
 		}
@@ -376,7 +379,10 @@ func filePaths(c types.Collection, e types.Entity, f types.Field, parents []open
 		}
 		for path, operations := range paths {
 			for method, op := range operations {
-				op.Deprecated = member.Old
+				if member.Old {
+					// A client that is made now has the operations of the present name alone.
+					op.Deprecated, op.OldNameOf = true, f.WrittenName()
+				}
 				operations[method] = op
 			}
 			out[path] = operations

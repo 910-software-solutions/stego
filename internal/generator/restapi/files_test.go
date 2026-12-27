@@ -3,6 +3,7 @@ package restapi
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -205,6 +206,48 @@ func TestFileDocument(t *testing.T) {
 		for where, s := range map[string]*openapi3.Schema{"the row": row.Properties["photo"].Value, "the upload": upload("photo")} {
 			if s.Properties["scan"] != nil {
 				t.Errorf("%s of a field with no scan has a mark", where)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC20-OC74-T19 A file field with a new name has each of its routes by both names, the old ones deprecated, and both reach the one field", func(t *testing.T) {
+		renamed := photo
+		renamed.Label, renamed.OldNames, renamed.Outside, renamed.Versions = "picture", []types.OldName{{Name: "photo", LastVersion: 1}}, true, types.VersionsKeep
+		_, document := fileDocument(t, renamed)
+		ids := map[string]string{}
+		for path, item := range document.Paths.Map() {
+			for method, operation := range item.Operations() {
+				if other, taken := ids[operation.OperationID]; taken {
+					t.Errorf("%s %s and %s have the operation %s", method, path, other, operation.OperationID)
+				}
+				ids[operation.OperationID] = method + " " + path
+			}
+		}
+		// The routes of one name, with the method of the handler that serves each.
+		entity := types.Entity{Name: "Todo", Fields: []types.Field{renamed}, EntityAuthorization: types.EntityAuthorization{Permissions: map[types.Operation]string{types.OpUpload: "attach"}}}
+		collection := types.Collection{Name: "todos", Entity: "Todo", Operations: []types.Operation{types.OpRead}}
+		served := func(name string) map[string]string {
+			out := map[string]string{}
+			for _, route := range fileHTTPRoutes(collection, entity, "/todos", 1) {
+				if method, end, ok := strings.Cut(route.pattern(), " /todos/{id}/"+name); ok {
+					out[method+" "+end] = route.handler
+				}
+			}
+			return out
+		}
+		current, old := served("picture"), served("photo")
+		if len(current) < 7 || !maps.Equal(current, old) {
+			t.Errorf("the new name has the routes %v and the old name %v", current, old)
+		}
+		for _, end := range []string{"", "/versions", "/versions/{version}", uploadAddress} {
+			now, before := document.Paths.Value("/api/todo/v1/todos/{id}/picture"+end), document.Paths.Value("/api/todo/v1/todos/{id}/photo"+end)
+			if now == nil || before == nil || len(now.Operations()) != len(before.Operations()) {
+				t.Errorf("the document does not give %q by both names", end)
+				continue
+			}
+			for method, operation := range before.Operations() {
+				if !operation.Deprecated || now.Operations()[method].Deprecated {
+					t.Errorf("%s %q: the old name is not the deprecated one", method, end)
+				}
 			}
 		}
 	})
