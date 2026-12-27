@@ -70,7 +70,7 @@ func TestBaseIdentity(t *testing.T) {
 			t.Errorf("the check names %d things, want 4:\n%s", len(got.Renamed), text)
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73-T04 ST-SUP-RC20-OC76-T02 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
 		t.Parallel()
 		base := change(t, identityBase, "language: go\n", "language: go\nbase_path: /api/shop/v1\n",
 			"{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: [{name: last_name, last_version: 1}],")
@@ -81,8 +81,11 @@ func TestBaseIdentity(t *testing.T) {
 			{"an entity with a new name and no old name", change(t, base, "name: Client\n", "name: Buyer\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer"), "old_names: [{name: Client, last_version: 1}] below the name Buyer"},
 			{"a second new name that drops the first", change(t, base, "name: surname,", "name: family_name,"), "old_names: [{name: surname, last_version: 1}, {name: last_name, last_version: 1}] on the line of family_name"},
 		} {
-			got := check(t, base, c.head)
-			if len(got.Faults) != 1 || got.Faults[0].Rule != APINamesRule || !strings.Contains(got.Faults[0].Message, c.says) {
+			got, rule := check(t, base, c.head), APINamesRule
+			if strings.HasPrefix(c.name, "an entity") {
+				rule = APIAddressRule
+			}
+			if len(got.Faults) != 1 || got.Faults[0].Rule != rule || !strings.Contains(got.Faults[0].Message, c.says) {
 				t.Errorf("%s: want one fault that says %q, got %+v", c.name, c.says, got.Faults)
 			}
 		}

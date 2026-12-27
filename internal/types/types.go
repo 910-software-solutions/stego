@@ -295,7 +295,7 @@ type Entity struct {
 	ID    string `yaml:"id,omitempty" json:"-"`
 	Label string `yaml:"-" json:"-"`
 	// OldNames are the earlier names of the entity that the API still serves: the address of its collections and the
-	// kind of its rows (ST-SUP-RC20-OC73).
+	// kind of its rows (ST-SUP-RC20-OC76).
 	OldNames         []OldName           `yaml:"old_names,omitempty" json:"-"`
 	Fields           []Field             `yaml:"fields"`
 	Versioned        bool                `yaml:"versioned,omitempty"`

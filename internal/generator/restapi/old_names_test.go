@@ -108,7 +108,7 @@ func TestOldNames(t *testing.T) {
 			t.Error("a member with two names has a default, which the request check writes beside the other name")
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 The document gives each address of a collection, the old ones deprecated, and an address with no name of the entity keeps the old kind", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC76-T02 The document gives each address of a collection, the old ones deprecated, and an address with no name of the entity keeps the old kind", func(t *testing.T) {
 		entities, collections := collectionEntities(ctx)
 		for name, want := range map[string]string{
 			"card-marks": "[{/folders/{folder_id}/stands/{rack_id}/cards/{card_id}/signs Sign} {/folders/{folder_id}/stands/{rack_id}/cards/{card_id}/marks Mark} {/folders/{folder_id}/racks/{rack_id}/cards/{card_id}/signs Sign} {/folders/{folder_id}/racks/{rack_id}/cards/{card_id}/marks Mark}]",
@@ -154,7 +154,7 @@ func TestOldNames(t *testing.T) {
 			t.Errorf("a collection at the old address of another one gives %v", err)
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 The next major version of the API holds the present name only", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73-T04 ST-SUP-RC20-OC76-T02 The next major version of the API holds the present name only", func(t *testing.T) {
 		next := renamedContext()
 		next.BasePath = "/api/v2"
 		text := string(crudFiles(t, next)["api/openapi.json"])
@@ -162,7 +162,7 @@ func TestOldNames(t *testing.T) {
 			t.Error("the document of the next major version holds an old name, or not the present one")
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 The Go and the TypeScript client take the document, with the present addresses and the first operation IDs", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73-T04 ST-SUP-RC20-OC76-T02 The Go and the TypeScript client take the document, with the present addresses and the first operation IDs", func(t *testing.T) {
 		input := gen.Context{ModuleName: "example.com/sdk", OutDirName: "out", OutputNamespace: "sdk", ServiceName: "crud", ComponentConfig: map[string]any{}, ServiceOpenAPI: files["api/openapi.json"]}
 		doc, err := openapicontract.Load(input)
 		if err != nil {

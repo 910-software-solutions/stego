@@ -122,7 +122,7 @@ func TestOldNameFaults(t *testing.T) {
 			t.Errorf("want no fault, got %+v", got)
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 An old name of an entity stands for this entity only", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC76-T02 An old name of an entity stands for this entity only", func(t *testing.T) {
 		for names, says := range map[string]string{
 			"{name: Customer, last_version: 1}": "",
 			"{name: Order, last_version: 1}":    "the API would show Order for the entity Client and for the entity Order",

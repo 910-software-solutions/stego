@@ -128,7 +128,7 @@ func TestRuntimeWiringRename(t *testing.T) {
 			t.Errorf("the new names change the files %q, and there are %d files after %d, want one changed file outside the API and one new file, the old addresses", changed, len(after), len(before))
 		}
 	})
-	t.Run("ST-DECL-INV125-T ST-SUP-RC20-OC73-T01 ST-SUP-RC20-OC73-T02 ST-SUP-RC20-OC73-T03 Both releases read the sealed values of each other on one database, also after a roll back, and the second serves each field under both names", func(t *testing.T) {
+	t.Run("ST-DECL-INV125-T ST-SUP-RC20-OC73-T01 ST-SUP-RC20-OC73-T02 ST-SUP-RC20-OC73-T03 ST-SUP-RC20-OC76-T01 Both releases read the sealed values of each other on one database, also after a roll back, and the second serves each field under both names", func(t *testing.T) {
 		for _, name := range []string{"check/wiring_test.go", "check/secret_test.go", "rename/rename_test.go", "rename/names_test.go"} {
 			check, err := os.ReadFile(filepath.Join(wiringFixture, name))
 			if err != nil {

@@ -2399,7 +2399,7 @@ type openAPIOperation struct {
 	Responses   map[string]openAPIResponse `json:"responses"`
 	// Command marks the operation of a command, whose body the request validation does not check (commandMarker).
 	Command bool `json:"x-stego-command,omitempty"`
-	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC73).
+	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC76).
 	OldAddress  bool   `json:"x-stego-old-address,omitempty"`
 	Deprecated  bool   `json:"deprecated,omitempty"`
 	Description string `json:"description,omitempty"`
