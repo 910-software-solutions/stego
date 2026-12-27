@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"slices"
 
 	"github.com/google/uuid"
@@ -62,8 +63,12 @@ type Owner struct {
 	Version            int
 }
 
-// Store keeps files in the database of the service (ST-SUP-RP31-LC02). It holds the key ring and no connection.
-type Store struct{ ring *sealed.Ring }
+// Store keeps files in the database of the service (ST-SUP-RP31-LC02), and reads those that a move took to a store
+// outside it (WithOutside). It holds the key ring and no connection of the database.
+type Store struct {
+	ring    *sealed.Ring
+	outside map[string]Outside
+}
 
 // NewStore makes the store with the key ring of the service, which it needs.
 func NewStore(ring *sealed.Ring) (*Store, error) {
@@ -372,33 +377,56 @@ WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity =
 	return nil
 }
 
-// Reader reads the pieces of one ready file. It holds the key of the file and no connection.
+// Reader reads the pieces of one ready file. It holds the key of the file, and the open answer of a store outside the
+// database, which Close ends; it holds no connection of the database.
 type Reader struct {
-	file File
-	key  *fileKey
-	size int
+	file  File
+	key   *fileKey
+	store *Store
+	// where and object are the store of the file and the name of its object there, and outside that store, or nil for the
+	// database.
+	where, object string
+	outside       Outside
+	// body is the open answer of the store outside, and next the piece that it gives next.
+	body io.ReadCloser
+	next int
 }
 
 // Open reads the record of the ready file id of the tenant. Its caller decided the read of the row before.
 func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, error) {
-	r := &Reader{file: File{id: id, state: Ready}}
-	var stored []byte
-	var where string
-	err := tx.QueryRowContext(ctx, `SELECT store, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, tenant, id).
-		Scan(&where, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &r.size)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if where != InDatabase || r.size != PieceBytes {
-		return nil, ErrOtherStore
-	}
-	if r.key, err = openKey(s.ring, tenant, id, stored); err != nil {
+	r := &Reader{file: File{id: id, state: Ready}, key: &fileKey{tenant: tenant, id: id}, store: s}
+	if err := r.locate(ctx, tx); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// locate reads the record of the file: its store, and at the first time its key and what the row holds of it.
+func (r *Reader) locate(ctx context.Context, tx Tx) error {
+	_ = r.Close()
+	var stored []byte
+	var where string
+	var object sql.NullString
+	var size int
+	err := tx.QueryRowContext(ctx, `SELECT store, object, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, r.key.tenant, r.key.id).
+		Scan(&where, &object, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	outside := r.store.outside[where]
+	if where != InDatabase && (outside == nil || !object.Valid) || size != PieceBytes {
+		return ErrOtherStore
+	}
+	r.where, r.object, r.outside = where, object.String, outside
+	if r.key.aead == nil {
+		if r.key, err = openKey(r.store.ring, r.key.tenant, r.key.id, stored); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // File gives the file that the reader reads.
@@ -406,12 +434,19 @@ func (r *Reader) File() File { return r.file }
 
 // Close ends the reading. The caller defers it from Open on. The store in the database holds nothing open, so it does
 // nothing there.
-func (r *Reader) Close() error { return nil }
+func (r *Reader) Close() error {
+	if r.body == nil {
+		return nil
+	}
+	body := r.body
+	r.body = nil
+	return body.Close()
+}
 
 // Pieces gives the number of pieces of the file.
 func (r *Reader) Pieces() int { return pieces(r.file.bytes) }
 
-// Piece reads and opens the piece number, from 0. It gives ErrNotFound when the file went in the meantime, and ErrOpen
+// Piece reads and opens the piece number, from 0, of a file in the database; Read does so for a file in each store. It gives ErrNotFound when the file went in the meantime, and ErrOpen
 // for a piece that does not open: the caller then ends the connection, so no client takes a part for the whole file
 // (ST-SUP-RP31-LC01).
 func (r *Reader) Piece(ctx context.Context, tx Tx, number int) ([]byte, error) {
@@ -426,6 +461,11 @@ func (r *Reader) Piece(ctx context.Context, tx Tx, number int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return r.open(stored, number)
+}
+
+// open opens the sealed piece number and checks its size.
+func (r *Reader) open(stored []byte, number int) ([]byte, error) {
 	last := number == r.Pieces()-1
 	piece, err := r.key.open(stored, number, last)
 	if err != nil {
