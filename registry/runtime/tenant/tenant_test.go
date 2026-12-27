@@ -524,6 +524,36 @@ func TestTenantIdentity(t *testing.T) {
 				_, _, err := DomainOpens(ctx, db, "public", zero, companydomain.Domain{}, []string{"editor"}, time.Hour)
 				return err
 			},
+			"ConnectDirectory": func() error { return ConnectDirectory(ctx, db, "public", zero, Directory{Issuer: "i"}) },
+			"DirectoryOf":      func() error { _, err := DirectoryOf(ctx, db, "public", zero); return err },
+			"SetDirectory":     func() error { return SetDirectory(ctx, db, "public", zero, DirectorySettings{}) },
+			"Disconnect":       func() error { return Disconnect(ctx, db, "public", zero) },
+			"DirectoryMembers": func() error { _, err := DirectoryMembers(ctx, db, "public", zero, "", 1); return err },
+			"AddDirectorySecret": func() error {
+				return AddDirectorySecret(ctx, db, "public", zero, "x", [SecretDigestSize]byte{}, "user:a")
+			},
+			"DirectorySecrets":   func() error { _, err := DirectorySecrets(ctx, db, "public", zero); return err },
+			"EndDirectorySecret": func() error { return EndDirectorySecret(ctx, db, "public", zero, "x") },
+			"DirectoryUsers":     func() error { _, _, err := DirectoryUsers(ctx, db, "public", zero, "x", DirectoryFilter{}); return err },
+			"PutDirectoryUser":   func() error { return PutDirectoryUser(ctx, db, "public", zero, "x", "user", DirectoryUser{}, true) },
+			"DropDirectoryUser":  func() error { return DropDirectoryUser(ctx, db, "public", zero, "x", "x") },
+			"DirectoryGroups": func() error {
+				_, _, err := DirectoryGroups(ctx, db, "public", zero, "x", DirectoryFilter{})
+				return err
+			},
+			"DirectoryGroupMembers": func() error { _, err := DirectoryGroupMembers(ctx, db, "public", zero, "x", nil); return err },
+			"PutDirectoryGroup":     func() error { return PutDirectoryGroup(ctx, db, "public", zero, "x", "x", GroupChange{}, true) },
+			"DropDirectoryGroup":    func() error { return DropDirectoryGroup(ctx, db, "public", zero, "x", "x") },
+			"SetGroupRoles":         func() error { return SetGroupRoles(ctx, db, "public", zero, "x", nil) },
+			"Drift":                 func() error { _, err := Drift(ctx, db, "public", zero, nil, 1); return err },
+			"GrantByDirectory":      func() error { _, err := GrantByDirectory(ctx, db, "public", zero, "user:a", nil, false); return err },
+			"EndByDirectory":        func() error { return EndByDirectory(ctx, db, "public", zero, "user:a") },
+			"DirectoryOpens":        func() error { _, err := DirectoryOpens(ctx, db, "public", zero, DirectoryJoiner{}, nil); return err },
+			"AdminAgain":            func() error { return AdminAgain(ctx, db, "public", zero, "user:a") },
+			"SetBackups":            func() error { return SetBackups(ctx, db, "public", zero, nil) },
+			"StandingOf":            func() error { _, err := StandingOf(ctx, db, "public", zero); return err },
+			"OnlyByDirectory":       func() error { _, err := OnlyByDirectory(ctx, db, "public", zero); return err },
+			"RaiseBackup":           func() error { _, err := RaiseBackup(ctx, db, "public", zero); return err },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {
