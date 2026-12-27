@@ -203,8 +203,9 @@ func TestViewers(t *testing.T) {
 			}
 		}
 		e.want(t, "beside the held locks", "t1 order/o2 user:kim 0 0", "t1 order/o3 user:kim 20 20", "t1 order/o4 user:kim 20 20")
-		if n := e.failed(t); n != 0 {
-			t.Errorf("%d views count as failed, want none: a view that is passed over waits for nothing", n)
+		// The three views that were left out are counted, and the one that says the same as the open view is not.
+		if n := e.failed(t); n != 3 {
+			t.Errorf("%d views count as failed, want those of o1, o3 and o4", n)
 		}
 		for _, release := range releases {
 			release()

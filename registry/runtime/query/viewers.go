@@ -142,15 +142,18 @@ var quietInterval = "interval '" + strconv.Itoa(int(ViewQuiet/time.Second)) + " 
 // that will delete it, holds the row until it commits, and then the row is gone, so no entry is written after the
 // delete; and a delete that comes later waits for this transaction and removes its entry (ForgetViews). An update of
 // the row does not conflict with the lock. The entry that is there is updated only when no other transaction holds
-// it, such as the clean-up job, which then removes it.
+// it, such as the clean-up job, which then removes it. It gives whether nothing is left out: the entry is written, or
+// the row is not there.
 func viewWrite(e *entity) string {
 	return `WITH row_there AS MATERIALIZED (SELECT 1 FROM ` + e.table + ` WHERE ` + TenantColumn + ` = $1 AND ` + e.spec.Key + ` = $5 FOR KEY SHARE SKIP LOCKED),
  entry AS MATERIALIZED (SELECT 1 FROM ` + viewersTable + ` WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4),
  free AS MATERIALIZED (SELECT 1 FROM ` + viewersTable + ` WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4 FOR UPDATE SKIP LOCKED),
  renewed AS (UPDATE ` + viewersTable + ` SET last_viewed_at = pg_catalog.now() WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4
-  AND EXISTS (SELECT 1 FROM row_there) AND EXISTS (SELECT 1 FROM free))
-INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_id, first_viewed_at, last_viewed_at)
- SELECT $1, $2, $3, $4, pg_catalog.now(), pg_catalog.now() FROM row_there WHERE NOT EXISTS (SELECT 1 FROM entry)`
+  AND EXISTS (SELECT 1 FROM row_there) AND EXISTS (SELECT 1 FROM free) RETURNING 1),
+ made AS (INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_id, first_viewed_at, last_viewed_at)
+  SELECT $1, $2, $3, $4, pg_catalog.now(), pg_catalog.now() FROM row_there WHERE NOT EXISTS (SELECT 1 FROM entry) RETURNING 1)
+SELECT EXISTS (SELECT 1 FROM renewed) OR EXISTS (SELECT 1 FROM made)
+ OR NOT EXISTS (SELECT 1 FROM ` + e.table + ` WHERE ` + TenantColumn + ` = $1 AND ` + e.spec.Key + ` = $5)`
 }
 
 // AnswerNow writes value as the JSON answer of a read and sends it at once, with its length, so that the client has the
@@ -173,7 +176,7 @@ func AnswerNow(w http.ResponseWriter, value any) {
 // of a collection, after the read answered that row to them (ST-SUP-RP11-LC28). It counts a person only: a service
 // account writes nothing. It writes in a short transaction of its own on the store pool, at most ViewTimeout, that
 // waits for no lock of a row, and it goes on when the caller went away, since the caller got the row. It never fails
-// the read: a view that was not written counts in the metric query.view.failed and is logged with no ID.
+// the read: a view that was not written, or that was left out for such a lock, counts in the metric query.view.failed and is logged with no ID.
 func (rt *Runtime) RecordView(ctx context.Context, t tenant.Tenant, p authz.Principal, r Readable, id string) {
 	if rt == nil || r == nil || r.info() == nil || p.IsZero() || p.Subject().Type == authz.ServiceAccountType {
 		return
@@ -195,6 +198,9 @@ func (rt *Runtime) RecordView(ctx context.Context, t tenant.Tenant, p authz.Prin
 // viewLog holds back the warning of a view that was not written to one line for each entity in each authz.LogEvery.
 var viewLog = authz.NewCauseLog(nil)
 
+// errViewLeftOut is the cause of a view that passed over a row or an entry that another transaction holds.
+var errViewLeftOut = errors.New("query: another transaction holds the row or the entry of the view")
+
 func (rt *Runtime) recordView(ctx context.Context, t tenant.Tenant, actor string, e *entity, id string) error {
 	tx, err := tenant.Begin(ctx, rt.db, t, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -208,8 +214,12 @@ func (rt *Runtime) recordView(ctx context.Context, t tenant.Tenant, actor string
 	if err := tx.QueryRowContext(ctx, viewDue, t.ID(), e.spec.ResourceType, id, actor).Scan(&due); err != nil || !due {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, viewWrite(e), t.ID(), e.spec.ResourceType, id, actor, id); err != nil {
+	var settled bool
+	if err := tx.QueryRowContext(ctx, viewWrite(e), t.ID(), e.spec.ResourceType, id, actor, id).Scan(&settled); err != nil {
 		return err
+	}
+	if !settled {
+		return errViewLeftOut
 	}
 	return tenant.Commit(ctx, tx, t)
 }
