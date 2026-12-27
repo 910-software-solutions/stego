@@ -1,3 +1,6 @@
+# The issuer and the audience are optional: a declaration that states none takes them from STEGO_AUTHN_ISSUER and
+# STEGO_AUTHN_AUDIENCE of the deployment, as jwt-auth does, and the service refuses to start without them
+# (ST-SUP-RC37-OC01, ST-SUP-Q311 (b)). A stated one wins, and the setting may then only be equal to it.
 # Version 0.3.0 states the components it is an alternative to (jwt-auth, rh-sso-auth), which share its output namespace
 # internal/auth: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 kind: component
@@ -16,8 +19,10 @@ alternative_to: [jwt-auth, rh-sso-auth]
 config:
   issuer:
     type: string
+    optional: true
   audience:
     type: string
+    optional: true
   algorithms:
     type: list
     items:
@@ -65,14 +70,14 @@ environment:
     type: url
     required: false
     default: "{settings.issuer}"
-    description: "The issuer that each bearer token must name, which must be equal to the issuer setting. When it has no value, the verifier uses the issuer setting."
+    description: "The issuer that each bearer token must name, which must be equal to the issuer setting when the declaration states one. When the declaration states none, the deployment must give it."
     secret: false
     example: "https://sso.example.com/realms/main"
   - name: STEGO_AUTHN_AUDIENCE
     type: string
     required: false
     default: "{settings.audience}"
-    description: "The audience that each bearer token must name, which must be equal to the audience setting. When it has no value, the verifier uses the audience setting."
+    description: "The audience that each bearer token must name, which must be equal to the audience setting when the declaration states one. When the declaration states none, the deployment must give it."
     secret: false
     example: "my-service"
   - name: STEGO_AUTHN_KEYS_URL

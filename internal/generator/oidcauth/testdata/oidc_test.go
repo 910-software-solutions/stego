@@ -42,6 +42,8 @@ import (
 const (
 	audience = "orders-api"
 	password = "oidc-check"
+	// deploymentForm is the form of oidc-auth whose declaration states no issuer and no audience.
+	deploymentForm = "oidc-auth-deployment"
 )
 
 func must(t testing.TB, err error) {
@@ -98,8 +100,8 @@ type service struct {
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job, and starts the
-// service in the api mode with the CA file of the provider, until it answers /livez. The declaration states the
-// issuer, on the address of STEGO_OIDC_ADDRESS, where the provider listens.
+// service in the api mode with the CA file of the provider, until it answers /livez. The declaration, or the
+// deployment in the form that states no issuer, names the issuer on the address of STEGO_OIDC_ADDRESS, where the provider listens.
 func start(t *testing.T) *service {
 	dsn, endpoint, key := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY")
 	binary, address, issuerPath := os.Getenv("STEGO_OIDC_BINARY"), os.Getenv("STEGO_OIDC_ADDRESS"), os.Getenv("STEGO_OIDC_ISSUER_PATH")
@@ -163,6 +165,10 @@ func start(t *testing.T) *service {
 	s.env = append(common, "DATABASE_URL="+as(stegoruntime.RuntimeRole), "STEGO_MODE=api",
 		"STEGO_AUTHN_CA_FILE="+s.provider.CAFile(t), "STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor),
 		"STEGO_SERVICE_VERSION=1.0.0", "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", throwawayRing(t)))
+	// The declaration of this form states no issuer and no audience, so the deployment gives both (ST-SUP-RC37-OC01).
+	if os.Getenv("STEGO_OIDC_FORM") == deploymentForm {
+		s.env = append(s.env, "STEGO_AUTHN_ISSUER="+s.issuer, "STEGO_AUTHN_AUDIENCE="+audience)
+	}
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
 	process := exec.Command(binary)
@@ -356,6 +362,18 @@ func (s *service) startFails(document []byte) runResult {
 	return r
 }
 
+// settingFails runs the binary with the settings given after those of the service, so a later value of a name wins,
+// and fails the test unless the start is refused at the stage of the setting variable of oidc-auth with no value of a
+// setting in the output.
+func (s *service) settingFails(name, variable string, settings ...string) {
+	s.t.Helper()
+	r := run(s.binary, append(append(append([]string{}, s.env...), "PORT="+freePort(s.t)), settings...))
+	if r.err == nil || !strings.Contains(r.output, `"stego.stage":"service.start.setting.oidc-auth.`+variable+`"`) ||
+		strings.Contains(r.output, s.provider.Addr()) || strings.Contains(r.output, audience) || strings.Contains(r.output, "other.example.com") {
+		s.t.Errorf("the start with %s gave %v, want a refusal at the stage of %s with no value:\n%s", name, r.err, variable, r.output)
+	}
+}
+
 // refusals checks what every configuration of oidc-auth refuses: a token of another issuer, an expired token, a
 // token of an unknown key, a token for another audience, PS256 and alg none; that a rotated key of the provider is
 // taken after the cooldown of the key set with no second discovery fetch; and that a start with a discovery document
@@ -458,6 +476,21 @@ func TestOIDC(t *testing.T) {
 				t.Fatal("the access token was refused")
 			}
 		})
+		t.Run("ST-SUP-RC37-OC01-T04 A setting that differs from a stated issuer or audience refuses the start", func(t *testing.T) {
+			s.t = t
+			s.settingFails("another issuer", "STEGO_AUTHN_ISSUER", "STEGO_AUTHN_ISSUER=https://other.example.com/realms/shop")
+			s.settingFails("another audience", "STEGO_AUTHN_AUDIENCE", "STEGO_AUTHN_AUDIENCE=other.example.com")
+		})
+	case deploymentForm:
+		t.Run("ST-SUP-RC37-OC01-T03 The service finds the provider that the deployment names, and refuses to start without the setting", func(t *testing.T) {
+			s.t = t
+			if !s.accepted(s.token("RS256", "r1", good, s.rsa)) || !s.accepted(s.token("ES256", "e1", good, s.es)) || s.provider.Discoveries() != 1 {
+				t.Fatalf("a token of the provider of the setting was not accepted after one discovery fetch (%d fetches)", s.provider.Discoveries())
+			}
+			s.settingFails("no issuer", "STEGO_AUTHN_ISSUER", "STEGO_AUTHN_ISSUER=")
+			s.settingFails("no audience", "STEGO_AUTHN_AUDIENCE", "STEGO_AUTHN_AUDIENCE=")
+			s.refusals(good)
+		})
 	case "oidc-auth-id-token":
 		t.Run("ST-SUP-RC37-OC02-T04 An ID token with a nonce passes with 200 when the declaration states accept_id_token, and an ID token of two audiences is refused with 401", func(t *testing.T) {
 			s.t = t
@@ -501,7 +534,7 @@ func TestOIDC(t *testing.T) {
 			s.refusals(good)
 		})
 	default:
-		t.Fatalf("STEGO_OIDC_FORM is %q, want oidc-auth, oidc-auth-id-token or rh-sso-auth", form)
+		t.Fatalf("STEGO_OIDC_FORM is %q, want oidc-auth, oidc-auth-deployment, oidc-auth-id-token or rh-sso-auth", form)
 	}
 }
 
