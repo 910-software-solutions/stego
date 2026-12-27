@@ -187,10 +187,10 @@ func quoteName(kind, name string) (string, error) {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`, nil
 }
 
-// rowSecurity enables the row-level security of table, and takes no lock on it when it is enabled.
-func rowSecurity(quotedTable string) string {
+// rowSecurity enables the row-level security of table of the quoted schema, and takes no lock on it when it is enabled.
+func rowSecurity(quotedSchema, table string) string {
 	return catalogfirst.Unless("SELECT c.relrowsecurity FROM pg_catalog.pg_class AS c WHERE c.oid = "+
-		catalogfirst.Text(quotedTable)+"::pg_catalog.regclass", "ALTER TABLE "+quotedTable+" ENABLE ROW LEVEL SECURITY;")
+		catalogfirst.Text(quotedSchema+"."+table)+"::pg_catalog.regclass", "ALTER TABLE "+quotedSchema+"."+table+" ENABLE ROW LEVEL SECURITY;")
 }
 
 // index makes the index table_column, and takes no lock on the table when it is there.
@@ -215,8 +215,8 @@ func Migration(schema, runtimeRole string) (string, error) {
 		"{{max_bytes}}", strconv.Itoa(authn.MaxSubjectBytes), "{{max_sign_ins}}", strconv.Itoa(MaxPerAccount),
 		"{{max_changes}}", strconv.Itoa(MaxPerDay), "{{indexes}}", index(quotedSchema, "stego_sign_ins", "account_id")+index(quotedSchema, "stego_sign_in_changes", "sign_in")+
 			index(quotedSchema, "stego_sign_in_changes", "account_id")+index(quotedSchema, "stego_sign_in_changes", "from_account"),
-		"{{row_security}}", rowSecurity(quotedSchema+".stego_accounts")+rowSecurity(quotedSchema+".stego_sign_ins")+
-			rowSecurity(quotedSchema+".stego_sign_in_changes")).Replace(migrationText), nil
+		"{{row_security}}", rowSecurity(quotedSchema, "stego_accounts")+rowSecurity(quotedSchema, "stego_sign_ins")+
+			rowSecurity(quotedSchema, "stego_sign_in_changes")).Replace(migrationText), nil
 }
 
 // Ready reports whether schema holds the accounts that this release reads: each function of them, which the role of db

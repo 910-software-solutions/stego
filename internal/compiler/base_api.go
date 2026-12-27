@@ -137,7 +137,7 @@ func HeadAPI(projectDir string, head *types.ServiceDeclaration, documents map[st
 // that the base always gave. What the head adds is no fault. The rules are those of AIP-180. The check reads what a
 // client depends on, not the bytes of the documents, so a new text of a description is no fault.
 //
-// An entry of the api_breaks of the head lets the change of the one field or operation that it names pass, and it is
+// An entry of the api_breaks of the head lets the change of the one field, operation or parameter that it names pass, and it is
 // given back as a note with its reason. It counts once: an entry that the base holds already lets nothing pass, and one
 // that names no change is a fault, so no entry can cover a change that nobody meant.
 func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err error) {
@@ -157,6 +157,10 @@ func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err 
 			faults = append(faults, BaseFault{Rule: BaseAPIRule, Message: fmt.Sprintf("the entry of api_breaks for %s names no change of the API in this release; take it out", entry.Subject())})
 			continue
 		}
+		if entry.Parameter != "" {
+			notes = append(notes, fmt.Sprintf("api_breaks changes %s of the API at once, and an app that does not follow stops working. Reason: %s", entry.Subject(), entry.Reason))
+			continue
+		}
 		notes = append(notes, fmt.Sprintf("api_breaks takes %s out of the API at once, and an app that uses it stops working. Reason: %s", entry.Subject(), entry.Reason))
 	}
 	return append(faults, found.faults()...), notes, nil
@@ -165,10 +169,16 @@ func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err 
 // apiRemedy ends the text of each fault of BaseAPIRule.
 const apiRemedy = "An app that uses it stops working. Keep it in this major version of the API"
 
-// apiChange is one change that breaks a client: the field that it is about, when it is about one, and its text.
+// parameterRemedy follows apiRemedy for a change of a parameter, and gives the entry that lets it pass. A header that each
+// request must have, such as Stego-Tenant, is on every operation, so no entry of one field or one operation covers it.
+const parameterRemedy = ". When each app follows with this release, let it pass once with this entry in service.yaml: api_breaks: [{parameter: %q, reason: \"<why the change cannot wait>\"}]"
+
+// apiChange is one change that breaks a client: the field that it is about, when it is about one, the name of the
+// parameter that is new, gone or required now, when it is about one, and its text.
 type apiChange struct {
-	field apiField
-	text  string
+	field     apiField
+	parameter string
+	text      string
 }
 
 // apiField is a field of an entity, or of a protobuf message by its full name.
@@ -182,7 +192,10 @@ type apiChanges struct {
 
 // add notes that the operation has the change.
 func (c *apiChanges) add(operation string, field apiField, text string) {
-	change := apiChange{field, text}
+	c.note(operation, apiChange{field: field, text: text})
+}
+
+func (c *apiChanges) note(operation string, change apiChange) {
 	if !slices.Contains(c.changes[change], operation) {
 		c.changes[change] = append(c.changes[change], operation)
 	}
@@ -194,6 +207,13 @@ func (c *apiChanges) accept(entry types.APIBreak) bool {
 	for change, operations := range c.changes {
 		if entry.Field != "" {
 			if change.field.entity+"."+change.field.name == entry.Field {
+				delete(c.changes, change)
+				accepted = true
+			}
+			continue
+		}
+		if entry.Parameter != "" {
+			if change.parameter == entry.Parameter {
 				delete(c.changes, change)
 				accepted = true
 			}
@@ -227,7 +247,11 @@ func (c *apiChanges) faults() []BaseFault {
 		if more := len(operations) - apiNamedOperations; more > 0 {
 			where += fmt.Sprintf(" and %d more", more)
 		}
-		faults = append(faults, BaseFault{Rule: BaseAPIRule, Entity: change.field.entity, Field: change.field.name, Message: fmt.Sprintf("%s: %s. %s", change.text, where, apiRemedy)})
+		remedy := apiRemedy
+		if change.parameter != "" {
+			remedy += fmt.Sprintf(parameterRemedy, change.parameter)
+		}
+		faults = append(faults, BaseFault{Rule: BaseAPIRule, Entity: change.field.entity, Field: change.field.name, Message: fmt.Sprintf("%s: %s. %s", change.text, where, remedy)})
 	}
 	return faults
 }
@@ -342,6 +366,11 @@ func (c *apiComparison) change(format string, args ...any) {
 	c.found.add(c.title, c.field, fmt.Sprintf(format, args...))
 }
 
+// parameter notes that the parameter is new, gone or required now, in a way that breaks a client of the operation.
+func (c *apiComparison) parameter(name, format string) {
+	c.found.note(c.title, apiChange{field: c.field, parameter: name, text: fmt.Sprintf(format, name)})
+}
+
 // direction is the way that a value goes: a request holds what the client sends, and an answer what it reads.
 type direction string
 
@@ -351,7 +380,7 @@ const (
 )
 
 // operationKeys are the keys of an operation that the check compares itself or that no client depends on.
-var operationKeys = []string{"operationId", "parameters", "requestBody", "responses", "summary", "description", "tags", "deprecated", "externalDocs"}
+var operationKeys = []string{"operationId", "parameters", "requestBody", "responses", "summary", "description", "tags", "deprecated", "externalDocs", oldAddressKey}
 
 func (c *apiComparison) operation(old, now apiOperation) error {
 	// The generated clients and the CLI name their method from the operation ID.
@@ -382,11 +411,11 @@ func (c *apiComparison) parameters(old, now apiOperation) {
 		name := "the parameter " + jsonText(before[key]["name"])
 		parameter, there := after[key]
 		if !there {
-			c.change("%s is gone", name)
+			c.parameter(jsonText(before[key]["name"]), "the parameter %s is gone")
 			continue
 		}
 		if parameter["required"] == true && before[key]["required"] != true {
-			c.change("%s is now required", name)
+			c.parameter(jsonText(before[key]["name"]), "the parameter %s is now required")
 		}
 		// The names of the fields that a list takes in fields, orderBy and search.
 		for _, set := range []string{fieldNamesKey, prefixNamesKey} {
@@ -401,7 +430,7 @@ func (c *apiComparison) parameters(old, now apiOperation) {
 	}
 	for _, key := range slices.Sorted(maps.Keys(after)) {
 		if _, there := before[key]; !there && after[key]["required"] == true {
-			c.change("the new parameter %s is required", jsonText(after[key]["name"]))
+			c.parameter(jsonText(after[key]["name"]), "the new parameter %s is required")
 		}
 	}
 }
@@ -411,6 +440,13 @@ func (c *apiComparison) parameters(old, now apiOperation) {
 const (
 	fieldNamesKey  = "x-stego-fields"
 	prefixNamesKey = "x-stego-prefix-fields"
+	// oldNameKey is on an old name of a member and gives the present one, which holds the same value; otherDefaultKey
+	// gives the default of a member with two names (ST-SUP-RC20-OC73).
+	oldNameKey      = "x-stego-old-name-of"
+	otherDefaultKey = "x-stego-default"
+	// oldAddressKey marks an operation, or a value, of an old address of a renamed entity. An old address that goes
+	// is an operation that goes.
+	oldAddressKey = "x-stego-old-address"
 )
 
 // parameters gives the parameters of an operation with those of its path item, by their place and name.
@@ -479,9 +515,9 @@ func (c *apiComparison) content(way direction, what string, before, after any) {
 
 // annotationKeys are the keys of a schema that no client depends on, and shapeKeys those that schema compares.
 var (
-	annotationKeys = []string{"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "x-sensitive", "x-stego-opaque"}
+	annotationKeys = []string{"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "x-sensitive", "x-stego-opaque", oldAddressKey}
 	shapeKeys      = []string{"type", "format", "properties", "required", "items", "additionalProperties", "allOf", "anyOf", "enum", "nullable",
-		"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "pattern", "default", "readOnly", "writeOnly", "x-kept", "x-output-only"}
+		"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "pattern", "default", "readOnly", "writeOnly", "x-kept", "x-output-only", oldNameKey, otherDefaultKey}
 )
 
 // apiSchema is a schema with its references followed and its allOf parts put together.
@@ -494,6 +530,25 @@ type apiSchema struct {
 	required []string
 	// choices are the parts of an anyOf that each only names required members: a body must meet one of them.
 	choices [][]string
+}
+
+// present gives the present name of a member: itself, or the name that it is an old name of.
+func (s apiSchema) present(member string) string {
+	if name := jsonText(jsonObject(s.members[member].value)[oldNameKey]); name != "" {
+		return name
+	}
+	return member
+}
+
+// names gives a member and each old name of it.
+func (s apiSchema) names(member string) []string {
+	names := []string{member}
+	for name := range s.members {
+		if name != member && s.present(name) == member {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 type apiMember struct {
@@ -683,8 +738,9 @@ func (c *apiComparison) values(way direction, what string, before, after map[str
 	if pattern := after["pattern"]; pattern != nil && pattern != before["pattern"] {
 		c.change("%s must now match another pattern", what)
 	}
-	if value := before["default"]; value != nil && !reflect.DeepEqual(value, after["default"]) {
-		c.change("the default of %s changed from %s to %s", what, jsonPrinted(value), jsonPrinted(after["default"]))
+	was, is := cmp.Or(before["default"], before[otherDefaultKey]), cmp.Or(after["default"], after[otherDefaultKey])
+	if was != nil && !reflect.DeepEqual(was, is) {
+		c.change("the default of %s changed from %s to %s", what, jsonPrinted(was), jsonPrinted(is))
 	}
 	for key, meaning := range map[string]string{"x-kept": "can no longer be changed", "x-output-only": "is no longer set by a client"} {
 		if after[key] == true && before[key] != true {
@@ -741,10 +797,17 @@ func (c *apiComparison) members(way direction, what string, old, now apiSchema) 
 			continue
 		}
 		c.schema(way, name(member), old.members[member].value, now.members[member].value)
+		// Two names of one value stay two names of one value, and a member does not become a name of another one.
+		for _, other := range []string{old.present(member), now.present(member)} {
+			if shown(c.base, old.members, other) && shown(c.head, now.members, other) && (old.present(member) == old.present(other)) != (now.present(member) == now.present(other)) {
+				c.change("%s and %s no longer hold what they held: one of the two is now, or was, only another name of the other", name(member), name(other))
+				break
+			}
+		}
 	}
 	if way == inAnswer {
 		for _, member := range old.required {
-			if shown(c.base, old.members, member) && shown(c.head, now.members, member) && !slices.Contains(now.required, member) {
+			if shown(c.base, old.members, member) && shown(c.head, now.members, member) && !slices.Contains(now.required, now.present(member)) && !slices.Contains(now.required, member) {
 				about(member, old)
 				c.change("an answer no longer always gives %s", name(member))
 			}
@@ -752,7 +815,10 @@ func (c *apiComparison) members(way direction, what string, old, now apiSchema) 
 		return
 	}
 	for _, member := range now.required {
-		if !slices.Contains(old.required, member) && shown(c.head, now.members, member) {
+		// A request gives a value under one of its names, so a name that the base required meets the new one.
+		names := now.names(member)
+		given := slices.ContainsFunc(old.required, func(was string) bool { return len(missing(old.names(was), names)) == 0 })
+		if !given && shown(c.head, now.members, member) {
 			about(member, now)
 			if _, there := old.members[member]; there {
 				c.change("a request must now give %s", name(member))

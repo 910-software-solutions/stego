@@ -145,7 +145,7 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("the operator gave %v, or left the block", err)
 		}
 	})
-	t.Run("ST-SUP-RP04-LC22-T05 A person whom an administrator removed is known by each account that their sign-in opened", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC22-T06 A person whom an administrator removed is known by each account that their sign-in opened", func(t *testing.T) {
 		env := newRolesPG(t)
 		env.admins(t, "t1", "user:a")
 		account := func(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }

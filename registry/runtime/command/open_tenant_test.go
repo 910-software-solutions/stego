@@ -56,8 +56,8 @@ func (f *memberFixture) open(t *testing.T, sub, key string) *httptest.ResponseRe
 	return w
 }
 
-// answer gives the status, the code and the tenant ID of an answer.
-func answer(t *testing.T, w *httptest.ResponseRecorder) (int, string, string) {
+// openAnswer gives the status, the code and the tenant ID of an answer.
+func openAnswer(t *testing.T, w *httptest.ResponseRecorder) (int, string, string) {
 	t.Helper()
 	var body struct {
 		Code     string `json:"code"`
@@ -110,7 +110,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		before := f.left()
 		f.exec(`UPDATE public.stego_tenants SET provisioned_at = now() - interval '45 minutes' WHERE tenant_id = '` + first + `'`)
 		w := f.open(t, "mallory", "k-1")
-		status, code, _ := answer(t, w)
+		status, code, _ := openAnswer(t, w)
 		after, _ := strconv.Atoi(w.Header().Get("Retry-After"))
 		if status != http.StatusServiceUnavailable || code != ErrorCodeOpenBusy || after < 14*60 || after > 15*60 {
 			t.Fatalf("the third opening of the hour answered %d %s with Retry-After %d, want 503 %s and about 900", status, code, after, ErrorCodeOpenBusy)
@@ -182,7 +182,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 			if w.Code != want {
 				t.Errorf("with %s locked, the opening answered %d %s, want %d", table, w.Code, w.Body, want)
 			}
-			if _, code, _ := answer(t, w); want == http.StatusServiceUnavailable && (code != ErrorCodeUnavailable || w.Header().Get("Retry-After") == "") {
+			if _, code, _ := openAnswer(t, w); want == http.StatusServiceUnavailable && (code != ErrorCodeUnavailable || w.Header().Get("Retry-After") == "") {
 				t.Errorf("with %s locked, the opening answered the code %q with Retry-After %q, want %s and a time", table, code, w.Header().Get("Retry-After"), ErrorCodeUnavailable)
 			}
 			if f.left() != [6]int{} {

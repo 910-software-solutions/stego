@@ -26,17 +26,27 @@ type APIMember struct {
 	Old  bool
 }
 
+// EntityMembers gives the names that a major version of the API shows for an entity, its present name first, as
+// APIMembers does for a field. A name of an entity is the kind of its rows and a part of the address of its collections.
+func EntityMembers(entity types.Entity, version int) []APIMember {
+	return members(entity.WrittenName(), entity.OldNames, version)
+}
+
 // APIMembers gives the names that a major version of the API shows for a field, its present name first: the name that
 // the author wrote, and each old name whose last version is not earlier (ST-SUP-RC20-OC73). Field.Name is the
 // permanent ID, which the API shows only as one of these.
 func APIMembers(field types.Field, version int) []APIMember {
-	members := []APIMember{{Name: field.WrittenName()}}
-	for _, old := range field.OldNames {
+	return members(field.WrittenName(), field.OldNames, version)
+}
+
+func members(name string, oldNames []types.OldName, version int) []APIMember {
+	out := []APIMember{{Name: name}}
+	for _, old := range oldNames {
 		if old.LastVersion >= version {
-			members = append(members, APIMember{Name: old.Name, Old: true})
+			out = append(out, APIMember{Name: old.Name, Old: true})
 		}
 	}
-	return members
+	return out
 }
 
 // RenamedInAPI tells whether a version of the API shows a field under another name than its ID, or under two names.

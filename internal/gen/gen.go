@@ -273,9 +273,9 @@ type Context struct {
 	// "/api/hyperfleet/v1"). Empty string means paths are served from root.
 	BasePath string
 
-	// ServiceName is the service declaration's name (e.g. "hyperfleet-api").
-	// Generators use this to derive error code prefixes and other
-	// service-scoped identifiers.
+	// ServiceName is the permanent ID of the service, its first name (e.g.
+	// "hyperfleet-api", ST-DECL-INV125). Generators use this to derive error
+	// code prefixes and other service-scoped identifiers.
 	ServiceName string
 
 	// ErrorTypeBase is an optional URI prefix for RFC 9457 error type URIs
