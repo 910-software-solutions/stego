@@ -216,7 +216,7 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer tran
 		refuseUnread(w)
 	}
 	if err != nil {
-		if errors.Is(err, ErrNotFound) && !unavailableNow(err) && !errors.Is(err, ErrInternal) && !errors.Is(err, ErrConflict) {
+		if notFoundNow(err) {
 			// A row that is not there and one that the caller may not read or change give one answer.
 			err = ErrDenied
 		}
@@ -267,6 +267,9 @@ func (u *upload[T]) transfer(w http.ResponseWriter, r *http.Request, req Request
 	}
 	watched, stop := files.Watch(ctx, func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }, decideEvery, func(ctx context.Context) error {
 		_, err := u.decide(ctx, r, req)
+		if errors.Is(err, ErrDenied) || notFoundNow(err) {
+			return files.Denied(err)
+		}
 		return err
 	})
 	defer stop()
@@ -276,6 +279,11 @@ func (u *upload[T]) transfer(w http.ResponseWriter, r *http.Request, req Request
 		return Result{}, cause
 	}
 	return result, err
+}
+
+// notFoundNow reports whether err is the answer that the row is not there for the caller, and no fault of a server.
+func notFoundNow(err error) bool {
+	return errors.Is(err, ErrNotFound) && !unavailableNow(err) && !errors.Is(err, ErrInternal) && !errors.Is(err, ErrConflict)
 }
 
 // refuseUnread makes the answer to a request whose body is not read end the connection. The server otherwise waits for

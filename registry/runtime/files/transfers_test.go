@@ -263,16 +263,20 @@ func TestTransfers(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC67-T13 A decision that fails one time ends no long request, and one that fails two times ends it", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC67-T13 A decision that fails one time ends no long request, one that fails two times ends it, and the answer no ends it at once", func(t *testing.T) {
 		for name, c := range map[string]struct {
 			fails int
+			no    bool
 			ends  bool
-		}{"one time": {1, false}, "two times": {2, true}} {
+		}{"one time": {1, false, false}, "two times": {2, false, true}, "the answer no": {1, true, true}} {
 			asked, cut := make(chan int, 100), make(chan struct{})
 			n := 0
 			ctx, stop := Watch(context.Background(), func() { close(cut) }, 5*time.Millisecond, func(context.Context) error {
 				n++
 				asked <- n
+				if n <= c.fails && c.no {
+					return Denied(ErrNotFound)
+				}
 				if n <= c.fails {
 					return ErrUnreachable
 				}
@@ -280,8 +284,12 @@ func TestTransfers(t *testing.T) {
 			})
 			if c.ends {
 				<-cut
-				if !errors.Is(context.Cause(ctx), ErrUnreachable) {
-					t.Errorf("%s: the request ends with %v", name, context.Cause(ctx))
+				want := ErrUnreachable
+				if c.no {
+					want = ErrNotFound
+				}
+				if context.Cause(ctx) != want || len(asked) != c.fails {
+					t.Errorf("%s: the request ends with %v after %d decisions", name, context.Cause(ctx), len(asked))
 				}
 			} else {
 				for <-asked < 5 {
