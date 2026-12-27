@@ -24,7 +24,10 @@ func newFilesOutsideProject(t *testing.T) *wiringProject {
 	for old, new := range map[string]string{
 		"name: files-example\n":       "name: files-outside\n",
 		"files: {tenant_bytes: 2GiB}": "files: {tenant_bytes: 2GiB, object_storage: true}",
-		"        max_bytes: 25MiB\n":  "        max_bytes: 100MiB\n        scan: {provider: clamav, keep_refused: 72h}\n",
+		// The albums have no preview here, so the sound of the clips is the last file field.
+		"      # A list of albums shows the preview of each one, and nobody opened the album.\n      - { name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false }\n": "",
+		"upload: edit, delete: edit, viewers: edit}\n    public_reasons: {create: a new album": "delete: edit, viewers: edit}\n    public_reasons: {create: a new album",
+		"        max_bytes: 25MiB\n": "        max_bytes: 100MiB\n        scan: {provider: clamav, keep_refused: 72h}\n",
 		"      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n": "      album_id: {relation: album, permission: edit, at_most: 5}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n",
 	} {
 		if strings.Count(text, old) != 1 {
@@ -81,7 +84,7 @@ func filesOutsideRelease(t *testing.T, i int) *wiringProject {
 	cut("  - name: add-cover-sheet\n", "  - name: empty-album\n", "")
 	fill("add-cover-sheet")
 	cut("      # No sensitivity:", "\ncollections:", "")
-	cut("upload: edit, delete: edit}\n    public_reasons: {create: a new document", "delete: edit}\n    public_reasons: {create: a new document", "")
+	cut("upload: edit, delete: edit, viewers: edit}\n    public_reasons: {create: a new document", "delete: edit, viewers: edit}\n    public_reasons: {create: a new document", "")
 	if filesOutsideReleases[i].change == "clip-sound-drop" {
 		changes += "  - {id: clip-sound-drop, kind: drop, entity: Clip, field: sound, definition: \"file, after seconds\"}\n"
 		cut("  - name: add-clips\n", "  - name: empty-album\n", "")

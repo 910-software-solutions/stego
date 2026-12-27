@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // TestNames sends requests under the present and the old names of the fields to the release that renamed them.
@@ -24,6 +26,7 @@ func TestNames(t *testing.T) {
 	s.restart(t)
 	owner := s.as("u-"+uuid.NewString()[:8], "t-"+uuid.NewString()[:8])
 	s.provisioned(t, owner.tenant.ID())
+	s.join(&owner)
 	// pairs are the names of each renamed field, the present one first.
 	pairs := map[string]string{"article": "sku", "quantity": "qty", "deadline": "due", "details": "meta", "area": "region"}
 	send := func(method, path, body string) (int, map[string]any, string) {
@@ -31,6 +34,7 @@ func TestNames(t *testing.T) {
 		request, err := http.NewRequest(method, s.base+"/api/shop/v1"+path, strings.NewReader(body))
 		must(t, err)
 		request.Header.Set("Authorization", "Bearer "+owner.token)
+		request.Header.Set(tenant.Header, owner.tenant.ID())
 		request.Header.Set("Content-Type", "application/json")
 		if method != http.MethodGet {
 			request.Header.Set("Idempotency-Key", `"k-`+uuid.NewString()+`"`)
