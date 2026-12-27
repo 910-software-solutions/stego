@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_invitations (
 );
 ` + catalogfirst.Unless(catalogfirst.Exists(schemaTextPlaceholder+" || '.stego_invitations_tenant_id'"),
 	"CREATE INDEX IF NOT EXISTS stego_invitations_tenant_id ON {{schema}}.stego_invitations (tenant_id);") + `
-REVOKE ALL ON {{schema}}.stego_member_roles, {{schema}}.stego_invitations FROM PUBLIC, {{runtime_role}};
+` + admissionTables + `REVOKE ALL ON {{schema}}.stego_member_roles, {{schema}}.stego_invitations FROM PUBLIC, {{runtime_role}};
 DELETE FROM {{schema}}.stego_invitations AS i USING {{schema}}.stego_tenants AS t
 	WHERE t.tenant_id = i.tenant_id AND t.retired_at IS NOT NULL;
 
@@ -108,6 +108,8 @@ BEGIN
 			RETURN false;
 		END IF;
 		INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
+		-- The operator admits the person, so a block of an administrator ends.
+		DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant AND person = p_person;
 	END IF;
 	INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) VALUES (p_tenant, p_person, {{admin_role}}) ON CONFLICT DO NOTHING;
 	RETURN true;
@@ -167,6 +169,7 @@ BEGIN
 	IF {{schema}}.stego_lock_members(p_tenant) THEN
 		RAISE EXCEPTION 'stego_end_members: the tenant % is not retired', p_tenant;
 	END IF;
+	DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant;
 	DELETE FROM {{schema}}.stego_invitations WHERE tenant_id = p_tenant;
 	DELETE FROM {{schema}}.stego_members WHERE tenant_id = p_tenant;
 END
@@ -179,13 +182,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_members_page(p_tenant text, p_after text, p_limit integer)
-RETURNS TABLE (o_person text, o_added_at timestamptz, o_role text, o_invitation uuid)
+RETURNS TABLE (o_person text, o_added_at timestamptz, o_role text, o_way text, o_source uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-	SELECT m.person, m.added_at, r.role,
-		(SELECT i.invitation_id FROM {{schema}}.stego_invitations AS i WHERE i.tenant_id = m.tenant_id AND i.accepted_by = m.person LIMIT 1)
+	SELECT m.person, m.added_at, r.role, j.way, j.source_id
 	FROM (SELECT person, tenant_id, added_at FROM {{schema}}.stego_members WHERE tenant_id = p_tenant AND person COLLATE "C" > p_after
 		AND p_tenant = pg_catalog.current_setting('app.tenant', true) ORDER BY person COLLATE "C" LIMIT p_limit) AS m
 	JOIN {{schema}}.stego_member_roles AS r ON r.tenant_id = m.tenant_id AND r.person = m.person
+	LEFT JOIN {{schema}}.stego_joins AS j ON j.tenant_id = m.tenant_id AND j.person = m.person
 	ORDER BY m.person COLLATE "C", r.role COLLATE "C"
 $$;
 
@@ -280,7 +283,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 		AND (i.accepted_by IS NULL OR i.accepted_by = p_person)
 $$;
 
-CREATE OR REPLACE FUNCTION {{schema}}.stego_accept(p_tenant text, p_digest bytea, p_person text, p_declared text[], p_max_members integer)
+` + admissionText + `CREATE OR REPLACE FUNCTION {{schema}}.stego_accept(p_tenant text, p_digest bytea, p_person text, p_sign_in_id uuid, p_sign_in bytea, p_declared text[], p_max_members integer)
 RETURNS TABLE (o_outcome text, o_id uuid, o_roles text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -288,9 +291,10 @@ DECLARE
 	v_roles text[];
 	v_accepted text;
 	v_member boolean;
+	v_outcome text;
 BEGIN
-	IF p_person IS NULL OR p_declared IS NULL OR p_max_members IS NULL OR p_max_members < 1 THEN
-		RAISE EXCEPTION 'stego_accept: no person, no roles or no limit';
+	IF p_person IS NULL OR p_declared IS NULL THEN
+		RAISE EXCEPTION 'stego_accept: no person or no roles';
 	END IF;
 	IF {{schema}}.stego_lock_members(p_tenant) THEN
 		SELECT i.invitation_id, i.roles, i.accepted_by INTO v_id, v_roles, v_accepted FROM {{schema}}.stego_invitations AS i
@@ -306,22 +310,11 @@ BEGIN
 		RETURN QUERY SELECT 'again'::text, v_id, v_roles;
 		RETURN;
 	END IF;
-	IF v_member THEN
-		RETURN QUERY SELECT 'exists'::text, NULL::uuid, NULL::text[];
-		RETURN;
+	v_outcome := {{schema}}.stego_admit(p_tenant, p_person, p_sign_in_id, p_sign_in, 'invitation', v_id, v_roles, p_max_members);
+	IF v_outcome = 'joined' THEN
+		UPDATE {{schema}}.stego_invitations SET accepted_by = p_person WHERE invitation_id = v_id;
 	END IF;
-	IF (SELECT count(*) FROM {{schema}}.stego_members WHERE tenant_id = p_tenant) >= p_max_members THEN
-		RETURN QUERY SELECT 'tenant_full'::text, NULL::uuid, NULL::text[];
-		RETURN;
-	END IF;
-	IF NOT {{schema}}.stego_member_room(p_person) THEN
-		RETURN QUERY SELECT 'member_limit'::text, NULL::uuid, NULL::text[];
-		RETURN;
-	END IF;
-	INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
-	INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) SELECT p_tenant, p_person, r.role FROM pg_catalog.unnest(v_roles) AS r (role);
-	UPDATE {{schema}}.stego_invitations SET accepted_by = p_person WHERE invitation_id = v_id;
-	RETURN QUERY SELECT 'joined'::text, v_id, v_roles;
+	RETURN QUERY SELECT v_outcome, v_id, v_roles;
 END
 $$;
 
@@ -335,7 +328,8 @@ REVOKE ALL ON FUNCTION {{schema}}.stego_drop_member(text, text) FROM PUBLIC, {{r
 // roleFunctions are the functions of rolesText that the runtime role calls, with their argument types.
 var roleFunctions = []string{"stego_lock_members(text)", "stego_roles_of(text, text)", "stego_members_page(text, text, integer)",
 	"stego_set_roles(text, text, text[])", "stego_invite(text, uuid, text, bytea, text[], double precision, integer)", "stego_invitations_open(text)",
-	"stego_invitation(text, uuid)", "stego_withdraw(text, uuid)", "stego_invitation_of(bytea, text)", "stego_accept(text, bytea, text, text[], integer)"}
+	"stego_invitation(text, uuid)", "stego_withdraw(text, uuid)", "stego_invitation_of(bytea, text)", "stego_accept(text, bytea, text, uuid, bytea, text[], integer)",
+	"stego_admit(text, text, uuid, bytea, text, uuid, text[], integer)", "stego_block_join(text, text)"}
 
 // MemberRolesMigration returns the SQL text that creates the roles of the members and the invitations in schema, for the
 // migration job to run as the owner role in the transaction of the text of MembersMigration and after it
@@ -465,12 +459,14 @@ func SetRoles(ctx context.Context, q Querier, schema string, t Tenant, person st
 }
 
 // MemberRow is one member of a tenant: the subject type:id of the person, the roles in byte order, the time of the
-// membership, and the ID of the invitation that the person accepted, or "".
+// membership, and the way by which they came with the ID of the invitation, the domain or the directory record, both ""
+// for a member whom the opening of the tenant or the operator made.
 type MemberRow struct {
-	Person     string
-	Roles      []string
-	AddedAt    time.Time
-	Invitation string
+	Person  string
+	Roles   []string
+	AddedAt time.Time
+	Way     Way
+	Source  string
 }
 
 // MembersOf gives, through q, an open transaction of t, a page of at most limit members of t whose persons come after
@@ -479,7 +475,7 @@ func MembersOf(ctx context.Context, q Querier, schema string, t Tenant, after st
 	if limit < 1 || limit > MaxMemberPage {
 		return nil, false, fmt.Errorf("tenant: a page of members has 1 to %d of them", MaxMemberPage)
 	}
-	rows, err := memberQuery(ctx, q, schema, t, "stego_members_page($1, $2, $3)", "o_person, o_added_at, o_role, o_invitation::text", after, limit+1)
+	rows, err := memberQuery(ctx, q, schema, t, "stego_members_page($1, $2, $3)", "o_person, o_added_at, o_role, o_way, o_source::text", after, limit+1)
 	if err != nil {
 		return nil, false, fmt.Errorf("tenant: read the members: %w", err)
 	}
@@ -487,15 +483,15 @@ func MembersOf(ctx context.Context, q Querier, schema string, t Tenant, after st
 	for rows.Next() {
 		var row MemberRow
 		var role string
-		var invitation sql.NullString
-		if err := rows.Scan(&row.Person, &row.AddedAt, &role, &invitation); err != nil {
+		var way, source sql.NullString
+		if err := rows.Scan(&row.Person, &row.AddedAt, &role, &way, &source); err != nil {
 			return nil, false, fmt.Errorf("tenant: read the members: %w", err)
 		}
 		if n := len(members); n > 0 && members[n-1].Person == row.Person {
 			members[n-1].Roles = append(members[n-1].Roles, role)
 			continue
 		}
-		row.Roles, row.Invitation = []string{role}, invitation.String
+		row.Roles, row.Way, row.Source = []string{role}, Way(way.String), source.String
 		members = append(members, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -656,39 +652,35 @@ type Acceptance struct {
 	Again      bool
 }
 
-// Accept makes principal a member of t with the roles of the invitation whose secret has the digest digest, through q,
-// the transaction of a hook of ChangeMembers for the tenant that Invited gave (ST-SUP-RP04-LC14). It reads the
+// Accept makes who a member of t with the roles of the invitation whose secret has the digest digest, as Admit does
+// (ST-SUP-RP04-LC14), through q, the transaction of a hook of ChangeMembers for the tenant that Invited gave. It reads the
 // invitation again under the locks. declared are the roles that the release declares: an invitation with another one is
-// no longer good. It gives ErrNoInvitation, ErrMemberExists, ErrTenantFull for maxMembers, or ErrMemberLimit, and has
-// then changed nothing.
-func Accept(ctx context.Context, q Querier, schema string, t Tenant, digest [InvitationDigestSize]byte, principal seal.Principal, declared []string, maxMembers int) (Acceptance, error) {
+// no longer good, and neither is one that is older than the removal of the person. It gives ErrNoInvitation,
+// ErrMemberExists, ErrTenantFull for maxMembers, or ErrMemberLimit, and has then changed nothing.
+func Accept(ctx context.Context, q Querier, schema string, t Tenant, digest [InvitationDigestSize]byte, who Newcomer, declared []string, maxMembers int) (Acceptance, error) {
 	quotedSchema, err := memberSchema(schema, t)
 	if err != nil {
 		return Acceptance{}, err
 	}
-	person, ok := seal.SubjectOf(principal)
+	person, ok := seal.SubjectOf(who.Principal)
 	if !ok {
 		return Acceptance{}, errors.New("tenant: an invitation needs the principal of a person")
 	}
 	var outcome string
 	var id, roles sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT o_outcome, o_id::text, pg_catalog.array_to_string(o_roles, ',') FROM "+quotedSchema+".stego_accept($1, $2, $3, $4, $5)",
-		t.id, digest[:], person, declared, maxMembers).Scan(&outcome, &id, &roles); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT o_outcome, o_id::text, pg_catalog.array_to_string(o_roles, ',') FROM "+quotedSchema+".stego_accept($1, $2, $3, $4::uuid, $5, $6, $7)",
+		t.id, digest[:], person, who.SignIn, who.Digest[:], declared, maxMembers).Scan(&outcome, &id, &roles); err != nil {
 		return Acceptance{}, fmt.Errorf("tenant: accept an invitation to %s: %w", t.id, err)
 	}
 	switch outcome {
 	case "joined", "again":
 		return Acceptance{Invitation: id.String, Roles: strings.Split(roles.String, ","), Again: outcome == "again"}, nil
-	case "gone":
+	case "gone", "blocked":
 		return Acceptance{}, ErrNoInvitation
-	case "exists":
+	case "already":
 		return Acceptance{}, ErrMemberExists
-	case "tenant_full":
-		return Acceptance{}, ErrTenantFull
-	case "member_limit":
-		return Acceptance{}, ErrMemberLimit
 	}
-	return Acceptance{}, fmt.Errorf("tenant: the acceptance of an invitation ended with the outcome %q", outcome)
+	return Acceptance{}, admissionError(outcome)
 }
 
 // memberSchema quotes schema for a statement on the members of t.

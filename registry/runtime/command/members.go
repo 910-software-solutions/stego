@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -110,12 +112,21 @@ type MembersSpec struct {
 	// Life is the life of an invitation, OpenInvitations the most open ones of a tenant, and MaxMembers the most members.
 	Life                        time.Duration
 	OpenInvitations, MaxMembers int
+	// Accounts makes the account of a person who comes in and has none (ST-SUP-RP33-LC02).
+	Accounts *account.Accounts
 	// Members is the reader of the list of members, which a change makes forget the person.
 	Members *tenant.Members
 	// Cursors seal the cursor of the list of members.
-	Cursors ServiceCursors
+	Cursors MemberCursors
 	// Retention is how long the answer of a key stays.
 	Retention time.Duration
+}
+
+// MemberCursors reads and seals the cursor of the list of members, for one tenant and one person, as the query runtime
+// does (ST-SUP-RP11-LC15).
+type MemberCursors interface {
+	ParseCursor(q *query.Query, t tenant.Tenant, p authz.Principal, text string) (query.Cursor, error)
+	CursorText(q *query.Query, t tenant.Tenant, p authz.Principal, c query.Cursor) (string, error)
 }
 
 // MemberRoutes are the handlers of the routes of the members of a tenant.
@@ -141,8 +152,8 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 		return nil, errors.New("command: the routes of the members need the command runtime")
 	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || spec.Permission == "" || spec.View == "":
 		return nil, errors.New("command: the routes of the members need the resource type, the schema of the tenant list, the subject type and the two permissions")
-	case spec.Members == nil || spec.Cursors == nil || spec.Recent == nil:
-		return nil, errors.New("command: the routes of the members need the list of members, the cursors and the demand of a recent sign-in")
+	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil:
+		return nil, errors.New("command: the routes of the members need the list of members, the accounts, the cursors and the demand of a recent sign-in")
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations ||
 		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers:
 		return nil, errors.New("command: a limit of the members is out of its range")
@@ -265,7 +276,7 @@ func (m *members) changes(route func(r *http.Request, body []byte, caller string
 			m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 			return
 		}
-		m.rt.answerChange(w, r, b.Principal, result, made)
+		m.rt.answerChange(w, r, result, made)
 	})
 }
 
@@ -429,7 +440,7 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 // whose outcome may not be known.
 func (m *members) changeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
-		tenant.ErrMemberExists, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned} {
+		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -447,7 +458,7 @@ func memberOutcome(err error) Outcome {
 		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
 	switch {
-	case errors.Is(err, tenant.ErrNoMember):
+	case errors.Is(err, tenant.ErrNoMember), errors.Is(err, tenant.ErrBlocked):
 		return tenantOutcome(ErrDenied)
 	case errors.Is(err, tenant.ErrLastAdmin):
 		return conflict(ErrorCodeLastAdmin)
@@ -538,7 +549,7 @@ func (m *members) relate(ctx context.Context, tx *sql.Tx, req Request, t tenant.
 			}
 		}
 	}
-	return tenantRevocation{tenant: t, revocation: revocation, made: true}, nil
+	return tenantRevocation{tenant: t, principal: req.Principal, revocation: revocation, made: true}, nil
 }
 
 // memberAnswer is the stored answer of a change. revoked tells that it staged a tuple, whose revocation is pending.
@@ -764,6 +775,12 @@ func (m *members) ofMember(command, person string, roles []string) *memberChange
 		case len(now) == 0:
 			return memberWrite{}, tenant.ErrNoMember
 		}
+		if command == RemoveMemberCommand {
+			// Whom an administrator removes comes back only by an invitation that is made later.
+			if err := tenant.Block(ctx, q, m.Schema, t, person); err != nil {
+				return memberWrite{}, err
+			}
+		}
 		return m.setMember(ctx, q, t, person, now, roles)
 	}
 	return change
@@ -829,18 +846,19 @@ func (m *members) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := Request{Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
-	result, made, err := m.join(r.Context(), req, asked.Secret)
+	identity, _ := authn.FromContext(r.Context())
+	result, made, err := m.redeem(r.Context(), req, identity, asked.Secret)
 	if err != nil {
 		o := memberOutcome(err)
-		m.rt.unlistedOutcome(r.Context(), AcceptCommand, o, authz.Principal{})
+		m.rt.unlistedOutcome(r.Context(), AcceptCommand, o, Bound{})
 		m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
-	m.rt.answerChange(w, r, b.Principal, result, made)
+	m.rt.answerChange(w, r, result, made)
 }
 
-// join finds the tenant of secret and makes the caller of req its member.
-func (m *members) join(ctx context.Context, req Request, secret string) (Result, tenantRevocation, error) {
+// redeem finds the tenant of the invitation of secret and lets the caller in by it.
+func (m *members) redeem(ctx context.Context, req Request, caller authn.Identity, secret string) (Result, tenantRevocation, error) {
 	if !invitationSecret(secret) {
 		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation
 	}
@@ -852,25 +870,62 @@ func (m *members) join(ctx context.Context, req Request, secret string) (Result,
 	case err != nil:
 		return Result{}, tenantRevocation{}, m.failed(err, "the invitation was not read")
 	}
+	result, made, err := m.admit(ctx, req, caller, target, AcceptCommand, func(ctx context.Context, q tenant.Querier, t tenant.Tenant, who tenant.Newcomer) (admitted, error) {
+		accepted, err := tenant.Accept(ctx, q, m.Schema, t, digest, who, m.declared, m.MaxMembers)
+		return admitted{roles: accepted.Roles, source: map[string]any{"invitation_id": accepted.Invitation}, already: accepted.Again}, err
+	})
+	if errors.Is(err, tenant.ErrNotProvisioned) {
+		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation // The tenant was retired since the read.
+	}
+	return result, made, err
+}
+
+// admitted is what the door of one way in did: the roles that the person got, what the audit row names as the source, and
+// whether they were a member already, so nothing changed.
+type admitted struct {
+	roles   []string
+	source  map[string]any
+	already bool
+}
+
+// admit makes the caller a member of target by one way in. Each way calls it, so each one has the same transaction, all or
+// nothing: the locks of the members of target, the account of the caller, which it makes when their sign-in has none
+// (ST-SUP-RP33-LC02), the door of the way, one audit row with the action command and the caller as the actor, and the
+// tuples of the roles. door proves under the locks that the way admits the person now, and calls tenant.Admit, or
+// tenant.Accept, which does. A person who is a member already gets the answer of a member, 200 with the tenant, unless
+// door gives an error; no row, no role and no audit row is then written. A person whom a way refuses has no account from
+// it.
+func (m *members) admit(ctx context.Context, req Request, caller authn.Identity, target tenant.Tenant, command string,
+	door func(ctx context.Context, q tenant.Querier, t tenant.Tenant, who tenant.Newcomer) (admitted, error)) (Result, tenantRevocation, error) {
 	var result Result
 	var made tenantRevocation
-	hooked, person := false, req.Principal.Subject().String()
-	err = tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, target, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
+	var person string
+	hooked := false
+	err := tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, target, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
 		tx, ok := txhold.Of(q)
 		if !ok {
-			return errors.New("command: the acceptance of an invitation has no transaction of the tenant runtime")
+			return errors.New("command: the admission of a person has no transaction of the tenant runtime")
 		}
-		accepted, err := tenant.Accept(ctx, q, m.Schema, t, digest, req.Principal, m.declared, m.MaxMembers)
+		identity, err := m.Accounts.EnsureIdentity(ctx, q, caller)
 		if err != nil {
 			return err
 		}
-		if !accepted.Again {
-			after := states(accepted.Roles)
-			after["invitation_id"] = accepted.Invitation
-			if err := m.record(ctx, tx, req, t, AcceptCommand, MemberResourceType, person, nil, after); err != nil {
+		if req.Principal, err = authz.Person(m.SubjectType, identity); err != nil {
+			return err
+		}
+		person = req.Principal.Subject().String()
+		signIn, _ := identity.SignIn()
+		in, err := door(ctx, q, t, tenant.Newcomer{Principal: req.Principal, SignIn: signIn, Digest: signInDigest(identity)})
+		if err != nil {
+			return err
+		}
+		if !in.already {
+			after := states(in.roles)
+			maps.Copy(after, in.source)
+			if err := m.record(ctx, tx, req, t, command, MemberResourceType, person, nil, after); err != nil {
 				return err
 			}
-			if made, err = m.relate(ctx, tx, req, t, memberWrite{person: person, got: accepted.Roles}); err != nil {
+			if made, err = m.relate(ctx, tx, req, t, memberWrite{person: person, got: in.roles}); err != nil {
 				return err
 			}
 		}
@@ -878,14 +933,19 @@ func (m *members) join(ctx context.Context, req Request, secret string) (Result,
 		hooked = err == nil
 		return err
 	}})
-	switch {
-	case errors.Is(err, tenant.ErrNotProvisioned):
-		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation // The tenant was retired since the read.
-	case err != nil:
+	if hooked {
+		// Also when the connection broke at the COMMIT, whose outcome is then not known: this replica reads the list again.
+		m.Members.Forget(person)
+	}
+	if err != nil {
 		return Result{}, tenantRevocation{}, m.changeError(err, hooked)
 	}
-	m.Members.Forget(person)
 	return result, made, nil
+}
+
+// signInDigest is the digest of the issuer and the subject of a verified sign-in, which a block keeps in place of both.
+func signInDigest(identity authn.Identity) [tenant.SignInDigestSize]byte {
+	return sha256.Sum256([]byte(identity.Issuer() + "\x00" + identity.UserID()))
 }
 
 // invitationSecret tells whether text has the form of a secret that invite makes.
@@ -975,7 +1035,10 @@ func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Req
 	caller := b.Principal.Subject().String()
 	items := make([]memberItem, len(rows))
 	for i, row := range rows {
-		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), InvitationID: row.Invitation, Me: row.Person == caller}
+		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), Me: row.Person == caller}
+		if row.Way == tenant.ByInvitation {
+			items[i].InvitationID = row.Source
+		}
 	}
 	next := ""
 	if more {

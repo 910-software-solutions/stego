@@ -58,7 +58,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	spec := MembersSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", Permission: "manage_members", View: "see_members",
 		Roles: map[string]MemberRole{"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},
 			"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Contributor"}},
-		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Cursors: cursors}
+		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors}
 	if change != nil {
 		change(&spec)
 	}
@@ -76,7 +76,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,6 +350,44 @@ func TestAcceptance(t *testing.T) {
 		f.must(t, http.StatusConflict, ErrorCodeMemberExists, "ann", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
 		f.must(t, http.StatusOK, team, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
 	})
+	t.Run("ST-SUP-RP04-LC22-T05 The act that admits a person makes their account, one audit row and the tuples, and a refused act leaves nothing", func(t *testing.T) {
+		f := newRolesFixture(t, func(s *MembersSpec) { s.MaxMembers = 3 })
+		const accept = "POST /stego/invitations/accept"
+		secret := func(made madeInvitation) string { return `{"secret":"` + made.Secret + `"}` }
+		known := func(sub string) int {
+			return f.count(`SELECT count(*) FROM public.stego_sign_ins WHERE subject = $1`, sub)
+		}
+		rows := func(sub string) int {
+			return f.count(`SELECT count(*) FROM audit_event WHERE action = 'accept-invitation' AND actor_id = $1 AND resource_id = $1`, memberSubject(sub))
+		}
+		first := f.invited(t, "ann", "k-1", `"editor"`)
+		spare := f.invited(t, "ann", "k-2", `"manager"`)
+		f.must(t, http.StatusOK, team, "bob", accept, "", secret(first))
+		if known("bob") != 1 || rows("bob") != 1 || !f.holds(t, memberSubject("bob"), "editor") {
+			t.Fatalf("bob has %d accounts and %d audit rows", known("bob"), rows("bob"))
+		}
+		f.must(t, http.StatusOK, team, "bob", accept, "", secret(first))
+		if rows("bob") != 1 {
+			t.Error("the same request again wrote an audit row")
+		}
+		f.must(t, http.StatusNotFound, "", "cid", accept, "", secret(first))
+		if known("cid") != 0 {
+			t.Error("a refused acceptance made an account")
+		}
+		// An invitation that was open when ann removed bob does not bring bob back; it stays open for another person, and a
+		// later one does.
+		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/remove", "k-3", personBody("bob", ""))
+		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "bob", accept, "", secret(spare))
+		f.must(t, http.StatusOK, team, "cid", accept, "", secret(spare))
+		f.must(t, http.StatusOK, team, "bob", accept, "", secret(f.invited(t, "ann", "k-4", `"editor"`)))
+		if got := f.listed(t); got != "ann=admin bob=editor cid=manager" {
+			t.Errorf("the members are %q", got)
+		}
+		f.must(t, http.StatusConflict, ErrorCodeMemberLimit, "dan", accept, "", secret(f.invited(t, "ann", "k-5", `"editor"`)))
+		if known("dan") != 0 {
+			t.Error("a full tenant made an account")
+		}
+	})
 	t.Run("ST-SUP-RC27-OC23-T02 The secret is in no table, no log line and no stored answer", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		made := f.invited(t, "ann", "k-1", `"editor"`)
@@ -400,7 +438,7 @@ func TestMembers(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.join(t, "bob", `"editor"`)
 		f.must(t, http.StatusOK, "", "bob", "GET /stego/members", "", "")
-		other, err := tenant.NewMembers(f.pool, "public", 200*time.Millisecond, nil)
+		other, err := tenant.NewMembers(f.pool, "public", 200*time.Millisecond)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -603,6 +641,7 @@ func TestMemberRaces(t *testing.T) {
 		var good MembersSpec
 		newRolesFixture(t, func(s *MembersSpec) { good = *s })
 		for name, change := range map[string]func(*MembersSpec){
+			"no accounts":        func(s *MembersSpec) { s.Accounts = nil },
 			"no resource type":   func(s *MembersSpec) { s.ResourceType = "" },
 			"no permission":      func(s *MembersSpec) { s.Permission = "" },
 			"no view":            func(s *MembersSpec) { s.View = "" },

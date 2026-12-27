@@ -505,9 +505,11 @@ func TestTenantIdentity(t *testing.T) {
 			"InvitationState": func() error { _, _, err := InvitationState(ctx, db, "public", zero, "x"); return err },
 			"Withdraw":        func() error { _, err := Withdraw(ctx, db, "public", zero, "x"); return err },
 			"Accept": func() error {
-				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, personOf("user:a"), []string{"editor"}, 1)
+				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Newcomer{}, []string{"editor"}, 1)
 				return err
 			},
+			"Admit": func() error { _, err := Admit(ctx, db, "public", zero, Admission{}); return err },
+			"Block": func() error { return Block(ctx, db, "public", zero, "user:a") },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {

@@ -650,12 +650,12 @@ func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec Ten
 		rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
-	rt.answerChange(w, r, b.Principal, result, made)
+	rt.answerChange(w, r, result, made)
 }
 
-// answerChange sends the answer of a committed change of the tenant list or of the members of a tenant by p, or the
+// answerChange sends the answer of a committed change of the tenant list or of the members of a tenant, or the
 // stored one of an earlier call.
-func (rt *Runtime) answerChange(w http.ResponseWriter, r *http.Request, p authz.Principal, result Result, made tenantRevocation) {
+func (rt *Runtime) answerChange(w http.ResponseWriter, r *http.Request, result Result, made tenantRevocation) {
 	if result.Problem != "" {
 		rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		return
@@ -738,8 +738,11 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
 		attribute.String("stego.error_code", o.Code),
-		attribute.String("stego.principal", principal),
 	)
+	// An act that names no person in its line, such as a refused acceptance of an invitation, gives the zero caller.
+	if caller.NoAccount || !caller.Principal.Subject().IsZero() {
+		record.AddAttributes(attribute.String("stego.principal", principal))
+	}
 	rt.logger.Emit(ctx, record)
 }
 
