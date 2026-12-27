@@ -14,7 +14,8 @@ STEGO keeps a version for each stored row. It is 1 when the row is made, and
 each write of the row raises it by one. The service gives it in two places:
 
 - The header `ETag` of each answer that holds one row, such as `ETag: "7"`:
-  the read, the create, the update, the patch and the upsert.
+  the read, the create, the update, the patch, the upsert, and a command that
+  writes the row that it names.
 - The member `version` of each row, such as `"version": 7`, also of each row
   of a list. An app that edits from a list thus needs no second read. A list
   with `fields` gives the member too.
@@ -38,12 +39,17 @@ If-Match: "7"
 | no `If-Match`, or `If-Match: *` | 428, nothing changed | `row.version_required` |
 | another version, or text that is not the tag of a version | 412, nothing changed | `row.version_changed` |
 
-The rule is for an update, a patch, a delete and an upsert. A move of a row to
-another parent is an update of its reference, so it has the same rule.
+The rule is for an update, a patch, a delete and an upsert, and for a command
+that changes the row that it names. A move of a row to another parent is an
+update of its reference, so it has the same rule.
 
 - **An upsert** needs `If-Match` only when the row of its key exists. For a new
   key, send no `If-Match`: the upsert makes the row. An `If-Match` for a key
   with no row gets 412.
+- **A command** needs it when its fill updates or deletes the row of its
+  resource. A command that only reads that row needs none. Over gRPC the version
+  goes in the metadata `if-match`, and comes back in the metadata `etag`; a
+  missing one is `InvalidArgument`, and an old one is `Aborted`.
 - **A create** needs no version: no row is there yet.
 - **A patch that you send again** with the same `Idempotency-Key` gets the stored
   answer, not 412, because the change was made once.

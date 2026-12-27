@@ -139,7 +139,7 @@ func validate(app Application) error {
 		if c.IdempotentWrites && c.Method != "POST" && c.Method != "PATCH" {
 			return errors.New("invalid CLI idempotent write")
 		}
-		if (c.RowVersion && c.Method != "PUT" && c.Method != "PATCH" && c.Method != "DELETE") || (c.RowRead && (!c.RowVersion || !c.ID)) {
+		if (c.RowVersion && c.Method != "POST" && c.Method != "PUT" && c.Method != "PATCH" && c.Method != "DELETE") || (c.RowRead && (!c.RowVersion || !c.ID)) {
 			return errors.New("invalid CLI row version")
 		}
 		if len(c.Success) == 0 || len(c.Success) > 4 || len(c.Fields) > 64 {

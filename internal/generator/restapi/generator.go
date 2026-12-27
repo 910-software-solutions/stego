@@ -2321,24 +2321,36 @@ func versionHeaders(method string, item bool, op openAPIOperation) openAPIOperat
 	if !item && method == "get" {
 		return op
 	}
+	tag := "The version of the row, such as \"7\": the next change of the row sends it in " + ifMatchHeader
+	if method == "get" || method == "post" {
+		return withTag(op, tag)
+	}
+	description := "The version of the row that the change was made on: the " + etagHeader + " of the last read or write of the row, such as \"7\"."
+	if !item {
+		description += " Leave it out for a row that is not there yet; a row that has the key needs it."
+	}
+	return withVersion(op, item, description, tag)
+}
+
+// withTag states the ETag of each answer of op that holds a row.
+func withTag(op openAPIOperation, description string) openAPIOperation {
 	for code, response := range op.Responses {
 		if code[0] == '2' && code != "204" {
 			response.Headers = maps.Clone(response.Headers)
 			if response.Headers == nil {
 				response.Headers = map[string]openAPIHeader{}
 			}
-			response.Headers[etagHeader] = openAPIHeader{Description: "The version of the row, such as \"7\": the next change of the row sends it in " + ifMatchHeader, Schema: openAPISchema{Type: "string"}}
+			response.Headers[etagHeader] = openAPIHeader{Description: description, Schema: openAPISchema{Type: "string"}}
 			op.Responses[code] = response
 		}
 	}
-	if method == "get" || method == "post" {
-		return op
-	}
-	description := "The version of the row that the change was made on: the " + etagHeader + " of the last read or write of the row, such as \"7\"."
-	if !item {
-		description += " Leave it out for a row that is not there yet; a row that has the key needs it."
-	}
-	op.Parameters = append(op.Parameters, openAPIParam{Name: ifMatchHeader, In: "header", Required: item, Description: description, Schema: openAPISchema{Type: "string"}, RowVersion: true})
+	return op
+}
+
+// withVersion states the If-Match of a change of a stored row, its two refusals and the ETag of its answer.
+func withVersion(op openAPIOperation, required bool, description, tag string) openAPIOperation {
+	op = withTag(op, tag)
+	op.Parameters = append(op.Parameters, openAPIParam{Name: ifMatchHeader, In: "header", Required: required, Description: description, Schema: openAPISchema{Type: "string"}, RowVersion: true})
 	op.Responses["412"] = openAPIResponse{Description: "Precondition failed, with the problem code row.version_changed: the row has changed since the version that " + ifMatchHeader + " names, or does not exist. Nothing changed; read the row again and make the change on it"}
 	op.Responses["428"] = openAPIResponse{Description: "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the " + etagHeader + " of the last read in " + ifMatchHeader}
 	return op

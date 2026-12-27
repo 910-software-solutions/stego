@@ -18,11 +18,13 @@ import (
 )
 
 // Header and TagHeader are the header of a request that names the version of a change, and the header of an answer
-// that gives the version of its row. Metadata is the key of the version in the metadata of a gRPC call.
+// that gives the version of its row. Metadata and TagMetadata are their keys in the metadata of a gRPC call and answer.
 const (
 	Header    = "If-Match"
 	TagHeader = "ETag"
 	Metadata  = "if-match"
+
+	TagMetadata = "etag"
 )
 
 // The fixed codes of the two refusals.

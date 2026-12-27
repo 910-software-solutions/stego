@@ -28,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -390,8 +391,13 @@ type Resource struct {
 	// Type is the resource type at the provider, such as order, or the service-level resource type, such as service.
 	Type string
 	// Token reads the authz_token of the resource row: the tenant is $1 and the ID $2. It gives one text column, or
-	// no row when the tenant holds no such row.
+	// no row when the tenant holds no such row. With Entity it gives the version of the row too.
 	Token string
+	// Entity is the name of the entity of the resource when the command declares that it writes it, and empty for
+	// every other command. The request then names the version of the row that it was decided on, in Match: Run
+	// refuses another version before the fill, and refuses a request with no version when the fill changes the row
+	// (ST-SUP-RP10-LC77).
+	Entity string
 	// ValidID tells whether id is a key of the resource, such as a uuid.
 	ValidID func(id string) bool
 	// Service is the service name of the service-level resource <Type>:<Service>, such as service:todo-svc, on which
@@ -518,7 +524,7 @@ func checkWrites(owner string, declared []Declared) (map[Declared]bool, error) {
 // checkResource refuses a permission without its resource, a resource without a permission, and a resource that
 // lacks a part. Its token statement must match, as a whole, the one form
 //
-//	SELECT <column> FROM <table> WHERE tenant_id = $1 AND <key> = $2[::<type>] FOR SHARE[;]
+//	SELECT <column>[, version] FROM <table> WHERE tenant_id = $1 AND <key> = $2[::<type>] FOR SHARE[;]
 //
 // with plain identifiers only, so it reads one row of the tenant by its key and locks it FOR SHARE, which makes the
 // revocation's UPDATE of the row's token wait until the command's transaction ends (ST-SUP-RP10-LC31). Quotes,
@@ -530,8 +536,8 @@ func checkResource(owner, permission string, r *Resource) error {
 		return nil
 	case permission == "" || r == nil:
 		return fmt.Errorf("command: %s declares a permission without its resource, or a resource without a permission", owner)
-	case r.Service != "" && (r.Type == "" || r.Token != "" || r.ValidID != nil):
-		return fmt.Errorf("command: the service-level resource of %s needs its type, and no token statement and no ValidID", owner)
+	case r.Service != "" && (r.Type == "" || r.Token != "" || r.ValidID != nil || r.Entity != ""):
+		return fmt.Errorf("command: the service-level resource of %s needs its type, and no token statement, no ValidID and no entity", owner)
 	case r.Service != "":
 		return nil
 	case r.Type == "" || r.ValidID == nil:
@@ -541,8 +547,12 @@ func checkResource(owner, permission string, r *Resource) error {
 		strings.Contains(r.Token, "/*") || refusedWord.MatchString(r.Token) {
 		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment, a parenthesis, WITH, TABLE or VALUES", owner)
 	}
-	if !tokenStatement.MatchString(r.Token) {
+	form := tokenStatement.FindStringSubmatch(r.Token)
+	if form == nil {
 		return fmt.Errorf("command: the token statement of the resource of %s is not SELECT <column> FROM <table> WHERE tenant_id = $1 AND <key> = $2 FOR SHARE", owner)
+	}
+	if (form[1] != "") != (r.Entity != "") {
+		return fmt.Errorf("command: the token statement of the resource of %s reads the version of the row, and only then, when the resource names its entity", owner)
 	}
 	return nil
 }
@@ -550,7 +560,7 @@ func checkResource(owner, permission string, r *Resource) error {
 // tokenStatement is the one form of the token statement of a resource, and refusedWord the words that it never
 // holds.
 var (
-	tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
+	tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*(\s*,\s*version)?\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
 		`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+SHARE\s*;?\s*$`)
 	refusedWord = regexp.MustCompile(`(?i)\b(WITH|TABLE|VALUES)\b`)
 )
@@ -569,6 +579,8 @@ type Request struct {
 	// Resource is the ID of the resource that the request names, on which Run decides the command's permission
 	// (ST-SUP-RP10-LC31). A command with no permission ignores it.
 	Resource string
+	// Match is the version of the row of Resource that the request names (Resource.Entity, ST-SUP-RP10-LC77).
+	Match rowversion.Match
 	// RequestID, ActorIP and UserAgent go to the audit rows.
 	RequestID          string
 	ActorIP, UserAgent string
@@ -732,6 +744,9 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	// runtime's clock (ST-SUP-RP10-LC38).
 	s.lists, s.runTime = cmd.lists, rt.clock().Now()
 	s.commandPermission = cmd.spec.Permission
+	if cmd.spec.Resource != nil {
+		s.versioned = cmd.spec.Resource.Entity
+	}
 	s.resets = cmd.resets
 	s.resetGuards = cmd.spec.ResetGuards
 	s.serviceLevel = cmd.spec.Resource != nil && cmd.spec.Resource.Service != ""
@@ -770,7 +785,13 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	h := &Handle[P]{st: s, probe: cmd.spec.Probe(call.Probe())}
 
 	handler := func(ctx context.Context) (idempotency.Response, error) {
-		request, err := decode(bytes.Clone(req.Body))
+		// The stored answer of a completed key comes before this check: the change was made once. The row is locked
+		// FOR SHARE since the decision, so no other transaction gives it another version before the commit.
+		err := s.checkResourceVersion()
+		var request Req
+		if err == nil {
+			request, err = decode(bytes.Clone(req.Body))
+		}
 		if err != nil {
 			s.close()
 			call.Returned()
@@ -785,7 +806,10 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if transient(response) {
 			return response, nil
 		}
-		return answerRevocation(ctx, s, response)
+		if response, err = answerRevocation(ctx, s, response); err == nil {
+			s.tagResource(response.Header)
+		}
+		return response, err
 	}
 	var wrapped idempotency.Result
 	if req.Key == "" {
@@ -926,7 +950,12 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 			return s.fail(ctx, "lock timeout", err)
 		}
 		var token sql.NullString
-		err := s.queryRow(ctx, r.Token, s.tenant.ID(), id).Scan(&token)
+		var version sql.NullInt64
+		columns := []any{&token}
+		if r.Entity != "" {
+			columns = append(columns, &version)
+		}
+		err := s.queryRow(ctx, r.Token, s.tenant.ID(), id).Scan(columns...)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return s.fail(ctx, "read the token of the resource", err)
 		}
@@ -934,6 +963,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 		// consistency for both. While the floor is zero, the decision is fresh, which is at least as fresh as any
 		// token of the row.
 		_ = token
+		s.resourceVersion = version.Int64
 	}
 	allowed, err := s.evaluate(ctx, s.az, permission, r.Type, id, "", nil)
 	switch {
@@ -956,6 +986,45 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 		s.decide(r.Type, id)
 	}
 	return nil
+}
+
+// checkResourceVersion refuses, after the permission of the command and before its fill, a request that names another
+// version of the resource row than the row has (ST-SUP-RP10-LC77). A request that names none goes on: changesResource
+// refuses it when the fill changes the row.
+func (s *state) checkResourceVersion() error {
+	if s.versioned == "" || !s.request.Match.Stated() {
+		return nil
+	}
+	return s.request.Match.Check(s.resourceVersion)
+}
+
+// changesResource refuses the update or the delete of the resource row of a command whose request names no version of
+// it, and ends the call, so a fill that ignores the error commits nothing (ST-SUP-RP10-LC77).
+func (s *state) changesResource(entity, id string) error {
+	if s.versioned == "" || entity != s.versioned || !strings.EqualFold(id, s.request.Resource) {
+		return nil
+	}
+	if err := s.request.Match.Required(); err != nil {
+		return s.breakWith(err)
+	}
+	return nil
+}
+
+// tagResource gives an answer the version that the resource row has at the end of the fill, so the next change can
+// name it. A row that the fill deleted has none.
+func (s *state) tagResource(h http.Header) {
+	if s.versioned == "" {
+		return
+	}
+	version := s.resourceVersion
+	for row, written := range s.written {
+		if row.entity == s.versioned && strings.EqualFold(row.id, s.request.Resource) {
+			version = written
+		}
+	}
+	if version > 0 {
+		rowversion.SetTag(h, version)
+	}
 }
 
 // callFill calls fill, ends the handle and the probe call when it returns or panics, and then, when the call met no

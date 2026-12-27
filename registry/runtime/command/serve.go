@@ -511,7 +511,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			return
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
-			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
+			Resource: s.Resource(request), Match: rowversion.Read(r.Header), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Retention: s.Retention}
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
@@ -580,7 +580,7 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, awaitStatus(ctx, err)
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
-			Resource: s.Resource(request), RequestID: NewID(), Retention: s.Retention}
+			Resource: s.Resource(request), Match: rowversion.Of(md.Get(rowversion.Metadata)), RequestID: NewID(), Retention: s.Retention}
 		result, failed := serveRun(ctx, rt, s, req, decode)
 		switch {
 		case failed != nil:
@@ -595,6 +595,9 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Internal, ErrorCodeInternal)
 		}
 		sendRevocation(ctx, result.Response.Header)
+		if tag := result.Response.Header.Get(rowversion.TagHeader); tag != "" {
+			_ = grpc.SetHeader(ctx, metadata.Pairs(rowversion.TagMetadata, tag))
+		}
 		return response, nil
 	}, nil
 }

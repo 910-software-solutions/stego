@@ -473,6 +473,22 @@ Before the fill runs, the runtime reads the row with this ID and decides the
 permission of the caller on it. If the caller does not have the permission,
 the answer is 404, and the fill does not run.
 
+When `writes` holds the entity of this row, a request that changes the row
+names the version of it, as an update does. The fill does nothing for this:
+
+- The request sends the version in `If-Match`, or over gRPC in the metadata
+  `if-match`. Another version than the row has now gives 412
+  `row.version_changed`, and the fill does not run.
+- When the request names no version and the fill updates or deletes the row,
+  the answer is 428 `row.version_required`, and nothing changes. A command that
+  only reads the row, or writes other rows, needs no version.
+- The answer gives the new version in `ETag`, or in the metadata `etag`.
+
+The runtime holds the row from its decision to the end of the transaction, so
+no other request changes it in between. The answer of a query gives the version
+when its fill puts the member `Version` of the row in it. See [The version of a
+row](row-versions.md).
+
 Note: a query takes its resource member in lower camel case only. See
 [Declare a query](#declare-a-query).
 
@@ -673,6 +689,8 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A declared refusal of status 404 | 404 | `NotFound` | the code of the refusal |
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
+| A request that names no version of the row that the command changes | 428 | `InvalidArgument` | `row.version_required` |
+| A request that names another version of the row than it has now | 412 | `Aborted` | `row.version_changed` |
 | A decision that the authorization provider cannot make now, a database that cannot serve now, or a statement that ran past its statement timeout (SQLSTATE 57014) while the caller still waits | 503 | `Unavailable` | `undecided` or `unavailable` |
 | Any other error | 500 | `Internal` | `internal` |
 
