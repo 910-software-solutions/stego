@@ -179,6 +179,21 @@ func TestSettings(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC70-T06 The create fingerprint leaves out a field that holds the caller of the create", func(t *testing.T) {
+		ctx := todoContext([]types.Operation{types.OpCreate}, "", todoBase)
+		ctx.Entities[0].Fields = append(ctx.Entities[0].Fields, types.Field{Name: "made_by", Type: types.FieldTypeString, ValueFrom: types.ValueFromCallerID},
+			types.Field{Name: "place", Type: types.FieldTypeString})
+		fingerprint := string(generated(t, ctx)["internal/idempotency/fingerprint.go"])
+		// No client value sets made_by, so it tells no request from another; the fields before and after it stay.
+		if want := "create request of the collection todos: the method, the path without\n// its query and the canonical body over the fields title, done, note, place.\n"; !strings.Contains(fingerprint, want) || strings.Contains(fingerprint, "made_by") {
+			t.Errorf("the create fingerprint does not cover the fields title, done, note and place only:\n%s", fingerprint)
+		}
+		ctx.Entities[0].Fields[4].ValueFrom = ""
+		if fingerprint := string(generated(t, ctx)["internal/idempotency/fingerprint.go"]); !strings.Contains(fingerprint, "over the fields title, done, note, made_by, place.") {
+			t.Errorf("the create fingerprint leaves out a field that the client gives:\n%s", fingerprint)
+		}
+	})
+
 	t.Run("ST-SUP-RC30-OC04-T05 The emitted retention is the declared one, or 24h when the declaration gives none", func(t *testing.T) {
 		for _, c := range []struct {
 			declared string
