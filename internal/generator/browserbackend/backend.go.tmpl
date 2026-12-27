@@ -230,7 +230,8 @@ func(b *Backend)Run(ctx context.Context)error{ {{if .LocalApplication}}defer fun
   work,cancel:=context.WithTimeout(ctx,5*time.Second);_ = b.store.sweep(work);cancel()
  }}
 }
-func cookieID(r *http.Request,name string)string{value:="";count:=0;for _,cookie:=range r.Cookies(){if cookie.Name==name{count++;value=cookie.Value}};if count!=1{return ""};if _,err:=sessionHash(value);err!=nil{return ""};return value}
+func cookieValue(r *http.Request,name string)string{value:="";count:=0;for _,cookie:=range r.Cookies(){if cookie.Name==name{count++;value=cookie.Value}};if count!=1{return ""};return value}
+func cookieID(r *http.Request,name string)string{value:=cookieValue(r,name);if _,err:=sessionHash(value);err!=nil{return ""};return value}
 func setCookie(w http.ResponseWriter,name,value string,ttl int){mode:=http.SameSiteStrictMode;if name==LoginCookie{mode=http.SameSiteLaxMode};http.SetCookie(w,&http.Cookie{Name:name,Value:value,Path:"/",MaxAge:ttl,Secure:true,HttpOnly:true,SameSite:mode})}
 func clearCookie(w http.ResponseWriter,name string){setCookie(w,name,"",-1)}
 func response(w http.ResponseWriter,code int,value any){w.Header().Set("Content-Type","application/json");w.WriteHeader(code);_ = json.NewEncoder(w).Encode(value)}
