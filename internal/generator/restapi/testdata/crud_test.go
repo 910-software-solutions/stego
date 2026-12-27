@@ -5353,6 +5353,11 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			}
 		}
 		elsewhere := "/api/v1/folders/" + f + "/racks/" + r + "/cards/" + c2 + "/marks/" + m
+		// The caller may see f2 and r2, and neither is above the mark.
+		f2 := e.create(a, "folders", "folder", `{"name":"f2"}`)
+		r2 := e.createUnder(a, "/folders/"+f+"/racks", "rack", "folder", f, `{"name":"r2"}`)
+		otherFolder := "/api/v1/folders/" + f2 + "/racks/" + r + "/cards/" + c + "/marks/" + m
+		otherRack := "/api/v1/folders/" + f + "/racks/" + r2 + "/cards/" + c + "/marks/" + m
 		above := "/api/v1/folders/" + uuid.NewString() + "/racks/" + r + "/cards/" + c + "/marks/" + m
 		for _, refused := range []struct {
 			name string
@@ -5367,8 +5372,12 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			{"another tenant, the viewers", other, mark + "/viewers"},
 			{"another parent, the activity", a, elsewhere + "/activity"},
 			{"another parent, the viewers", a, elsewhere + "/viewers"},
-			{"a folder that is not above the row, the activity", a, above + "/activity"},
-			{"a folder that is not above the row, the viewers", a, above + "/viewers"},
+			{"a folder that is not there, the activity", a, above + "/activity"},
+			{"a folder that is not there, the viewers", a, above + "/viewers"},
+			{"another folder, the activity", a, otherFolder + "/activity"},
+			{"another folder, the viewers", a, otherFolder + "/viewers"},
+			{"another rack, the activity", a, otherRack + "/activity"},
+			{"another rack, the viewers", a, otherRack + "/viewers"},
 			{"a row that is not an ID, the activity", a, mark + "x/activity"},
 		} {
 			before := e.decision.callsOf(refused.who)
