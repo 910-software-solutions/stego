@@ -157,9 +157,9 @@ func TestAuthenticateKeepsUnavailable(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(source)
-		want := "err != nil && (code == codes.PermissionDenied || code == codes.Internal || code == codes.Unavailable) {\n\t\t\treturn nil, err\n"
+		want := "err != nil && (code == codes.PermissionDenied || code == codes.InvalidArgument || code == codes.Internal || code == codes.Unavailable) {\n\t\t\treturn nil, err\n"
 		if strings.Count(text, want) != 1 {
-			t.Fatalf("the verifier of the gRPC runtime does not pass PermissionDenied, Internal and Unavailable on as they are; want %s", want)
+			t.Fatalf("the verifier of the gRPC runtime does not pass PermissionDenied, InvalidArgument, Internal and Unavailable on as they are; want %s", want)
 		}
 	})
 }

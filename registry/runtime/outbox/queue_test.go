@@ -43,17 +43,16 @@ func TestMain(m *testing.M) {
 	os.Exit(pgtest.Main(m))
 }
 
-// identity is a verified identity for the tests; only a package of the runtime module can make one.
-type identity struct {
-	seal.IdentityMark
-	tenant string
-}
+// decided is a stand-in for an allow of the authorization runtime; only a package of the runtime module can make one.
+type decided struct{ seal.DecisionMark }
 
-func (i identity) TenantClaim() (string, bool) { return i.tenant, i.tenant != "" }
+func decidedTenant(id string) (tenant.Tenant, error) {
+	return tenant.New(tenant.Requested(tenant.ProvisionAction, id, decided{seal.NewDecisionMark(id, string(tenant.ProvisionAction))}))
+}
 
 func testTenant(t testing.TB, id string) tenant.Tenant {
 	t.Helper()
-	tn, err := tenant.New(tenant.Claim(identity{IdentityMark: seal.NewIdentityMark(id, true), tenant: id}))
+	tn, err := decidedTenant(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +576,7 @@ func crashHelper(mode string) {
 	if err != nil {
 		os.Exit(2)
 	}
-	tn, err := tenant.New(tenant.Claim(identity{IdentityMark: seal.NewIdentityMark("tenant-a", true), tenant: "tenant-a"}))
+	tn, err := decidedTenant("tenant-a")
 	if err != nil {
 		os.Exit(2)
 	}

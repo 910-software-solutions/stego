@@ -80,11 +80,10 @@ type SlotConsumer interface {
 // RuntimeAuth is what an auth provider states for the verifier of the
 // runtime data path (ST-SUP-RP13): the verifier takes the key set of the
 // issuer from its discovery document (ST-SUP-RP13-LC21). An empty field is
-// not stated. TenantClaim, when set, is the one tenant claim that the
-// provider gives, and the declared tenancy claim must be the same.
+// not stated.
 type RuntimeAuth struct {
-	Issuer, Audience, Header, RoleClaim, SubjectClaim, TenantClaim, CAFile string
-	Algorithms                                                             []string
+	Issuer, Audience, Header, RoleClaim, SubjectClaim, CAFile string
+	Algorithms                                                []string
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
 }
@@ -1190,7 +1189,7 @@ type Emitter struct {
 type Tenancy struct {
 	// Key is the name of the tenant column of each owned table: tenancy.key, or tenant_id when it is omitted.
 	Key string
-	// Provisioning is the declared tenant provisioning (ST-DECL-EN27), or nil when the declaration states none.
+	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
 }
 

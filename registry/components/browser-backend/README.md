@@ -282,6 +282,7 @@ such as `Cookie`, `Origin`, `X-CSRF-Token` or `traceparent`.
 | `Idempotency-Key` | Each STEGO command requires it. Send one new key for each command, and the same key when you send the command again. |
 | `Authz-Revocation-After` | A read or a write after your own write waits for the revocation that the write gave in `Authz-Revocation-Location`. Give that value as it is, such as on the create of a child at once after the create of its parent. |
 | `Prefer` | `wait=<seconds>` sets the longest wait of that read. The API prefix sends only this one preference, and drops each other preference. |
+| `Stego-Tenant` | It names the tenant of the request. The API proves that the signed-in person belongs to the tenant, and answers 400 `tenant.required` to a request without it. |
 
 A read or a write with `Authz-Revocation-After` waits at most 4 seconds, one
 second less than the request timeout of the API prefix: the API prefix sends

@@ -24,7 +24,7 @@ import (
 // where action is <destination>:resolve.
 const RetiringPath = "/stego/retiring/{action}"
 
-// RetiringAction is the action of the audit row of a denied or a failed call of that route. Each message that a call
+// RetiringAction names a denied or a failed call of that route in its log line. Each message that a call
 // resolves has its own row in the chain of its tenant, with the action ResolveAction.
 const RetiringAction = "resolve-retiring-messages"
 
@@ -66,7 +66,7 @@ func newRetiring(svc *Service, p *Provisioning, schema string) (http.Handler, er
 		return nil, err
 	}
 	return &retiring{svc: svc, resolver: resolver, schema: schema, operator: command.Operator{Runtime: svc.tenants.rt,
-		Action: RetiringAction, ResourceType: p.ResourceType, Permission: p.Retire, Active: svc.tenants.gate.Active}}, nil
+		Action: RetiringAction, ResourceType: p.ResourceType, Permission: p.Retire}}, nil
 }
 
 // retiringBody is the body of a call: what to do with the failed messages, and either how many the operator saw, to
@@ -93,14 +93,14 @@ type retiringAnswer struct {
 	Next     string `json:"next,omitempty"`
 }
 
-// ServeHTTP binds the caller (401), reads the body (400) and decides the Retire permission (404 denied) before it
+// ServeHTTP binds the caller, who may belong to no tenant (401), reads the body (400) and decides the Retire permission (404 denied) before it
 // reads a count. It answers 409 for a destination that does not retire, and for a count that is not the number of
 // failed messages now, with that number. It resolves only messages that had failed when it counted. One call resolves at most RetiringLimit messages, each in a transaction of
 // its tenant with its audit row, and may be sent again at any time.
 func (h *retiring) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
-	b, err := command.BindIdentity(ctx, h.svc.parts.SubjectType)
+	b, err := command.BindCaller(ctx, h.svc.parts.SubjectType)
 	if err != nil {
 		h.problem(ctx, w, http.StatusUnauthorized, "")
 		return
@@ -124,7 +124,7 @@ func (h *retiring) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.conflict(ctx, w, 0)
 		return
 	}
-	cursor, err := h.svc.queries.ParseCursor(q, b.Tenant, b.Principal, body.Next)
+	cursor, err := h.svc.queries.ParseServiceCursor(q, b.Principal, body.Next)
 	key, ok := cursor.Key()
 	var pass retiringPass
 	if err == nil && ok && key != "" {
@@ -160,7 +160,7 @@ func (h *retiring) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err == nil && more {
 		var sealed []byte
 		if sealed, err = json.Marshal(pass); err == nil {
-			answer.Next, err = h.svc.queries.CursorText(q, b.Tenant, b.Principal, query.KeyCursor(string(sealed)))
+			answer.Next, err = h.svc.queries.ServiceCursorText(q, b.Principal, query.KeyCursor(string(sealed)))
 		}
 	}
 	if err != nil {

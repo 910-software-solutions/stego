@@ -110,7 +110,6 @@ func newProject(t *testing.T, stego, provider string) *project {
 	for old, replacement := range map[string]string{
 		"  jwt-auth:\n    issuer: https://issuer.wiring.test/realms/r1\n    audience: wiring-shop\n": auth,
 		"name: wiring-shop\n": "name: " + name + "\n",
-		"  claim: tenant\n":   "  claim: org_id\n",
 	} {
 		if !strings.Contains(text, old) {
 			t.Fatalf("the fixture declaration holds no %q", old)
@@ -325,14 +324,6 @@ func TestOIDCService(t *testing.T) {
 	sso := newProject(t, stego, "rh-sso-auth")
 	t.Run("ST-SUP-RC21-OC15-T01 rh-sso-auth on the runtime data path is a configuration of oidc-auth", func(t *testing.T) {
 		sso.t = t
-		// The Red Hat SSO claims hold the tenant in org_id, so another tenancy claim is refused.
-		declaration := filepath.Join(sso.dir, "service.yaml")
-		text := sso.read(declaration)
-		sso.write(declaration, strings.Replace(text, "  claim: org_id\n", "  claim: tenant\n", 1))
-		if output, err := sso.run("plan"); err == nil || !strings.Contains(output, "org_id") {
-			t.Errorf("the plan of rh-sso-auth with the tenancy claim tenant gave %v, want a refusal that names org_id:\n%s", err, output)
-		}
-		sso.write(declaration, text)
 		if output, err := sso.run("apply"); err != nil {
 			t.Fatalf("stego apply of the service with rh-sso-auth: %v\n%s", err, output)
 		}
@@ -344,7 +335,7 @@ func TestOIDCService(t *testing.T) {
 		}
 		wiring := files["internal/stegoruntime/runtime.go"]
 		for _, want := range []string{`declaredIssuer    = "https://` + sso.address + `/auth/realms/redhat-external"`, `Discovery: true`,
-			`Algorithms: []string{"RS256"}`, `declaredSubjectClaim = "sub"`, `tenantClaim = "org_id"`} {
+			`Algorithms: []string{"RS256"}`, `declaredSubjectClaim = "sub"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the runtime wiring does not hold the Red Hat SSO setting %s", want)
 			}
@@ -388,7 +379,7 @@ func TestOIDCService(t *testing.T) {
 	oidc.checkRuns(binary, Component, "/realms/shop", endpoint, key,
 		"ST-SUP-RC37-OC01-T01 A provider is found through its discovery document, and a mismatched document is refused",
 		"ST-SUP-RC37-OC02-T01 A token for another audience or with another algorithm is refused",
-		"ST-SUP-RC37-OC03-T01 The subject and the tenant come only from the declared claims",
+		"ST-SUP-RC37-OC03-T01 The subject comes only from the declared claim, and no claim gives a tenant",
 		"ST-SUP-RC37-OC02-T04 An ID token is refused with 401 when the declaration does not opt in")
 
 	idt := newProject(t, stego, formIDToken)

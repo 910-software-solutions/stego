@@ -134,6 +134,14 @@ explicit trust pool; omission selects system roots. The shared HTTP client does
 not follow redirects or use environment proxy settings. CLI requests have a
 15-second deadline.
 
+The service needs the tenant of each request.
+Give it with `--tenant ID`, on a command and on `apply`, or keep one with
+`login --tenant ID`. The flag wins over the kept one. With neither, the CLI
+sends nothing and says so: it never picks a tenant, also when you have only
+one. `list-my-tenants` gives your tenants. In a factory, set `Tenant` on each
+`command.Command` and `command.ApplyResource` whose operation takes the header
+`Stego-Tenant`; `command.IdempotentWritesFrom` sets it from the document too.
+
 Each POST and PATCH request has a new `Idempotency-Key` header: a structured
 string that holds a random UUID. A service that does not use the key ignores
 it. The client refuses the header on a GET, PUT, DELETE, or HEAD request.

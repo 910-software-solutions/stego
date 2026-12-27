@@ -244,6 +244,32 @@ func TestHeaderParameters(t *testing.T) {
 	})
 }
 
+func TestTenantHeader(t *testing.T) {
+	t.Run("ST-SUP-RC24-OC15-T03 A required Stego-Tenant is a required input of the operation, and an operation without it takes none", func(t *testing.T) {
+		ctx := fixture()
+		ctx.Inputs["api.yaml"] = []byte(strings.Replace(sample, "- {name: Prefer, in: header, schema: {type: string}}", "- {name: Stego-Tenant, in: header, required: true, schema: {type: string}}", 1))
+		c, err := compile(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for name, o := range c.Operations {
+			for _, p := range o.Parameters {
+				if p.Header != "Stego-Tenant" {
+					continue
+				}
+				found++
+				if name != "archiveRecord" || p.Name != "stegoTenant" || !p.Required {
+					t.Errorf("the operation %s takes %+v, want archiveRecord with the required input stegoTenant", name, p)
+				}
+			}
+		}
+		if found != 1 {
+			t.Errorf("%d operations take the tenant, want 1", found)
+		}
+	})
+}
+
 func TestServiceDocument(t *testing.T) {
 	t.Run("ST-SUP-RC24-OC14-T01 With no document the browser client is made from the service's own OpenAPI document, and with neither it is refused", func(t *testing.T) {
 		g := new(Generator)

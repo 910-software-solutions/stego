@@ -5,13 +5,9 @@ language: go
 base_path: /api/user-mgmt/v1
 error_type_base: https://api.example.com/errors/
 
-# The runtime data path: each operation runs in the transaction of the caller's tenant, is decided for the
-# verified caller in SpiceDB, and leaves an audit row.
-tenancy:
-  kind: pooled
-  key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+# The runtime data path: each operation runs in the transaction of the tenant that the request names and to which its
+# verified caller belongs, is decided for the caller in SpiceDB, and leaves an audit row. The tenancy is the default one:
+# the definition service of authz/schema.zed says who may open a tenant and who administers one.
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

@@ -490,7 +490,8 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision and Retire are decided on `service:<service name>`.
+Provision, Retire, the tenant list and the opening of a person's own tenant
+are decided on `service:<service name>`.
 
 SpiceDB knows a person by the user ID
 `<base64url of the issuer>|<base64url of the sub claim>`.
@@ -516,6 +517,9 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
+| `POST <base path>/stego/my-tenants` | Opens the tenant that the caller's own token names, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
+| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. Served only with `tenancy.source: membership` (see [Let several people share one tenant](tenant-members.md)). | `provision` |
+| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. Served only with `tenancy.source: membership`. | none: each signed-in person reads their own list |
 
 For example, to retire the tenant `acme`:
 
@@ -2166,7 +2170,7 @@ limits of the runtime (`authz.Config`):
 |---|---|---|
 | Waits in all | `Waiters` | 100 |
 | Waits of one tenant | `TenantWaiters` | 10 |
-| Waits of one caller (principal) of a tenant | `PrincipalWaiters` | 4 |
+| Waits of one caller (principal), over all its tenants | `PrincipalWaiters` | 4 |
 | Longest wait | `WaitCap` | 10 seconds |
 | Requests of one caller that share one wait | none (`authz.SharedWaitCallers`) | 16 |
 

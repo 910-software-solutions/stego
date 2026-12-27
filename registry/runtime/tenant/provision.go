@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
 )
 
 // ErrProvisioned is the error of Provision for a tenant that the tenant list already holds, retired or not.
@@ -28,20 +30,25 @@ var ErrNotProvisioned = errors.New("tenant: the tenant is not an active tenant o
 const (
 	runtimeRolePlaceholder = "{{runtime_role}}"
 	schemaPlaceholder      = "{{schema}}"
+	// schemaTextPlaceholder stands for the quoted schema as a SQL string, for a read of the catalog.
+	schemaTextPlaceholder = "{{schema_quoted_text}}"
 )
 
 // migrationText creates the tenant list. The runtime role can only read the table; it changes the table only
 // through the two functions, which run as the owner and change only the tenant of the transaction. Each function
 // has the fixed search_path pg_catalog, pg_temp and names its table with its schema, so no table or function that
 // a caller creates, in pg_temp or elsewhere, can stand in for them. The CHECK keeps the rule of a tenant ID, so no
-// row can stop the iterator. Each statement runs again with no error on a database that the text made, so the
-// migration job runs it on every release (ST-SUP-RP04-LC07).
-const migrationText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_tenants (
+// row can stop the iterator. The index serves OpenWait, which reads the tenants of the last hour (ST-SUP-RC27-OC19);
+// a run that finds it takes no lock on the table, so it waits for no write of the running release (ST-SUP-RP14-LC03).
+// Each statement runs again with no error on a database that the text made, so the migration job runs it on every
+// release (ST-SUP-RP04-LC07).
+var migrationText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_tenants (
 	tenant_id text PRIMARY KEY CHECK (octet_length(tenant_id) BETWEEN 1 AND 255 AND tenant_id !~ '[\x01-\x1f\x7f]'),
 	provisioned_at timestamptz NOT NULL DEFAULT now(),
 	retired_at timestamptz
 );
-
+` + catalogfirst.Unless(catalogfirst.Exists(schemaTextPlaceholder+" || '.stego_tenants_provisioned_at'"),
+	"CREATE INDEX IF NOT EXISTS stego_tenants_provisioned_at ON {{schema}}.stego_tenants (provisioned_at);") + `
 REVOKE ALL ON {{schema}}.stego_tenants FROM PUBLIC;
 GRANT SELECT ON {{schema}}.stego_tenants TO {{runtime_role}};
 
@@ -97,7 +104,8 @@ func Migration(schema, runtimeRole string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text := strings.ReplaceAll(migrationText, schemaPlaceholder, quotedSchema)
+	text := strings.ReplaceAll(migrationText, schemaTextPlaceholder, catalogfirst.Text(quotedSchema))
+	text = strings.ReplaceAll(text, schemaPlaceholder, quotedSchema)
 	return strings.ReplaceAll(text, runtimeRolePlaceholder, quotedRole), nil
 }
 
@@ -409,6 +417,7 @@ func Retire(ctx context.Context, db *sql.DB, schema string, t Tenant, hooks []Ho
 	return change(ctx, db, schema, t, hooks, "stego_retire_tenant", ErrNotProvisioned)
 }
 
+// change runs function for t and then hooks, in one transaction.
 func change(ctx context.Context, db *sql.DB, schema string, t Tenant, hooks []Hook, function string, unchanged error) error {
 	if t.IsZero() {
 		return ErrZero
@@ -445,15 +454,30 @@ func change(ctx context.Context, db *sql.DB, schema string, t Tenant, hooks []Ho
 		_ = tx.Rollback()
 		return fmt.Errorf("%w: %s", unchanged, t.id)
 	}
+	if err := runHooks(ctx, tx, t, hooks); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return Commit(ctx, tx, t)
+}
+
+// setLockTimeout bounds each later wait for a lock of tx.
+func setLockTimeout(ctx context.Context, tx *sql.Tx, lockTimeout time.Duration) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", fmt.Sprintf("%dms", lockTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("tenant: set the lock timeout of the opening of a tenant: %w", err)
+	}
+	return nil
+}
+
+// runHooks runs hooks in order in tx, the transaction of t, and gives the first error. The caller rolls back or commits.
+func runHooks(ctx context.Context, tx *sql.Tx, t Tenant, hooks []Hook) error {
 	for i, hook := range hooks {
 		if hook == nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("tenant: hook %d of tenant %s is nil", i, t.id)
 		}
 		if err := hook(ctx, querier{tx: tx}, t); err != nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("tenant: hook %d of tenant %s: %w", i, t.id, err)
 		}
 	}
-	return Commit(ctx, tx, t)
+	return nil
 }

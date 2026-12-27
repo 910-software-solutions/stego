@@ -78,6 +78,23 @@ func TestFactoryConditionalPatch(t *testing.T) {
 	})
 }
 
+func TestFactoryTenant(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC39-T03 A command and an apply resource state a tenant only when their operation takes Stego-Tenant, and no member then takes the flag", func(t *testing.T) {
+		ctx := gen.Context{Entities: noteEntities(types.Field{Name: "name", Type: "string", Unique: true})}
+		if app := factoryApp(t, ctx, serviceDocument); strings.Contains(app, "Tenant") {
+			t.Errorf("a document with no Stego-Tenant states a tenant:\n%s", app)
+		}
+		const header = `{"name": "Stego-Tenant", "in": "header", "required": true, "schema": {"type": "string"}}`
+		document := strings.Replace(serviceDocument, `{"operationId": "createNotes", `, `{"operationId": "createNotes", "parameters": [`+header+`], `, 1)
+		document = strings.Replace(document, `"parameters": [{"name": "note_id"`, `"parameters": [`+header+`, {"name": "note_id"`, 1)
+		document = strings.Replace(document, `{"reason": {"type": "string"}`, `{"tenant": {"type": "string"}, "reason": {"type": "string"}`, 1)
+		app := factoryApp(t, ctx, document)
+		if strings.Count(app, "Tenant: true") != 3 || strings.Contains(app, `Flag: "tenant"`) {
+			t.Errorf("want a tenant on create-notes, on archive-note and on the resource Note, and no flag of a member:\n%s", app)
+		}
+	})
+}
+
 // serviceDocument is an OpenAPI document as the rest-api component emits it: a collection of notes with a create, a
 // list, a read and a patch, and a command with a path parameter.
 const serviceDocument = `{"openapi": "3.0.3", "info": {"title": "Generated API", "version": "1.0.0"},

@@ -45,12 +45,14 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/storage"
@@ -517,23 +519,36 @@ func (s *service) as(subject, tenantID string, aud ...string) caller {
 	if len(aud) > 0 {
 		claims["aud"] = aud[0]
 	}
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: claims["aud"].(string), TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: claims["aud"].(string), ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(s.ctx, token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
 	return c
+}
+
+// join makes the caller a member of its tenant when the tenant list holds the tenant as active, so the tenant check of the
+// generated service lets its requests through (ST-SUP-RC27-OC11). The checks of this file prove other contracts, so the
+// fixture writes the row as the administrator.
+func (s *service) join(c *caller) {
+	s.t.Helper()
+	if c == nil || c.subject == "" {
+		return
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+ WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
+		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
+	}
 }
 
 // own writes the owner relation of the caller on an order of the caller's tenant in SpiceDB.
@@ -735,7 +750,9 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	request, err := http.NewRequest(method, s.base+"/api/shop/v1"+path, reader)
 	must(t, err)
 	if c != nil {
+		s.join(c)
 		request.Header.Set("Authorization", "Bearer "+c.token)
+		request.Header.Set(tenant.Header, c.tenant.ID())
 	}
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
@@ -1025,15 +1042,9 @@ func TestWiring(t *testing.T) {
 		if row, list := xmin(auditRow, id, "retire-tenant"), xmin(`SELECT xmin::text FROM stego_tenants WHERE tenant_id = $1`, id); row != list {
 			t.Errorf("the audit row of the retire is of the transaction %s and the tenant row of %s, want one transaction", row, list)
 		}
-		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller is an
-		// operator of a provisioned tenant, so its outcome row goes into the chain of its tenant; a caller of a tenant
-		// that the list does not hold, such as the operator of ops, writes no row (ST-SUP-RC27-OC10-T02).
-		listedOp := s.as("op-"+short(), "org-ops-"+short())
-		s.provisioned(t, listedOp.tenant.ID())
-		s.grantOperator(listedOp)
-		// The worker tuples of each provision move the revocation floor, so the decision sees the grant only when
-		// SpiceDB serves it at its quantized revision (ST-SUP-RC35-OC13).
-		s.canProvision(t, listedOp)
+		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller of the route has
+		// no tenant, so the failed call writes no audit row in any chain; its log line names the caller
+		// (ST-SUP-RC27-OC10-T02).
 		failing := "org-d-" + short()
 		// The hook is made and dropped by runDDL, which waits out the locks of the running service, and the drop runs
 		// also when the provision stops the check, so no later start finds the trigger.
@@ -1054,7 +1065,7 @@ func TestWiring(t *testing.T) {
 				}
 			}
 		})
-		got := s.provision(&listedOp, failing, "k-"+uuid.NewString())
+		got := s.provision(&s.operator, failing, "k-"+uuid.NewString())
 		if err := dropHook(); err != nil {
 			t.Fatalf("drop the fail hook: %v", err)
 		}
@@ -1064,8 +1075,8 @@ func TestWiring(t *testing.T) {
 		if held, _ := s.listed(t, failing); held {
 			t.Errorf("the failed provision left %s in the tenant list", failing)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'provision-tenant' AND resource_id = $2 AND outcome = 'failed'`, listedOp.tenant.ID(), failing); n != 1 {
-			t.Errorf("the failed provision left %d outcome rows of failure, want one", n)
+		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE resource_id = $1`, failing); n != 0 {
+			t.Errorf("the failed provision left %d audit rows, want none", n)
 		}
 	}
 	t.Run("ST-SUP-RC27-OC10-T01 A provision and a retire each leave one audit row in their transaction", func(t *testing.T) {
@@ -1848,7 +1859,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		s.t = t
 		id, other := "org-svc-"+short(), "org-svc-o-"+short()
 		sub, stranger := "carol-"+short(), "dave-"+short()
-		carol := s.as(sub, id)
+		carol, strangerSubject := s.as(sub, id), s.as(stranger, other).subject
 		for _, p := range []struct{ tenantID, admin string }{{id, sub}, {other, stranger}} {
 			body, err := json.Marshal(map[string]any{"tenant_id": p.tenantID, "admins": []map[string]string{{"subject": p.admin}}})
 			must(t, err)
@@ -1871,7 +1882,6 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		order, err := authz.ResourceID(carol.tenant, created.member(t, "id"))
 		must(t, err)
 		s.awaitUserPermission(t, "order", order, "tenant_view", carol.subject, true)
-		strangerSubject := s.as(stranger, other).subject
 		s.awaitUserPermission(t, "order", order, "tenant_view", strangerSubject, false)
 		// A Retire deletes the tuple with the other tuples of the tenant.
 		if got := s.retire(&s.operator, id, "k-"+uuid.NewString()); got.status != http.StatusOK {

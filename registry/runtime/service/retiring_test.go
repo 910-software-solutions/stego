@@ -30,6 +30,10 @@ func newRetiringService(t *testing.T) *parkedService {
 		INSERT INTO public.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`); err != nil {
 		t.Fatal(err)
 	}
+	// The operator and the other person have an account, and belong to no tenant.
+	fixAccounts(t, f.admin)
+	newAccount(t, f.admin, "ops")
+	newAccount(t, f.admin, "nobody")
 	tx, err := f.admin.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +74,8 @@ func newRetiringService(t *testing.T) *parkedService {
 	declared.Workers.TenantSchema = "public"
 	declared.Destinations = []outbox.Rules{{Name: "billing", MustLand: true, Idempotent: true}, {Name: "orders", MustLand: true, Idempotent: true}, {Name: "loose"}}
 	route := "POST " + parkedBase + TenantsPath
-	declared.Provisioning = &Provisioning{ResourceType: "service", Provision: "create_order", Retire: "create_order", ProvisionRoute: route,
+	declared.Provisioning = &Provisioning{ResourceType: "service", Provision: "create_order", Retire: "create_order", AdminRelation: "admin", ProvisionRoute: route,
+		AdminsRoute: route + "/{tenantId}/admins", MyTenantsRoute: "GET " + parkedBase + "/stego/my-tenants",
 		RetireRoute: route + RetireTailPath, RetiringRoute: "POST " + parkedBase + RetiringPath}
 	svc, err := New(ctx, settings, declared)
 	if err != nil {
@@ -85,9 +90,9 @@ func newRetiringService(t *testing.T) *parkedService {
 func TestRetiringMessages(t *testing.T) {
 	s := newRetiringService(t)
 	url := func(destination string) string { return parkedBase + "/stego/retiring/" + destination + ":resolve" }
-	call := func(t *testing.T, tenantID, subject, destination, body string, want int) map[string]any {
+	call := func(t *testing.T, subject, destination, body string, want int) map[string]any {
 		t.Helper()
-		status, text := s.call(t, tenantID, subject, http.MethodPost, url(destination), body)
+		status, text := s.call(t, "", subject, http.MethodPost, url(destination), body)
 		if status != want {
 			t.Fatalf("%s for %s gave %d %s, want %d", body, destination, status, text, want)
 		}
@@ -131,10 +136,10 @@ func TestRetiringMessages(t *testing.T) {
 		park(t, "gone", "billing", 1)
 		park(t, "t1", "orders", 1)
 		// The count must be the one of now, and the answer gives it.
-		if got := call(t, "t2", "ops", "billing", `{"resolution":"discarded","count":4}`, http.StatusConflict); got["failed"] != 5.0 || got["code"] != "conflict" {
+		if got := call(t, "ops", "billing", `{"resolution":"discarded","count":4}`, http.StatusConflict); got["failed"] != 5.0 || got["code"] != "conflict" {
 			t.Fatalf("the conflict is %v", got)
 		}
-		if got := call(t, "t2", "ops", "billing", `{"resolution":"discarded","count":5}`, http.StatusOK); got["resolved"] != 5.0 || got["failed"] != 0.0 || got["next"] != nil {
+		if got := call(t, "ops", "billing", `{"resolution":"discarded","count":5}`, http.StatusOK); got["resolved"] != 5.0 || got["failed"] != 0.0 || got["next"] != nil {
 			t.Fatalf("the answer is %v", got)
 		}
 		if got := states(t, "billing"); got != "gone parked 1, t1 discarded 3, t3 discarded 2" {
@@ -148,11 +153,11 @@ func TestRetiringMessages(t *testing.T) {
 		// Sent again: they wait for the worker once more. A second call with nothing left changes nothing.
 		reset(t)
 		park(t, "t2", "billing", 2)
-		call(t, "t2", "ops", "billing", `{"resolution":"not_acted","count":2}`, http.StatusOK)
+		call(t, "ops", "billing", `{"resolution":"not_acted","count":2}`, http.StatusOK)
 		if got := states(t, "billing"); got != "t2 pending 2" {
 			t.Fatalf("the messages are %s", got)
 		}
-		if got := call(t, "t2", "ops", "billing", `{"resolution":"not_acted","count":0}`, http.StatusOK); got["resolved"] != 0.0 {
+		if got := call(t, "ops", "billing", `{"resolution":"not_acted","count":0}`, http.StatusOK); got["resolved"] != 0.0 {
 			t.Fatalf("a call with nothing failed gave %v", got)
 		}
 	})
@@ -168,6 +173,7 @@ func TestRetiringMessages(t *testing.T) {
 			status                     int
 		}{
 			"a person with no permission":           {"nobody", "billing", `{"resolution":"discarded","count":1}`, http.StatusNotFound},
+			"a sign-in with no account":             {"stranger", "billing", `{"resolution":"discarded","count":1}`, http.StatusNotFound},
 			"no permission and an unknown job":      {"nobody", "none", `{"resolution":"discarded","count":1}`, http.StatusNotFound},
 			"a job that still gets messages":        {"ops", "orders", `{"resolution":"discarded","count":1}`, http.StatusConflict},
 			"a job that no release has":             {"ops", "none", `{"resolution":"discarded","count":0}`, http.StatusConflict},
@@ -179,20 +185,20 @@ func TestRetiringMessages(t *testing.T) {
 			"a member that is not one of the body":  {"ops", "billing", `{"resolution":"discarded","count":1,"tenant":"t1"}`, http.StatusBadRequest},
 			"a next that the service did not give":  {"ops", "billing", `{"resolution":"discarded","next":"AAAA"}`, http.StatusBadRequest},
 		} {
-			t.Run(name, func(t *testing.T) { call(t, "t1", c.subject, c.destination, c.body, c.status) })
+			t.Run(name, func(t *testing.T) { call(t, c.subject, c.destination, c.body, c.status) })
 		}
 		if after := states(t, "billing") + states(t, "orders") + states(t, "loose"); after != before {
 			t.Fatalf("the messages were %s and are %s", before, after)
 		}
-		// The denied call has its audit row in the tenant of the caller.
+		// Its caller has no tenant whose chain could hold an audit row of a denied call, so none is written.
 		var denied int
-		if err := s.f.admin.QueryRow(`SELECT count(*) FROM `+audit.RecordSchema+`.`+audit.EventsTable+` WHERE action = $1 AND outcome = 'denied' AND tenant_id = 't1'`,
-			RetiringAction).Scan(&denied); err != nil || denied != 2 {
+		if err := s.f.admin.QueryRow(`SELECT count(*) FROM `+audit.RecordSchema+`.`+audit.EventsTable+` WHERE action = $1 OR outcome = 'denied'`,
+			RetiringAction).Scan(&denied); err != nil || denied != 0 {
 			t.Fatalf("%d audit rows of the denied calls, %v", denied, err)
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC23-T03 One call resolves at most its bound, and the next one goes on", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC23-T03 One call resolves at most its bound, and the next one goes on with the messages that the first one counted", func(t *testing.T) {
 		reset(t)
 		if _, err := s.f.admin.Exec(`INSERT INTO stego_outbox.messages (id, tenant_id, destination, resource_key, kind, payload, outgoing_key, state,
 			created_at, available_at, attempts, must_land, idempotent, failure_code, parked_from, parked_at)
@@ -200,7 +206,7 @@ func TestRetiringMessages(t *testing.T) {
 			now(), now(), 1, true, true, 'refused', 'dispatching', now() FROM generate_series(1, $1) AS n`, RetiringLimit+20); err != nil {
 			t.Fatal(err)
 		}
-		first := call(t, "t1", "ops", "billing", fmt.Sprintf(`{"resolution":"discarded","count":%d}`, RetiringLimit+20), http.StatusOK)
+		first := call(t, "ops", "billing", fmt.Sprintf(`{"resolution":"discarded","count":%d}`, RetiringLimit+20), http.StatusOK)
 		next, _ := first["next"].(string)
 		if first["resolved"] != float64(RetiringLimit) || first["failed"] != 20.0 || next == "" {
 			t.Fatalf("the first call gave %v", first)
@@ -211,13 +217,13 @@ func TestRetiringMessages(t *testing.T) {
 		park(t, "t2", "billing", 1)
 		park(t, "t3", "billing", 1)
 		// The next one is for this caller, this job and this resolution only.
-		call(t, "t1", "ops", "billing", `{"resolution":"not_acted","next":"`+next+`"}`, http.StatusBadRequest)
-		call(t, "t1", "ops", "loose", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusBadRequest)
-		if last := call(t, "t1", "ops", "billing", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusOK); last["resolved"] != 20.0 || last["failed"] != 3.0 || last["next"] != nil {
+		call(t, "ops", "billing", `{"resolution":"not_acted","next":"`+next+`"}`, http.StatusBadRequest)
+		call(t, "ops", "loose", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusBadRequest)
+		if last := call(t, "ops", "billing", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusOK); last["resolved"] != 20.0 || last["failed"] != 3.0 || last["next"] != nil {
 			t.Fatalf("the last call gave %v", last)
 		}
 		// The same next once more finds nothing of its own.
-		if again := call(t, "t1", "ops", "billing", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusOK); again["resolved"] != 0.0 || again["failed"] != 3.0 {
+		if again := call(t, "ops", "billing", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusOK); again["resolved"] != 0.0 || again["failed"] != 3.0 {
 			t.Fatalf("the repeated call gave %v", again)
 		}
 		if got := states(t, "billing"); got != "t1 discarded 300, t1 parked 1, t2 discarded 220, t2 parked 1, t3 parked 1" {

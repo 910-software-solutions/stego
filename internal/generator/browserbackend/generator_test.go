@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,6 +138,23 @@ func TestAuthorizationScopes(t *testing.T) {
 	if err != nil || s.OAuthScope != "openid" {
 		t.Fatal("empty additional scopes changed OpenID login", err)
 	}
+}
+
+func TestTenantHeader(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC07-T08 Each backend has Stego-Tenant on its allow list, and no setting takes it off", func(t *testing.T) {
+		files, _, err := new(Generator).Generate(fixture())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.IndexFunc(files, func(f gen.File) bool { return f.Path == "browser/handlers.go" }); i < 0 || !strings.Contains(string(files[i].Bytes()), `"Prefer", "Stego-Tenant"}`) {
+			t.Error("Stego-Tenant is not on the allow list")
+		}
+		ctx := fixture()
+		ctx.ComponentConfig["tenant_header"] = false
+		if _, _, err := new(Generator).Generate(ctx); err == nil || !strings.Contains(err.Error(), "tenant_header") {
+			t.Errorf("the setting tenant_header gave %v, want a refusal that names it", err)
+		}
+	})
 }
 
 func TestInvalidConfig(t *testing.T) {

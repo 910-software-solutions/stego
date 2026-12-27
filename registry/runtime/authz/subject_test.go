@@ -2,7 +2,6 @@ package authz
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -16,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
@@ -38,16 +38,17 @@ func identityOf(t *testing.T, issuer, userID string) authn.Identity {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SVC", Keys: set,
-		TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SVC", Keys: set})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
 	claims := authntest.Claims(issuer, audience, userID, time.Now())
-	claims["tenant"] = "t1"
 	identity, err := verifier.Verify(context.Background(), authntest.Mint(t, authntest.Header("k1"), claims, key))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if identity, err = accounttest.Source(t).With(context.Background(), identity); err != nil {
 		t.Fatal(err)
 	}
 	return identity
@@ -57,24 +58,27 @@ func TestSubjects(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("ST-SUP-RP06-LC07-T01 An identity maps to the declared subject type and ID", func(t *testing.T) {
+		const issuer = "https://issuer.authz.test/realms/r1"
 		subject, err := SubjectOf("user", verifiedIdentity(t, "u-42"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		issuer := base64.RawURLEncoding.EncodeToString([]byte("https://issuer.authz.test/realms/r1"))
-		if subject.Type != "user" || subject.ID != issuer+"|"+base64.RawURLEncoding.EncodeToString([]byte("u-42")) {
-			t.Fatalf("the subject is %s, want the type user and the ID of the issuer and the subject u-42", subject)
+		if want := (Subject{Type: "user", ID: accounttest.ID(issuer, "u-42")}); subject != want {
+			t.Fatalf("the subject is %s, want %s, the account of the sign-in", subject, want)
 		}
-		if wild, err := SubjectOf("user", verifiedIdentity(t, "*")); err == nil && wild.ID == "*" {
-			t.Fatal("an identity maps to the wildcard subject")
+		if granted, err := AccountSubject("user", accounttest.ID(issuer, "u-42")); err != nil || granted != subject {
+			t.Fatalf("the subject of a grant to the account is %s, %v, want %s", granted, err, subject)
 		}
-		if _, err := SubjectOf("user", authn.Identity{}); err == nil {
-			t.Fatal("the zero identity maps to a subject")
+		if _, err := SubjectOf("user", authn.Identity{}); !errors.Is(err, ErrNoAccount) {
+			t.Fatalf("the zero identity gave %v, want ErrNoAccount", err)
 		}
-		// A subject that would not fit the 255-byte principal of an outbox message is refused with a fixed error.
-		long := identityOf(t, "https://issuer.authz.test/realms/"+strings.Repeat("r", 200), "u-42")
-		if _, err := SubjectOf("user", long); !errors.Is(err, ErrSubjectTooLong) {
-			t.Fatalf("a long issuer gave %v, want ErrSubjectTooLong", err)
+		if _, err := Person(ServiceAccountType, verifiedIdentity(t, "u-42")); err == nil {
+			t.Fatal("a person has the subject type service_account")
+		}
+		for _, text := range []string{"", "u-42", "*", issuer, strings.ToUpper(accounttest.ID(issuer, "u-42")), accounttest.ID(issuer, "u-42") + "\n"} {
+			if _, err := AccountSubject("user", text); err == nil {
+				t.Errorf("the text %q, which is no account ID, gave a subject", text)
+			}
 		}
 	})
 
@@ -191,7 +195,7 @@ func TestSubjects(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(result.Allowed)
-		_, ok, err := handle.DecideTenant(ctx, tenant.ProvisionAction, "t9", Resource{Type: "platform", ID: "main"}, nil)
+		_, ok, err := rt.DecideTenantFor(ctx, mustPerson(t, "bob"), tenant.ProvisionAction, "provision", "t9", Resource{Type: "platform", ID: "main"})
 		if err != nil {
 			t.Fatal(err)
 		}
