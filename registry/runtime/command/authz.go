@@ -47,17 +47,19 @@ func (a *Authz) Evaluate(ctx context.Context, action string, target Ref, c authz
 // loaded value of this handle whose row is the tuple's resource: Relate refuses a tuple whose resource is not that
 // row, and decides on it first, so a fill cannot change the relationships of a row it may not act on. A command
 // decides its declared permission on the row, and a command that declares none may relate nothing; a worker decides
-// its own permission, and a consumer also the stager's (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). A deny is not found.
+// its own permission, and a consumer also the stager's (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). A deny is not found. A row
+// in the archive gets no new relationship: ErrArchived (ST-SUP-RP10-LC73).
 func (a *Authz) Relate(ctx context.Context, on Ref, tuple authz.Tuple) (authz.Revocation, error) {
-	return a.write(ctx, on, tuple, (*authz.Handle).Relate)
+	return a.write(ctx, on, tuple, actWrite, (*authz.Handle).Relate)
 }
 
-// Unrelate enqueues a delete of tuple for the relay, on the row of on, as Relate does.
+// Unrelate enqueues a delete of tuple for the relay, on the row of on, as Relate does. A row in the archive or in the
+// trash takes it too, because access must be taken away at any time.
 func (a *Authz) Unrelate(ctx context.Context, on Ref, tuple authz.Tuple) (authz.Revocation, error) {
-	return a.write(ctx, on, tuple, (*authz.Handle).Unrelate)
+	return a.write(ctx, on, tuple, actErase, (*authz.Handle).Unrelate)
 }
 
-func (a *Authz) write(ctx context.Context, on Ref, tuple authz.Tuple,
+func (a *Authz) write(ctx context.Context, on Ref, tuple authz.Tuple, does act,
 	op func(*authz.Handle, context.Context, authz.Tuple) (authz.Revocation, error)) (authz.Revocation, error) {
 	s := a.st
 	if err := s.enter(); err != nil {
@@ -87,6 +89,9 @@ func (a *Authz) write(ctx context.Context, on Ref, tuple authz.Tuple,
 			return authz.Revocation{}, err
 		}
 	} else if err := s.decideWrite(ctx, r.resourceType, r.entity, r.id, r.token); err != nil {
+		return authz.Revocation{}, err
+	}
+	if err := s.refuseMarked(ctx, on, r.entity, does); err != nil {
 		return authz.Revocation{}, err
 	}
 	if err := s.setLockTimeout(ctx); err != nil {

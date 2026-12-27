@@ -37,12 +37,12 @@ func (r *Repository[T]) CreateAll(ctx context.Context, values []T, parents ...Re
 	}
 	s.tuples = &[]authz.TupleWrite{}
 	defer func() { s.tuples = nil }()
-	decided := map[createDecision][]decisionAllow{}
+	decided, named := map[createDecision][]decisionAllow{}, map[reference]bool{}
 	out := make([]Loaded[T], len(values))
 	var stored []files.New
 	for i, value := range values {
 		var added []files.New
-		if out[i], added, err = r.create(ctx, value, refs[i], rows[i], decided); err != nil {
+		if out[i], added, err = r.create(ctx, value, refs[i], rows[i], decided, named); err != nil {
 			return nil, err
 		}
 		stored = append(stored, added...)
@@ -122,6 +122,14 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 		return 0, false, err
 	}
 	all := len(rows)
+	for _, row := range rows {
+		if err := s.refusal(r.view.rule(row.meta.Marks, actDelete), e.spec.Name); err != nil {
+			return 0, false, err
+		}
+		if row.meta.Marks.InTrash() {
+			s.showResource(e.spec.ResourceType, row.meta.ID)
+		}
+	}
 	if e.spec.Tree != nil {
 		// A row with rows below it goes with them, as in Delete, and the others in one statement (ST-SUP-RP10-LC67).
 		single := rows[:0:0]

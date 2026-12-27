@@ -578,8 +578,8 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	return set, nil
 }
 
-// treeRuntime gives the command runtime on which the outbox worker deletes the rows of the trees. The command runtimes
-// of the service have one configuration but for their entities, and a removal takes its entity from the parts, so each
+// treeRuntime gives the command runtime on which the outbox worker deletes the rows of the trees, and the controller those
+// of the trash. The command runtimes of the service have one configuration but for their entities, and a removal takes its entity from the parts, so each
 // serves it; the one of the workers comes first, whose runs the outbox worker does too.
 func (svc *Service) treeRuntime() *command.Runtime {
 	for _, rt := range []*command.Runtime{svc.workers, svc.collections, svc.commands} {
@@ -690,7 +690,11 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil {
+	purge, err := svc.trashJob()
+	if err != nil {
+		return nil, err
+	}
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && purge == nil {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -766,6 +770,9 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	}
 	if clean != nil {
 		jobs = append(jobs, *clean)
+	}
+	if purge != nil {
+		jobs = append(jobs, *purge)
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {
 		return nil, err

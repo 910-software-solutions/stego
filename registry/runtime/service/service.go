@@ -148,6 +148,10 @@ type Parts struct {
 	// Files are the parts of a service with a file field, or nil for a service with none, which gets no table, no job and
 	// no setting of the files (ST-SUP-RP31-LC02).
 	Files *FileParts
+	// Trash names each entity whose rows leave the trash for good after a time (command.Trash.KeepFor), with the name of
+	// the change event of its delete; the controller mode deletes them (ST-SUP-RP10-LC76). Each is an entity of Commands,
+	// Collections or WorkerEntities. Nil: no row leaves the trash by itself.
+	Trash []command.TrashPurge
 	// Provisioning is the declared tenant provisioning of a pooled service, or nil for a service that declares none
 	// (ST-DECL-EN27). With it, New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse
 	// a request of a tenant that the tenant list in Workers.TenantSchema does not hold as active (ST-SUP-RC27-OC09,

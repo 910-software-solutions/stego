@@ -313,7 +313,7 @@ const erasedTitle = "the request ran, and its answer is no longer kept"
 // erasedAnswer is the answer that a delete puts in place of a stored one: 410 with the problem type
 // idempotency-answer-erased and no value.
 func (rt *Runtime) erasedAnswer() idempotency.Response {
-	body := problemBody(http.StatusGone, erasedTitle, rt.problemType(idempotency.ProblemErased), "", "", "")
+	body := problemBody(http.StatusGone, erasedTitle, rt.problemType(idempotency.ProblemErased), "", "", "", nil)
 	return idempotency.Response{Status: http.StatusGone, Body: []byte(body), Header: http.Header{
 		"Content-Type": {"application/problem+json"}, "X-Content-Type-Options": {"nosniff"}}}
 }

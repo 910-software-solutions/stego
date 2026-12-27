@@ -56,8 +56,12 @@ func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[pic
 	if u.pictures.spec.Files[0].Keep {
 		reruns = UploadReruns
 	}
+	marks := ""
+	if m := u.pictures.spec.Marks; m != nil {
+		marks = m.Of
+	}
 	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: reruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
-		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}})
+		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }, Marks: marks}})
 	if err != nil {
 		t.Fatal(err)
 	}
