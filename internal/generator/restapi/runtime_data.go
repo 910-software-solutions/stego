@@ -1541,6 +1541,11 @@ func (w *runtimeHandlerWriter) declarations() {
 				names[i] = strings.TrimSuffix(strings.TrimPrefix(name, "data."), "Entity")
 			}
 			w.f("%s", command.ChangeEventsSpec(w.ctx, names))
+			// The answer of a write of the collection is its one row, so its stored answer names no parent and no
+			// ancestor that the fill reads (ST-SUP-RP07-LC14).
+			if command.ReadsPII(w.ctx.Entities, names) {
+				w.f("\tAnswerHolds: %s,\n", writes[0])
+			}
 			if op == types.OpUpsert {
 				// The handle takes only the declared lists: the lookup of the upsert (ST-SUP-RP10-LC38).
 				w.f("\tLists: []command.AnyList{%sUpsertKey},\n", c.camel)

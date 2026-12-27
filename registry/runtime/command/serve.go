@@ -579,6 +579,10 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Aborted, result.Problem)
 		case result.Problem != "":
 			return none, status.Error(codes.FailedPrecondition, result.Problem)
+		case result.Replayed && result.Response.Status == http.StatusGone:
+			// A delete closed the stored answer: the request ran, and its answer is no longer kept
+			// (ST-SUP-RP07-LC14).
+			return none, status.Error(codes.FailedPrecondition, idempotency.ProblemErased)
 		}
 		response := s.NewResponse()
 		if err := protojson.Unmarshal(result.Response.Body, response); err != nil {
@@ -792,6 +796,16 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
+	body := problemBody(httpStatus, title, problemType, code, field)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(httpStatus)
+	_, _ = io.WriteString(w, body)
+}
+
+// problemBody is the body of a problem response.
+func problemBody(httpStatus int, title, problemType, code, field string) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
@@ -801,11 +815,7 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 		b.WriteString(",\"field\":" + jsonString(field))
 	}
 	b.WriteString("}")
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
-	w.WriteHeader(httpStatus)
-	_, _ = io.WriteString(w, b.String())
+	return b.String()
 }
 
 // jsonString gives s as a JSON string. strconv.Quote is not JSON: it writes Go escapes, such as \x1b, \a and

@@ -14,6 +14,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -233,6 +234,10 @@ type EntitySpec[T any] struct {
 	PII bool
 
 	Select, SelectForUpdate, SelectForDelete, Insert, Update, Delete string
+	// Unchanged counts the rows of the IDs $2, a text array, that still have the versions $3, a bigint array of the same
+	// length, in the tenant $1. An entity with a pii field needs it: the runtime checks with it that no row that a
+	// command read without a lock was erased before the command stores its answer (ST-SUP-RP07-LC14).
+	Unchanged string
 
 	// Scan reads one row of the statements' columns.
 	Scan func(row Scanner) (T, Meta, error)
@@ -609,6 +614,7 @@ type Entity[T any] struct {
 // Declared is an entity that a command or a worker declares it writes: an *Entity of any type.
 type Declared interface {
 	entityName() string
+	auditType() string
 	readOnly() bool
 	register(rt *Runtime) error
 	relations() []authz.Relation
@@ -653,6 +659,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	// would be that resource, and its delete would clear the tuple of each worker (ST-SUP-RC35-OC13, ST-SUP-Q132).
 	if spec.ResourceType == authz.TenantType {
 		return nil, fmt.Errorf("command: the entity %s has the resource type %s, which is reserved for the tenant resource that holds the tuple of each worker; give it another resource type", spec.Name, authz.TenantType)
+	}
+	if err := checkUnchanged(spec.Name, spec.PII, spec.Unchanged); err != nil {
+		return nil, err
 	}
 	if (spec.EventData == nil) != (spec.EventVersion == 0) || spec.EventVersion < 0 {
 		return nil, fmt.Errorf("command: the entity %s needs EventData with an EventVersion from 1, or neither", spec.Name)
@@ -1796,6 +1805,15 @@ type state struct {
 	changeEvents map[string]ChangeEvents
 	changes      map[string]int
 	events       []audit.Event
+	// held are the rows of the entities with a pii field that the answer of the command can hold, by resource type, and
+	// heldMoved is set when one of them changed after the attempt read it with no lock; answerHolds limits them to the
+	// resource type of one entity (CommandSpec.AnswerHolds). erased are the rows whose personal values the attempt
+	// erased, and answerClosed is set when its own answer is stored closed (ST-SUP-RP07-LC14).
+	held         map[string]*heldRows
+	heldMoved    bool
+	answerHolds  string
+	erased       []idempotency.RowEntry
+	answerClosed bool
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
@@ -2217,6 +2235,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 	if err := s.auditRead(ctx, e.spec.PII, e.auditType(), meta.ID); err != nil {
 		return nil, err
 	}
+	e.hold(s, meta.ID, meta.Version, lock != lockNone)
 	return newLoaded(value, meta, e, s, lock), nil
 }
 
@@ -2669,6 +2688,7 @@ func (r *Repository[T]) loadAll(ctx context.Context, rows []scanned[T], lock loc
 		if err := r.st.auditRead(ctx, r.entity.spec.PII, r.entity.auditType(), row.meta.ID); err != nil {
 			return nil, err
 		}
+		r.entity.hold(r.st, row.meta.ID, row.meta.Version, lock != lockNone)
 		out = append(out, newLoaded(row.value, row.meta, r.entity, r.st, lock))
 	}
 	return out, nil
@@ -2774,6 +2794,7 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 		return nil, err
 	}
 	s.written[rowKey{e.spec.Name, meta.ID}] = meta.Version
+	e.hold(s, meta.ID, meta.Version, true)
 	token := s.nextWrite()
 	if s.witnesses != nil {
 		// Each caller relationship tuple that the create enqueued is a witness record of the row (ST-SUP-RP10-LC59).
@@ -2862,6 +2883,13 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 		return nil, err
 	}
 	s.written[rowKey{e.spec.Name, meta.ID}] = meta.Version
+	// The update found the version of from2 and holds the lock of the row now. When it empties a pii field, the stored
+	// answers with the old value close as for a delete (ST-SUP-RP07-LC14).
+	e.hold(s, meta.ID, from2.meta.Version, true)
+	e.hold(s, meta.ID, meta.Version, true)
+	if e.emptiesPII(from2.value, stored) {
+		e.erase(s, meta.ID)
+	}
 	// A later write of a created row closes its created-by-Create record (ST-SUP-RP10-LC59).
 	s.closeCreated(e.spec.Name, meta.ID)
 	return newWritten(stored, meta, e, s, max(from2.lock, lockUpdate), s.nextWrite()), nil
@@ -2923,6 +2951,8 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		return err
 	}
 	s.written[rowKey{e.spec.Name, from2.meta.ID}] = -1
+	// The stored answers that can hold the row close before the commit, whatever the fill does (ST-SUP-RP10-LC62).
+	e.erase(s, from2.meta.ID)
 	s.closeCreated(e.spec.Name, from2.meta.ID)
 	s.nextWrite()
 	return nil

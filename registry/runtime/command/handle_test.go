@@ -375,7 +375,9 @@ func spec[T any](name, resourceType, table string, cols []string, scan func(Scan
 		// $4 is the ID in the values, which an update does not change.
 		Update: "UPDATE " + table + " SET " + strings.Join(sets, ", ") + ", version = version + 1 WHERE tenant_id = $1 AND id = $2 AND version = $3 AND $4::text = id RETURNING " + all,
 		Delete: "DELETE FROM " + table + " WHERE tenant_id = $1 AND id = $2 AND version = $3",
-		Scan:   scan, Values: values, State: state,
+		Unchanged: "SELECT count(*) FROM " + table + " AS t JOIN ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::bigint[])) AS r(id, version) " +
+			"ON t.id = r.id AND t.version = r.version WHERE t.tenant_id = $1",
+		Scan: scan, Values: values, State: state,
 		KeyChanged: func(T, T) bool { return false },
 		// The test types have no slice, map or pointer, so a copy of the struct is a deep copy.
 		Clone:   func(v T) T { return v },

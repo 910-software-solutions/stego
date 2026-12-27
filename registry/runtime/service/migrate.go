@@ -955,7 +955,7 @@ type tableGrant struct {
 // UPDATE on the table of each entity that a consuming worker writes (WorkerParts.ConsumerTables), and no DELETE,
 // since a worker declares no delete; INSERT on the audit events and SELECT, INSERT and UPDATE on the chain
 // heads, which the audit row of each write needs; SELECT, INSERT and UPDATE on the key table, which RunConsumer
-// writes the message identity to; and SELECT on the revocation floor, which each decision reads. Each table keeps
+// writes the message identity to, and SELECT and DELETE on its table of rows; and SELECT on the revocation floor, which each decision reads. Each table keeps
 // its row-level security and its tenant policy for every role. A service with no consuming worker gets none
 // (decision on ST-SUP-Q141, orchestrator under the owner's delegation, 2026-11-15).
 func consumerGrants(p *Parts) []tableGrant {
@@ -977,7 +977,9 @@ func consumerGrants(p *Parts) []tableGrant {
 		// The insert of an audit event returns no row, so it needs INSERT only (security review of PR #337, L4).
 		tableGrant{schema: audit.RecordSchema, table: audit.EventsTable, privileges: []string{"INSERT"}},
 		tableGrant{schema: audit.RecordSchema, table: audit.HeadsTable, privileges: []string{"SELECT", "INSERT", "UPDATE"}},
-		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}})
+		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}},
+		// An update of a worker that empties a pii field closes the stored answers of the row (ST-SUP-RP07-LC14).
+		tableGrant{schema: idempotency.KeySchema, table: idempotency.RowsTable, privileges: []string{"SELECT", "DELETE"}})
 	if p.AuthzSchema != "" {
 		grants = append(grants, tableGrant{schema: p.AuthzSchema, table: "authz_floor", privileges: []string{"SELECT"}},
 			// A consuming worker that creates a row with a reference relates its tuples and records their revocation:
@@ -1022,7 +1024,8 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 	}
 	// Each fixed table is a schema and a name, which the statement quotes, so it names the table with its schema
 	// (ST-STD-TXN-R19).
-	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"}}
+	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"},
+		{idempotency.KeySchema, idempotency.RowsTable}}
 	for _, table := range fixed {
 		text.WriteString("REVOKE ALL ON TABLE " + quote(table[0]) + "." + quote(table[1]) + " FROM " + role + ";\n")
 	}
