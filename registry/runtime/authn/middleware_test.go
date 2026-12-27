@@ -651,7 +651,7 @@ func TestAuthenticateRefusalLog(t *testing.T) {
 			{reason: errNotBefore, token: claim("nbf", time.Now().Add(time.Hour).Unix())},
 			{reason: errRoles, token: claim("roles", "role-"+marked)},
 			{reason: errProfile, token: claim("email", []string{marked + "@authn.test"})},
-			{reason: errAuthTime, token: claim("auth_time", "auth-"+marked)},
+			{reason: errAuthTime, token: claim("auth_time", time.Now().Add(time.Hour).Unix())},
 			{reason: errStopped, token: good, v: stopped},
 			{reason: errContext, token: good, ctx: ended},
 		} {

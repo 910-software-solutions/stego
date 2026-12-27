@@ -38,6 +38,12 @@ func signInLink(t *testing.T, w *httptest.ResponseRecorder, age string) string {
 // follow opens a login link as the page does, goes to the provider and back, and gives the answer of the callback.
 func follow(t *testing.T, f *fixture, link string, active *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
+	return goBack(t, f, link, active, func() {})
+}
+
+// goBack is follow with a step between the start of the login and its callback.
+func goBack(t *testing.T, f *fixture, link string, active *http.Cookie, between func()) *httptest.ResponseRecorder {
+	t.Helper()
 	w := send(f.backend, "GET", link, "", []*http.Cookie{active}, http.Header{"Sec-Fetch-Site": {"same-origin"}})
 	require(t, w.Code == 302, "the login did not redirect")
 	pending := cookie(t, w, LoginCookie)
@@ -50,6 +56,7 @@ func follow(t *testing.T, f *fixture, link string, active *http.Cookie) *httptes
 	defer response.Body.Close()
 	target, err := url.Parse(response.Header.Get("Location"))
 	require(t, err == nil && response.StatusCode == 302, "the authorization failed")
+	between()
 	// The strict session cookie does not come with a redirect from the provider.
 	return send(f.backend, "GET", target.RequestURI(), "", []*http.Cookie{pending}, http.Header{"Sec-Fetch-Site": {"cross-site"}})
 }
@@ -100,6 +107,39 @@ func TestRecentSignIn(t *testing.T) {
 		w := follow(t, f, "/auth/login?max_age=900", active)
 		require(t, w.Code == 303, "a sign-in with no auth_time was refused")
 		require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{cookie(t, w, SessionCookie)}, nil).Code == 201, "a sign-in with no auth_time gave no session")
+	})
+
+	t.Run("ST-SUP-RC02-OC62-T05 Another person who signs in again goes to the home page and not to the page of the first", func(t *testing.T) {
+		f := setup(t)
+		records := func(c *http.Cookie) int {
+			return send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{c}, nil).Code
+		}
+		const page = "&return_to=%2Frecords%2Frecord-1"
+		for name, between := range map[string]func(*http.Cookie){
+			"with the session of the first": func(*http.Cookie) {},
+			"after the session of the first ended": func(c *http.Cookie) {
+				require(t, f.backend.store.remove(t.Context(), c.Value) == nil, "the session did not end")
+			},
+		} {
+			f.oidc.setMode("")
+			first, _ := login(t, f)
+			f.oidc.setMode("other")
+			w := goBack(t, f, "/auth/login?max_age=900"+page, first, func() { between(first) })
+			require(t, w.Code == 303 && w.Header().Get("Location") == "/", name+", another person came to "+w.Header().Get("Location"))
+			second := cookie(t, w, SessionCookie)
+			require(t, records(second) == 201 && records(first) == 401, name+", the sessions are wrong")
+			// The second person is then the one who is asked, so they come back to their page.
+			w = follow(t, f, "/auth/login?max_age=900"+page, second)
+			require(t, w.Code == 303 && w.Header().Get("Location") == "/records/record-1", name+", the same person came to "+w.Header().Get("Location"))
+		}
+		// A login that asks nobody to sign in again keeps its page.
+		f.oidc.setMode("")
+		first, _ := login(t, f)
+		f.oidc.setMode("other")
+		w := follow(t, f, "/auth/login?return_to=%2Frecords%2Frecord-1", first)
+		require(t, w.Code == 303 && w.Header().Get("Location") == "/records/record-1", "a plain login lost its page")
+		w = follow(t, f, "/auth/login?max_age=900"+page, &http.Cookie{Name: SessionCookie, Value: "none"})
+		require(t, w.Code == 303 && w.Header().Get("Location") == "/records/record-1", "a login with no session before lost its page")
 	})
 
 	t.Run("ST-SUP-RC02-OC62-T03 Only the one challenge of an old sign-in keeps the session, and the login takes only a valid age", func(t *testing.T) {

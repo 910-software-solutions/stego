@@ -34,23 +34,26 @@ const (
 )
 
 // AuthTimeMissingEvent is the event name of the line of a sign-in that was refused because the token holds no
-// auth_time. docs/operations.md describes it.
+// auth_time that can be read. docs/operations.md describes it.
 const AuthTimeMissingEvent = "auth.auth_time_missing"
 
-// authTime reads auth_time (ST-SUP-RP13-LC27): a whole number of seconds that is not later than the clock with the
-// skew. An absent claim is no fault, and gives false: the caller then gets no recent sign-in.
+// authTime reads auth_time (ST-SUP-RP13-LC27): a whole number of seconds up to the end of the year 9999. An absent claim
+// and one that is not such a number, such as a text, are no fault and give false: the caller then gets no recent
+// sign-in, and the token stays good for each other operation. A time that is later than the clock with the skew is
+// refused, because one of the clocks is wrong.
 func (v *Verifier) authTime(claims map[string]json.RawMessage) (time.Time, bool, error) {
-	if _, present := claims["auth_time"]; !present {
+	at, ok := numericDate(claims, "auth_time")
+	if !ok || at.Nanosecond() != 0 {
 		return time.Time{}, false, nil
 	}
-	at, ok := numericDate(claims, "auth_time")
-	if !ok || at.Nanosecond() != 0 || at.After(v.now().Add(v.skew)) {
+	if at.After(v.now().Add(v.skew)) {
 		return time.Time{}, false, errAuthTime
 	}
 	return at, true, nil
 }
 
-// AuthTime is the time of the last active sign-in, the verified auth_time claim, and false when the token has none.
+// AuthTime is the time of the last active sign-in, the verified auth_time claim, and false when the token has none that
+// can be read.
 func (id Identity) AuthTime() (time.Time, bool) { return id.authTime, id.hasAuthTime }
 
 // signedInWithin tells whether the sign-in of the identity is at most age old, by the claim that the proof names. It
@@ -110,7 +113,7 @@ func (s *RecentSignIn) Holds(id Identity) bool {
 // Refuse answers a request whose sign-in does not meet the demand (ST-SUP-RP13-LC27): 401 with the challenge of
 // RFC 9470, which tells the client to send the person to an active sign-in, and the code ErrorCodeSignInNotRecent. The
 // token is good, so this is no refused token: there is no invalid_token, no ErrDenied and no line of RefusedEvent. The
-// answer holds no claim. When the demand needs an auth_time that the token does not hold, no new sign-in can help until
+// answer holds no claim. When the demand needs an auth_time and the token holds none that can be read, no new sign-in can help until
 // the provider signs one, so Refuse writes a WARN line for the operator, at most one in RefusedLogEvery.
 func (s *RecentSignIn) Refuse(w http.ResponseWriter, r *http.Request, id Identity) {
 	seconds, base := "0", ""
@@ -130,7 +133,7 @@ func (s *RecentSignIn) Refuse(w http.ResponseWriter, r *http.Request, id Identit
 
 func (s *RecentSignIn) logMissing(ctx context.Context) {
 	if ok, held := s.missing.allow(refusal(AuthTimeMissingEvent), s.now()); ok {
-		slog.WarnContext(ctx, "authn: the token holds no auth_time, so its sign-in is never recent; let the sign-in provider sign auth_time in the access token",
+		slog.WarnContext(ctx, "authn: the token holds no auth_time that is a whole number of seconds, so its sign-in is never recent; let the sign-in provider sign auth_time in the access token",
 			otel.SlogEventKey, AuthTimeMissingEvent, "held_back", held)
 	}
 }
