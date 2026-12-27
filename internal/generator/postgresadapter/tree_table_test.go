@@ -2,11 +2,17 @@ package postgresadapter_test
 
 import (
 	_ "embed"
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -42,6 +48,51 @@ func treeCollections(operations ...types.Operation) []types.Collection {
 // treeFresh is a first release with the tree, whose collection gives pages through children and shared and has no list.
 func treeFresh(ns, tenancyNS string) gen.Context {
 	return runtimeService(ns, tenancyNS, treeEntities(true), treeCollections(types.OpCreate, types.OpDelete, types.OpChildren, types.OpShared))
+}
+
+// treeStatements gives, as JSON, the statements of command.Tree that the command generator writes for Node of treeFresh,
+// by their name, which the generated test explains on PostgreSQL (ST-SUP-RC01-OC59-T05).
+func treeStatements(t *testing.T) []byte {
+	t.Helper()
+	ctx := treeFresh("treefresh", "treefreshtenancy")
+	for i := range ctx.Entities {
+		ctx.Entities[i].Permissions = map[types.Operation]string{types.OpRead: "view"}
+	}
+	source, err := command.EntityFile("data", []string{"Node"}, ctx.Entities, ctx.Tenancy.Key, command.Relations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "entities.go", source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := map[string]string{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		tree, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if kind, ok := tree.Type.(*ast.SelectorExpr); !ok || kind.Sel.Name != "Tree" {
+			return true
+		}
+		for _, element := range tree.Elts {
+			field := element.(*ast.KeyValueExpr)
+			if text, ok := field.Value.(*ast.BasicLit); ok && text.Kind == token.STRING && field.Key.(*ast.Ident).Name != "Field" {
+				if statements[field.Key.(*ast.Ident).Name], err = strconv.Unquote(text.Value); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return false
+	})
+	if len(statements) != 7 {
+		t.Fatalf("the command generator writes %d statements of a tree, want 7:\n%s", len(statements), source)
+	}
+	data, err := json.Marshal(statements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 // treeBase is the release before the tree step, and treeHead the release of it, which makes Node a tree.

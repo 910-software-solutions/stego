@@ -284,7 +284,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests,
 		"collation_steps_test.go": collationStepsTests, "boards_steps_before_code_point.sql": boardsBeforeCodePoint,
 		"unique_collation_test.go": uniqueCollationTests, "uniquecp_before_code_point.sql": uniqueBeforeCodePoint, "uniquecp_lists.json": uniqueCollationLists(t),
-		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests} {
+		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests, "treefresh_statements.json": treeStatements(t)} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}

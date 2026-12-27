@@ -7,8 +7,10 @@ package check_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -42,6 +44,27 @@ func asRole(t *testing.T, db *sql.DB, role, tenant string, read func(tx *sql.Tx)
 		t.Fatal(err)
 	}
 	read(tx)
+}
+
+// treeStatements gives the statements of command.Tree that the command generator writes for treefresh, by their name.
+func treeStatements(t *testing.T) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile("treefresh_statements.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statements map[string]string
+	if err := json.Unmarshal(data, &statements); err != nil {
+		t.Fatal(err)
+	}
+	return statements
+}
+
+// treePlan is a statement of a tree with its arguments, and the index that its plan must read.
+type treePlan struct {
+	name, statement string
+	args            []any
+	index           string
 }
 
 // planOf gives the plan of the statement with its arguments in the plan_cache_mode mode.
@@ -150,28 +173,22 @@ func TestTreeSteps(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// The statements of command.Tree, as the command generator writes them, and those of the query runtime
-		// (registry/runtime/query/tree.go) for a collection with a scope.
+		// The statements of command.Tree are the ones that the command generator writes for treefresh, which the host test
+		// gives. Those after them are of the query runtime (registry/runtime/query/tree.go) for a collection with a scope.
+		commands := treeStatements(t)
 		const nodes = `public."nodes"`
 		const above = `WITH RECURSIVE above (id, parent, marked, level) AS (SELECT t.id, t.parent_id, t.tree_removed_at IS NOT NULL, 1 FROM ` + nodes + ` AS t WHERE t.tenant_id = $1 AND t.id = $2 UNION ALL ` +
 			`SELECT t.id, t.parent_id, t.tree_removed_at IS NOT NULL, a.level + 1 FROM above AS a JOIN ` + nodes + ` AS t ON t.tenant_id = $1 AND t.id = a.parent WHERE a.level < $3 AND NOT a.marked) `
 		const mine = ` WHERE t.tenant_id = $1 AND t.tenant_id COLLATE pg_catalog."C" = $1 AND t.tree_removed_at IS NULL`
 		root, leaf := treeID(7, 1), treeID(7, 399)
-		cases := []struct {
-			name, statement string
-			args            []any
-			index           string
-		}{
-			{"Above", `WITH RECURSIVE up AS (SELECT id, parent_id, tree_removed_at, 1 AS level FROM ` + nodes + ` WHERE tenant_id = $1 AND id = $2 UNION ALL
- SELECT n.id, n.parent_id, n.tree_removed_at, up.level + 1 FROM up JOIN ` + nodes + ` n ON n.tenant_id = $1 AND n.id = up.parent_id WHERE up.level < $3)
- SELECT id, parent_id, tree_removed_at IS NOT NULL FROM up ORDER BY level`, []any{"tenant-a", leaf, 41}, "nodes_pkey"},
-			{"Height", `WITH RECURSIVE down AS (SELECT id, 1 AS level FROM ` + nodes + ` WHERE tenant_id = $1 AND parent_id = $2 UNION ALL
- SELECT n.id, down.level + 1 FROM down JOIN ` + nodes + ` n ON n.tenant_id = $1 AND n.parent_id = down.id WHERE down.level < $3)
- SELECT coalesce(max(level), 0) FROM down`, []any{"tenant-a", root, 4}, "nodes_parent_id_tree"},
-			{"HasBelow", `SELECT EXISTS (SELECT 1 FROM ` + nodes + ` WHERE tenant_id = $1 AND parent_id = $2)`, []any{"tenant-a", root}, "nodes_parent_id_tree"},
-			{"Below", `SELECT n.id, EXISTS (SELECT 1 FROM ` + nodes + ` c WHERE c.tenant_id = $1 AND c.parent_id = n.id) FROM ` + nodes + ` n
- WHERE n.tenant_id = $1 AND n.parent_id = $2 ORDER BY n.id LIMIT $3`, []any{"tenant-a", root, 200}, "nodes_parent_id_tree"},
-			{"SelectMarked", `SELECT version FROM ` + nodes + ` WHERE tenant_id = $1 AND id = $2 AND tree_removed_at IS NOT NULL`, []any{"tenant-a", root}, "nodes_pkey"},
+		cases := []treePlan{
+			{"Above", commands["Above"], []any{"tenant-a", leaf, 41}, "nodes_pkey"},
+			{"AboveAll", commands["AboveAll"], []any{"tenant-a", "{" + leaf + "," + root + "}"}, "nodes_pkey"},
+			{"Height", commands["Height"], []any{"tenant-a", root, 4}, "nodes_parent_id_tree"},
+			{"HasBelow", commands["HasBelow"], []any{"tenant-a", root}, "nodes_parent_id_tree"},
+			{"Below", commands["Below"], []any{"tenant-a", root, 200}, "nodes_parent_id_tree"},
+			{"Mark", commands["Mark"], []any{"tenant-a", root, 1}, "nodes_pkey"},
+			{"SelectMarked", commands["SelectMarked"], []any{"tenant-a", root}, "nodes_pkey"},
 			{"the parent of a page", above + `SELECT id, authz_token FROM ` + nodes + ` AS t` + mine + ` AND t.id = $2 AND NOT EXISTS (SELECT 1 FROM above WHERE above.marked)`,
 				[]any{"tenant-a", leaf, 5}, "nodes_pkey"},
 			{"a page of children", `SELECT t.id, t.name FROM ` + nodes + ` AS t` + mine + ` AND t.parent_id = $2 AND t.space_id = $3 ORDER BY t.id LIMIT $4`,
@@ -188,6 +205,11 @@ func TestTreeSteps(t *testing.T) {
  SELECT t.id FROM ` + nodes + ` AS t` + mine + ` AND t.parent_id = b.id AND t.id <> $2 OFFSET 0) AS c (id)) SELECT pg_catalog.count(*) FROM (SELECT 1 FROM below LIMIT $3) AS s`,
 				[]any{"tenant-a", root, 10001}, "nodes_parent_id_tree"},
 		}
+		for name := range commands {
+			if !slices.ContainsFunc(cases, func(c treePlan) bool { return c.name == name }) {
+				t.Errorf("the generator writes the statement %s, and no case reads its plan", name)
+			}
+		}
 		asRole(t, db, tenancy.RuntimeRole, "tenant-a", func(tx *sql.Tx) {
 			for _, c := range cases {
 				for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
@@ -198,7 +220,7 @@ func TestTreeSteps(t *testing.T) {
 				}
 			}
 			// The page of the rows below a row is in the order of the keys of the index, so Below sorts nothing.
-			if plan := planOf(t, tx, "force_generic_plan", cases[3].statement, cases[3].args...); strings.Contains(plan, "Sort") {
+			if plan := planOf(t, tx, "force_generic_plan", commands["Below"], "tenant-a", root, 200); strings.Contains(plan, "Sort") {
 				t.Errorf("Below sorts:\n%s", plan)
 			}
 		})
