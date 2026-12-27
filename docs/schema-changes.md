@@ -54,21 +54,51 @@ field for now.
 
 ### Give a field or an entity a new name
 
-When you give a field a new name, `stego compat` sees a field that is gone and
-a new field. STEGO cannot know that they are one field. Do not declare a
-`drop` for the old name: the contract step of a drop deletes the stored values
-for good. Do this instead:
+Change the name, and write the first name as `id` on the same line. This is
+not a schema change. No table, no column and no value changes, and both
+releases can run at one time (ST-DECL-INV125):
 
-| What has a new name | What to do in this version |
+```yaml
+name: store
+id: shop
+entities:
+  - name: Client
+    id: Customer
+    fields:
+      - {name: surname, id: last_name, type: string}
+```
+
+The `id` is the permanent ID. Everything that STEGO stores goes by it: the
+table, the column, the seal of a `secret` field, the permissions in SpiceDB,
+the audit and the change events. A thing with no `id` has its name as the ID,
+so add the line only when you give it a new name. This works for the service,
+an entity and a field, also for a `secret` field.
+
+- **Write the name** in each reference of the declaration: `to`, `writes`,
+  `patchable`, `scope`, an invariant and the other keys.
+- **Write the ID** in `schema_changes`, in `schema_history` and in the settings
+  of a component.
+- **Never change or remove an `id`.** STEGO never writes one.
+
+Each run of `stego compat`, `stego plan` and `stego apply` names what the new
+name shows, such as `renamed: Client.surname has the id last_name, and shows
+the values stored for it`. Read these lines: when two things get a new name in
+one release, only you can see that two IDs are crossed.
+
+When you forget the `id`, STEGO sees a thing that is gone, and refuses the
+change. The fault gives the line to write. Do not declare a `drop` for the old
+name: the contract step of a drop deletes the stored values for good.
+
+| What you want | What to do |
 |---|---|
-| A field that a rename supports | Declare a schema change of kind `rename`, and change nothing else of the field in the same release. The values stay. |
-| A field that `stego validate` or `stego plan` refuses to rename, as above | Keep the name for now. |
-| A `secret` field | Keep the name for now. Each sealed value is bound to its column. |
-| An entity | Keep the name for now. |
+| Another new name later | Change the `name` again. The `id` stays. |
+| The first name back | Write it as the `name`, and remove the `id`. |
+| A new field with the name of a dropped field | Give it an `id` that is not used, such as `email_2`. The fault gives a free one. |
+| Two things that change names with each other | This is not possible while both exist, because a schema change could then mean either one. Use another name. |
 
-When two or more fields of one stored shape are gone or new at one time,
-`stego compat` cannot tell which new name is which, and says so. Give each
-rename the new name of its own field.
+The API keeps the ID of the entity and the field as their names, so a new name
+breaks no client. The names of the Kubernetes objects, the image, the database
+roles, the Kafka groups and the telemetry keep the ID of the service.
 
 ### The checks of a schema change
 
