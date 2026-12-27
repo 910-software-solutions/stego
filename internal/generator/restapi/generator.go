@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/format"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -1416,6 +1417,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				request.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{e.Name}, Description: "The name of the entity; a body may leave it out."}
 			}
 			request.Properties["id"] = outputOnlyProperty()
+			request.Properties["version"] = outputOnlyProperty()
 			if responseFormat == "envelope" {
 				if _, field := request.Properties["href"]; !field {
 					request.Properties["href"] = outputOnlyProperty()
@@ -1523,9 +1525,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						},
 					}
 				} else {
+					itemSchema := rowSchema(ref)
 					listResponseSchema = openAPISchema{
 						Type:  "array",
-						Items: &openAPISchema{Ref: ref},
+						Items: &itemSchema,
 					}
 				}
 				listOp := openAPIOperation{
@@ -1542,7 +1545,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 				collectionOps["get"] = listOp
 			case types.OpCreate:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1564,7 +1567,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 				collectionOps["post"] = createOp
 			case types.OpRead:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1584,7 +1587,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					},
 				}
 			case types.OpUpdate:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1622,7 +1625,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					},
 				}
 			case types.OpUpsert:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1641,12 +1644,6 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"409": {Description: "Conflict — the row of the key changed during the request, or a row that the caller cannot see holds the key"},
 						"503": {Description: upsertPendingDescription},
 					},
-				}
-				if eb.Concurrency == types.ConcurrencyOptimistic {
-					// The If-Match precondition of an upsert with optimistic concurrency (ST-SUP-RC20-OC14).
-					upsertOp.Parameters = append(upsertOp.Parameters, openAPIParam{Name: "If-Match", In: "header", Schema: openAPISchema{Type: "string"}})
-					upsertOp.Responses["412"] = openAPIResponse{Description: "Precondition failed — the If-Match generation is stale or not valid, or the row does not exist"}
-					upsertOp.Responses["428"] = openAPIResponse{Description: "Precondition required — the row exists and the request sends no If-Match"}
 				}
 				if len(upsertOp.Parameters) == 0 {
 					upsertOp.Parameters = nil
@@ -1696,7 +1693,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1723,10 +1720,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		}
 
 		for method, op := range collectionOps {
-			collectionOps[method] = revocationHeaders(method, op)
+			collectionOps[method] = revocationHeaders(method, versionHeaders(method, false, op))
 		}
 		for method, op := range itemOps {
-			itemOps[method] = revocationHeaders(method, op)
+			itemOps[method] = revocationHeaders(method, versionHeaders(method, true, op))
 		}
 		if op, ok := collectionOps["post"]; ok {
 			collectionOps["post"] = keys.apply(op, types.OpCreate)
@@ -2293,8 +2290,58 @@ func envelopeResourceSchema(entityRef string) openAPISchema {
 					"href": {Type: "string"},
 				},
 			},
+			versionSchema(),
 		},
 	}
+}
+
+// versionSchema gives the schema of the member version of each row that an answer holds (ST-SUP-RC20-OC76).
+func versionSchema() openAPISchema {
+	return openAPISchema{Type: "object", Required: []string{"version"}, Properties: map[string]openAPISchema{
+		"version": {Type: "integer", Format: "int64", Description: "The version of the row, which each change raises. The next change of the row names it in If-Match, in double quotes."},
+	}}
+}
+
+// rowSchema gives the schema of one row of an answer in the bare format: the entity with its version.
+func rowSchema(entityRef string) openAPISchema {
+	return openAPISchema{AllOf: []openAPISchema{{Ref: entityRef}, versionSchema()}}
+}
+
+// The headers of the version of a row (ST-SUP-RP35).
+const (
+	ifMatchHeader = "If-Match"
+	etagHeader    = "ETag"
+)
+
+// versionHeaders gives the operation of a collection its part of the version of a row (ST-SUP-RC20-OC76): each answer
+// with one row has its ETag, and each change of a stored row takes If-Match, with 428 for a missing and 412 for an old
+// version. On an item, an update, a patch and a delete need it. An upsert, the put on the collection, needs it only
+// when a row has its key, so the document cannot require it.
+func versionHeaders(method string, item bool, op openAPIOperation) openAPIOperation {
+	if !item && method == "get" {
+		return op
+	}
+	for code, response := range op.Responses {
+		if code[0] == '2' && code != "204" {
+			response.Headers = maps.Clone(response.Headers)
+			if response.Headers == nil {
+				response.Headers = map[string]openAPIHeader{}
+			}
+			response.Headers[etagHeader] = openAPIHeader{Description: "The version of the row, such as \"7\": the next change of the row sends it in " + ifMatchHeader, Schema: openAPISchema{Type: "string"}}
+			op.Responses[code] = response
+		}
+	}
+	if method == "get" || method == "post" {
+		return op
+	}
+	description := "The version of the row that the change was made on: the " + etagHeader + " of the last read or write of the row, such as \"7\"."
+	if !item {
+		description += " Leave it out for a row that is not there yet; a row that has the key needs it."
+	}
+	op.Parameters = append(op.Parameters, openAPIParam{Name: ifMatchHeader, In: "header", Required: item, Description: description, Schema: openAPISchema{Type: "string"}})
+	op.Responses["412"] = openAPIResponse{Description: "Precondition failed, with the problem code row.version_changed: the row has changed since the version that " + ifMatchHeader + " names, or does not exist. Nothing changed; read the row again and make the change on it"}
+	op.Responses["428"] = openAPIResponse{Description: "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the " + etagHeader + " of the last read in " + ifMatchHeader}
+	return op
 }
 
 // toPascalCase converts a snake_case string to PascalCase, treating "id" as

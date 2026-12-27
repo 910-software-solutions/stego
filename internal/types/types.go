@@ -390,32 +390,22 @@ type ConfigField struct {
 	AuthorSupplied bool `yaml:"author_supplied,omitempty"`
 }
 
-// ConcurrencyMode for upsert operations.
-type ConcurrencyMode string
-
-const (
-	ConcurrencyOptimistic ConcurrencyMode = "optimistic"
-)
-
-// ValidConcurrencyModes is the set of all valid ConcurrencyMode values.
-var ValidConcurrencyModes = map[ConcurrencyMode]bool{
-	ConcurrencyOptimistic: true,
-}
-
 // Collection is a scoped, operation-constrained access pattern over an entity.
 // Multiple collections can reference the same entity. Each collection generates
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
-	Name        string            `yaml:"-"`
-	Entity      string            `yaml:"entity"`
-	Operations  []Operation       `yaml:"operations"`
-	Scope       map[string]string `yaml:"scope,omitempty"`
-	Implicit    map[string]string `yaml:"implicit,omitempty"`
-	PathPrefix  string            `yaml:"path_prefix,omitempty"`
-	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
-	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
-	Patchable   []string          `yaml:"patchable,omitempty"`
+	Name       string            `yaml:"-"`
+	Entity     string            `yaml:"entity"`
+	Operations []Operation       `yaml:"operations"`
+	Scope      map[string]string `yaml:"scope,omitempty"`
+	Implicit   map[string]string `yaml:"implicit,omitempty"`
+	PathPrefix string            `yaml:"path_prefix,omitempty"`
+	UpsertKey  []string          `yaml:"upsert_key,omitempty"`
+	// Concurrency is a removed key: each change names the version of its row now (ST-SUP-RC20-OC76), and checking refuses
+	// the key and tells so.
+	Concurrency string   `yaml:"concurrency,omitempty"`
+	Patchable   []string `yaml:"patchable,omitempty"`
 }
 
 // ScopeField returns the scope field name (key) from the Scope map. For

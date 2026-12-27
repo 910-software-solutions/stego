@@ -159,10 +159,6 @@ config:
         items:
           type: field-ref
         optional: true
-      concurrency:
-        type: string
-        enum: [optimistic]
-        optional: true
 
 requires:
   - auth-provider
