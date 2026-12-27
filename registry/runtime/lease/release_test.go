@@ -963,3 +963,88 @@ func TestReleaseHalfOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestServing(t *testing.T) {
+	t.Run("ST-SUP-RC28-OC10-T05 The release report of a process names what it serves in a label of its limits, and only a current report counts", func(t *testing.T) {
+		ctx := context.Background()
+		long := strings.Repeat("v", 80)
+		for _, c := range []struct {
+			version  string
+			features []string
+			want     string
+		}{
+			{"v1", nil, "v1"},
+			{long, nil, long},
+			{"v1", []string{"activity"}, "v1 serves:activity"},
+			{"", []string{"activity"}, " serves:activity"},
+			{"v1\x01é", []string{"activity", "viewers"}, "v1 serves:activity,viewers"},
+			{long, []string{"activity", "viewers"}, long[:64-len(" serves:activity,viewers")] + " serves:activity,viewers"},
+		} {
+			got := ServingLabel(c.version, c.features...)
+			if got != c.want {
+				t.Errorf("the label of %q with %v is %q, want %q", c.version, c.features, got, c.want)
+			}
+			if len(c.features) > 0 && label(got) != got {
+				t.Errorf("the report cuts the label %q to %q", got, label(got))
+			}
+		}
+
+		d := openDatabase(t)
+		role := "lease_serving_rt"
+		d.exec(t, "DROP ROLE IF EXISTS "+role)
+		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-serving'")
+		t.Cleanup(func() { pgtest.DropRole(t, d.other, role) })
+		inTx := func(run func(tx *sql.Tx) error) {
+			t.Helper()
+			tx, err := d.other.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := run(tx); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		serving := func(feature string) (yes bool) {
+			t.Helper()
+			inTx(func(tx *sql.Tx) (err error) { yes, err = Serving(ctx, tx, feature); return err })
+			return yes
+		}
+		// openDatabase makes the schema of the ledger; a database with no table of the reports has no serving process.
+		d.exec(t, "DROP SCHEMA IF EXISTS stego_schema CASCADE")
+		if serving("activity") {
+			t.Error("a process serves activity on a database with no release reports")
+		}
+		ensure := func() { inTx(func(tx *sql.Tx) error { return EnsureReleases(ctx, tx, role) }) }
+		ensure()
+		// Functions that are there stay: the one of an open seal change is not the one of Releases.
+		d.exec(t, "COMMENT ON FUNCTION stego_schema.release_stop(text) IS 'of a seal'")
+		d.exec(t, "CREATE OR REPLACE FUNCTION stego_schema.release_stop(text) RETURNS void LANGUAGE sql AS 'SELECT'")
+		ensure()
+		var body string
+		if err := d.other.QueryRowContext(ctx, "SELECT prosrc FROM pg_proc WHERE oid = 'stego_schema.release_stop(text)'::regprocedure").Scan(&body); err != nil || body != "SELECT" {
+			t.Errorf("a second EnsureReleases changed the function to %q (%v)", body, err)
+		}
+		for _, c := range []struct {
+			version, seen     string
+			activity, viewers bool
+		}{
+			{"v1", "now()", false, false},
+			{"v1 activity", "now()", false, false},
+			{"v1 serves:viewers", "now()", false, true},
+			{"v1 serves:activity,viewers", "now()", true, true},
+			{"v1 serves:activity,viewers", "now() - interval '25 seconds'", true, true},
+			{"v1 serves:activity,viewers", "now() - interval '35 seconds'", false, false},
+			{"v1 serves:activityx", "now()", false, false},
+		} {
+			d.exec(t, "DELETE FROM stego_schema.releases")
+			d.exec(t, "INSERT INTO stego_schema.releases VALUES ('h', '001_initial', '"+c.version+"', 10000, "+c.seen+")")
+			if a, v := serving("activity"), serving("viewers"); a != c.activity || v != c.viewers {
+				t.Errorf("a report of %q at %s serves activity %v and viewers %v, want %v and %v", c.version, c.seen, a, v, c.activity, c.viewers)
+			}
+		}
+	})
+}

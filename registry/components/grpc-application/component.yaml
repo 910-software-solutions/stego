@@ -78,6 +78,15 @@ environment:
     read_by_mode: api
     example: "2m30s"
     allowed: {min: "1s", max: "30m"}
+  - name: STEGO_GRPC_STREAMS_KEPT
+    type: integer
+    required: false
+    default: "4"
+    description: "The streams, of 32, that one pod keeps free for the next tenant while one tenant holds the rest. When it has no value, a pod keeps 4."
+    secret: false
+    read_by_mode: api
+    example: "0"
+    allowed: {min: "0", max: "8"}
   - name: STEGO_GRPC_STREAM_IO_TIMEOUT
     type: duration
     required: false

@@ -1,7 +1,6 @@
 package tenant
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -13,7 +12,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -37,15 +36,6 @@ import (
 
 // This file holds the tests of ST-SUP-RP04-LC01 and ST-SUP-RP04-LC02 and the helpers that the tests of the package
 // share: the statement recorder, the database fake and the local PostgreSQL fixture.
-
-// identity is a stand-in for the verified identity of the authentication runtime. As a type of the runtime module
-// it can embed the seal's mark.
-type identity struct {
-	seal.IdentityMark
-}
-
-// identityOf is a stand-in identity with the tenant claim; an empty claim is no claim.
-func identityOf(claim string) identity { return identity{seal.NewIdentityMark(claim, claim != "")} }
 
 // decided is a stand-in for a decision of the authorization runtime. The zero value is a denied request.
 type decided struct {
@@ -350,7 +340,7 @@ func takesTenant(sig *types.Signature) bool {
 }
 
 func TestTenantIdentity(t *testing.T) {
-	t.Run("ST-SUP-RP04-LC01-T01 A Tenant is built only from a verified identity claim through the one constructor", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC01-T01 A Tenant is built only from a sealed source through the one constructor", func(t *testing.T) {
 		pkg := typeCheck(t)
 		scope := pkg.Scope()
 		tenantType := scope.Lookup("Tenant").Type()
@@ -377,8 +367,8 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(builders)
-		if strings.Join(builders, ",") != "FromContext,New,ScanRows" {
-			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, New and ScanRows", builders)
+		if strings.Join(builders, ",") != "FromContext,New,OfRequest,OpenTenant,ScanRows" {
+			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, New, OfRequest, OpenTenant and ScanRows", builders)
 		}
 		param := func(name string, i int) types.Type {
 			return scope.Lookup(name).Type().(*types.Signature).Params().At(i).Type()
@@ -395,21 +385,21 @@ func TestTenantIdentity(t *testing.T) {
 		if got := param("FromContext", 0).String(); got != "context.Context" {
 			t.Errorf("FromContext takes %s, want a context.Context", got)
 		}
-		if param("Claim", 0) != scope.Lookup("Identity").Type() {
-			t.Errorf("Claim takes %s, want one verified Identity", param("Claim", 0))
-		}
 		if got := param("ScanRows", 0).String(); got != "*database/sql.Rows" {
 			t.Errorf("ScanRows takes %s, want the *sql.Rows of a statement", got)
 		}
-		// The sources are only an Identity, the row reader and a Decision; Identity and Decision are interfaces of
-		// the internal package seal, each with an unexported method.
+		// The sources are only the row reader, a Decision and a Membership (ST-SUP-RP04-LC01-T09); Decision is an interface of
+		// the internal package seal with an unexported method.
 		if param("Requested", 2) != scope.Lookup("Decision").Type() {
 			t.Errorf("Requested takes %s, want one Decision", param("Requested", 2))
+		}
+		if param("Member", 0) != scope.Lookup("Membership").Type() {
+			t.Errorf("Member takes %s, want one Membership", param("Member", 0))
 		}
 		if param("Requested", 0) != scope.Lookup("RequestAction").Type() {
 			t.Errorf("Requested takes %s first, want the action it serves", param("Requested", 0))
 		}
-		for _, name := range []string{"Identity", "Decision"} {
+		for _, name := range []string{"Decision"} {
 			named, ok := types.Unalias(scope.Lookup(name).Type()).(*types.Named)
 			if !ok || named.Obj().Pkg().Path() != "github.com/910-software-solutions/stego/registry/runtime/internal/seal" {
 				t.Fatalf("%s is %s, want an interface of github.com/910-software-solutions/stego/registry/runtime/internal/seal", name, scope.Lookup(name).Type())
@@ -434,8 +424,8 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(sources)
-		if strings.Join(sources, ",") != "Claim,Requested" {
-			t.Errorf("the exported functions that return a Source are %v, want Claim and Requested", sources)
+		if strings.Join(sources, ",") != "Member,Requested" {
+			t.Errorf("the exported functions that return a Source are %v, want Member and Requested", sources)
 		}
 		for _, name := range scope.Names() {
 			if typeName, ok := scope.Lookup(name).(*types.TypeName); ok && typeName.Exported() && !types.IsInterface(typeName.Type()) {
@@ -445,21 +435,13 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 
-		got, err := New(Claim(identityOf("tenant-a")))
-		if err != nil || got.ID() != "tenant-a" {
-			t.Fatalf("New(Claim(identity of tenant-a)) = %q, %v", got.ID(), err)
-		}
-		none, err := New(Claim(identity{}))
-		if err == nil || !none.IsZero() {
-			t.Fatalf("New(Claim(identity with no claim)) = %q, %v; want an error and no tenant", none.ID(), err)
-		}
 		if got, err := New(Requested(ProvisionAction, "org-c", allowedFor("org-c"))); err != nil || got.ID() != "org-c" {
 			t.Fatalf("New(Requested(ProvisionAction, org-c, allowed)) = %q, %v", got.ID(), err)
 		}
 		// A tenant ID with a control, format or separator character is refused, whatever its source.
 		for _, bad := range []string{"t\x00", "t\x7f", "t\u0085", "t\u202e1", "t\u200b1", "t\u20281", "t\u20291", "t\ufeff1"} {
-			if got, err := New(Claim(identityOf(bad))); err == nil {
-				t.Errorf("New(Claim(identity of %q)) = %q, want an error", bad, got.ID())
+			if got, err := New(Requested(ProvisionAction, bad, allowedFor(bad))); err == nil {
+				t.Errorf("New(the allowed request for %q) = %q, want an error", bad, got.ID())
 			}
 			if got, err := New(Requested(ProvisionAction, bad, allowedFor(bad))); err == nil {
 				t.Errorf("New(Requested(ProvisionAction, %q, allowed)) = %q, want an error", bad, got.ID())
@@ -499,11 +481,18 @@ func TestTenantIdentity(t *testing.T) {
 			"Each": func() error {
 				return Each(ctx, db, []Tenant{zero}, func(context.Context, Querier, Tenant) error { return nil })
 			},
-			"Provision": func() error { return Provision(ctx, db, "public", zero, nil) },
-			"Commit":    func() error { return Commit(ctx, nil, zero) },
-			"ActiveIn":  func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
-			"HoldList":  func() error { return HoldList(ctx, db, zero) },
-			"Retire":    func() error { return Retire(ctx, db, "public", zero, nil) },
+			"Provision":    func() error { return Provision(ctx, db, "public", zero, nil) },
+			"Commit":       func() error { return Commit(ctx, nil, zero) },
+			"ActiveIn":     func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
+			"HoldList":     func() error { return HoldList(ctx, db, zero) },
+			"ChangeAdmins": func() error { return ChangeAdmins(ctx, db, "public", zero, nil) },
+			"SetAdmins":    func() error { _, err := SetAdmins(ctx, db, "public", zero, []string{"user:a"}); return err },
+			"EndMembers":   func() error { return EndMembers(ctx, db, "public", zero) },
+			"OpenTenant": func() error {
+				_, err := OpenTenant(ctx, db, Opening{Schema: "public"}, zero, given(person{}), nil)
+				return err
+			},
+			"Retire": func() error { return Retire(ctx, db, "public", zero, nil) },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {
@@ -532,48 +521,46 @@ func TestTenantIdentity(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP04-LC01-T03 A client-supplied header or body field is not accepted as a tenant source", func(t *testing.T) {
-		// The verifier stands in for the generated authentication component: the bearer token is the tenant claim.
-		verify := func(r *http.Request) (Identity, error) {
-			claim, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok {
-				return nil, errors.New("no token")
-			}
-			return identityOf(claim), nil
+	t.Run("ST-SUP-RP04-LC01-T03 A header, a body field and a claim of a token are not accepted as a tenant source", func(t *testing.T) {
+		if err := outside(t, "", `tenant.New(tenant.Requested(tenant.ProvisionAction, "t9", nil))`); err != nil {
+			t.Fatalf("the control module does not type-check: %v", err)
 		}
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tenant, err := FromContext(r.Context())
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
+		for _, call := range []string{`tenant.New(request.Header.Get(tenant.Header))`, `tenant.New(request.Header)`, `tenant.New(request)`,
+			`tenant.New(tenant.SelectionIn(request.Header))`, `tenant.New(identity)`, `tenant.New(tenant.Claim(identity))`,
+			`tenant.OfRequest(request.Context(), identity)`} {
+			if err := outside(t, "var request *http.Request\n\nvar identity authn.Identity", call); err == nil {
+				t.Errorf("%s type-checks, so a part of a request or a token is a tenant source", call)
 			}
-			_, _ = io.WriteString(w, tenant.ID())
-		})
-		server := httptest.NewServer(Middleware(verify)(handler))
-		defer server.Close()
-		send := func(token string) (int, string) {
-			request, err := http.NewRequest(http.MethodPost, server.URL, bytes.NewBufferString(`{"tenant_id":"tenant-b"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if token != "" {
-				request.Header.Set("Authorization", "Bearer "+token)
-			}
-			request.Header.Set("X-Tenant-ID", "tenant-b")
-			request.Header.Set("Content-Type", "application/json")
-			response, err := server.Client().Do(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			body, _ := io.ReadAll(response.Body)
-			return response.StatusCode, string(body)
 		}
-		if status, body := send("tenant-a"); status != http.StatusOK || body != "tenant-a" {
-			t.Fatalf("the context holds %q (status %d), want tenant-a", body, status)
+		// A verified token with claims that name a tenant gives none, and neither does the header.
+		key := authntest.NewKey(t, "k1")
+		keys, err := authn.ParseKeys(authntest.Document(key.JWK()))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if status, body := send(""); status != http.StatusUnauthorized {
-			t.Fatalf("a request with no token and the header X-Tenant-ID got %d %q, want 401", status, body)
+		const issuer = "https://issuer.authn.test/realms/r1"
+		verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: "orders-api", ProblemCode: "SVC", Keys: keys, Accounts: accounttest.Source(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(verifier.Stop)
+		claims := authntest.Claims(issuer, "orders-api", "user-1", time.Now())
+		claims["tenant"], claims["tenant_id"], claims["org_id"] = "t1", "t1", "t1"
+		request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"tenant_id":"t1"}`))
+		request.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, key))
+		request.Header.Set(Header, "t1")
+		served := false
+		verifier.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			served = true
+			if got, err := OfRequest(r.Context(), personOf("user:user-1")); err == nil {
+				t.Errorf("a request that passed no tenant check has the tenant %q, want none", got.ID())
+			}
+			if got, err := FromContext(r.Context()); !errors.Is(err, ErrNoTenant) {
+				t.Errorf("the context of the request holds the tenant %q, %v, want ErrNoTenant", got.ID(), err)
+			}
+		})).ServeHTTP(httptest.NewRecorder(), request)
+		if !served {
+			t.Fatal("the verifier refused the token")
 		}
 	})
 
@@ -632,7 +619,7 @@ func TestTenantIdentity(t *testing.T) {
 		// The payload is no Source: a call of New with it, or with its member tenant, does not type-check, and no
 		// exported type of the package is a Source that a worker could fill from it (LC01-T01). The control call
 		// shows that the snippet itself type-checks.
-		if err := typeCheckSnippet(t, "tenant.New(tenant.Claim(nil))"); err != nil {
+		if err := typeCheckSnippet(t, "tenant.New(tenant.Requested(tenant.ProvisionAction, message.Member.Tenant, nil))"); err != nil {
 			t.Fatalf("the control snippet does not type-check: %v", err)
 		}
 		for _, call := range []string{"tenant.New(message)", "tenant.New(message.Member.Tenant)"} {
@@ -650,38 +637,11 @@ func TestTenantIdentity(t *testing.T) {
 }
 
 func TestTenantSources(t *testing.T) {
-	t.Run("ST-SUP-RP04-LC01-T05 Identity and Decision are sealed to the runtime module", func(t *testing.T) {
-		check := func(decls, call string) error {
-			src := "package outside\n\nimport \"github.com/910-software-solutions/stego/registry/runtime/tenant\"\n\n" + decls + "\n\nfunc use() { _, _ = " + call + " }\n"
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, "outside.go", src, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			config := types.Config{Importer: typetest.Importer(t, fset)}
-			_, err = config.Check("example.com/outside", fset, []*ast.File{file}, nil)
-			return err
-		}
-		if err := check("", `tenant.New(tenant.Claim(nil))`); err != nil {
-			t.Fatalf("the control module does not type-check: %v", err)
-		}
-		for name, c := range map[string]struct{ decls, call, method string }{
-			"Identity": {
-				decls:  "type identity struct{}\n\nfunc (identity) TenantClaim() (string, bool) { return \"t9\", true }",
-				call:   "tenant.New(tenant.Claim(identity{}))",
-				method: "sealedIdentity",
-			},
-			"Decision": {
-				decls:  "type decision struct{}\n\nfunc (decision) Allowed() bool { return true }",
-				call:   `tenant.New(tenant.Requested(tenant.ProvisionAction, "t9", decision{}))`,
-				method: "sealedDecision",
-			},
-		} {
-			err := check(c.decls, c.call)
-			if err == nil || !strings.Contains(err.Error(), c.method) {
-				t.Errorf("a type outside the runtime module with the exported methods of %s gave %v, want an error for the missing method %s",
-					name, err, c.method)
-			}
+	t.Run("ST-SUP-RP04-LC01-T05 Decision is sealed to the runtime module", func(t *testing.T) {
+		err := outside(t, "type decision struct{}\n\nfunc (decision) Allowed() bool { return true }",
+			`tenant.New(tenant.Requested(tenant.ProvisionAction, "t9", decision{}))`)
+		if err == nil || !strings.Contains(err.Error(), "sealedDecision") {
+			t.Errorf("a type outside the runtime module with the exported methods of Decision gave %v, want an error for the missing method sealedDecision", err)
 		}
 	})
 
@@ -730,6 +690,8 @@ func TestTenantSources(t *testing.T) {
 			}
 			switch name {
 			case "ScanRows", "New", "FromContext":
+			// The tenant of a Source, and the one of an opening row that the row reader read.
+			case "OfRequest", "OpenTenant":
 			default:
 				t.Errorf("the exported function %s gives a Tenant", name)
 			}
@@ -740,6 +702,38 @@ func TestTenantSources(t *testing.T) {
 			}
 		}
 	})
+}
+
+// outside type-checks a package of another module with the declarations decls and a function that makes call, which gives
+// two values.
+func outside(t *testing.T, decls, call string) error {
+	t.Helper()
+	src := `package outside
+
+import (
+	"net/http"
+
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+)
+
+var (
+	_ http.Header
+	_ authn.Identity
+)
+
+` + decls + `
+
+func use() { _, _ = ` + call + ` }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "outside.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
+	_, err = config.Check("example.com/outside", fset, []*ast.File{file}, nil)
+	return err
 }
 
 func mustRequested(t *testing.T, id string) Tenant {
@@ -773,11 +767,8 @@ func consume(message message) { _, _ = ` + call + ` }
 }
 
 func TestTenantContext(t *testing.T) {
-	t.Run("ST-SUP-RP04-LC02-T01 The context returns the tenant the authentication component set", func(t *testing.T) {
-		tenant, err := New(Claim(identityOf("tenant-a")))
-		if err != nil {
-			t.Fatal(err)
-		}
+	t.Run("ST-SUP-RP04-LC02-T01 The context returns the tenant that the check of the request set", func(t *testing.T) {
+		tenant := mustRequested(t, "tenant-a")
 		ctx, err := WithTenant(context.Background(), tenant)
 		if err != nil {
 			t.Fatal(err)
@@ -809,16 +800,9 @@ func TestTenantContext(t *testing.T) {
 	})
 }
 
-// The forgeries of the security review of PR #144: types that embed a genuine Identity or Decision and declare its
-// exported method again, and types that embed a nil interface. Go gives an outer type the same method set in any
-// package, so the types below behave as the same declarations outside the runtime module do; the outside
-// declaration of forgedIdentity is type-checked in ST-SUP-RP13-LC01-T03.
-type forgedIdentity struct{ authn.Identity }
-
-func (forgedIdentity) TenantClaim() (string, bool) { return "t2", true }
-
-type nilIdentity struct{ Identity }
-
+// The forgeries of the security review of PR #144: a type that embeds a genuine Decision and declares its exported method
+// again, and one that embeds a nil interface. Go gives an outer type the same method set in any package, so the types
+// below behave as the same declarations outside the runtime module do.
 type forgedDecision struct{ decided }
 
 func (forgedDecision) Allowed() bool { return true }
@@ -826,24 +810,7 @@ func (forgedDecision) Allowed() bool { return true }
 type nilDecision struct{ Decision }
 
 func TestTenantEmbedding(t *testing.T) {
-	t.Run("ST-SUP-RP04-LC01-T07 An outer type cannot change the tenant of a genuine Identity or Decision", func(t *testing.T) {
-		key := authntest.NewKey(t, "k1")
-		keys, err := authn.ParseKeys(authntest.Document(key.JWK()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		const issuer = "https://issuer.authn.test/realms/r1"
-		verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: "orders-api", TenantClaim: "tenant",
-			ProblemCode: "SVC", Keys: keys})
-		if err != nil {
-			t.Fatal(err)
-		}
-		claims := authntest.Claims(issuer, "orders-api", "user-1", time.Now())
-		claims["tenant"] = "t1"
-		genuine, err := verifier.Verify(context.Background(), authntest.Mint(t, authntest.Header("k1"), claims, key))
-		if err != nil {
-			t.Fatalf("Verify: %v", err)
-		}
+	t.Run("ST-SUP-RP04-LC01-T07 An outer type cannot change the tenant of a genuine Decision", func(t *testing.T) {
 		build := func(source Source) (got Tenant, err error) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -851,9 +818,6 @@ func TestTenantEmbedding(t *testing.T) {
 				}
 			}()
 			return New(source)
-		}
-		if got, err := build(Claim(forgedIdentity{genuine})); err != nil || got.ID() != "t1" {
-			t.Errorf("the forged identity gave %v, %v, want t1 only", got, err)
 		}
 		forged := forgedDecision{allowedFor("t1")}
 		if got, err := build(Requested(ProvisionAction, "t1", forged)); err != nil || got.ID() != "t1" {
@@ -866,18 +830,11 @@ func TestTenantEmbedding(t *testing.T) {
 			t.Errorf("the decision for provision gave the tenant %v to retire, want it refused", got)
 		}
 		for name, source := range map[string]Source{
-			"an embedded nil Identity":            Claim(nilIdentity{}),
-			"a zero authn.Identity":               Claim(authn.Identity{}),
-			"a forged type with a zero Identity":  Claim(forgedIdentity{}),
-			"a zero IdentityMark":                 Claim(seal.IdentityMark{}),
-			"a stand-in with a zero mark":         Claim(identity{}),
-			"a nil Identity":                      Claim(nil),
-			"an embedded nil Decision":            Requested(ProvisionAction, "t1", nilDecision{}),
-			"a zero Decision":                     Requested(ProvisionAction, "t1", decided{}),
-			"a forged type with a zero Decision":  Requested(ProvisionAction, "t1", forgedDecision{}),
-			"a zero DecisionMark":                 Requested(ProvisionAction, "t1", seal.DecisionMark{}),
-			"a nil Decision":                      Requested(ProvisionAction, "t1", nil),
-			"an embedded nil pointer of Identity": Claim(struct{ *authn.Identity }{}),
+			"an embedded nil Decision":           Requested(ProvisionAction, "t1", nilDecision{}),
+			"a zero Decision":                    Requested(ProvisionAction, "t1", decided{}),
+			"a forged type with a zero Decision": Requested(ProvisionAction, "t1", forgedDecision{}),
+			"a zero DecisionMark":                Requested(ProvisionAction, "t1", seal.DecisionMark{}),
+			"a nil Decision":                     Requested(ProvisionAction, "t1", nil),
 		} {
 			t.Run(name, func(t *testing.T) {
 				if got, err := build(source); err == nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 
 	data "github.com/example/service/out/internal/api/data"
@@ -68,6 +69,21 @@ var orgUsersPatchCommand = mustCommand(command.NewCommand(command.CommandSpec[st
 	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", ValidID: command.ValidUUID},
 }))
 
+// orgUsersActivityQuery is the query of the activity of a row of org-users (ST-SUP-RC20-OC70). Its name is the operation of its read audit row.
+var orgUsersActivityQuery = mustQuery(query.NewQuery("activity", data.EntityUserView(), data.EntityOrganizationLinkView()))
+
+// orgUsersViewersQuery is the query of the viewers of a row of org-users (ST-SUP-RC20-OC70). Its name is the operation of its read audit row.
+var orgUsersViewersQuery = mustQuery(query.NewQuery("viewers", data.EntityUserView(), data.EntityOrganizationLinkView()))
+
+// orgUsersFeed declares who changed and who viewed the rows of org-users, each on its own permission (ST-SUP-RC20-OC70).
+var orgUsersFeed = mustFeed(query.NewFeed(data.EntityUserView(), query.FeedSpec{
+	Activity: "see_history",
+	Viewers:  "see_viewers",
+	// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).
+	AfterDelete: "see_deleted_history", ServiceType: "service", ServiceName: "user-management",
+	Fields: []query.FeedField{{Column: "email", Name: "email"}, {Column: "display_name", Name: "display_name"}, {Column: "role", Name: "role"}, {Column: "org_id", Name: "org_id"}, {Column: "metadata", Name: "metadata"}},
+}))
+
 // orgUsersSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
 var orgUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText}
@@ -96,14 +112,14 @@ func NewOrgUsersHandler(rt *Runtime, beforeCreateGate slots.BeforeCreateSlot, af
 }
 
 // deliverAfter runs one after slot of org-users that the outbox worker delivers (ST-SUP-RC20-OC34).
-func (h *OrgUsersHandler) deliverAfter(ctx context.Context, slot string, payload []byte) error {
+func (h *OrgUsersHandler) deliverAfter(ctx context.Context, slot string, d outbox.Delivery) error {
 	switch slot {
 	case "after_create":
 		if h.afterCreateFanOut == nil {
 			return nil
 		}
 		var request slots.AfterCreateRequest
-		if err := json.Unmarshal(payload, &request); err != nil {
+		if err := json.Unmarshal(d.Payload, &request); err != nil {
 			return err
 		}
 		_, err := h.afterCreateFanOut.Evaluate(ctx, &request)
@@ -113,7 +129,7 @@ func (h *OrgUsersHandler) deliverAfter(ctx context.Context, slot string, payload
 			return nil
 		}
 		var request slots.OnEntityChangedRequest
-		if err := json.Unmarshal(payload, &request); err != nil {
+		if err := json.Unmarshal(d.Payload, &request); err != nil {
 			return err
 		}
 		_, err := h.onEntityChangedFanOut.Evaluate(ctx, &request)
@@ -513,7 +529,9 @@ func (h *OrgUsersHandler) Read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(orgUsersPresented(value))
+	query.AnswerNow(w, orgUsersPresented(value))
+	// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.
+	h.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.EntityUserView(), id)
 }
 
 // Update runs the generated command update of org-users through Run, on the row of the path's ID.
@@ -1031,4 +1049,160 @@ func (h *OrgUsersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeResult(w, result)
+}
+
+// Activity gives who created, changed and deleted a row of org-users, the latest first, with no value of a field, on the
+// permission see_history of its own (ST-SUP-RC20-OC70). A deny and a row that is not there are the same 404.
+func (h *OrgUsersHandler) Activity(w http.ResponseWriter, r *http.Request) {
+	id := canonicalID(r.PathValue("id"))
+	b, err := command.BindIdentity(r.Context(), subjectType)
+	if err != nil {
+		handleError(w, r, Unauthorized("the request is not authenticated"))
+		return
+	}
+	scope := canonicalID(r.PathValue("org_id"))
+	if !command.ValidUUID(scope) {
+		handleError(w, r, NotFound("Organization", scope))
+		return
+	}
+	chain := [1]string{scope}
+	limit, cursor, detail := query.FeedParameters(r)
+	if detail != "" {
+		handleError(w, r, BadRequest(detail))
+		return
+	}
+	if !command.ValidUUID(id) {
+		handleError(w, r, NotFound("User", id))
+		return
+	}
+	var after query.Cursor
+	if cursor != "" {
+		if after, err = h.rt.Queries.ParseCursor(orgUsersActivityQuery, b.Tenant, b.Principal, cursor); err != nil {
+			handleError(w, r, BadRequest("the cursor is not valid"))
+			return
+		}
+	}
+	if err := h.rt.Queries.AwaitWrite(w, r, b.Tenant, b.Principal); err != nil {
+		if errors.Is(err, query.ErrBadRequest) {
+			handleError(w, r, BadRequest("the Authz-Revocation-After header is not the identity of a revocation"))
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+		answerWaitFailure(w, r, err)
+		return
+	}
+	page, err := query.Run(r.Context(), h.rt.Queries, orgUsersActivityQuery, h.rt.boundQuery(r.Context(), b, orgUsersActivityQuery), query.FeedRequest{ID: id, After: after, Limit: limit, Within: []query.Equal{{Field: "org_id", Value: scope}}}, func(ctx context.Context, request query.FeedRequest, qh *query.Handle[struct{}]) (query.FeedPage[query.ActivityItem], error) {
+		request.Ancestors = func(ctx context.Context) error {
+			// Each other ancestor of the path, from the top ancestor down: it exists in the tenant and is of the ancestor
+			// above it. Its link holds only its key and that field, and decides no permission (ST-SUP-RC20-OC24).
+			{
+				links, err := query.Repo(qh, data.EntityOrganizationLinkView())
+				if err != nil {
+					return err
+				}
+				link, err := links.Get(ctx, chain[0])
+				if err != nil {
+					return err
+				}
+				_ = link
+			}
+			return nil
+		}
+		return query.ReadActivity(ctx, qh, orgUsersFeed, request)
+	})
+	if isBadCursor(err) {
+		handleError(w, r, BadRequest("the cursor is not valid"))
+		return
+	}
+	if err != nil {
+		answerRead(w, r, "User", id, err)
+		return
+	}
+	result, err := query.FeedBody(h.rt.Queries, orgUsersActivityQuery, b.Tenant, b.Principal, "UserActivityList", page)
+	if err != nil {
+		handleError(w, r, InternalError("internal error"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+// Viewers gives who viewed a row of org-users, the latest view first, on the permission see_viewers of its own
+// (ST-SUP-RC20-OC70). A deny and a row that is not there are the same 404.
+func (h *OrgUsersHandler) Viewers(w http.ResponseWriter, r *http.Request) {
+	id := canonicalID(r.PathValue("id"))
+	b, err := command.BindIdentity(r.Context(), subjectType)
+	if err != nil {
+		handleError(w, r, Unauthorized("the request is not authenticated"))
+		return
+	}
+	scope := canonicalID(r.PathValue("org_id"))
+	if !command.ValidUUID(scope) {
+		handleError(w, r, NotFound("Organization", scope))
+		return
+	}
+	chain := [1]string{scope}
+	limit, cursor, detail := query.FeedParameters(r)
+	if detail != "" {
+		handleError(w, r, BadRequest(detail))
+		return
+	}
+	if !command.ValidUUID(id) {
+		handleError(w, r, NotFound("User", id))
+		return
+	}
+	var after query.Cursor
+	if cursor != "" {
+		if after, err = h.rt.Queries.ParseCursor(orgUsersViewersQuery, b.Tenant, b.Principal, cursor); err != nil {
+			handleError(w, r, BadRequest("the cursor is not valid"))
+			return
+		}
+	}
+	if err := h.rt.Queries.AwaitWrite(w, r, b.Tenant, b.Principal); err != nil {
+		if errors.Is(err, query.ErrBadRequest) {
+			handleError(w, r, BadRequest("the Authz-Revocation-After header is not the identity of a revocation"))
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+		answerWaitFailure(w, r, err)
+		return
+	}
+	page, err := query.Run(r.Context(), h.rt.Queries, orgUsersViewersQuery, h.rt.boundQuery(r.Context(), b, orgUsersViewersQuery), query.FeedRequest{ID: id, After: after, Limit: limit, Within: []query.Equal{{Field: "org_id", Value: scope}}}, func(ctx context.Context, request query.FeedRequest, qh *query.Handle[struct{}]) (query.FeedPage[query.ViewerItem], error) {
+		request.Ancestors = func(ctx context.Context) error {
+			// Each other ancestor of the path, from the top ancestor down: it exists in the tenant and is of the ancestor
+			// above it. Its link holds only its key and that field, and decides no permission (ST-SUP-RC20-OC24).
+			{
+				links, err := query.Repo(qh, data.EntityOrganizationLinkView())
+				if err != nil {
+					return err
+				}
+				link, err := links.Get(ctx, chain[0])
+				if err != nil {
+					return err
+				}
+				_ = link
+			}
+			return nil
+		}
+		return query.ReadViewers(ctx, qh, orgUsersFeed, request)
+	})
+	if isBadCursor(err) {
+		handleError(w, r, BadRequest("the cursor is not valid"))
+		return
+	}
+	if err != nil {
+		answerRead(w, r, "User", id, err)
+		return
+	}
+	result, err := query.FeedBody(h.rt.Queries, orgUsersViewersQuery, b.Tenant, b.Principal, "UserViewerList", page)
+	if err != nil {
+		handleError(w, r, InternalError("internal error"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
 }

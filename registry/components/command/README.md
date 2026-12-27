@@ -16,7 +16,7 @@ declaration. For each declared command it generates:
   the one fill of the command through Run, and the binding of each command to
   its fill folder.
 
-The handlers verify the identity, take the tenant from the verified claim,
+The handlers verify the identity, take the tenant that the tenant check proved,
 require the Idempotency-Key header, put the header `Idempotency-Kept: 1` on
 each answer to a request with a key (ST-SUP-RC32-OC27), and answer a deny with 403, a declared
 refusal with its status and code, a conflict with 409 and the code conflict

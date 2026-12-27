@@ -67,6 +67,15 @@ go, because its contract step deletes them for good. See
 Each fault names the entity, the field, the rule and the schema change and
 phase to declare. See [schema changes](schema-changes.md).
 
+## What the check warns of
+
+A field that is public in the base and `pii` or `secret` in the head gets a
+warning. It names the field, and each store that can still hold an old value
+of it, with the retention of each. The warning changes no exit status. With
+`--json` it is in the member `warnings`. `stego plan --base <ref>` and
+`stego apply --base <ref>` print it too. See [Make a public field
+personal](schema-changes.md#make-a-public-field-personal).
+
 `stego apply --base <ref>` and `stego plan --base <ref>` run the same check
 before they plan, and write nothing when it refuses. Their flag `--strict`
 does not change the check: it also refuses a secret source of an environment
@@ -93,6 +102,13 @@ cause, such as a `fill.yaml` that does not parse, it exits 2 with the cause
 class `fill` or `declaration`, and never says `No fault`. The error text
 stays out of its output; run `stego validate` to see the cause.
 The exit code is 0 with no fault, 1 with a fault, and 2 for a usage error, a ref that it cannot read, or a check of validate that it cannot run for a cause other than the registry.
+
+compat also warns on standard error when the head can refuse a request that
+the base serves: the mode of `rate_limits` changes from `report` or `none` to
+`enforce`, or a limit of the service or of a route is lower than at the base.
+It is no fault and does not change the exit code. Tell the clients before you
+deploy it; see [limit requests](commands-queries-workers.md#limit-requests).
+compat does not read `STEGO_RATE_LIMITS`, which a deployment can set.
 
 The check reads the record of the base, not the out folder. `stego apply`
 writes a missing generated file again with no flag, and refuses only a

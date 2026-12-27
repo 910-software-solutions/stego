@@ -33,7 +33,7 @@ const generatingDeclaration = `kind: service
 name: generating
 archetype: rest-crud
 language: go
-tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 overrides:
@@ -555,7 +555,7 @@ func TestStrictPlanRefusesPendingChanges(t *testing.T) {
 
 // runtimeHeader is what onRuntimePath adds after the language of the declaration, each line only when the
 // declaration has no such key.
-const runtimeHeader = `tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+const runtimeHeader = `tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 `
@@ -647,7 +647,7 @@ func onRuntimePath(declaration string) string {
 // permissions view and edit.
 func runtimeSchema(declaration string) string {
 	// The service-level resource of the tenant provisioning of runtimeHeader (ST-DECL-INV78).
-	schema := "definition user {}\n\ndefinition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
+	schema := "definition user {}\n\ndefinition service {\n\trelation operator: user\n\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
 	// The operators who resolve a parked outbox message, which a declaration with durable-events needs
 	// (ST-SUP-RC29-OC20).
 	schema += "\ndefinition outbox_destination {\n\trelation operator: user\n\tpermission resolve = operator\n}\n"

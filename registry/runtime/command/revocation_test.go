@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -33,6 +34,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // deliveredPort is a relationships port of the relay that records the resources of the tuples it wrote, and a
@@ -161,7 +163,7 @@ func newRevocationEnvClock(t *testing.T, waitCap time.Duration, waiters, tenantW
 		t.Fatal(err)
 	}
 	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-		Keys: set, TenantClaim: "tenant"})
+		Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,12 +171,11 @@ func newRevocationEnvClock(t *testing.T, waitCap time.Duration, waiters, tenantW
 	for _, who := range []string{"u-7@t1", "u-8@t1", "u-7@t2"} {
 		subject, tenantID, _ := strings.Cut(who, "@")
 		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
-		claims["tenant"] = tenantID
 		ctx, err := verifier.Authenticate(context.Background(), "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, key))
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.identity[who] = ctx
+		r.identity[who] = tenanttest.Verified(t, ctx, "user", tenantID)
 	}
 	return r
 }
@@ -1108,13 +1109,9 @@ func TestProvisionWaitLimit(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC41-T02 One principal holds at most MaxProvisionWaits Provision waits over all the tenants it provisions", func(t *testing.T) {
 		clock := newWaitClock(t)
 		r := newRevocationEnvClock(t, 10*time.Second, 0, 0, clock)
-		migration, err := tenant.Migration("public", r.roles[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.exec(migration)
-		h, err := ServeTenant(r.rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision",
-			Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{"https://issuer.example"}})
+		spec := r.provisioning(t)
+		spec.Action, spec.Permission = tenant.ProvisionAction, "provision"
+		h, err := ServeTenant(r.rt, spec)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1163,13 +1160,9 @@ func TestProvisionWaitLimit(t *testing.T) {
 func TestProvisionRevocation(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC41-T01 Provision answers the revocation of its grants pending, waits for it with Prefer, and a replay does not wait", func(t *testing.T) {
 		provision := func(r *revocationEnv) func(key, body, prefer string) *httptest.ResponseRecorder {
-			migration, err := tenant.Migration("public", r.roles[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.exec(migration)
-			h, err := ServeTenant(r.rt, TenantSpec{Action: tenant.ProvisionAction, ResourceType: "service", Permission: "provision",
-				Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{"https://issuer.example"}})
+			spec := r.provisioning(t)
+			spec.Action, spec.Permission = tenant.ProvisionAction, "provision"
+			h, err := ServeTenant(r.rt, spec)
 			if err != nil {
 				t.Fatal(err)
 			}

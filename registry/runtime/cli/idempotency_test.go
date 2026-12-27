@@ -30,6 +30,8 @@ type keyFixture struct {
 	// kept makes each answer to a POST or a PATCH with a key carry Idempotency-Kept: 1, as a service of this release
 	// that keeps the key does (ST-SUP-RC04-OC34).
 	kept bool
+	// limit answers a request itself, as a rate limit of the service does, and then tells true. Nil answers none.
+	limit func(http.ResponseWriter, *http.Request) bool
 }
 
 // keep sets whether each answer to a write with a key carries Idempotency-Kept: 1.
@@ -57,6 +59,12 @@ func keySetup(t *testing.T, app Application) *keyFixture {
 	t.Setenv("TEST_CLI_CONFIG", filepath.Join(f.directory, "config.json"))
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if f.limit != nil && f.limit(w, r) {
+			f.mu.Lock()
+			f.requests = append(f.requests, keyRequest{r.Method, r.URL.Path, strings.Join(r.Header.Values("Idempotency-Key"), ","), string(body)})
+			f.mu.Unlock()
+			return
+		}
 		if r.Method == "GET" && r.URL.RawQuery != "" {
 			// The apply lookup finds no resource.
 			w.Header().Set("Content-Type", "application/json")
@@ -103,8 +111,8 @@ func keySetup(t *testing.T, app Application) *keyFixture {
 			return
 		}
 		name := "first"
-		if strings.Contains(string(body), "second") {
-			name = "second"
+		if _, rest, ok := strings.Cut(string(body), `"name":"`); ok {
+			name, _, _ = strings.Cut(rest, `"`)
 		}
 		id := "one"
 		if r.Method != "POST" {

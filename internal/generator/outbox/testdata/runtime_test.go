@@ -214,7 +214,7 @@ func formerMigration(t *testing.T) string {
 }
 
 // runtimeColumns are columns of the runtime queue table that the former table does not have.
-var runtimeColumns = []string{"tenant_id", "state", "conflicts", "outgoing_key", "parked_from", "must_land", "idempotent"}
+var runtimeColumns = []string{"tenant_id", "state", "conflicts", "outgoing_key", "parked_from", "must_land", "idempotent", "private"}
 
 // queueShape fails the test unless stego_outbox.messages is the runtime queue table, with its policies and its
 // relay functions.
@@ -232,8 +232,8 @@ func (e *env) queueShape(t *testing.T) {
 	}
 	if got := e.value(`SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p
 		JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner
-		WHERE n.nspname = 'stego_outbox' AND r.rolname = $1 AND p.prosecdef`, e.relayRole); got != "blocked,claim,claim_destination,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
-		t.Fatalf("the relay functions of stego_outbox are %s, want the twelve functions of the runtime migration (two overloads of move)", got)
+		WHERE n.nspname = 'stego_outbox' AND r.rolname = $1 AND p.prosecdef`, e.relayRole); got != "blocked,claim,claim_destination,empty_private,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
+		t.Fatalf("the relay functions of stego_outbox are %s, want the thirteen functions of the runtime migration (two overloads of move)", got)
 	}
 }
 

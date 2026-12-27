@@ -31,6 +31,7 @@ const maxMessageDepth = 8
 // query routes, as Generate writes it in openapi.json. The compiler gives it to the client components that name no
 // document of their own (ST-SUP-RC06-OC09, ST-SUP-RC04-OC32).
 func (g *Generator) OpenAPIDocument(ctx gen.Context) ([]byte, error) {
+	ctx.Entities = fileValues(ctx.Entities)
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, err
 	}
@@ -63,7 +64,11 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if len(routes) == 0 {
 		return nil, nil
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, nil, nil, routes)
+	limited, err := rateLimited(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, limited, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +87,11 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, idempotencyKeys(ctx), ctx.PrefixIndexed, routes)
+	limited, err := rateLimited(ctx, collectionMap)
+	if err != nil {
+		return gen.File{}, err
+	}
+	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, limited, routes)
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,
@@ -112,6 +121,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			return nil, err
 		}
 	}
+	referred := referredEntities(ctx.Entities)
 	for _, c := range ctx.Commands {
 		verb, routePath, ok := strings.Cut(c.Route, " ")
 		if !ok || verb != "POST" {
@@ -153,7 +163,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			Command:     true,
 			Parameters: append(stringPathParams(params), openAPIParam{Name: "Idempotency-Key", In: "header", Required: true,
 				Description: "A structured string that holds a key, such as a quoted UUID; a second request with the same key gets the stored answer", Schema: openAPISchema{Type: "string"}}),
-			RequestBody: &openAPIRequestBody{Required: true, Content: jsonContent(body)},
+			RequestBody: commandBody(c.Command, body),
 			Responses: map[string]openAPIResponse{
 				status: {Description: "The response of the command", Content: jsonContent(responseSchema(response))},
 				"400":  {Description: keyRefusals(ctx.ErrorTypeBase)},
@@ -165,8 +175,12 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		}
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
+		if slices.ContainsFunc(c.Writes, func(entity string) bool { return referred[entity] }) {
+			op.Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription}
+		}
 		refusals(op.Responses, c.Refusals)
-		op = withKeptHeader(op)
+		commandFileResponses(c.Command, op.Responses)
+		op = erasable(withKeptHeader(op), ctx.Entities, slices.Concat(c.Writes, c.Reads), ctx.ErrorTypeBase)
 		if err := add(ctx.BasePath+routePath, "post", op); err != nil {
 			return nil, err
 		}
@@ -456,12 +470,15 @@ func keyRefusals(base string) string {
 // parts name, transitively, and every security scheme. The load of the full document at each start took seconds on
 // one CPU for a large service, nearly all of it in the decoding of the responses and of the operations that the
 // middleware passes.
-func validationDocument(spec []byte) ([]byte, error) {
+func validationDocument(spec []byte, kinds ...[]string) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(spec, &doc); err != nil {
 		return nil, fmt.Errorf("reading openapi.json: %w", err)
 	}
 	paths, _ := doc["paths"].(map[string]any)
+	documented, _ := doc["components"].(map[string]any)
+	schemas, _ := documented["schemas"].(map[string]any)
+	takeOldKinds(paths, schemas, kinds)
 	stub := func() map[string]any {
 		return map[string]any{"default": map[string]any{"description": "not read by the validation middleware"}}
 	}
@@ -476,13 +493,15 @@ func validationDocument(spec []byte) ([]byte, error) {
 				continue
 			}
 			kept := map[string]any{"responses": stub()}
-			if marker, ok := op[commandMarker]; ok {
-				kept[commandMarker] = marker
+			for _, name := range []string{commandMarker, uploadMarker} {
+				if marker, ok := op[name]; ok {
+					kept[name] = marker
+				}
 			}
 			if parameters := validationParameters(op["parameters"]); len(parameters) > 0 {
 				kept["parameters"] = parameters
 			}
-			if _, body := op["requestBody"]; body && op[commandMarker] != true && (method == "post" || method == "put" || method == "patch") {
+			if _, body := op["requestBody"]; body && op[commandMarker] != true && op[uploadMarker] != true && (method == "post" || method == "put" || method == "patch") {
 				kept["requestBody"] = op["requestBody"]
 			}
 			item[method] = kept
@@ -512,7 +531,6 @@ func validationDocument(spec []byte) ([]byte, error) {
 		}
 	}
 	visit(doc["paths"])
-	schemas, _ := components["schemas"].(map[string]any)
 	for _, schema := range schemas {
 		oneNameIsEnough(schema)
 	}
@@ -541,21 +559,19 @@ func validationDocument(spec []byte) ([]byte, error) {
 	return document, nil
 }
 
-// oneNameIsEnough takes out of the required members of a schema each one that has an old name: a request may give the
-// value under the old name only. The handler checks that a request gives one of the names (ST-SUP-RC20-OC73).
+// oneNameIsEnough takes out of a schema the parts that ask for one of the names of a field: the handler checks them, and
+// its problem names the field (runtimeHandlerWriter.checkNames).
 func oneNameIsEnough(value any) {
 	schema, _ := value.(map[string]any)
-	properties, _ := schema["properties"].(map[string]any)
-	required, _ := schema["required"].([]any)
-	for _, property := range properties {
-		if property, ok := property.(map[string]any); ok && property["x-stego-old-name-of"] != nil {
-			required = slices.DeleteFunc(required, func(name any) bool { return name == property["x-stego-old-name-of"] })
-		}
-	}
-	if len(required) == 0 {
-		delete(schema, "required")
+	parts, _ := schema["allOf"].([]any)
+	parts = slices.DeleteFunc(parts, func(part any) bool {
+		only, _ := part.(map[string]any)
+		return len(only) == 1 && only["anyOf"] != nil
+	})
+	if len(parts) == 0 {
+		delete(schema, "allOf")
 	} else {
-		schema["required"] = required
+		schema["allOf"] = parts
 	}
 }
 
@@ -596,4 +612,35 @@ func validationParameters(value any) []any {
 		}
 	}
 	return kept
+}
+
+// referenceFullCode is the problem code of a write over the at_most of a reference (command.CodeReferenceFull).
+const referenceFullCode = "reference.full"
+
+// limitReferences tells, in the 409 response of the named writes of an entity with a limited reference, the code of a
+// row that the referenced row has no place for (ST-DECL-INV127).
+func limitReferences(ops map[string]openAPIOperation, entity types.Entity, methods ...string) {
+	var limits []string
+	for _, f := range entity.Fields {
+		if most := entity.References[f.Name].Most(); most > 0 {
+			limits = append(limits, fmt.Sprintf("%s names a row that has %d rows of %s, which is the most", f.Name, most, entity.Name))
+		}
+	}
+	if len(limits) == 0 {
+		return
+	}
+	text := "With the problem code " + referenceFullCode + ": " + strings.Join(limits, "; or ")
+	for _, method := range methods {
+		op, ok := ops[method]
+		if !ok {
+			continue
+		}
+		conflict := op.Responses["409"]
+		if conflict.Description == "" {
+			conflict.Description = "Conflict. " + text
+		} else {
+			conflict.Description += ". " + text
+		}
+		op.Responses["409"] = conflict
+	}
 }

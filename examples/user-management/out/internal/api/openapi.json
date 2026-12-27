@@ -706,6 +706,9 @@
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
           },
+          "409": {
+            "description": "Conflict. With the problem code reference.in_use: something still refers to the row, so nothing was deleted; remove what refers to it first. With another code, the row changed during the request"
+          },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
             "headers": {
@@ -2004,6 +2007,419 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-mgmt/v1/organizations/{org_id}/users/{id}/activity": {
+      "get": {
+        "summary": "Who created, changed and deleted User via org-users, the latest first",
+        "operationId": "activityOfOrgUsers",
+        "tags": [
+          "org-users"
+        ],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "The most entries of the page; a larger number than 100 gives 100",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The next value of the previous page",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authz-Revocation-After",
+            "in": "header",
+            "required": false,
+            "description": "The identity of the caller's own revocation, or its Authz-Revocation-Location path: the request waits until the revocation is no longer pending, within Prefer: wait=N and the wait cap, and then shows the write",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "description": "wait=N: wait at most N seconds for the revocation (RFC 7240)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "The state of the revocation that Authz-Revocation-After names, or unknown when it is not one of the caller's own; absent with no Authz-Revocation-After",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "complete",
+                    "parked",
+                    "failed",
+                    "expired",
+                    "unknown"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "action": {
+                            "type": "string",
+                            "enum": [
+                              "created",
+                              "updated",
+                              "deleted"
+                            ]
+                          },
+                          "actor": {
+                            "type": "object",
+                            "description": "Who made the change",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "description": "The ID of the subject, as the authorization of the service has it. It is personal data: it names one person or one program, and it can hold the identifier that the sign-in provider gave them"
+                              },
+                              "type": {
+                                "type": "string",
+                                "description": "The type of the subject, such as user or service_account"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id"
+                            ]
+                          },
+                          "fields": {
+                            "type": "array",
+                            "description": "The names of the changed fields of an update, with no value; a change of a secret field is not named",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "id": {
+                            "type": "string",
+                            "description": "The ID of the entry"
+                          },
+                          "on_behalf_of": {
+                            "type": "object",
+                            "description": "The person for whom a program made the change; absent when the actor acted for itself",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "description": "The ID of the subject, as the authorization of the service has it. It is personal data: it names one person or one program, and it can hold the identifier that the sign-in provider gave them"
+                              },
+                              "type": {
+                                "type": "string",
+                                "description": "The type of the subject, such as user or service_account"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id"
+                            ]
+                          },
+                          "operation": {
+                            "type": "string",
+                            "description": "The name of the operation, the command or the worker that made the change"
+                          },
+                          "time": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "time",
+                          "action",
+                          "operation",
+                          "actor"
+                        ]
+                      }
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "UserActivityList"
+                      ]
+                    },
+                    "next": {
+                      "type": "string",
+                      "description": "The cursor of the next page; absent on the last page"
+                    },
+                    "since": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "The time from which changes are kept: an earlier change is not in the list"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "maximum": 100
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "size",
+                    "since",
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "404": {
+            "description": "Not found: the row does not exist, or the caller does not hold the permission activity on it"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-mgmt/v1/organizations/{org_id}/users/{id}/viewers": {
+      "get": {
+        "summary": "Who viewed User via org-users, the latest view first",
+        "operationId": "viewersOfOrgUsers",
+        "tags": [
+          "org-users"
+        ],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "The most entries of the page; a larger number than 100 gives 100",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The next value of the previous page",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Authz-Revocation-After",
+            "in": "header",
+            "required": false,
+            "description": "The identity of the caller's own revocation, or its Authz-Revocation-Location path: the request waits until the revocation is no longer pending, within Prefer: wait=N and the wait cap, and then shows the write",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "description": "wait=N: wait at most N seconds for the revocation (RFC 7240)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "The state of the revocation that Authz-Revocation-After names, or unknown when it is not one of the caller's own; absent with no Authz-Revocation-After",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "complete",
+                    "parked",
+                    "failed",
+                    "expired",
+                    "unknown"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "actor": {
+                            "type": "object",
+                            "description": "Who viewed the row",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "description": "The ID of the subject, as the authorization of the service has it. It is personal data: it names one person or one program, and it can hold the identifier that the sign-in provider gave them"
+                              },
+                              "type": {
+                                "type": "string",
+                                "description": "The type of the subject, such as user or service_account"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id"
+                            ]
+                          },
+                          "first_viewed": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "The time of the first view of the person that is kept"
+                          },
+                          "last_viewed": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "The time of the latest view, which can be up to 15 minutes early"
+                          }
+                        },
+                        "required": [
+                          "actor",
+                          "first_viewed",
+                          "last_viewed"
+                        ]
+                      }
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "UserViewerList"
+                      ]
+                    },
+                    "next": {
+                      "type": "string",
+                      "description": "The cursor of the next page; absent on the last page"
+                    },
+                    "since": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "The time from which views are kept: a person whose latest view is earlier is not in the list"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "maximum": 100
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "size",
+                    "since",
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "404": {
+            "description": "Not found: the row does not exist, or the caller does not hold the permission viewers on it"
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",

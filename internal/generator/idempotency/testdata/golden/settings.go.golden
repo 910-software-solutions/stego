@@ -20,7 +20,7 @@ const Retention = time.Duration(172800000000000)
 // Fingerprint is what the fingerprint covers: body, with the method and the path.
 const Fingerprint = "body"
 
-// The problem type URIs of the four idempotency problems, under the service's problem base.
+// The problem type URIs of the five idempotency problems, under the service's problem base.
 const (
 	// ProblemMissing is the type of a 400 for an absent key.
 	ProblemMissing = "https://errors.example.com/todo/idempotency-key-missing"
@@ -30,6 +30,8 @@ const (
 	ProblemInProgress = "https://errors.example.com/todo/idempotency-key-in-progress"
 	// ProblemReused is the type of a 422 for a used key with another fingerprint.
 	ProblemReused = "https://errors.example.com/todo/idempotency-key-reused"
+	// ProblemErased is the type of a 410 for a request whose stored answer a delete closed.
+	ProblemErased = "https://errors.example.com/todo/idempotency-answer-erased"
 )
 
 // Operation is one collection operation that takes the Idempotency-Key header.
