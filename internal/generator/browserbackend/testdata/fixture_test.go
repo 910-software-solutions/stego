@@ -344,6 +344,8 @@ type fixture struct {
 	// revocationID, when set, is the id that the status route answers in place of the id of its path, as an answer
 	// for another revocation (security review of PR #63, I6).
 	revocationID string
+	// limitCode, when set, is the problem code of a 429 that the API answers with Retry-After: 7, as its rate limit does.
+	limitCode string
 	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
 	// line, and not with a timeout of the package.
 	done chan struct{}
@@ -358,9 +360,16 @@ func setup(t *testing.T) *fixture {
 		f.mu.Lock()
 		f.requests = append(f.requests, r.Header.Clone())
 		f.paths = append(f.paths, r.URL.RequestURI())
-		status := f.status
+		status, limitCode := f.status, f.limitCode
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
 		f.mu.Unlock()
+		if limitCode != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(429)
+			io.WriteString(w, `{"status":429,"code":"`+limitCode+`"}`)
+			return
+		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
 			if revocationState == "" {
 				http.Error(w, "not found", 404)
