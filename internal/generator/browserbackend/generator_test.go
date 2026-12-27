@@ -206,10 +206,11 @@ const fileDocument = `{"openapi": "3.0.3", "info": {"title": "Records", "version
   "post": {"operationId": "addScans", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}, "multipart/form-data": {"schema": {"type": "object", "properties": {"request": {"type": "object"}}, "additionalProperties": {"type": "string", "format": "binary", "maxLength": 1048576}}}}}, "responses": {"201": {"description": "Added"}}}},
 "/api/records/v1/records": {"get": {"operationId": "listRecords", "responses": {"200": {"description": "Rows"}}}}}}`
 
-// resumeDocument is the same for a service with object storage, whose uploads can continue.
+// resumeDocument is the same for a service with object storage, whose uploads can continue. Its download can have 5 GiB,
+// which takes hours at the slowest rate.
 const resumeDocument = `{"openapi": "3.0.3", "info": {"title": "Clips", "version": "1"}, "paths": {
 "/api/records/v1/clips/{id}/sound": {
-  "get": {"operationId": "downloadSound", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "Range", "in": "header", "schema": {"type": "string"}}], "responses": {"200": {"description": "Bytes", "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}, "206": {"description": "A part", "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}}},
+  "get": {"operationId": "downloadSound", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "Range", "in": "header", "schema": {"type": "string"}}], "responses": {"200": {"description": "Bytes", "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 5368709120}}}}, "206": {"description": "A part", "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 5368709120}}}}}},
   "put": {"operationId": "uploadSound", "x-stego-upload": true, "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "Upload-Complete", "in": "header", "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}, "responses": {"201": {"description": "Stored"}}}},
 "/api/records/v1/clips/{id}/sound/uploads/{upload}": {
   "head": {"operationId": "showSoundUpload", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "upload", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"204": {"description": "There"}}},

@@ -208,6 +208,27 @@ func Extend(w http.ResponseWriter, bytes int64) time.Time {
 	return end
 }
 
+// Steady gives the bytes of r, which is a body that goes to or comes from the connection of w, and gives the connection the
+// time of the next 8 MiB each time (Extend). So a file of more than LargeBytes takes as long as it needs, and one whose
+// other end stands still ends soon.
+func Steady(w http.ResponseWriter, r io.Reader) io.Reader { return &steady{w: w, r: r} }
+
+type steady struct {
+	w    http.ResponseWriter
+	r    io.Reader
+	left int
+}
+
+func (s *steady) Read(p []byte) (int, error) {
+	if s.left <= 0 {
+		Extend(s.w, GroupBytes)
+		s.left = GroupBytes
+	}
+	n, err := s.r.Read(p[:min(len(p), s.left)])
+	s.left -= n
+	return n, err
+}
+
 // ReadPiece reads the next piece of an upload of which left bytes are still to come into buffer, which holds PieceBytes.
 // A body that ends before its stated length gives io.ErrUnexpectedEOF.
 func ReadPiece(body io.Reader, buffer []byte, left int64) ([]byte, error) {

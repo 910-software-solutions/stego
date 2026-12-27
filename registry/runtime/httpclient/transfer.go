@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// MaxTransferTime is the longest time limit of one Transfer.
-const MaxTransferTime = 6 * time.Hour
+// MaxTransferTime is the longest time limit of one Transfer: a file of 5 GiB at 64 KiB in a second takes less.
+const MaxTransferTime = 24 * time.Hour
 
 // Transfer is one request whose request body or answer body is larger than those of Do, such as an object of an object
 // store. It has the origin, TLS, header, redirect and permit rules of Do, takes a permit of the streams, and has a

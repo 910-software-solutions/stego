@@ -5,9 +5,12 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/httpclient"
 )
 
 func TestTransfers(t *testing.T) {
@@ -156,6 +159,22 @@ func TestTransfers(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC65-T21 A long transfer gets the time of the next 8 MiB each time, and the client of a store or a service takes the time of the largest file", func(t *testing.T) {
+		w := &clock{ResponseRecorder: httptest.NewRecorder()}
+		n, err := io.Copy(io.Discard, Steady(w, io.LimitReader(endless{}, 2*GroupBytes+1)))
+		if err != nil || n != 2*GroupBytes+1 || len(w.ends) != 3 {
+			t.Errorf("%d bytes came with %d times of the connection, %v", n, len(w.ends), err)
+		}
+		for _, end := range w.ends {
+			if left := time.Until(end); left <= 0 || left > TransferTime(GroupBytes) {
+				t.Errorf("the connection has %v for the next 8 MiB", left)
+			}
+		}
+		if need := TransferTime(MaxLargeBytes) + time.Minute; need > httpclient.MaxTransferTime {
+			t.Errorf("the largest file takes up to %v, and a transfer ends after %v", need, httpclient.MaxTransferTime)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T06 A start with a number of transfers that is out of range, or that the memory limit cannot hold, is refused", func(t *testing.T) {
 		const pod = 384 << 20
 		for _, c := range []struct {
@@ -188,3 +207,15 @@ func TestTransfers(t *testing.T) {
 		}
 	})
 }
+
+// clock is an answer that keeps each time that its connection gets for reads.
+type clock struct {
+	*httptest.ResponseRecorder
+	ends []time.Time
+}
+
+func (c *clock) SetReadDeadline(end time.Time) error { c.ends = append(c.ends, end); return nil }
+
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) { return len(p), nil }
