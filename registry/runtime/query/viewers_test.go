@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -124,17 +125,37 @@ func (e *viewersEnv) failed(t *testing.T) int64 {
 	return total
 }
 
-// hold runs the statement as the superuser in a transaction that stays open until the call of the function given.
+// hold runs the statement as the superuser in a transaction that stays open until the call of the function given, or
+// until the test ends, so that a test that fails does not hold its own clean-up.
 func (e *viewersEnv) hold(t *testing.T, statement string) func() {
 	t.Helper()
 	tx, err := e.admin.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = tx.Rollback() })
 	if _, err := tx.Exec(statement); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 	return func() { _ = tx.Rollback() }
+}
+
+// countRemoved makes a trigger that counts the entries that each transaction removes, for mostRemoved.
+func countRemoved(t *testing.T, e *viewersEnv) {
+	t.Helper()
+	e.insert(t, `CREATE TABLE public.removed (xid text, n int); GRANT INSERT ON public.removed TO `+e.runtime+`;
+CREATE FUNCTION public.count_removed() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.removed SELECT pg_current_xact_id()::text, count(*) FROM gone; RETURN NULL; END$$;
+CREATE TRIGGER removed AFTER DELETE ON stego_viewers.entries REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION public.count_removed()`)
+}
+
+// mostRemoved gives the most entries that one transaction removed.
+func mostRemoved(t *testing.T, e *viewersEnv) int {
+	t.Helper()
+	var most int
+	if err := e.admin.QueryRow("SELECT max(n) FROM (SELECT sum(n) AS n FROM public.removed GROUP BY xid) s").Scan(&most); err != nil {
+		t.Fatal(err)
+	}
+	return most
 }
 
 func TestViewers(t *testing.T) {
@@ -363,10 +384,7 @@ func TestViewers(t *testing.T) {
 		e.insert(t, "INSERT INTO stego_viewers.entries SELECT 't1', 'order', 'o' || n, 'user:a', now() - interval '91 days', now() - interval '91 days' FROM generate_series(1, 1500) n")
 		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t2', 'order', 'o1', 'user:a', now() - interval '91 days', now() - interval '91 days')")
 		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'user:b', now() - interval '91 days', now() - interval '89 days'), ('t2', 'order', 'o1', 'user:b', now(), now())")
-		// A trigger counts the entries that each transaction removes.
-		e.insert(t, `CREATE TABLE public.removed (xid text, n int); GRANT INSERT ON public.removed TO `+e.runtime+`;
-CREATE FUNCTION public.count_removed() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.removed SELECT pg_current_xact_id()::text, count(*) FROM gone; RETURN NULL; END$$;
-CREATE TRIGGER removed AFTER DELETE ON stego_viewers.entries REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION public.count_removed()`)
+		countRemoved(t, e)
 		// An entry that another transaction holds is passed over, and goes with the next run.
 		release := e.hold(t, "SELECT 1 FROM stego_viewers.entries WHERE resource_id = 'o7' FOR UPDATE")
 		const kept = 90 * 24 * time.Hour
@@ -378,12 +396,43 @@ CREATE TRIGGER removed AFTER DELETE ON stego_viewers.entries REFERENCING OLD TAB
 			t.Fatalf("the next clean-up removed %d entries (%v), want the one that was held", n, err)
 		}
 		e.want(t, "after the clean-up", "t1 order/o1 user:b 131040 128160", "t2 order/o1 user:b 0 0")
-		var most int
-		if err := e.admin.QueryRow("SELECT max(n) FROM (SELECT sum(n) AS n FROM public.removed GROUP BY xid) s").Scan(&most); err != nil || most != ViewersBatch {
-			t.Errorf("the largest transaction removed %d entries (%v), want %d", most, err, ViewersBatch)
+		if most := mostRemoved(t, e); most != ViewersBatch {
+			t.Errorf("the largest transaction removed %d entries, want %d", most, ViewersBatch)
 		}
 		if _, err := CleanViewers(ctx, e.db, "public", time.Hour); err == nil {
 			t.Error("a clean-up of entries that are kept for an hour is not refused")
+		}
+	})
+
+	t.Run("ST-SUP-RP11-LC28-T13 The statement of the operations guide removes each entry of one person in one tenant, at most 1,000 in one transaction, waits for no request, and can run again", func(t *testing.T) {
+		data, err := os.ReadFile("../../../docs/operations.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, statement, found := strings.Cut(string(data), "   DO $$DECLARE n bigint; BEGIN\n")
+		statement, _, closed := strings.Cut(statement, "   ```")
+		if !found || !closed || !strings.Contains(statement, "stego_viewers.entries") {
+			t.Fatal("docs/operations.md has no statement that removes the entries of a person")
+		}
+		statement = strings.NewReplacer("<tenant ID>", "t1", "<ID>", "issuer|b").Replace("DO $$DECLARE n bigint; BEGIN\n" + statement)
+		e := newViewersEnv(t)
+		e.insert(t, "INSERT INTO stego_viewers.entries SELECT 't1', 'order', 'o' || n, 'user:issuer|b', now(), now() FROM generate_series(1, 2500) n")
+		others := []string{"t1 order/o1 service_account:issuer|b 0 0", "t1 order/o1 user:issuer|b2 0 0", "t2 order/o1 user:issuer|b 0 0"}
+		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'service_account:issuer|b', now(), now()), ('t1', 'order', 'o1', 'user:issuer|b2', now(), now()), ('t2', 'order', 'o1', 'user:issuer|b', now(), now())")
+		countRemoved(t, e)
+		release := e.hold(t, "SELECT 1 FROM stego_viewers.entries WHERE resource_id = 'o7' FOR UPDATE")
+		e.insert(t, statement)
+		e.want(t, "after the statement beside a held entry", slices.Insert(slices.Clone(others), 2, "t1 order/o7 user:issuer|b 0 0")...)
+		release()
+		// Row-level security holds for an administrator who is not a superuser: the statement names the tenant to it.
+		for range 2 {
+			if _, err := e.db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+			e.want(t, "after the statement again", others...)
+		}
+		if most := mostRemoved(t, e); most != 1000 {
+			t.Errorf("the largest transaction removed %d entries, want 1,000", most)
 		}
 	})
 

@@ -113,14 +113,21 @@ declared query, a command, and a read of `activity` or `viewers`.
 - A person has one entry for each row. A second view less than 15 minutes after
   the last one changes nothing, so `last_viewed` can be 15 minutes early.
 - STEGO writes the view after it sent the answer, and never makes a read fail or
-  wait for a lock. A view that cannot be written in half a second is lost. Watch
-  the metric `query.view.failed` for that. So the list tells who saw a row, and
-  is not a proof that a person did not see it.
+  wait for a lock. A view that cannot be written in half a second is lost, and so
+  is a view of a row that a delete holds at that moment. The metric
+  `query.view.failed` counts them.
+- The list tells who opened a row, and is not a proof that a person did not see
+  it. A list and a search answer with the fields of each row, so a person who may
+  list can read a row and not be in its viewers. Do not use the viewers to
+  control people.
 - A view is not in the audit. For a record of each read of personal data, mark
   the field `pii`: see the audit of reads.
 - An entry goes when the last view is older than `audit.viewers_kept`, and when
   the row is deleted. The controller removes old entries each hour, so a service
   with `viewers` needs its controller.
+- When a person asks you to erase their data, remove their entries: see [When a
+  person asks you to erase their
+  data](operations.md#when-a-person-asks-you-to-erase-their-data).
 
 Changes come from the audit rows, so the activity of a row starts as far back as
 the audit goes, also for the time before you turned it on. It ends with

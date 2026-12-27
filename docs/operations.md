@@ -1184,6 +1184,9 @@ before a client reaches the service:
    stored answers of the dump that can hold it, empties its slot messages and
    writes its audit row.
 5. Read each row again. The answer is 404.
+6. For an entity with `viewers`, the backup also brings back who viewed a row.
+   Remove the entries of each person that you erased after `T0` again (see [When a
+   person asks you to erase their data](#when-a-person-asks-you-to-erase-their-data)).
 
 ### Drill a restore beside the live database
 
@@ -1370,11 +1373,50 @@ deleted](#delete-again-what-was-deleted).
 These rules hold for a delete through a collection, a command or a worker. A
 delete in SQL by a person closes no copy.
 
-When a person leaves, their ID stays in who viewed and who changed the rows of
-others: in the viewers until `audit.viewers_kept` after their last view, 90 days
-by default, and in the audit rows until their retention ends. The ID names nobody
-once your own list of people does not hold it, unless it holds an address (see
-[Show who changed and who viewed a row](activity.md)).
+### When a person asks you to erase their data
+
+The deletes above remove the rows that are about the person. Their ID also stays
+as the one who did something with the rows of others, in two places:
+
+| Where | What to do | Why |
+|---|---|---|
+| Who viewed the rows, for an entity with `viewers` | Remove their entries with the statement below. Without it they stay until `audit.viewers_kept` after the last view, 90 days by default | The list is a help for the users, and nothing needs it after the person is gone |
+| The audit rows and the audit sink, and so who changed the rows | Nothing. They stay until `audit.retention` ends, 13 months by default | They are the record of who changed what, and of who read personal data. Each row holds the hash of the row before it, so nobody can take one out and keep the proof that no other row was changed |
+
+Do these steps when the person can no longer sign in. A read that they make later
+makes an entry again.
+
+1. Take the ID of the person in SpiceDB, such as `aHR0cHM6...`, before you
+   delete the row that holds it. It is the `id` of the `actor` in the answers of
+   `viewers` and `activity`.
+2. Run the statement for each tenant that the person was in, with `psql` and not
+   in a transaction of your own. It removes at most 1,000 entries at a time, so
+   no read of the service waits, and a delete of a row waits for a moment at most:
+
+   ```sql
+   -- Connected to the database <service>, as a database administrator:
+   DO $$DECLARE n bigint; BEGIN
+     LOOP
+       PERFORM set_config('app.tenant', '<tenant ID>', true);
+       DELETE FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND ctid = ANY (ARRAY(
+         SELECT ctid FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND actor_id = 'user:<ID>' LIMIT 1000 FOR UPDATE SKIP LOCKED));
+       GET DIAGNOSTICS n = ROW_COUNT;
+       COMMIT;
+       EXIT WHEN n = 0;
+     END LOOP;
+     PERFORM set_config('app.tenant', '<tenant ID>', true);
+     SELECT count(*) INTO n FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND actor_id = 'user:<ID>';
+     RAISE NOTICE '% entries left', n;
+   END$$;
+   ```
+3. Read the last line, `NOTICE:  0 entries left`. When it gives more, a request
+   held an entry at that moment. Do step 2 again.
+
+You can run the statement again at any time. The ID in the audit rows names
+nobody once your own list of people does not hold it, unless it holds an address
+(see [Show who changed and who viewed a row](activity.md)).
+
+### The audit sink, and the pods of the release before
 
 An entry of the default audit sink goes when the retention of the audit rows
 ends. The table `stego_audit_sink.entries` has one partition for each month, and
