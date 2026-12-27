@@ -516,6 +516,28 @@ func TestMove(t *testing.T) {
 			t.Errorf("a release with no store outside gives %v", err)
 		}
 	})
+
+	t.Run("ST-SUP-RP31-LC04-T23 Files whose objects are gone are told and keep no other file from its move to another bucket", func(t *testing.T) {
+		old, b := newMemory("old"), newMemory("bucket")
+		e := newOutsideEnv(t, "old", old, b)
+		for n := range 2 * moveFaults {
+			e.upload(t, "a", fmt.Sprint("r", n), bytesOf(2*PieceBytes+n))
+		}
+		if why := e.run(t, e.mover); why != "" {
+			t.Fatal(why)
+		}
+		// The smallest files move first, and their objects are gone, as after a restore of the database.
+		for n := range moveFaults {
+			_, object := e.stored(t, e.scalar(t, fmt.Sprintf(`SELECT id::text FROM stego_files.files WHERE bytes = %d`, 2*PieceBytes+n)))
+			delete(old.objects, object)
+		}
+		if why := e.run(t, e.newMover(t, "bucket", "")); !strings.Contains(why, "the bytes of the file are not in its store") {
+			t.Errorf("the job says %q", why)
+		}
+		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE store = '`+b.id(t)+`'`); n != moveFaults || len(b.names(ObjectPrefix)) != moveFaults {
+			t.Errorf("%d files moved, and the new bucket holds %v", n, b.names(ObjectPrefix))
+		}
+	})
 }
 
 func TestRemoval(t *testing.T) {

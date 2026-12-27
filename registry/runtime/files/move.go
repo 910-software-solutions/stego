@@ -127,7 +127,11 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 				if first == "" {
 					first = err.Error()
 				}
-				faults++
+				// A file whose bytes are gone, such as after a restore of the database, says nothing of the store: the
+				// others go on.
+				if !errors.Is(err, errNoSource) {
+					faults++
+				}
 				return faults < moveFaults
 			}); err != nil {
 				failed = append(failed, err)
@@ -198,6 +202,9 @@ func (m *Mover) at(id string) *place {
 	}
 	return nil
 }
+
+// errNoSource is the error of a move whose file is not in the store that its record names.
+var errNoSource = errors.New("files: the bytes of the file are not in its store")
 
 // moving is one file that moves: its record, and the name of its new object, or empty for the database.
 type moving struct {
@@ -279,6 +286,9 @@ func (m *Mover) move(ctx context.Context, held *lease.Held, t tenant.Tenant, id 
 	}
 	sum := sha256.New()
 	source, err := m.sealed(ctx, t, f.id, f.from, f.object, f.bytes)
+	if errors.Is(err, ErrNoObject) || errors.Is(err, ErrObject) {
+		err = fmt.Errorf("%w: %w", errNoSource, err)
+	}
 	if err == nil {
 		err = m.put(ctx, t, f, io.TeeReader(source, sum))
 		_ = source.Close()
