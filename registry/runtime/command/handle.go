@@ -2863,7 +2863,7 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	if err != nil {
 		return nil, err
 	}
-	if err := r.st.storeFiles(ctx, stored); err != nil {
+	if err := r.storeFiles(ctx, stored); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3095,7 +3095,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	// A later write of a created row closes its created-by-Create record (ST-SUP-RP10-LC59).
 	s.closeCreated(e.spec.Name, meta.ID)
-	if err := s.storeFiles(ctx, ownFiles(stores, meta.ID)); err != nil {
+	if err := r.storeFiles(ctx, ownFiles(stores, meta.ID)); err != nil {
 		return nil, err
 	}
 	return newWritten(stored, meta, e, s, max(from2.lock, lockUpdate), s.nextWrite()), nil

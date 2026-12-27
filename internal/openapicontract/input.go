@@ -205,11 +205,12 @@ func LoadUploads(ctx gen.Context) (*openapi3.T, map[string]string, error) {
 			}
 			if op.RequestBody != nil {
 				content := op.RequestBody.Value.Content
+				body, _ := CommandBody(content)
 				for name := range content {
-					// A command that takes files has a JSON body and, beside it, the parts of its files; an upload has
+					// A command that takes files has its JSON in the part request, or beside the form, and an upload has
 					// the bytes of one file (ST-SUP-RC24-OC18, ST-SUP-RC06-OC13).
-					if name != "application/json" && (name != "multipart/form-data" || method != "POST" || content["application/json"] == nil) && (method != "PUT" || !Binary(content)) {
-						return nil, nil, fmt.Errorf("SDK requests require application/json, or in a PUT the bytes of a file, or in a POST multipart/form-data beside application/json")
+					if name != "application/json" && (name != "multipart/form-data" || method != "POST" || body == nil) && (method != "PUT" || !Binary(content)) {
+						return nil, nil, fmt.Errorf("SDK requests require application/json, or in a PUT the bytes of a file, or in a POST multipart/form-data with the JSON in its part request or beside it")
 					}
 				}
 			}

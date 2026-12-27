@@ -442,18 +442,17 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 	}
 }
 
-// commandBody gives the request body of the command c with the JSON schema body: a command that takes files takes them
-// as multipart/form-data too, the JSON in the part request and each file in the part that the JSON names
-// (ST-SUP-RC20-OC66).
+// commandBody gives the request body of the command c with the JSON schema body: a command that takes files takes only
+// multipart/form-data, the JSON in the part request and each file in the part that the JSON names (ST-SUP-RC20-OC66).
 func commandBody(c types.Command, body openAPISchema) *openAPIRequestBody {
 	content := jsonContent(body)
 	if c.Files != nil {
 		file := binary(1 << 20)
-		content["multipart/form-data"] = openAPIMediaType{Schema: openAPISchema{Type: "object", Required: []string{"request"},
+		content = map[string]openAPIMediaType{"multipart/form-data": {Schema: openAPISchema{Type: "object", Required: []string{"request"},
 			Description: fmt.Sprintf("The part request, first, holds the JSON of the request. Each file follows in one part, whose name is the text of the member %s that names it. At most %d files, and %d bytes of them together.",
 				strings.Join(c.Files.Members, " or "), c.Files.Count(), c.Files.Bytes()),
 			Properties:           map[string]openAPISchema{"request": body},
-			AdditionalProperties: &file}}
+			AdditionalProperties: &file}}}
 	}
 	return &openAPIRequestBody{Required: true, Content: content}
 }
@@ -468,6 +467,6 @@ func commandFileResponses(c types.Command, responses map[string]openAPIResponse)
 	responses["400"] = bad
 	responses["411"] = openAPIResponse{Description: "Length required: a request with files states no Content-Length"}
 	responses["413"] = openAPIResponse{Description: "Content too large: the files, one of them or the space of the tenant"}
-	responses["415"] = openAPIResponse{Description: "Unsupported media type: a file is not of a type that its field takes, or its first bytes do not fit it"}
+	responses["415"] = openAPIResponse{Description: "Unsupported media type: the request is no multipart/form-data, a file is not of a type that its field takes, or its first bytes do not fit it"}
 	responses["503"] = openAPIResponse{Description: "Service unavailable. With the problem code file.busy: too many files are on their way now; try again after Retry-After"}
 }

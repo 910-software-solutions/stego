@@ -391,19 +391,23 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 }
 
 // fileWiring is what the runtime wiring gives the service runtime for the files: the declared most bytes of a tenant,
-// or zero, the tables of the entities with a file field, and whether the files are in object storage. Scans are the
+// or zero, the entities with a file field, and whether the files are in object storage. Scans are the
 // fields with a scan as Go text, and ScanEvents the change events of their entities.
 type fileWiring struct {
 	TenantBytes   int64
-	Tables        []string
+	Entities      []fileEntity
 	ObjectStorage bool
 	Scans         []string
 	ScanEvents    string
 }
 
+// fileEntity is an entity with a file field: its permanent ID and its table.
+type fileEntity struct{ ID, Table string }
+
 // fileParts gives the parts of the files of a service, or nil for a service with no file field.
 func fileParts(ctx gen.Context, svc *types.ServiceDeclaration) (*fileWiring, error) {
-	var tables, scans, scanned []string
+	var entities []fileEntity
+	var scans, scanned []string
 	for _, e := range svc.Entities {
 		for _, f := range e.FileFields() {
 			if f.Scan == nil {
@@ -423,13 +427,13 @@ func fileParts(ctx gen.Context, svc *types.ServiceDeclaration) (*fileWiring, err
 			}
 		}
 		if slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.IsFile() }) {
-			tables = append(tables, command.TableName(e.Name))
+			entities = append(entities, fileEntity{e.Name, command.TableName(e.Name)})
 		}
 	}
-	if tables == nil {
+	if entities == nil {
 		return nil, nil
 	}
-	w := &fileWiring{Tables: tables, Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
+	w := &fileWiring{Entities: entities, Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
 	if svc.Files != nil {
 		w.ObjectStorage = svc.Files.ObjectStorage
 	}

@@ -338,7 +338,7 @@ func TestDownload(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC64-T06 A download with no free place gives 503 with Retry-After, one whose audit row is not written gives no byte, and one with no token 401", func(t *testing.T) {
 		d := newDownloads(t, 1)
 		d.put(t, "p1", "a.jpg", jpeg(100))
-		release := d.rt.transfers.Take("someone", 1)
+		release := d.rt.transfers.Take("t1", "someone", 1)
 		response, body, err := d.ask(t, http.MethodGet, "t1", "p1", "content")
 		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" || !strings.Contains(string(body), ErrorCodeFileBusy) {
 			t.Errorf("no free place gave %v, %v, %s", response, err, body)
@@ -355,6 +355,21 @@ func TestDownload(t *testing.T) {
 		}
 		if response, _, err = d.ask(t, http.MethodPost, "t1", "p1", "content"); err != nil || response.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("a POST gave %v, %v", response, err)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T10 A denied download and one that ends in 304 take no place: they get their answer while every place is taken", func(t *testing.T) {
+		d := newDownloads(t, 1)
+		tag := `"` + d.put(t, "p1", "a.jpg", jpeg(100)).SHA256() + `"`
+		d.put(t, "p2", "b.jpg", jpeg(100))
+		denied := "p2"
+		d.denied.Store(&denied)
+		release := d.rt.transfers.Take("t1", "someone", 1)
+		defer release()
+		for id, want := range map[string]int{"p1": http.StatusNotModified, "p2": http.StatusNotFound, "nowhere": http.StatusNotFound} {
+			if response, body, err := d.ask(t, http.MethodGet, "t1", id, "content", "If-None-Match", tag); err != nil || response.StatusCode != want {
+				t.Errorf("%s gave %v, %v, %s, want %d", id, response, err, body, want)
+			}
 		}
 	})
 

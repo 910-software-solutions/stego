@@ -66,12 +66,11 @@ type upload[T any] struct {
 }
 
 // ServeUpload gives the handler of PUT <collection path>/{id}/<field> (ST-SUP-RC20-OC63). It proves the identity,
-// refuses a request whose headers cannot pass (411, 413, 415), waits for the caller's own pending writes, and takes a
-// place for the transfer, or answers 503. A file of at most files.SmallBytes stays in memory and is decided, stored
-// and set on its row in one transaction. For a larger one, the first transaction decides the permission before the
-// first byte is read, each piece is sealed and stored in a short transaction of its own, so a slow client holds no
-// transaction and no pooled connection, and the last transaction locks the row, decides again and makes the file
-// visible. A file is written once: the same bytes again give 200 and other bytes 409. An upload that ends in an error
+// refuses a request whose headers cannot pass (411, 413, 415), and waits for the caller's own pending writes. The first
+// transaction decides the permission before a byte is read. Only then the transfer takes its place, or the answer is
+// 503, so a caller with no permission takes no place from the others. A file of at most files.SmallBytes stays in
+// memory. Each piece of a larger one is sealed and stored in a short transaction of its own, so a slow client holds no
+// transaction and no pooled connection. The last transaction locks the row, decides again and makes the file visible. A file is written once: the same bytes again give 200 and other bytes 409. An upload that ends in an error
 // leaves nothing; the cleaning removes what a stopped pod leaves.
 func ServeUpload[T any](rt *Runtime, spec UploadSpec[T]) (http.Handler, error) {
 	if rt == nil || rt.files == nil || spec.Command == nil || spec.Entity == nil || spec.ID == nil || spec.SubjectType == "" ||
@@ -97,7 +96,10 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 	u.handle(w, r, true, func() (err error) {
 		digest, err = u.checkHeaders(r)
 		return err
-	}, func(ctx context.Context, req Request) (Result, error) {
+	}, func(ctx context.Context, req Request, there files.File) (Result, error) {
+		if !there.IsZero() {
+			return u.compare(r, there, digest)
+		}
 		if err := u.rt.filesWait(ctx); err != nil {
 			return Result{}, err
 		}
@@ -109,9 +111,11 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // handle is the frame of each request for a file: it proves the identity, checks the headers, waits for the caller's
-// own pending writes, takes a place and the time of a transfer when the request brings bytes, runs receive, and writes
-// the answer and the audit row of a refused request.
-func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool, check func() error, receive func(context.Context, Request) (Result, error)) {
+// own pending writes, and decides the permission on the row in a transaction of its own. Only then it takes a place and
+// the time of a transfer, for a request that brings bytes, so a caller with no permission takes no place from the
+// others. It runs receive with the file that the row has already, and writes the answer and the audit row of a refused
+// request.
+func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool, check func() error, receive func(context.Context, Request, files.File) (Result, error)) {
 	rt := u.rt
 	b, err := BindIdentity(r.Context(), u.spec.SubjectType)
 	if err != nil {
@@ -133,21 +137,28 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool
 			return
 		}
 	}
-	ctx := r.Context()
-	if transfer {
-		release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
-		if release == nil {
-			rt.writeOutcome(w, errFileBusy.outcome())
-			return
-		}
-		defer release()
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, r.ContentLength))
-		defer cancel()
-	}
 	req := Request{Tenant: b.Tenant, Principal: b.Principal, Resource: u.spec.ID(r), RequestID: NewID(),
 		ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
-	result, err := receive(ctx, req)
+	there, err := u.decide(r.Context(), r, req)
+	var result Result
+	if err == nil {
+		ctx := r.Context()
+		if transfer {
+			release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
+			if release == nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, errFileBusy.outcome())
+				return
+			}
+			defer release()
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, files.Extend(w, r.ContentLength))
+			defer cancel()
+		}
+		result, err = receive(ctx, req, there)
+	} else {
+		refuseUnread(w)
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotFound) && !unavailableNow(err) && !errors.Is(err, ErrInternal) && !errors.Is(err, ErrConflict) {
 			// A row that is not there and one that the caller may not read or change give one answer.
@@ -167,6 +178,10 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool
 	w.WriteHeader(result.Response.Status)
 	_, _ = w.Write(result.Response.Body)
 }
+
+// refuseUnread makes the answer to a request whose body is not read end the connection. The server otherwise waits for
+// the rest of a small body before it sends the answer, and a proxy before the service would wait with it.
+func refuseUnread(w http.ResponseWriter) { w.Header().Set("Connection", "close") }
 
 // checkHeaders refuses a request that cannot give a file of the field, before its first byte and with no statement, so
 // its answer tells nothing of the row. It gives the hash that the client states, or nil.
@@ -230,7 +245,24 @@ func (u *upload[T]) cut() error {
 	return u.named(errFileCut)
 }
 
-// small receives a file that stays in memory: one transaction decides, stores and shows it.
+// decide decides the permission on the row, in a transaction of its own that ends before a byte of the file is read, and
+// gives the file that the row has already.
+func (u *upload[T]) decide(ctx context.Context, r *http.Request, req Request) (there files.File, err error) {
+	_, err = u.run(ctx, req, func(ctx context.Context, h *Handle[struct{}], repo *Repository[T]) (idempotency.Response, error) {
+		row, err := repo.Get(ctx, req.Resource)
+		if err != nil {
+			return idempotency.Response{}, err
+		}
+		if err := u.check(ctx, r, h, row.Value()); err != nil {
+			return idempotency.Response{}, err
+		}
+		there = u.field.Get(row.Value())
+		return idempotency.Response{Status: http.StatusOK}, nil
+	})
+	return there, err
+}
+
+// small receives a file that stays in memory: one transaction decides again, stores and shows it.
 func (u *upload[T]) small(ctx context.Context, r *http.Request, req Request, digest []byte) (Result, error) {
 	data, err := files.ReadPiece(r.Body, make([]byte, r.ContentLength), r.ContentLength)
 	if err != nil {
@@ -256,13 +288,6 @@ func (u *upload[T]) check(ctx context.Context, r *http.Request, h *Handle[struct
 
 // large receives a file piece by piece.
 func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, digest []byte) (Result, error) {
-	there, err := u.decide(ctx, r, req)
-	if err != nil {
-		return Result{}, err
-	}
-	if !there.IsZero() {
-		return u.compare(r, there, digest)
-	}
 	buffer := make([]byte, files.PieceBytes)
 	size := r.ContentLength
 	piece, err := files.ReadPiece(r.Body, buffer, size)
@@ -306,22 +331,6 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 	result, err := u.show(ctx, r, req, f)
 	shown = err == nil && result.Response.Status == http.StatusCreated
 	return result, err
-}
-
-// decide decides the permission of the upload on the row, and gives the file that the row holds now.
-func (u *upload[T]) decide(ctx context.Context, r *http.Request, req Request) (there files.File, err error) {
-	_, err = u.run(ctx, req, func(ctx context.Context, h *Handle[struct{}], repo *Repository[T]) (idempotency.Response, error) {
-		row, err := repo.Get(ctx, req.Resource)
-		if err != nil {
-			return idempotency.Response{}, err
-		}
-		if err := u.check(ctx, r, h, row.Value()); err != nil {
-			return idempotency.Response{}, err
-		}
-		there = u.field.Get(row.Value())
-		return idempotency.Response{Status: http.StatusOK}, nil
-	})
-	return there, err
 }
 
 // owner is the place of the file of the request.

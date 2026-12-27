@@ -106,7 +106,7 @@ func TestFileTables(t *testing.T) {
 		consumers := func(*command.Runtime, *outbox.Worker, func(string) command.WorkerObserver) error { return nil }
 		with := func(tables []string, reads map[string][]string) func(p *Parts) {
 			return func(p *Parts) {
-				p.Files = &FileParts{Tables: []string{"orders"}}
+				p.Files = &FileParts{Entities: []files.Entity{{ID: "Order", Table: "orders"}}}
 				p.Workers.Consumers, p.Workers.ConsumerTables, p.Workers.ConsumerReadTables = consumers, tables, reads
 			}
 		}
@@ -124,7 +124,7 @@ func TestFileTables(t *testing.T) {
 		if got := rights(f.worker); got != "" {
 			t.Errorf("a worker that uses no file keeps %q", got)
 		}
-		migrate("a service with no worker", func(p *Parts) { p.Files = &FileParts{Tables: []string{"orders"}} })
+		migrate("a service with no worker", func(p *Parts) { p.Files = &FileParts{Entities: []files.Entity{{ID: "Order", Table: "orders"}}} })
 		if got := rights(f.worker); got != "" {
 			t.Errorf("a service with no consuming worker gives the worker role %q", got)
 		}

@@ -43,7 +43,7 @@ func (r *Repository[T]) CreateAll(ctx context.Context, values []T, parents ...Re
 	if err := s.writeTuples(ctx); err != nil {
 		return nil, err
 	}
-	if err := s.storeFiles(ctx, stored); err != nil {
+	if err := r.storeFiles(ctx, stored); err != nil {
 		return nil, err
 	}
 	return out, nil

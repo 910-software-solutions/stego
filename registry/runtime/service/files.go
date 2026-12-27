@@ -27,7 +27,7 @@ const (
 	FileTransfersEachSetting = "STEGO_FILES_TRANSFERS_PER_PRINCIPAL"
 )
 
-// FileCleanJobName is the name of the job that removes the uploads that did not end, and FileCleanInterval its
+// FileCleanJobName is the name of the job that removes the uploads that did not end and the files whose row is gone, and FileCleanInterval its
 // interval in the controller mode (ST-SUP-RP31-LC02).
 const (
 	FileCleanJobName  = "file-clean"
@@ -42,9 +42,9 @@ const StepFileTables = "file_tables"
 type FileParts struct {
 	// TenantBytes is the declared most bytes of the files of one tenant, or zero for files.DefaultTenantBytes.
 	TenantBytes int64
-	// Tables are the tables of the entities with a file field. The worker role gets the tables of the files only when a
-	// consuming worker uses one of these.
-	Tables []string
+	// Entities are the entities with a file field, with their tables. The cleaning removes the files whose row is not in
+	// its table any more. The worker role gets the tables of the files only when a consuming worker uses one of these.
+	Entities []files.Entity
 	// ObjectStorage is true for a service that declares files.object_storage: its files go to a bucket after their upload
 	// (ST-SUP-RP31-LC04). Scans are the fields that declare a scan (ST-SUP-RP31-LC06), and ChangeEvents the names of the
 	// change events of their entities.
@@ -114,8 +114,8 @@ func fileRoles(p *Parts, runtimeRole, workerRole string) []string {
 	if p.Workers.Consumers == nil {
 		return roles
 	}
-	for _, table := range p.Files.Tables {
-		if _, reads := p.Workers.ConsumerReadTables[table]; reads || slices.Contains(p.Workers.ConsumerTables, table) {
+	for _, e := range p.Files.Entities {
+		if _, reads := p.Workers.ConsumerReadTables[e.Table]; reads || slices.Contains(p.Workers.ConsumerTables, e.Table) {
 			return append(roles, workerRole)
 		}
 	}
@@ -174,7 +174,7 @@ func fileKeyColumn() command.ResealColumn {
 		Left:   "SELECT count(*) FROM " + files.Table + " WHERE " + older}
 }
 
-// fileCleanJob is the job that removes the uploads that did not end, for each tenant of the tenant list.
+// fileCleanJob is the job that removes the uploads that did not end, and the files whose row is gone, for each tenant of the tenant list.
 func (svc *Service) fileCleanJob() (*lease.Job, error) {
 	if svc.parts.Files == nil {
 		return nil, nil
@@ -184,7 +184,7 @@ func (svc *Service) fileCleanJob() (*lease.Job, error) {
 		return nil, errors.New("service: the cleaning of the files needs the schema of the tenant list")
 	}
 	return &lease.Job{Name: FileCleanJobName, Interval: FileCleanInterval, Run: func(ctx context.Context, _ *lease.Held) error {
-		_, err := files.Clean(ctx, svc.pool, schema)
+		_, err := files.Clean(ctx, svc.pool, schema, svc.parts.Files.Entities...)
 		return err
 	}}, nil
 }

@@ -573,6 +573,7 @@ func TestFiles(t *testing.T) {
 		wrong := clips(t, 2, 100)
 		wrong[2].data = []byte("no sound")
 		s.add(t, owner, big, uuid.NewString(), wrong...).want(t, "a request with a file that is no sound", http.StatusUnsupportedMediaType)
+		s.post(t, owner, "/albums/"+big+"/clips:add", `{"clips":[]}`).want(t, "a request with JSON alone", http.StatusUnsupportedMediaType)
 		s.add(t, stranger, big, uuid.NewString(), clips(t, 1, 100)...).want(t, "a request of a stranger", http.StatusNotFound)
 		if after := s.count(t, "SELECT count(*) FROM clips"); after != before {
 			t.Errorf("the refused requests added %d clips", after-before)
@@ -652,6 +653,20 @@ func TestFiles(t *testing.T) {
 		s.restart(t)
 		if got := s.get(t, owner, path+"/sound").want(t, "the download with the new key alone", http.StatusOK); !bytes.Equal(got.body, sound) {
 			t.Error("the download with the new key gave other bytes")
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC02-T16 The controller removes the file of a row that a release with no file field deleted, and gives its space back", func(t *testing.T) {
+		id := create(t, "/albums/"+first+"/clips", `{"name":"old.flac"}`)
+		s.put(t, owner, "/albums/"+first+"/clips/"+id+"/sound", "audio/flac", flac(1000)).want(t, "the upload", http.StatusCreated)
+		all, used := s.count(t, "SELECT count(*) FROM stego_files.files"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'")
+		// The statement of a pod that does not know the field: it deletes the row alone.
+		_, err := s.admin.Exec("DELETE FROM clips WHERE id = $1", id)
+		must(t, err)
+		s.restart(t)
+		eventually(t, "the file is still there", func() bool { return s.count(t, "SELECT count(*) FROM stego_files.files WHERE row_id = $1", id) == 0 })
+		if n, bytes := s.count(t, "SELECT count(*) FROM stego_files.files"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != all-1 || bytes != used-1000 {
+			t.Errorf("%d files with %d bytes are left, want %d with %d", n, bytes, all-1, used-1000)
 		}
 	})
 

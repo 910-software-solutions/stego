@@ -26,6 +26,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 {{- if .Files.Scans}}
 	"github.com/910-software-solutions/stego/registry/runtime/files/clamav"
 {{- end}}
@@ -310,8 +311,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		KeyRing: true,
 {{- end}}
 {{- if .Files}}
-		// The files of the service: the declared most bytes of a tenant, or zero, and the tables with a file field.
-		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Tables: []string{ {{- range $i, $t := .Files.Tables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} }{{if .Files.ObjectStorage}},
+		// The files of the service: the declared most bytes of a tenant, or zero, and the entities with a file field, whose
+		// files the controller removes when their row is gone.
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Entities: []files.Entity{ {{- range $i, $e := .Files.Entities}}{{if $i}}, {{end}}{ID: {{printf "%q" $e.ID}}, Table: {{printf "%q" $e.Table}}}{{end -}} }{{if .Files.ObjectStorage}},
 			// The files go to a bucket of object storage after their upload (ST-SUP-RP31-LC04).
 			ObjectStorage: true{{end}}{{if .Files.Scans}},
 			// Each file of these fields waits for the answer of its scan before anyone reads it (ST-SUP-RP31-LC06).

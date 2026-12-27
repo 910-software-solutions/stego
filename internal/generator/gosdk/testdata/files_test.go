@@ -76,7 +76,7 @@ func TestFiles(t *testing.T) {
 			answer(404, "application/problem+json", `{"code":"not_found"}`)
 		case "GET /base/scans/moved":
 			http.Redirect(w, r, "https://invalid.example", http.StatusFound)
-		case "POST /base/scans:add":
+		case "POST /base/scans:add", "POST /base/scans:import":
 			kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if err != nil || kind != "multipart/form-data" {
 				answer(400, "application/problem+json", `{"code":"no parts"}`)
@@ -91,7 +91,11 @@ func TestFiles(t *testing.T) {
 				data, _ := io.ReadAll(part)
 				names += part.FormName() + "=" + string(data) + ";"
 			}
-			if names != `request={"names":["a","b"]};a=A;b=B;` || r.Header.Get("Idempotency-Key") != "key-1" {
+			if r.URL.Path == "/base/scans:import" {
+				if names != `request={"names":["a"]};` {
+					t.Errorf("the command that takes only the form has the parts %s", names)
+				}
+			} else if names != `request={"names":["a","b"]};a=A;b=B;` || r.Header.Get("Idempotency-Key") != "key-1" {
 				t.Errorf("the command has the parts %s and the headers %v", names, r.Header)
 			}
 			answer(200, "application/json", `{"state":"added"}`)
@@ -178,6 +182,16 @@ func TestFiles(t *testing.T) {
 		got, err := client.AddScansWithFiles(ctx, params, body, CommandFile{Name: "a", Data: []byte("A")}, CommandFile{Name: "b", Data: []byte("B")})
 		if err != nil || got.JSON200 == nil || got.JSON200.State != "added" {
 			t.Fatalf("the command gives %+v, %v", got, err)
+		}
+		// A command whose document has only the form has only this method, which sends the JSON in the form with no file too.
+		var commands any = client
+		if _, plain := commands.(interface {
+			ImportScansWithResponse(context.Context, ImportScansJSONRequestBody) (*ImportScansResponse, error)
+		}); plain {
+			t.Error("the client has a method that sends the JSON alone")
+		}
+		if got, err := client.ImportScansWithFiles(ctx, ImportScansJSONRequestBody{Names: []string{"a"}}); err != nil || got.JSON200 == nil || got.JSON200.State != "added" {
+			t.Fatalf("the command that takes only the form gives %+v, %v", got, err)
 		}
 		before := requests.Load()
 		for name, files := range map[string][]CommandFile{

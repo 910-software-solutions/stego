@@ -203,12 +203,13 @@ func TestFiles(t *testing.T) {
 		w := serve(request("PUT", "one", &zeros{left: 8 << 20, after: api.started}, 8<<20, func(h http.Header) {
 			h.Set("Prefer", "wait=99")
 			h.Set("Repr-Digest", "sha-256=:x:")
+			h.Set("X-Other", "x")
 		}))
 		require(t, w.Code == 201 && w.Body.String() == `{"state":"ready"}` && api.received.Load() == 8<<20, "the upload did not pass: "+strconv.Itoa(w.Code)+" "+w.Body.String())
 		require(t, w.Header().Get("Set-Cookie") == "", "a cookie of the API reached the browser")
 		sent := *api.headers.Load()
 		require(t, strings.HasPrefix(sent.Get("Authorization"), "Bearer ") && sent.Get("Content-Type") == "application/pdf" && sent.Get("Prefer") == "wait="+strconv.Itoa(maxWait), "the API got other headers")
-		require(t, sent.Get("Cookie") == "" && sent.Get(CSRFHeader) == "" && sent.Get("Repr-Digest") == "", "a header of the browser session reached the API")
+		require(t, sent.Get("Cookie") == "" && sent.Get(CSRFHeader) == "" && sent.Get("X-Other") == "" && sent.Get("Repr-Digest") == "sha-256=:x:", "a header of the browser session reached the API")
 
 		before := api.requests.Load()
 		for _, c := range []struct {
@@ -221,6 +222,8 @@ func TestFiles(t *testing.T) {
 			{"no origin", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del("Origin") })},
 			{"no session", 401, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del("Cookie") })},
 			{"a token of its own", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Authorization", "Bearer x") })},
+			{"a part of a file", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Content-Range", "bytes 0-99/200") })},
+			{"a coding", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Content-Encoding", "gzip") })},
 			{"no length", 411, request("PUT", "one", unread{t}, -1, nil)},
 			{"over the largest size", 413, request("PUT", "one", unread{t}, 8<<20+1, nil)},
 			{"a download with a body", 400, request("GET", "one", unread{t}, 5, nil)},
@@ -319,6 +322,62 @@ func TestFiles(t *testing.T) {
 		require(t, w.Code == 413, "the JSON form of a command takes more than 1 MiB")
 	})
 
+	t.Run("ST-SUP-RC02-OC61-T06 A command with files takes its place only after its JSON part, so one that sends nothing holds up no transfer", func(t *testing.T) {
+		api.gate.Store(nil)
+		ended := make(chan int, 8)
+		var bodies []*io.PipeWriter
+		for range 4 {
+			body, sent := io.Pipe()
+			bodies = append(bodies, sent)
+			go func() {
+				ended <- serve(request("POST", "addScans", body, 1000, func(h http.Header) { h.Set("Content-Type", "multipart/form-data; boundary=x") })).Code
+			}()
+			// The first byte is read, so the backend waits for the JSON part.
+			io.WriteString(sent, "--x\r\n")
+		}
+		before := api.requests.Load()
+		require(t, serve(request("PUT", "one", &zeros{left: 10}, 10, nil)).Code == 201, "commands that sent nothing hold each place of their session")
+		require(t, api.requests.Load() == before+1, "a command with no JSON part reached the API")
+		for i, sent := range bodies {
+			part := "Content-Disposition: form-data; name=\"request\"\r\n\r\n{}\r\n--x--\r\n"
+			if i == 0 {
+				sent.Close()
+				continue
+			}
+			io.WriteString(sent, part+strings.Repeat("\n", 1000-len("--x\r\n")-len(part)))
+			sent.Close()
+		}
+		got := map[int]int{}
+		for range 4 {
+			got[<-ended]++
+		}
+		require(t, got[201] == 3 && got[400] == 1 && api.received.Load() == 1000, "the commands gave other answers")
+		w := serve(request("POST", "addScans", io.MultiReader(strings.NewReader("--x\r\n\r\n"), &zeros{left: 1<<20 + 1}), 2<<20, func(h http.Header) { h.Set("Content-Type", "multipart/form-data; boundary=x") }))
+		require(t, w.Code == 413, "a JSON part of more than 1 MiB is taken")
+	})
+
+	t.Run("ST-SUP-RC02-OC61-T07 A slow transfer that waited for a revocation gives its waiting place back after the longest wait of the API", func(t *testing.T) {
+		gate := make(chan struct{})
+		api.gate.Store(&gate)
+		for len(api.started) > 0 {
+			<-api.started
+		}
+		ended := make(chan int, 1)
+		start := time.Now()
+		go func() {
+			ended <- serve(request("PUT", "held", &zeros{left: 10}, 10, func(h http.Header) { h.Set("Authz-Revocation-After", "0190b6f0-0000-7000-8000-000000000001") })).Code
+		}()
+		<-api.started
+		require(t, len(f.backend.main.waits) == 1, "a transfer that waits holds no waiting place")
+		for len(f.backend.main.waits) != 0 && time.Since(start) < time.Duration(maxWait+3)*time.Second {
+			time.Sleep(50 * time.Millisecond)
+		}
+		held := time.Since(start)
+		require(t, len(f.backend.main.waits) == 0 && held > time.Duration(maxWait)*time.Second, "the waiting place was held for "+held.String())
+		close(gate)
+		require(t, <-ended == 201 && len(f.backend.main.waits) == 0, "the slow transfer did not end")
+	})
+
 	t.Run("ST-SUP-RC02-OC61-T04 The transfers have 16 places of their own, 4 of one session, and take none of the other requests", func(t *testing.T) {
 		gate := make(chan struct{})
 		api.gate.Store(&gate)
@@ -334,14 +393,18 @@ func TestFiles(t *testing.T) {
 		}
 		w := serve(request("PUT", "held", unread{t}, 10, nil))
 		require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1", "a fifth transfer of one session is taken")
-		for i := range 3 {
-			for range 4 {
-				release := f.backend.transfers.Take("other-"+strconv.Itoa(i), 0)
-				require(t, release != nil, "a place of another session is taken")
+		// The last free place goes only to a session that holds none.
+		for _, c := range []struct {
+			session string
+			want    int
+		}{{"other-1", 4}, {"other-2", 4}, {"other-3", 3}, {"more", 1}, {"late", 0}} {
+			got := 0
+			for release := f.backend.transfers.Try(c.session, 1); release != nil; release = f.backend.transfers.Try(c.session, 1) {
 				defer release()
+				got++
 			}
+			require(t, got == c.want, c.session+" got "+strconv.Itoa(got)+" places")
 		}
-		require(t, f.backend.transfers.Take("more", 0) == nil, "a seventeenth transfer is taken")
 		require(t, len(f.backend.permits) == 0 && len(f.backend.main.permits) == 0, "a transfer holds a permit of the other requests")
 		require(t, send(f.backend, "GET", "/auth/session", "", []*http.Cookie{active}, nil).Code == 200, "the transfers stop the other requests")
 		close(gate)

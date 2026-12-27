@@ -163,7 +163,7 @@ func TestFilesOutside(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)
 		spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
-		declared := &FileParts{Tables: []string{"orders"}, ObjectStorage: true, Scans: []command.CheckedField{{Entity: "Order", Field: "photo", Provider: "clean"}}}
+		declared := &FileParts{Entities: []files.Entity{{ID: "Order", Table: "orders"}}, ObjectStorage: true, Scans: []command.CheckedField{{Entity: "Order", Field: "photo", Provider: "clean"}}}
 		// The job runs with neither, then with both, then again, and each time its own check of the manifest passes.
 		for _, with := range []*FileParts{{Tables: []string{"orders"}}, declared, {Tables: []string{"orders"}}, declared, declared} {
 			job := f.migration(nil)
