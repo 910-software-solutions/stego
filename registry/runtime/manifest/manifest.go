@@ -106,6 +106,10 @@ type Table struct {
 	// constraint of the manifest, of its kind and definition and validated, as one of Constraints must; when it lacks
 	// it, that is no fault (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).
 	OptionalConstraints []Constraint
+	// OptionalIndexes are indexes that the table may lack, such as the unique index that a schema change at expand
+	// leaves until its contract step drops it (ST-SUP-RC01-OC60): when the table has an index of that exact name, it
+	// must be the index of the manifest, as one of Indexes must; when it lacks it, that is no fault.
+	OptionalIndexes []Index
 	// Entity tells that the table is the table of a declared entity, which later schema steps change: on it, and only
 	// on it, Check accepts a sync trigger, a foreign key, a CHECK, a unique index and a column default that the
 	// manifest does not name, each only in the exact form that a later step gives (ST-SUP-RP15-LC02, ST-SUP-RP15-LC03,
@@ -440,7 +444,7 @@ func (m Manifest) Validate() error {
 				return fmt.Errorf("manifest: table %s: the constraint %s accepts NOT VALID and is no CHECK", id, c.Name)
 			}
 		}
-		for _, i := range t.Indexes {
+		for _, i := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 			if err := named("index", i.Name); err != nil {
 				return err
 			}
@@ -1710,9 +1714,10 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 			i.collations = append(i.collations, r.text(2))
 		}
 	}
-	for _, want := range t.Indexes {
+	for n, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 		got, ok := indexes[want.Name]
 		switch {
+		case !ok && n >= len(t.Indexes):
 		case !ok:
 			fault("index %s is missing", want.Name)
 		case !got.unique && !want.Lookup:
@@ -1745,7 +1750,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		// cannot read holds the value: each unique index is one of the manifest too (review of PR #270). On the table
 		// of a declared entity, the unique index of a later add step is accepted in its exact form (acceptUnique).
 		namedIndexes := map[string]bool{}
-		for _, want := range t.Indexes {
+		for _, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 			namedIndexes[want.Name] = true
 		}
 		var primary []string

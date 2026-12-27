@@ -202,7 +202,7 @@ func dropExpandSQL(ctx gen.Context, position int, before, after []tableModel, ch
 			sql = fmt.Sprintf("ALTER TABLE %s %s;\nCOMMENT ON COLUMN %s.%s IS %s;\n", table, strings.Join(parts, ", "), table, sqlIdentifier(k.name), sqlString(comment))
 		}
 	}
-	return filesLeftSQL(ctx, change, false) + sql + fmt.Sprintf(releasesText, sqlIdentifier(runtime)), nil
+	return filesLeftSQL(ctx, old, change, false) + sql + fmt.Sprintf(releasesText, sqlIdentifier(runtime)), nil
 }
 
 // filesLeftSQL gives the statement that refuses a step of a drop while a file is left of the dropped field, or of a
@@ -212,8 +212,8 @@ func dropExpandSQL(ctx gen.Context, position int, before, after []tableModel, ch
 // statement of a migration gives, and names the field and no value of a row. At the contract step (last) it first
 // deletes what no row can hold any more: an upload that did not end, and a file whose row the new release deleted
 // after a pod of the release before stored it. A file that has bytes in another store than the database stays, and
-// refuses the step.
-func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string {
+// refuses the step. old is the table before the step.
+func filesLeftSQL(ctx gen.Context, old tableModel, change types.SchemaChange, last bool) string {
 	name, where := change.Entity, "f.tenant_id = t AND f.entity_id = "+sqlString(change.Entity)
 	if change.Field != "" {
 		if dropped, reason := gen.DropDefinition(change.Definition); reason != "" || !dropped.Field.IsFile() {
@@ -227,6 +227,20 @@ func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string 
 		return ""
 	}
 	table := "public." + sqlIdentifier(tableName(change.Entity))
+	message := func(held string) string {
+		text := sqlString("stego: the drop of " + name + " waits while a row holds a file of it; delete these rows with the release before, or keep the field")
+		// No list shows a row in the trash or in the archive, so the message says how many of the rows are there
+		// (ST-SUP-RC01-OC60).
+		var marks []string
+		for _, column := range old.marks.waits() {
+			marks = append(marks, "r."+sqlIdentifier(column)+" IS NOT NULL")
+		}
+		if len(marks) == 0 {
+			return text
+		}
+		return text + " || (SELECT '; of the rows of one tenant, ' || pg_catalog.count(*) || ' are in the trash or in the archive, where no list shows them' FROM " + table + " r WHERE r." + sqlIdentifier(tenantColumn(ctx)) + " = t AND (" + strings.Join(marks, " OR ") +
+			") AND EXISTS (SELECT 1 FROM stego_files.files f WHERE " + held + " AND f.row_id = r.id::text))"
+	}
 	loop, held := "", where+" AND f.state <> 'staged'"
 	if last {
 		held = where
@@ -240,7 +254,7 @@ func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string 
 		"FOR t IN SELECT s.tenant_id FROM public.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP " +
 		"PERFORM pg_catalog.set_config('app.tenant', t, true); " + loop +
 		"IF EXISTS (SELECT 1 FROM stego_files.files f WHERE " + held + ") THEN RAISE EXCEPTION USING ERRCODE = 'restrict_violation', MESSAGE = " +
-		sqlString("stego: the drop of "+name+" waits while a row holds a file of it; delete these rows with the release before, or keep the field") + "; END IF; " +
+		message(held) + "; END IF; " +
 		"END LOOP; PERFORM pg_catalog.set_config('app.tenant', '', true); END $files$;\n"
 }
 
@@ -270,7 +284,7 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 			return nil, fmt.Errorf("the table %s keeps the column %s after the contract of its drop", name, change.Field)
 		}
 		out.from = change.Field
-		out.statements = append(filesGone(ctx, change), contractStatement{sql: dropColumnSQL(table, old, change.Field), guard: true},
+		out.statements = append(filesGone(ctx, old, change), contractStatement{sql: dropColumnSQL(table, old, change.Field), guard: true},
 			contractStatement{sql: purgeCountsSQL("counter = " + sqlString(change.Entity+"."+change.Field))})
 		return out, nil
 	}
@@ -284,7 +298,7 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 			}
 		}
 	}
-	out.statements = filesGone(ctx, change)
+	out.statements = filesGone(ctx, old, change)
 	for _, fk := range old.foreign {
 		out.statements = append(out.statements, contractStatement{sql: fmt.Sprintf("ALTER TABLE IF EXISTS %s DROP CONSTRAINT IF EXISTS %s", table, sqlIdentifier(fk.name)), guard: true})
 	}
@@ -297,8 +311,8 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 }
 
 // filesGone gives the first statement of the contract step of a drop of files (filesLeftSQL), or none.
-func filesGone(ctx gen.Context, change types.SchemaChange) []contractStatement {
-	sql := strings.TrimSuffix(filesLeftSQL(ctx, change, true), ";\n")
+func filesGone(ctx gen.Context, old tableModel, change types.SchemaChange) []contractStatement {
+	sql := strings.TrimSuffix(filesLeftSQL(ctx, old, change, true), ";\n")
 	if sql == "" {
 		return nil
 	}
@@ -352,8 +366,9 @@ func normalized(table tableModel) tableModel {
 
 // fixedColumn tells whether the column is one that STEGO adds to each table itself, which no schema change may name:
 // the key, the tenant column, the times of the row, its version and its authorization token (security review of
-// PR #423, L1), and the time of the delete of a row of a tree (ST-SUP-RC01-OC59).
+// PR #423, L1), the time of the delete of a row of a tree (ST-SUP-RC01-OC59), and the marks of a row
+// (ST-SUP-RC01-OC60).
 func fixedColumn(table tableModel, column string) bool {
 	return slices.Contains([]string{keyColumn, createdColumn, updatedColumn, versionColumn, tokenColumn}, column) || slices.Contains(table.lead, column) ||
-		(table.tree != "" && column == types.TreeRemovedColumn)
+		(table.tree != "" && column == types.TreeRemovedColumn) || slices.Contains(table.marks.names(), column) || slices.Contains(table.open.leaving.names(), column)
 }

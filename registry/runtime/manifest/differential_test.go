@@ -111,7 +111,7 @@ func sameChecks(t *testing.T, name string, admin, reader *sql.DB, role string, m
 // ends (database), so each state that a test leaves is read both ways: the manifest of the tests with books
 // partitioned, and the one with books and folders as tables of declared entities, the held schema of the sync
 // functions, two functions, a held and a shared schema, the runtime role as a confined role, the grants of books
-// checked, an optional constraint and a droppable column.
+// checked, an optional constraint, an optional index and a droppable column.
 func differentialManifests(role string) map[string]Manifest {
 	kitchen := stepManifest()
 	kitchen.Functions = []Function{{Name: "public.books_maintain", Language: "plpgsql", Source: " BEGIN RETURN 1; END ", SecurityDefiner: true,
@@ -122,6 +122,7 @@ func differentialManifests(role string) map[string]Manifest {
 	kitchen.Tables[1].CheckGrants = true
 	kitchen.Tables[1].Grants = []Grant{{Role: role, Privileges: []string{"SELECT", "INSERT"}}, {Role: role, Privileges: []string{"UPDATE"}, Columns: []string{"note"}}}
 	kitchen.Tables[1].OptionalConstraints = []Constraint{{Name: "books_note_v2_complete", Kind: KindCheck, Definition: "CHECK (((note_v2 IS NOT NULL) OR (note IS NULL)))"}}
+	kitchen.Tables[1].OptionalIndexes = []Index{{Name: "books_pages_live", Columns: []string{"tenant_id", "pages"}, Predicate: "(note IS NULL)"}}
 	kitchen.Tables[0].Columns = append(kitchen.Tables[0].Columns, Column{Name: "gone", Type: "text", Droppable: true})
 	return map[string]Manifest{"partitioned": partitionedWant(), "kitchen": kitchen}
 }
@@ -1370,9 +1371,10 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 	if err := closed(rows); err != nil {
 		return nil, err
 	}
-	for _, want := range t.Indexes {
+	for n, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 		got, ok := indexes[want.Name]
 		switch {
+		case !ok && n >= len(t.Indexes):
 		case !ok:
 			fault("index %s is missing", want.Name)
 		case !got.unique && !want.Lookup:
@@ -1405,7 +1407,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		// cannot read holds the value: each unique index is one of the manifest too (review of PR #270). On the table
 		// of a declared entity, the unique index of a later add step is accepted in its exact form (acceptUnique).
 		namedIndexes := map[string]bool{}
-		for _, want := range t.Indexes {
+		for _, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 			namedIndexes[want.Name] = true
 		}
 		var primary []string
