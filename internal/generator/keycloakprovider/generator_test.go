@@ -390,8 +390,12 @@ func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetr
 	withLifecycle := telemetry || live || len(patterns) != 0
 	project := t.TempDir()
 	writeProvider(t, project, supply(), telemetry, withLifecycle)
-	budget := 60 * time.Second
-	args := []string{"test", "-p=1", "-race", "-count=1", "-timeout=30s", "-v"}
+	// A full run is about 10 s of processor time: 67 tests, most with TLS handshakes under the race detector, one after
+	// the other. Alone it takes 10 s, and 12 runs at the same time on 4 processors take 29 to 31 s each. The limit was
+	// 30 s, and a slow proof run reached it (run 52110268415). A request that hangs does not wait for this limit: the
+	// HTTPS client stops it after 5 s (httpclient.RequestTimeout).
+	budget := 120 * time.Second
+	args := []string{"test", "-p=1", "-race", "-count=1", "-timeout=90s", "-v"}
 	if live {
 		budget = 7 * time.Minute
 		args = []string{"test", "-p=1", "-race", "-count=1", "-timeout=6m", "-run", "^TestProviderLive$", "-v"}
