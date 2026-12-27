@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -302,7 +303,7 @@ func TestAwaitOwnWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://other.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}

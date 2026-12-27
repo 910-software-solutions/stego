@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -200,6 +201,7 @@ type Service struct {
 	chargeDB *sql.DB
 	keys     *authn.KeySet
 	verifier *authn.Verifier
+	accounts *account.Accounts
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
 	issuer      string
@@ -295,6 +297,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if p.Workers.TenantSchema == "" {
 		return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
 	}
+	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+		return nil, err
+	}
 	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
 		return nil, err
 	}
@@ -383,7 +388,14 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc.issuer = s.Issuer
-	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
+	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
+	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
+	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, []string{s.Issuer}); err != nil {
+		return nil, err
+	}
+	trust := verifierSettings(s, p, svc.keys)
+	trust.Accounts = svc.accounts
+	if svc.verifier, err = authn.New(trust); err != nil {
 		return nil, err
 	}
 	config := command.Config{DB: svc.pool, AuditDB: svc.auditDB, ChargeDB: svc.chargeDB, Authz: svc.authz, Audit: svc.writer, SchemaSteps: p.SchemaSteps,
@@ -1182,6 +1194,10 @@ func StartStage(err error) string {
 
 // Verifier is the verifier of the bearer tokens; Middleware verifies the token of each request before next.
 func (svc *Service) Verifier() *authn.Verifier { return svc.verifier }
+
+// Accounts are the accounts of the people of the service. Its Ensure makes the account of a sign-in in the transaction of
+// the act that first gives the person something (ST-SUP-RP33-LC02).
+func (svc *Service) Accounts() *account.Accounts { return svc.accounts }
 
 // Middleware verifies the bearer token of each request before next; a request whose token the verifier refuses is
 // answered 401 and reaches no handler. A request that names no tenant is answered 400 with the code tenant.required, and

@@ -2,16 +2,22 @@ package authn
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
 // The bounds of the mapped claims (ST-SUP-RP13-LC13, LC18).
 const (
+	// MaxSubjectBytes is the longest subject of a token.
+	MaxSubjectBytes = 1024
 	// MaxRoles is the most roles that the role claim may hold.
 	MaxRoles = 128
 	// MaxRoleBytes is the longest role.
@@ -21,7 +27,6 @@ const (
 	// MaxAttributes is the most attribute claims that the settings may name.
 	MaxAttributes = 32
 
-	maxClaimBytes   = 1024
 	maxPathBytes    = 128
 	maxPathSegments = 8
 	maxKeyIDBytes   = 255
@@ -30,7 +35,12 @@ const (
 // Identity is a verified identity. Only Verify makes one that holds a claim: it has no exported field and no setter
 // (ST-SUP-RP13-LC01). It says who the caller is, and holds no tenant: the request names its tenant, and the list of
 // members proves it (ST-SUP-RP04-LC12). The zero Identity holds no claim.
+//
+// The issuer and the subject are the sign-in of the caller. The caller is the account of that sign-in, which Account
+// gives (ST-SUP-RP33-LC03).
 type Identity struct {
+	account    string
+	signIn     string
 	issuer     string
 	subject    string
 	roles      []string
@@ -46,6 +56,36 @@ type Identity struct {
 type Principal struct {
 	Issuer  string
 	Subject string
+}
+
+// Account is the ID of the account of the sign-in, and false for a sign-in that has none.
+func (id Identity) Account() (string, bool) { return id.account, id.account != "" }
+
+// SignIn is the permanent ID of the sign-in in the list of accounts, and false for a sign-in that has no account. An
+// account may have more than one sign-in. It tells which one this request came in by, for a rule that lets only some of
+// them in.
+func (id Identity) SignIn() (string, bool) { return id.signIn, id.signIn != "" }
+
+// WithAccount gives id with the account of its sign-in, for the account runtime only: no other package can make an
+// Account that is not zero. It refuses the account of another sign-in.
+func (id Identity) WithAccount(account seal.Account) (Identity, error) {
+	of, signIn, ok := account.Of(id.issuer, id.subject)
+	if !ok || !ValidAccount(of) {
+		return Identity{}, errors.New("authn: the account is not one of the sign-in of the identity")
+	}
+	id.account, id.signIn = of, signIn
+	return id, nil
+}
+
+// accountForm is the one form of an account ID: a UUID as PostgreSQL gives it.
+var accountForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidAccount reports whether text has the form of an account ID. It does not tell whether the account exists.
+func ValidAccount(text string) bool { return accountForm.MatchString(text) }
+
+// ValidSubject reports whether a verified token can hold subject: 1 to MaxSubjectBytes bytes of clean text.
+func ValidSubject(subject string) bool {
+	return subject != "" && len(subject) <= MaxSubjectBytes && clean(subject)
 }
 
 // Issuer is the verified issuer.

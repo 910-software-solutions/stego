@@ -19,6 +19,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -201,7 +202,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +575,7 @@ func (f *memberFixture) principal(t *testing.T, sub string) authz.Principal {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: verifier})
+	v, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: verifier, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -417,7 +417,12 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 // detail that names the key (ST-SUP-RC27-OC11). The transport answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
-	if err != nil {
+	switch {
+	case errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
+		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
+	case errors.Is(err, authn.ErrAccounts):
+		return nil, status.Error(codes.Internal, command.ErrorCodeInternal)
+	case err != nil:
 		return nil, err
 	}
 	admitted, err := svc.tenants.admitMember(verified, metadata.ValueFromIncomingContext(verified, tenant.MetadataKey))

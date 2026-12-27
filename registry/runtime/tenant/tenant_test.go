@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -538,7 +539,7 @@ func TestTenantIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		const issuer = "https://issuer.authn.test/realms/r1"
-		verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: "orders-api", ProblemCode: "SVC", Keys: keys})
+		verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: "orders-api", ProblemCode: "SVC", Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
