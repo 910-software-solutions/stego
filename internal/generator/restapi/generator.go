@@ -867,7 +867,7 @@ func generateCORS(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization)\n")
 	fmt.Fprintf(&buf, "//\n")
 	fmt.Fprintf(&buf, "// A request whose Origin is one of the allowed origins gets that origin back in\n")
-	fmt.Fprintf(&buf, "// Access-Control-Allow-Origin; an origin that is not listed gets no CORS header.\n")
+	fmt.Fprintf(&buf, "// Access-Control-Allow-Origin, and may read Retry-After; an origin that is not listed gets no CORS header.\n")
 	fmt.Fprintf(&buf, "// Each answer carries Vary: Origin, and an OPTIONS preflight gets 204 No Content.\n")
 	fmt.Fprintf(&buf, "func NewCORSMiddleware() func(http.Handler) http.Handler {\n")
 	fmt.Fprintf(&buf, "\tallowed := map[string]bool{}\n")
@@ -895,6 +895,8 @@ func generateCORS(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Origin\", origin)\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Methods\", allowedMethods)\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Headers\", allowedHeaders)\n")
+	fmt.Fprintf(&buf, "\t\t\t\t// A script of the origin reads after how many seconds to send a refused request again.\n")
+	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Expose-Headers\", \"Retry-After\")\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 	fmt.Fprintf(&buf, "\t\t\tif r.Method == http.MethodOptions {\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.WriteHeader(http.StatusNoContent)\n")
@@ -1257,7 +1259,7 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1750,6 +1752,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	}
 	if len(spec.Paths) > 0 {
 		spec.Paths[revocationRoute] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationStatusOperation()}}
+	}
+	for p, item := range spec.Paths {
+		for method, op := range item.Operations {
+			if limited != nil && limited(strings.ToUpper(method)+" "+p) {
+				addRateLimited(op.Responses)
+			}
+		}
 	}
 
 	data, err := json.MarshalIndent(spec, "", "  ")

@@ -359,6 +359,10 @@ type Context struct {
 	// of ST-DECL-INV73 (ST-SUP-RC33-OC08). Generators must not change it.
 	QueryStreams map[string]bool
 
+	// NoRateLimits is true for a service whose rate limits have the mode none (ST-DECL-EN30): no request is refused for
+	// its rate, but on a route of the runtime itself that fixes one.
+	NoRateLimits bool
+
 	// ServiceOpenAPI is the OpenAPI document that the rest-api component emits for the service, or with no rest-api
 	// the document of the command and query routes that the command component writes (ST-SUP-RC32-OC29). The
 	// compiler gives it to the client components go-sdk, cli-application and typescript-sdk when their declaration
