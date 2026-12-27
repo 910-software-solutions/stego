@@ -39,6 +39,9 @@ type DownloadSpec[T any] struct {
 	// Personal is true for a file that is personal data: a request that gets no byte of it writes a read audit row too, and
 	// no cache keeps the file.
 	Personal bool
+	// Preview is true for a field that states counts_as_view: false. A download of it is no view of the row, and only one
+	// of a personal file writes an audit row.
+	Preview bool
 	// Probes binds the probe call, and SubjectType is the subject type that a verified identity maps to.
 	Probes      Probes
 	SubjectType string
@@ -50,9 +53,9 @@ type DownloadSpec[T any] struct {
 }
 
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
-// decided as a read of the row at the floor, also one that ends in 304. One that sends the file, personal or not, writes
-// its read audit row before the first byte, which names the field and the version; no row, no byte. A deny, a missing row, a row with no file, and a file that is checked or refused
-// give the same 404. The answer is never a page that a browser runs. Each piece is read in a short transaction of its
+// decided as a read of the row at the floor, also one that ends in 304. One that sends the file writes its read audit
+// row before the first byte, which names the field and the version; no row, no byte. Only a preview that is no personal
+// data writes none. A deny, a missing row, a row with no file, and a file that is checked or refused give the same 404. The answer is never a page that a browser runs. Each piece is read in a short transaction of its
 // own and opened before it is sent, so a slow client holds no transaction and no pooled connection. A piece that does
 // not open ends the connection, so that no client takes a part for the whole file.
 func ServeDownload[T any](rt *Runtime, s DownloadSpec[T]) (http.Handler, error) {
@@ -217,7 +220,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		if !checked() {
 			return
 		}
-	} else if of := reader.Of(); !record(OperationDownload, map[string]any{"field_id": of.FieldID, "version": of.Version}) {
+	} else if of := reader.Of(); (s.Personal || !s.Preview) && !record(OperationDownload, map[string]any{"field_id": of.FieldID, "version": of.Version}) {
 		return
 	}
 	header.Set("Content-Type", at.file.MediaType())

@@ -132,6 +132,9 @@ type Field struct {
 	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
 	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
 	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// CountsAsView is false for a file field that holds a preview, for a file field only: a download of it is no view of
+	// the row, and is recorded only when the file is personal data. Nil means true (ST-DECL-INV116).
+	CountsAsView *bool `yaml:"counts_as_view,omitempty" json:"CountsAsView,omitempty"`
 	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
 	// (ST-DECL-EN03).
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`

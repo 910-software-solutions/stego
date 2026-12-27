@@ -98,7 +98,8 @@ func newDownloads(t *testing.T, places int) *downloads {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {}} {
+	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {},
+		"preview": {Preview: true}, "personal-preview": {Personal: true, Preview: true}} {
 		spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, d.photos), d.photos, func(p photo) files.File { return p.Content }
 		spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }
 		h, err := ServeDownload(d.rt, spec)
@@ -416,6 +417,20 @@ func TestDownload(t *testing.T) {
 			}
 		}
 		d.closed(t, "after the refusals")
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T13 A download of a preview writes no audit row, and one of a preview that is personal data writes one", func(t *testing.T) {
+		d := newDownloads(t, 1)
+		data := jpeg(100)
+		d.put(t, "p1", "a.jpg", data)
+		for i, path := range []string{"preview", "personal-preview"} {
+			if response, body, err := d.ask(t, http.MethodGet, "t1", "p1", path); err != nil || response.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
+				t.Errorf("%s gave %v, %v and %d bytes", path, response, err, len(body))
+			}
+			if n, all := d.reads(t, OperationDownload), d.count(t, `SELECT count(*) FROM audit_event`); n != i || all != i {
+				t.Errorf("after %s there are %d downloads in %d audit rows, want %d", path, n, all, i)
+			}
+		}
 	})
 
 	t.Run("ST-SUP-RP11-LC08-T07 A read of rows whose only personal field is a file writes no read audit row, and gives what the row holds of the file", func(t *testing.T) {

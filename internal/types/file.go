@@ -137,6 +137,9 @@ func (c *CommandFiles) Bytes() int64 {
 // IsFile tells whether the field holds a file.
 func (f Field) IsFile() bool { return f.Type == FieldTypeFile }
 
+// Preview tells whether the field is a file field that states counts_as_view: false.
+func (f Field) Preview() bool { return f.IsFile() && f.CountsAsView != nil && !*f.CountsAsView }
+
 // FileBytes gives the most bytes of the file of the field.
 func (f Field) FileBytes() int64 {
 	if f.MaxBytes == nil {

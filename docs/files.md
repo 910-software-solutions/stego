@@ -39,6 +39,7 @@ collections:
 | `max_bytes` | The most bytes of one file: 1 byte to 25 MiB. With no value, 10 MiB |
 | `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
+| `counts_as_view` | `false` for a preview, such as a small picture that a list shows: its download is no view of the row (see [Download](#download)). With no value, `true` |
 | `sensitivity` | `pii` with no value, because a file can show a person. `public` says that the file is no personal data. It does not open the file to all: the permission decides each download in both cases |
 
 The entity needs a resource type, a collection with `read`, and `upload` in its
@@ -117,8 +118,18 @@ A download is a read of personal data when the field is `pii`, or when the field
 of `name_from` is `pii`. Then the answer has `Cache-Control: no-store`, and a
 request that gets no byte, such as a `HEAD`, writes an audit row with the
 operation `download-check`. For each other file, the browser can keep the bytes
-and asks the service again each time. An answer 304 is no download. A page with
-30 new photos costs 30 downloads, 30 decisions and 30 audit rows.
+and asks the service again each time. An answer 304 is no download.
+
+A page that shows 30 photos costs 30 downloads, 30 decisions and 30 audit rows,
+and nobody opened a photo. So give the entity a second file field for the
+preview, with `counts_as_view: false`, and let the page show that one. Its
+download is no view of the row. It writes no audit row when the field and its
+`name_from` are `public`. A preview that is personal data still writes one,
+because each read of personal data is recorded. The person who saw only the
+previews is then not in the record of a public file.
+
+A service with a file field cannot have a query with the name `download` or
+`download-check`, because the audit gives these names to the reads of files.
 
 A photo of a telephone can hold the place where it was made. STEGO stores the
 bytes as they are and removes nothing.
