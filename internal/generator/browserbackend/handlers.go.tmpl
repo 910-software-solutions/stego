@@ -96,7 +96,7 @@ func(b *Backend)confirmLogout(w http.ResponseWriter,r *http.Request){
  w.Header().Set("Content-Type","text/html; charset=utf-8");_ = logoutPage.Execute(w,struct{CSRF string;Provider bool}{csrf,b.logoutTarget!=""})
 }
 func logoutForm(r *http.Request)(string,bool,error){
- data,err:=io.ReadAll(io.LimitReader(r.Body,4097));if err!=nil||len(data)>4096{return "",false,errSession}
+ data,err:=io.ReadAll(io.LimitReader(r.Body,maxLogoutForm+1));if err!=nil||len(data)>maxLogoutForm{return "",false,errSession}
  if len(r.Header.Values("Content-Type"))>1{return "",false,errSession}
  media:="";if raw:=r.Header.Get("Content-Type");raw!=""{media,_,err=mime.ParseMediaType(raw);if err!=nil{return "",false,errSession}}
  if media==""||media=="application/json"{if len(data)!=0{return "",false,errSession};return "",false,nil}

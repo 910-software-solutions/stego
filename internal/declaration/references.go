@@ -107,6 +107,9 @@ func (s *AuthzSchema) permissionsOf(resourceType string) []string {
 // authorization is refused when:
 //   - a child states permissions, relationships or context fields, or belongs to no tenant: none of them would be
 //     decided on;
+//   - a command writes a child and names a required parent of it in neither its writes nor its reads: the runtime
+//     decides each write and each locked read on the loaded row of the parent, which such a command cannot load, so
+//     each of them would fail when the service runs (ST-DECL-INV38);
 //   - a worker writes or reads a child, or an entity whose references reach an entity with a resource type only
 //     through a child: a worker reads such a row with no lock and creates it with no decision;
 //   - a query reads a child: the query runtime decides only an entity with a resource type;
@@ -139,6 +142,22 @@ func validateChildEntities(service *types.ServiceDeclaration) []ValidationError 
 		}
 		if e.Tenant == types.TenantSystem {
 			fault(path+".tenant", e.Tenant, fmt.Sprintf("entity %q has the tenant system and refers to an entity with a resource type, whose rows a tenant owns; remove the tenant, or the reference", e.Name))
+		}
+	}
+	for ci, command := range service.Commands {
+		for i, name := range command.Writes {
+			child := byName[name]
+			if ok, _ := childEntity(child, byName); !ok {
+				continue
+			}
+			missing := map[string]bool{}
+			for _, f := range child.Fields {
+				if f.Type != types.FieldTypeRef || f.Optional || byName[f.To].ResourceType == "" || missing[f.To] || slices.Contains(command.Writes, f.To) || slices.Contains(command.Reads, f.To) {
+					continue
+				}
+				missing[f.To] = true
+				fault(fmt.Sprintf("%s.writes[%d]", commandPath(ci), i), name, fmt.Sprintf("command %q writes %s, a child entity with no resource type of its own, but names its parent %s (field %q) in neither writes nor reads: each write and each locked read of %s is decided on the loaded row of its parent, which the command cannot load; add %s to reads, or to writes when the command changes it", command.Name, name, f.To, f.Name, name, f.To))
+			}
 		}
 	}
 	for wi, worker := range service.Workers {

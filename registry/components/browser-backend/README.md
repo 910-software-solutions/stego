@@ -270,11 +270,11 @@ in. It does not include OAuth tokens. Mutations require the exact Origin and
 `X-CSRF-Token` headers. The API prefix forwards the user's server-held access
 token to the configured API. It does not accept bearer tokens from the browser.
 
-A start of a login writes nothing to the database (version 4.25.0). The
+A start of a login writes nothing to the database (version 4.26.0). The
 backend keeps the pending login, for 5 minutes, only in the login cookie of
 the browser. AES-256-GCM seals it with a key that the backend derives from the
 session key for that one login. Thus no number of started logins stops the
-login of another person. Before 4.25.0 the backend kept at most 1,000 pending
+login of another person. Before 4.26.0 the backend kept at most 1,000 pending
 logins in the session table, and a program that started about 4 logins a
 second stopped each new login of the service. The callback uses a login one
 time: it writes a row to the session table before it sends the code to the
@@ -345,6 +345,12 @@ or revoke a token. The form requires the session CSRF value and an exact Origin
 match. POST without a form still uses `X-CSRF-Token` and returns 204 after local
 session removal and token revocation. Failed revocation returns an error; the
 local session stays removed.
+
+A client that is slow takes no place of the other users before it has a
+session. The body of a POST to `/auth/logout` is at most 4 KB and must come in
+5 seconds; without it, the request gets 400. An embedded asset or document
+gives its place back before its bytes go out. An ingress in front of the
+service must still limit the connections of each address.
 
 Set `logout_scope: identity_provider` to send a confirmed browser form to the
 identity provider's discovered logout endpoint after local sign-out. The default

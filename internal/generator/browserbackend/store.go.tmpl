@@ -89,7 +89,7 @@ func(s *sessionStore)startLogin(value session)(string,error){
  }
 }
 // pendingLogin reads the login cookie and gives the ID and the record of the login. A cookie with no sealed record is
-// of a release before browser-backend 4.25.0, which kept the login in a row.
+// of a release before browser-backend 4.26.0, which kept the login in a row.
 func(s *sessionStore)pendingLogin(ctx context.Context,cookie string)(string,session,error){
  if len(cookie)>maxLoginCookie{return "",session{},errSession}
  id,sealed,ok:=strings.Cut(cookie,".")
@@ -127,7 +127,7 @@ func(s *sessionStore)read(ctx context.Context,id string)(session,string,time.Tim
  if errors.Is(err,sql.ErrNoRows){return session{},"",time.Time{},errSession};if err!=nil{return session{},"",time.Time{},errStore};value,err:=s.open(id,payload);return value,state,changed,err
 }
 func(s *sessionStore)remove(ctx context.Context,id string)error{hash,err:=sessionHash(id);if err!=nil{return err};_,err=s.db.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1",hash);if err!=nil{return errStore};return nil}
-// consumeLogin removes the row of a login that a release before browser-backend 4.25.0 started.
+// consumeLogin removes the row of a login that a release before browser-backend 4.26.0 started.
 func(s *sessionStore)consumeLogin(ctx context.Context,id string)error{
  hash,err:=sessionHash(id);if err!=nil{return err}
  result,err:=s.db.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1 AND state='login' AND expires_at>CURRENT_TIMESTAMP",hash)
