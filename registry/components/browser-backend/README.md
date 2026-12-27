@@ -287,10 +287,13 @@ The session table holds at most 10,000 sessions, and each session ends one
 hour after its login. One person has at most 50 sessions at one time, by the
 subject of the identity token; set `sessions_per_person` to 1 to 500 for
 another number. A sign-in above it ends the oldest session of the person and
-revokes its token at the identity provider. The revocations have 5 seconds in
-all, and a provider that does not answer does not stop the sign-in. One sealed
-row for each person lists their sessions. It does not count against the
-10,000 sessions, and a reader of the database cannot tell whose it is.
+revokes its token at the identity provider. The sign-in does not wait for
+that, and a provider that does not answer in 5 seconds revokes nothing: the
+token then ends at its own time. An account that many people share loses its
+oldest session at the 51st sign-in: give each person an account of their own,
+or set a higher number. One sealed row for each person lists their sessions.
+It does not count against the 10,000 sessions, and a reader of the database
+cannot tell whose it is.
 
 - The login cookie is at most about 4 KB. It holds the return path, so a long
   `return_to` makes it long; with a short one it is less than 1 KB. A proxy
