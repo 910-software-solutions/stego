@@ -100,7 +100,11 @@ func (s *SpiceDB) Exists(ctx context.Context, filter Filter) (bool, error) {
 	return true, nil
 }
 
-// SubjectsOf reads, at full consistency, the subjects that hold relation on resource, at most limit of them, through one
+// MaxSubjects is the largest limit of SubjectsOf: with the one more that tells whether there are more, it is the 1000
+// relationships that SpiceDB answers to one read by default (--max-read-relationships-limit).
+const MaxSubjects = 999
+
+// SubjectsOf reads, at full consistency, the subjects that hold relation on resource, at most limit of them, from 1 to MaxSubjects, through one
 // ReadRelationships call that names the one resource and the one relation. whole is false when there are more, or when a
 // subject is one that no single Tuple of a principal names: a wildcard, or the relation of an object, such as the members
 // of a group. A caller that must reach each holder then uses UnrelateAll.
@@ -109,8 +113,8 @@ func (s *SpiceDB) SubjectsOf(ctx context.Context, resource Resource, relation st
 	if err != nil {
 		return nil, false, Refused(err)
 	}
-	if limit < 1 {
-		return nil, false, Refused(errors.New("authz: a read of subjects needs a limit"))
+	if limit < 1 || limit > MaxSubjects {
+		return nil, false, Refused(fmt.Errorf("authz: a read of subjects needs a limit from 1 to %d", MaxSubjects))
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

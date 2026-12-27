@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -316,6 +317,30 @@ func TestOpenTenantOperation(t *testing.T) {
 		for _, permission := range []string{"", "public", "provision", "retire", "list_tenants"} {
 			declared.SelfService = &types.SelfService{Permission: permission}
 			refused(t, opening(declared), "self-service")
+		}
+	})
+}
+
+func TestMembershipOperations(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC20-T03 The own tenants and the change of the administrators are operations of the table only with the source membership", func(t *testing.T) {
+		entries := func(membership bool) (all []map[string]string) {
+			ctx := documentContext(t)
+			ctx.BasePath, ctx.Tenancy.Membership = "/api/v1", membership
+			return operationEntries(t, emitted(t, generate(t, ctx), "authz.go"))
+		}
+		without, with := entries(false), entries(true)
+		want := []map[string]string{
+			{"Operation": "set-admins", "ResourceType": "service", "Permission": "provision", "Route": "POST /api/v1/stego/tenants/{tenantId}/admins", "Tenant": "admins"},
+			{"Operation": "my-tenants", "ResourceType": "", "Permission": "", "Route": "GET /api/v1/stego/my-tenants", "Tenant": "mine"},
+		}
+		var added []map[string]string
+		for _, e := range with {
+			if !slices.ContainsFunc(without, func(o map[string]string) bool { return maps.Equal(o, e) }) {
+				added = append(added, e)
+			}
+		}
+		if len(with) != len(without)+2 || len(added) != 2 || !maps.Equal(added[0], want[0]) || !maps.Equal(added[1], want[1]) {
+			t.Errorf("the source membership adds the entries %v, want %v", added, want)
 		}
 	})
 }

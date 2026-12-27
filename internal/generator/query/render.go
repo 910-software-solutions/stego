@@ -561,7 +561,7 @@ type Handlers struct {
 	}
 	w.p("}\n")
 	if hasHTTP {
-		w.raw(awaitWriteSource)
+		w.raw(awaitWriteOf(m.membership))
 	}
 	for _, q := range m.queries {
 		switch q.kind {
@@ -866,6 +866,18 @@ func must[T any](v T, err error) T {
 		return nil, fmt.Errorf("query: formatting the read-only values: %w\n%s", err, w.Bytes())
 	}
 	return source, nil
+}
+
+// awaitWriteOf gives awaitWriteSource, with the tenant that the tenant check proved in a service whose tenancy source is
+// membership, where no claim names it (ST-DECL-INV120).
+func awaitWriteOf(membership bool) string {
+	if !membership {
+		return awaitWriteSource
+	}
+	const claimed, person, failed = "\t\tt, err := tenant.New(tenant.Claim(id))\n", "\t\tp, err := authz.Person(h.cfg.SubjectType, id)\n",
+		"\t\tif err != nil {\n\t\t\tnext.ServeHTTP(w, r)\n\t\t\treturn\n\t\t}\n"
+	proved := "\t\tt, err := tenant.OfRequest(r.Context(), id, p)\n"
+	return strings.Replace(awaitWriteSource, claimed+failed+person+failed, person+failed+proved+failed, 1)
 }
 
 // awaitWriteSource is the wait of the HTTP handlers of the get and list queries (ST-SUP-RC33-OC10, ST-SUP-RP11-LC21):

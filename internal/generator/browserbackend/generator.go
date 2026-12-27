@@ -69,6 +69,9 @@ type settings struct {
 	Assets                                                        []asset
 	Bundle                                                        string `json:"-"`
 	ScriptHashes                                                  []string
+	// TenantHeader lets the proxy forward Stego-Tenant, for an API whose tenant comes from a membership
+	// (ST-SUP-RC02-OC07).
+	TenantHeader bool `json:"-"`
 }
 
 var publicPath = regexp.MustCompile(`^/[A-Za-z0-9_./{}-]*$`)
@@ -90,7 +93,7 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 		return s, fmt.Errorf("local application port must be 1024 through 65535")
 	}
 	for key := range values {
-		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "apis" {
+		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "apis" && key != "tenant_header" {
 			return s, fault(key, key, "unknown browser-backend setting %q", key)
 		}
 	}
@@ -99,6 +102,13 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 		s.DynamicStyles, ok = value.(bool)
 		if !ok {
 			return s, fault("dynamic_styles", value, "browser dynamic_styles requires a boolean")
+		}
+	}
+	if value, present := values["tenant_header"]; present {
+		var ok bool
+		s.TenantHeader, ok = value.(bool)
+		if !ok {
+			return s, fault("tenant_header", value, "browser tenant_header requires a boolean")
 		}
 	}
 	s.OAuthScope = "openid"
@@ -468,8 +478,8 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	configuration, _ := json.Marshal(s)
 	data := struct {
 		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage string
-		LocalApplication, EmbeddedAssets                                                  bool
-	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), g.LocalApplicationPort != 0, len(s.Assets) != 0}
+		LocalApplication, EmbeddedAssets, TenantHeader                                    bool
+	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), g.LocalApplicationPort != 0, len(s.Assets) != 0, s.TenantHeader}
 	schemaSQL, err := sources.ReadFile("schema.sql.tmpl")
 	if err != nil {
 		return nil, nil, err

@@ -84,7 +84,11 @@ func whoami(ctx context.Context, app Application, args []string, output io.Write
 		return err
 	}
 	defer transport.Close()
-	response, err := transport.Do(ctx, "GET", app.IdentityPath, http.Header{"Authorization": {"Bearer " + token}, "Accept": {"application/json"}}, nil)
+	headers := http.Header{"Authorization": {"Bearer " + token}, "Accept": {"application/json"}}
+	if cfg.Tenant != "" {
+		headers.Set(tenantHeader, cfg.Tenant)
+	}
+	response, err := transport.Do(ctx, "GET", app.IdentityPath, headers, nil)
 	if err != nil {
 		return err
 	}

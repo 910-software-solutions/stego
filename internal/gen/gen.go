@@ -1199,6 +1199,9 @@ type Tenancy struct {
 	Key string
 	// Provisioning is the declared tenant provisioning (ST-DECL-EN27), or nil when the declaration states none.
 	Provisioning *types.TenantProvisioning
+	// Membership is true when the tenant of a request comes from the list of members, which the request selects with the
+	// header Stego-Tenant, and not from a claim (ST-DECL-INV120).
+	Membership bool
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

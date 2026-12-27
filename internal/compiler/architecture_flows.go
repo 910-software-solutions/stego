@@ -367,6 +367,9 @@ func (d *deriver) access() error {
 		if p.SelfService != nil {
 			add("command:tenant-open", p.ResourceType, p.SelfService.Permission, "tenancy.provisioning.self_service.permission")
 		}
+		if svc.Tenancy.FromMembership() {
+			add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
+		}
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}
@@ -703,6 +706,9 @@ func (d *deriver) trust() {
 		}
 		if _, ok := settings["tenancy.claim"]; ok {
 			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.claim")
+		}
+		if source, ok := settings["tenancy.source"]; ok && source.Value == types.TenancySourceMembership {
+			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.source")
 		}
 		m.Boundaries = append(m.Boundaries, scope)
 	}

@@ -118,7 +118,8 @@ func TestSubjectsOf(t *testing.T) {
 			slices.Sort(names)
 			return names, whole
 		}
-		if names, whole := read(10); len(names) != 0 || !whole {
+		// The server takes the largest limit.
+		if names, whole := read(MaxSubjects); len(names) != 0 || !whole {
 			t.Fatalf("with no tuple the read gave %v, %t", names, whole)
 		}
 		// Each write is read at once with no token, and the tuple of another resource and relation is not.
@@ -144,7 +145,8 @@ func TestSubjectsOf(t *testing.T) {
 			resource Resource
 			relation string
 			limit    int
-		}{{doc("1"), "", 1}, {Resource{Type: "document", ID: "plain"}, "viewer", 1}, {doc("1"), "viewer", 0}} {
+		}{{doc("1"), "", 1}, {Resource{Type: "document", ID: "plain"}, "viewer", 1}, {doc("1"), "viewer", 0},
+			{doc("1"), "viewer", MaxSubjects + 1}} {
 			if _, _, err := db.provider.SubjectsOf(ctx, bad.resource, bad.relation, bad.limit); !IsRefused(err) {
 				t.Errorf("the read of %+v gave %v, want a refusal", bad, err)
 			}

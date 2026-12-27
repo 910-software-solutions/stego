@@ -258,7 +258,7 @@ func (f *memberFixture) admins(t *testing.T, id string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subjects, _, err := f.provider.SubjectsOf(f.ctx, resource, "admin", 1000)
+	subjects, _, err := f.provider.SubjectsOf(f.ctx, resource, "admin", MaxHolders)
 	if err != nil {
 		t.Fatal(err)
 	}

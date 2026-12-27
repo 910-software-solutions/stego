@@ -62,6 +62,7 @@ paths:
       operationId: createKeyed
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+        - {name: Stego-Tenant, in: header, required: true, schema: {type: string}}
       requestBody:
         required: true
         content:
@@ -330,11 +331,11 @@ import("context";"crypto/tls";"encoding/pem";"errors";"math";"net/http";"net/htt
 func TestHTTPSAndStatus(t *testing.T){
  t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT","")
  // keyed holds the Idempotency-Key values of each request to /keyed, in order (ST-SUP-RC06-OC10-T01).
- var keyedMu sync.Mutex;var keyed [][]string
+ var keyedMu sync.Mutex;var keyed,tenants [][]string
  server:=httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer private-token"{t.Error("token missing")}
   if r.URL.Path=="/keyed"{
-   keyedMu.Lock();keyed=append(keyed,r.Header.Values("Idempotency-Key"));keyedMu.Unlock()
+   keyedMu.Lock();keyed=append(keyed,r.Header.Values("Idempotency-Key"));tenants=append(tenants,r.Header.Values("Stego-Tenant"));keyedMu.Unlock()
    if r.Method!=http.MethodPost{t.Error("the keyed call is not a POST")}
    if r.Header.Get("Idempotency-Key")=="key-unavailable"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"unavailable\"}"));return}
    w.Header().Set("Content-Type","application/json");w.WriteHeader(201);w.Write([]byte("{\"id\":\"one\",\"name\":\"Widget\"}"));return
@@ -386,13 +387,17 @@ func TestHTTPSAndStatus(t *testing.T){
  t.Run("ST-SUP-RC06-OC10-T01 The client sends the idempotency key that its caller gives",func(t *testing.T){
   taken:=func()[][]string{keyedMu.Lock();defer keyedMu.Unlock();out:=keyed;keyed=nil;return out}
   taken()
-  got,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-K1"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
+  got,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-K1",StegoTenant:"t1"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
   if err!=nil||got.StatusCode()!=201{t.Fatal("the keyed create failed",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-K1"{t.Fatalf("the client sent the keys %q, want one request with exactly the caller's key key-K1",sent)}
   // A 503 is the caller's to retry with its key: the client sends the request once.
-  again,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-unavailable"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
+  again,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-unavailable",StegoTenant:"t2"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
   if err!=nil||again.StatusCode()!=503{t.Fatal("the client lost the 503",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-unavailable"{t.Fatalf("the client sent %q for an answer 503, want one request with the caller's key and no retry of its own",sent)}
+ })
+ t.Run("ST-SUP-RC06-OC12-T01 The client sends the tenant that its caller gives with each request, and only that one",func(t *testing.T){
+  keyedMu.Lock();defer keyedMu.Unlock()
+  if len(tenants)!=2||len(tenants[0])!=1||tenants[0][0]!="t1"||len(tenants[1])!=1||tenants[1][0]!="t2"{t.Fatalf("the two requests sent the tenants %q, want t1 and t2",tenants)}
  })
  t.Run("ST-SUP-RC06-OC11-T01 RevocationPending tells the answer 503 revocation_pending and its retry time from another 503",func(t *testing.T){
   got,err:=client.GetWidgetWithResponse(context.Background(),"pending");if err!=nil||got.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}

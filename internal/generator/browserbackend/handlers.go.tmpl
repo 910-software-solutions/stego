@@ -153,7 +153,7 @@ func(b *Backend)applicationSession(w http.ResponseWriter,r *http.Request)(sessio
 // cache, and the request headers of the STEGO API contract: Idempotency-Key of a command (ST-SUP-RC32), and
 // Authz-Revocation-After and Prefer of a read after a write (ST-SUP-RP11-LC21). The proxy sends Prefer only as the
 // one preference wait=N that preferWait gives, and drops each other preference.
-var forwardedRequestHeaders=[...]string{"Accept","Content-Type","If-Match","If-None-Match","Idempotency-Key","Authz-Revocation-After","Prefer"}
+var forwardedRequestHeaders=[...]string{"Accept","Content-Type","If-Match","If-None-Match","Idempotency-Key","Authz-Revocation-After","Prefer"{{if .TenantHeader}},"Stego-Tenant"{{end}}}
 // maxWait is the longest wait for a revocation, in seconds, that a read through the proxy asks for: one second less
 // than the request timeout of the proxy client, so the API answers before the proxy stops the request.
 const maxWait=int((client.RequestTimeout-time.Second)/time.Second)

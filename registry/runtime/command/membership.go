@@ -37,7 +37,7 @@ const (
 
 // MaxHolders is the most holders of the admin relation of one tenant that a change of its administrators deletes one by
 // one. With more, it deletes the relation whole.
-const MaxHolders = 1000
+const MaxHolders = authz.MaxSubjects
 
 // AdminReader reads, at full consistency, who holds a relation on a resource, at most limit subjects, and whether that
 // is each holder, as authz.SpiceDB does.

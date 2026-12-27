@@ -101,7 +101,10 @@ type runtimeWiringData struct {
 	Tickers, Consumers bool
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
-	Inbox                                                                           string
+	Inbox string
+	// Membership is true when the tenant of a request comes from the list of members (ST-DECL-INV120): the wiring then
+	// states no tenant claim, and MembersFromSubject tells the migration job to fill the list.
+	Membership, MembersFromSubject                                                  bool
 	Service, DeclarationVersion, SubjectType, TenantClaim, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -192,8 +195,8 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	if svc.Authorization == nil || svc.Authorization.SubjectFromIdentity == "" {
 		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs authorization with subject_from_identity, which maps a verified identity to its subject")
 	}
-	if svc.Tenancy == nil || svc.Tenancy.Claim == "" {
-		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs tenancy with a claim, which names the caller's tenant in the bearer token")
+	if svc.Tenancy == nil || svc.Tenancy.Claim == "" && !svc.Tenancy.FromMembership() {
+		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs tenancy with a claim, which names the caller's tenant in the bearer token, or with the source membership")
 	}
 	pkg := func(component string, sub ...string) string {
 		c := in.Components[component]
@@ -265,6 +268,8 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	data.Grants = runtimeGrants(in.Wirings)
 	data.Provisioning = svc.Tenancy.Provisioning != nil
+	data.Membership = svc.Tenancy.FromMembership()
+	data.MembersFromSubject = data.Membership && svc.Tenancy.MembersFrom == types.MembersFromSubject
 	data.AdminRelation = tenancy.AdminRelation(svc.Tenancy.Provisioning)
 	data.SelfService = tenancy.SelfService(svc.Tenancy.Provisioning)
 	if data.OperatorRelation, data.OpenerRelation = tenancy.GrantRelations(svc.Tenancy.Provisioning); data.OpenerRelation != "" {
@@ -348,6 +353,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// The opening of a tenant by its own person, only when the declaration gives self-service (ST-SUP-RC27-OC19).
 		if data.SelfService != nil {
 			tenantRoutes = append(tenantRoutes, tenancy.OpenRoute(svc.BasePath))
+		}
+		// The caller's own tenants and the change of the administrators (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+		if data.Membership {
+			tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
 		}
 		for _, route := range tenantRoutes {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))

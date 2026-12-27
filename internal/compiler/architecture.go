@@ -477,6 +477,10 @@ func (d *deriver) dataModel() {
 		if p.SelfService != nil {
 			m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-open", Kind: "command", Name: "tenant-open", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning.self_service"}})
 		}
+		if svc.Tenancy.FromMembership() {
+			m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-admins", Kind: "command", Name: "tenant-admins", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.source"}},
+				ArchAction{ID: "query:my-tenants", Kind: "query", Name: "my-tenants", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.source"}})
+		}
 	}
 }
 
