@@ -879,6 +879,8 @@ func Migrate(ctx context.Context) error {
 		// The job reads the schema back and fails when SpiceDB serves another one (ST-SUP-RP10-LC59).
 		Schema: svcauthz.Schema,
 {{- end}}
+		// The job refuses the SpiceDB of another service by it (ST-SUP-RP14-LC21).
+		ServiceMark: svcauthz.ServiceMark,
 		Definitions: svcauthz.Definitions,
 		Grants:      grants, TenantSchema: tenantSchema,
 		Service:     Service, Backfills: backfills, Parts: &declaredParts,

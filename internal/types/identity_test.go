@@ -17,6 +17,7 @@ import (
 var declarationKeys = map[string]string{
 	"APIBreak.field":                               "id", // the entity and the field as the document of the API names them
 	"APIBreak.operation":                           "none",
+	"APIBreak.parameter":                           "none",
 	"APIBreak.reason":                              "none",
 	"ArgoCDDelivery.project":                       "none",
 	"Audit.level":                                  "none",

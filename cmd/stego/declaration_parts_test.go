@@ -519,6 +519,7 @@ var partNotes = map[string]string{
 	"api_breaks":                     "the check of the API against the base, in stego compat and stego plan --base",
 	"api_breaks.field":               "the check of the API against the base, in stego compat and stego plan --base",
 	"api_breaks.operation":           "the check of the API against the base, in stego compat and stego plan --base",
+	"api_breaks.parameter":           "the check of the API against the base, in stego compat and stego plan --base",
 	"api_breaks.reason":              "the check of the API against the base, in stego compat and stego plan --base",
 	"fill_modules.reason":            "the reviewer of the declaration",
 	"collections.rate_limits.reason": "the reader of the warnings of stego validate",

@@ -89,7 +89,7 @@ func TestFileStoreSettings(t *testing.T) {
 			})
 		}
 		t.Setenv(FileScanClamAVSetting, "")
-		if scanners, err := ReadFileScanners(clamav.Open); err != nil || len(scanners) != 1 || scanners[0].MaxBytes() != files.MaxOutsideBytes {
+		if scanners, err := ReadFileScanners(clamav.Open); err != nil || len(scanners) != 1 || scanners[0].MaxBytes() != files.ScanBytes {
 			t.Errorf("the scanners are %v, %v", scanners, err)
 		}
 		t.Setenv(FileScanClamAVSetting, "clamd.other:3310")

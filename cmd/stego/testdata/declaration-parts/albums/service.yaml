@@ -99,6 +99,7 @@ queries:
 api_breaks:
   - {field: Album.cover, reason: the cover showed a private address}
   - {operation: "DELETE /api/albums/v3/albums/{id}", reason: a delete took the clips of other people}
+  - {parameter: Stego-Tenant, reason: each request names its tenant from this release on}
 overrides:
   command: {proto_files: [{path: proto/albums.proto, import_path: albums.proto}]}
   postgres-adapter: {schema_generation: tables-v1}
