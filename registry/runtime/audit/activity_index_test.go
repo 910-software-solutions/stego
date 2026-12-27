@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -128,6 +129,21 @@ func (f *pgFixture) checkManifest(activity bool) error {
 		f.t.Fatal(err)
 	}
 	return manifest.Check(f.ctx, f.runtime, m)
+}
+
+// guideSQL gives the statements of the code block of the guide that starts with the text start.
+func guideSQL(t *testing.T, path, start string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, block, found := strings.Cut(string(data), "```sql\n"+start)
+	block, _, closed := strings.Cut(block, "```")
+	if !found || !closed {
+		t.Fatalf("%s has no code block that starts with %q", path, start)
+	}
+	return start + block
 }
 
 func TestActivityIndex(t *testing.T) {
@@ -333,6 +349,49 @@ func TestActivityIndex(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// An operator rolls back with the statements of the upgrade guide. The first one alone leaves the index of the
+		// partition, which a STEGO that does not know the index refuses, and the next job must see that it is there.
+		first, rest, found := strings.Cut(guideSQL(t, "../../../docs/upgrade.md", "DROP INDEX IF EXISTS public.audit_event_activity;"), "\n")
+		if !found {
+			t.Fatal("the upgrade guide has one statement for the rollback, want one for the partitions too")
+		}
+		run := func(statement string) {
+			t.Helper()
+			if _, err := f.owner.ExecContext(f.ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		has := func(want bool, when string) {
+			t.Helper()
+			if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
+				got, err := HasActivityIndex(f.ctx, tx)
+				if got != want {
+					t.Errorf("%s: the job sees an index of the activity: %v, want %v", when, got, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		has(true, "after the stopped build")
+		run(first)
+		if left := f.activityIndexes(); len(left) != 1 || !strings.HasPrefix(left[0], partition+"_activity ") {
+			t.Fatalf("the first statement of the guide left %v, want the index of %s", left, partition)
+		}
+		has(true, "after the first statement of the guide")
+		run(rest)
+		if left := f.activityIndexes(); len(left) != 0 {
+			t.Fatalf("the statements of the guide left %v", left)
+		}
+		has(false, "after the statements of the guide")
+		if err := f.checkManifest(false); err != nil {
+			t.Fatal(err)
+		}
+		run(first + rest) // Again, with nothing to remove.
+		run("CREATE INDEX " + partition + "_activity ON public." + partition + activityKeys)
+		drop("a stopped build whose index of the table is gone")
+		run("CREATE INDEX audit_event_activity ON ONLY public.audit_event" + activityKeys)
+		run("CREATE INDEX " + partition + "_activity ON public." + partition + activityKeys)
 		drop("a stopped build")
 		// The runtime role can drop no index.
 		if err := f.buildIndex(f.ctx); err != nil {

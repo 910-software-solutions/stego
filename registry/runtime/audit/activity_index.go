@@ -177,10 +177,12 @@ func noTable(ctx context.Context, conn *sql.Conn, name string) (bool, error) {
 	return gone, nil
 }
 
-// HasActivityIndex tells in tx whether the audit table has ActivityIndex, which an earlier release made.
+// HasActivityIndex tells in tx whether the audit table has ActivityIndex, which an earlier release made, or a partition
+// has an index of BuildActivityIndex that no index of the table holds: a build that stopped leaves one, and it stays
+// when somebody drops ActivityIndex by hand.
 func HasActivityIndex(ctx context.Context, tx Tx) (bool, error) {
 	var has bool
-	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", RecordSchema+"."+ActivityIndex).Scan(&has); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL OR EXISTS (SELECT 1 "+activityIndexesFrom+")", RecordSchema+"."+ActivityIndex).Scan(&has); err != nil {
 		return false, stmtError(ctx, "activity index state", err)
 	}
 	return has, nil
@@ -200,11 +202,14 @@ func DropActivityIndex(ctx context.Context, tx Tx) error {
 	return nil
 }
 
+// activityIndexesFrom gives the index of BuildActivityIndex of each partition, by the name i.relname.
+const activityIndexesFrom = `FROM pg_catalog.pg_inherits p JOIN pg_catalog.pg_class c ON c.oid = p.inhrelid
+  JOIN pg_catalog.pg_index x ON x.indrelid = c.oid JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
+  WHERE p.inhparent = '` + RecordSchema + "." + EventsTable + `'::pg_catalog.regclass AND i.relname = c.relname || '` + activityIndexSuffix + `'`
+
 // dropLooseActivity drops the index of BuildActivityIndex of each partition, which no index of the table holds.
 const dropLooseActivity = `DO $stego_activity$DECLARE r record; BEGIN
- FOR r IN SELECT i.relname FROM pg_catalog.pg_inherits p JOIN pg_catalog.pg_class c ON c.oid = p.inhrelid
-  JOIN pg_catalog.pg_index x ON x.indrelid = c.oid JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
-  WHERE p.inhparent = '` + RecordSchema + "." + EventsTable + `'::pg_catalog.regclass AND i.relname = c.relname || '` + activityIndexSuffix + `' LOOP
+ FOR r IN SELECT i.relname ` + activityIndexesFrom + ` LOOP
   EXECUTE pg_catalog.format('DROP INDEX ` + RecordSchema + `.%I', r.relname);
  END LOOP;
 END$stego_activity$`

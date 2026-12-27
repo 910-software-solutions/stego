@@ -492,10 +492,18 @@ them when they are old.
 
 **A rollback to a STEGO before this change** sees an index that it does not know:
 its migration job refuses, and names the index. Remove the index as the owner
-role first, and roll back then:
+role first, and roll back then. The second statement removes the indexes that a
+migration job left on a month when it stopped; the first one does not reach them:
 
 ```sql
 DROP INDEX IF EXISTS public.audit_event_activity;
+DO $$DECLARE r record; BEGIN
+  FOR r IN SELECT i.relname FROM pg_inherits p JOIN pg_class c ON c.oid = p.inhrelid
+    JOIN pg_index x ON x.indrelid = c.oid JOIN pg_class i ON i.oid = x.indexrelid
+    WHERE p.inhparent = 'public.audit_event'::regclass AND i.relname = c.relname || '_activity' LOOP
+    EXECUTE format('DROP INDEX public.%I', r.relname);
+  END LOOP;
+END$$;
 ```
 
 To stop serving, remove the operations and deploy. The migration job removes the
