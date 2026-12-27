@@ -124,6 +124,33 @@ func TestFilesService(t *testing.T) {
 	}
 }
 
+// filesHeld applies the project and gives each of the words that its generated code, API document, deployment files and
+// architecture hold, with one file that holds it.
+func filesHeld(t *testing.T, p *wiringProject, words []string) map[string]string {
+	t.Helper()
+	p.useLocalRuntime()
+	p.stego("apply")
+	found := map[string]string{}
+	for _, folder := range []string{"out", "deploy", "architecture"} {
+		err := filepath.WalkDir(filepath.Join(p.dir, folder), func(name string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(name)
+			for _, word := range words {
+				if strings.Contains(string(data), word) {
+					found[word] = strings.TrimPrefix(name, p.dir)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return found
+}
+
 func TestNoFiles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("generates two services")
@@ -133,34 +160,11 @@ func TestNoFiles(t *testing.T) {
 		// The words of the generated code, the API document, the deployment and the clients that only files bring.
 		words := []string{"registry/runtime/files", "STEGO_FILES_", "FileParts", "ReadFileSettings", "ServeUpload", "ServeDownload",
 			"multipart/form-data", "RequestFiles", "DeleteRows", "x-stego-upload", "files.File"}
-		held := func(p *wiringProject) map[string]string {
-			p.useLocalRuntime()
-			p.stego("apply")
-			found := map[string]string{}
-			for _, folder := range []string{"out", "deploy", "architecture"} {
-				err := filepath.WalkDir(filepath.Join(p.dir, folder), func(name string, entry os.DirEntry, err error) error {
-					if err != nil || entry.IsDir() {
-						return err
-					}
-					data, err := os.ReadFile(name)
-					for _, word := range words {
-						if strings.Contains(string(data), word) {
-							found[word] = strings.TrimPrefix(name, p.dir)
-						}
-					}
-					return err
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			return found
-		}
-		if found := held(newWiringProject(t, stegoBinary(t), runtimeArchetype)); len(found) != 0 {
+		if found := filesHeld(t, newWiringProject(t, stegoBinary(t), runtimeArchetype), words); len(found) != 0 {
 			t.Errorf("a service with no file field holds %v", found)
 		}
 		// The same search finds each word in the example with files, so it proves something.
-		with := held(newFilesProject(t))
+		with := filesHeld(t, newFilesProject(t), words)
 		for _, word := range words {
 			if with[word] == "" {
 				t.Errorf("the example with files does not hold %s", word)

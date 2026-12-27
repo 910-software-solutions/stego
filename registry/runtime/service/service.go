@@ -426,7 +426,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			if fileStore, err = svc.openFileStore(ctx, fileStore, s.Files.Outside); err != nil {
 				return nil, err
 			}
-			config.FilesTo, config.FilesWaiting = s.Files.Outside.to(), s.Files.Outside.waiting
+			config.FilesLeave, config.FilesWaiting = s.Files.Outside.to() != "", s.Files.Outside.waiting
 		}
 		config.Files, svc.files, svc.scanners = fileStore, fileStore, s.Files.Scanners
 	}

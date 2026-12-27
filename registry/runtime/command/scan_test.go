@@ -293,7 +293,7 @@ func TestFileScan(t *testing.T) {
 		s.check()
 		s.now = s.now.Add(time.Hour)
 		s.check()
-		if n := s.inState(files.Ready); n != 1 || s.count(allRecords) != 1 || s.count(`SELECT count(*) FROM stego_files.files WHERE store = 'bucket'`) != 1 {
+		if n := s.inState(files.Ready); n != 1 || s.count(allRecords) != 1 || s.count(`SELECT count(*) FROM stego_files.files WHERE store <> 'database'`) != 1 {
 			t.Errorf("%d files are ready in the store outside", n)
 		}
 		s.scanner.during = nil

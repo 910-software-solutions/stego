@@ -232,13 +232,6 @@ environment:
     secret: false
     read_with: files/objectstore
     example: "/etc/stego/files-store-ca.pem"
-  - name: STEGO_FILES_STORE_NAME
-    type: string
-    required: false
-    description: "The name of the bucket in the record of each file, or none for one that comes from the address. Keep the old name when the same bucket gets another address."
-    secret: false
-    read_with: files/objectstore
-    example: "b-orders-files-1a2b3c4d"
   - name: STEGO_FILES_STORE_TAKE_OVER
     type: string
     required: false
@@ -276,13 +269,6 @@ environment:
     secret: false
     read_with: files/objectstore
     example: "/etc/stego/files-store-ca.pem"
-  - name: STEGO_FILES_FORMER_STORE_NAME
-    type: string
-    required: false
-    description: "The name of the former bucket in the records, when STEGO_FILES_STORE_NAME gave it one."
-    secret: false
-    read_with: files/objectstore
-    example: "b-orders-files-old-5e6f7a8b"
   - name: STEGO_FILES_HOME
     type: string
     required: false

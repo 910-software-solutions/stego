@@ -13,8 +13,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 )
 
-// The mark of the owner of a store outside the database (ST-SUP-RP31-LC05). The store and the database of the service
-// hold the same mark: the ID of the installation and a beat, which the owner changes every beatEvery. A copy of the
+// The mark of the owner of a store outside the database (ST-SUP-RP31-LC05). It holds the permanent ID of the store, which
+// each record of a file in it names, and which stays when another installation takes the store over. The store and the
+// database of the service also hold the same ID of the installation and a beat, which the owner changes every beatEvery. A copy of the
 // database holds the mark of its time, so it is told apart in three ways:
 //
 //   - it is another database (stego_files.cluster: the system identifier of the server, and the OIDs of the database and
@@ -51,22 +52,23 @@ func (e *NotHeldError) Error() string {
 
 // Keeper holds the mark of one store for this installation. One process uses it, under the lease of the controller.
 type Keeper struct {
-	outside  Outside
+	place    *place
 	db       *sql.DB
 	takeOver string
 
 	beatEvery, grace time.Duration
 }
 
-// NewKeeper makes the keeper of the store outside. takeOver is the mark of the store that an operator names to take the
+// newKeeper makes the keeper of the store p. takeOver is the mark of the store that an operator names to take the
 // store over from another installation, or empty (ST-SUP-RP31-LC05). It does nothing any more once this installation
 // took the store, because the store then has another mark.
-func NewKeeper(db *sql.DB, outside Outside, takeOver string) *Keeper {
-	return &Keeper{outside: outside, db: db, takeOver: takeOver, beatEvery: beatEvery, grace: beatGrace}
+func newKeeper(db *sql.DB, p *place, takeOver string) *Keeper {
+	return &Keeper{place: p, db: db, takeOver: takeOver, beatEvery: beatEvery, grace: beatGrace}
 }
 
 // mark is the object MarkName.
 type mark struct {
+	Store        string `json:"store"`
 	Installation string `json:"installation"`
 	Beat         string `json:"beat"`
 }
@@ -114,9 +116,10 @@ func Holds(ctx context.Context, tx Tx, store string) error {
 	return err
 }
 
-func (k *Keeper) write(ctx context.Context, held *lease.Held, step string, id, beat any, waiting int64) error {
+// writeStore changes the row of the store with the ID by one step.
+func writeStore(ctx context.Context, held *lease.Held, store, step string, id, beat any, waiting int64) error {
 	return held.WithToken(ctx, func(ctx context.Context, tx *sql.Tx, _ int64) error {
-		_, err := tx.ExecContext(ctx, `SELECT stego_files.store_write($1, $2, $3::uuid, $4::uuid, $5)`, k.outside.Name(), step, id, beat, waiting)
+		_, err := tx.ExecContext(ctx, `SELECT stego_files.store_write($1, $2, $3::uuid, $4::uuid, $5)`, store, step, id, beat, waiting)
 		return err
 	})
 }
@@ -126,28 +129,53 @@ func (k *Keeper) write(ctx context.Context, held *lease.Held, step string, id, b
 // is beatHolds old. The caller asks it before each file that it writes or removes, and it asks the store only when a
 // beat is due.
 func (k *Keeper) Hold(ctx context.Context, held *lease.Held) error {
-	state, err := readState(ctx, k.db, k.outside.Name())
+	id := k.place.known()
+	var state storeState
+	var err error
+	if id != "" {
+		if state, err = readState(ctx, k.db, id); err != nil {
+			return err
+		}
+		if state.held() && state.beatAge < k.beatEvery {
+			return nil
+		}
+	}
+	found, tag, err := readMark(ctx, k.place)
 	if err != nil {
 		return err
 	}
-	if state.held() && state.beatAge < k.beatEvery {
-		return nil
+	was, objects := id, false
+	if found != nil && found.Store != "" {
+		id = found.Store
+		k.place.learn(id)
+	} else {
+		// A store with no mark tells its ID by an object that this database put in it.
+		some, _, err := k.place.List(ctx, ObjectPrefix, "")
+		if err != nil {
+			return err
+		}
+		if objects = len(some) > 0; objects && id == "" {
+			if id, err = storeOf(ctx, k.db, some); err != nil {
+				return err
+			}
+		}
 	}
-	found, tag, err := k.read(ctx)
-	if err != nil {
-		return err
+	if id != "" && id != was {
+		if state, err = readState(ctx, k.db, id); err != nil {
+			return err
+		}
 	}
 	ours := found != nil && state.installation != "" && found.Installation == state.installation && found.Beat != "" && (found.Beat == state.beat || found.Beat == state.nextBeat)
 	refuse := func(waits bool, reason string) error {
-		out := &NotHeldError{Store: k.outside.Name(), Reason: reason, Mark: NoMark, Waits: waits}
+		out := &NotHeldError{Store: k.place.Name(), Reason: reason, Mark: NoMark, Waits: waits}
 		if found != nil {
 			out.Mark = found.Installation
 		}
 		if !waits && k.takeOver != "" && k.takeOver == out.Mark {
-			return k.claim(ctx, held, tag)
+			return k.claim(ctx, held, id, tag)
 		}
 		if state.beating {
-			if err := k.write(ctx, held, "lost", nil, nil, 0); err != nil {
+			if err := writeStore(ctx, held, id, "lost", nil, nil, 0); err != nil {
 				return err
 			}
 		}
@@ -156,14 +184,10 @@ func (k *Keeper) Hold(ctx context.Context, held *lease.Held) error {
 	switch {
 	case found == nil && (state.installation == "" || state.sameCluster && state.beat == ""):
 		// Nobody marked the store, and this database never held it: a new store, or a claim that stopped in the middle.
-		some, _, err := k.outside.List(ctx, ObjectPrefix, "")
-		if err != nil {
-			return err
-		}
-		if len(some) > 0 {
+		if objects {
 			return refuse(false, "it holds objects and no mark of an owner")
 		}
-		return k.claim(ctx, held, "")
+		return k.claim(ctx, held, id, "")
 	case state.installation == "":
 		return refuse(false, "another installation owns it")
 	case !state.sameCluster:
@@ -173,7 +197,7 @@ func (k *Keeper) Hold(ctx context.Context, held *lease.Held) error {
 	case !ours:
 		return refuse(false, "another installation went on with it, so this database is a copy, or the store was taken over")
 	case !state.sameStart:
-		if err := k.write(ctx, held, "arm", nil, nil, 0); err != nil {
+		if err := writeStore(ctx, held, id, "arm", nil, nil, 0); err != nil {
 			return err
 		}
 		return refuse(true, "the database server started again, and for "+k.grace.String()+" it can be a copy")
@@ -182,21 +206,25 @@ func (k *Keeper) Hold(ctx context.Context, held *lease.Held) error {
 	}
 	if found.Beat == state.nextBeat {
 		// The write of this beat ended with no answer: it holds now, before the next one replaces it.
-		if err := k.write(ctx, held, "beat", nil, found.Beat, 0); err != nil {
+		if err := writeStore(ctx, held, id, "beat", nil, found.Beat, 0); err != nil {
 			return err
 		}
 	}
 	next := uuid.NewString()
-	if err := k.write(ctx, held, "next", nil, next, 0); err != nil {
+	if err := writeStore(ctx, held, id, "next", nil, next, 0); err != nil {
 		return err
 	}
-	return k.beat(ctx, held, mark{Installation: state.installation, Beat: next}, tag)
+	return k.beat(ctx, held, mark{Store: id, Installation: state.installation, Beat: next}, tag)
 }
 
-// claim makes this installation the owner, over the mark with the tag, or of a store with no mark.
-func (k *Keeper) claim(ctx context.Context, held *lease.Held, tag string) error {
-	m := mark{Installation: uuid.NewString(), Beat: uuid.NewString()}
-	if err := k.write(ctx, held, "claim", m.Installation, m.Beat, 0); err != nil {
+// claim makes this installation the owner, over the mark with the tag, or of a store with no mark. The store keeps its
+// ID, or gets a new one when it has none.
+func (k *Keeper) claim(ctx context.Context, held *lease.Held, id, tag string) error {
+	if id == "" {
+		id = uuid.NewString()
+	}
+	m := mark{Store: id, Installation: uuid.NewString(), Beat: uuid.NewString()}
+	if err := writeStore(ctx, held, id, "claim", m.Installation, m.Beat, 0); err != nil {
 		return err
 	}
 	return k.beat(ctx, held, m, tag)
@@ -209,26 +237,42 @@ func (k *Keeper) beat(ctx context.Context, held *lease.Held, m mark, tag string)
 	if err != nil {
 		return err
 	}
-	if err := k.outside.WriteMark(ctx, MarkName, data, tag); err != nil && !errors.Is(err, ErrChanged) {
+	if err := k.place.WriteMark(ctx, MarkName, data, tag); err != nil && !errors.Is(err, ErrChanged) {
 		return err
 	}
-	found, _, err := k.read(ctx)
+	found, _, err := readMark(ctx, k.place)
 	if err != nil {
 		return err
 	}
 	if found == nil || *found != m {
-		out := &NotHeldError{Store: k.outside.Name(), Reason: "another installation wrote its mark at the same time", Mark: NoMark}
+		out := &NotHeldError{Store: k.place.Name(), Reason: "another installation wrote its mark at the same time", Mark: NoMark}
 		if found != nil {
 			out.Mark = found.Installation
 		}
-		return errors.Join(out, k.write(ctx, held, "lost", nil, nil, 0))
+		return errors.Join(out, writeStore(ctx, held, m.Store, "lost", nil, nil, 0))
 	}
-	return k.write(ctx, held, "beat", nil, m.Beat, 0)
+	k.place.learn(m.Store)
+	return writeStore(ctx, held, m.Store, "beat", nil, m.Beat, 0)
 }
 
-// read reads the mark of the store: nil for a store with none. A mark of another form is one of another owner.
-func (k *Keeper) read(ctx context.Context) (*mark, string, error) {
-	data, tag, err := k.outside.ReadMark(ctx, MarkName)
+// storeOf gives the ID of the store that holds one of the objects by the names that this database gave, or empty text.
+func storeOf(ctx context.Context, tx Tx, objects []Listed) (string, error) {
+	names := make([]string, len(objects))
+	for i, o := range objects {
+		names[i] = o.Name
+	}
+	list, err := json.Marshal(names)
+	if err != nil {
+		return "", err
+	}
+	var id sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT stego_files.objects_store($1::jsonb)`, string(list)).Scan(&id)
+	return id.String, err
+}
+
+// readMark reads the mark of a store: nil for a store with none. A mark of another form is one of another owner.
+func readMark(ctx context.Context, o Outside) (*mark, string, error) {
+	data, tag, err := o.ReadMark(ctx, MarkName)
 	if errors.Is(err, ErrNoObject) {
 		return nil, "", nil
 	}
@@ -236,7 +280,7 @@ func (k *Keeper) read(ctx context.Context) (*mark, string, error) {
 		return nil, "", err
 	}
 	m := &mark{}
-	if json.Unmarshal(data, m) != nil || uuid.Validate(m.Installation) != nil {
+	if json.Unmarshal(data, m) != nil || uuid.Validate(m.Installation) != nil || uuid.Validate(m.Store) != nil {
 		return &mark{Installation: "unknown"}, tag, nil
 	}
 	return m, tag, nil

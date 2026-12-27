@@ -40,12 +40,13 @@ type MoveConfig struct {
 	Schema string
 	// Store reads each store that a record can name (WithOutside).
 	Store *Store
-	// To names the store that takes the files: one of Store, InDatabase to bring them back, or empty for no move: the
-	// files stay where they are, such as while pods of a release that does not know the store still run.
+	// To names the store that takes the files by its name in the settings: one of Store, InDatabase to bring them back, or
+	// empty for no move: the files stay where they are, such as while pods of a release that does not know the store
+	// still run.
 	To string
 	// Above is the size above which a file leaves the database.
 	Above int64
-	// TakeOver is the mark that an operator names to take a store over, or empty (NewKeeper).
+	// TakeOver is the mark that an operator names to take a store over, or empty (newKeeper).
 	TakeOver string
 	// Leave queues the removal of objects, in the transaction of the tenant that frees them (ST-SUP-RP31-LC03).
 	Leave func(ctx context.Context, tx *sql.Tx, objects []Object) error
@@ -57,9 +58,11 @@ type MoveConfig struct {
 // that no record names. The controller runs it under its lease.
 type Mover struct {
 	cfg     MoveConfig
-	keepers map[string]*Keeper
-	checked map[string]time.Time
-	now     func() time.Time
+	keepers map[*place]*Keeper
+	checked map[*place]time.Time
+	// to is the ID of the store that takes the files in this run, or empty while it is not known.
+	to  string
+	now func() time.Time
 
 	mu      sync.Mutex
 	reasons []string
@@ -70,12 +73,12 @@ func NewMover(cfg MoveConfig) (*Mover, error) {
 	if cfg.DB == nil || cfg.Store == nil || cfg.Leave == nil || len(cfg.Store.outside) == 0 || cfg.Above < 0 {
 		return nil, errors.New("files: the move needs the database, a store outside it and the queue of the removals")
 	}
-	if cfg.To != "" && cfg.To != InDatabase && cfg.Store.outside[cfg.To] == nil {
+	if cfg.To != "" && cfg.To != InDatabase && cfg.Store.named(cfg.To) == nil {
 		return nil, fmt.Errorf("files: the move has no store %q", cfg.To)
 	}
-	m := &Mover{cfg: cfg, keepers: map[string]*Keeper{}, checked: map[string]time.Time{}, now: time.Now}
-	for name, o := range cfg.Store.outside {
-		m.keepers[name] = NewKeeper(cfg.DB, o, cfg.TakeOver)
+	m := &Mover{cfg: cfg, keepers: map[*place]*Keeper{}, checked: map[*place]time.Time{}, now: time.Now}
+	for _, p := range cfg.Store.outside {
+		m.keepers[p] = newKeeper(cfg.DB, p, cfg.TakeOver)
 	}
 	return m, nil
 }
@@ -98,19 +101,26 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 		m.mu.Unlock()
 	}()
 	ready := map[string]bool{InDatabase: true}
-	for _, name := range m.cfg.Store.storeNames() {
-		if err := m.prepare(ctx, held, name); err != nil {
+	m.to = ""
+	if m.cfg.To == InDatabase {
+		m.to = InDatabase
+	}
+	for _, p := range m.cfg.Store.outside {
+		if err := m.prepare(ctx, held, p); err != nil {
 			reasons = append(reasons, err.Error())
 			continue
 		}
-		ready[name] = true
+		ready[p.known()] = true
+		if p.Name() == m.cfg.To {
+			m.to = p.known()
+		}
 	}
 	tenants, err := tenant.ListAll(ctx, m.cfg.DB, m.cfg.Schema)
 	if err != nil {
 		return err
 	}
 	var failed []error
-	if ready[m.cfg.To] {
+	if ready[m.to] {
 		faults, first := 0, ""
 		for _, t := range tenants {
 			if err := m.moveAll(ctx, held, t, ready, func(err error) bool {
@@ -135,9 +145,9 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 			failed = append(failed, err)
 		}
 	}
-	for _, name := range m.cfg.Store.storeNames() {
-		if ready[name] {
-			if err := m.sweep(ctx, held, name); err != nil {
+	for _, p := range m.cfg.Store.outside {
+		if id := p.known(); ready[id] && id != "" {
+			if err := m.sweep(ctx, held, p); err != nil {
 				reasons = append(reasons, "the search for objects with no record stopped: "+err.Error())
 			}
 		}
@@ -165,15 +175,25 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 const removalLate = 24 * time.Hour
 
 // prepare checks the settings of the store once a day and holds its mark.
-func (m *Mover) prepare(ctx context.Context, held *lease.Held, name string) error {
-	if at, ok := m.checked[name]; !ok || m.now().Sub(at) >= checkEvery {
-		if _, err := m.cfg.Store.outside[name].Check(ctx); err != nil {
-			delete(m.checked, name)
+func (m *Mover) prepare(ctx context.Context, held *lease.Held, p *place) error {
+	if at, ok := m.checked[p]; !ok || m.now().Sub(at) >= checkEvery {
+		if _, err := p.Check(ctx); err != nil {
+			delete(m.checked, p)
 			return err
 		}
-		m.checked[name] = m.now()
+		m.checked[p] = m.now()
 	}
-	return m.keepers[name].Hold(ctx, held)
+	return m.keepers[p].Hold(ctx, held)
+}
+
+// at gives the store outside with the ID, which this run holds.
+func (m *Mover) at(id string) *place {
+	for _, p := range m.cfg.Store.outside {
+		if p.known() == id {
+			return p
+		}
+	}
+	return nil
 }
 
 // moving is one file that moves: its record, and the name of its new object, or empty for the database.
@@ -193,7 +213,7 @@ func (m *Mover) moveAll(ctx context.Context, held *lease.Held, t tenant.Tenant, 
 		}
 		var batch []candidate
 		err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
-			rows, err := tx.QueryContext(ctx, candidatesSQL, t.ID(), m.cfg.To, bytes, id, moveBatch, m.cfg.Above)
+			rows, err := tx.QueryContext(ctx, candidatesSQL, t.ID(), m.to, bytes, id, moveBatch, m.cfg.Above)
 			if err != nil {
 				return err
 			}
@@ -250,7 +270,7 @@ func (m *Mover) move(ctx context.Context, held *lease.Held, t tenant.Tenant, id 
 		return err
 	}
 	if f.to != InDatabase {
-		if err := m.keepers[f.to].Hold(ctx, held); err != nil {
+		if err := m.keepers[m.at(f.to)].Hold(ctx, held); err != nil {
 			return err
 		}
 	}
@@ -285,7 +305,7 @@ func (m *Mover) move(ctx context.Context, held *lease.Held, t tenant.Tenant, id 
 // name writes the name of the new object in the record before the object is there, or gives the name that a run before
 // wrote. It gives nil for a file that went or that is where it must be.
 func (m *Mover) name(ctx context.Context, t tenant.Tenant, id string) (*moving, error) {
-	f := &moving{id: id, to: m.cfg.To}
+	f := &moving{id: id, to: m.to}
 	var object, nextStore, next sql.NullString
 	found := false
 	err := m.write(ctx, t, func(tx *sql.Tx) error {
@@ -326,7 +346,7 @@ WHERE tenant_id = $1 AND id = $2::uuid AND state IN ('ready', 'checking') AND st
 // put writes the sealed bytes to the new place.
 func (m *Mover) put(ctx context.Context, t tenant.Tenant, f *moving, from io.Reader) error {
 	if f.to != InDatabase {
-		return m.cfg.Store.outside[f.to].Put(ctx, f.next, sealedSize(f.bytes), from)
+		return m.at(f.to).Put(ctx, f.next, sealedSize(f.bytes), from)
 	}
 	count := pieces(f.bytes)
 	for n := 0; n < count; {
@@ -385,13 +405,13 @@ func (m *Mover) drop(ctx context.Context, t tenant.Tenant, f *moving) error {
 	}); err != nil || named {
 		return err
 	}
-	return m.cfg.Store.outside[f.to].Remove(ctx, f.next)
+	return m.at(f.to).Remove(ctx, f.next)
 }
 
 // sealed gives the sealed pieces of a file one after the other, as they are in the store where.
 func (m *Mover) sealed(ctx context.Context, t tenant.Tenant, id, where, object string, bytes int64) (io.ReadCloser, error) {
 	if where != InDatabase {
-		return m.cfg.Store.outside[where].Get(ctx, object, 0, sealedSize(bytes))
+		return m.at(where).Get(ctx, object, 0, sealedSize(bytes))
 	}
 	return io.NopCloser(&storedPieces{ctx: ctx, in: m.in(t), tenant: t.ID(), id: id, count: pieces(bytes)}), nil
 }
@@ -440,20 +460,20 @@ func (m *Mover) countWaiting(ctx context.Context, held *lease.Held, tenants []te
 			return err
 		}
 	}
-	return m.keepers[m.cfg.To].write(ctx, held, "waiting", nil, nil, total)
+	return writeStore(ctx, held, InDatabase, "waiting", nil, nil, total)
 }
 
 // sweep removes, once a day, the objects older than orphanAfter that no record names (ST-SUP-RP31-LC05). The name of an
 // object is in the database before the object is in the store, so an old object with no name there has no file.
-func (m *Mover) sweep(ctx context.Context, held *lease.Held, name string) error {
-	keeper, outside := m.keepers[name], m.cfg.Store.outside[name]
-	state, err := readState(ctx, m.cfg.DB, name)
+func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place) error {
+	id := p.known()
+	state, err := readState(ctx, m.cfg.DB, id)
 	if err != nil || state.swept && state.sweptAge < sweepEvery {
 		return err
 	}
 	for after, more := "", true; more; {
 		var page []Listed
-		if page, more, err = outside.List(ctx, ObjectPrefix, after); err != nil {
+		if page, more, err = p.List(ctx, ObjectPrefix, after); err != nil {
 			return err
 		}
 		var old []string
@@ -463,23 +483,23 @@ func (m *Mover) sweep(ctx context.Context, held *lease.Held, name string) error 
 				old = append(old, o.Name)
 			}
 		}
-		if err := keeper.Hold(ctx, held); err != nil {
+		if err := m.keepers[p].Hold(ctx, held); err != nil {
 			return err
 		}
 		if len(old) == 0 {
 			continue
 		}
-		orphans, err := unknown(ctx, m.cfg.DB, name, old)
+		orphans, err := unknown(ctx, m.cfg.DB, id, old)
 		if err != nil {
 			return err
 		}
 		for _, orphan := range orphans {
-			if err := outside.Remove(ctx, orphan); err != nil {
+			if err := p.Remove(ctx, orphan); err != nil {
 				return err
 			}
 		}
 	}
-	return keeper.write(ctx, held, "swept", nil, nil, 0)
+	return writeStore(ctx, held, id, "swept", nil, nil, 0)
 }
 
 func unknown(ctx context.Context, db *sql.DB, store string, names []string) ([]string, error) {
@@ -508,9 +528,9 @@ func unknown(ctx context.Context, db *sql.DB, store string, names []string) ([]s
 // database never removes an object of the live service, and with ErrOtherStore for a store that the service does not
 // know: the message then waits.
 func (s *Store) RemoveObject(ctx context.Context, tx Tx, o Object) error {
-	outside := s.outside[o.Store]
-	if outside == nil {
-		return ErrOtherStore
+	outside, err := s.at(ctx, o.Store)
+	if err != nil {
+		return err
 	}
 	if err := Holds(ctx, tx, o.Store); err != nil {
 		return err
@@ -518,7 +538,7 @@ func (s *Store) RemoveObject(ctx context.Context, tx Tx, o Object) error {
 	if err := outside.Remove(ctx, o.Name); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `SELECT stego_files.object_gone($1)`, o.Name)
+	_, err = tx.ExecContext(ctx, `SELECT stego_files.object_gone($1)`, o.Name)
 	return err
 }
 

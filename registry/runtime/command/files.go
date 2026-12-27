@@ -296,7 +296,7 @@ func (r *Repository[T]) deleteFiles(ctx context.Context, values ...T) error {
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}
-	if slices.ContainsFunc(gone.Outside, func(o files.Object) bool { return !s.rt.files.Knows(o.Store) }) {
+	if len(gone.Outside) > 0 && !s.rt.files.Outsides() {
 		// A release that knows no store outside the database cannot remove the bytes there, such as after a rollback.
 		return s.breakWith(internalf("a deleted file of %s is in a store that this release does not know", r.entity.spec.Name))
 	}
@@ -350,14 +350,14 @@ func spaceRefusal(err error) error {
 // filesWait refuses a request with new files while too many bytes wait in the database for the store outside it
 // (ST-SUP-RP31-LC04). It holds no connection when it returns.
 func (rt *Runtime) filesWait(ctx context.Context) error {
-	if rt.cfg.FilesTo == "" {
+	if !rt.cfg.FilesLeave {
 		return nil
 	}
 	limit := rt.cfg.FilesWaiting
 	if limit == 0 {
 		limit = files.WaitingBytes
 	}
-	err := files.Full(ctx, rt.cfg.DB, rt.cfg.FilesTo, limit)
+	err := files.Full(ctx, rt.cfg.DB, limit)
 	switch {
 	case errors.Is(err, files.ErrWaiting):
 		return &FileError{Status: http.StatusServiceUnavailable, Code: CodeFileWaiting,

@@ -27,10 +27,8 @@ const (
 	FileStoreURLSetting        = FileStorePrefix + "URL"
 	FileStoreRegionSetting     = FileStorePrefix + "REGION"
 	FileStoreCredentialSetting = FileStorePrefix + "CREDENTIAL_FILE"
-	// FileStoreCASetting is a file of the authorities to trust in place of those of the system, and FileStoreNameSetting
-	// a name of the store in place of the one that comes from its address. Both are optional.
-	FileStoreCASetting   = FileStorePrefix + "CA_FILE"
-	FileStoreNameSetting = FileStorePrefix + "NAME"
+	// FileStoreCASetting is a file of the authorities to trust in place of those of the system, or not set.
+	FileStoreCASetting = FileStorePrefix + "CA_FILE"
 	// FileStoreTakeOverSetting is the mark that the bucket holds now, which an operator names to take the bucket over
 	// for this installation (ST-SUP-RP31-LC05).
 	FileStoreTakeOverSetting = FileStorePrefix + "TAKE_OVER"
@@ -86,7 +84,7 @@ func ReadFileStoreSettings(open func(files.OutsideConfig) (files.Outside, error)
 			continue
 		}
 		c := files.OutsideConfig{URL: os.Getenv(prefix + "URL"), Region: os.Getenv(prefix + "REGION"), CredentialFile: os.Getenv(prefix + "CREDENTIAL_FILE"),
-			CAFile: os.Getenv(prefix + "CA_FILE"), Name: os.Getenv(prefix + "NAME")}
+			CAFile: os.Getenv(prefix + "CA_FILE")}
 		for end, value := range map[string]string{"URL": c.URL, "REGION": c.Region, "CREDENTIAL_FILE": c.CredentialFile} {
 			if value == "" {
 				return nil, settingError(prefix+end, "must be set: the service keeps its files in object storage")

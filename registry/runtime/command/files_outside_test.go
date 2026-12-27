@@ -46,7 +46,7 @@ func newOutsides(t *testing.T) *outsides {
 		if o.store, err = store.WithOutside(client); err != nil {
 			t.Fatal(err)
 		}
-		c.Files, c.FilesTo, c.FilesWaiting = o.store, "bucket", 2*files.SmallBytes
+		c.Files, c.FilesLeave, c.FilesWaiting = o.store, true, 2*files.SmallBytes
 	})
 	text, err := files.OutsideMigration(o.roles[0], o.roles[1])
 	if err != nil {

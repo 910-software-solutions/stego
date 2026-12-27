@@ -437,6 +437,18 @@ type bucket struct {
 
 func (b *bucket) Name() string { return "bucket" }
 
+// bucketID is the ID in the mark of the bucket, which the records name.
+const bucketID = "55555555-5555-5555-5555-555555555555"
+
+func (b *bucket) ReadMark(context.Context, string) ([]byte, string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.down {
+		return nil, "", errors.New("no answer")
+	}
+	return []byte(`{"store":"` + bucketID + `","installation":"66666666-6666-6666-6666-666666666666","beat":"77777777-7777-7777-7777-777777777777"}`), "t", nil
+}
+
 func (b *bucket) Get(_ context.Context, name string, offset, size int64) (io.ReadCloser, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -463,7 +475,7 @@ func (d *downloads) move(t *testing.T, to *bucket, f files.File) {
 	to.mu.Lock()
 	to.objects["files/"+f.ID()] = object
 	to.mu.Unlock()
-	for _, text := range []string{`UPDATE stego_files.files SET store = 'bucket', object = 'files/' || id::text WHERE id = $1`, `DELETE FROM stego_files.chunks WHERE file_id = $1`} {
+	for _, text := range []string{`UPDATE stego_files.files SET store = '` + bucketID + `', object = 'files/' || id::text WHERE id = $1`, `DELETE FROM stego_files.chunks WHERE file_id = $1`} {
 		if _, err := d.admin.Exec(text, f.ID()); err != nil {
 			t.Fatal(err)
 		}

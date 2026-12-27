@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -265,6 +266,16 @@ func (e *outsideEnv) anywhere(t *testing.T, of, id string, between func(piece in
 	return out, nil
 }
 
+// id gives the ID in the mark of the store b, which its records name.
+func (m *memory) id(t *testing.T) string {
+	t.Helper()
+	var found mark
+	if err := json.Unmarshal(m.objects[MarkName], &found); err != nil || found.Store == "" {
+		t.Fatalf("the store %s has the mark %s: %v", m.name, m.objects[MarkName], err)
+	}
+	return found.Store
+}
+
 func (e *outsideEnv) stored(t *testing.T, id string) (store, object string) {
 	t.Helper()
 	var o sql.NullString
@@ -306,7 +317,7 @@ func TestMove(t *testing.T) {
 			}
 		}
 		store, object := e.stored(t, moved)
-		if store != "bucket" || !strings.HasPrefix(object, ObjectPrefix) || len(object) != len(ObjectPrefix)+32 {
+		if store != b.id(t) || !strings.HasPrefix(object, ObjectPrefix) || len(object) != len(ObjectPrefix)+32 {
 			t.Errorf("the large file is in %q as %q", store, object)
 		}
 		if n := e.count(t, `SELECT count(*) FROM stego_files.chunks AS c JOIN stego_files.files AS f ON f.id = c.file_id WHERE f.store <> 'database'`); n != 0 {
@@ -368,7 +379,7 @@ func TestMove(t *testing.T) {
 				if got, err := e.anywhere(t, "a", id, nil); err != nil || !bytes.Equal(got, data) {
 					t.Fatalf("the file does not read after the next run: %v", err)
 				}
-				if store, object := e.stored(t, id); store != "bucket" || !slices.Equal(b.names(ObjectPrefix), []string{object}) {
+				if store, object := e.stored(t, id); store != b.id(t) || !slices.Equal(b.names(ObjectPrefix), []string{object}) {
 					t.Errorf("the file is in %s, and the store holds %v", store, b.names(ObjectPrefix))
 				}
 				if n := e.count(t, `SELECT count(*) FROM stego_files.chunks`); n != 0 {
@@ -391,11 +402,17 @@ func TestMove(t *testing.T) {
 			if why := e.run(t, e.newMover(t, to[piece], "")); why != "" {
 				t.Fatalf("the move to %s: %s", to[piece], why)
 			}
-			if store, _ := e.stored(t, id); store != to[piece] {
-				t.Fatalf("the file is in %s, want %s", store, to[piece])
+			want := InDatabase
+			if p := e.store.named(to[piece]); p != nil {
+				want = p.known()
+			}
+			if store, _ := e.stored(t, id); store != want {
+				t.Fatalf("the file is in %s, want %s", store, want)
 			}
 			for _, o := range e.left {
-				_ = e.store.outside[o.Store].Remove(context.Background(), o.Name)
+				if p, err := e.store.at(context.Background(), o.Store); err == nil {
+					_ = p.Remove(context.Background(), o.Name)
+				}
 			}
 		})
 		if err != nil || !bytes.Equal(got, data) {
@@ -415,7 +432,7 @@ func TestMove(t *testing.T) {
 			// The delete commits, and its message removes the object, before the store has the object.
 			if gone == nil {
 				gone = e.remove(t, "a", id)
-				if len(gone) != 1 || gone[0] != (Object{Store: "bucket", Name: name}) {
+				if len(gone) != 1 || gone[0] != (Object{Store: b.id(t), Name: name}) {
 					t.Errorf("the delete names %v, want the new object %s", gone, name)
 				}
 			}
@@ -449,7 +466,7 @@ func TestMove(t *testing.T) {
 		e.upload(t, "a", "r1", bytesOf(2*PieceBytes))
 		e.upload(t, "b", "r2", bytesOf(3*PieceBytes))
 		full := func(limit int64) error {
-			return e.in(t, "a", func(ctx context.Context, tx Tx) error { return Full(ctx, tx, "bucket", limit) })
+			return e.in(t, "a", func(ctx context.Context, tx Tx) error { return Full(ctx, tx, limit) })
 		}
 		if err := full(0); err != nil {
 			t.Errorf("before the first count: %v", err)
@@ -616,11 +633,11 @@ func TestOwner(t *testing.T) {
 					t.Fatal(why)
 				}
 				var installation string
-				if err := e.admin.QueryRowContext(ctx, `SELECT installation FROM stego_files.stores`).Scan(&installation); err != nil {
+				if err := e.admin.QueryRowContext(ctx, `SELECT installation FROM stego_files.stores WHERE installation IS NOT NULL`).Scan(&installation); err != nil {
 					t.Fatal(err)
 				}
 				goOn := func() {
-					b.set(MarkName, []byte(`{"installation":"`+installation+`","beat":"22222222-2222-2222-2222-222222222222"}`), time.Now())
+					b.set(MarkName, []byte(`{"store":"`+b.id(t)+`","installation":"`+installation+`","beat":"22222222-2222-2222-2222-222222222222"}`), time.Now())
 				}
 				for _, statement := range c.copy {
 					e.must(t, statement)
@@ -671,6 +688,84 @@ func TestOwner(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP31-LC02-T12 The record of a file names its store by an ID that stays when the store gets another address, loses its mark or gets another owner", func(t *testing.T) {
+		b := newMemory("bucket")
+		e := newOutsideEnv(t, "bucket", b)
+		data := bytesOf(2 * PieceBytes)
+		id := e.upload(t, "a", "r", data).ID()
+		if why := e.run(t, e.mover); why != "" {
+			t.Fatal(why)
+		}
+		store, _ := e.stored(t, id)
+		if store != b.id(t) {
+			t.Fatalf("the record names %q, and the mark of the store %q", store, b.id(t))
+		}
+		plain := &Store{ring: e.store.ring}
+		// with makes the stores of the service from its settings again, as a new process does.
+		with := func(stores ...Outside) {
+			t.Helper()
+			var err error
+			if e.store, err = plain.WithOutside(stores...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reads := func(what string) {
+			t.Helper()
+			if got, err := e.anywhere(t, "a", id, nil); err != nil || !bytes.Equal(got, data) {
+				t.Errorf("%s: the read gave %d bytes and %v", what, len(got), err)
+			}
+		}
+		// The same bucket at another address, alone and beside the old address.
+		moved := &memory{name: "elsewhere", objects: b.objects, changed: b.changed}
+		with(moved)
+		reads("at another address")
+		if why := e.run(t, e.newMover(t, "elsewhere", "")); why != "" {
+			t.Errorf("at another address the job says %q", why)
+		}
+		with(moved, b)
+		reads("at two addresses")
+		if why := e.run(t, e.newMover(t, "elsewhere", "")); why != "" || len(e.left) != 0 {
+			t.Errorf("at two addresses the job says %q and left %v", why, e.left)
+		}
+		// Another bucket is not taken for the one of the file, and one that does not answer is not a lost file.
+		empty := newMemory("empty")
+		with(empty)
+		if _, err := e.anywhere(t, "a", id, nil); !errors.Is(err, ErrUnreachable) {
+			t.Errorf("an empty bucket in its place gives %v", err)
+		}
+		if why := e.run(t, e.newMover(t, "empty", "")); why != "" {
+			t.Errorf("an empty bucket in its place: %q", why)
+		}
+		if _, err := e.anywhere(t, "a", id, nil); !errors.Is(err, ErrOtherStore) || empty.id(t) == store {
+			t.Errorf("another bucket in its place gives %v", err)
+		}
+		with(b)
+		b.down = errors.New("the store is down")
+		if _, err := e.anywhere(t, "a", id, nil); !errors.Is(err, ErrUnreachable) {
+			t.Errorf("a bucket that does not answer gives %v", err)
+		}
+		b.down = nil
+		// The mark is lost: the file reads, and the operator makes a new mark with the same ID.
+		delete(b.objects, MarkName)
+		with(b)
+		reads("with no mark")
+		e.must(t, due)
+		if why := e.run(t, e.newMover(t, "bucket", "")); !strings.Contains(why, NoMark) {
+			t.Errorf("with no mark the job says %q", why)
+		}
+		if why := e.run(t, e.newMover(t, "bucket", NoMark)); why != "" || b.id(t) != store {
+			t.Errorf("the new mark holds %s, want %s: %q", b.id(t), store, why)
+		}
+		// Another installation takes the store over: its ID stays.
+		var owner mark
+		_ = json.Unmarshal(b.objects[MarkName], &owner)
+		e.must(t, `UPDATE stego_files.stores SET cluster = 'another/1/2'`)
+		if why := e.run(t, e.newMover(t, "bucket", owner.Installation)); why != "" || b.id(t) != store {
+			t.Errorf("after the change of the owner the mark holds %s, want %s: %q", b.id(t), store, why)
+		}
+		reads("with another owner")
+	})
+
 	t.Run("ST-SUP-RP31-LC05-T03 The live service goes on by itself after a restart of its database, and after each stop of a beat", func(t *testing.T) {
 		b := newMemory("bucket")
 		e := newOutsideEnv(t, "bucket", b)
@@ -706,7 +801,7 @@ func TestOwner(t *testing.T) {
 		b.down = errors.New("the store is down")
 		e.must(t, `UPDATE stego_files.stores SET beat_at = now() - interval '31 minutes'`)
 		e.run(t, e.mover)
-		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return Holds(ctx, tx, "bucket") }); err == nil {
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return Holds(ctx, tx, b.id(t)) }); err == nil {
 			t.Error("a beat of 31 minutes still holds")
 		}
 		b.down = nil
@@ -722,23 +817,23 @@ func TestOwner(t *testing.T) {
 		if why := e.run(t, e.mover); !strings.Contains(why, NoMark) || len(b.objects) != 1 {
 			t.Errorf("a store with objects and no mark gives %q", why)
 		}
-		b.set(MarkName, []byte(`{"installation":"44444444-4444-4444-4444-444444444444","beat":"22222222-2222-2222-2222-222222222222"}`), old)
+		b.set(MarkName, []byte(`{"store":"77777777-7777-7777-7777-777777777777","installation":"44444444-4444-4444-4444-444444444444","beat":"22222222-2222-2222-2222-222222222222"}`), old)
 		if why := e.run(t, e.mover); !strings.Contains(why, "another installation owns it") || len(b.objects) != 2 {
 			t.Errorf("a store of another service gives %q", why)
 		}
 		// Two new services claim one store at the same time: one of them holds it.
 		c := newMemory("bucket")
 		e = newOutsideEnv(t, "bucket", c)
-		keeper := NewKeeper(e.db, c, "")
+		keeper := newKeeper(e.db, &place{Outside: c}, "")
 		c.mu.Lock()
 		c.objects = map[string][]byte{}
 		c.mu.Unlock()
-		if err := keeper.write(ctx, e.held, "claim", "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666", 0); err != nil {
+		if err := writeStore(ctx, e.held, "88888888-8888-8888-8888-888888888888", "claim", "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666", 0); err != nil {
 			t.Fatal(err)
 		}
-		c.set(MarkName, []byte(`{"installation":"44444444-4444-4444-4444-444444444444","beat":"22222222-2222-2222-2222-222222222222"}`), old)
+		c.set(MarkName, []byte(`{"store":"77777777-7777-7777-7777-777777777777","installation":"44444444-4444-4444-4444-444444444444","beat":"22222222-2222-2222-2222-222222222222"}`), old)
 		var not *NotHeldError
-		if err := keeper.beat(ctx, e.held, mark{Installation: "55555555-5555-5555-5555-555555555555", Beat: "66666666-6666-6666-6666-666666666666"}, ""); !errors.As(err, &not) {
+		if err := keeper.beat(ctx, e.held, mark{Store: "88888888-8888-8888-8888-888888888888", Installation: "55555555-5555-5555-5555-555555555555", Beat: "66666666-6666-6666-6666-666666666666"}, ""); !errors.As(err, &not) {
 			t.Errorf("the second of two new services gives %v", err)
 		}
 	})
@@ -843,7 +938,7 @@ func TestOutsideTables(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "still holds files") {
 			t.Fatalf("the migration with a file outside gave %v", err)
 		}
-		if why := e.run(t, e.newMover(t, "", "")); why != "" || e.count(t, `SELECT count(*) FROM stego_files.files WHERE store = 'bucket'`) != 1 {
+		if why := e.run(t, e.newMover(t, "", "")); why != "" || e.count(t, `SELECT count(*) FROM stego_files.files WHERE store = $1`, b.id(t)) != 1 {
 			t.Errorf("a job with no home for the files moved one, %q", why)
 		}
 		back := e.newMover(t, InDatabase, "")

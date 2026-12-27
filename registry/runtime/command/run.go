@@ -138,10 +138,9 @@ type Config struct {
 	// Files is the file store that the process shares, with each store outside the database that a record can name. Nil
 	// makes one of Ring that knows the database only.
 	Files *files.Store
-	// FilesTo names the store outside the database that takes the files after their upload, or is empty for none, and
-	// FilesWaiting is the most bytes that wait in the database for it: above it an upload gets 503 (ST-SUP-RP31-LC04).
-	// Zero is files.WaitingBytes.
-	FilesTo      string
+	// FilesLeave tells that a store outside the database takes the files after their upload, and FilesWaiting is the most
+	// bytes that wait in the database for it: above it an upload gets 503 (ST-SUP-RP31-LC04). Zero is files.WaitingBytes.
+	FilesLeave   bool
 	FilesWaiting int64
 	// SchemaGate tells whether SpiceDB serves the schema of this release now: a reference to a row that a Create of
 	// the same attempt wrote is decided by the record of that create only while it holds (ST-SUP-RP10-LC59). Nil
@@ -290,8 +289,8 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 				return nil, err
 			}
 		}
-		if cfg.FilesTo != "" && !store.Knows(cfg.FilesTo) || cfg.FilesWaiting < 0 {
-			return nil, errors.New("command: the store outside the database that takes the files is not one of the file store, or its limit is below 0")
+		if cfg.FilesLeave && !store.Outsides() || cfg.FilesWaiting < 0 {
+			return nil, errors.New("command: the files leave the database for no store, or the limit of the waiting ones is below 0")
 		}
 		rt.files, rt.transfers = store, cfg.Transfers
 		if rt.transfers == nil {

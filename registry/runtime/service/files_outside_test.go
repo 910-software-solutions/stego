@@ -52,13 +52,13 @@ func TestFileStoreSettings(t *testing.T) {
 			t.Errorf("the settings are %+v with the store %s", s, name)
 		}
 		set(t, map[string]string{FormerFileStorePrefix + "URL": "https://s3.example.org/photos", FormerFileStorePrefix + "REGION": "eu-west-1", FormerFileStorePrefix + "CREDENTIAL_FILE": credential,
-			FilesHomeSetting: "database", FilesMoveAboveSetting: "0", FilesWaitingBytesSetting: "5", FileStoreTakeOverSetting: "mark", FileStoreNameSetting: "mine"})
+			FilesHomeSetting: "database", FilesMoveAboveSetting: "0", FilesWaitingBytesSetting: "5", FileStoreTakeOverSetting: "mark"})
 		two, err := ReadFileStoreSettings(objectstore.Open)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer two.close()
-		if len(two.stores) != 2 || two.stores[0].Name() != "mine" || !strings.HasPrefix(two.stores[1].Name(), "b-photos-") || two.stores[1].Name() == name || two.to() != "" || two.above != 0 || two.waiting != 5 || two.takeOver != "mark" {
+		if len(two.stores) != 2 || two.stores[0].Name() != name || !strings.HasPrefix(two.stores[1].Name(), "b-photos-") || two.to() != "" || two.above != 0 || two.waiting != 5 || two.takeOver != "mark" {
 			t.Errorf("the settings are %+v", two)
 		}
 	})
@@ -157,7 +157,7 @@ func TestFilesOutside(t *testing.T) {
 		ctx := context.Background()
 		bucket := objecttest.Start(t)
 		for name, value := range map[string]string{FileStoreURLSetting: bucket.URL, FileStoreRegionSetting: objecttest.Region, FileStoreCredentialSetting: bucket.CredentialFile,
-			FileStoreCASetting: bucket.CAFile, FileStoreNameSetting: "bucket", FilesMoveAboveSetting: "0"} {
+			FileStoreCASetting: bucket.CAFile, FilesMoveAboveSetting: "0"} {
 			t.Setenv(name, value)
 		}
 		endpoint, key := startSpiceDB(t)
@@ -267,7 +267,7 @@ func TestFilesOutside(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = all.Shutdown(ctx) })
 		where := func() (state, store string, pieces int) {
-			_ = f.admin.QueryRowContext(ctx, `SELECT f.state, f.store, (SELECT count(*) FROM stego_files.chunks) FROM stego_files.files AS f JOIN public.orders AS o ON o.id = f.row_id WHERE o.photo->>'state' = f.state`).Scan(&state, &store, &pieces)
+			_ = f.admin.QueryRowContext(ctx, `SELECT f.state, CASE WHEN f.store = (SELECT s.store FROM stego_files.stores AS s WHERE s.installation IS NOT NULL) THEN 'bucket' ELSE f.store END, (SELECT count(*) FROM stego_files.chunks) FROM stego_files.files AS f JOIN public.orders AS o ON o.id = f.row_id WHERE o.photo->>'state' = f.state`).Scan(&state, &store, &pieces)
 			return state, store, pieces
 		}
 		eventually(t, "the file is scanned and in the bucket", func() bool {

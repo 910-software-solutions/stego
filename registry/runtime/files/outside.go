@@ -18,7 +18,8 @@ import (
 // Outside is a store outside the database, such as one bucket of an object store (ST-SUP-RP31-LC04). It holds sealed
 // pieces and never opens one. The package objectstore gives the one of an S3-compatible store.
 type Outside interface {
-	// Name is the name of the store in the record of a file.
+	// Name is the name of the store in the settings and in the health signals. No record holds it: the mark of the store
+	// holds its permanent ID.
 	Name() string
 	// Put writes a new object of exactly size bytes, whole or not at all.
 	Put(ctx context.Context, name string, size int64, body io.Reader) error
@@ -40,8 +41,8 @@ type Outside interface {
 
 // OutsideConfig names one bucket and how the service reaches it.
 type OutsideConfig struct {
-	// Name is the name of the store in the record of a file: lower-case letters, digits and hyphens, and not that of the
-	// store in the database. It stays the same as long as a record names it. When it is empty, it comes from the URL.
+	// Name is the name of the store in a health signal: lower-case letters, digits and hyphens. When it is empty, it comes
+	// from the URL. No record holds it.
 	Name string
 	// URL is the HTTPS address of the bucket itself, with the bucket in the host name or as the path.
 	URL string
@@ -112,23 +113,8 @@ const sealedPiece = PieceBytes + pieceOverhead
 // InTx runs fn in one short transaction of the tenant of a file.
 type InTx func(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
 
-// WithOutside gives the store that also reads the files in the stores outside, each by its name.
-func (s *Store) WithOutside(outside ...Outside) (*Store, error) {
-	out := &Store{ring: s.ring, outside: map[string]Outside{}}
-	for _, o := range outside {
-		if o.Name() == InDatabase || o.Name() == "" || out.outside[o.Name()] != nil {
-			return nil, fmt.Errorf("files: %q is not the name of one more store", o.Name())
-		}
-		out.outside[o.Name()] = o
-	}
-	return out, nil
-}
-
-// Knows tells whether the store reads the files of the store outside with the name.
-func (s *Store) Knows(name string) bool { return s.outside[name] != nil }
-
 // InDatabase tells whether the file is in the database now, so that a transaction that is open can read a piece of it.
-func (r *Reader) InDatabase() bool { return r.outside == nil }
+func (r *Reader) InDatabase() bool { return r.where == InDatabase }
 
 // Read reads and opens the piece number of the file, from 0, wherever its record says that it is. It takes a short
 // transaction from in for a piece in the database, and holds none while it reads another store. When the file moves
@@ -139,7 +125,7 @@ func (r *Reader) Read(ctx context.Context, in InTx, number int) ([]byte, error) 
 	for range 4 {
 		var piece []byte
 		var err error
-		if r.outside == nil {
+		if r.where == InDatabase {
 			err = in(ctx, func(ctx context.Context, tx Tx) error {
 				var err error
 				piece, err = r.Piece(ctx, tx, number)
@@ -168,14 +154,20 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 	if number < 0 || number >= r.Pieces() {
 		return nil, fmt.Errorf("files: the file has no piece %d", number)
 	}
+	if r.outside == nil {
+		var err error
+		if r.outside, err = r.store.at(ctx, r.where); err != nil {
+			return nil, err
+		}
+	}
 	if r.body == nil || r.next != number {
 		_ = r.drop()
 		body, err := r.outside.Get(ctx, r.object, int64(number)*sealedPiece, sealedSize(r.file.bytes))
-		if errors.Is(err, ErrNoObject) {
+		if lost(r.outside, err) {
 			return nil, err
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
+			return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 		}
 		r.body, r.next = body, number
 	}
@@ -227,6 +219,9 @@ AS $stego$DELETE FROM stego_files.objects o WHERE o.name = p_name$stego$;
 CREATE OR REPLACE FUNCTION stego_files.objects_unknown(p_store text, p_names jsonb) RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $stego$SELECT n.name FROM pg_catalog.jsonb_array_elements_text(p_names) AS n(name) WHERE NOT EXISTS (SELECT 1 FROM stego_files.objects o WHERE o.name = n.name AND o.store = p_store)$stego$;
+CREATE OR REPLACE FUNCTION stego_files.objects_store(p_names jsonb) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $stego$SELECT o.store FROM pg_catalog.jsonb_array_elements_text(p_names) AS n(name) JOIN stego_files.objects o ON o.name = n.name LIMIT 1$stego$;
 CREATE OR REPLACE FUNCTION stego_files.store_read(p_store text)
 RETURNS TABLE (installation text, beat text, next_beat text, same_cluster boolean, same_start boolean, armed_for double precision, beat_age double precision, swept_age double precision, waiting bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -259,7 +254,7 @@ AS $stego$BEGIN
 		RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'stego_files: no such step';
 	END IF;
 END$stego$;
-REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb),
+REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_store(jsonb),
 	stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint) FROM PUBLIC;
 `
 
@@ -275,6 +270,7 @@ var outsideFunctions = []struct {
 	{name: "object_add", args: "text, text", returns: "void", runtime: true},
 	{name: "object_gone", args: "text", returns: "void", runtime: true, worker: true},
 	{name: "objects_unknown", args: "text, jsonb", returns: "SETOF text", volatility: "s", runtime: true},
+	{name: "objects_store", args: "jsonb", returns: "text", volatility: "s", runtime: true},
 	{name: "store_read", args: "text", volatility: "s", runtime: true, worker: true,
 		returns: "TABLE(installation text, beat text, next_beat text, same_cluster boolean, same_start boolean, armed_for double precision, beat_age double precision, swept_age double precision, waiting bigint)"},
 	{name: "store_write", args: "text, text, uuid, uuid, bigint", returns: "void", runtime: true},
@@ -320,7 +316,7 @@ IF pg_catalog.to_regclass('stego_files.objects') IS NOT NULL THEN
 		RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'stego_files: the object storage still holds files',
 			HINT = 'Deploy the release before with STEGO_FILES_HOME=database, wait until each file is back, and then drop object_storage from the declaration.';
 	END IF;
-	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
+	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_store(jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
 	DROP INDEX IF EXISTS stego_files.files_moving, stego_files.files_outside;
 	DROP TABLE IF EXISTS stego_files.objects, stego_files.stores;
 END IF;
@@ -402,22 +398,12 @@ func ExtendManifest(m manifest.Manifest, outside, scan bool, runtimeRole, worker
 	return m, nil
 }
 
-// Full gives ErrWaiting while more bytes than limit wait in the database for the move to store, as the last run of the
-// move counted them. The caller asks it before it takes a new file (ST-SUP-RP31-LC04).
-func Full(ctx context.Context, tx Tx, store string, limit int64) error {
-	state, err := readState(ctx, tx, store)
+// Full gives ErrWaiting while more bytes than limit wait in the database for the move, as the last run of the move
+// counted them. The caller asks it before it takes a new file (ST-SUP-RP31-LC04).
+func Full(ctx context.Context, tx Tx, limit int64) error {
+	state, err := readState(ctx, tx, InDatabase)
 	if err == nil && state.waiting > limit {
 		return ErrWaiting
 	}
 	return err
-}
-
-// storeNames gives the names of the stores outside, for a fixed order of the work.
-func (s *Store) storeNames() []string {
-	var out []string
-	for name := range s.outside {
-		out = append(out, name)
-	}
-	slices.Sort(out)
-	return out
 }

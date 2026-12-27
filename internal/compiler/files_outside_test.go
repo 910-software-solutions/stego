@@ -84,3 +84,26 @@ func TestFilesOutsideService(t *testing.T) {
 		})
 	}
 }
+
+func TestNoFilesOutside(t *testing.T) {
+	if testing.Short() {
+		t.Skip("generates two services")
+	}
+	t.Parallel()
+	t.Run("ST-SUP-RP31-LC04-T21 A service with files that declares no object storage and no scan gets no setting, need, route, job or client of them", func(t *testing.T) {
+		// The words of the generated code, the API document and the deployment that only the two switches bring.
+		words := []string{"files/objectstore", "files/clamav", "STEGO_FILES_STORE_", "STEGO_FILES_FORMER_", "STEGO_FILES_HOME", "STEGO_FILES_CLAMAV_ADDRESS", "files-store",
+			"ObjectStorage", "ReadFileStoreSettings", "ReadFileScanners", "CheckedField", "Scan: true", "ServeResumableUpload", "Ranges:",
+			"uploads/{upload}", "Upload-Complete", "partial-upload", "Content-Range", "file.waiting", "uploadID"}
+		if found := filesHeld(t, newFilesProject(t), words); len(found) != 0 {
+			t.Errorf("a service with neither holds %v", found)
+		}
+		// The same search finds each word in the service with both, so it proves something.
+		with := filesHeld(t, newFilesOutsideProject(t), words)
+		for _, word := range words {
+			if with[word] == "" {
+				t.Errorf("the service with both does not hold %s", word)
+			}
+		}
+	})
+}

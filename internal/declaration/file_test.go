@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/types"
@@ -143,6 +144,32 @@ func TestFileFields(t *testing.T) {
 		faults := Validate(photoWith(t, "operations: [read]", "operations: [read, upload]")).All()
 		if !slices.ContainsFunc(faults, func(f ValidationError) bool { return f.Path == "collections.photos.operations[1]" }) {
 			t.Errorf("a collection with the operation upload is not refused: %v", faults)
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T With object storage a file has up to 100 MiB, and a scan names a provider that STEGO has and a time of at most 30 days", func(t *testing.T) {
+		const files, outside, large = "files: {tenant_bytes: 2GiB}", "files: {tenant_bytes: 2GiB, object_storage: true}", "- { name: content, type: file, max_bytes: 100MiB, media_types: any, scan: {provider: clamav, keep_refused: 72h} }"
+		service := photoWith(t, files, outside, field, large)
+		f := service.Entities[0].Fields[2]
+		keep, err := f.Scan.Keep()
+		if faults := fileFaults(service); len(faults) != 0 || !f.Outside || f.FileBytes() != types.MaxOutsideFileBytes || keep != 72*time.Hour || err != nil || len(FileWarnings(service)) != 0 {
+			t.Fatalf("a field with object storage and a scan: %v, %+v, %v", faults, f, FileWarnings(service))
+		}
+		for name, c := range map[string]struct {
+			replace []string
+			path    string
+		}{
+			"no object storage":       {[]string{field, large}, "entities[0].fields[2].max_bytes"},
+			"more than 100 MiB":       {[]string{files, outside, field, strings.Replace(large, "100MiB", "101MiB", 1)}, "entities[0].fields[2].max_bytes"},
+			"a provider that is none": {[]string{files, outside, field, strings.Replace(large, "clamav", "virus-total", 1)}, "entities[0].fields[2].scan.provider"},
+			"31 days":                 {[]string{files, outside, field, strings.Replace(large, "72h", "744h", 1)}, "entities[0].fields[2].scan.keep_refused"},
+			"no time":                 {[]string{files, outside, field, strings.Replace(large, "72h", "0s", 1)}, "entities[0].fields[2].scan.keep_refused"},
+			"no duration":             {[]string{files, outside, field, strings.Replace(large, "72h", "3 days", 1)}, "entities[0].fields[2].scan.keep_refused"},
+			"a scan of a number":      {[]string{"- { name: count, type: int32 }", "- { name: count, type: int32, scan: {provider: clamav} }"}, "entities[0].fields[1].scan"},
+		} {
+			if faults := fileFaults(photoWith(t, c.replace...)); len(faults) != 1 || faults[0].Path != c.path {
+				t.Errorf("%s gives %v, want one fault at %s", name, faults, c.path)
+			}
 		}
 	})
 

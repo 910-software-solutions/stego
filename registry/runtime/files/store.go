@@ -73,7 +73,7 @@ type Owner struct {
 // outside it (WithOutside). It holds the key ring and no connection of the database.
 type Store struct {
 	ring    *sealed.Ring
-	outside map[string]Outside
+	outside []*place
 	readers atomic.Int64
 }
 
@@ -398,8 +398,8 @@ type Reader struct {
 	file  File
 	key   *fileKey
 	store *Store
-	// where and object are the store of the file and the name of its object there, and outside that store, or nil for the
-	// database.
+	// where and object are the ID of the store of the file and the name of its object there, and outside that store once a
+	// piece was read from it.
 	where, object string
 	outside       Outside
 	// body is the open answer of the store outside, and next the piece that it gives next.
@@ -438,11 +438,11 @@ func (r *Reader) locate(ctx context.Context, tx Tx) error {
 	if err != nil {
 		return err
 	}
-	outside := r.store.outside[where]
-	if where != InDatabase && (outside == nil || !object.Valid) || size != PieceBytes {
+	if where != InDatabase && (!r.store.Outsides() || !object.Valid) || size != PieceBytes {
 		return ErrOtherStore
 	}
-	r.where, r.object, r.outside = where, object.String, outside
+	// The store outside is found when a piece of it is read, because it can tell its ID only over the network.
+	r.where, r.object, r.outside = where, object.String, nil
 	if r.key.aead == nil {
 		if r.key, err = openKey(r.store.ring, r.key.tenant, r.key.id, stored); err != nil {
 			return err
