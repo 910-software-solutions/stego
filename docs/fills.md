@@ -918,7 +918,11 @@ The repository of a child entity is `*command.Repository[<Entity>]`. Its
 `Delete(ctx, from, parent)` and `ListForUpdate(ctx, list, parent, args...)`
 take the loaded row of the parent, which the fill read through its own
 handle, such as `updated` in the create of a transaction above. The
-decisions are those of the table, on the row of the parent. An entity with
+decisions are those of the table, on the row of the parent. When the row is
+under another parent than the one given, `GetForUpdate` and `GetForDelete`
+give `command.ErrNotFound`, as for a row that is not there, so a caller does
+not learn that the ID exists. With no parent they give `command.ErrInternal`
+for each ID. An entity with
 no resource type and no reference also has the repository
 `*command.Repository[<Entity>]`, and each of its methods takes no parent: pass
 none.
