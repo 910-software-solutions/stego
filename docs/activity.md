@@ -58,6 +58,12 @@ definition document {
   `scope`, the deleted row is found under the parent that it had, while that
   parent is there.
 - `viewers` needs a collection over the entity that serves `read`.
+- `stego validate` and `stego plan` give the warning `feed-wildcard` when one of
+  these three permissions reaches a wildcard subject such as `user:*`, because
+  one relationship can then show the people to each user of the tenant. They
+  give the warning `scoped-access` when a collection with a `scope` serves
+  `activity` or `viewers` and the permission does not need the read of the
+  parent. A warning stops nothing.
 
 ## What the answers hold
 

@@ -1207,12 +1207,15 @@ func (g *reachGraph) run() map[string]bool {
 	return reach
 }
 
-// ScopedAccessWarnings gives one warning for each permission that a read, an update, a patch or a delete of a scoped
+// rowOperations are the operations of a collection that decide their permission on the row.
+var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers}
+
+// ScopedAccessWarnings gives one warning for each permission that an operation of rowOperations of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the
 // relation of the scope reference: an arrow such as organization->view, or an intersection with one. The handler of
 // a scoped collection decides only on the deepest resource of the path (ST-SUP-RC20-OC24, ST-SUP-Q156), so such a
 // permission opens the row through the scoped routes to a grant on the row alone; an earlier STEGO also decided the
-// read of each ancestor. The warning names the entity, the permission and the parent, and gives the intersection
+// read of each ancestor, except for activity and viewers, which it did not have. The warning names the entity, the permission and the parent, and gives the intersection
 // that keeps the earlier access (security review of PR #409, M1). A schema that does not compile gives none: the
 // checks of the schema refuse it.
 func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
@@ -1239,7 +1242,7 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 		if e.ResourceType == "" || p.ResourceType == "" || relation == "" || read == "" || read == types.PermissionPublic {
 			continue
 		}
-		for _, op := range []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete} {
+		for _, op := range rowOperations {
 			permission := e.Permissions[op]
 			// A permission is checked once for each scope: another scoped collection of the entity may reach it
 			// through another relation, from another parent.
@@ -1257,9 +1260,13 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			if isPermission {
 				expression = rewriteText(rewrite)
 			}
+			remedy := fmt.Sprintf("; an earlier STEGO also decided the read of the %s. Write it as an intersection, which keeps the access of an earlier STEGO", p.Name)
+			if op == types.OpActivity || op == types.OpViewers {
+				remedy = ". Write it as an intersection"
+			}
 			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op), Found: e.ResourceType + "#" + permission,
-				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s; an earlier STEGO also decided the read of the %s. Write it as an intersection, which keeps the access of an earlier STEGO: permission %s = (%s) & %s->%s",
-					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, p.Name, permission, expression, relation, read)})
+				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s%s: permission %s = (%s) & %s->%s",
+					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, remedy, permission, expression, relation, read)})
 		}
 		warnings = append(warnings, ancestorWarnings(service, schema, c, index, first, seen)...)
 	}
@@ -1276,7 +1283,7 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 	first map[string]types.Collection, seen map[string]bool) []ValidationError {
 	decides := false
 	if ei, ok := index[c.Entity]; ok && service.Entities[ei].ResourceType != "" {
-		for _, op := range []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete} {
+		for _, op := range rowOperations {
 			permission := service.Entities[ei].Permissions[op]
 			decides = decides || (slices.Contains(c.Operations, op) && permission != "" && permission != types.PermissionPublic)
 		}

@@ -162,3 +162,38 @@ func checkActivityAfterDelete(service *types.ServiceDeclaration, schema *AuthzSc
 	}
 	return faults
 }
+
+// FeedWildcardWarnings gives one warning for each permission of an activity, of a viewers or of an Activity after
+// delete that a collection serves, when the permission can grant a wildcard subject of the schema, such as user:*
+// (reachesWildcard): one relationship with that subject then shows the people of the feed to each subject of that
+// type. It is a warning and not a fault, because an app can want that, as it can want the permission of the read
+// (ST-SUP-RC20-OC70). A schema that is nil gives none.
+func FeedWildcardWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
+	if service == nil || schema == nil {
+		return nil
+	}
+	var warnings []ValidationError
+	warn := func(path, resourceType, permission, shows string) {
+		if schema.reachesWildcard(resourceType, permission) {
+			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "feed-wildcard", Path: path, Found: resourceType + "#" + permission,
+				Message: fmt.Sprintf("the permission %s of %s reaches a wildcard subject of the schema %s, such as user:*, so one relationship with that subject shows %s to every subject of that type in the tenant. Name a permission that reaches no wildcard, or ignore this warning when each of them may see that", permission, resourceType, schema.Path, shows)})
+		}
+	}
+	for i, e := range service.Entities {
+		serves := func(op types.Operation) bool {
+			return slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
+				return c.Entity == e.Name && slices.Contains(c.Operations, op)
+			})
+		}
+		if serves(types.OpActivity) {
+			warn(entityPath(i)+".permissions.activity", e.ResourceType, e.Permissions[types.OpActivity], "who created and changed a "+e.Name)
+			if service.Tenancy != nil && service.Tenancy.Provisioning != nil {
+				warn(entityPath(i)+".activity_after_delete", service.Tenancy.Provisioning.ResourceType, e.ActivityAfterDelete, "who created, changed and deleted each deleted "+e.Name)
+			}
+		}
+		if serves(types.OpViewers) {
+			warn(entityPath(i)+".permissions.viewers", e.ResourceType, e.Permissions[types.OpViewers], "who viewed a "+e.Name)
+		}
+	}
+	return warnings
+}
