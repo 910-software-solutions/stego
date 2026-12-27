@@ -112,7 +112,7 @@ func TestSignInDocument(t *testing.T) {
 
 	t.Run("ST-SUP-RP14-LC16-T05 Each other path under the name is 404", func(t *testing.T) {
 		h := serve(t, "https://api.example.com/api/tasks/v1", "")
-		for _, path := range []string{"", "/", "/api", "/api/tasks", "/api/tasks/v1/", "/api/tasks/v1/orders", "/api/tasks/v2", "/API/tuner/v1", "/api%2Ftuner/v1"} {
+		for _, path := range []string{"", "/", "/api", "/api/tasks", "/api/tasks/v1/", "/api/tasks/v1/orders", "/api/tasks/v2", "/API/tasks/v1", "/api%2Ftasks/v1"} {
 			if w := get(h, ProtectedResourcePath+path, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "idm.example") {
 				t.Errorf("%s gave %d %s, want 404", path, w.Code, w.Body)
 			}
