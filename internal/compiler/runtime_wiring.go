@@ -123,6 +123,13 @@ type runtimeWiringData struct {
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads
 	// the schema back (ST-SUP-RP10-LC59). A service with no opt-in keeps its generated wiring.
 	CreatesWithChildren bool
+	// Activity is true when a collection serves the activity of its rows: the parts then tell the runtime and the
+	// migration job, which gives the audit table its index (ST-SUP-RC28-OC10). A service with no such collection keeps
+	// its generated wiring.
+	Activity bool
+	// ViewersKeptDays are the days for which the entry of a person who viewed a row is kept, when a collection serves
+	// the viewers of its rows, and else zero (ST-SUP-RP11-LC28).
+	ViewersKeptDays int
 	// AuthComponent is the auth provider of the declaration, such as jwt-auth or oidc-auth, which the start stage of
 	// a refused verifier setting names (ST-SUP-RP14-LC05).
 	AuthComponent string
@@ -221,6 +228,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	if slices.Contains(in.Names, restAPIComponent) && len(svc.Collections) > 0 {
 		data.API = pkg(restAPIComponent)
+		data.Activity = svc.Serves(types.OpActivity)
+		if svc.Serves(types.OpViewers) {
+			data.ViewersKeptDays, _ = svc.Audit.ViewersKeptDays()
+		}
 	}
 	for _, c := range svc.Commands {
 		data.CreatesWithChildren = data.CreatesWithChildren || c.CreatesWithChildren

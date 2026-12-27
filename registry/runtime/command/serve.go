@@ -171,8 +171,19 @@ var ErrUndecided = errors.New("command: the permission of the command could not 
 // ErrorCodeInvalid is the fixed code of a command that ErrInvalid refused.
 const ErrorCodeInvalid = "invalid"
 
+// ErrorCodeTooLarge is the fixed code of a command whose change is larger than its audit record can hold, which
+// OutcomeOf answers 413.
+const ErrorCodeTooLarge = "too_large"
+
+// ReasonTooLarge is the fixed reason of ErrorCodeTooLarge: it names the limit, audit.MaxSinkMessage.
+var ReasonTooLarge = fmt.Sprintf("the audit record of the change holds the new value twice and the old one once, and at most %d bytes",
+	audit.MaxSinkMessage)
+
 // ErrorCodeUnavailable is the fixed code of a command that ErrUnavailable ended: the database could not serve now.
 const ErrorCodeUnavailable = "unavailable"
+
+// ErrorCodeInUse is the fixed code of a command that deletes a row that other rows refer to (ErrInUse).
+const ErrorCodeInUse = "reference.in_use"
 
 // ErrorCodeNotFound is the fixed code of a command whose fill returned ErrNotFound, the error of its handle for a row
 // that is not there or that the caller may not read (ST-SUP-RP10-LC51).
@@ -233,7 +244,9 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a conflict after the
+// last attempt is 409 conflict; ErrInUse, a delete of a row that other rows refer to, is 409 reference.in_use
+// (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -260,6 +273,11 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		// may not read give the same answer (ST-SUP-RP10-LC13, ST-SUP-RP10-LC51).
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotFound, Audit: audit.OutcomeFailed}
 	}
+	var large *tooLargeError
+	if errors.As(err, &large) {
+		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,
+			Field: large.field, Reason: ReasonTooLarge}
+	}
 	var invalid *invalidError
 	if errors.As(err, &invalid) {
 		return Outcome{Status: http.StatusBadRequest, Code: ErrorCodeInvalid, Audit: audit.OutcomeFailed,
@@ -273,6 +291,9 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 			o.Reason = ReasonUnique
 		}
 		return o
+	}
+	if code == ErrorCodeInUse {
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
 	if code == ErrorCodeInternal && (errors.Is(err, ErrUndecided) || authz.Transient(err)) {
 		// A decision that the provider could not make now, such as for some seconds after a schema write, is 503
@@ -301,10 +322,15 @@ func unavailableNow(err error) bool {
 
 // RPCStatus is the gRPC status of the outcome: the code of its HTTP status, and its fixed code as the message. An
 // invalid value also names its declared field and fixed reason in a google.rpc.BadRequest detail, as the field of
-// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request.
+// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request. A row that is in use is
+// FailedPrecondition and not Aborted, since the same call gives the same answer until the other rows are gone
+// (ST-SUP-RP10-LC69).
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
-	if o.Field != "" {
+	if o.Code == ErrorCodeInUse {
+		st.Code = int32(codes.FailedPrecondition)
+	}
+	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}
 	return status.ErrorProto(st)
@@ -579,6 +605,10 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Aborted, result.Problem)
 		case result.Problem != "":
 			return none, status.Error(codes.FailedPrecondition, result.Problem)
+		case result.Replayed && result.Response.Status == http.StatusGone:
+			// A delete closed the stored answer: the request ran, and its answer is no longer kept
+			// (ST-SUP-RP07-LC14).
+			return none, status.Error(codes.FailedPrecondition, idempotency.ProblemErased)
 		}
 		response := s.NewResponse()
 		if err := protojson.Unmarshal(result.Response.Body, response); err != nil {
@@ -670,7 +700,7 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 // RPCCode is the gRPC status code of an HTTP status of a command answer.
 func RPCCode(httpStatus int) codes.Code {
 	switch httpStatus {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -789,9 +819,22 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 		problemType = authn.ProblemTypeOf(base, httpStatus, code)
 	}
 	title := titles[httpStatus]
+	if code == ErrorCodeTooLarge {
+		title = ReasonTooLarge
+	}
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
+	body := problemBody(httpStatus, title, problemType, code, field)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(httpStatus)
+	_, _ = io.WriteString(w, body)
+}
+
+// problemBody is the body of a problem response.
+func problemBody(httpStatus int, title, problemType, code, field string) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
@@ -801,11 +844,7 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 		b.WriteString(",\"field\":" + jsonString(field))
 	}
 	b.WriteString("}")
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
-	w.WriteHeader(httpStatus)
-	_, _ = io.WriteString(w, b.String())
+	return b.String()
 }
 
 // jsonString gives s as a JSON string. strconv.Quote is not JSON: it writes Go escapes, such as \x1b, \a and

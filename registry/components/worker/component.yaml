@@ -8,9 +8,11 @@
 # The worker capability (ST-SUP-RC35): for each declared worker, its slot contract and one runner bound to its one
 # fill. A declared worker selects it (ST-GEN-INV37); while it is not ga, the declaration carries an experimental
 # acceptance that names it.
+# Version 0.9.0 takes the view of the command component with the statement of ST-SUP-RP07-LC14 for an entity with a
+# pii field. It needs runtime v0.268.0.
 kind: component
 name: worker
-version: 0.8.0
+version: 0.9.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: workers

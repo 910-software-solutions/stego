@@ -107,8 +107,23 @@ collections:
     operations: [create, read, update, delete, list]
 `
 
-// td02 is td02Plain with the settings of the runtime data path, the only data path (ST-SUP-RC20-OC39).
+// td02 is td02Plain with the settings of the runtime data path, the only data path (ST-SUP-RC20-OC39). Nothing in it
+// writes the relation owner, so checking accepts it with the warning permission-ungranted (ST-DECL-UC06-R02).
 var td02 = onRuntimePath(td02Plain)
+
+// td02Owned is td02 with the relationship owner from the caller of the create, so checking gives no warning. A test
+// that reads all that checking prints takes it. A test that runs the service and writes the relation owner itself takes
+// td02: a new row of td02Owned gives 404 until the relay lands its owner.
+var td02Owned = ownedByCaller(td02)
+
+// publicCreate is the line that onRuntimePath gives each entity after its permissions.
+var publicCreate = regexp.MustCompile(`(?m)^    public_reasons: \{create: a new \w+ has no resource to decide on before it exists\}\n`)
+
+// ownedByCaller gives a declaration of onRuntimePath with the relationship owner, from the caller of the create, on
+// each entity that onRuntimePath completed.
+func ownedByCaller(declaration string) string {
+	return publicCreate.ReplaceAllString(declaration, "$0    relationships:\n      - {relation: owner, subject_source: caller, subject_type: user}\n")
+}
 
 // threeFaults is ST-DECL-TD02 changed in three places: a second entity named Todo, a binding on todos at
 // before_create with the operator merge, and the type strng on the field done.
@@ -258,10 +273,17 @@ func validateJSON(t *testing.T, project string) (declaration.FaultsDocument, ste
 	return document, run
 }
 
-// proseFaults gives the fault lines of the prose that stego validate prints for a person.
+// warningsHeading is the line of the prose after which the warnings stand, which are no faults.
+var warningsHeading = regexp.MustCompile(`^\d+ warning\(s\):$`)
+
+// proseFaults gives the fault lines of the prose that stego validate prints for a person: the lines before the
+// heading of the warnings.
 func proseFaults(output string) []string {
 	var faults []string
 	for _, line := range strings.Split(output, "\n") {
+		if warningsHeading.MatchString(line) {
+			break
+		}
 		if strings.HasPrefix(line, "  [") {
 			faults = append(faults, strings.TrimSpace(line))
 		}

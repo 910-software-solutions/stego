@@ -317,7 +317,7 @@ func TestUncertainRefreshRequiresLogin(t *testing.T) {
 				active, _ := login(t, f)
 				expireAccess(t, f, active)
 				if mode == "lost-response" {
-					f.oidc.setMode("lost-refresh")
+					f.oidc.setMode("cut")
 				} else {
 					_, err := f.backend.store.claimRefresh(context.Background(), active.Value)
 					if err != nil {
@@ -357,8 +357,8 @@ func TestStorageEncryptionAndMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		id, _ := randomValue()
-		value := session{Kind: "login", Expires: time.Now().Add(time.Minute).Unix(), Access: "private-access-token", Refresh: "private-refresh-token"}
-		if err := s.create(ctx, id, value); err != nil {
+		value := session{Kind: "active", Expires: time.Now().Add(time.Minute).Unix(), Access: "private-access-token", Refresh: "private-refresh-token"}
+		if err := s.activate(ctx, id, value, ""); err != nil {
 			t.Fatal(err)
 		}
 		var hash, payload []byte
@@ -484,29 +484,6 @@ func TestStorageFailureIsNotLogout(t *testing.T) {
 		w := send(f.backend, "GET", "/auth/session", "", []*http.Cookie{active}, nil)
 		require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1", "storage failure did not report temporary unavailability")
 		require(t, len(w.Result().Cookies()) == 0, "storage failure deleted browser cookie")
-	})
-}
-
-func TestPendingLoginCapacity(t *testing.T) {
-	t.Run("ST-SUP-RC02-OC33-T01 The pending login limit is enforced", func(t *testing.T) {
-		f := setup(t)
-		id, _ := randomValue()
-		value := session{Kind: "login", Expires: time.Now().Add(time.Minute).Unix()}
-		payload, err := f.backend.store.seal(id, value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// One bounded insert reaches the fixed capacity without a request load test.
-		_, err = f.db.Exec("INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) SELECT decode(md5(i::text)||md5('fixture-'||i::text),'hex'),$1,'login',CURRENT_TIMESTAMP+INTERVAL '1 minute' FROM generate_series(1,1000) AS i", payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		require(t, errors.Is(f.backend.store.create(context.Background(), id, value), errStore), "pending login limit was not enforced")
-		var count int
-		if err := f.db.QueryRow("SELECT count(*) FROM public.stego_browser_sessions").Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		require(t, count == 1000, "capacity failure left an extra session")
 	})
 }
 

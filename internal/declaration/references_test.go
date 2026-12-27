@@ -104,6 +104,59 @@ func TestReferences(t *testing.T) {
 	})
 }
 
+// TestOneWriterOfRelation proves that no two parts of an entity write one relation of its rows. The runtime refuses such
+// an entity when the service starts, so a declaration with one must not pass.
+func TestOneWriterOfRelation(t *testing.T) {
+	t.Run("ST-DECL-INV85-T Two parts of an entity that write one relation are refused, naming both", func(t *testing.T) {
+		const second = "      product_id: {relation: product, permission: view}\n"
+		gift := change(t, change(t, referencesService, second, second+"      payer_id: {relation: customer, permission: view}\n"),
+			"      - name: product_id\n", "      - name: payer_id\n        type: ref\n        to: Customer\n      - name: product_id\n")
+		owned := func(service, relationships string) string {
+			return change(t, service, "    references:\n      customer_id", "    relationships:\n"+relationships+"    references:\n      customer_id")
+		}
+		const owner = "      - {relation: owner, subject_source: caller, subject_type: user}\n"
+		tenanted := change(t, change(t, referencesSchema, "definition order {\n", "definition order {\n\trelation tenant: tenant | user\n"), "definition user {}\n", "definition user {}\ndefinition tenant {}\n")
+		shared := change(t, referencesSchema, "\trelation customer: customer\n", "\trelation customer: customer | user\n\trelation payer: customer\n")
+		for _, c := range []struct {
+			name, service, schema string
+			// path and texts are of the one fault; an empty path is an accepted declaration.
+			path  string
+			texts []string
+		}{
+			{"two references with a relation each", change(t, gift, "payer_id: {relation: customer,", "payer_id: {relation: payer,"), shared, "", nil},
+			{"two references with one relation", gift, referencesSchema, "entities[2].references.payer_id.relation", []string{"payer_id", "customer_id", "customer"}},
+			{"a relationship and references", owned(referencesService, owner), referencesSchema, "", nil},
+			{"a relationship given twice", owned(referencesService, owner+owner), referencesSchema, "entities[2].relationships[1].relation", []string{"order#owner"}},
+			{"a relationship with the relation of a reference", owned(referencesService, "      - {relation: customer, subject_source: caller, subject_type: user}\n"), shared,
+				"entities[2].references.customer_id.relation", []string{"customer_id", "order#customer"}},
+			{"a relationship with the relation of the row to its tenant", owned(referencesService, "      - {relation: tenant, subject_source: caller, subject_type: user}\n"), tenanted,
+				"entities[2].relationships[0].relation", []string{"order#tenant", "tenant"}},
+		} {
+			var got []ValidationError
+			for _, fault := range CheckAuthorization(readTD03(t, c.service), fstest.MapFS{"authz/schema.zed": {Data: []byte(c.schema)}}) {
+				if fault.Rule == "relation-writer" {
+					got = append(got, fault)
+				}
+				if fault.Rule == "entity-references" || fault.Rule == "schema-parse" {
+					t.Fatalf("%s: the fixture has another fault: %+v", c.name, fault)
+				}
+			}
+			if c.path == "" {
+				expectAccepted(t, got)
+				continue
+			}
+			if len(got) != 1 || got[0].Path != c.path {
+				t.Fatalf("%s gave %+v, want one fault at %s", c.name, got, c.path)
+			}
+			for _, text := range c.texts {
+				if !strings.Contains(got[0].Message, text) {
+					t.Errorf("%s: the fault does not name %s: %s", c.name, text, got[0].Message)
+				}
+			}
+		}
+	})
+}
+
 // childService is referencesService with OrderLine, a child entity: it has no resource type of its own, a required
 // reference to an Order and one to a Product (ST-SUP-RP10-LC05).
 const childService = referencesService + `  - name: OrderLine
