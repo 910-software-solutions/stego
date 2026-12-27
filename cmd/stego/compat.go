@@ -258,6 +258,17 @@ func readBase(ref string) (compiler.BaseSource, error) {
 			*file.target = data
 		}
 	}
+	// The generated schema manifest tells which declared invariants the release of the base gave the database.
+	if base.Declaration != nil && base.Record != nil {
+		file := folder + "out/" + compiler.BaseManifestFile
+		data, found, err := readBaseFile(base.Commit, file)
+		if err != nil {
+			return base, fmt.Errorf("read %s at the base ref %s (commit %s): %w", file, ref, base.Commit, err)
+		}
+		if found {
+			base.Manifest = data
+		}
+	}
 	// The schema that the base declaration binds, which the check of the relations reads (compiler.RelateFaults). A
 	// declaration that does not parse is left to the check, which refuses it; a path that is not clean is not read.
 	if base.Declaration != nil {

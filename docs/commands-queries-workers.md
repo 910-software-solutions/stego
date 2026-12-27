@@ -1947,7 +1947,9 @@ new index or trigger on a table of the base. For a `unique` invariant that
 step is the unique change of the invariant, from postgres-adapter 6.42.0
 (see [The unique change of a declared invariant](schema-changes.md#the-unique-change-of-a-declared-invariant)):
 the changes of its entity before that change's first step are then no
-refusal.
+refusal. A release of rest-crud 3.306.0 to 3.361.0 left a declared invariant
+out of the database with no message: see [An invariant that an earlier release
+left out](schema-changes.md#an-invariant-that-an-earlier-release-left-out).
 
 ### Outage answers
 
