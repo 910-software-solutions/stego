@@ -4,9 +4,6 @@ package main
 // the text from becomes to. The plan then gives the refusal, or other files when refusal is empty.
 type partAnswer struct {
 	part, project, from, to, refusal string
-	// dropped marks a known fault: the plan accepts the part and drops it. The item that lets a component answer
-	// it, or refuses it, removes the mark.
-	dropped bool
 }
 
 var partAnswers = []partAnswer{
@@ -67,28 +64,28 @@ var partAnswers = []partAnswer{
 	{part: "slots.runs_as", project: "shop", from: "runs_as: tenant", to: "runs_as: system", refusal: "[no-bypass]"},
 	{part: "slots.relationships_written", project: "shop", from: "    runs_as: tenant\n", to: "    runs_as: tenant\n    relationships_written: [box#shelf]\n"},
 	{part: "slots.slot", project: "shop", from: "slot: before_create\n    gate", to: "slot: before_update\n    gate", refusal: "[slot-name]"},
-	{part: "slots.audit_annotations", project: "shop", from: "    audit_annotations: {policy: boxes}\n", to: "", dropped: true},
-	{part: "controllers", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "controllers.name", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "controllers.sources", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "controllers.resync", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "controllers.replicas", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "controllers.lease_ttl", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "controllers.tenants", project: "shop", from: "  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\n", to: "  - {name: scanner, sources: [scan], resync: 20m, replicas: 3, lease_ttl: 25s, tenants: each}\n", dropped: true},
-	{part: "entities.fields.unique_when_live", project: "shop", from: "max_length: 10, unique: true", to: "max_length: 10, unique: true, unique_when_live: true", dropped: true},
+	{part: "slots.audit_annotations", project: "shop", from: "    runs_as: tenant\n", to: "    runs_as: tenant\n    audit_annotations: {policy: boxes}\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.name", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.sources", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.resync", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.replicas", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.lease_ttl", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.tenants", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "entities.fields.unique_when_live", project: "shop", from: "max_length: 10, unique: true", to: "max_length: 10, unique: true, unique_when_live: true", refusal: "[removed-setting]"},
 	{part: "entities.fields.computed", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, computed: true, filled_by: extra-fill}\n", refusal: "[computed-served]"},
 	{part: "entities.fields.filled_by", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, computed: true, filled_by: extra-fill}\n", refusal: "[computed-served]"},
-	{part: "entities.fields.unobserved", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, unobserved: none}\n", refusal: "[versioned-metadata]"},
-	{part: "entities.fields.deleting", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, deleting: gone}\n", refusal: "[versioned-metadata]"},
+	{part: "entities.fields.unobserved", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, unobserved: none}\n", refusal: "[removed-setting]"},
+	{part: "entities.fields.deleting", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, deleting: gone}\n", refusal: "[removed-setting]"},
 	{part: "entities.fields.currency", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: price, type: money, currency: EUR}\n", refusal: "does not serve yet"},
-	{part: "entities.versioned", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    versioned: true\n", dropped: true},
-	{part: "entities.generation_fields", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    generation_fields: [label]\n", refusal: "[versioned-metadata]"},
-	{part: "entities.observations", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    observations: {ready: [label]}\n", refusal: "[versioned-metadata]"},
-	{part: "entities.conditions", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    conditions: {ready: [label]}\n", refusal: "[versioned-metadata]"},
-	{part: "entities.cleanup_targets", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    cleanup_targets: {bucket: label}\n", refusal: "[versioned-metadata]"},
-	{part: "entities.cleanup_owners", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    cleanup_owners: [bucket]\n", refusal: "[versioned-metadata]"},
+	{part: "entities.versioned", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    versioned: true\n", refusal: "[removed-setting]"},
+	{part: "entities.generation_fields", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    generation_fields: [label]\n", refusal: "[removed-setting]"},
+	{part: "entities.observations", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    observations: {ready: [label]}\n", refusal: "[removed-setting]"},
+	{part: "entities.conditions", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    conditions: {ready: [label]}\n", refusal: "[removed-setting]"},
+	{part: "entities.cleanup_targets", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    cleanup_targets: {bucket: label}\n", refusal: "[removed-setting]"},
+	{part: "entities.cleanup_owners", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    cleanup_owners: [bucket]\n", refusal: "[removed-setting]"},
 	{part: "entities.tenant", project: "shop", from: "  - name: Shelf\n", to: "  - name: Shelf\n    tenant: shared\n", refusal: "a command writes only entities that a tenant owns"},
-	{part: "entities.context_fields", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    context_fields: [request.ip]\n", dropped: true},
+	{part: "entities.context_fields", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    context_fields: [request.ip]\n", refusal: "[unbuilt-setting]"},
 	{part: "entities.kind", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    kind: ledger\n", refusal: "[ledger-operation]"},
 	{part: "commands.creates_with_children", project: "inventory", from: "    waits_for_own_writes: true\n", to: "    waits_for_own_writes: true\n    creates_with_children: true\n", refusal: "[creates-with-children]"},
 	{part: "queries.creates_with_children", project: "inventory", from: "    route: GET /open-orders\n", to: "    route: GET /open-orders\n    creates_with_children: true\n", refusal: "[creates-with-children]"},

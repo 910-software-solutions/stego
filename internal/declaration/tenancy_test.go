@@ -71,7 +71,7 @@ func plansBinding(runsAs string) string {
 
 func TestTenantlessPaths(t *testing.T) {
 	t.Run("ST-DECL-INV20-T a controller with tenants none is refused, naming the controller", func(t *testing.T) {
-		faults := faultsOf(readTD02(t, provisioner("none")))
+		faults := built(faultsOf(readTD02(t, provisioner("none"))))
 		if len(faults) != 1 || faults[0].Found != "none" || !strings.Contains(faults[0].Message, `"provisioner"`) {
 			t.Fatalf("want one fault that names the controller provisioner, got %+v", faults)
 		}
@@ -88,8 +88,8 @@ func TestTenantlessPaths(t *testing.T) {
 			t.Fatalf("want one fault that names the binding on plans, got %+v", faults)
 		}
 	})
-	t.Run("ST-DECL-INV20-T a controller with tenants each is accepted", func(t *testing.T) {
-		if faults := faultsOf(readTD02(t, provisioner("each"))); len(faults) != 0 {
+	t.Run("ST-DECL-INV20-T the form of a controller with tenants each is accepted", func(t *testing.T) {
+		if faults := built(faultsOf(readTD02(t, provisioner("each")))); len(faults) != 0 {
 			t.Fatalf("want no fault, got %+v", faults)
 		}
 	})

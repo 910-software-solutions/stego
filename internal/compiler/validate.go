@@ -186,13 +186,6 @@ func validateSource(input ReconcilerInput, source *compilationSource) (*Validati
 	}
 
 	result.Errors = append(result.Errors, own.Entities...)
-	for index, entity := range svcDecl.Entities {
-		if entity.Versioned {
-			if _, supported := components["postgres-adapter"]; !supported {
-				result.Errors = append(result.Errors, ValidationError{Category: "component", Rule: "versioned-store", Path: fmt.Sprintf("entities[%d].versioned", index), Found: "true", Message: fmt.Sprintf("versioned entity %s requires postgres-adapter", entity.Name)})
-			}
-		}
-	}
 	result.Errors = append(result.Errors, own.Collections...)
 
 	// Validate slot bindings reference available slots.

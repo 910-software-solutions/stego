@@ -66,8 +66,6 @@ collections:
   day-visits: {entity: Visit, path_prefix: /day-visits, implicit: {origin: day}, operations: [create, read, list]}
   shelves: {entity: Shelf, operations: [create, read, list, update]}
   boxes: {entity: Box, scope: {shelf_id: Shelf}, operations: [create, read, list, update, patch, upsert], patchable: [room, state], upsert_key: [shelf_id, label], concurrency: optimistic}
-controllers:
-  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}
 slots:
   - collection: day-visits
     slot: before_create
@@ -80,4 +78,3 @@ slots:
     slot: before_create
     gate: [box-policy, box-limit]
     runs_as: tenant
-    audit_annotations: {policy: boxes}

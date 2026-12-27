@@ -397,7 +397,7 @@ func (p *partsProject) answer(t *testing.T, answer partAnswer) {
 		t.Errorf("the plan refuses the sample %s: %v", p.name, err)
 		return
 	}
-	if same := maps.Equal(changed, files); same != answer.dropped {
-		t.Errorf("%s: %s with %q writes the same files: %t, want %t", answer.part, p.name, answer.to, same, answer.dropped)
+	if maps.Equal(changed, files) {
+		t.Errorf("%s: %s with %q writes the same files, so the plan accepts the part and drops it", answer.part, p.name, answer.to)
 	}
 }
