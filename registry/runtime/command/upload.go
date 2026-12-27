@@ -271,7 +271,7 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 			u.abandon(ctx, req.Tenant, staged)
 		}
 	}()
-	at := files.Owner{Entity: u.spec.Entity.spec.Name, Row: req.Resource, Field: u.field.Name, Version: 1}
+	at := files.Owner{Field: u.field.ID, Row: req.Resource, Version: 1}
 	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
 		if staged, err = u.rt.files.Stage(ctx, tx, req.Tenant.ID(), at, mediaType, size, u.rt.fileSpace()); err != nil {
 			return err

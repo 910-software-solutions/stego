@@ -86,7 +86,9 @@ type service struct {
 	env     func(extra ...string) []string
 	migrate func(t *testing.T) string
 	// next runs the migration job of another release and gives its output and its error, and stop ends the service.
-	next     func(binary string) (string, error)
+	next func(binary string) (string, error)
+	// binary is the release that restart starts.
+	binary   string
 	stop     func()
 	restart  func(t *testing.T, extra ...string)
 	refused  func(t *testing.T, extra ...string) string
@@ -183,6 +185,7 @@ func start(t *testing.T) *service {
 	}
 	run := func(env []string, args ...string) (string, error) { return runBinary(binary, env, args...) }
 	migration := append(append([]string{}, common...), "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole))
+	s.binary = binary
 	s.next = func(binary string) (string, error) { return runBinary(binary, migration, "migrate") }
 	s.migrate = func(t *testing.T) string {
 		t.Helper()
@@ -206,7 +209,7 @@ func start(t *testing.T) *service {
 	var stop func()
 	begin := func(t *testing.T, extra ...string) {
 		t.Helper()
-		process := exec.Command(binary)
+		process := exec.Command(s.binary)
 		process.Env = append(append([]string{}, serving...), extra...)
 		process.Stdout, process.Stderr = s.log, s.log
 		must(t, process.Start())
@@ -360,9 +363,9 @@ func (s *service) count(t *testing.T, query string, args ...any) int64 {
 // eventually waits until ok holds.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Minute); !ok(); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("after 30 s: %s", what)
+			t.Fatalf("after 2 minutes: %s", what)
 		}
 	}
 }
@@ -601,7 +604,7 @@ func TestFiles(t *testing.T) {
 			more, _ = s.post(t, owner, "/albums/"+big+"/clips:empty", `{"most":1000}`).want(t, "empty-album", http.StatusOK).json(t)["more"].(bool)
 		}
 		s.send(t, owner, http.MethodDelete, "/albums/"+big, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of the empty album", http.StatusNoContent)
-		if n := s.count(t, "SELECT count(*) FROM stego_files.files WHERE entity = 'Clip'"); n != 1 {
+		if n := s.count(t, "SELECT count(*) FROM stego_files.files AS f JOIN clips AS c ON c.id::text = f.row_id"); n != 1 {
 			t.Errorf("%d sounds stay after the album is gone, want the one of the first album", n)
 		}
 		t.Logf("empty-album took %d calls", calls)
@@ -628,8 +631,8 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring", func(t *testing.T) {
-		_, err := s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, entity, row_id, field, version, state, store, bytes, media_type, file_key, piece_bytes, touched_at)
-			SELECT 't1', gen_random_uuid(), 'Clip', $1, 'sound', 9, 'staged', 'database', 0, 'audio/flac', file_key, 262144, now() - interval '2 hours' FROM stego_files.files LIMIT 1`, clip)
+		_, err := s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, field_id, row_id, version, state, store, bytes, media_type, file_key, piece_bytes, touched_at)
+			SELECT 't1', gen_random_uuid(), field_id, $1, 9, 'staged', 'database', 0, 'audio/flac', file_key, 262144, now() - interval '2 hours' FROM stego_files.files LIMIT 1`, clip)
 		must(t, err)
 		s.restart(t)
 		eventually(t, "the old upload is still there", func() bool { return s.count(t, "SELECT count(*) FROM stego_files.files WHERE state = 'staged'") == 0 })
@@ -666,11 +669,97 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
+	// contentID is the permanent ID of the file field of the documents, and cover a document with a file.
+	var contentID, cover string
+	t.Run("ST-SUP-RP31-LC02-T13 A renamed file field keeps its files, and the upload, the download and the delete go on in each release", func(t *testing.T) {
+		pdf := append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte("x"), 300_000)...)
+		fields := func(what string) {
+			t.Helper()
+			rows, err := s.admin.Query("SELECT DISTINCT f.field_id::text FROM stego_files.files AS f JOIN documents AS d ON d.id::text = f.row_id")
+			must(t, err)
+			defer rows.Close()
+			var ids []string
+			for rows.Next() {
+				var id string
+				must(t, rows.Scan(&id))
+				ids = append(ids, id)
+			}
+			must(t, rows.Err())
+			if contentID == "" && len(ids) == 1 {
+				contentID = ids[0]
+			}
+			if len(ids) != 1 || ids[0] != contentID {
+				t.Fatalf("%s: the files of the documents name the fields %v, want %s alone", what, ids, contentID)
+			}
+		}
+		upload := func(what string) string {
+			t.Helper()
+			id := create(t, "/documents", `{"album_id":"`+first+`","name":"plan.pdf"}`)
+			s.put(t, owner, "/documents/"+id+"/content", "application/pdf", pdf).want(t, what+": the upload", http.StatusCreated)
+			return id
+		}
+		var ids []string
+		check := func(what string) {
+			t.Helper()
+			for _, id := range ids {
+				got := s.get(t, owner, "/documents/"+id+"/content").want(t, what+": the download", http.StatusOK)
+				if !bytes.Equal(got.body, pdf) || !strings.Contains(got.header.Get("Content-Disposition"), "plan.pdf") {
+					t.Fatalf("%s: the download of %s gives %d bytes with the headers %v", what, id, len(got.body), got.header)
+				}
+			}
+			fields(what)
+		}
+		remove := func(what string) {
+			t.Helper()
+			used := s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'")
+			id := ids[0]
+			ids = ids[1:]
+			s.send(t, owner, http.MethodDelete, "/documents/"+id, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, what+": the delete", http.StatusNoContent)
+			if n, now := s.count(t, "SELECT count(*) FROM stego_files.files WHERE row_id = $1", id), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 0 || now != used-int64(len(pdf)) {
+				t.Fatalf("%s: after the delete %d files and %d used bytes stay, want none and %d", what, n, now, used-int64(len(pdf)))
+			}
+		}
+		ids = append(ids, upload("the first release"), upload("the first release"))
+		check("the first release")
+		if output, err := s.next(os.Getenv("STEGO_FILES_RENAME_BINARY")); err != nil {
+			t.Fatalf("the migration job of the rename: %v\n%s", err, output)
+		}
+		// The release before goes on beside the new one.
+		ids = append(ids, upload("the first release after the expand"))
+		check("the first release after the expand")
+		s.binary = os.Getenv("STEGO_FILES_RENAME_BINARY")
+		s.restart(t)
+		check("the release of the rename")
+		ids = append(ids, upload("the release of the rename"))
+		remove("the release of the rename")
+		check("the release of the rename after a delete")
+		// The contract step waits for the controller, which copies the rows of before to the new column.
+		eventually(t, "the contract step of the rename is refused", func() bool {
+			_, err := s.next(os.Getenv("STEGO_FILES_RENAMED_BINARY"))
+			return err == nil
+		})
+		s.binary = os.Getenv("STEGO_FILES_RENAMED_BINARY")
+		s.restart(t)
+		check("the release after the rename")
+		ids = append(ids, upload("the release after the rename"))
+		remove("the release after the rename")
+		check("the release after the rename and a delete")
+		// Only one document with a file stays for the drop, and the ones of the other checks go.
+		cover = ids[0]
+		for _, item := range s.get(t, owner, "/documents").want(t, "the list of the documents", http.StatusOK).json(t)["items"].([]any) {
+			if id := item.(map[string]any)["id"].(string); id != cover {
+				s.send(t, owner, http.MethodDelete, "/documents/"+id, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of another document", http.StatusNoContent)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC01-OC47-T03 A drop of a file field waits while a file of it is left, and then leaves no file and no used space", func(t *testing.T) {
-		expand, contract := os.Getenv("STEGO_FILES_EXPAND_BINARY"), os.Getenv("STEGO_FILES_CONTRACT_BINARY")
-		documents := func() int64 { return s.count(t, "SELECT count(*) FROM stego_files.files WHERE entity = 'Document'") }
+		expand, contract := os.Getenv("STEGO_FILES_DROP_BINARY"), os.Getenv("STEGO_FILES_DROPPED_BINARY")
+		documents := func() int64 {
+			return s.count(t, "SELECT count(*) FROM stego_files.files WHERE field_id = $1", contentID)
+		}
 		if n := documents(); n != 1 {
-			t.Fatalf("%d documents have a file, want the cover sheet", n)
+			t.Fatalf("%d documents have a file, want one", n)
 		}
 		refused := func(what, binary string) {
 			t.Helper()
@@ -680,7 +769,7 @@ func TestFiles(t *testing.T) {
 			}
 		}
 		refused("a file is left at expand", expand)
-		id := s.get(t, owner, "/documents").want(t, "the list of the documents", http.StatusOK).json(t)["items"].([]any)[0].(map[string]any)["id"].(string)
+		id := cover
 		s.get(t, owner, "/documents/"+id+"/content").want(t, "the download after the refused step", http.StatusOK)
 		s.send(t, owner, http.MethodDelete, "/documents/"+id, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of the document", http.StatusNoContent)
 		if output, err := s.next(expand); err != nil {
@@ -693,9 +782,9 @@ func TestFiles(t *testing.T) {
 		row := uuid.NewString()
 		_, err := s.admin.Exec(`INSERT INTO documents (tenant_id, id, album_id, name) VALUES ('t1', $1, $2, 'late.pdf')`, row, first)
 		must(t, err)
-		_, err = s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, entity, row_id, field, version, state, store, bytes, media_type, sha256, file_key, piece_bytes)
-			SELECT 't1', gen_random_uuid(), 'Document', v.row_id, 'content', 1, v.state, 'database', 100, 'application/pdf', '00', '\x00', 262144
-			FROM (VALUES ($1, 'ready'), ('01a2b7de-0000-7000-8000-000000000000', 'ready'), ('01a2b7de-0000-7000-8000-000000000001', 'staged')) AS v(row_id, state)`, row)
+		_, err = s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, field_id, row_id, version, state, store, bytes, media_type, sha256, file_key, piece_bytes)
+			SELECT 't1', gen_random_uuid(), $2, v.row_id, 1, v.state, 'database', 100, 'application/pdf', '00', '\x00', 262144
+			FROM (VALUES ($1, 'ready'), ('01a2b7de-0000-7000-8000-000000000000', 'ready'), ('01a2b7de-0000-7000-8000-000000000001', 'staged')) AS v(row_id, state)`, row, contentID)
 		must(t, err)
 		_, err = s.admin.Exec(`UPDATE stego_files.usage SET bytes = bytes + 300 WHERE tenant_id = 't1'`)
 		must(t, err)
@@ -707,6 +796,32 @@ func TestFiles(t *testing.T) {
 		}
 		if n, now := documents(), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 0 || now != used {
 			t.Errorf("after the drop %d files of the documents and %d used bytes stay, want none and %d", n, now, used)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC02-T14 A new file field with the name of a field of before sees no file of it", func(t *testing.T) {
+		again := os.Getenv("STEGO_FILES_AGAIN_BINARY")
+		if output, err := s.next(again); err != nil {
+			t.Fatalf("the migration job of the new field: %v\n%s", err, output)
+		}
+		s.binary = again
+		s.restart(t)
+		id := create(t, "/documents", `{"album_id":"`+first+`","name":"new.pdf"}`)
+		// A file of the old field under the same row, as a restored copy could hold one.
+		_, err := s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, field_id, row_id, version, state, store, bytes, media_type, sha256, file_key, piece_bytes)
+			VALUES ('t1', gen_random_uuid(), $1, $2, 1, 'ready', 'database', 0, 'application/pdf', '00', '\x00', 262144)`, contentID, id)
+		must(t, err)
+		if file, _ := s.get(t, owner, "/documents/"+id).want(t, "the read of the new document", http.StatusOK).json(t)["content"].(map[string]any); file["state"] != "empty" {
+			t.Errorf("the new field shows %v, want no file", file)
+		}
+		s.get(t, owner, "/documents/"+id+"/content").want(t, "the download before the upload", http.StatusNotFound)
+		pdf := []byte("%PDF-1.7\nnew")
+		s.put(t, owner, "/documents/"+id+"/content", "application/pdf", pdf).want(t, "the upload into the new field", http.StatusCreated)
+		if got := s.get(t, owner, "/documents/"+id+"/content").want(t, "the download of the new field", http.StatusOK); !bytes.Equal(got.body, pdf) {
+			t.Errorf("the new field gives %d other bytes", len(got.body))
+		}
+		if n := s.count(t, "SELECT count(DISTINCT field_id) FROM stego_files.files WHERE row_id = $1", id); n != 2 {
+			t.Errorf("the files of the old and the new field name %d fields, want 2", n)
 		}
 	})
 

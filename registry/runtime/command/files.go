@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 )
@@ -25,9 +27,10 @@ const MaxRows = 1000
 
 // FileField is one declared file field of an entity.
 type FileField[T any] struct {
-	// Name is the declared name of the field, MediaTypes its declared media types, or files.Any alone, and MaxBytes the
+	// ID is the permanent ID of the field, which the record of each file names, so a rename of the field changes no
+	// record (ST-DECL-INV125). Name is the name of the field in the API, MediaTypes its declared media types, or files.Any alone, and MaxBytes the
 	// most bytes of its file.
-	Name       string
+	ID, Name   string
 	MediaTypes []string
 	MaxBytes   int64
 	// Get and Set read and write the field of a value.
@@ -121,10 +124,10 @@ func (h *Handle[P]) File(name string) (files.File, error) {
 // checkFileFields refuses a file field that lacks a part or gives no limits.
 func checkFileFields[T any](entity string, fields []FileField[T]) error {
 	for i, f := range fields {
-		if f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxFileBytes {
-			return fmt.Errorf("command: a file field of %s needs its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxFileBytes)
+		if _, err := uuid.Parse(f.ID); err != nil || f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxFileBytes {
+			return fmt.Errorf("command: a file field of %s needs its permanent ID, its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxFileBytes)
 		}
-		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name }) {
+		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name || o.ID == f.ID }) {
 			return fmt.Errorf("command: %s has the file field %s two times", entity, f.Name)
 		}
 	}
@@ -167,7 +170,7 @@ func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
 			s.usedFiles = map[string]bool{}
 		}
 		s.usedFiles[after.ID()] = true
-		out = append(out, files.New{Owner: files.Owner{Entity: e.spec.Name, Field: field.Name, Version: 1}, File: after})
+		out = append(out, files.New{Owner: files.Owner{Field: field.ID, Version: 1}, File: after})
 	}
 	return value, out, nil
 }

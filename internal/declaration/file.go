@@ -126,9 +126,10 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				}
 			}
 			for k, change := range service.SchemaChanges {
-				if change.Entity == entity.Name && change.Field == field.Name && change.Kind != "add" && change.Kind != "drop" {
-					// The record of each file names its field, so a rename or a retype would lose the files.
-					add(fmt.Sprintf("schema_changes[%d].kind", k), change.Kind, []string{"add", "drop"}, "%s is in a schema change of the kind %s; the record of each file names its field", where, change.Kind)
+				if change.Entity == entity.Name && change.Field == field.Name && change.Kind != "add" && change.Kind != "rename" && change.Kind != "drop" {
+					// The value of the field is a pointer to bytes that are sealed already: no conversion of a column makes
+					// or reads them, and a seal has nothing to do. A rename keeps each file (ST-DECL-INV125).
+					add(fmt.Sprintf("schema_changes[%d].kind", k), change.Kind, []string{"add", "rename", "drop"}, "%s is in a schema change of the kind %s; its value points at sealed bytes, which no change of a column can make, read or check", where, change.Kind)
 				}
 			}
 			for _, c := range service.Collections {
@@ -147,7 +148,7 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 	}
 	for k, change := range service.SchemaChanges {
 		if change.Kind == "retype" && change.From == string(types.FieldTypeFile) {
-			add(fmt.Sprintf("schema_changes[%d].from", k), change.From, nil, "the schema change %s makes a file field a field of another type; the record of each file names its field, so drop the field and add another one", change.ID)
+			add(fmt.Sprintf("schema_changes[%d].from", k), change.From, nil, "the schema change %s makes a file field a field of another type; its value points at sealed bytes, which no conversion of a column can read, so add another field and drop this one", change.ID)
 		}
 	}
 	if service.Files != nil {

@@ -55,7 +55,8 @@ entities:
 
   - name: Document
     resource_type: document
-    permissions: {read: view, list: view, upload: edit, delete: edit}
+    permissions: {create: public, read: view, list: view, upload: edit, delete: edit}
+    public_reasons: {create: a new document is decided on edit of its album through the reference album_id}
     references:
       album_id: {relation: album, permission: edit}
     fields:
@@ -75,7 +76,7 @@ collections:
     patchable: [name, seconds]
   documents:
     entity: Document
-    operations: [read, delete, list]
+    operations: [create, read, delete, list]
 
 commands:
   - name: add-clips

@@ -17,6 +17,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 )
 
+// contentField is the permanent ID of the field content of a picture.
+const contentField = "01a2b723-0000-8000-8000-0000000000c1"
+
 // picture is an entity with two file fields: its content, which takes a PNG of at most 100 bytes, and extra, which
 // takes any file of at most 3 MiB. It refers to an order.
 type picture struct {
@@ -63,8 +66,8 @@ func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
 		})
 	s.Fields = audit.Fields{"content": audit.PII}
 	s.Files = []FileField[picture]{
-		{Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Get: func(v picture) files.File { return v.Content }, Set: func(v *picture, f files.File) { v.Content = f }},
-		{Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
+		{ID: contentField, Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Get: func(v picture) files.File { return v.Content }, Set: func(v *picture, f files.File) { v.Content = f }},
+		{ID: "01a2b723-0000-8000-8000-0000000000e1", Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
 	}
 	s.Parent = []Reference[picture]{{Entity: "Order", ResourceType: "order", ID: func(v picture) string { return v.OrderID }, Permission: "add", Relation: "order", Field: "order_id"}}
 	s.Relations = []string{"order", "viewer"}
@@ -146,7 +149,7 @@ func TestFilesOfARow(t *testing.T) {
 			t.Fatalf("the store holds %v", got)
 		}
 		if n := f.count(`SELECT count(*) FROM stego_files.files r JOIN pictures p ON p.content->>'id' = r.id::text
-			WHERE r.entity = 'Picture' AND r.row_id = 'p1' AND r.field = 'content' AND r.version = 1 AND r.state = 'ready' AND p.content->>'state' = 'ready'`); n != 1 {
+			WHERE r.field_id = '01a2b723-0000-8000-8000-0000000000c1' AND r.row_id = 'p1' AND r.version = 1 AND r.state = 'ready' AND p.content->>'state' = 'ready'`); n != 1 {
 			t.Errorf("%d records name the row, want 1", n)
 		}
 		if n := f.count(`SELECT count(*) FROM audit_event WHERE resource_id = 'p1' AND action = 'edit-pictures'`); n != 1 {

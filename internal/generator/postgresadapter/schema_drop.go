@@ -214,18 +214,32 @@ func dropExpandSQL(ctx gen.Context, position int, before, after []tableModel, ch
 // after a pod of the release before stored it. A file that has bytes in another store than the database stays, and
 // refuses the step.
 func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string {
-	name, where := change.Entity, "f.tenant_id = t AND f.entity = "+sqlString(change.Entity)
+	name, steps := change.Entity, gen.StepsBefore(ctx.SchemaHistory, change.ID)
+	var fields []string
 	if change.Field != "" {
 		if dropped, reason := gen.DropDefinition(change.Definition); reason != "" || !dropped.Field.IsFile() {
 			return ""
 		}
 		name += "." + change.Field
-		where += " AND f.field = " + sqlString(change.Field)
-	} else if !slices.ContainsFunc(ctx.DroppedEntities, func(e types.Entity) bool {
-		return e.Name == change.Entity && slices.ContainsFunc(e.Fields, types.Field.IsFile)
-	}) {
+		fields = append(fields, change.Field)
+	} else {
+		for _, e := range ctx.DroppedEntities {
+			for _, f := range e.Fields {
+				if e.Name == change.Entity && f.IsFile() {
+					fields = append(fields, f.ColumnName())
+				}
+			}
+		}
+	}
+	if len(fields) == 0 {
 		return ""
 	}
+	// The records name the permanent ID of the field, so neither a rename nor a new field under an old name misleads
+	// this check (ST-DECL-INV125).
+	for i, field := range fields {
+		fields[i] = sqlString(gen.FieldID(ctx.SchemaChanges, steps, change.Entity, field)) + "::uuid"
+	}
+	where := "f.tenant_id = t AND f.field_id IN (" + strings.Join(fields, ", ") + ")"
 	table := "public." + sqlIdentifier(tableName(change.Entity))
 	loop, held := "", where+" AND f.state <> 'staged'"
 	if last {

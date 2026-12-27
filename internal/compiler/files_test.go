@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,33 +24,61 @@ func newFilesProject(t *testing.T) *wiringProject {
 	return p
 }
 
-// filesDropRelease gives a release of the example service that drops the file field of the documents, with the steps
-// given, and with it the command that writes it.
-func filesDropRelease(t *testing.T, phases ...string) *wiringProject {
+// filesReleases are the releases of the example service after its first one, in their order: the file field content of
+// the documents gets the name paper, goes, and a new field gets the name content. Each one has the steps of the ones
+// before it and one step more.
+var filesReleases = []struct{ env, change, phase string }{
+	{"STEGO_FILES_RENAME_BINARY", "document-paper-rename", "expand"},
+	{"STEGO_FILES_RENAMED_BINARY", "document-paper-rename", "contract"},
+	{"STEGO_FILES_DROP_BINARY", "document-paper-drop", "expand"},
+	{"STEGO_FILES_DROPPED_BINARY", "document-paper-drop", "contract"},
+	{"STEGO_FILES_AGAIN_BINARY", "document-content-add", "expand"},
+}
+
+// filesRelease gives the project of the release number i of filesReleases. The command that writes the file field of the
+// documents goes with the field.
+func filesRelease(t *testing.T, i int) *wiringProject {
 	t.Helper()
+	const field = "      - { name: content, type: file, media_types: [application/pdf, image/jpeg, image/png], name_from: name }\n"
 	p := newFilesProject(t)
-	if err := os.RemoveAll(filepath.Join(p.dir, "fills", "add-cover-sheet")); err != nil {
-		t.Fatal(err)
-	}
 	text := p.read("service.yaml")
-	cut := func(from, to, by string) {
-		i := strings.Index(text, from)
-		j := strings.Index(text, to)
-		if i < 0 || j < i {
-			t.Fatalf("service.yaml has no text from %q to %q", from, to)
+	replace := func(old, by string) {
+		if strings.Count(text, old) != 1 {
+			t.Fatalf("service.yaml has %d of %q, want one", strings.Count(text, old), old)
 		}
-		text = text[:i] + by + text[j:]
+		text = strings.Replace(text, old, by, 1)
 	}
-	cut("  - name: add-cover-sheet\n", "  - name: empty-album\n", "")
-	cut("      # No sensitivity: a file is personal data", "\ncollections:\n", "")
-	cut("permissions: {read: view, list: view, upload: edit, delete: edit}\n    references:\n      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name, sensitivity: pii }",
-		"\n    references:\n      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name, sensitivity: pii }",
-		"permissions: {read: view, list: view, delete: edit}")
-	steps := "schema_changes:\n  - {id: document-content-drop, kind: drop, entity: Document, field: content, definition: \"file, after name\"}\nschema_history:\n"
-	for _, phase := range phases {
-		steps += "  - {change: document-content-drop, phase: " + phase + "}\n"
+	declared := map[string]string{
+		"document-paper-rename": "{id: document-paper-rename, kind: rename, entity: Document, field: paper, from: content}",
+		"document-paper-drop":   "{id: document-paper-drop, kind: drop, entity: Document, field: paper, definition: \"file, after name\"}",
+		"document-content-add":  "{id: document-content-add, kind: add, entity: Document, field: content}",
 	}
-	p.write("service.yaml", text+"\n"+steps)
+	changes, history := "schema_changes:\n", "schema_history:\n"
+	for k, r := range filesReleases[:i+1] {
+		if k == 0 || filesReleases[k-1].change != r.change {
+			changes += "  - " + declared[r.change] + "\n"
+		}
+		history += "  - {change: " + r.change + ", phase: " + r.phase + "}\n"
+	}
+	switch filesReleases[i].change {
+	case "document-paper-rename":
+		replace(field, strings.Replace(field, "name: content", "name: paper", 1))
+	default:
+		from, to := strings.Index(text, "  - name: add-cover-sheet\n"), strings.Index(text, "  - name: empty-album\n")
+		if from < 0 || to < from {
+			t.Fatal("service.yaml has no command add-cover-sheet before empty-album")
+		}
+		text = text[:from] + text[to:]
+		if err := os.RemoveAll(filepath.Join(p.dir, "fills", "add-cover-sheet")); err != nil {
+			t.Fatal(err)
+		}
+		if filesReleases[i].change == "document-paper-drop" {
+			replace(field, "")
+			replace("permissions: {create: public, read: view, list: view, upload: edit, delete: edit}\n    public_reasons: {create: a new document",
+				"permissions: {create: public, read: view, list: view, delete: edit}\n    public_reasons: {create: a new document")
+		}
+	}
+	p.write("service.yaml", text+"\n"+changes+history)
 	p.useLocalRuntime()
 	p.mustQualifyFills()
 	return p
@@ -68,7 +97,9 @@ var filesChecks = []string{
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
 	"ST-SUP-RC20-OC65-T10 A setting of the files that is no number, or that the memory cannot hold, stops the start at its stage",
+	"ST-SUP-RP31-LC02-T13 A renamed file field keeps its files, and the upload, the download and the delete go on in each release",
 	"ST-SUP-RC01-OC47-T03 A drop of a file field waits while a file of it is left, and then leaves no file and no used space",
+	"ST-SUP-RP31-LC02-T14 A new file field with the name of a field of before sees no file of it",
 }
 
 // TestFilesService generates the example service with file fields, builds it, and runs its check in its module: the
@@ -87,20 +118,27 @@ func TestFilesService(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.write("out/filescheck/files_test.go", string(check))
-	// The two next releases drop the file field of the documents, at expand and at contract. They are built beside the
-	// first one.
-	expand, contract := filesDropRelease(t, "expand"), filesDropRelease(t, "expand", "contract")
-	expandBinary, contractBinary := filepath.Join(expand.dir, "bin", "service"), filepath.Join(contract.dir, "bin", "service")
-	expandBuilt := buildBeside(t, func() error { return expand.release(expandBinary) })
-	contractBuilt := buildBeside(t, func() error { return contract.release(contractBinary) })
+	// The next releases are built beside the first one, one after the other, because they share most packages.
+	var next []string
+	projects := map[string]*wiringProject{}
+	for i, r := range filesReleases {
+		projects[r.env] = filesRelease(t, i)
+		next = append(next, r.env+"="+filepath.Join(projects[r.env].dir, "bin", "service"))
+	}
+	built := buildBeside(t, func() error {
+		for _, r := range filesReleases {
+			if err := projects[r.env].release(filepath.Join(projects[r.env].dir, "bin", "service")); err != nil {
+				return fmt.Errorf("the release %s of %s: %w", r.phase, r.change, err)
+			}
+		}
+		return nil
+	})
 	p.goCommand("mod", "tidy")
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
-	for name, built := range map[string]func() error{"expand": expandBuilt, "contract": contractBuilt} {
-		if err := built(); err != nil {
-			t.Fatalf("the release of the %s: %v", name, err)
-		}
+	if err := built(); err != nil {
+		t.Fatal(err)
 	}
 	if dir := os.Getenv("STEGO_KEEP"); dir != "" {
 		_ = os.CopyFS(dir, os.DirFS(p.dir))
@@ -108,9 +146,8 @@ func TestFilesService(t *testing.T) {
 	endpoint, key := startWiringSpiceDB(t)
 	run := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout=480s", "-v", "./out/filescheck")
 	run.Dir = p.dir
-	run.Env = localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
-		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary, "STEGO_FILES_EXPAND_BINARY="+expandBinary,
-		"STEGO_FILES_CONTRACT_BINARY="+contractBinary)
+	run.Env = append(localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
+		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary), next...)
 	output, err := run.CombinedOutput()
 	if err != nil {
 		t.Errorf("the check of the generated service: %v\n%s", err, output)
