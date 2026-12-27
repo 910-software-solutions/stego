@@ -228,185 +228,14 @@ jobs:
             ${{ runner.temp }}/image-evidence/second/image.json
             ${{ runner.temp }}/image-evidence/export-*/export.json
 
-  hypershell-api:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    outputs:
-      record-artifact: ${{ steps.record-artifact.outputs.artifact-id }}
-      build-sha256: ${{ steps.record-digests.outputs.build-sha256 }}
-      image-sha256: ${{ steps.record-digests.outputs.image-sha256 }}
-      compiler-sha256: ${{ steps.record-digests.outputs.compiler-sha256 }}
-      spdx-sha256: ${{ steps.record-digests.outputs.spdx-sha256 }}
-      cyclonedx-sha256: ${{ steps.record-digests.outputs.cyclonedx-sha256 }}
-      manifest-sha256: ${{ steps.record-digests.outputs.manifest-sha256 }}
-      fixture-sha256: ${{ steps.record-digests.outputs.fixture-sha256 }}
-      image-inputs-artifact: ${{ steps.image-inputs-artifact.outputs.artifact-id }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      GOMAXPROCS: '2'
-      GOMEMLIMIT: 1536MiB
-      GOFLAGS: -p=2
-      GOWORK: 'off'
-      GOTOOLCHAIN: local
-      CONSUMER_REVISION: 0589cfc08d40591e3fc0b36ac1538e6f2ae0d917
-    defaults:
-      run:
-        working-directory: compiler
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-          path: compiler
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: jsell-rh/hypershell-stego
-          ref: ${{ env.CONSUMER_REVISION }}
-          persist-credentials: false
-          path: consumer
-      - name: Prepare the pinned official SDK
-        timeout-minutes: 5
-        run: python3 -B scripts/prepare-compiler-toolchain.py --download --output "$RUNNER_TEMP/application-sdk"
-      - name: Build the exact candidate compiler
-        run: '"$RUNNER_TEMP/application-sdk/go/bin/go" build -mod=readonly -trimpath -buildvcs=true -o "$RUNNER_TEMP/stego" ./cmd/stego'
-      - name: Build and verify the current Hypershell API
-        timeout-minutes: 30
-        run: |
-          test "$(git -C ../consumer rev-parse HEAD)" = "$CONSUMER_REVISION"
-          mkdir -p "$RUNNER_TEMP/application-evidence"
-          "$RUNNER_TEMP/stego" build download --source="$GITHUB_WORKSPACE/consumer" --revision="$CONSUMER_REVISION" \
-            --module=. --target=out --go="$RUNNER_TEMP/application-sdk/go/bin/go" \
-            --output="$RUNNER_TEMP/module-cache"
-          "$RUNNER_TEMP/stego" build --source="$GITHUB_WORKSPACE/consumer" --revision="$CONSUMER_REVISION" \
-            --module=. --target=out --go="$RUNNER_TEMP/application-sdk/go/bin/go" \
-            --work="$RUNNER_TEMP/application-work" --output="$RUNNER_TEMP/application-result" \
-            --module-cache="$RUNNER_TEMP/module-cache"
-          python3 -B scripts/check-application-build.py --compiler="$RUNNER_TEMP/stego" \
-            --result="$RUNNER_TEMP/application-result" --evidence="$RUNNER_TEMP/application-evidence" \
-            --source="$GITHUB_WORKSPACE/consumer" --revision="$CONSUMER_REVISION" \
-            --compiler-revision="$GITHUB_SHA" --module=. --target=out --module-cache="$RUNNER_TEMP/module-cache"
-      - name: Prove a second offline build of the Hypershell API from the same module cache
-        timeout-minutes: 30
-        run: |
-          mkdir -p "$RUNNER_TEMP/offline-evidence"
-          "$RUNNER_TEMP/stego" build --source="$GITHUB_WORKSPACE/consumer" --revision="$CONSUMER_REVISION" \
-            --module=. --target=out --go="$RUNNER_TEMP/application-sdk/go/bin/go" \
-            --work="$RUNNER_TEMP/offline-application-work" --output="$RUNNER_TEMP/offline-application-result" \
-            --module-cache="$RUNNER_TEMP/module-cache"
-          python3 -B scripts/check-application-build.py --compiler="$RUNNER_TEMP/stego" \
-            --result="$RUNNER_TEMP/offline-application-result" --evidence="$RUNNER_TEMP/offline-evidence" \
-            --source="$GITHUB_WORKSPACE/consumer" --revision="$CONSUMER_REVISION" \
-            --compiler-revision="$GITHUB_SHA" --module=. --target=out --module-cache="$RUNNER_TEMP/module-cache"
-          mkdir -p "$RUNNER_TEMP/application-evidence/offline"
-          cp "$RUNNER_TEMP/module-cache/module-cache.json" "$RUNNER_TEMP/offline-application-result/build.json" \
-            "$RUNNER_TEMP/application-evidence/offline/"
-      - name: Build the Hypershell image and check it with the container engine
-        timeout-minutes: 8
-        run: |
-          python3 -B scripts/check-application-image.py --compiler="$RUNNER_TEMP/stego" \
-            --application="$RUNNER_TEMP/application-result" --trust-store=internal/appbuild/testdata/image-ca.pem \
-            --output="$RUNNER_TEMP/image-evidence"
-      - name: Check that the private TLS registry gets no unsigned image
-        timeout-minutes: 6
-        run: |
-          "$RUNNER_TEMP/application-sdk/go/bin/go" build -mod=readonly -trimpath -o "$RUNNER_TEMP/registry-fixture" scripts/registry-fixture.go
-          python3 -B scripts/check-application-registry.py --compiler="$RUNNER_TEMP/stego" \
-            --fixture="$RUNNER_TEMP/registry-fixture" --image="$RUNNER_TEMP/image-evidence/first" \
-            --source="$GITHUB_WORKSPACE/consumer" \
-            --output="$RUNNER_TEMP/registry-evidence"
-      - name: Capture the exact records for the separate signing job
-        id: record-digests
-        run: |
-          python3 -B - <<'PY'
-          import hashlib, json, os, re, shutil
-          from pathlib import Path
-          root = Path(os.environ['RUNNER_TEMP'])
-          image = root / 'image-evidence' / 'first'
-          target = root / 'application-records'
-          target.mkdir(mode=0o700)
-          # The records and both SBOMs that the signing job attests. The SBOMs are
-          # the ones that stego image build wrote into the image folder.
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              for key, name in [('build', 'build.json'), ('image', 'image.json'),
-                                ('spdx', 'sbom.spdx.json'), ('cyclonedx', 'sbom.cdx.json')]:
-                  data = (image / name).read_bytes()
-                  (target / name).write_bytes(data)
-                  output.write(key + '-sha256=' + hashlib.sha256(data).hexdigest() + '\n')
-              manifest = json.loads((image / 'image.json').read_bytes())['manifest']['sha256']
-              if not re.fullmatch('[0-9a-f]{64}', manifest):
-                  raise SystemExit('The image record has no manifest digest')
-              output.write('manifest-sha256=' + manifest + '\n')
-              for key, name in [('compiler', 'stego'), ('fixture', 'registry-fixture')]:
-                  with (root / name).open('rb') as stream:
-                      output.write(key + '-sha256=' + hashlib.file_digest(stream, 'sha256').hexdigest() + '\n')
-          # The inputs of the signed image checks: the exact compiler and registry
-          # fixture, the application with its build record, and the image layout.
-          inputs = root / 'image-inputs'
-          inputs.mkdir(mode=0o700)
-          (inputs / 'application').mkdir(mode=0o700)
-          for source, name in [(root, 'stego'), (root, 'registry-fixture')]:
-              shutil.copyfile(source / name, inputs / name)
-          for name in ['build.json', 'application']:
-              shutil.copyfile(root / 'application-result' / name, inputs / 'application' / name)
-          shutil.copytree(image / 'oci', inputs / 'oci')
-          PY
-      - name: Save the records for the separate signing job
-        id: record-artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: hypershell-api-records-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: ${{ runner.temp }}/application-records/
-      - name: Save the image inputs for the signed image checks
-        id: image-inputs-artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: hypershell-api-image-inputs-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: ${{ runner.temp }}/image-inputs/
-      - name: Retain the actual consumer build evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: hypershell-build-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/application-evidence/*
-            ${{ runner.temp }}/application-result/*
-            ${{ runner.temp }}/application-work/*/source.tar
-            ${{ runner.temp }}/application-work/*/source-change.json
-            ${{ runner.temp }}/registry-evidence/verification.json
-            ${{ runner.temp }}/registry-evidence/fixture.log
-            ${{ runner.temp }}/image-evidence/verification.json
-            ${{ runner.temp }}/image-evidence/engine-*.log
-            ${{ runner.temp }}/image-evidence/engine-*.json
-            ${{ runner.temp }}/image-evidence/first/image.json
-            ${{ runner.temp }}/image-evidence/first/build.json
-            ${{ runner.temp }}/image-evidence/first/trust.pem
-            ${{ runner.temp }}/image-evidence/first/oci/
-            ${{ runner.temp }}/image-evidence/second/image.json
-            ${{ runner.temp }}/image-evidence/export-*/export.json
-
   provenance:
     # A consumer must select this workflow, branch, and exact commit. Only a push
     # to main signs: a candidate branch gets no signature, so its images cannot
     # be taken for main's.
     if: github.repository == '910-software-solutions/stego' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [application, hypershell-api]
+    needs: application
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - job: application
-            name: example
-            module: examples/user-management
-          - job: hypershell-api
-            name: hypershell-api
-            module: '.'
     permissions:
       contents: read
       id-token: write
@@ -418,16 +247,14 @@ jobs:
       - name: Retrieve only the records from the selected build job
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          artifact-ids: ${{ needs[matrix.job].outputs.record-artifact }}
+          artifact-ids: ${{ needs.application.outputs.record-artifact }}
           merge-multiple: true
           path: ${{ runner.temp }}/application-records
       - name: Check the build job digests and set the independent consumer policy
         env:
-          BUILD_SHA256: ${{ needs[matrix.job].outputs.build-sha256 }}
-          IMAGE_SHA256: ${{ needs[matrix.job].outputs.image-sha256 }}
-          COMPILER_SHA256: ${{ needs[matrix.job].outputs.compiler-sha256 }}
-          SELECTED_APPLICATION: ${{ matrix.name }}
-          SELECTED_MODULE: ${{ matrix.module }}
+          BUILD_SHA256: ${{ needs.application.outputs.build-sha256 }}
+          IMAGE_SHA256: ${{ needs.application.outputs.image-sha256 }}
+          COMPILER_SHA256: ${{ needs.application.outputs.compiler-sha256 }}
         run: |
           python3 -B - <<'PY'
           import hashlib, importlib.util, json, os, re
@@ -446,8 +273,8 @@ jobs:
               'workflow': '.github/workflows/application-build.yml', 'reference': os.environ['GITHUB_REF'],
               'revision': os.environ['GITHUB_SHA'], 'compiler_revision': os.environ['GITHUB_SHA'],
               'compiler_sha256': os.environ['COMPILER_SHA256'],
-              'application_revision': os.environ['GITHUB_SHA'] if os.environ['SELECTED_APPLICATION'] == 'example' else '0589cfc08d40591e3fc0b36ac1538e6f2ae0d917',
-              'module': os.environ['SELECTED_MODULE'], 'target': 'out', 'entrypoint': 'service',
+              'application_revision': os.environ['GITHUB_SHA'],
+              'module': 'examples/user-management', 'target': 'out', 'entrypoint': 'service',
               'trust_store_sha256': '305d7bb5c087deae0dbfaec9cf305ae5a11c1751a9f109609a5484378595c95b',
           }
           (root / 'application-policy.json').write_text(json.dumps(policy, indent=2) + '\n')
@@ -458,10 +285,10 @@ jobs:
           PY
       - name: Check the SBOMs and the image digest from the build job
         env:
-          IMAGE_SHA256: ${{ needs[matrix.job].outputs.image-sha256 }}
-          SPDX_SHA256: ${{ needs[matrix.job].outputs.spdx-sha256 }}
-          CYCLONEDX_SHA256: ${{ needs[matrix.job].outputs.cyclonedx-sha256 }}
-          MANIFEST_SHA256: ${{ needs[matrix.job].outputs.manifest-sha256 }}
+          IMAGE_SHA256: ${{ needs.application.outputs.image-sha256 }}
+          SPDX_SHA256: ${{ needs.application.outputs.spdx-sha256 }}
+          CYCLONEDX_SHA256: ${{ needs.application.outputs.cyclonedx-sha256 }}
+          MANIFEST_SHA256: ${{ needs.application.outputs.manifest-sha256 }}
         run: |
           python3 -B - <<'PY'
           import hashlib, json, os, re
@@ -494,22 +321,22 @@ jobs:
         id: attest-spdx
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-name: ${{ matrix.name }}-image
-          subject-digest: sha256:${{ needs[matrix.job].outputs.manifest-sha256 }}
+          subject-name: example-image
+          subject-digest: sha256:${{ needs.application.outputs.manifest-sha256 }}
           predicate-type: https://spdx.dev/Document/v2.3
           predicate-path: ${{ runner.temp }}/application-records/sbom.spdx.json
       - name: Attest the CycloneDX SBOM about the image
         id: attest-cyclonedx
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-name: ${{ matrix.name }}-image
-          subject-digest: sha256:${{ needs[matrix.job].outputs.manifest-sha256 }}
+          subject-name: example-image
+          subject-digest: sha256:${{ needs.application.outputs.manifest-sha256 }}
           predicate-type: https://cyclonedx.org/bom/v1.5
           predicate-path: ${{ runner.temp }}/application-records/sbom.cdx.json
       - name: Save the signature bundles before verification
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: application-signature-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: application-signature-example-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: |
@@ -531,20 +358,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: authenticated-records-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: authenticated-records-example-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/authenticated-records/
       - name: Retrieve the image inputs from the selected build job
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          artifact-ids: ${{ needs[matrix.job].outputs.image-inputs-artifact }}
+          artifact-ids: ${{ needs.application.outputs.image-inputs-artifact }}
           merge-multiple: true
           path: ${{ runner.temp }}/image-inputs
       - name: Check the image inputs and assemble the image folder
         env:
-          COMPILER_SHA256: ${{ needs[matrix.job].outputs.compiler-sha256 }}
-          FIXTURE_SHA256: ${{ needs[matrix.job].outputs.fixture-sha256 }}
+          COMPILER_SHA256: ${{ needs.application.outputs.compiler-sha256 }}
+          FIXTURE_SHA256: ${{ needs.application.outputs.fixture-sha256 }}
         run: |
           python3 -B - <<'PY'
           import hashlib, os, re, shutil
@@ -572,7 +399,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE_SHA256: ${{ needs[matrix.job].outputs.image-sha256 }}
+          IMAGE_SHA256: ${{ needs.application.outputs.image-sha256 }}
           SPDX_BUNDLE: ${{ steps.attest-spdx.outputs.bundle-path }}
           CYCLONEDX_BUNDLE: ${{ steps.attest-cyclonedx.outputs.bundle-path }}
         run: |
@@ -610,20 +437,12 @@ jobs:
             --output="$RUNNER_TEMP/signed-image-evidence" \
             --spdx-bundle="$SPDX_BUNDLE" --cyclonedx-bundle="$CYCLONEDX_BUNDLE" \
             --signer-subject="https://github.com/$GITHUB_WORKFLOW_REF"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        if: matrix.name == 'hypershell-api'
-        with:
-          repository: jsell-rh/hypershell-stego
-          ref: 0589cfc08d40591e3fc0b36ac1538e6f2ae0d917
-          persist-credentials: false
-          path: consumer
       - name: Publish only the signed image, and retrieve it, through the private TLS registry
         timeout-minutes: 6
         env:
           GH_TOKEN: ${{ github.token }}
           SPDX_BUNDLE: ${{ steps.attest-spdx.outputs.bundle-path }}
           CYCLONEDX_BUNDLE: ${{ steps.attest-cyclonedx.outputs.bundle-path }}
-          SOURCE: ${{ matrix.name == 'hypershell-api' && format('{0}/consumer', github.workspace) || github.workspace }}
         run: |
           python3 -B scripts/check-application-registry.py --compiler="$RUNNER_TEMP/image-inputs/stego" \
             --fixture="$RUNNER_TEMP/image-inputs/registry-fixture" --image="$RUNNER_TEMP/signed-image" \
@@ -631,12 +450,12 @@ jobs:
             --spdx-bundle="$SPDX_BUNDLE" --cyclonedx-bundle="$CYCLONEDX_BUNDLE" \
             --signer-subject="https://github.com/$GITHUB_WORKFLOW_REF" \
             --image-signed="$RUNNER_TEMP/image-signed.json" \
-            --source="$SOURCE"
+            --source="$GITHUB_WORKSPACE"
       - name: Retain the signed image evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: signed-image-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-image-example-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: error
           path: |

@@ -3475,9 +3475,11 @@ Runtime v0.217.0 holds each change of runtime v0.216.0 too.
 - The outbox worker gives each destination claim slots of its own, so a slow
   or refused destination does not delay another destination. It runs
   `Concurrency` slots, or one slot for each destination when there are more
-  destinations. Each slot holds one database connection, so
+  destinations. A destination that asks for more with `Destination.Slots`, as
+  the authz relay does, gets extra slots only for the connections that the pool
+  still has free. Each slot holds one database connection, so
   `outbox.Worker.Run` refuses a pool that holds fewer connections than the
-  slots plus 2. The worker mode of a generated service sets its pool to this
+  slots plus 2, the extra slots not counted. The worker mode of a generated service sets its pool to this
   size. A program that builds its own outbox worker must give its pool at least
   that many connections.
 

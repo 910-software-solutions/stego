@@ -36,6 +36,22 @@ func expectRefused(t *testing.T, p *fillProject, texts ...string) {
 	}
 }
 
+// pathOf makes a folder that holds the named programs of the host and no other program, for a PATH that lacks one.
+func pathOf(t *testing.T, names ...string) string {
+	t.Helper()
+	programs := t.TempDir()
+	for _, name := range names {
+		file, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(file, filepath.Join(programs, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return programs
+}
+
 func TestFillGate(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-EXT-UC02-R02-T03 Plan and apply refuse a fill signed by a key that SIGNERS does not list, and name the fill", func(t *testing.T) {
@@ -60,19 +76,8 @@ func TestFillGate(t *testing.T) {
 		p := newFillProject(t)
 		p.bind(t, slotBinding{"qualified-fill", "before_create", "org-users"})
 		p.must(t, "no-key", "validate")
-		// The PATH holds the programs that stego runs, but no ssh-keygen.
-		programs := t.TempDir()
-		for _, name := range []string{"git", "go"} {
-			file, err := exec.LookPath(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(file, filepath.Join(programs, name)); err != nil {
-				t.Fatal(err)
-			}
-		}
 		const cause = "the program ssh-keygen, which verifies an SSH signature, is not installed"
-		noProgram := []string{"PATH=" + programs}
+		noProgram := []string{"PATH=" + pathOf(t, "git", "go")}
 		before := p.tree(t, "out", ".stego", "fills")
 		for _, args := range [][]string{{"validate"}, {"validate", "--json"}, {"plan"}, {"apply"}} {
 			stdout, stderr, err := p.stegoWith(t, "no-key", noProgram, args...)
@@ -93,6 +98,46 @@ func TestFillGate(t *testing.T) {
 		stdout, stderr, err := p.stegoWith(t, "listed-ssh", environment, "fill", "sign", "--force", "qualified-fill")
 		if err == nil || !strings.Contains(stderr, cause) || !strings.Contains(stderr, "fill.yaml stays as it is") || strings.Contains(stdout+stderr, "SIGNERS does not list") {
 			t.Fatalf("stego fill sign: %v, want a refusal that names ssh-keygen:\n%s\n%s", err, stdout, stderr)
+		}
+		if fmt.Sprint(before) != fmt.Sprint(p.tree(t, "out", ".stego", "fills")) {
+			t.Fatal("a refused command changed the project")
+		}
+		p.must(t, "no-key", "validate")
+	})
+
+	t.Run("ST-EXT-UC02-R02-T23 With no gpgv, validate, plan, apply and fill sign refuse a GPG sign-off, name the program and not SIGNERS or the evidence, and write nothing", func(t *testing.T) {
+		p := newFillProject(t)
+		p.must(t, "listed-gpg", "fill", "sign", "unsigned-fill")
+		stop := func() {
+			agent := exec.Command("gpgconf", "--kill", "gpg-agent")
+			agent.Env = append(os.Environ(), "GNUPGHOME="+p.keys.gnupgHome)
+			_ = agent.Run()
+		}
+		defer stop()
+		p.bind(t, slotBinding{"unsigned-fill", "before_create", "org-users"})
+		p.must(t, "no-key", "validate")
+		const cause = "the program gpgv, which verifies a GPG signature, is not installed"
+		noProgram := []string{"PATH=" + pathOf(t, "git", "go", "ssh-keygen")}
+		before := p.tree(t, "out", ".stego", "fills")
+		for _, args := range [][]string{{"validate"}, {"validate", "--json"}, {"plan"}, {"apply"}} {
+			stdout, stderr, err := p.stegoWith(t, "no-key", noProgram, args...)
+			if err == nil || !strings.Contains(stdout+stderr, cause) || !strings.Contains(stdout+stderr, "install a current release of GnuPG, which holds gpgv") || !strings.Contains(stdout+stderr, "slots[0]") {
+				t.Fatalf("stego %s: %v, want a refusal at the binding that names gpgv and the fix:\n%s\n%s", strings.Join(args, " "), err, stdout, stderr)
+			}
+			if strings.Contains(stdout+stderr, "SIGNERS does not list") || strings.Contains(stdout+stderr, "does not sign its evidence") || strings.Contains(stdout, "passed") {
+				t.Fatalf("stego %s names a wrong cause or says passed:\n%s\n%s", strings.Join(args, " "), stdout, stderr)
+			}
+		}
+		// The signer is there and the program that verifies is not: fill sign writes no sign-off and does not say that
+		// SIGNERS lacks the key.
+		signer, err := exec.LookPath("gpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		environment := append(noProgram, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=gpg.program", "GIT_CONFIG_VALUE_0="+signer)
+		stdout, stderr, err := p.stegoWith(t, "listed-gpg", environment, "fill", "sign", "--force", "unsigned-fill")
+		if err == nil || !strings.Contains(stderr, cause) || !strings.Contains(stderr, "fill.yaml stays as it is") || strings.Contains(stdout+stderr, "SIGNERS does not list") {
+			t.Fatalf("stego fill sign: %v, want a refusal that names gpgv:\n%s\n%s", err, stdout, stderr)
 		}
 		if fmt.Sprint(before) != fmt.Sprint(p.tree(t, "out", ".stego", "fills")) {
 			t.Fatal("a refused command changed the project")

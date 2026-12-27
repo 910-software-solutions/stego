@@ -613,3 +613,87 @@ func TestWorkerPoolIdle(t *testing.T) {
 		}
 	})
 }
+
+// slotPort is a relationships port of a relay that delivers nothing.
+type slotPort struct{ authz.Relationships }
+
+func TestWorkerSlots(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC34-T08 The worker mode gives the relay its extra slots within the pool of the worker role, and runs every destination on a small pool", func(t *testing.T) {
+		ctx := context.Background()
+		endpoint, key := startSpiceDB(t)
+		f := newFixture(t)
+		spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
+		if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []string{f.worker, f.relay} {
+			if _, err := f.admin.ExecContext(ctx, "ALTER ROLE "+role+" LOGIN PASSWORD '"+rolePassword+"'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		signing := authntest.NewKey(t, "k1")
+		settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
+			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
+			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
+		for _, c := range []struct {
+			name string
+			// open is the bound that the operator sets, and others are the destinations beside authz.
+			open, others, slots, short, pool int
+		}{
+			{"the default pool holds all eight", 16, 2, 11, 0, 16},
+			{"a pool of 12 holds one less", 12, 2, 10, 1, 12},
+			{"a small pool gives none and does not grow for them", 4, 2, 4, 7, 6},
+			{"a small pool grows for the own slot of each destination, the relay included", 4, 4, 5, 7, 7},
+		} {
+			p := parts([]command.Declared{orderEntity(t)}, nil)
+			p.TenantConfig = func(dsn string) (pgconn.Config, error) {
+				return pgconn.Config{DSN: dsn, InsecureLoopback: true, Pool: pgconn.PoolBounds{MaxOpen: c.open, MaxIdle: min(4, c.open)}}, nil
+			}
+			p.Workers = WorkerParts{
+				NewWorker: func(queue *outbox.Queue, config outbox.WorkerConfig, _ audit.Sink) (*outbox.Worker, error) {
+					w, err := outbox.NewWorker(queue, config)
+					if err != nil {
+						return nil, err
+					}
+					for _, name := range []string{"audit-sink", "rest-api.after-slots", "kafka", "work_orders"}[:c.others] {
+						if err := w.Register(outbox.Destination{Name: name, Idempotent: true,
+							Handler: func(context.Context, *sql.Tx, outbox.Delivery) error { return nil }}); err != nil {
+							return nil, err
+						}
+					}
+					return w, nil
+				},
+				NewRelay: func(_ context.Context, db *sql.DB, _ authz.Relationships, worker *outbox.Worker, _ metric.MeterProvider, _ otellog.LoggerProvider) (*authz.Relay, error) {
+					relay, err := authz.NewRelay(authz.RelayConfig{Name: "authz-relay", Relations: relayRelations, Relationships: slotPort{}, DB: db, Schema: "public"})
+					if err != nil {
+						return nil, err
+					}
+					return relay, worker.Register(relay.Destination())
+				},
+				WatchInterval: time.Hour, AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public",
+			}
+			svc, err := New(ctx, settings, p)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			w, err := svc.Start(ctx, StartConfig{Selection: modes.Selection{modes.Worker},
+				Workers: WorkerSettings{WorkerDatabaseURL: f.loginURL(f.worker), RelayDatabaseURL: f.loginURL(f.relay)}})
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			slots, short := w.Worker().Slots()
+			if pool := w.workerDB.Stats().MaxOpenConnections; slots != c.slots || short != c.short || pool != c.pool {
+				t.Errorf("%s: %d slots, %d short, on a pool of %d; want %d, %d and %d", c.name, slots, short, pool, c.slots, c.short, c.pool)
+			}
+			// Run refuses a pool that is too small for the slots, so the worker would be a stopped component.
+			eventually(t, c.name+": the outbox worker runs", func() bool { return w.workerDB.Stats().Idle > 0 || w.workerDB.Stats().InUse > 0 })
+			if err := w.Readiness().Ready(ctx, modes.Worker); err != nil {
+				t.Errorf("%s: the worker mode is not ready: %v", c.name, err)
+			}
+			if err := w.Shutdown(ctx); err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			_ = svc.Close()
+		}
+	})
+}

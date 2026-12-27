@@ -488,15 +488,6 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 			}
 		}
 	}
-	// Each registered destination has a claim slot of its own, so a service with more destinations than Concurrency
-	// runs one slot for each, and each slot holds one connection (ST-SUP-RP01-LC34). Each Kafka inbox holds one more
-	// while it writes a poll.
-	if slots := max(config.Concurrency, len(w.worker.Registrations())) + len(inboxes); w.workerDB.Stats().MaxOpenConnections < slots+2 &&
-		w.workerDB.Stats().MaxOpenConnections > 0 {
-		w.workerDB.SetMaxOpenConns(slots + 2)
-	}
-	w.workerDB.SetMaxIdleConns(workerIdleLimit(w.workerDB.Stats().MaxOpenConnections, cfg.Pool.MaxIdle,
-		max(config.Concurrency, len(w.worker.Registrations()))+len(inboxes)))
 	set := []modes.Component{{Name: OutboxWorkerName, Run: w.worker.Run}}
 	for _, inbox := range inboxes {
 		// Each inbox runs in the worker mode; a start that it refuses for good, such as a topic retention longer than
@@ -548,6 +539,19 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 			})
 		}})
 	}
+	// The relay registered its destination too, so the worker has all of them. Each has a claim slot of its own, so a
+	// service with more destinations than Concurrency runs one slot for each, and each slot holds one connection
+	// (ST-SUP-RP01-LC34). Each Kafka inbox holds one more while it writes a poll. The extra slots that a destination
+	// asks for, such as the relay, take only the connections that are then free (ST-SUP-RP01-LC05).
+	if own := max(config.Concurrency, len(w.worker.Registrations())) + len(inboxes); w.workerDB.Stats().MaxOpenConnections < own+2 &&
+		w.workerDB.Stats().MaxOpenConnections > 0 {
+		w.workerDB.SetMaxOpenConns(own + 2)
+	}
+	if err := w.worker.Reserve(len(inboxes)); err != nil {
+		return nil, err
+	}
+	slots, _ := w.worker.Slots()
+	w.workerDB.SetMaxIdleConns(workerIdleLimit(w.workerDB.Stats().MaxOpenConnections, cfg.Pool.MaxIdle, slots+len(inboxes)))
 	return set, nil
 }
 
