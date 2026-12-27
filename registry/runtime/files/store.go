@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"hash"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -63,7 +65,10 @@ type Owner struct {
 }
 
 // Store keeps files in the database of the service (ST-SUP-RP31-LC02). It holds the key ring and no connection.
-type Store struct{ ring *sealed.Ring }
+type Store struct {
+	ring    *sealed.Ring
+	readers atomic.Int64
+}
 
 // NewStore makes the store with the key ring of the service, which it needs.
 func NewStore(ring *sealed.Ring) (*Store, error) {
@@ -377,6 +382,8 @@ type Reader struct {
 	file File
 	key  *fileKey
 	size int
+	from *Store
+	done sync.Once
 }
 
 // Open reads the record of the ready file id of the tenant. Its caller decided the read of the row before.
@@ -398,15 +405,23 @@ func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, er
 	if r.key, err = openKey(s.ring, tenant, id, stored); err != nil {
 		return nil, err
 	}
+	r.from = s
+	s.readers.Add(1)
 	return r, nil
 }
 
 // File gives the file that the reader reads.
 func (r *Reader) File() File { return r.file }
 
-// Close ends the reading. The caller defers it from Open on. The store in the database holds nothing open, so it does
-// nothing there.
-func (r *Reader) Close() error { return nil }
+// Close ends the reading. The caller defers it from Open on, so that a store that holds a connection for a reader gets
+// it back on each way out. The store in the database holds nothing open.
+func (r *Reader) Close() error {
+	r.done.Do(func() { r.from.readers.Add(-1) })
+	return nil
+}
+
+// Readers gives the number of readers that are open now.
+func (s *Store) Readers() int64 { return s.readers.Load() }
 
 // Pieces gives the number of pieces of the file.
 func (r *Reader) Pieces() int { return pieces(r.file.bytes) }
