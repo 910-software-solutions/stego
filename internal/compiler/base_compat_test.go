@@ -116,7 +116,7 @@ func TestBaseCompat(t *testing.T) {
 			refused          bool
 			entity, says     string
 		}{
-			{"undeclared rename", td01, renameEmail(td01), true, "User", "renames User.email to contact_email"},
+			{"undeclared new name", td01, renameEmail(td01), true, "User", "write id: email on the line of its new name"},
 			{"declared rename at expand", td01, withChanges(renameEmail(td01), emailRename, emailRenameExpand), false, "", ""},
 			{"undeclared new entity", td01, addTeam(td01), true, "Team", "adds the entity Team"},
 			{"declared add of the new entity", td01, withChanges(addTeam(td01), teamAdd, teamAddExpand), false, "", ""},

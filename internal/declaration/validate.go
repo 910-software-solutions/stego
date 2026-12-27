@@ -147,6 +147,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 
 	faults.Service = append(faults.Service, validateArchetype(service.Archetype)...)
 	faults.Service = append(faults.Service, validateNameForms(service)...)
+	faults.Service = append(faults.Service, validateIdentities(service)...)
 	faults.Service = append(faults.Service, validateIdempotency(service)...)
 	faults.Service = append(faults.Service, validateIdempotencyValues(service)...)
 	faults.Service = append(faults.Service, validateProblemBase(service)...)
@@ -346,12 +347,11 @@ func defaultSuits(f types.Field) bool {
 // The forms of the declared names (ST-DECL-INV86): a generator writes these names into Go, SQL, proto, YAML and
 // JSON, so the declaration holds them to a form that no output can read as code, whatever components are active.
 var (
-	// A service name is also the name of its Kubernetes Service, a DNS-1035 label: it starts with a letter and does
-	// not end with a hyphen (ST-DECL-Q43).
-	serviceNameForm    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// It starts with a letter and does not end with a hyphen (ST-DECL-Q43).
+	serviceNameForm    = types.ServiceNameForm
 	collectionNameForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-	entityNameForm     = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
-	fieldNameForm      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	entityNameForm     = types.EntityNameForm
+	fieldNameForm      = types.FieldNameForm
 	fillNameForm       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	// uuidForm is the form of a ref default: the key of a row, a UUID as the runtime reads it (command.ValidUUID).
 	uuidForm = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

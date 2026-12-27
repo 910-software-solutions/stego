@@ -337,7 +337,7 @@ func TestCompat(t *testing.T) {
 			name, declaration, field string
 			declare                  []string // kind, field, from, needs for each change to declare
 		}{
-			{"rename", noteFields(renamedTitle), "title", []string{"rename heading title "}},
+			{"rename", noteFields(renamedTitle), "title", []string{"drop title  the Definition string, first", "require heading  a fill value"}},
 			{"retype", noteFields("[{name: title, type: int32}]"), "title", []string{"retype title string a conversion and an inverse conversion"}},
 			{"require", noteFields("[{name: title, type: string}, {name: owner, type: string}]"), "owner", []string{"require owner  a fill value"}},
 			{"unique", smallServiceDeclaration + "invariants:\n  - {name: unique_title, kind: unique, on: Note, by: [title]}\n", "unique_title", []string{"unique unique_title  "}},
@@ -386,6 +386,7 @@ func TestCompat(t *testing.T) {
 			dropRemedy  = "declare the schema changes that it names, but a drop only when its stored values can go"
 			plainRemedy = "so nothing is written: declare the schema changes that it names\n"
 		)
+		label := strings.NewReplacer("name: Tag\n", "name: Label\n", "entity: Tag,", "entity: Label,").Replace
 		head := func(from, to string) string {
 			if !strings.Contains(notes, from) {
 				t.Fatalf("the declaration holds no %q", from)
@@ -399,20 +400,17 @@ func TestCompat(t *testing.T) {
 			drop bool
 		}{
 			{"a plain field with a new name and a new length", head("{name: title, type: string, max_length: 40}", "{name: heading, type: string, max_length: 80}"), []string{
-				"fault ST-GEN-INV33 Note.title: ", "If you only gave the field a new name, declare no drop: declare a schema change of kind rename with from: title", "or keep the name title for now",
+				"fault ST-GEN-INV33 Note.title: ", "If you gave the field a new name, write id: title on the line of its new name, and STEGO keeps the stored values (the one new field is heading)",
 				"To remove the field and its values, declare the drop; ", loss, "declare: drop note-title-drop (Note.title)", dropLine}, true},
 			{"a secret field with a new name", head("name: token", "name: api_token"), []string{
-				"fault ST-GEN-INV33 Note.token: ", "declare no drop and keep the name token for now: this version cannot rename a secret field",
+				"fault ST-GEN-INV33 Note.token: ", "write id: token on the line of its new name",
 				"To remove the field and its values, declare the drop; ", loss, "declare: drop note-token-drop (Note.token)", dropLine}, true},
-			{"an entity with a new name", strings.NewReplacer("name: Tag\n", "name: Label\n", "entity: Tag,", "entity: Label,").Replace(notes), []string{
-				"fault ST-GEN-INV33 Tag: ", "declare no drop and keep the name Tag for now: this version cannot rename an entity",
-				"To remove the entity and its rows, keep it with dropped_by: tag-drop; ", loss, "declare: drop tag-drop (Tag)", dropLine}, true},
-			{"a plain field with only a new name", head("name: title", "name: heading"), []string{
-				"the head renames Note.title to heading", "The rename keeps the stored values; when stego validate or stego plan refuses it, keep the name title for now and declare no drop",
-				"declare: rename note-title-rename (Note.heading from title) at expand"}, false},
-			{"one field removed and another of its shape with a new name", head("{name: size, type: int32}, {name: weight, type: int32}", "{name: mass, type: int32}"), []string{
-				"STEGO cannot tell which new name is which here: size, weight left the entity and mass came to it",
-				"fault ST-GEN-INV33 Note.weight: ", "declare no drop: declare a schema change of kind rename with from: weight", loss, "declare: drop note-weight-drop"}, true},
+			{"an entity with a new name", label(notes), []string{
+				"fault ST-GEN-INV33 Tag: ", "write id: Tag on the line of its new name, and STEGO keeps the stored values (the one new entity is Label)",
+				"To remove the entity and its rows, keep it and its collections as they are, with dropped_by: tag-drop; ", loss, "declare: drop tag-drop (Tag)", dropLine}, true},
+			{"one field removed and another of its shape with a new name", head("{name: size, type: int32}, {name: weight, type: int32}", "{name: mass, type: int32}, {name: price, type: int32}"), []string{
+				"fault ST-GEN-INV33 Note.size: ", "the new ones are mass, price; STEGO does not guess which", loss, "declare: drop note-size-drop",
+				"fault ST-GEN-INV33 Note.weight: ", "the new ones are mass, price; STEGO does not guess which", loss, "declare: drop note-weight-drop"}, true},
 		} {
 			s.write(t, "service.yaml", c.declaration)
 			output, code := s.compat(t, "--base", "HEAD")
@@ -428,9 +426,6 @@ func TestCompat(t *testing.T) {
 				}
 				rest = rest[at+len(part):]
 			}
-			if !c.drop && strings.Contains(output, "STEGO cannot tell") {
-				t.Errorf("%s: one new name for one field is in doubt:\n%s", c.name, output)
-			}
 			// Plan and apply stop with the remedy, which warns of a drop only when a fault names one.
 			for _, command := range []string{"plan", "apply"} {
 				stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
@@ -444,12 +439,15 @@ func TestCompat(t *testing.T) {
 				}
 			}
 		}
-		// A declared rename that generation does not carry out yet keeps the name, and is no reason for a drop.
-		refused := strings.Replace(head("name: title", "name: heading"), "{entity: Note, operations: [create, read, list]}", "{entity: Note, operations: [create, read, list], implicit: {heading: a}}", 1)
-		s.write(t, "service.yaml", refused+titleRename)
-		stdout, stderr, err := s.stego(t, "validate")
-		if want := "If no release has this rename yet, keep the name title for now. Do not drop the field instead: a drop deletes its values for good"; err == nil || !strings.Contains(stdout+stderr, want) {
-			t.Errorf("a rename of an implicit field: want a refusal with %q, got %v:\n%s%s", want, err, stdout, stderr)
+		// The remedy of each fault is taken, and each run names what the new names show.
+		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title", "name: token", "name: api_token, id: token", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
+		for _, command := range []string{"compat", "plan"} {
+			stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
+			for _, want := range []string{"renamed: Note.heading has the id title", "renamed: Note.api_token has the id token", "renamed: Label has the id Tag"} {
+				if err != nil || !strings.Contains(stdout, want) {
+					t.Errorf("stego %s with the ids: want %q, got %v:\n%s%s", command, want, err, stdout, stderr)
+				}
+			}
 		}
 	})
 	t.Run("ST-GEN-UC14-R04-T01 The check names the base ref and its commit with and without a fault", func(t *testing.T) {
@@ -545,7 +543,7 @@ func TestCompat(t *testing.T) {
 			t.Fatalf("compat with a registry that does not resolve gave exit %d, want 0 and the note of the registry:\n%s", code, output)
 		}
 	})
-	t.Run("ST-GEN-UC14-FL-T An undeclared rename is refused against the base, and the same rename as a schema change is accepted", func(t *testing.T) {
+	t.Run("ST-GEN-UC14-FL-T A new name with no id is refused against the base, and the same name with its id is accepted", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)
 		commit := git(t, s.service, "rev-parse", "HEAD")
@@ -554,15 +552,15 @@ func TestCompat(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("undeclared rename: exit %d, want 1:\n%s", code, output)
 		}
-		for _, want := range []string{"Note.title", "ST-GEN-INV33", "rename note-title-rename (Note.heading from title) at expand", "HEAD", commit} {
+		for _, want := range []string{"Note.title", "ST-GEN-INV33", "write id: title on the line of its new name", "HEAD", commit} {
 			if !strings.Contains(output, want) {
 				t.Errorf("undeclared rename: the output does not name %q:\n%s", want, output)
 			}
 		}
-		s.write(t, "service.yaml", noteFields(renamedTitle)+titleRename)
+		s.write(t, "service.yaml", noteFields("[{name: heading, id: title, type: string}]"))
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 0 || !strings.Contains(output, commit) {
-			t.Errorf("declared rename: exit %d, want 0 and the commit %s:\n%s", code, commit, output)
+			t.Errorf("a new name with its id: exit %d, want 0 and the commit %s:\n%s", code, commit, output)
 		}
 		fresh := filepath.Join(t.TempDir(), "notes")
 		if err := os.MkdirAll(fresh, 0o755); err != nil {
