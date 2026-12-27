@@ -28,7 +28,9 @@ func FromContext(ctx context.Context) (Identity, bool) {
 
 // Authenticate verifies the credential that a transport other than HTTP read, such as a gRPC metadata value, with
 // the credential rules of Middleware and Verify, and gives a context that holds the verified Identity
-// (ST-SUP-RP13-LC20). The credential is "Bearer <token>", or the bare token when the settings opt the header in.
+// (ST-SUP-RP13-LC20). The credential is "Bearer <token>", or the bare token when the settings opt the header in. For a
+// token that Verify refuses it writes the line of Middleware (RefusedEvent), under the same limit: the answer of the
+// transport does not tell the reason (ST-SUP-RP13-LC24).
 func (v *Verifier) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	if v == nil || v.keys == nil {
 		return nil, errNotReady
@@ -42,6 +44,7 @@ func (v *Verifier) Authenticate(ctx context.Context, credential string) (context
 	}
 	id, err := v.Verify(ctx, raw)
 	if err != nil {
+		v.logRefusal(ctx, err)
 		return nil, err
 	}
 	return context.WithValue(ctx, contextKey{}, id), nil
@@ -100,7 +103,8 @@ const (
 	detailKeyID    = "The key ID (kid) of the token is not the key ID that the service declares."
 )
 
-// RefusedEvent is the event name of the line of a token that Middleware refused. docs/operations.md describes it.
+// RefusedEvent is the event name of the line of a token that Middleware or Authenticate refused. docs/operations.md
+// describes it.
 const RefusedEvent = "authn.token.refused"
 
 // RefusedLogEvery is the shortest time between two lines of RefusedEvent of one reason. A caller with no valid token
@@ -142,9 +146,9 @@ func (l *refusalLog) allow(reason refusal, now time.Time) (bool, int) {
 	return true, lines.held
 }
 
-// logRefusal writes one warn line with the fixed reason of the refusal, so an operator can see why a token gets 401,
-// which the answer does not tell (ST-SUP-RP13-LC17, LC19). The line holds the reason and a count, and no token,
-// claim, key ID or other value of the request (ST-SUP-RP13-LC12).
+// logRefusal writes one warn line with the fixed reason of the refusal, so an operator can see why a token gets 401, or
+// UNAUTHENTICATED on gRPC, which the answer does not tell (ST-SUP-RP13-LC17, LC19). The line holds the reason and a
+// count, and no token, claim, key ID or other value of the request (ST-SUP-RP13-LC24, LC12).
 func (v *Verifier) logRefusal(ctx context.Context, err error) {
 	reason, ok := err.(refusal)
 	if !ok {
