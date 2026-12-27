@@ -237,7 +237,7 @@ authorization:
 // rolesChecks are the checks of the generated service that TestMemberRolesWiring runs.
 var rolesChecks = []string{
 	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
-	"ST-SUP-RC27-OC24-T05 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
+	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
 }
 
 // The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.

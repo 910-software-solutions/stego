@@ -161,6 +161,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, sealRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
+	check.Faults = append(check.Faults, tenantSourceFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, longKeyFaults(declared, head)...)
 	check.Faults = append(check.Faults, keyBytesFaults(declared, head)...)
 	return check, nil
@@ -381,6 +382,33 @@ func before(applied *AppliedState, adapter, runtime string) bool {
 		return !semver.IsValid(version) || semver.Compare(version, runtime) < 0
 	}
 	return true
+}
+
+// TenantSelectionRuntimeVersion is the first runtime library version in which a service with a tenancy claim refuses a
+// request that names another tenant than the one of its claim (ST-SUP-RC27-OC11).
+const TenantSelectionRuntimeVersion = "v0.268.0"
+
+// tenantSourceFaults refuses a head whose tenancy source is membership when the base has a tenancy claim and its record
+// pins a runtime library before TenantSelectionRuntimeVersion, or none. While the two releases run, and after a rollback,
+// a process of such a base serves a request for a second tenant of a person in the tenant of the claim: it writes the row
+// there and answers success (security review of the shared tenants, B1). The fault names the runtime version to deploy
+// first, with the claim still the source. A base that omits its tenancy has the default claim.
+func tenantSourceFaults(applied *AppliedState, base, head *types.ServiceDeclaration) []BaseFault {
+	if !head.Tenancy.FromMembership() || base.Tenancy.FromMembership() || base.Tenancy != nil && base.Tenancy.Kind == "single" {
+		return nil
+	}
+	version := ""
+	if applied != nil && applied.Archetype != nil && applied.Archetype.Runtime != nil {
+		version = applied.Archetype.Runtime.Version
+	}
+	if semver.IsValid(version) && semver.Compare(version, TenantSelectionRuntimeVersion) >= 0 {
+		return nil
+	}
+	if version == "" {
+		version = "no runtime library"
+	}
+	return []BaseFault{{Rule: "ST-SUP-RC27-OC11", Message: fmt.Sprintf(
+		"the base runs %s with a tenancy claim, whose processes do not look at the header Stego-Tenant: while the two releases run, and after a rollback, they write a request for another tenant of the person in the tenant of the claim. Deploy a release with the runtime library %s or later and with the claim still the source, first, and then declare tenancy.source: membership", version, TenantSelectionRuntimeVersion)}}
 }
 
 // ReportAdapterVersion and ReportRuntimeVersion are the first postgres-adapter and runtime library versions whose

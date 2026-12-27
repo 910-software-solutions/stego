@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -359,6 +360,9 @@ type fixture struct {
 	revocationID string
 	// challenge, when set, holds the WWW-Authenticate headers of the API.
 	challenge []string
+	// requireTenant, when it is not empty, is the one tenant whose requests the status route of the API takes, as the tenant
+	// check of a service whose tenancy source is membership does on each route.
+	requireTenant string
 	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
 	// line, and not with a timeout of the package.
 	done chan struct{}
@@ -376,8 +380,13 @@ func setup(t *testing.T) *fixture {
 		status := f.status
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
 		challenge := f.challenge
+		requireTenant := f.requireTenant
 		f.mu.Unlock()
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
+			if requireTenant != "" && !slices.Equal(r.Header.Values("Stego-Tenant"), []string{requireTenant}) {
+				http.Error(w, "tenant.required", 400)
+				return
+			}
 			if revocationState == "" {
 				http.Error(w, "not found", 404)
 				return

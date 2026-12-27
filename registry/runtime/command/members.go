@@ -421,6 +421,9 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 		return result, made, nil
 	case errors.Is(err, errAnswered):
 		return result, tenantRevocation{}, nil
+	case hooked && person != "":
+		// The connection broke at the COMMIT, so the change can hold: this replica reads the list again.
+		m.Members.Forget(person)
 	}
 	return Result{}, tenantRevocation{}, m.changeError(err, hooked)
 }

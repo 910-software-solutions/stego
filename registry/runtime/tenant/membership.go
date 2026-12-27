@@ -12,14 +12,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
-// Header is the request header, and MetadataKey the gRPC metadata key, that names the tenant of a request in a service
-// whose tenancy source is membership (ST-SUP-RC27-OC11). It only selects one of the tenants that the verified person
-// belongs to: no tenant is built from it.
-const (
-	Header      = "Stego-Tenant"
-	MetadataKey = "stego-tenant"
-)
-
 // ErrRequiredCode is the fixed code of a request that names no tenant, or more than one, or something that is no
 // tenant ID that a header can carry.
 const ErrRequiredCode = "tenant.required"
@@ -40,35 +32,8 @@ const (
 // not.
 var ErrNotMember = errors.New("tenant: the person does not belong to the tenant that the request names")
 
-// ErrNoSelection is the error of a request that does not name exactly one tenant with the header or the metadata key.
-var ErrNoSelection = errors.New("tenant: the request must name one tenant in " + Header)
-
-// SelectionOf gives the one tenant ID that values, the values of Header or MetadataKey in a request, name: from 1 to 255
-// bytes of visible ASCII. It gives ErrNoSelection for no value, more than one, or another value, and it never picks one
-// of two.
-func SelectionOf(values []string) (string, error) {
-	if len(values) != 1 || !Selectable(values[0]) {
-		return "", ErrNoSelection
-	}
-	return values[0], nil
-}
-
 // SelectionIn is SelectionOf of the header Header of a request.
 func SelectionIn(header http.Header) (string, error) { return SelectionOf(header.Values(Header)) }
-
-// Selectable tells whether id is a tenant ID that a request can name with Header: from 1 to 255 bytes, each a visible
-// ASCII character. A service whose tenancy source is membership provisions no other ID, or nobody could select it.
-func Selectable(id string) bool {
-	if id == "" || len(id) > maxIDLength {
-		return false
-	}
-	for i := range len(id) {
-		if id[i] <= ' ' || id[i] > '~' {
-			return false
-		}
-	}
-	return true
-}
 
 // Membership says that one person belongs to one tenant. Only Members makes one, from a row of stego_members that it
 // read for that person, so a Membership is proven and not claimed (ST-SUP-RP04-LC12). It gives its tenant only through

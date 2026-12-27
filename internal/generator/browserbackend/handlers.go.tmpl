@@ -237,8 +237,11 @@ func revocationID(value string)(string,bool){
 // revocationState reads the state of the revocation once, with no wait, from the status route of the API, as the
 // session: pending, complete or expired for its maker, and unknown for any other answer, such as the 404 of a
 // revocation that another user made (decision ST-SUP-Q206 (a)).
-func revocationState(ctx context.Context,api *client.Client,authorization,revocation string)string{
- status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"}},nil)
+{{- if .TenantHeader}}
+// It names the tenant of the request, because the status route is behind the tenant check of the API too.
+{{- end}}
+func revocationState(ctx context.Context,api *client.Client,authorization,revocation string{{if .TenantHeader}},tenant []string{{end}})string{
+ status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"}{{if .TenantHeader}},"Stego-Tenant":tenant{{end}}},nil)
  if err!=nil||status.StatusCode!=200{return "unknown"}
  var body struct{ID string `json:"id"`;State string `json:"state"`}
  if json.Unmarshal(status.Body,&body)!=nil||body.ID!=revocation{return "unknown"}
@@ -297,7 +300,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
   case route.sessions.take(route.waits,id,revocation):
    defer route.sessions.give(route.waits,id,revocation)
   default:
-   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation)
+   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation{{if .TenantHeader}},headers["Stego-Tenant"]{{end}})
    if state!="complete"&&state!="expired"{revocationPending(w,state);return}
    headers.Set("Prefer","wait=0")
   }

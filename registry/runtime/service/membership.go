@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 
-	"google.golang.org/grpc/metadata"
-
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -170,6 +168,9 @@ func (tp *tenantProvisioning) admitMember(ctx context.Context, selected []string
 // admitHTTP checks the tenant of r, and gives the request that the handlers get.
 func (tp *tenantProvisioning) admitHTTP(w http.ResponseWriter, r *http.Request) (*http.Request, error) {
 	if tp.members == nil {
+		if err := claimSelected(r.Context(), r.Header.Values(tenant.Header)); err != nil {
+			return nil, err
+		}
 		return r, tp.admit(r.Context())
 	}
 	// Each answer behind the check depends on the header, a refusal too, so no cache gives the answer of one tenant to a
@@ -180,14 +181,6 @@ func (tp *tenantProvisioning) admitHTTP(w http.ResponseWriter, r *http.Request) 
 		return nil, err
 	}
 	return r.WithContext(ctx), nil
-}
-
-// admitRPC checks the tenant of the gRPC call of ctx, and gives the context that the handlers get.
-func (tp *tenantProvisioning) admitRPC(ctx context.Context) (context.Context, error) {
-	if tp.members == nil {
-		return ctx, tp.admit(ctx)
-	}
-	return tp.admitMember(ctx, metadata.ValueFromIncomingContext(ctx, tenant.MetadataKey))
 }
 
 // MyTenants gives the handler of the list of the caller's own tenants, GET <base path>/stego/my-tenants, which the

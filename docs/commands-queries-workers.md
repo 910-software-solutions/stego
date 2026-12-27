@@ -2173,7 +2173,7 @@ limits of the runtime (`authz.Config`):
 |---|---|---|
 | Waits in all | `Waiters` | 100 |
 | Waits of one tenant | `TenantWaiters` | 10 |
-| Waits of one caller (principal) of a tenant | `PrincipalWaiters` | 4 |
+| Waits of one caller (principal), over all its tenants | `PrincipalWaiters` | 4 |
 | Longest wait | `WaitCap` | 10 seconds |
 | Requests of one caller that share one wait | none (`authz.SharedWaitCallers`) | 16 |
 

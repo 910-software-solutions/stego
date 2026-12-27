@@ -84,7 +84,9 @@ curl -X POST https://<host>/api/notes/v1/stego/tenants/$TENANT/admins \
   break.
 - **A member who is not in the list is taken out.** They get 403 on each
   request, on the replica that served the call at once and on the others within
-  5 seconds. The service deletes their `admin` relation. It does not delete
+  5 seconds. An open gRPC stream was checked when it started and can go on
+  until its limit, `STEGO_GRPC_STREAM_TIMEOUT` (5 minutes when it is not set).
+  The service deletes their `admin` relation. It does not delete
   their other relations in the tenant, such as the owner of a row that they
   made. Those give nothing without the membership. A person who comes back
   finds them again.
@@ -146,32 +148,46 @@ answer with the client.
 A service in which each person has their own tenant (`claim: sub`) can move
 with no loss: each person becomes the one member of the tenant that they have.
 
-1. In the declaration, replace `claim: sub` with `source: membership`, and add
+1. **First release the service with this version of STEGO, and keep
+   `claim: sub`.** Wait until each pod runs it. From this version on, a service
+   with a claim refuses a request that names another tenant than the one of the
+   token. An older pod does not look at the header: during the move it would
+   write a request for a second tenant in the person's first tenant, and answer
+   success. `stego compat` refuses the move while the base is older.
+2. Change each client to send `Stego-Tenant`, and release the clients. The
+   tenant ID of a person is their `sub`, as before, and `my-tenants` gives it.
+   A service with a claim takes the header too, so the clients work with both.
+3. In the declaration, replace `claim: sub` with `source: membership`, and add
    `members_from: subject`.
-2. Change each client to send `Stego-Tenant`. The tenant ID of a person is
-   their `sub`, as before, and `my-tenants` gives it.
-3. Give the migration job the issuer, `STEGO_AUTHN_ISSUER`, when the
+4. Give the migration job the issuer, `STEGO_AUTHN_ISSUER`, when the
    declaration does not state it. Release. The job fills the list and writes
    one line, `migrate.members.filled`, with the count of the tenants that it
    filled and the count of those it left, and no ID.
-4. In a later release, remove `members_from`.
+5. In a later release, remove `members_from`.
 
-- **The clients and the service must change together.** The release before
-  takes no header and the new one requires it. A client that already sends the
-  header works with both, so release the clients first.
+- **While the two releases run, add no tenant and change no administrators.**
+  A pod of the release before does not know the list. A tenant that you add
+  there has no administrator in the list, so set its administrators again when
+  each pod runs the new release. A person whom you take out of the tenant with
+  their own `sub` still gets in on a pod of the release before.
+- **For some time a person gets 403** for a tenant that they opened, when a pod
+  of the release before takes the request. The client can send it again.
 - **A tenant ID that no header can carry**, such as one with a space, stays
   with no member. The line then has the level WARN and the count in `left`.
   Nobody can select such a tenant.
 - **A tenant that the operator added with `claim: sub`** gets the person whose
   `sub` equals its ID as its member. Check that no such ID is a name that
   somebody else could have as their `sub`.
-- **Do not use it with another claim.** The first person of a company would not
-  be found from `org_id`. For such a service, let the operator set the
-  administrators of each tenant with the route above, after the release. Until
-  then nobody belongs to the tenant.
+- **Do not use `members_from` with another claim.** The first person of a
+  company would not be found from `org_id`. For such a service, do the same
+  steps with no `members_from`, and let the operator set the administrators of
+  each tenant with the route above, after the release. Until then nobody belongs
+  to the tenant.
 - **To go back** to the release before, release it: it does not read the new
   tables. The tenants that people opened under the new release have a random
-  ID, so nobody reaches them under `claim: sub`.
+  ID, so nobody reaches them under `claim: sub`. And each person gets back into
+  the tenant with their own `sub`, also one whom you took out of it: retire such
+  a tenant before you go back, when that person must not see its rows.
 
 ## What the service keeps
 

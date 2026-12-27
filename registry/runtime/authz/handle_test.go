@@ -1929,6 +1929,10 @@ func TestPrincipalWaiters(t *testing.T) {
 		if rt.startWait(t1, alice) {
 			t.Fatalf("alice took a wait place over the principal limit of %d", DefaultPrincipalWaiters)
 		}
+		// A person who belongs to many tenants holds no more places with them, or a few persons could hold all of them.
+		if t2 := mustTenant(t, "t2"); rt.startWait(t2, alice) || rt.waiting["t2"] != 0 {
+			t.Fatalf("alice took a wait place in a second tenant over the principal limit of %d", DefaultPrincipalWaiters)
+		}
 		// Bob of the same tenant still waits; the tenant limit of 6 then stops him at 2.
 		for i := range 2 {
 			if !rt.startWait(t1, bob) {
@@ -2069,7 +2073,7 @@ func TestSharedWait(t *testing.T) {
 			if s := rt.shared[key]; s != nil {
 				callers = s.callers
 			}
-			places, principal := len(rt.waiters), rt.waitingPrincipal[waiterKey(t1, alice)]
+			places, principal := len(rt.waiters), rt.waitingPrincipal[alice.Subject().String()]
 			rt.waitingMu.Unlock()
 			if callers == 6 {
 				if places != 1 || principal != 1 {

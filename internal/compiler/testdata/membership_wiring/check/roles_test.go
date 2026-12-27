@@ -168,7 +168,7 @@ func TestRoles(t *testing.T) {
 		return
 	}
 
-	t.Run("ST-SUP-RC27-OC24-T05 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends", func(t *testing.T) {
 		join := func(by, sub string, roles ...string) {
 			t.Helper()
 			made, a := invite(f.a, by, roles...)
