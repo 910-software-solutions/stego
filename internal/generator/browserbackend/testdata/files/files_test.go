@@ -615,8 +615,13 @@ func TestUploads(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC02-OC61-T10 A long transfer ends soon after the sign-out, a download and an upload", func(t *testing.T) {
-		for _, method := range []string{"GET", "PUT"} {
+	t.Run("ST-SUP-RC02-OC61-T10 Each transfer ends soon after the sign-out, a small and a large one, a download and an upload", func(t *testing.T) {
+		for _, c := range []struct {
+			method string
+			long   int64
+		}{{"GET", 100}, {"PUT", 100}, {"GET", 6 << 30}, {"PUT", 6 << 30}} {
+			method := c.method
+			longBytes = c.long
 			active, csrf = login(t, f)
 			begun := make(chan struct{})
 			ended := make(chan *httptest.ResponseRecorder, 1)

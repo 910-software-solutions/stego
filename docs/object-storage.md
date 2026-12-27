@@ -118,9 +118,10 @@ they hold up no other file. A request that lasts decides its permission again
 before 10 minutes are over, and ends when the permission is gone. An access token
 that ends in the middle ends no request: a program that calls the API with its own
 token can finish the one file while its permission holds. Through the [browser
-backend](files.md#clients), a file of more than 100 MiB also ends with the session:
+backend](files.md#clients), each transfer, also a small one, ends with the session:
 within 10 minutes after the person signs out, and when the session ends by itself.
-The browser backend has 4 places of its own for these files, 2 for one session. Set `tenant_bytes`
+The browser backend has 4 places of its own for files of more than 100 MiB, 2 for
+one person. Set `tenant_bytes`
 to more than the largest file: 1 GiB, the value with none, holds no file of 5 GiB.
 
 A pod of a release that does not know large files can delete the row of one during a
