@@ -129,7 +129,7 @@ func (d discoveryFault) FaultObject() string { return "discovery_document" }
 
 // FaultRemedy gives what to do with a refused discovery document, a fixed text.
 func (d discoveryFault) FaultRemedy() string {
-	return "the discovery document of STEGO_AUTHN_ISSUER is refused or cannot be loaded: check that <issuer>/.well-known/openid-configuration answers over verified TLS, that its issuer is STEGO_AUTHN_ISSUER byte for byte, and that its jwks_uri is an HTTPS URL; then start the service again"
+	return "the discovery document of the sign-in provider is refused or cannot be loaded: check that <issuer>/.well-known/openid-configuration answers over verified TLS, that its issuer is the one of STEGO_AUTHN_ISSUER or of the entry in STEGO_SIGN_IN_PROVIDERS_FILE, byte for byte, and that its jwks_uri is an HTTPS URL; then start the service again"
 }
 
 const (
@@ -149,7 +149,8 @@ const (
 	errDiscoveryIssuer = discoveryFault("discovery document issuer")
 	errDiscoveryKeys   = discoveryFault("discovery document key set URL")
 
-	errOutage = refusal("the key set is out of date")
+	errOutage    = refusal("the key set is out of date")
+	errNoKeysYet = refusal("the key set has no keys yet")
 )
 
 // KeySource names where the key set loads its keys: exactly one of Issuer, URL, File and PEMFile. Generated code
@@ -175,6 +176,12 @@ type KeySource struct {
 	// compared. Set: Verify accepts only a token whose kid is KeyID, byte for byte, and refuses a token with another
 	// kid or with no kid with a refusal that names the key ID (ST-SUP-RP13-LC19, security review sec-86 N5).
 	KeyID string
+	// Late lets NewKeySet give a key set that could not load yet, for one provider of several: its failure must not stop
+	// the others (ST-SUP-RP13-LC29). The first token that asks for a key loads it, under the bounds of every load, and
+	// until then each token is refused with ErrKeysAway. Missing tells why there are no keys. A source that is wrong in
+	// itself, such as a CA file that holds no certificate, is refused as without Late. It is only for an Issuer, a URL
+	// and a File.
+	Late bool
 	// Tracer records one span for each key load. Nil: no telemetry.
 	Tracer trace.Tracer
 	// Timed, when it is not nil, gets the duration of each load of NewKeySet that passed: LoadDiscovery for the
@@ -222,6 +229,8 @@ type KeySet struct {
 	now       func() time.Time
 	loaded    time.Time
 	attempted time.Time
+	// missing is the error of the last load while no load has passed.
+	missing   error
 	flight    chan struct{}
 	closed    bool
 	stop      context.Context
@@ -266,6 +275,9 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 	}
 	if source.CAFile != "" && source.URL == "" && source.Issuer == "" {
 		return nil, setting("a CA file is only for a URL or an issuer")
+	}
+	if source.Late && source.PEMFile != "" {
+		return nil, setting("a late load is not for a PEM file")
 	}
 	if source.KeyID != "" && source.PEMFile == "" {
 		return nil, setting("a key ID is only for a PEM file")
@@ -316,24 +328,68 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 			// The discovery document names the key document once, at start (ST-SUP-RP13-LC21).
 			s.source = "discovery"
 			began := time.Now()
-			if target, err = s.discover(ctx, client, source.Issuer); err != nil {
+			switch target, err = s.discover(ctx, client, source.Issuer); {
+			case err == nil:
+				source.timed(LoadDiscovery, began)
+			case source.Late && ctx.Err() == nil:
+				s.missing = err
+			default:
 				s.Stop()
 				return nil, err
 			}
-			source.timed(LoadDiscovery, began)
 		}
-		s.load = func(ctx context.Context) ([]byte, time.Duration, error) { return fetch(ctx, client, target) }
+		s.load = func(ctx context.Context) ([]byte, time.Duration, error) {
+			if target == "" {
+				// The discovery document did not load at the start (Late). At most one load runs at a time, so target has
+				// one writer, and the lock of refresh orders the loads.
+				location, err := s.discover(ctx, client, source.Issuer)
+				if err != nil {
+					return nil, 0, err
+				}
+				target = location
+			}
+			return fetch(ctx, client, target)
+		}
 	}
 	s.mu.Lock()
 	s.attempted = s.now()
 	s.mu.Unlock()
+	if s.missing != nil {
+		return s, nil
+	}
 	began := time.Now()
 	if err := s.refresh(ctx, true); err != nil {
+		if source.Late && ctx.Err() == nil {
+			return s, nil
+		}
 		s.Stop()
 		return nil, err
 	}
 	source.timed(LoadKeyDocument, began)
 	return s, nil
+}
+
+// Missing is the error of the last load when no load has passed yet, and nil when the key set has had keys. Only a key set
+// of a source with Late can have one.
+func (s *KeySet) Missing() error {
+	if s == nil {
+		return errNotReady
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.missing
+}
+
+// without is the refusal of a token when no key with its key ID is in the cache. A cache that is empty or too old cannot
+// tell that the provider has no such key. The caller holds the lock.
+func (s *KeySet) without(now time.Time) error {
+	switch {
+	case s.loaded.IsZero():
+		return errNoKeysYet
+	case now.Sub(s.loaded) >= OutageWindow:
+		return errOutage
+	}
+	return errUnknownKey
 }
 
 // httpsURL reports whether the text is an absolute HTTPS URL with a host and no user, fragment or opaque part.
@@ -473,10 +529,8 @@ func (s *KeySet) lookup(ctx context.Context, kid string, hasKid bool) (publicKey
 	if flight == nil {
 		if cooling {
 			s.mu.Unlock()
-			if !known {
-				return publicKey{}, errUnknownKey
-			}
-			return publicKey{}, errOutage
+			// A known key ID is here only past the outage window.
+			return publicKey{}, s.without(now)
 		}
 		flight = s.start(ctx, now)
 	}
@@ -493,7 +547,7 @@ func (s *KeySet) lookup(ctx context.Context, kid string, hasKid bool) (publicKey
 	}
 	key, known = s.keys[kid]
 	if !known {
-		return publicKey{}, errUnknownKey
+		return publicKey{}, s.without(s.now())
 	}
 	if s.now().Sub(s.loaded) >= OutageWindow {
 		return publicKey{}, errOutage
@@ -549,8 +603,12 @@ func (s *KeySet) refresh(parent context.Context, first bool) error {
 	default:
 		s.keys = keys
 		s.loaded = s.now()
+		s.missing = nil
 		s.fresh = fresh
 		span.SetAttributes(attribute.String("authn.keys.outcome", "success"))
+	}
+	if err != nil && s.loaded.IsZero() {
+		s.missing = err
 	}
 	s.mu.Unlock()
 	if err != nil {

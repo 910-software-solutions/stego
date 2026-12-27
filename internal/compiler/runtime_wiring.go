@@ -119,6 +119,8 @@ type runtimeWiringData struct {
 	Algorithms           []string
 	// AcceptIDToken is the declared opt-in of the auth provider to an ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
+	// ProviderList is the declared list of sign-in providers that the deployment gives (ST-SUP-RP14-LC24).
+	ProviderList bool
 	// CreatesWithChildren is true when a command or a worker declares creates_with_children: the parts give the
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads
 	// the schema back (ST-SUP-RP10-LC59). A service with no opt-in keeps its generated wiring.
@@ -294,7 +296,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// Run starts the workers of the selected modes and stops them when the process stops (ST-SUP-RP14-LC04).
 		BackgroundTasks: []int{0},
 		// The readiness of the modes, outside the request wrappers (ST-SUP-RP09-LC05).
-		DiscoveryRoutes:       []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`},
+		// The public document that names the sign-in provider: its path holds the path of the public URL of the
+		// deployment, so the runtime answers each path under the name, and 404 at all but one (ST-SUP-RP14-LC16).
+		DiscoveryRoutes: []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource", service.SignIn())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource/", service.SignIn())`},
 		MiddlewareConstructor: new(int),
 		// The tenant check reads the pattern that the main router, mux, matches (ST-SUP-RC27-OC11).
 		MiddlewareWrapExpr: "%s.Middleware(mux, %s)",
@@ -615,7 +621,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			}
 			data.Issuer, data.Audience, data.Header, data.RoleClaim = auth.Issuer, auth.Audience, auth.Header, auth.RoleClaim
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms
-			data.AcceptIDToken = auth.AcceptIDToken
+			data.AcceptIDToken, data.ProviderList = auth.AcceptIDToken, auth.ProviderList
 			continue
 		}
 		if name != jwtAuthComponent {

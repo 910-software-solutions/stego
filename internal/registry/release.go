@@ -912,6 +912,8 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"subject_claim": {"sub", "oid"},
 		"algorithms":    {[]any{"RS256"}, []any{"ES256", "RS256"}},
 		"ca_file":       {nil, "/etc/beta/ca.pem"},
+		// A list of providers states no setting of one provider, so it cannot stand beside the others.
+		"provider_list": {false, false},
 	}},
 	"rh-sso-auth": {settings: map[string][2]any{
 		"issuer":        {"https://alpha.example.com/auth/realms/orders", "https://beta.example.org/auth/realms/tickets"},

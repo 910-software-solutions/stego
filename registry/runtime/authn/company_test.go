@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 )
@@ -100,6 +101,36 @@ func TestCompanyDomain(t *testing.T) {
 		id, err := staticVerifier(t, byClaim, key).Verify(context.Background(), authntest.Mint(t, authntest.Header("k1"), claims, key))
 		if _, ok := id.CompanyDomain(); err == nil || ok {
 			t.Errorf("got %v, %v", ok, err)
+		}
+	})
+
+	t.Run("Each provider proves the companies of its own people only, and a sign-in of no company is told apart", func(t *testing.T) {
+		first, second := authntest.NewKey(t, "k"), authntest.NewKey(t, "k")
+		v := listVerifier(t,
+			Provider{Issuer: testIssuer, Audience: testAudience, CompanyDomain: CompanyDomain{Claim: "hd"}, Company: "hd", Keys: fixedKeys(t, first.JWK())},
+			Provider{Issuer: secondIssuer, Audience: testAudience, Keys: fixedKeys(t, second.JWK())})
+		of := func(issuer string, key *authntest.Key, more map[string]any) Identity {
+			claims := authntest.Claims(issuer, testAudience, "user-1", time.Now())
+			for name, value := range more {
+				claims[name] = value
+			}
+			return expectAccepted(t, v, authntest.Mint(t, authntest.Header("k"), claims, key))
+		}
+		hd := map[string]any{"hd": "corp.com"}
+		id := of(testIssuer, first, hd)
+		if d, ok := id.CompanyDomain(); !ok || d.String() != "corp.com" || id.CompanyMissing() {
+			t.Errorf("the first provider proves %q, %t", d, ok)
+		}
+		if id := of(testIssuer, first, nil); !id.CompanyMissing() {
+			t.Error("a sign-in with no company at a provider of many is not told apart")
+		}
+		id = of(secondIssuer, second, hd)
+		if d, ok := id.CompanyDomain(); ok || id.CompanyMissing() {
+			t.Errorf("the second provider, which states no company, proves %q", d)
+		}
+		one := Provider{Issuer: testIssuer, Audience: testAudience, Keys: fixedKeys(t, first.JWK())}
+		if _, err := New(Settings{Providers: []Provider{one}, Company: "hd", ProblemCode: "SVC"}); err == nil {
+			t.Error("the settings took a company beside the list")
 		}
 	})
 }

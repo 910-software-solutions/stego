@@ -82,6 +82,8 @@ the keys under `attributes`:
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
+| `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
+| `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
@@ -136,11 +138,12 @@ reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
-| `issuer` | The `iss` of the token is not the declared issuer, character for character. |
-| `audience` | The `aud` of the token does not hold the declared audience; or, for an ID token, it holds another one too, or `azp` is not the audience. |
+| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, `STEGO_AUTHN_ISSUER`, or an entry of [the list of providers](#let-one-service-trust-several-sign-in-providers-oidc-auth)), character for character. From the next stego release this is the first check after the form of the token. |
+| `audience` | The `aud` of the token does not hold the audience of the service; or, for an ID token, it holds another one too, or `azp` is not the audience. |
 | `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
 | `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
+| `the key set has no keys yet`, `the key set is out of date` | The service cannot load the keys of the provider, for the whole time since the start or for 15 minutes. From the next stego release the answer is 503 with `Retry-After`, or `UNAVAILABLE` over gRPC, and not 401, so nobody is signed out. |
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
 | `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
@@ -494,6 +497,180 @@ revocation. When a key leaked:
 
 When the service reads the key set from the file `STEGO_AUTHN_KEYS_FILE`, it
 reads the file only at start. Restart the pods after step 1 and after step 5.
+
+## Name the sign-in provider in the deployment (oidc-auth)
+
+From the next stego release, `oidc-auth` does not need the issuer and the
+audience in `service.yaml`. State neither when the repository is public, or
+when one release runs in more than one environment:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    algorithms: [ES256]
+```
+
+Then the deployment gives both, for example in the ConfigMap of the service:
+
+```
+STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_AUDIENCE=tasks
+```
+
+- The service finds the key set through the discovery document of the issuer,
+  as with an issuer in the declaration.
+- Without one of the two settings the service refuses to start. The failure
+  record names the setting, such as
+  `service.start.setting.oidc-auth.STEGO_AUTHN_ISSUER`.
+- A value that the declaration states wins. A setting that differs from it
+  refuses the start.
+- The algorithms, the subject claim, the role claim and `accept_id_token` stay
+  in the declaration.
+
+**Who can change the ConfigMap can then name the provider whose people the
+service lets in.** Give that right only to those who may deploy the service.
+To close it, state the issuer in the declaration.
+
+### Go from jwt-auth to oidc-auth
+
+A service that uses `jwt-auth` only because its declaration names no provider
+can go to `oidc-auth` in one release:
+
+1. In `service.yaml`, change `auth-provider: jwt-auth` to
+   `auth-provider: oidc-auth`, and move `algorithms`, `header` and
+   `roles_claim` under `oidc-auth`. `oidc-auth` has no `public_key_file` and
+   no `key_id`.
+2. Remove `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE` from the
+   deployment. The service refuses to start while one of them is set. Remove
+   it in the same rollout, because the release before needs it.
+3. Keep `STEGO_AUTHN_ISSUER` and `STEGO_AUTHN_AUDIENCE` as they are.
+
+The issuer does not change, so each person keeps their grants. The pods must
+reach the discovery document at `<issuer>/.well-known/openid-configuration`.
+
+## Let one service trust several sign-in providers (oidc-auth)
+
+From the next stego release, one service can let in the people of 1 to 10
+OpenID Connect providers, such as a company's directory and a public one. Say in
+`service.yaml` that the deployment gives the list:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    provider_list: true
+```
+
+The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
+
+```yaml
+- name: directory
+  issuer: https://login.example.com/6d1f/v2.0
+  audience: api://tasks
+  subject_claim: oid
+- name: public
+  issuer: https://accounts.example.net
+  audience: 1234.apps.example.net
+  accept_id_token: true
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | A label for the logs: 1 to 32 lower-case letters, digits and hyphens. You can change it. |
+| `issuer`, `audience` | What each token of the provider must name. The issuer is the identity of the provider: another issuer is another provider. |
+| `algorithms`, `subject_claim`, `roles_claim`, `accept_id_token`, `ca_file` | As the settings of oidc-auth with these names, for this provider only. An entry with no `roles_claim` gives nobody a role. |
+| `company_domain` | What proves that a person belongs to a company with a domain of its own, in one of three forms: `{claim: hd}`, the claim in which the provider states the domain; `{email: email, verified: email_verified}`, an address with the claim that must be `true` beside it; `{only: corp.com}`, for a provider that signs in the people of one company only. An address with no proof is no form, because at some providers a person can write any address. With no `company_domain`, nobody of this provider joins a tenant by a domain. |
+| `company` | The claim that tells the companies of the provider apart, such as `tid` or `hd`, when it signs in the people of more than one. A directory connection then holds for that company only. |
+| `keys_url` or `keys_file` | Only for a provider with no discovery document. |
+
+- **Each provider speaks only for its own people.** The service reads the
+  issuer of a token to choose the entry, and then checks the token with the
+  keys, the audience and the algorithms of that entry only.
+- **The same `sub` at two providers is two people.** Name an operator or a
+  first administrator with the subject and the issuer. With more than one
+  provider, a subject alone is refused.
+- **Choose `subject_claim` on the first day.** Another claim makes each person
+  a new one. Use only a claim that the provider never gives to a second person.
+  `sub` and `oid` are such claims; an e-mail address is not, and is refused.
+- **A provider that is away stops nobody else.** Its people get 503 until it is
+  back, and the start writes the line `authn.provider.away`. The service refuses
+  to start only when no provider in the list works.
+- **Do not roll out while a provider is down.** A pod that runs has the keys of
+  the provider for 15 minutes more, but a pod that starts has none. The people of
+  that provider then get 503 from the new pod until the provider is back.
+- **`everyone` as the openers means everyone of every provider.** When anybody can
+  make an account at one of them, any stranger can then open a tenant. Name the
+  openers when you do not want that. The migration job writes the line
+  `migrate.provisioning.open_to_everyone`.
+- To add or remove a provider, change the file and restart the pods. The people
+  of a provider that you remove cannot come in. Their accounts stay, so they have
+  what they had when you put it back.
+- `STEGO_AUTHN_ISSUER`, `STEGO_AUTHN_AUDIENCE`, `STEGO_AUTHN_KEYS_URL`,
+  `STEGO_AUTHN_KEYS_FILE` and `STEGO_AUTHN_CA_FILE` must have no value beside the
+  list, and the declaration states none of the settings of one provider.
+- No other user may read or write the file: mount it with the mode `0440`.
+- When a list of operators or openers leaves out the issuer, the migration job
+  needs the file too.
+
+**To go from one provider to a list,** write the issuer and the audience that the
+service has now, character for character, as the first entry. Each person then
+keeps their account. Who can change the file decides whose people the service
+lets in, so give that right only to those who may deploy the service.
+
+## Tell apps where to sign in
+
+An installed app needs the address of the sign-in provider before it has a
+token. From the next stego release, a service can give it in a public
+document, the protected resource metadata of
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html). So the app needs only
+the address of the service.
+
+Set `STEGO_PUBLIC_URL` to the URL of the service as apps see it: the host that
+apps call and the base path, with no slash at its end.
+
+```
+STEGO_PUBLIC_URL=https://api.example.com/api/tasks/v1
+```
+
+The service then answers, with no token:
+
+```
+$ curl https://api.example.com/.well-known/oauth-protected-resource/api/tasks/v1
+{"resource":"https://api.example.com/api/tasks/v1",
+ "authorization_servers":["https://idm.example.com/oauth2/openid/tasks"],
+ "bearer_methods_supported":["header"]}
+```
+
+- **The path starts with `/.well-known/`, before the base path.** An ingress
+  that passes on only `/api/...` must also pass on
+  `/.well-known/oauth-protected-resource`.
+- The document names the issuer, or each issuer of a list of providers in its
+  order, and no other setting. Each token and
+  each sign-in page shows that address too. To keep the service silent, do not
+  set `STEGO_PUBLIC_URL`: the path then answers 404.
+- The service takes the URL only from the setting, never from the `Host` of a
+  request. Each page may read the document, and a cache keeps it for up to
+  5 minutes.
+- A value that is not an HTTPS URL, or that has a user, a query, a fragment or
+  a slash at its end, refuses the start at
+  `service.start.setting.<auth provider>.STEGO_PUBLIC_URL`.
+- A gRPC API has no such document.
+
+What an app does:
+
+1. It gets the document from the address of the service that it has, over
+   HTTPS and with no redirect to another host.
+2. It checks that `resource` is that address, character for character, and
+   stops when it is not.
+3. It gives `authorization_servers[0]`, or the one that the person chooses when
+   there are more, to its OpenID Connect library as the issuer. It signs the
+   person in through the browser of the system, where the person sees the address
+   of the provider.
+
+An app that a person points at a false service signs in at a false provider.
+The document does not change that, so show the person which service the app
+uses.
 
 ## Accept an ID token as the bearer (oidc-auth)
 

@@ -53,8 +53,10 @@ type Identity struct {
 	// companyDomain and company are what the settings of the issuer read of the company of the person.
 	companyDomain companydomain.Domain
 	company       string
-	expires       time.Time
-	issued        time.Time
+	// companyMissing tells that the settings name the claim of the company and the token has none.
+	companyMissing bool
+	expires        time.Time
+	issued         time.Time
 	// authTime is the time of the active sign-in, and hasAuthTime whether the token holds it (ST-SUP-RP13-LC27).
 	authTime    time.Time
 	hasAuthTime bool

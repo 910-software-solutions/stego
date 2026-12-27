@@ -106,3 +106,7 @@ func (id Identity) CompanyDomain() (companydomain.Domain, bool) {
 // Company is the value of the claim that tells apart the companies of the issuer, and false when the settings name no
 // such claim or the token does not hold it.
 func (id Identity) Company() (string, bool) { return id.company, id.company != "" }
+
+// CompanyMissing tells that the settings of the issuer name the claim that tells its companies apart, and that the token
+// holds none, as for a private account at an issuer of many companies. Such a sign-in is of no company.
+func (id Identity) CompanyMissing() bool { return id.companyMissing }
