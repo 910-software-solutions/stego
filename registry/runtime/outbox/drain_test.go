@@ -133,7 +133,7 @@ func TestDrain(t *testing.T) {
 		mustRelease(t, db, authz, retiring)
 		refused("3 waiting, 1 failed", "Run this job again when nothing waits")
 		finish(t, db, "resource_key IN ('one', 'two', 'three')")
-		refused("0 waiting, 1 failed", "Resolve each failed message as not_acted, which sends it again, or as discarded")
+		refused("0 waiting, 1 failed", "Send the failed ones again or drop them, all at once with POST /stego/retiring/send-emails.placed:resolve")
 		if n := count(t, db, `SELECT count(*) FROM stego_outbox.destinations`); n != 2 {
 			t.Fatalf("a refused release changed the record: %d rows", n)
 		}

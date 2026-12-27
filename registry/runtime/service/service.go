@@ -477,6 +477,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.parked, err = newParked(svc); err != nil {
 		return nil, err
 	}
+	if svc.tenants != nil && p.Provisioning.RetiringRoute != "" {
+		if svc.tenants.retiring, err = newRetiring(svc, p.Provisioning, p.Workers.TenantSchema); err != nil {
+			return nil, err
+		}
+	}
 	stages.total(ctx)
 	return svc, nil
 }

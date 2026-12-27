@@ -93,7 +93,8 @@ const openMessages = `SELECT m.destination,
 	GROUP BY m.destination`
 
 // backlogFunction is the relay function backlog. It reads the messages of every tenant and gives counts for each
-// destination, and nothing of a tenant or a message. Only the worker role may run it.
+// destination, and nothing of a tenant or a message, so the request-path role may run it too, for the operator who
+// resolves the failed messages of a job that retires.
 var backlogFunction = `
 CREATE OR REPLACE FUNCTION stego_outbox.backlog(p_now timestamptz, p_retired jsonb)
 RETURNS TABLE (r_destination text, r_worker text, r_state text, r_waiting bigint, r_failed bigint, r_retired bigint, r_age double precision)
@@ -350,8 +351,8 @@ func removable(destination string, r recorded, b Backlog) error {
 		return refuse(name + " cannot be removed yet: " + b.counts() + ". The release that runs now works them off. " +
 			"Run this job again when nothing waits. This job changed nothing")
 	case b.Failed > 0:
-		return refuse(name + " cannot be removed yet: " + b.counts() + ". Resolve each failed message as not_acted, which sends " +
-			"it again, or as discarded, and then run this job again. This job changed nothing")
+		return refuse(name + " cannot be removed yet: " + b.counts() + ". Send the failed ones again or drop them, all at once with " +
+			"POST /stego/retiring/" + destination + ":resolve or one by one, and then run this job again. This job changed nothing")
 	}
 	return nil
 }

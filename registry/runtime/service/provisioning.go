@@ -36,6 +36,10 @@ type Provisioning struct {
 	// path>/stego/tenants, the tenant list of the operator; with no List, the service serves no tenant list
 	// (ST-SUP-RC27-OC16).
 	List, ListRoute string
+	// RetiringRoute is POST <base path>/stego/retiring/{action}, where action is <destination>:resolve: the operator
+	// sends every failed message of a job that retires again, or drops them, on the Retire permission. Empty, the
+	// generated code is of an earlier runtime, and the service serves no such route.
+	RetiringRoute string
 }
 
 // The path of the provisioning routes after the base path.
@@ -59,6 +63,9 @@ func (p *Provisioning) check() error {
 	if p.ListRoute != "" && p.ListRoute != "GET "+base {
 		return fmt.Errorf("service: the route of the tenant list must be GET <base path>%s", TenantsPath)
 	}
+	if p.RetiringRoute != "" && p.RetiringRoute != tenantRoutesTag+strings.TrimSuffix(base, TenantsPath)+RetiringPath {
+		return fmt.Errorf("service: the route of the failed messages of a job that retires must be POST <base path>%s", RetiringPath)
+	}
 	if p.List != "" && p.ListRoute == "" {
 		return errors.New("service: the tenant list needs its route")
 	}
@@ -75,7 +82,9 @@ type tenantProvisioning struct {
 	provision http.Handler
 	retire    http.Handler
 	// list is the tenant list of the operator, or nil when the schema declares no list_tenants (ST-SUP-RC27-OC16).
-	list        http.Handler
+	list http.Handler
+	// retiring resolves the failed messages of a job that retires, or nil when the parts give it no route.
+	retiring    http.Handler
 	problemType string
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
 	// (ST-SUP-RC35-OC13).
@@ -104,6 +113,11 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		// exempts it too (ST-SUP-RC27-OC16).
 		tp.patterns[p.ListRoute] = true
 		tp.exempt.Handle(p.ListRoute, tp.marker)
+	}
+	if p.RetiringRoute != "" {
+		// Decided on the service-level resource as Retire is, so the tenant check exempts it too.
+		tp.patterns[p.RetiringRoute] = true
+		tp.exempt.Handle(p.RetiringRoute, tp.marker)
 	}
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
@@ -336,6 +350,15 @@ func (svc *Service) TenantList() http.Handler {
 		return nil
 	}
 	return svc.tenants.list
+}
+
+// RetiringMessages gives the handler of POST <base path>/stego/retiring/{action}, which the generated code registers at
+// Provisioning.RetiringRoute, or nil for a service that has no such route.
+func (svc *Service) RetiringMessages() http.Handler {
+	if svc.tenants == nil {
+		return nil
+	}
+	return svc.tenants.retiring
 }
 
 // TenantRoutes gives the handlers of Provision and Retire, which the generated code registers at the routes of their

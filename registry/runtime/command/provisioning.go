@@ -1259,18 +1259,5 @@ func (rt *Runtime) recordListed(ctx context.Context, req Request, resourceType s
 // decideTenantList decides list_tenants on the service-level resource for the caller at the floor, in a read-only
 // transaction of the caller's tenant (ST-SUP-RC27-OC16).
 func decideTenantList(ctx context.Context, rt *Runtime, spec TenantListSpec, b Bound) (bool, error) {
-	tx, err := tenant.Begin(ctx, rt.cfg.DB, b.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	handle, err := rt.cfg.Authz.Bind(tx, b.Tenant, b.Principal, nil)
-	if err != nil {
-		return false, err
-	}
-	resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
-	if err != nil {
-		return false, err
-	}
-	return handle.DecideService(ctx, ListTenantsPermission, resource)
+	return decideService(ctx, rt, spec.ResourceType, ListTenantsPermission, b)
 }

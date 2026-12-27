@@ -198,7 +198,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 			volatility = "s"
 		}
 		execute := []string{workerRole}
-		if name == "stego_outbox.resolve" {
+		if name == "stego_outbox.resolve" || name == "stego_outbox.backlog" {
 			execute = append(execute, runtimeRole)
 		}
 		functions = append(functions, manifest.Function{Name: name, Args: args, Language: language, Source: source, SecurityDefiner: true,
@@ -982,6 +982,8 @@ BEGIN
 	END LOOP;
 	-- Resolve runs on the request path too, in a transaction of the message's tenant.
 	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.resolve(timestamptz, uuid, text, text, text) TO {{runtime}}';
+	-- backlog gives counts for each destination, and nothing of a tenant or a message.
+	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.backlog(timestamptz, jsonb) TO {{runtime}}';
 END
 $do$;
 

@@ -1422,7 +1422,6 @@ func TestQueueRelayRoles(t *testing.T) {
 			`SELECT stego_outbox.purge_done(NULL, 1, 3600000)`,
 			`SELECT * FROM stego_outbox.blocked(NULL, 1)`,
 			`SELECT * FROM stego_outbox.oldest(NULL)`,
-			`SELECT * FROM stego_outbox.backlog(NULL, '[]')`,
 		}
 		for _, call := range calls {
 			if err := relayCall(t, request, call); err == nil || !strings.Contains(err.Error(), "permission denied") {
@@ -1448,8 +1447,9 @@ func TestQueueRelayRoles(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := runtimeUser(t, dsn)
-			if name == "resolve" {
-				// Resolve runs on the request path too, in a transaction of the message's tenant.
+			if name == "resolve" || name == "backlog" {
+				// Resolve runs on the request path too, in a transaction of the message's tenant. backlog gives counts for
+				// each destination only, and nothing of a tenant or a message.
 				want = strings.Join(sortedRoles(request0, want), ",")
 			}
 			if grantees != want {
