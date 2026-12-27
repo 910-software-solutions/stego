@@ -521,7 +521,11 @@ func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]s
 	search := func(e types.Entity) (bool, []string) {
 		return postgresadapter.CodePointSearch(e, ctx.Collections, ctx.Tenancy.Key)
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search)
+	trees, err := query.TreeReads(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
+	}
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search, trees)
 	if err != nil {
 		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}

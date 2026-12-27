@@ -183,6 +183,36 @@ func (r *Repository[T]) LockTree(ctx context.Context) error {
 	return r.lockTree(ctx, false)
 }
 
+// LockTreeForMove takes the lock of the tree as LockTree does, only when the row id has another parent than parent, or
+// empty for the top level. A handler of an update that always gives the parent calls it before it locks the row, so an
+// update that moves no row takes no lock. It decides nothing and tells nothing of the row: the read and the update
+// that follow do.
+func (r *Repository[T]) LockTreeForMove(ctx context.Context, id, parent string) error {
+	if err := r.st.enter(); err != nil {
+		return err
+	}
+	defer r.st.leave()
+	s, e := r.st, r.entity
+	if e.spec.Tree == nil {
+		return s.breakWith(internalf("%s is no tree and has no lock of one", e.spec.Name))
+	}
+	if e.spec.ValidID != nil && !e.spec.ValidID(id) {
+		return nil
+	}
+	var row string
+	var from sql.NullString
+	var marked bool
+	switch err := s.queryRow(ctx, e.spec.Tree.Above, s.tenant.ID(), id, 1).Scan(&row, &from, &marked); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return s.fail(ctx, "read the parent of "+e.spec.Name, err)
+	case from.String == parent:
+		return nil
+	}
+	return r.lockTree(ctx, false)
+}
+
 // lockTree takes the lock of the tree, once for each transaction. The transaction runs at READ COMMITTED, so each
 // statement after it sees all that a holder before it committed.
 func (r *Repository[T]) lockTree(ctx context.Context, shared bool) error {

@@ -845,6 +845,45 @@ func TestTree(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC66-T19 A handler that asks for the lock of a move gets it only when the parent changes, and two moves of one row by such a handler take turns and make no circle", func(t *testing.T) {
+		e := newTreeEnv(t, nil)
+		e.seed("r", "f<r", "g<f", "k1")
+		ask := func(id, parent string) func(ctx context.Context, h *Handle[testProbe]) error {
+			return func(ctx context.Context, h *Handle[testProbe]) error {
+				return repo(t, h, e.nodes).LockTreeForMove(ctx, id, parent)
+			}
+		}
+		for _, c := range []struct {
+			id, parent string
+			want       []string
+		}{{"g", "f", []string{"above"}}, {"r", "", []string{"above"}}, {"none", "r", []string{"above"}}, {"g", "r", []string{"above", "lock-tree"}},
+			{"g", "", []string{"above", "lock-tree"}}, {"r", "k1", []string{"above", "lock-tree"}}} {
+			e.statements.reset()
+			if err := e.do(ask(c.id, c.parent)); err != nil {
+				t.Fatal(err)
+			}
+			e.wantNames(t, c.want...)
+		}
+		move := func(id, parent string) func(ctx context.Context, h *Handle[testProbe]) error {
+			return func(ctx context.Context, h *Handle[testProbe]) error {
+				if err := ask(id, parent)(ctx, h); err != nil {
+					return err
+				}
+				return e.move(id, parent)(ctx, h)
+			}
+		}
+		errFirst, errSecond := e.overtake(move("r", "k1"), move("k1", "g"))
+		if errFirst != nil {
+			t.Fatal(errFirst)
+		}
+		e.refused(t, errSecond, ErrTreeCircle, http.StatusConflict, "tree.circle", "f<r g<f k1 r<k1")
+		if err := e.do(func(ctx context.Context, h *Handle[testProbe]) error {
+			return repo(t, h, e.spaces).LockTreeForMove(ctx, "s1", "")
+		}); !errors.Is(err, ErrInternal) {
+			t.Fatalf("the lock of an entity that is no tree gave %v, want an internal error", err)
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC66-T18 No list, no locked list and no list of an entity that a command only reads holds a row below a marked root, with one statement for each list, also with a circle in old data", func(t *testing.T) {
 		tree := treeStatements()
 		full := treeNodeSpec(&tree)

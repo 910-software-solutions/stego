@@ -310,6 +310,8 @@ type EntitySpec[T any] struct {
 	Tenant bool
 	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
 	Tree *Tree
+	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
+	Caller []CallerField[T]
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject
@@ -743,6 +745,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 		return nil, err
 	}
 	spec.Tree = tree
+	if spec.Caller, err = checkCaller(spec); err != nil {
+		return nil, err
+	}
 	spec.Parent = slices.Clone(spec.Parent)
 	spec.Relationships = slices.Clone(spec.Relationships)
 	spec.Relations = slices.Clone(spec.Relations)
@@ -773,7 +778,9 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if err != nil {
 		return nil, err
 	}
-	spec.Tree = tree
+	if spec.Tree = tree; len(spec.Caller) > 0 {
+		return nil, fmt.Errorf("command: the read-only entity %s fills no field with its caller", spec.Name)
+	}
 	spec.Parent = slices.Clone(spec.Parent)
 	return &Entity[T]{spec: spec}, nil
 }
@@ -2713,6 +2720,7 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	}
 	defer r.st.leave()
 	s, e := r.st, r.entity
+	value = r.byCaller(value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}
@@ -2841,6 +2849,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err != nil {
 		return nil, err
 	}
+	value = e.keepCaller(from2.value, value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}

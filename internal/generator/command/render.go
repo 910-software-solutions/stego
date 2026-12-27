@@ -732,7 +732,7 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 		// the C collation, which leads the unique and search indexes of the C collation, so they serve the list.
 		// The collation is named with its schema, so no collation of another schema on the search path takes its place
 		// (security review sec-73, I1).
-		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey))
+		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1%s", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey), e.live())
 		read = from + filter + ` ORDER BY "id" LIMIT $2`
 		if list.Lock {
 			lock = from + ` AND "id" = ANY($2::text[]::uuid[])` + filter + ` ORDER BY "id" FOR NO KEY UPDATE`
