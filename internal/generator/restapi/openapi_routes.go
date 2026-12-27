@@ -31,6 +31,7 @@ const maxMessageDepth = 8
 // query routes, as Generate writes it in openapi.json. The compiler gives it to the client components that name no
 // document of their own (ST-SUP-RC06-OC09, ST-SUP-RC04-OC32).
 func (g *Generator) OpenAPIDocument(ctx gen.Context) ([]byte, error) {
+	ctx.Entities = fileValues(ctx.Entities)
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, err
 	}
@@ -153,7 +154,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			Command:     true,
 			Parameters: append(stringPathParams(params), openAPIParam{Name: "Idempotency-Key", In: "header", Required: true,
 				Description: "A structured string that holds a key, such as a quoted UUID; a second request with the same key gets the stored answer", Schema: openAPISchema{Type: "string"}}),
-			RequestBody: &openAPIRequestBody{Required: true, Content: jsonContent(body)},
+			RequestBody: commandBody(c.Command, body),
 			Responses: map[string]openAPIResponse{
 				status: {Description: "The response of the command", Content: jsonContent(responseSchema(response))},
 				"400":  {Description: keyRefusals(ctx.ErrorTypeBase)},
@@ -166,6 +167,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
 		refusals(op.Responses, c.Refusals)
+		commandFileResponses(c.Command, op.Responses)
 		op = erasable(withKeptHeader(op), ctx.Entities, slices.Concat(c.Writes, c.Reads), ctx.ErrorTypeBase)
 		if err := add(ctx.BasePath+routePath, "post", op); err != nil {
 			return nil, err
@@ -476,13 +478,15 @@ func validationDocument(spec []byte) ([]byte, error) {
 				continue
 			}
 			kept := map[string]any{"responses": stub()}
-			if marker, ok := op[commandMarker]; ok {
-				kept[commandMarker] = marker
+			for _, name := range []string{commandMarker, uploadMarker} {
+				if marker, ok := op[name]; ok {
+					kept[name] = marker
+				}
 			}
 			if parameters := validationParameters(op["parameters"]); len(parameters) > 0 {
 				kept["parameters"] = parameters
 			}
-			if _, body := op["requestBody"]; body && op[commandMarker] != true && (method == "post" || method == "put" || method == "patch") {
+			if _, body := op["requestBody"]; body && op[commandMarker] != true && op[uploadMarker] != true && (method == "post" || method == "put" || method == "patch") {
 				kept["requestBody"] = op["requestBody"]
 			}
 			item[method] = kept

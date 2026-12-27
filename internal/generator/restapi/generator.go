@@ -47,6 +47,7 @@ func (*Generator) ConsumedSlots() []string {
 // ValidateContext checks collection capabilities, fields, names, and routes, and makes the generated data package,
 // whose commands and queries refuse an entity that they cannot read or write.
 func (*Generator) ValidateContext(ctx gen.Context) error {
+	ctx.Entities = fileValues(ctx.Entities)
 	if err := validateContext(ctx); err != nil || len(ctx.Collections) == 0 {
 		return err
 	}
@@ -202,6 +203,7 @@ func validateContext(ctx gen.Context) error {
 	return gen.ValidateGoPackageNamespace(ctx.OutputNamespace)
 }
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
+	ctx.Entities = fileValues(ctx.Entities)
 	if err := validateContext(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -297,7 +299,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			}
 		}
 		if hasBodyOps {
-			validationFile, err := generateValidation(ctx.OutputNamespace)
+			validationFile, err := generateValidation(ctx.OutputNamespace, uploads(ctx.Collections, ctx.Entities))
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating validation middleware: %w", err)
 			}
@@ -464,6 +466,7 @@ func generateRouter(ns string, entities []types.Entity, collections []types.Coll
 	entityMap := make(map[string]types.Entity, len(entities))
 	needTime := false
 	needJSON := false
+	needFiles := false
 	for _, e := range entities {
 		entityMap[e.Name] = e
 	}
@@ -476,6 +479,7 @@ func generateRouter(ns string, entities []types.Entity, collections []types.Coll
 				if f.Type == types.FieldTypeJsonb {
 					needJSON = true
 				}
+				needFiles = needFiles || f.IsFile()
 			}
 		}
 	}
@@ -493,6 +497,9 @@ func generateRouter(ns string, entities []types.Entity, collections []types.Coll
 	}
 	if needTime {
 		fmt.Fprintf(&buf, "\t\"time\"\n")
+	}
+	if needFiles {
+		fmt.Fprintf(&buf, "\n\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
 	}
 	fmt.Fprintf(&buf, ")\n\n")
 
@@ -922,7 +929,13 @@ func generateCORS(ns string) (gen.File, error) {
 // uses kin-openapi to validate POST, PUT, and PATCH request bodies at runtime.
 // It reads at most MaxRequestBody bytes of a body and answers a larger body
 // with 413; runtime.go declares MaxRequestBody.
-func generateValidation(ns string) (gen.File, error) {
+//
+// withFiles tells that the service has an upload route, whose body, the bytes of a file, the check does not read.
+func generateValidation(ns string, withFiles bool) (gen.File, error) {
+	bypass := ""
+	if withFiles {
+		bypass = fmt.Sprintf(" || route.Operation.Extensions[%q] == true", uploadMarker)
+	}
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -1015,7 +1028,7 @@ func generateValidation(ns string) (gen.File, error) {
 	// The command runtime decodes the body of a command, so the document does not check it (ST-SUP-RC20-OC53). Only
 	// the marker true skips the check: a marker false, or one of another type, leaves it on (security review of PR
 	// #454, INFO).
-	fmt.Fprintf(&buf, "\t\t\tif route.Operation == nil || route.Operation.RequestBody == nil || route.Operation.Extensions[%q] == true {\n", commandMarker)
+	fmt.Fprintf(&buf, "\t\t\tif route.Operation == nil || route.Operation.RequestBody == nil || route.Operation.Extensions[%q] == true%s {\n", commandMarker, bypass)
 	fmt.Fprintf(&buf, "\t\t\t\tnext.ServeHTTP(w, r)\n")
 	fmt.Fprintf(&buf, "\t\t\t\treturn\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
@@ -1741,6 +1754,11 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(itemOps) > 0 {
 			spec.Paths[itemPath] = openAPIPathItem{Operations: itemOps}
 		}
+		for _, f := range entityMap[eb.Entity].FileFields() {
+			if servesFiles(eb) {
+				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: fileOperations(eb, entityMap[eb.Entity], f, parentParams)}
+			}
+		}
 	}
 
 	// The command and query routes of the service (ST-SUP-RC20-OC53).
@@ -1829,6 +1847,8 @@ func fieldToOpenAPISchema(f types.Field) openAPISchema {
 		s.Type = "string"
 	case types.FieldTypeJsonb:
 		s.Description = "Arbitrary JSON value"
+	case types.FieldTypeFile:
+		s = fileSchema()
 	}
 	if f.Computed {
 		s.ReadOnly = true
@@ -1999,8 +2019,13 @@ func keptPatchDescription(f types.Field, typeDescription string) string {
 //  2. type: timestamp — server-assigned timestamps
 //  3. named "created_by" or "updated_by" — populated from authenticated identity
 //  4. named "generation" — server-managed version counter
+//  5. type: file — set by its upload route or by a command
 func isServerManaged(f types.Field) bool {
 	if f.Computed {
+		return true
+	}
+	// A file is set by its upload route or by a command, never by a body (ST-DECL-INV116).
+	if f.IsFile() {
 		return true
 	}
 	// A timestamp is server-managed unless the declaration marks it client_set (ST-DECL-Q16).
@@ -2026,6 +2051,10 @@ func emitClearServerManagedFields(buf *bytes.Buffer, varName string, entity type
 		}
 		goName := toPascalCase(f.Name)
 		goType := fieldTypeToGo(f.Type)
+		if f.IsFile() {
+			fmt.Fprintf(buf, "\t%s.%s = files.File{}\n", varName, goName)
+			continue
+		}
 		if f.Optional {
 			fmt.Fprintf(buf, "\t%s.%s = nil\n", varName, goName)
 			continue
@@ -2333,6 +2362,8 @@ func fieldTypeToGo(ft types.FieldType) string {
 		return "time.Time"
 	case types.FieldTypeJsonb:
 		return "json.RawMessage"
+	case types.FieldTypeFile:
+		return "files.File"
 	}
 	return "any"
 }
@@ -2369,6 +2400,8 @@ type openAPIOperation struct {
 	Responses   map[string]openAPIResponse `json:"responses"`
 	// Command marks the operation of a command, whose body the request validation does not check (commandMarker).
 	Command bool `json:"x-stego-command,omitempty"`
+	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
+	Upload bool `json:"x-stego-upload,omitempty"`
 }
 
 type openAPIParam struct {
@@ -3141,6 +3174,9 @@ func fieldToStringExpr(varName, goFieldName, goType string) string {
 		return varName + "." + goFieldName
 	case "[]byte", "json.RawMessage":
 		return "string(" + varName + "." + goFieldName + ")"
+	case "files.File":
+		// A slot gets the state of a file, and nothing else of it.
+		return varName + "." + goFieldName + ".State()"
 	default:
 		// For numeric, bool, time.Time, and other types, use fmt.Sprintf.
 		return "fmt.Sprintf(\"%v\", " + varName + "." + goFieldName + ")"
@@ -3212,7 +3248,7 @@ func needsFmtForSlotFields(entity types.Entity) bool {
 			continue
 		}
 		switch goType {
-		case "string", "[]byte", "json.RawMessage":
+		case "string", "[]byte", "json.RawMessage", "files.File":
 			// These don't need fmt.
 		default:
 			return true
