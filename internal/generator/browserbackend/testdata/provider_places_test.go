@@ -71,7 +71,7 @@ func changeSession(t *testing.T, f *fixture, active *http.Cookie, change func(*s
 func holdRenewals(t *testing.T, f *fixture, b *Backend) func() {
 	t.Helper()
 	var due []*http.Cookie
-	for range 16 {
+	for range MaxRenewals {
 		due = append(due, dueSession(t, f))
 	}
 	_, before, _ := f.oidc.counts()
@@ -80,7 +80,7 @@ func holdRenewals(t *testing.T, f *fixture, b *Backend) func() {
 	for _, c := range due {
 		go func() { answers <- send(b, "GET", "/auth/session", "", []*http.Cookie{c}, nil).Code }()
 	}
-	eventually(t, func() bool { _, refreshes, _ := f.oidc.counts(); return refreshes == before+16 }, "the renewals did not reach the provider")
+	eventually(t, func() bool { _, refreshes, _ := f.oidc.counts(); return refreshes == before+MaxRenewals }, "the renewals did not reach the provider")
 	return func() {
 		t.Helper()
 		close(release)
