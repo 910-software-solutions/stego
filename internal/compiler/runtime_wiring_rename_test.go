@@ -69,7 +69,7 @@ func TestRuntimeWiringRename(t *testing.T) {
 	head := base
 	for _, r := range [][2]string{
 		{"name: wiring-shop\n", "name: wiring-store\nid: wiring-shop\n"},
-		{"  - name: Order\n", "  - name: Purchase\n    id: Order\n"},
+		{"  - name: Order\n", "  - name: Purchase\n    id: Order\n    old_names: [{name: Order, last_version: 1}]\n"},
 		{"{name: sku, type", "{name: article, id: sku, old_names: [{name: sku, last_version: 1}], type"},
 		{"{name: due, type", "{name: deadline, id: due, old_names: [{name: due, last_version: 1}], type"},
 		{"{name: meta, type", "{name: details, id: meta, old_names: [{name: meta, last_version: 1}], type"},
@@ -107,7 +107,8 @@ func TestRuntimeWiringRename(t *testing.T) {
 			if after[name] == text {
 				continue
 			}
-			if strings.HasPrefix(name, "out/internal/api/") {
+			// main.go also gets the door of the old addresses.
+			if strings.HasPrefix(name, "out/internal/api/") || name == "out/main.go" {
 				continue
 			}
 			changed = append(changed, name)
@@ -123,11 +124,11 @@ func TestRuntimeWiringRename(t *testing.T) {
 			}
 		}
 		slices.Sort(changed)
-		if len(changed) != 1 || len(after) != len(before) {
-			t.Errorf("the new names change the files %q, and there are %d files after %d, want one changed file outside the API", changed, len(after), len(before))
+		if len(changed) != 1 || len(after) != len(before)+1 || after["out/internal/api/old_addresses.go"] == "" {
+			t.Errorf("the new names change the files %q, and there are %d files after %d, want one changed file outside the API and one new file, the old addresses", changed, len(after), len(before))
 		}
 	})
-	t.Run("ST-DECL-INV125-T ST-SUP-RC20-OC73-T01 ST-SUP-RC20-OC73-T02 ST-SUP-RC20-OC73-T03 Both releases read the sealed values of each other on one database, also after a roll back, and the second serves each field under both names", func(t *testing.T) {
+	t.Run("ST-DECL-INV125-T ST-SUP-RC20-OC73-T01 ST-SUP-RC20-OC73-T02 ST-SUP-RC20-OC73-T03 ST-SUP-RC20-OC76-T01 Both releases read the sealed values of each other on one database, also after a roll back, and the second serves each field under both names", func(t *testing.T) {
 		for _, name := range []string{"check/wiring_test.go", "check/secret_test.go", "rename/rename_test.go", "rename/names_test.go"} {
 			check, err := os.ReadFile(filepath.Join(wiringFixture, name))
 			if err != nil {

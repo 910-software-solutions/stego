@@ -122,6 +122,24 @@ func TestOldNameFaults(t *testing.T) {
 			t.Errorf("want no fault, got %+v", got)
 		}
 	})
+	t.Run("ST-SUP-RC20-OC76-T02 An old name of an entity stands for this entity only", func(t *testing.T) {
+		for names, says := range map[string]string{
+			"{name: Customer, last_version: 1}": "",
+			"{name: Order, last_version: 1}":    "the API would show Order for the entity Client and for the entity Order",
+			"{name: Client, last_version: 1}":   "the API would show Client",
+			"{name: buyer, last_version: 1}":    "does not match",
+			"{name: Buyer, last_version: 2}":    "from 1 to 1",
+		} {
+			var service types.ServiceDeclaration
+			if err := yaml.Unmarshal([]byte(strings.Replace(identityDeclaration, "    id: Customer\n", "    id: Customer\n    old_names: ["+names+"]\n", 1)), &service); err != nil {
+				t.Fatal(err)
+			}
+			got := validateOldNames(&service)
+			if says == "" && len(got) != 0 || says != "" && (len(got) != 1 || !strings.Contains(got[0].Message, says)) {
+				t.Errorf("%s: want %q, got %+v", names, says, got)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC20-OC73-T04 An old name that stands for two fields, has a wrong form or names no major version so far is refused", func(t *testing.T) {
 		for _, c := range []struct{ name, names, says string }{
 			{"the name of another field", "{name: city, last_version: 2}", "the API would show city for the field surname and for the field city"},

@@ -64,6 +64,7 @@ id: shop
 entities:
   - name: Client
     id: Customer
+    old_names: [{name: Customer, last_version: 1}]
     fields:
       - name: surname
         id: last_name
@@ -99,7 +100,7 @@ name: the contract step of a drop deletes the stored values for good.
 | A new field with the name of a dropped field | Give it an `id` that is not used, such as `email_2`. The fault gives a free one. |
 | Two things that change names with each other | This is not possible while both exist, because a schema change could then mean either one. Use another name. |
 
-#### Both names in the API
+#### Both names of a field in the API
 
 A client that knows only the old name must not break, so the API serves a
 renamed field under both names until its next major version (ST-SUP-RC20-OC73).
@@ -124,8 +125,25 @@ To take the old name away, raise the major version, such as `/api/shop/v2`, and
 leave `old_names` as it is or remove it: a version after `last_version` neither
 takes the old name nor gives it.
 
-The API keeps the ID of an entity as its `kind`. Fills, events and the audit
-name a field by its ID. The names of the Kubernetes objects, the image, the database
+#### Both addresses of an entity
+
+The address of a collection and the `kind` of its rows come from the name of the
+entity, so an entity takes `old_names` too. The API then serves the collection
+at both addresses, such as `/clients` and `/customers`. Both give the same rows,
+with the same permissions and limits.
+
+- **The old address** answers as before: with the old `kind`, the old links in
+  `href`, and a `Link` header that names the present address. A request takes
+  either name as its `kind`, at both addresses.
+- **An address that you wrote yourself** with `path_prefix` does not hold the
+  name of the entity. It stays one address, and keeps the old `kind` until the
+  next major version.
+- **The routes of commands and queries** are yours: a new name of an entity
+  changes none of them.
+- **The clients that STEGO makes** use the present address. An apply document
+  with the old `kind` goes on working.
+
+Fills, events and the audit name an entity and a field by the ID. The names of the Kubernetes objects, the image, the database
 roles, the Kafka groups and the telemetry keep the ID of the service.
 
 ### The checks of a schema change
