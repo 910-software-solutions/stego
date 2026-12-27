@@ -28,7 +28,7 @@ type Field struct {
 	Flag, Key, Type, RelativeFlag string
 	Required, Nullable            bool
 	// Old are the earlier names of the field that the API still takes. The CLI takes each one in the place of the
-	// present name, says so on standard error, and sends the present name (ST-SUP-RC04-OC39).
+	// present name, says so on standard error, and sends the present name (ST-SUP-RC20-OC73).
 	Old []OldField
 }
 
@@ -655,7 +655,7 @@ const keptHeader = "Idempotency-Kept"
 // write that it did (ST-SUP-RC04-OC31, ST-SUP-RC04-OC34). retried tells that the second request was sent: its answer,
 // when it is not a success, leaves the outcome of the write unknown, as the first request can still be in its
 // transaction. No other request is sent again (ST-SUP-RC04-OC05).
-// presentNames gives each member of a body the present name of its field in place of an old one (ST-SUP-RC04-OC39). A
+// presentNames gives each member of a body the present name of its field in place of an old one (ST-SUP-RC20-OC73). A
 // body with two names of one field is refused before any request.
 func presentNames(fields []Field, body map[string]json.RawMessage) error {
 	for _, f := range fields {

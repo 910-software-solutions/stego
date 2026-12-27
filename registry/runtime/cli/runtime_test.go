@@ -620,7 +620,7 @@ func TestMissingFieldNamed(t *testing.T) {
 }
 
 func TestOldNames(t *testing.T) {
-	t.Run("ST-SUP-RC04-OC39-T01 An old name of a field is taken as a flag, in a body file and in an apply document, sent under the present name and reported on standard error", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73 An old name of a field is taken as a flag, in a body file and in an apply document, sent under the present name and reported on standard error", func(t *testing.T) {
 		previous := warnings
 		var warned bytes.Buffer
 		warnings = &warned

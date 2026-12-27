@@ -440,7 +440,7 @@ func TestCompat(t *testing.T) {
 			}
 		}
 		// The remedy of each fault is taken, and each run names what the new names show.
-		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title", "name: token", "name: api_token, id: token", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
+		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title, old_names: [{name: title, last_version: 1}]", "name: token", "name: api_token, id: token, old_names: [{name: token, last_version: 1}]", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
 		for _, command := range []string{"compat", "plan"} {
 			stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
 			for _, want := range []string{"renamed: Note.heading has the id title", "renamed: Note.api_token has the id token", "renamed: Label has the id Tag"} {
@@ -557,7 +557,7 @@ func TestCompat(t *testing.T) {
 				t.Errorf("undeclared rename: the output does not name %q:\n%s", want, output)
 			}
 		}
-		s.write(t, "service.yaml", noteFields("[{name: heading, id: title, type: string}]"))
+		s.write(t, "service.yaml", noteFields("[{name: heading, id: title, old_names: [{name: title, last_version: 1}], type: string}]"))
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 0 || !strings.Contains(output, commit) {
 			t.Errorf("a new name with its id: exit %d, want 0 and the commit %s:\n%s", code, commit, output)

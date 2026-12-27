@@ -87,6 +87,7 @@
 {"record_id":"ST-SUP-RC08-G02","file":"internal/generator/grpcapplication/testdata/process_factory.go"}
 {"record_id":"ST-SUP-RC10-G01","file":"internal/generator/httpapplication/testdata/sample.go"}
 {"record_id":"ST-SUP-RC18-G01","file":"internal/generator/outbox/runtime.go"}
+{"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/old_names.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}

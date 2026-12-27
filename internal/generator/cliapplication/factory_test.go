@@ -374,7 +374,7 @@ const renamedDocument = `{"openapi": "3.0.3", "info": {"title": "contacts", "ver
    "responses": {"201": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}}`
 
 func TestFactoryOldNames(t *testing.T) {
-	t.Run("ST-SUP-RC04-OC39-T02 The CLI has one field for a member with an old name, which holds the old flag, and shows no field of its own for the old name", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73 The CLI has one field for a member with an old name, which holds the old flag, and shows no field of its own for the old name", func(t *testing.T) {
 		ctx := gen.Context{ModuleName: "example.com/contacts-cli", OutDirName: "out", OutputNamespace: "cli", ServiceName: "contacts", ComponentConfig: map[string]any{}, ServiceOpenAPI: []byte(renamedDocument)}
 		files, _, err := new(cliapplication.Generator).Generate(ctx)
 		if err != nil {
