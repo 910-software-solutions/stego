@@ -60,31 +60,49 @@ func TestTreeCompile(t *testing.T) {
 			t.Fatalf("want the one warning of the delete, got %+v", warnings)
 		}
 	})
-	t.Run("ST-DECL-INV118-T N: a tree that a head gives an entity of the base, or takes from it, is refused, because its table has a column and an index more", func(t *testing.T) {
+	t.Run("ST-DECL-INV118-T N: a tree that a head gives an entity of the base is refused with the tree step to declare and passes with it, and one that it removes or moves is refused", func(t *testing.T) {
 		flat := string(userManagementBase(t))
 		const entity = "  - name: User\n"
 		tree := strings.Replace(flat, entity, entity+"    tree: {parent: org_id}\n", 1)
 		if tree == flat {
 			t.Fatal("the base has no User")
 		}
-		for _, c := range []struct{ name, base, head, says string }{
-			{"a tree added", flat, tree, "to tenant owned, kind data, versioned false, generation_fields [], tree by org_id"},
-			{"a tree removed", tree, flat, "changes the table settings of User from tenant owned, kind data, versioned false, generation_fields [], tree by org_id"},
+		stepped := withChanges(tree, "  - {id: user-tree, kind: tree, entity: User, field: org_id}\n", "  - {change: user-tree, phase: expand}\n")
+		for _, c := range []struct {
+			name, base, head string
+			says             []string
+			suggest          bool
+		}{
+			{"a tree added", flat, tree, []string{"makes User a tree by org_id", "declare a tree step"}, true},
+			{"a tree removed", tree, flat, []string{"takes the tree by org_id from User", "keep the tree", "children, path, size, shared"}, false},
+			{"a tree moved", tree, strings.Replace(tree, "parent: org_id", "parent: name", 1), []string{"moves the tree of User from the parent org_id to name", "keep the parent org_id"}, false},
+			{"a tree with its step", flat, stepped, nil, false},
+			{"a tree of the base", stepped, stepped, nil, false},
 		} {
 			base := []byte(c.base)
 			check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)}, parseHead(t, c.head))
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
-			if !slices.ContainsFunc(check.Faults, func(f BaseFault) bool {
-				return f.Rule == BaseCompatRule && f.Entity == "User" && strings.Contains(f.Message, c.says)
-			}) {
-				t.Errorf("%s: no fault says %q: %+v", c.name, c.says, check.Faults)
+			if c.says == nil {
+				if len(check.Faults) != 0 {
+					t.Errorf("%s: %+v, want no fault", c.name, check.Faults)
+				}
+				continue
 			}
-		}
-		// The settings of an entity with no tree are the text of a release before.
-		if got := entitySettings(types.Entity{Name: "User"}); got != "tenant owned, kind data, versioned false, generation_fields []" {
-			t.Errorf("the settings of an entity with no tree are %q", got)
+			if len(check.Faults) != 1 || check.Faults[0].Rule != BaseCompatRule || check.Faults[0].Entity != "User" {
+				t.Errorf("%s: %+v, want one fault of User", c.name, check.Faults)
+				continue
+			}
+			for _, part := range c.says {
+				if !strings.Contains(check.Faults[0].Message, part) {
+					t.Errorf("%s: the fault does not say %q: %s", c.name, part, check.Faults[0].Message)
+				}
+			}
+			want := []SuggestedChange{{ID: "user-tree", Kind: "tree", Entity: "User", Field: "org_id", Phase: "expand"}}
+			if c.suggest != slices.Equal(check.Faults[0].Declare, want) {
+				t.Errorf("%s: the fault suggests %+v", c.name, check.Faults[0].Declare)
+			}
 		}
 	})
 	t.Run("ST-DECL-INV118-T O: the architecture model gives each operation of a tree the decision of read, and a service with no tree keeps its model and its view", func(t *testing.T) {

@@ -358,7 +358,8 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | `migrate.authorization_schema_served` | `spicedb.schema_not_served` | `spicedb` | SpiceDB does not serve each definition before the time limit of the job. |
   | `migrate.authorization_schema_read_back` | `spicedb.schema_read_back` | `spicedb` | After the write, SpiceDB serves another schema than the schema of the release, such as one that another job or an operator wrote at the same time (runtime v0.209.0, a service that declares `creates_with_children`, ST-SUP-RP10-LC59). |
   | `migrate.tables` | `schema_change.unique_duplicates` | the unique index | Two or more rows hold one value of the key of a unique step (cause `constraint_violation`, SQLSTATE 23505). |
-  | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step (SQLSTATE 23503). |
+  | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step or of a `tree` step (SQLSTATE 23503). |
+  | `migrate.tables` | `schema_change.tree_broken` | the table | Rows of the table of a `tree` step name their parents in a circle, or are deeper than the `max_depth` of the tree (cause `refused`, ST-SUP-RC01-OC59). |
 
 A start of the service whose database pool did not open gives the stage `service.start.database`, the fault
 `database.connection`, `database.settings` or `database.runtime_role`, the object `database`, a remedy and a cause,

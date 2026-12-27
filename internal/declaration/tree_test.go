@@ -479,6 +479,39 @@ func TestTreeDepth(t *testing.T) {
 }
 
 func TestTreeRemovalNames(t *testing.T) {
+	adopt := func(changes, steps string) string {
+		return treeService + "schema_changes:\n" + changes + "schema_history:\n" + steps
+	}
+	const change, step = "  - {id: node-tree, kind: tree, entity: Node, field: parent_id}\n", "  - {change: node-tree, phase: expand}\n"
+	t.Run("ST-DECL-INV57-T A tree change with its field and its expand step is accepted, and one with no field or another value is refused", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, adopt(change, step)))
+		wantFault(t, schemaFaults(t, adopt("  - {id: node-tree, kind: tree, entity: Node}\n", step), "schema-change-kind"), `"node-tree"`, "no field")
+		wantFault(t, schemaFaults(t, adopt(strings.Replace(change, "}", ", from: name}", 1), step), "schema-change-kind"), `"node-tree"`, "from")
+	})
+	for _, c := range []struct{ name, changes, steps, says string }{
+		{"a field that is not the parent", strings.Replace(change, "parent_id", "space_id", 1), step, "the entity declares no tree with this parent"},
+		{"an entity that is no tree", "  - {id: node-tree, kind: tree, entity: Space, field: name}\n", step, "the entity declares no tree with this parent"},
+		{"an entity that another change made a tree", "  - {id: first, kind: tree, entity: Node, field: parent_id}\n" + change, "  - {change: first, phase: expand}\n" + step, `"first" makes the entity a tree too`},
+		{"an entity that a change adds", "  - {id: node-add, kind: add, entity: Node}\n" + change, "  - {change: node-add, phase: expand}\n" + step, "its table is made as a tree"},
+		{"a parent whose key a within change before it adds", "  - {id: node-within, kind: within, entity: Node, field: parent_id}\n" + change, "  - {change: node-within, phase: expand}\n" + step, "the step of the tree adds the key too"},
+	} {
+		t.Run("ST-DECL-INV58-T A tree change of "+c.name+" is refused", func(t *testing.T) {
+			faults := schemaFaults(t, adopt(c.changes, c.steps), "schema-change-entity")
+			if !slices.ContainsFunc(faults, func(f ValidationError) bool { return strings.Contains(f.Message, c.says) }) {
+				t.Errorf("no fault says %q: %v", c.says, faults)
+			}
+		})
+	}
+	t.Run("ST-DECL-INV58-T A drop of the column tree_removed_at that STEGO adds to the table of a tree is refused", func(t *testing.T) {
+		drop := "  - {id: mark-drop, kind: drop, entity: Node, field: tree_removed_at, definition: \"timestamp, after name\"}\n"
+		wantFault(t, schemaFaults(t, adopt(drop, "  - {change: mark-drop, phase: expand}\n"), "schema-change-entity"), "adds to the table of a tree itself")
+	})
+	t.Run("ST-DECL-INV59-T A tree change with a contract step is refused", func(t *testing.T) {
+		wantFault(t, schemaFaults(t, adopt(change, step+"  - {change: node-tree, phase: contract}\n"), "schema-step"), `"node-tree"`, "a change of kind tree has an expand step only")
+	})
+	t.Run("ST-DECL-INV61-T A tree change is not open at expand, so it needs no controller mode", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, adopt(change, step)+"modes: [api]\n", "schema-change-mode"))
+	})
 	t.Run("ST-DECL-INV118-T Q: no effect names the destination of the removal of a tree, and no worker of a service with a tree has the name of its worker", func(t *testing.T) {
 		// The names are those of the runtime library.
 		runtime, err := os.ReadFile("../../registry/runtime/command/tree.go")
