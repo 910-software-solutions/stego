@@ -24,6 +24,9 @@ type MemberRoles struct {
 	// the provisioning, so it is part of the migration identity.
 	Admin string
 	Roles map[string]command.MemberRole
+	// Former are the relations of the schema that can have been roles of an earlier release. A change takes one that a
+	// person still holds in the list away at the provider too.
+	Former []string
 	// SignInWithin is the most time since the sign-in of a person who invites, changes roles or removes, and SignInProof
 	// the claim that proves it (ST-SUP-RP13-LC27).
 	SignInWithin time.Duration
@@ -70,7 +73,7 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	}
 	p := svc.parts.Provisioning
 	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
-		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Recent: recent,
+		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Former: m.Former, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Accounts: svc.accounts, Members: svc.tenants.members,
 		Cursors: svc.queries})
 }
@@ -104,7 +107,7 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 	return nil
 }
 
-// others gives the declared roles beside the admin role, in order.
+// others gives the declared roles beside the admin role and those of an earlier release, in order.
 func (m *MemberRoles) others() []string {
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(m.Roles)), func(name string) bool { return name == m.Admin })
+	return append(slices.DeleteFunc(slices.Sorted(maps.Keys(m.Roles)), func(name string) bool { return name == m.Admin }), m.Former...)
 }

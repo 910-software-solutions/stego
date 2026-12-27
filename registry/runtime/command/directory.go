@@ -216,15 +216,16 @@ func (m *members) directoryRoles(ctx context.Context, tx *sql.Tx, req Request, b
 		return err
 	}
 	req.Principal = by.principal
-	_, err := m.relate(ctx, tx, req, t, memberWrite{person: person, got: now, lost: m.others(now)})
+	_, err := m.relate(ctx, tx, req, t, memberWrite{person: person, got: now, lost: m.others(held, now)})
 	return err
 }
 
-// others gives each role that is not one of roles, so that a tuple that the list does not know ends with a change.
-func (m *members) others(roles []string) []string {
+// others gives each role that a member who held the roles held does not have with the roles now, so that a tuple that the
+// list does not know ends with a change. One of Former, which the schema may lack, is among them only when it was held.
+func (m *members) others(held, now []string) []string {
 	var others []string
 	for _, relation := range m.relations {
-		if !slices.Contains(roles, relation.Name) {
+		if !slices.Contains(now, relation.Name) && (slices.Contains(held, relation.Name) || !slices.Contains(m.Former, relation.Name)) {
 			others = append(others, relation.Name)
 		}
 	}

@@ -217,6 +217,7 @@ authorization:
 `, 1)
 	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
 	relation editor: user
+	relation support: user
 	permission manage_admins = admin
 	permission manage_members = admin + manager
 	permission see_members = admin + manager + editor
@@ -240,7 +241,7 @@ func TestMemberRolesWiring(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
 		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
 		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}
