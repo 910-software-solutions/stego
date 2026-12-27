@@ -10,8 +10,8 @@ import (
 )
 
 func TestSignInDocument(t *testing.T) {
-	const issuer = "https://idm.example/oauth2/openid/tuner"
-	for name, value := range map[string]string{DatabaseURLSetting: "postgres://rt@db/app", DatabaseURLFileSetting: "", AudienceSetting: "tuner-audience",
+	const issuer = "https://idm.example/oauth2/openid/tasks"
+	for name, value := range map[string]string{DatabaseURLSetting: "postgres://rt@db/app", DatabaseURLFileSetting: "", AudienceSetting: "tasks-audience",
 		IssuerSetting: issuer, KnownAsSetting: "https://idm.example/oauth2/openid/first", KnownAsForSetting: issuer,
 		KeysURLSetting: "", KeysFileSetting: "", CAFileSetting: "", SpiceDBEndpointSetting: "127.0.0.1:50051",
 		SpiceDBKeyFileSetting: writeFile(t, "spicedb.key", []byte("key")), SpiceDBInsecureLoopbackSetting: "", SpiceDBCAFileSetting: "", VersionSetting: "",
@@ -48,8 +48,8 @@ func TestSignInDocument(t *testing.T) {
 
 	t.Run("ST-SUP-RP14-LC16-T01 The document names the resource and the issuer alone, at the path of the public URL", func(t *testing.T) {
 		for name, c := range map[string]struct{ url, header, path, want string }{
-			"a base path": {"https://api.example.com/api/tuner/v1", "", "/api/tuner/v1",
-				`{"resource":"https://api.example.com/api/tuner/v1","authorization_servers":["` + issuer + `"],"bearer_methods_supported":["header"]}`},
+			"a base path": {"https://api.example.com/api/tasks/v1", "", "/api/tasks/v1",
+				`{"resource":"https://api.example.com/api/tasks/v1","authorization_servers":["` + issuer + `"],"bearer_methods_supported":["header"]}`},
 			"no path and a port": {"https://api.example.com:8443", "authorization", "",
 				`{"resource":"https://api.example.com:8443","authorization_servers":["` + issuer + `"],"bearer_methods_supported":["header"]}`},
 			"another token header": {"https://api.example.com/v1", "X-Forwarded-Access-Token", "/v1",
@@ -81,7 +81,7 @@ func TestSignInDocument(t *testing.T) {
 
 	t.Run("ST-SUP-RP14-LC16-T03 With no public URL each path is 404, and a malformed one refuses the start", func(t *testing.T) {
 		h := serve(t, "", "")
-		for _, path := range []string{"", "/", "/api/tuner/v1"} {
+		for _, path := range []string{"", "/", "/api/tasks/v1"} {
 			if w := get(h, ProtectedResourcePath+path, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "idm.example") || w.Header().Get("Cache-Control") != "no-store" {
 				t.Errorf("%s gave %d %v %s, want 404 with no issuer", path, w.Code, w.Header(), w.Body)
 			}
@@ -111,8 +111,8 @@ func TestSignInDocument(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP14-LC16-T05 Each other path under the name is 404", func(t *testing.T) {
-		h := serve(t, "https://api.example.com/api/tuner/v1", "")
-		for _, path := range []string{"", "/", "/api", "/api/tuner", "/api/tuner/v1/", "/api/tuner/v1/orders", "/api/tuner/v2", "/API/tuner/v1", "/api%2Ftuner/v1"} {
+		h := serve(t, "https://api.example.com/api/tasks/v1", "")
+		for _, path := range []string{"", "/", "/api", "/api/tasks", "/api/tasks/v1/", "/api/tasks/v1/orders", "/api/tasks/v2", "/API/tuner/v1", "/api%2Ftuner/v1"} {
 			if w := get(h, ProtectedResourcePath+path, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "idm.example") {
 				t.Errorf("%s gave %d %s, want 404", path, w.Code, w.Body)
 			}
