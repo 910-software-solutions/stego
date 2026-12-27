@@ -81,6 +81,7 @@ the keys under `attributes`:
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
+| `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time`, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
 | `service.authn.former_issuer_refused` | A start whose former issuer gives no key set, so its tokens are refused until the pod starts again (see [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth)) | none | WARN |
 | `service.authn.former_issuer_ended` | A start whose former issuer has an end time that is past | none | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
@@ -145,6 +146,7 @@ reasons are:
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
 | `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
+| `sign-in time` | The token holds an `auth_time` that is not a whole number of seconds, or that is in the future: the clock of the provider or of the pod is wrong. |
 | `format` | The credential is not a JWT, such as an opaque access token. |
 
 The line holds no token, claim, key ID, path, method or argument, so it does
@@ -981,6 +983,79 @@ These claims of Dex are not safe as the tenant, or cannot be one:
 
 When a user of Dex gets 401, read [Find why a token gets
 401](#find-why-a-token-gets-401).
+
+## Let the provider tell when a person signed in
+
+Some operations give lasting access to others, so they need a person who signed
+in a short time ago. A thief who has an old token, or who can renew one, is then
+refused. No operation needs this unless the declaration of the service asks for
+it, and a service that does not ask needs nothing from this section.
+
+The proof is the claim `auth_time` of the access token: the time when the person
+last signed in actively. A renewed token keeps the first value (RFC 9470). When
+the sign-in is too old, the service answers 401 with the code
+`auth.sign_in_not_recent` and this challenge, in which `max_age` is the age that
+the operation takes, in seconds:
+
+```
+WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="900"
+```
+
+The token is good, so do not end the session of the person. Send them to the
+sign-in provider with `prompt=login` and `max_age`, and then send the request
+again with the new token. The browser backend does this through its `login_url`.
+
+**A token with no `auth_time` is never recent.** Each such request is refused,
+also straight after a sign-in, and the service writes the WARN line
+`auth.auth_time_missing`. Set the provider first. The weaker proof takes the age
+of the token (`iat`) and works with each provider, but a thief who can renew a
+token passes it, because each renewed token is young.
+
+### What each provider needs
+
+STEGO ran none of these. The table is from the pages of each provider, read on
+2026-12-27. "Not found" means that those pages do not tell it. So do the check
+below before you depend on it.
+
+| Provider | `auth_time` in the access token | A new sign-in on request |
+|---|---|---|
+| Keycloak | From version 25 a mapper of the client scope `basic` gives it. The scope is a default one of each new client, and an upgrade adds it to each client, but not in a realm that has a scope `basic` of its own. Not found: whether the mapper adds it to the access token by default. In the mapper `auth_time` of the scope `basic`, set "Add to access token" on. | `prompt=login` shows the login page also to a person who is signed in, and `max_age` does so when the sign-in is older. When Keycloak passes the sign-in to another provider, that provider can answer from its own session; not found whether Keycloak forwards the request. |
+| Kanidm | The source of its development version puts `auth_time` in the access token and in the ID token. Not found: the first release that has it. | `prompt=login` works, as its developers wrote on 2026-07-17. Not found: `max_age`. |
+| Dex | From 2.46.0. It needs the sessions of Dex: `DEX_SESSIONS_ENABLED=true` in its environment, and the block `sessions` in its configuration. Not found: whether the access token holds the claim; Dex makes it as it makes the ID token. | `prompt=login` with the sessions on. With them off, each login goes to the connector, which can answer from its own session. |
+| Entra ID | An optional claim. In the app registration **of the API**, not of the web client, open "Token configuration" and add `auth_time` for the token type "Access". | `prompt=login` makes the person enter their credentials. Not found: `max_age`. |
+
+**A limit of Dex 2.46.0:** an open report
+([dexidp/dex#4962](https://github.com/dexidp/dex/pull/4962)) says that
+`auth_time` is the last login of the person in any browser, and not that of this
+session. A thief in an old session then looks recent when the person signs in
+elsewhere. Do not depend on `auth_time` of Dex until that is closed.
+
+**A direct grant of Keycloak** (the password grant) gives `auth_time` 0. That is
+an old sign-in, and it is refused.
+
+### Check the provider
+
+1. Sign in, and read the payload of the **access** token, not of the ID token:
+
+   ```sh
+   cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null
+   ```
+
+   Paste the token when the command waits, and press Enter and Ctrl-D. Do not
+   put a real token in a web page that decodes it. Look for `auth_time`.
+2. Renew the token, and make sure that `auth_time` is the same.
+3. Send the browser to the authorization address again with `prompt=login` and
+   `max_age=900`. Make sure that the provider asks for the credentials, and that
+   the new `auth_time` is now.
+
+Sources: [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html);
+[Keycloak 25](https://github.com/keycloak/keycloak/blob/main/docs/documentation/upgrading/topics/changes/changes-25_0_0.adoc)
+and [its application guide](https://www.keycloak.org/docs/24.0.5/securing_apps/);
+[Kanidm](https://github.com/kanidm/kanidm/issues/3206) and
+[its source](https://kanidm.github.io/kanidm/master/rustdoc/src/kanidmd_lib/idm/oauth2.rs.html);
+[Dex 2.46.0](https://github.com/dexidp/dex/releases/tag/v2.46.0); Entra ID
+[claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims)
+and [sign-in](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow).
 
 ## Rotate the cursor key
 
