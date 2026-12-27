@@ -139,7 +139,8 @@ for all files together (4 MiB with no value). One file has at most 1 MiB.
 
 The client sends `multipart/form-data`. The first part has the name `request` and
 holds the JSON. One part for each file follows, with the name that the JSON gives
-it. A part that is missing, or that the request does not name, gives 400 and
+it. A request with no file has the part `request` alone. The service decides the
+permission of the command after this part and before a byte of a file. A part that is missing, or that the request does not name, gives 400 and
 changes nothing. The fill gets a file by its name:
 
 ```go
@@ -176,7 +177,7 @@ create with `Prefer: wait=5`.
 - **Go:** `UploadDocumentsContentWithResponse` takes a `FileUpload` with a reader,
   its size and its type, and holds no more than a piece of it in memory.
   `DownloadDocumentsContentWithResponse` writes to a writer. `DownloadName` gives
-  the name of the file. A command with files has a second method,
+  the name of the file. The method of a command with files is
   `AddClipsWithFiles`.
 - **A browser through the browser backend:** give the OpenAPI document of the API
   in `file_documents` (see the README of the component browser-backend).
@@ -196,6 +197,15 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 | `STEGO_FILES_TRANSFERS` | The most uploads and downloads of a pod at one time: 1 to 256, and 16 with no value |
 | `STEGO_FILES_TRANSFERS_PER_PRINCIPAL` | The most of them for one principal: 4 with no value |
 
+- **Places:** each upload and download takes one place of the pod, and a command
+  takes one for each 4 MiB of its request. The service decides the permission
+  first, so a person with no permission takes no place. One tenant takes at most
+  three quarters of the places, 12 of 16. The last free place of the pod goes only
+  to a tenant with none, and the last one of a tenant only to a person with none.
+  A transfer with no place gets 503 `file.busy` with `Retry-After`. A service with
+  one tenant has the same three quarters: give `STEGO_FILES_TRANSFERS` a larger
+  number when it needs more. An account that may write can hold its places with a
+  slow connection, so limit the connections of one address before the service.
 - **Memory:** one transfer takes at most 8 MiB, also for a file of 25 MiB. All
   places together take at most half of `GOMEMLIMIT`, or the pod does not start.
   The 16 transfers need a `GOMEMLIMIT` of 256 MiB. The generated Deployments set
@@ -206,8 +216,8 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 - **Space of a tenant:** the service counts the bytes of each tenant. An upload
   over the limit gets 413 `file.space`. To give one tenant another limit, set
   `limit_bytes` of its row in `stego_files.usage`.
-- **Cleaning:** the controller removes an upload that did not end after 1 hour. It
-  runs each 10 minutes.
+- **Cleaning:** the controller removes an upload that did not end after 1 hour, and
+  a file whose row is gone. It runs each 10 minutes.
 - **Keys:** each file has a key of its own, sealed with the first key of the key
   ring. A rotation of the ring seals the keys of the files again, and does not
   write the bytes again.
@@ -219,6 +229,17 @@ files of the database until a vacuum, in the WAL archive and in the backups for
 their retention, as for the row (see [What a delete
 leaves](operations.md#what-a-delete-leaves)). A copy that a person downloaded is
 out of the reach of STEGO.
+
+Two things go later than the row:
+
+- **An upload that is open when its row goes:** its sealed pieces stay until the
+  upload ends, 7 minutes at most for 25 MiB, or until the cleaning when its pod
+  stops, about 70 minutes at most. No request can read them.
+- **A delete by a pod of the release before the file field:** that pod deletes the
+  row and does not know the file. This can occur during the rollout that adds the
+  first file field of an entity. The cleaning of the new release removes the file
+  within about 10 minutes. After a rollback no cleaning runs, so the file stays
+  until the release with the field runs again.
 
 ## Change a file field
 
