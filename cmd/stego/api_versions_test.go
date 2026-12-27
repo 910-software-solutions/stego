@@ -11,7 +11,8 @@ var apiVersionChecks = []string{
 }
 
 // versionedService is ST-DECL-TD02 at version 2 of its API, beside version 1. Version 1 alone has the fields done and
-// note of Todo, the delete, the patch of color, and the old name label of the field tag.
+// note of Todo, the delete, the patch of color, the old name label of the field tag, and
+// the old name Todo of the entity Task with its address.
 func versionedService() string {
 	edit := func(service, old, new string) string {
 		if !strings.Contains(service, old) {
@@ -25,7 +26,9 @@ func versionedService() string {
 		"      - {name: tag, id: label, old_names: [{name: label, last_version: 1}], type: string, optional: true, max_length: 100}\n")
 	service = edit(service, "    operations: [create, read, update, delete, list]\n", "    operations: [create, read, update, list, patch]\n    old_operations: [{name: delete, last_version: 1}]\n"+
 		"    patchable: [title, note, tag]\n    old_patchable: [{name: color, last_version: 1}]\n")
-	return withIdempotency(onRuntimePath(service), "create, patch")
+	service = onRuntimePath(service)
+	service = edit(service, "  - name: Todo\n", "  - name: Task\n    id: Todo\n    old_names: [{name: Todo, last_version: 1}]\n")
+	return withIdempotency(edit(service, "    entity: Todo\n", "    entity: Task\n"), "create, patch")
 }
 
 // TestAPIVersions generates versionedService, builds it with the pinned Go SDK, and runs the checks of
