@@ -660,7 +660,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 	t.Run("ST-DLV-DS03-T06 Each field of the Parts of the runtime library is classified as read or not read by the job", func(t *testing.T) {
 		read := map[string][]string{
 			"Parts": {"Release", "WorkerNames", "Workers", "OwnerRole", "WorkerRole", "OutboxRelayRole", "RelayRole",
-				"AuthzSchema", "PurgeRole", "Grants", "Schema"},
+				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Activity"},
 			"WorkerParts": {"AnchorPeriod", "RetentionMonths", "TenantSchema", "Consumers", "ConsumerTables", "ConsumerReadTables"},
 		}
 		notRead := map[string][]string{"Parts": partsNotRead, "WorkerParts": workerPartsNotRead}

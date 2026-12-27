@@ -244,7 +244,7 @@ var partsClassifiedFor = map[string]string{
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
 // partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
-// the roles, AuthzSchema, Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker
+// the roles, AuthzSchema, Grants, Activity (the index of the activity of a row) and Workers (the joined schema manifest, the tenant keys, the grants of the worker
 // role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
 // runs no code (it has no call). Every other field is, so a field that a later runtime adds is part of the identity
 // until it is classified.

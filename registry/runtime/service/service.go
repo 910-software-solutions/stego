@@ -154,6 +154,19 @@ type Parts struct {
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
 	// digest (authz.SchemaGate, ST-SUP-RP10-LC59). Empty never proves, so every reference is decided at the provider.
 	SchemaText string
+	// Activity tells that a collection of the service serves the activity of its rows: the migration job then builds
+	// the index of the audit table that it reads, the schema manifest names that index, and each process says in its
+	// release report that it serves it (ST-SUP-RC28-OC10).
+	Activity bool
+}
+
+// serves gives the features that a process of the parts names in its release report (lease.ServingLabel).
+func (p Parts) serves() []string {
+	var features []string
+	if p.Activity {
+		features = append(features, servesActivity)
+	}
+	return features
 }
 
 func (p Parts) check() error {
@@ -296,7 +309,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	// alerts (decision on finding F8, owner, 2026-11-13).
 	if p.Release != "" {
 		stage := stages.begin(StageReleaseReport)
-		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, s.ServiceVersion); err != nil {
+		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, lease.ServingLabel(s.ServiceVersion, p.serves()...)); err != nil {
 			return nil, err
 		}
 		stages.end(ctx, stage)
@@ -850,7 +863,8 @@ func (svc *Service) Ping(ctx context.Context) error {
 // manifest of the declared parts (Parts.Schema) joined with the manifests of the audit record, the outbox, the
 // authorization runtime and the key table for the runtime role runtimeRole, owned by the owner role of the parts.
 func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
-	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole})
+	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole,
+		Activity: p.Activity})
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit record: %w", err)
 	}

@@ -14,11 +14,6 @@ const activityRule = "activity"
 // write its changes with it, and the activity of a row, which leaves the reads out, would not show them.
 const auditReadAction = "read"
 
-// serves tells whether a collection of the declaration serves the operation.
-func serves(service *types.ServiceDeclaration, operation types.Operation) bool {
-	return slices.ContainsFunc(service.Collections, func(c types.Collection) bool { return slices.Contains(c.Operations, operation) })
-}
-
 // validateActivity holds the operations activity and viewers to the parts of ST-DECL-INV123 that need no schema: a
 // collection serves them only over a data entity that one tenant owns, when the declaration binds authorization;
 // neither is public; activity needs an audit that is on, at the level change; viewers needs a collection that serves

@@ -619,6 +619,11 @@ type ServiceDeclaration struct {
 	Delivery *Delivery `yaml:"delivery,omitempty"`
 }
 
+// Serves tells whether a collection of the declaration serves the operation.
+func (s *ServiceDeclaration) Serves(operation Operation) bool {
+	return slices.ContainsFunc(s.Collections, func(c Collection) bool { return slices.Contains(c.Operations, operation) })
+}
+
 // Delivery is the delivery stanza of a declaration. Without CI, apply writes no CI file; without ArgoCD, it writes
 // no delivery object.
 type Delivery struct {
