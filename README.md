@@ -135,6 +135,8 @@ workflows through the generated runtime.
 - `ssh-keygen` of OpenSSH 8.2 or later on the `PATH`, for a project with a fill that an SSH key signed. `stego
   validate`, `plan`, `apply`, `build` and `fill sign` verify the sign-off with it, and refuse the fill when it is
   missing or cannot run
+- `gpgv` of GnuPG on the `PATH`, for a project with a fill that a GPG key signed. The same commands verify that
+  sign-off with it
 
 ## Build from source
 
