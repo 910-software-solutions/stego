@@ -85,6 +85,7 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateObservationEmitters(service)...)
 	faults = append(faults, validateObservationCounts(service.Observations)...)
 	faults = append(faults, validateFillModules(service.FillModules)...)
+	faults = append(faults, validateRuntimeData(service, facts)...)
 	return faults
 }
 

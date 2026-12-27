@@ -115,8 +115,12 @@ func capabilitySlot(ref types.SlotRef) bool {
 // qualified: stego test, then stego fill sign; only stego fill sign; or, for a
 // key that SIGNERS does not list, to sign with a listed key first, as the key
 // can be one that a change removed from SIGNERS to revoke it (walkthrough 22,
-// T-K).
+// T-K). The reason of a sign-off that no program verified says what to do, and
+// a new signature does not repair the program.
 func nextSteps(fill string, standing Standing, reasons []string) string {
+	if standing == Unsigned && slices.ContainsFunc(reasons, func(reason string) bool { return strings.HasPrefix(reason, reasonNotVerified) }) {
+		return "then run the command again"
+	}
 	if standing == Unsigned && slices.Contains(reasons, reasonUnlistedKey) {
 		return fmt.Sprintf("run stego fill sign %s with a key that SIGNERS lists; add the signer's public key to the project's SIGNERS file only for a key that was not removed from SIGNERS to revoke it, in a change that a person whom SIGNERS lists reviews on its own", fill)
 	}
@@ -127,11 +131,13 @@ func nextSteps(fill string, standing Standing, reasons []string) string {
 }
 
 // The reasons of a fill that has no evidence, of a fill that has evidence and no sign-off, and of a sign-off whose key
-// SIGNERS does not list.
+// SIGNERS does not list; and the start of the reason of a sign-off that no program verified (VerifierError), which
+// goes on with the program and what to do.
 const (
 	reasonNoEvidence  = "it has no evidence"
 	reasonNoSignOff   = "it has no sign-off"
 	reasonUnlistedKey = "SIGNERS does not list its key"
+	reasonNotVerified = "its sign-off cannot be verified: "
 )
 
 // assess gives the standing of a fill and, when it is not qualified, why.
@@ -167,7 +173,10 @@ func assess(f *Fill, current Current, signers Signers) (Standing, string) {
 		return Unsigned, err.Error()
 	}
 	if _, err := VerifySignOff(f.SignOff, digest, signers); err != nil {
+		var verifier *VerifierError
 		switch {
+		case errors.As(err, &verifier):
+			return Unsigned, reasonNotVerified + verifier.Error()
 		case errors.Is(err, ErrUnlistedKey):
 			return Unsigned, reasonUnlistedKey
 		case errors.Is(err, ErrKeyNotValid):

@@ -2124,6 +2124,38 @@ created_at DESC)` of the pending rows, which the read of the wait uses. Its
 step `authorization_index` builds it with `CREATE INDEX CONCURRENTLY`, so the
 build blocks no write.
 
+### Send an upsert again
+
+A client that lost the answer of an upsert can send the same upsert again at
+once. It needs no header. The first upsert answers 201, and the second one
+answers 200 for the same row.
+
+Inside the relay lag, SpiceDB lets nobody see the new row, so the second
+upsert does not find it and tries to insert it. The unique key refuses that
+insert. Then the upsert waits for the caller's own pending writes, as a
+command with `waits_for_own_writes: true` does, and runs once more:
+
+- An upsert whose insert meets no unique key does not wait, also when the
+  caller has many pending writes.
+- The second run decides in SpiceDB, as the first one does. The service never
+  updates or shows a row because the caller made it. A key that a row of
+  another user holds, which the caller may not see, stays 409.
+- The wait has the bounds of `waits_for_own_writes`: at most the wait cap (10
+  seconds) and half of the time that the deadline leaves, for writes made
+  within the wait cap. When the caller's write is still pending after that,
+  such as with a relay that is stopped, the answer is 409.
+- Over a waiter limit with a write still pending, the upsert writes nothing
+  and answers 503 `revocation_pending` with `Retry-After: 1`. Send it again
+  after that time.
+- The before slots of the upsert run again in the second run, as they do when
+  a command runs again after a conflict.
+
+An upsert with `concurrency: optimistic` answers 428 to the second request,
+because the row is there and the request sends no `If-Match`. An `If-Match`
+that you send inside the relay lag answers 412. Send the location of the
+first write in `Authz-Revocation-After` with it, so that the upsert waits
+first.
+
 ### Waiter limits and the answer `revocation_pending`
 
 A request that sends `Authz-Revocation-After` waits in the service, and the

@@ -1,7 +1,6 @@
 package rhssoauth
 
 import (
-	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
@@ -14,6 +13,8 @@ import (
 // Hat SSO, https://<host>/auth/realms/<realm>, the subject claim sub, the tenant claim org_id and the algorithm
 // RS256, which Red Hat SSO signs with.
 const (
+	// component is the name of the component in its settings and refusals.
+	component = "rh-sso-auth"
 	// SubjectClaim and TenantClaim are the claims of Red Hat SSO that name the caller and the caller's organization.
 	SubjectClaim = "sub"
 	TenantClaim  = "org_id"
@@ -38,7 +39,7 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 		}
 		s, ok := value.(string)
 		if !ok {
-			return "", fmt.Errorf("the setting %s of rh-sso-auth must be text", key)
+			return "", oidcauth.SettingFault(component, key, "the setting %s of rh-sso-auth must be text", key)
 		}
 		return s, nil
 	}
@@ -47,18 +48,18 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 		return gen.RuntimeAuth{}, err
 	}
 	if u, err := url.Parse(issuer); err != nil || u.Scheme != "https" || !realmPath.MatchString(u.Path) || u.RawPath != "" {
-		return gen.RuntimeAuth{}, fmt.Errorf("the setting issuer of rh-sso-auth must be a Red Hat SSO issuer, https://<host>/auth/realms/<realm>")
+		return gen.RuntimeAuth{}, oidcauth.SettingFault(component, "issuer", "the setting issuer of rh-sso-auth must be a Red Hat SSO issuer, https://<host>/auth/realms/<realm>")
 	}
 	if file, err := text("jwk_cert_file"); err != nil || file != "" {
-		return gen.RuntimeAuth{}, fmt.Errorf("the setting jwk_cert_file of rh-sso-auth is not served on the runtime data path: the key set comes from the discovery document of the issuer; a fixed key file is jwt-auth's (ST-SUP-RC11-OC32)")
+		return gen.RuntimeAuth{}, oidcauth.SettingFault(component, "jwk_cert_file", "the setting jwk_cert_file of rh-sso-auth is not served on the runtime data path: the key set comes from the discovery document of the issuer; a fixed key file is jwt-auth's (ST-SUP-RC11-OC32)")
 	}
 	if keys, err := text("jwk_cert_url"); err != nil || keys != "" && keys != defaultKeysURL {
-		return gen.RuntimeAuth{}, fmt.Errorf("the setting jwk_cert_url of rh-sso-auth is not served on the runtime data path: the key set comes from the discovery document of the issuer")
+		return gen.RuntimeAuth{}, oidcauth.SettingFault(component, "jwk_cert_url", "the setting jwk_cert_url of rh-sso-auth is not served on the runtime data path: the key set comes from the discovery document of the issuer")
 	}
 	if raw, present := ctx.ComponentConfig["public_paths"]; present {
 		list, ok := raw.([]any)
 		if !ok || !slices.Equal(list, []any{"/healthcheck", "/metrics"}) {
-			return gen.RuntimeAuth{}, fmt.Errorf("the setting public_paths of rh-sso-auth is not served on the runtime data path, whose probes answer outside the verifier")
+			return gen.RuntimeAuth{}, oidcauth.SettingFault(component, "public_paths", "the setting public_paths of rh-sso-auth is not served on the runtime data path, whose probes answer outside the verifier")
 		}
 	}
 	audience, err := text("audience")
@@ -69,7 +70,7 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	if err != nil {
 		return gen.RuntimeAuth{}, err
 	}
-	auth, err := oidcauth.Configure("rh-sso-auth", oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile,
+	auth, err := oidcauth.Configure(component, oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile,
 		SubjectClaim: SubjectClaim, Algorithms: []string{Algorithm}})
 	if err != nil {
 		return gen.RuntimeAuth{}, err

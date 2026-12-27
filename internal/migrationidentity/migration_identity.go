@@ -232,6 +232,10 @@ var partsClassifiedFor = map[string]string{
 	// command did not decide. Only the source of the package command changes, with no change of the exported API.
 	// Parts and WorkerParts are those of v0.264.0.
 	"v0.264.1": "h1:h9SCRH6a73+gi9WnyjlXT/UyeflfuYv2jz0AWOcvSyY=",
+	// v0.265.0 is v0.264.1 with one new function of the package command, AwaitOwnWritesAfterConflict, which the
+	// generated upsert calls when its insert meets a unique key. Only the source of the package command changes, with
+	// that one new exported name. Parts and WorkerParts are those of v0.264.1.
+	"v0.265.0": "h1:vnnOf72EN8SgBWmL4QZvXUFzwQngjkkHcUzeUZhdt4w=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

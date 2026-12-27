@@ -317,8 +317,134 @@ func TestVerifySignOff(t *testing.T) {
 			if !errors.Is(err, ErrKeyNotValid) || principal != "" {
 				t.Errorf("%s: got %q, %v; want %v", name, principal, err, ErrKeyNotValid)
 			}
-			if Principal(signOff.Signature, digest, signers) != "" {
-				t.Errorf("%s: Principal names the key", name)
+			if listed, err := Principal(signOff.Signature, digest, signers); listed != "" || err != nil {
+				t.Errorf("%s: Principal names the key %q, or gives an error: %v", name, listed, err)
+			}
+		}
+	})
+}
+
+// onPath makes a folder the whole PATH of the test, with a program ssh-keygen that holds content with the mode, or
+// with no program when content is empty.
+func onPath(t *testing.T, content string, mode os.FileMode) {
+	t.Helper()
+	dir := t.TempDir()
+	if content != "" {
+		if err := os.WriteFile(filepath.Join(dir, "ssh-keygen"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, "ssh-keygen"), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+}
+
+func TestVerifySignOffWithNoVerdict(t *testing.T) {
+	k := makeTestKeys(t)
+	signers := mustSigners(t, k.signers)
+	digest := mustEvidenceDigest(t, unsignedFill())
+	signature := func(key, message string) Signature {
+		return Signature{KeyType: KeySSH, Signer: "listed@example.com", Armored: k.sshSign(t, key, message)}
+	}
+	listed, unlisted, other := signature(k.listedSSH, digest), signature(k.unlistedSSH, digest), signature(k.listedSSH, digest+"\n")
+	real, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// refused expects no identity and a fault of the program with each text, never a verdict on the key or the
+	// signature, for a signature that the real ssh-keygen accepts.
+	refused := func(t *testing.T, texts ...string) {
+		t.Helper()
+		principal, err := VerifySignOff(&FillSignOff{EvidenceDigest: digest, Signature: listed}, digest, signers)
+		var verifier *VerifierError
+		if principal != "" || !errors.As(err, &verifier) || verifier.Program != "ssh-keygen" {
+			t.Fatalf("got %q, %v; want a refusal of the program ssh-keygen", principal, err)
+		}
+		if errors.Is(err, ErrUnlistedKey) || errors.Is(err, ErrNotCovered) || strings.Contains(err.Error(), "SIGNERS") {
+			t.Fatalf("the fault blames the key or the signature: %v", err)
+		}
+		for _, text := range append(texts, "ssh-keygen", "OpenSSH 8.2 or later") {
+			if !strings.Contains(err.Error(), text) {
+				t.Errorf("the fault does not hold %q: %v", text, err)
+			}
+		}
+		if strings.Contains(err.Error(), "stego-verify-") {
+			t.Errorf("the fault names the temporary folder, so two runs give two texts: %v", err)
+		}
+		if principal, err := Principal(listed, digest, signers); principal != "" || !errors.As(err, &verifier) {
+			t.Errorf("Principal gives %q, %v; want the refusal of the program", principal, err)
+		}
+		f := unsignedFill()
+		f.SignOff = &FillSignOff{EvidenceDigest: digest, Signature: listed}
+		standing, reason := assess(f, Current{FillDigest: f.Evidence.FillDigest, ContractDigest: f.Evidence.ContractDigest, HasTests: true}, signers)
+		if standing != Unsigned || !strings.Contains(reason, err.Error()) || strings.Contains(nextSteps(f.Name, standing, []string{reason}), "fill sign") {
+			t.Errorf("the fill is %s: %s; %s", standing, reason, nextSteps(f.Name, standing, []string{reason}))
+		}
+	}
+
+	t.Run("ST-EXT-DS02-T08 With no ssh-keygen the sign-off is refused, and the fault names the missing program and what to install", func(t *testing.T) {
+		for name, file := range map[string]struct {
+			content string
+			mode    os.FileMode
+		}{"no file": {}, "a file that is not executable": {"#!/bin/sh\nexit 0\n", 0600}} {
+			t.Run(name, func(t *testing.T) {
+				onPath(t, file.content, file.mode)
+				refused(t, "is not installed, or no folder of the PATH holds it", "install OpenSSH 8.2 or later")
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS02-T09 With an ssh-keygen that cannot run the sign-off is refused, and the fault names the program and why it does not run", func(t *testing.T) {
+		for name, content := range map[string]string{"no program format": "\x00\x01not a program", "a missing interpreter": "#!/no/such/interpreter\n"} {
+			t.Run(name, func(t *testing.T) {
+				onPath(t, content, 0700)
+				refused(t, "cannot run", "repair the ssh-keygen")
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS02-T10 With an ssh-keygen that fails for a cause of its own the sign-off is refused, and the fault gives the failure and not a verdict on the key", func(t *testing.T) {
+		found := `case "$2" in find-principals) echo listed@example.com; exit 0;; esac` + "\n"
+		for name, c := range map[string]struct{ script, text string }{
+			"an older release":                   {"echo 'unknown option -- Y' >&2; exit 1", "failed with exit status 1 and wrote \"unknown option -- Y\""},
+			"a signal":                           {"kill -9 $$", "failed with signal: killed"},
+			"no result":                          {"exit 0", "ended with no result"},
+			"another fault before the last line": {"echo 'cannot read the keys' >&2; echo 'No principal matched.' >&2; exit 255", "cannot read the keys"},
+			"control characters":                 {"printf 'a\\033[31mred' >&2; exit 1", `\x1b[31mred`},
+			"verify fails":                       {found + "echo 'no memory' >&2; exit 1", "wrote \"no memory\""},
+			"verify stops at a signal":           {found + "kill -9 $$", "failed with signal: killed"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				onPath(t, "#!/bin/sh\n"+c.script+"\n", 0700)
+				refused(t, c.text)
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS02-T11 The real ssh-keygen gives its verdicts: a key that SIGNERS does not list and a signature of other evidence keep their faults", func(t *testing.T) {
+		onPath(t, "#!/bin/sh\nexec "+real+" \"$@\"\n", 0700)
+		if principal, err := Principal(listed, digest, signers); principal != "listed@example.com" || err != nil {
+			t.Fatalf("Principal of the listed key gives %q, %v", principal, err)
+		}
+		expired := mustSigners(t, []byte("listed@example.com valid-before=\"20200101\" "+strings.SplitN(k.listedSSHAllowedRow, " ", 2)[1]+"\n"))
+		for name, c := range map[string]struct {
+			signature Signature
+			signers   Signers
+			want      error
+		}{
+			"an unlisted key":   {unlisted, signers, ErrUnlistedKey},
+			"no SIGNERS":        {listed, Signers{}, ErrUnlistedKey},
+			"an expired line":   {listed, expired, ErrUnlistedKey},
+			"a line of no form": {listed, mustSigners(t, []byte("listed@example.com\n")), ErrUnlistedKey},
+			"other evidence":    {other, signers, ErrNotCovered},
+		} {
+			principal, err := VerifySignOff(&FillSignOff{EvidenceDigest: digest, Signature: c.signature}, digest, c.signers)
+			if principal != "" || !errors.Is(err, c.want) {
+				t.Errorf("%s: got %q, %v; want %v", name, principal, err, c.want)
+			}
+			if principal, err := Principal(c.signature, digest, c.signers); principal != "" || err != nil {
+				t.Errorf("%s: Principal gives %q, %v; want no identity and no error", name, principal, err)
 			}
 		}
 	})
