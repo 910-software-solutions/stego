@@ -2094,6 +2094,7 @@ func TestMigrateJobLockIndex(t *testing.T) {
 func TestMain(m *testing.M) {
 	code := pgtest.Main(m)
 	stopSpiceDB()
+	stopGuardSpiceDB()
 	os.Exit(code)
 }
 
