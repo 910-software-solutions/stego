@@ -352,6 +352,12 @@ match. POST without a form still uses `X-CSRF-Token` and returns 204 after local
 session removal and token revocation. Failed revocation returns an error; the
 local session stays removed.
 
+A client that is slow takes no place of the other users before it has a
+session. The body of a POST to `/auth/logout` is at most 4 KB and must come in
+5 seconds; without it, the request gets 400. An embedded asset or document
+gives its place back before its bytes go out. An ingress in front of the
+service must still limit the connections of each address.
+
 Set `logout_scope: identity_provider` to send a confirmed browser form to the
 identity provider's discovered logout endpoint after local sign-out. The default
 is `console`. Provider sign-out requires a separate HTTPS cookie host and an
