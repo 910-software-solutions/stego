@@ -14,7 +14,7 @@ import (
 )
 
 func TestVersionOutcome(t *testing.T) {
-	t.Run("ST-SUP-RP33-LC02-T02 A change with no version is 428 and one with another version 412, over gRPC INVALID_ARGUMENT and ABORTED", func(t *testing.T) {
+	t.Run("ST-SUP-RP35-LC02-T02 A change with no version is 428 and one with another version 412, over gRPC INVALID_ARGUMENT and ABORTED", func(t *testing.T) {
 		for _, c := range []struct {
 			err  error
 			want Outcome

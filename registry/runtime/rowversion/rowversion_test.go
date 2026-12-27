@@ -8,7 +8,7 @@ import (
 )
 
 func TestMatch(t *testing.T) {
-	t.Run("ST-SUP-RP33-LC01-T01 A change passes only when it names the version of the row", func(t *testing.T) {
+	t.Run("ST-SUP-RP35-LC01-T01 A change passes only when it names the version of the row", func(t *testing.T) {
 		for _, c := range []struct {
 			values []string
 			want   error
@@ -31,7 +31,7 @@ func TestMatch(t *testing.T) {
 			t.Errorf("the tag of a file: %v", err)
 		}
 	})
-	t.Run("ST-SUP-RP33-LC02-T01 The tag of an answer is the one that the next change names, and each refusal has its status and code", func(t *testing.T) {
+	t.Run("ST-SUP-RP35-LC02-T01 The tag of an answer is the one that the next change names, and each refusal has its status and code", func(t *testing.T) {
 		h := http.Header{}
 		SetTag(h, 41)
 		if h.Get("ETag") != `"41"` || Of(h.Values(TagHeader)).Check(41) != nil {

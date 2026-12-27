@@ -235,7 +235,7 @@ func (f *fillFault) log() {
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
 // field it names (ST-SUP-Q118); a change that names no version of its row is 428
-// row.version_required, and one that names another version 412 row.version_changed (ST-SUP-RP33-LC02); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// row.version_required, and one that names another version 412 row.version_changed (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -263,7 +263,7 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotFound, Audit: audit.OutcomeFailed}
 	}
 	if status, code, ok := rowversion.Status(err); ok && !unavailableNow(err) {
-		// A change that names no version of its row, or another one than the stored row has (ST-SUP-RP33-LC01).
+		// A change that names no version of its row, or another one than the stored row has (ST-SUP-RP35-LC01).
 		return Outcome{Status: status, Code: code, Audit: audit.OutcomeFailed}
 	}
 	var invalid *invalidError
