@@ -206,12 +206,49 @@ const fileDocument = `{"openapi": "3.0.3", "info": {"title": "Records", "version
   "post": {"operationId": "addScans", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}, "multipart/form-data": {"schema": {"type": "object", "properties": {"request": {"type": "object"}}, "additionalProperties": {"type": "string", "format": "binary", "maxLength": 1048576}}}}}, "responses": {"201": {"description": "Added"}}}},
 "/api/records/v1/records": {"get": {"operationId": "listRecords", "responses": {"200": {"description": "Rows"}}}}}}`
 
+// resumeDocument is the same for a service with object storage, whose uploads can continue.
+const resumeDocument = `{"openapi": "3.0.3", "info": {"title": "Clips", "version": "1"}, "paths": {
+"/api/records/v1/clips/{id}/sound": {
+  "get": {"operationId": "downloadSound", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "Range", "in": "header", "schema": {"type": "string"}}], "responses": {"200": {"description": "Bytes", "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}, "206": {"description": "A part", "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}}},
+  "put": {"operationId": "uploadSound", "x-stego-upload": true, "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "Upload-Complete", "in": "header", "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}, "responses": {"201": {"description": "Stored"}}}},
+"/api/records/v1/clips/{id}/sound/uploads/{upload}": {
+  "head": {"operationId": "showSoundUpload", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "upload", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"204": {"description": "There"}}},
+  "patch": {"operationId": "continueSoundUpload", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "upload", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/partial-upload": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}, "responses": {"204": {"description": "Stored"}}},
+  "delete": {"operationId": "cancelSoundUpload", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "upload", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"204": {"description": "Gone"}}}}}}`
+
 // TestGeneratedFiles runs the tests of testdata/files in the generated module of a declaration with file_documents.
 func TestGeneratedFiles(t *testing.T) {
 	ctx := fixture()
-	ctx.ComponentConfig["file_documents"] = []any{"api/records.json"}
+	ctx.ComponentConfig["file_documents"] = []any{"api/records.json", "api/clips.json"}
 	ctx.Inputs["api/records.json"] = []byte(fileDocument)
-	testGeneratedRuntime(t, new(Generator), ctx, false, "^TestFiles$")
+	ctx.Inputs["api/clips.json"] = []byte(resumeDocument)
+	testGeneratedRuntime(t, new(Generator), ctx, false, "^Test(Files|Uploads)$")
+}
+
+func TestNoUploads(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC66-T04 A backend whose documents have no upload that can continue holds no code for one", func(t *testing.T) {
+		held := func(document string) (n int) {
+			ctx := fixture()
+			ctx.ComponentConfig["file_documents"] = []any{"api.json"}
+			ctx.Inputs["api.json"] = []byte(document)
+			files, _, err := new(Generator).Generate(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				for _, word := range []string{"Upload-", "Content-Range", "Accept-Ranges", "uploads/"} {
+					n += bytes.Count(file.Bytes(), []byte(word))
+				}
+			}
+			return n
+		}
+		if n := held(fileDocument); n != 0 {
+			t.Errorf("the backend holds %d parts of the uploads that can continue", n)
+		}
+		if held(resumeDocument) == 0 {
+			t.Error("the backend of a document with an upload that can continue holds none of it")
+		}
+	})
 }
 
 func TestFileDocuments(t *testing.T) {

@@ -69,6 +69,7 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
 {"record_id":"ST-GEN-QRY04-H","file":"internal/compiler/old_copies.go"}
 {"record_id":"ST-GL04","file":"internal/openapicontract/file.go"}
+{"record_id":"ST-GL04","file":"internal/openapicontract/resume.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
@@ -101,6 +102,7 @@
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}
+{"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/resume.test.mjs"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/runtime.test.mjs"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session-usage.mts"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session.test.mjs"}

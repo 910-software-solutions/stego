@@ -213,7 +213,7 @@ func revocationPending(w http.ResponseWriter,state string){
 // forwardedResponseHeaders is the allow list of the API response headers that the proxy returns to the browser,
 // beside a checked Location: the headers of content and cache, and the response headers of the STEGO API contract.
 // Authz-Revocation-Location is returned only in the form of revocationLocation.
-var forwardedResponseHeaders=[...]string{"Content-Type","ETag","Retry-After","Idempotent-Replayed","Authz-Revocation","Preference-Applied"}
+var forwardedResponseHeaders=[...]string{"Content-Type","ETag","Retry-After","Idempotent-Replayed","Authz-Revocation","Preference-Applied"{{if .Uploads}},"Upload-Complete","Upload-Offset","Upload-Length","Upload-Limit"{{end}}}
 // proxy checks the session and the CSRF value of a request and sends it to its API.{{if .Files}} file is the declared route with a
 // file that it goes to, or nil, and free gives the permit of the request back before the transfer of the file.{{end}}
 func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *fileRoute,free func(){{end}}){

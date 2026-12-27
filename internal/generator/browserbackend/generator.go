@@ -535,8 +535,8 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	fileRoutes, _ := json.Marshal(routes)
 	data := struct {
 		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage, Runtime, FileRoutes string
-		LocalApplication, EmbeddedAssets, Files                                                                bool
-	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), path.Dir(gen.TracingRuntimePackage), string(fileRoutes), g.LocalApplicationPort != 0, len(s.Assets) != 0, len(routes) != 0}
+		LocalApplication, EmbeddedAssets, Files, Uploads                                                       bool
+	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), path.Dir(gen.TracingRuntimePackage), string(fileRoutes), g.LocalApplicationPort != 0, len(s.Assets) != 0, len(routes) != 0, slices.ContainsFunc(routes, func(r openapicontract.FileRoute) bool { return r.Uploads != "" })}
 	schemaSQL, err := sources.ReadFile("schema.sql.tmpl")
 	if err != nil {
 		return nil, nil, err

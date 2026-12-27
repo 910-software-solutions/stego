@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/gosdk"
+	"github.com/910-software-solutions/stego/internal/generator/typescriptsdk"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
 
@@ -165,6 +168,7 @@ func TestNoFilesOutside(t *testing.T) {
 		t.Skip("generates two services")
 	}
 	t.Parallel()
+	var document []byte
 	t.Run("ST-SUP-RP31-LC04-T21 A service with files that declares no object storage and no scan gets no setting, need, route, job or client of them", func(t *testing.T) {
 		// The words of the generated code, the API document and the deployment that only the two switches bring.
 		words := []string{"files/objectstore", "files/clamav", "STEGO_FILES_STORE_", "STEGO_FILES_FORMER_", "STEGO_FILES_HOME", "STEGO_FILES_CLAMAV_ADDRESS", "files-store",
@@ -174,10 +178,43 @@ func TestNoFilesOutside(t *testing.T) {
 			t.Errorf("a service with neither holds %v", found)
 		}
 		// The same search finds each word in the service with both, so it proves something.
-		with := filesHeld(t, newFilesOutsideProject(t), words)
+		outside := newFilesOutsideProject(t)
+		with := filesHeld(t, outside, words)
 		for _, word := range words {
 			if with[word] == "" {
 				t.Errorf("the service with both does not hold %s", word)
+			}
+		}
+		document = []byte(outside.read("out/internal/api/openapi.json"))
+	})
+	t.Run("ST-SUP-RC06-OC16-T01 The clients of a service with object storage come from its own document, with one upload and one download for each file", func(t *testing.T) {
+		if document == nil {
+			t.Fatal("the service with object storage has no document")
+		}
+		ctx := gen.Context{ModuleName: "example.com/client", OutputNamespace: "sdk", ComponentConfig: map[string]any{"document": "api.json"}, Inputs: map[string][]byte{"api.json": document}}
+		for name, client := range map[string]interface {
+			Generate(gen.Context) ([]gen.File, *gen.Wiring, error)
+		}{"Go": new(gosdk.Generator), "browser": new(typescriptsdk.Generator)} {
+			files, _, err := client.Generate(ctx)
+			if err != nil {
+				t.Errorf("the %s client: %v", name, err)
+				continue
+			}
+			var text strings.Builder
+			for _, file := range files {
+				if !strings.HasSuffix(file.Path, "/wire/api.go") {
+					text.Write(file.Bytes())
+				}
+			}
+			for _, word := range []string{"uploadClipsSound", "downloadClipsSound"} {
+				if !strings.Contains(strings.ToLower(text.String()), strings.ToLower(word)) {
+					t.Errorf("the %s client has no %s", name, word)
+				}
+			}
+			for _, word := range []string{"checkClipsSoundUpload", "continueClipsSoundUpload", "cancelClipsSoundUpload"} {
+				if strings.Contains(strings.ToLower(text.String()), strings.ToLower(word)) {
+					t.Errorf("the %s client has %s", name, word)
+				}
 			}
 		}
 	})

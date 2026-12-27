@@ -114,6 +114,9 @@ piece and stores nothing.
 - A download reaches the browser only as an attachment, never as a page of the
   console. The backend answers 502 for an answer of the API that is not an
   attachment of a declared type.
+- For a service with object storage, the backend also passes the start, the parts,
+  the state and the end of an upload that continues, and a part of a download
+  (ST-SUP-RC02-OC66). Each part has the same checks as an upload.
 - Each document must hold a route with a file under `api_prefix` or a prefix of
   `apis`. A local application cannot declare `file_documents`.
 
