@@ -906,6 +906,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC58-T01 A read by an ID that is not a UUID and a list with refused parameters put no request value into a log, a metric, a probe or the answer",
 	"ST-SUP-RC20-OC37-T12 An optional field that is NULL is absent from the answer, and an empty or false value is answered",
 	"ST-SUP-RC20-OC06-T03 A create, its replay, a read, a list, an update and a patch answer an int64 above 2^53 and the int64 bounds exactly",
+	"ST-SUP-RC28-OC01-T05 An erasure changes the source row only, and leaves every audit row and the chain as they were",
 	"ST-SUP-RC28-OC01-T06 A secret jsonb field reaches neither the audit rows, the answer nor the stored response",
 	"ST-SUP-RC28-OC01-T07 A pii jsonb field is the redaction marker in the before, the after and the patch",
 	"ST-SUP-RC20-OC24-T05 A scoped collection on the runtime data path checks each row against the parent of the path",

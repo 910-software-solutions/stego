@@ -518,7 +518,9 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	az, err := authz.New(authz.Config{Provider: e.decision, DB: pool, Schema: "authz", Outbox: queue})
 	must(t, err)
 
-	settings := audit.Settings{Level: audit.LevelChange}
+	// audit.pii is keep, the setting that could let a personal value through: an audit row redacts it with keep too
+	// (ST-SUP-RC28-OC01).
+	settings := audit.Settings{Level: audit.LevelChange, PII: audit.PIIKeep}
 	probes := probe.NewRecorder(nil)
 	e.probes = probes
 	// A throwaway key ring of the secret fields of Customer, in memory only (ST-SUP-RP16-LC02).
@@ -2741,6 +2743,57 @@ func TestCrud(t *testing.T) {
 			}
 		}
 		answered("the read after the refused patches", e.send(a, http.MethodGet, "/api/v1/meetings/"+id, "", ""), map[string]string{"starts_at": "2026-12-02T14:00:00Z", "ends_at": "2026-12-02T15:00:00Z"})
+	})
+
+	t.Run("ST-SUP-RC28-OC01-T05 An erasure changes the source row only, and leaves every audit row and the chain as they were", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		name := "Eve-" + uuid.NewString()
+		id := e.create(a, "customers", "customer", `{"name":"`+name+`","api_token":"tok","plan":"free"}`)
+		put := func(name, plan string) {
+			t.Helper()
+			if r := e.send(a, http.MethodPut, "/api/v1/customers/"+id, "", `{"name":"`+name+`","api_token":"tok","plan":"`+plan+`"}`); r.status != http.StatusOK {
+				t.Fatalf("the update answered %d %s, want 200", r.status, r.body)
+			}
+		}
+		put(name+"-b", "free")
+		put(name+"-c", "pro")
+		// The copy holds the system column xmin too, which each UPDATE of a row changes.
+		rows := func(last int) string {
+			t.Helper()
+			var all string
+			must(t, e.admin.QueryRowContext(e.ctx, `SELECT coalesce(string_agg(xmin::text || ' ' || row_to_json(a)::text, E'\n' ORDER BY seq), '') FROM audit_event a WHERE tenant_id = $1 AND seq <= $2`, a.tenant.ID(), last).Scan(&all))
+			return all
+		}
+		last := e.count(`SELECT max(seq) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		copied := rows(last)
+		if n := strings.Count(copied, `"action":"update"`) + strings.Count(copied, `"action":"create"`); n != 3 || strings.Contains(copied, name) {
+			t.Fatalf("%d audit rows of the three changes, or one that holds the name:\n%s", n, copied)
+		}
+		put("", "pro")
+		if n := e.count(`SELECT count(*) FROM customers WHERE id = $1::uuid AND name = ''`, id); n != 1 {
+			t.Errorf("%d rows with an empty name, want 1", n)
+		}
+		put(name+"-d", "pro")
+		if r := e.send(a, http.MethodDelete, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNoContent {
+			t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE id = $1::uuid`, id); n != 0 {
+			t.Errorf("%d source rows after the delete, want 0", n)
+		}
+		if after := rows(last); after != copied {
+			t.Errorf("the erasure changed an audit row:\n%s\nwant\n%s", after, copied)
+		}
+		now := e.count(`SELECT max(seq) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		if all := rows(now); now < last+3 || strings.Contains(all, name) {
+			t.Errorf("%d audit rows, want at least %d and none that holds the name:\n%s", now, last+3, all)
+		}
+		tx, err := tenant.Begin(e.ctx, e.runtime, a.tenant, &sql.TxOptions{ReadOnly: true})
+		must(t, err)
+		defer func() { _ = tx.Rollback() }()
+		if broken, err := audit.Verify(e.ctx, tx, a.tenant, nil); err != nil || len(broken) != 0 {
+			t.Errorf("the verifier gave %v and %v, want no broken row", broken, err)
+		}
 	})
 
 	t.Run("ST-SUP-RC28-OC01-T06 A secret jsonb field reaches neither the audit rows, the answer nor the stored response", func(t *testing.T) {
