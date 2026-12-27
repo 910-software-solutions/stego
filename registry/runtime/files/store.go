@@ -600,14 +600,12 @@ func DeleteOf(ctx context.Context, tx Tx, tenant, entityID string, rows []string
 	return remove(ctx, tx, `entity_id = $3 AND row_id = ANY($2::text[]) AND state <> 'staged'`, tenant, rows, entityID)
 }
 
-// objectsOf gives the SQL expression of the objects that the records of the relation name, those of a move or an upload
-// that did not end too, as a JSON list of Object, or NULL.
-func objectsOf(relation string) string {
-	return `(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', o.object)) FROM (
-		SELECT store, object FROM ` + relation + ` UNION SELECT next_store, next_object FROM ` + relation + `
-		UNION SELECT store, pg_catalog.unnest(parts) FROM ` + relation + ` UNION SELECT next_store, pg_catalog.unnest(next_parts) FROM ` + relation + `) AS o
+// goneObjects is the SQL expression of the objects that the records of the relation gone of the statement name, those of
+// a move or an upload that did not end too, as a JSON list of Object, or NULL.
+const goneObjects = `(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', o.object)) FROM (
+		SELECT store, object FROM gone UNION SELECT next_store, next_object FROM gone
+		UNION SELECT store, pg_catalog.unnest(parts) FROM gone UNION SELECT next_store, pg_catalog.unnest(next_parts) FROM gone) AS o
 	WHERE o.store <> 'database' AND o.object IS NOT NULL)`
-}
 
 func remove(ctx context.Context, tx Tx, which string, args ...any) (Removed, error) {
 	var out Removed
@@ -615,7 +613,7 @@ func remove(ctx context.Context, tx Tx, which string, args ...any) (Removed, err
 	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object, parts, next_parts),
 pieces AS (DELETE FROM stego_files.chunks AS c USING gone WHERE c.tenant_id = $1 AND c.file_id = gone.id)
 SELECT (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint FROM gone),
-	`+objectsOf("gone"), args...).Scan(&out.Bytes, &outside)
+	`+goneObjects, args...).Scan(&out.Bytes, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &out.Outside)
 	}
