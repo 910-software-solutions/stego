@@ -931,6 +931,9 @@ The rules of the declaration, which `stego validate` checks:
   would have no parent to decide on.
 - A child entity has no `resource_type`, `permissions`, `relationships` or
   `context_fields`.
+- A command that writes a child entity names the entity of each required
+  reference to a parent in its `writes` or its `reads`, because the fill gives
+  the loaded parent to each write and each locked read.
 - Only a command writes or reads a child entity. A collection, a query and a
   worker that names one is refused, because none of them decides each row on
   its parent. A collection with a create, an update, a patch or an upsert is
