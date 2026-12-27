@@ -68,12 +68,14 @@ func TestFactoryConditionalPatch(t *testing.T) {
 		if app := factoryApp(t, ctx, serviceDocument); strings.Contains(app, "ConditionalPatch") {
 			t.Errorf("a patch with no If-Match states a conditional patch:\n%s", app)
 		}
-		conditional := strings.Replace(serviceDocument, `"patch": {"operationId": "patchNotes", "parameters": [`, `"patch": {"operationId": "patchNotes", "parameters": [{"name": "If-Match", "in": "header", "schema": {"type": "string"}}, `, 1)
+		conditional := strings.Replace(serviceDocument, `"patch": {"operationId": "patchNotes", "parameters": [`, `"patch": {"operationId": "patchNotes", "parameters": [{"name": "If-Match", "in": "header", "required": true, "schema": {"type": "string"}, "x-stego-row-version": true}, `, 1)
 		if conditional == serviceDocument {
 			t.Fatal("the document did not change")
 		}
 		if app := factoryApp(t, ctx, conditional); !strings.Contains(app, "IdempotentWrites: false, ConditionalPatch: true,") {
 			t.Errorf("a patch with If-Match does not state a conditional patch:\n%s", app)
+		} else if !strings.Contains(app, `Name: []string{"patch-notes"}, Method: "PATCH", Path: "/api/notes/v1/notes/{id}", ID: true, Query: false, IdempotentWrites: false, Confirm: false, RowVersion: true, RowRead: true,`) {
+			t.Errorf("the command of a patch with If-Match does not read the row for its version:\n%s", app)
 		}
 	})
 }

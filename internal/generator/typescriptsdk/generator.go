@@ -67,11 +67,17 @@ type parameter struct {
 	Schema   schema `json:"schema"`
 	// Header is the HTTP name of a header parameter, whose input name is Name (ST-SUP-RC24-OC15).
 	Header string `json:"header,omitempty"`
+	// Row tells that the parameter takes the row that the change was made on, whose version goes into Header
+	// (ST-SUP-RC24-OC21).
+	Row bool `json:"row,omitempty"`
 }
 
 // forwardedHeaders are the header parameters that the client takes: the request headers that the API proxy of the
 // browser backend forwards (ST-SUP-RC02-OC07), by their canonical HTTP name, with the input name of each
 // (ST-SUP-RC24-OC15).
+// rowParameter is the input of an operation that takes the row that the change was made on.
+const rowParameter = "read"
+
 var forwardedHeaders = map[string]string{
 	"Idempotency-Key":        "idempotencyKey",
 	"If-Match":               "ifMatch",
@@ -228,7 +234,12 @@ func compile(ctx gen.Context) (compiled, error) {
 					if typ != "string" {
 						return c, fmt.Errorf("SDK header parameters must be strings")
 					}
-					params["header:"+header] = parameter{Name: forwardedHeaders[header], In: "header", Required: p.Required, Schema: s, Header: header}
+					row := p.Extensions[openapicontract.RowVersionMark] == true
+					name := forwardedHeaders[header]
+					if row {
+						name = rowParameter
+					}
+					params["header:"+header] = parameter{Name: name, In: "header", Required: p.Required, Schema: s, Header: header, Row: row}
 					continue
 				}
 				params[p.In+":"+p.Name] = parameter{Name: p.Name, In: p.In, Required: p.Required, Schema: s}
@@ -573,7 +584,7 @@ func declare(c compiled) (string, error) {
 	for _, name := range keys(c.Models) {
 		fmt.Fprintf(&out, "%s: %s;\n", quoted(name), ts(c.Models[name], "response", c.Models))
 	}
-	out.WriteString("}\nexport interface RequestOptions { signal?: AbortSignal; traceparent?: string }\nexport interface Result<T> { readonly status: number; readonly body: T; readonly etag: string | null; readonly authzRevocation: string | null; readonly authzRevocationLocation: string | null; readonly preferenceApplied: string | null; readonly idempotentReplayed: boolean }\nexport interface Session { authenticated: boolean; roles: string[]; user?: { [key: string]: string }; expires_at?: number }\nexport class SDKError extends Error { constructor(code: string, status?: number, apiCode?: string, retryAfter?: string); readonly code: string; readonly status: number; readonly apiCode: string | undefined; readonly retryAfter: number | undefined }\nexport interface Client {\nlogin(): void;\nsession(options?: RequestOptions): Promise<Session>;\nlogout(options?: RequestOptions): Promise<void>;\n")
+	out.WriteString("}\n/** The row that a change was made on, as a read, a list or a write gave it: the client sends its version. */\nexport interface RowVersion { readonly version: number }\nexport interface RequestOptions { signal?: AbortSignal; traceparent?: string }\nexport interface Result<T> { readonly status: number; readonly body: T; readonly etag: string | null; readonly authzRevocation: string | null; readonly authzRevocationLocation: string | null; readonly preferenceApplied: string | null; readonly idempotentReplayed: boolean }\nexport interface Session { authenticated: boolean; roles: string[]; user?: { [key: string]: string }; expires_at?: number }\nexport class SDKError extends Error { constructor(code: string, status?: number, apiCode?: string, retryAfter?: string); readonly code: string; readonly status: number; readonly apiCode: string | undefined; readonly retryAfter: number | undefined; /** The row changed since the version that the change was made on: read it again, make the change on it, and send it again. */ readonly versionChanged: boolean }\nexport interface Client {\nlogin(): void;\nsession(options?: RequestOptions): Promise<Session>;\nlogout(options?: RequestOptions): Promise<void>;\n")
 	for _, name := range keys(c.Operations) {
 		o := c.Operations[name]
 		fields := []string{}
@@ -584,7 +595,11 @@ func declare(c compiled) (string, error) {
 				optional = ""
 				required = true
 			}
-			fields = append(fields, quoted(p.Name)+optional+": "+ts(p.Schema, "request", c.Models))
+			kind := ts(p.Schema, "request", c.Models)
+			if p.Row {
+				kind = "RowVersion"
+			}
+			fields = append(fields, quoted(p.Name)+optional+": "+kind)
 		}
 		if o.Body != nil {
 			optional := "?"

@@ -314,7 +314,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 					passed[event.Test] = true
 				}
 			}
-			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"} {
+			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestHTTPSAndStatus/ST-SUP-RC06-OC17-T01_IfMatch_gives_the_If-Match_of_the_row_that_was_read,_and_VersionChanged_tells_the_answer_of_a_row_that_changed_since", "TestNullableExchange"} {
 				if !passed[name] {
 					t.Fatal("missing generated SDK test result:", name)
 				}
@@ -393,6 +393,10 @@ func TestHTTPSAndStatus(t *testing.T){
   again,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-unavailable"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
   if err!=nil||again.StatusCode()!=503{t.Fatal("the client lost the 503",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-unavailable"{t.Fatalf("the client sent %q for an answer 503, want one request with the caller's key and no retry of its own",sent)}
+ })
+ t.Run("ST-SUP-RC06-OC17-T01 IfMatch gives the If-Match of the row that was read, and VersionChanged tells the answer of a row that changed since",func(t *testing.T){
+  if got:=IfMatch(7);got!="\"7\""{t.Fatal("the tag of version 7 is",got)}
+  if !VersionChanged(412)||VersionChanged(409)||VersionChanged(428)||VersionChanged(200){t.Fatal("VersionChanged tells another answer than 412")}
  })
  t.Run("ST-SUP-RC06-OC11-T01 RevocationPending tells the answer 503 revocation_pending and its retry time from another 503",func(t *testing.T){
   got,err:=client.GetWidgetWithResponse(context.Background(),"pending");if err!=nil||got.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}

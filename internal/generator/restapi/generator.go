@@ -2338,7 +2338,7 @@ func versionHeaders(method string, item bool, op openAPIOperation) openAPIOperat
 	if !item {
 		description += " Leave it out for a row that is not there yet; a row that has the key needs it."
 	}
-	op.Parameters = append(op.Parameters, openAPIParam{Name: ifMatchHeader, In: "header", Required: item, Description: description, Schema: openAPISchema{Type: "string"}})
+	op.Parameters = append(op.Parameters, openAPIParam{Name: ifMatchHeader, In: "header", Required: item, Description: description, Schema: openAPISchema{Type: "string"}, RowVersion: true})
 	op.Responses["412"] = openAPIResponse{Description: "Precondition failed, with the problem code row.version_changed: the row has changed since the version that " + ifMatchHeader + " names, or does not exist. Nothing changed; read the row again and make the change on it"}
 	op.Responses["428"] = openAPIResponse{Description: "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the " + etagHeader + " of the last read in " + ifMatchHeader}
 	return op
@@ -2423,6 +2423,8 @@ type openAPIParam struct {
 	Required    bool          `json:"required"`
 	Description string        `json:"description,omitempty"`
 	Schema      openAPISchema `json:"schema"`
+	// RowVersion marks the If-Match of a change of a stored row (openapicontract.RowVersionMark).
+	RowVersion bool `json:"x-stego-row-version,omitempty"`
 }
 
 type openAPIRequestBody struct {

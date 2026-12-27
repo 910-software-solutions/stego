@@ -47,7 +47,7 @@ type applyFixture struct {
 	// lag hides a created row from the list until a list request names its revocation in Authz-Revocation-After, as
 	// a list hides a row until its owner relationship is written; each write then answers Authz-Revocation-Location.
 	// unique answers 409 to a create of a name that a row has. hide hides a created row from that many lists.
-	// conditional gives each row a generation, and a patch needs If-Match with it.
+	// conditional gives each row a version, and a patch needs If-Match with it.
 	lag, unique, conditional bool
 	hide                     int
 	revocations              map[string]string
@@ -199,7 +199,7 @@ func applySetup(t *testing.T) *applyFixture {
 		path, id := r.URL.Path, ""
 		if f.conditional && r.Method == "PATCH" {
 			f.ifMatch = append(f.ifMatch, r.Header.Get("If-Match"))
-			if stored, ok := f.rows[r.URL.Path]; ok && r.Header.Get("If-Match") != fmt.Sprintf("%q", fmt.Sprint(stored["generation"])) {
+			if stored, ok := f.rows[r.URL.Path]; ok && r.Header.Get("If-Match") != fmt.Sprintf("%q", fmt.Sprint(stored["version"])) {
 				w.WriteHeader(412)
 				return
 			}
@@ -219,11 +219,11 @@ func applySetup(t *testing.T) *applyFixture {
 		}
 		body["id"] = id
 		if f.conditional {
-			generation := 1
+			version := 1
 			if stored, ok := f.rows[path]; ok {
-				generation = stored["generation"].(int) + 1
+				version = stored["version"].(int) + 1
 			}
-			body["generation"] = generation
+			body["version"] = version
 		}
 		f.rows[path] = body
 		if f.lag || f.unique {
@@ -791,7 +791,7 @@ func TestApplyCreateConflict(t *testing.T) {
 }
 
 func TestApplyConditionalPatch(t *testing.T) {
-	t.Run("ST-SUP-RC04-OC38-T02 A conditional patch sends If-Match with the generation that apply read, fails on 412, and is refused before any write with no generation", func(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC38-T02 A conditional patch sends If-Match with the version that apply read, fails on 412, and is refused before any write with no version", func(t *testing.T) {
 		f := applySetup(t)
 		f.conditional = true
 		app := applyDefinition()
@@ -802,16 +802,16 @@ func TestApplyConditionalPatch(t *testing.T) {
 			t.Fatal("apply creation", results, err)
 		}
 		if results, _, err := runApplyTest(t, app, "apply", "-f", second, "-o", "json"); err != nil || results[0].Status != "configured" || len(f.ifMatch) != 1 || f.ifMatch[0] != `"1"` {
-			t.Fatal("the patch did not send If-Match with the read generation", results, err, f.ifMatch)
+			t.Fatal("the patch did not send If-Match with the read version", results, err, f.ifMatch)
 		}
-		// Another writer changes the resource after the lookup read it: the stored generation is no longer the one read.
+		// Another writer changes the resource after the lookup read it: the stored version is no longer the one read.
 		stale := applyFile(t, filepath.Join(f.directory, "stale.yaml"), manifest("Record", "first", `{"count": 3}`))
 		f.mu.Lock()
 		// The list answers an empty first page, then the page with the resource.
 		pages := 0
 		f.afterList = func() {
 			if pages++; pages == 2 {
-				f.rows["/records/id-1"]["generation"] = 5
+				f.rows["/records/id-1"]["version"] = 5
 			}
 		}
 		f.mu.Unlock()
@@ -822,10 +822,10 @@ func TestApplyConditionalPatch(t *testing.T) {
 		writes := f.writes
 		f.mu.Lock()
 		f.afterList = nil
-		delete(f.rows["/records/id-1"], "generation")
+		delete(f.rows["/records/id-1"], "version")
 		f.mu.Unlock()
-		if _, _, err := runApplyTest(t, app, "apply", "-f", stale, "-o", "json"); err == nil || !strings.Contains(err.Error(), "does not return the generation") || f.writes != writes {
-			t.Fatal("a resource with no generation was not refused before any write", err)
+		if _, _, err := runApplyTest(t, app, "apply", "-f", stale, "-o", "json"); err == nil || !strings.Contains(err.Error(), "does not return the version") || f.writes != writes {
+			t.Fatal("a resource with no version was not refused before any write", err)
 		}
 	})
 }

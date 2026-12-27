@@ -24,6 +24,15 @@ import (
 // one wait). The request did not run, so the answer is not final.
 const RevocationPendingCode = "revocation_pending"
 
+// IfMatch gives the If-Match of a change of the row that was read at version, the field Version of each row that a read,
+// a list or a write gives. A change that was made on an older version is refused with 412 (VersionChanged): read the
+// row again, make the change on what you read, and send it with that version.
+func IfMatch(version int64) string { return strconv.Quote(strconv.FormatInt(version, 10)) }
+
+// VersionChanged tells whether the answer of status refuses a change because the row changed since the version that
+// the change names. Nothing changed.
+func VersionChanged(status int) bool { return status == http.StatusPreconditionFailed }
+
 // RevocationPending tells whether the answer of status, header and body is the answer 503 revocation_pending, and
 // gives the time after which to send the request again: Retry-After, 1 second. A 404 or an empty list in its place
 // would not be final, so a caller sends the request again after that time.
