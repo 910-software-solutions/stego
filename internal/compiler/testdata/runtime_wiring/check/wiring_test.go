@@ -299,6 +299,9 @@ func run(binary string, env []string, args ...string) runResult {
 	return runResult{err: err, output: string(output)}
 }
 
+// runBinary is the release that the next start of a process runs; the check of a rename changes it.
+var runBinary = os.Getenv("STEGO_WIRING_BINARY")
+
 // start prepares the database and runs the binary: the migration job with TLS that does not verify the server, on
 // a database that holds a foreign table, and twice on its own database; the service with TLS that does not verify
 // the server, and then the service with verified TLS, until it answers. It then runs the migration job of the next
@@ -435,7 +438,7 @@ func start(t *testing.T) *service {
 	var stop func()
 	start := func(t *testing.T, args ...string) {
 		t.Helper()
-		process := exec.Command(binary, args...)
+		process := exec.Command(runBinary, args...)
 		process.Env = append(append(os.Environ(), serviceEnv("verify-full")...), noTestMode)
 		process.Stdout, process.Stderr = s.log, s.log
 		must(t, process.Start())

@@ -61,6 +61,7 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 		for _, ended := range EndedVersions(source.Service, time.Now()) {
 			result.Warnings = append(result.Warnings, ValidationError{Category: "service", Rule: "api-version-ended", Path: "earlier_versions", Message: ended})
 		}
+		declaration.NoteRenamed(source.Service, result.Warnings)
 	}
 	return result, err
 }
@@ -129,8 +130,19 @@ func aliasNotices(reg *registry.Registry, service *types.ServiceDeclaration, war
 	return warnings
 }
 
-// validateSource is the common semantic gate for validate, plan, and apply.
+// validateSource is the common semantic gate for validate, plan, and apply. A fault that names a renamed entity or
+// field by its ID names it by its name too (ST-DECL-INV125).
 func validateSource(input ReconcilerInput, source *compilationSource) (*ValidationResult, error) {
+	result, err := checkSource(input, source)
+	if result != nil {
+		declaration.NoteRenamed(source.Service, result.Errors)
+		declaration.NoteRenamed(source.Service, result.Warnings)
+	}
+	return result, err
+}
+
+// checkSource runs the checks of validateSource.
+func checkSource(input ReconcilerInput, source *compilationSource) (*ValidationResult, error) {
 	result := &ValidationResult{}
 	if err := validateBuildTarget(input.ModuleName, input.GoVersion); err != nil {
 		result.Errors = append(result.Errors, ValidationError{Category: "target", Rule: "build-target", Path: "build target", Found: input.ModuleName + " go" + input.GoVersion, Message: err.Error()})

@@ -56,10 +56,10 @@ func TestAPIVersions(t *testing.T) {
 	}
 	t.Run("ST-DECL-INV129-T One binary serves both versions, and each shows its own fields and operations", func(t *testing.T) {
 		// Version 1 as before: each field, and links to version 1.
-		created := want(t, s.at(c, "POST", "/v1/todos", "V1", `{"title":"old","done":true,"note":"kept","color":"red"}`), 201)
+		created := want(t, s.at(c, "POST", "/v1/todos", "V1", `{"title":"old","done":true,"note":"kept","color":"red","label":"first"}`), 201)
 		old := created.members(t)
 		id, _ := old["id"].(string)
-		if old["done"] != true || old["note"] != "kept" || old["href"] != "/api/todo/v1/todos/"+id {
+		if old["done"] != true || old["note"] != "kept" || old["label"] != "first" || old["tag"] != "first" || old["href"] != "/api/todo/v1/todos/"+id {
 			t.Fatalf("version 1 gave %s", created)
 		}
 		if created.header.Get("Deprecation") != "@1799539200" || created.header.Get("Sunset") != "Thu, 01 Jul 2027 00:00:00 GMT" || !strings.Contains(created.header.Get("Link"), "</api/todo/v1/openapi>") {
@@ -68,7 +68,7 @@ func TestAPIVersions(t *testing.T) {
 		s.relate(c, "todo", id, "owner")
 		// Version 2 shows the same row with no done and no note.
 		read := want(t, s.at(c, "GET", "/v2/todos/"+id, "", ""), 200)
-		if m := read.members(t); m["done"] != nil || m["note"] != nil || m["title"] != "old" || m["color"] != "red" || m["href"] != "/api/todo/v2/todos/"+id {
+		if m := read.members(t); m["done"] != nil || m["note"] != nil || m["title"] != "old" || m["color"] != "red" || m["tag"] != "first" || m["label"] != nil || m["href"] != "/api/todo/v2/todos/"+id {
 			t.Fatalf("version 2 gave %s", read)
 		}
 		if read.header.Get("Deprecation") != "" || read.header.Get("Sunset") != "" {
@@ -81,6 +81,12 @@ func TestAPIVersions(t *testing.T) {
 			s.at(c, "PUT", "/v2/todos/"+id, "", `{"title":"new","done":false}`),
 			s.at(c, "PATCH", "/v2/todos/"+id, "V2c", `{"note":"x"}`),
 			s.at(c, "PATCH", "/v2/todos/"+id, "V2d", `{"color":"blue"}`),
+			s.at(c, "POST", "/v2/todos", "V2l", `{"title":"new","label":"x"}`),
+			s.at(c, "PUT", "/v2/todos/"+id, "", `{"title":"new","label":"first","tag":"first"}`),
+			s.at(c, "PATCH", "/v2/todos/"+id, "V2m", `{"label":"x"}`),
+			s.at(c, "GET", "/v2/todos?fields=label", "", ""),
+			s.at(c, "GET", "/v2/todos?orderBy=label", "", ""),
+			s.at(c, "GET", "/v2/todos?search=label%3D%27first%27", "", ""),
 			s.at(c, "GET", "/v2/todos?fields=note", "", ""),
 			s.at(c, "GET", "/v2/todos?orderBy=note", "", ""),
 			s.at(c, "GET", "/v2/todos?search=done%3Dtrue", "", ""),
@@ -102,11 +108,19 @@ func TestAPIVersions(t *testing.T) {
 		if m := want(t, s.at(c, "GET", "/v1/todos/"+id, "", ""), 200).members(t); m["title"] != "changed" || m["done"] != true || m["note"] != "kept" {
 			t.Errorf("after a PUT of version 2, version 1 shows %v", m)
 		}
+		// An old name of version 1 and the name of version 2 stand for one value.
+		want(t, s.at(c, "PATCH", "/v2/todos/"+id, "V2t", `{"tag":"second"}`), 200)
+		if m := want(t, s.at(c, "PATCH", "/v1/todos/"+id, "V1t", `{"label":"third","tag":"second"}`), 200).members(t); m["label"] != "third" || m["tag"] != "third" {
+			t.Errorf("a patch of version 1 under the old name gave %v", m)
+		}
+		if items, _ := want(t, s.at(c, "GET", "/v1/todos?search=label%3D%27third%27&orderBy=label", "", ""), 200).members(t)["items"].([]any); len(items) != 1 {
+			t.Errorf("a search of version 1 under the old name gave %v", items)
+		}
 		// A PUT of version 1 with no note clears it, as it always did.
 		if m := want(t, s.at(c, "PUT", "/v1/todos/"+id, "", `{"title":"changed","done":false}`), 200).members(t); m["note"] != nil || m["done"] != false {
 			t.Errorf("the PUT of version 1 gave %v", m)
 		}
-		want(t, s.at(c, "PATCH", "/v1/todos/"+id, "V1p", `{"note":"again","color":"green"}`), 200)
+		want(t, s.at(c, "PATCH", "/v1/todos/"+id, "V1p", `{"note":"again","color":"green","label":"last"}`), 200)
 		want(t, s.at(c, "PATCH", "/v2/todos/"+id, "V2p", `{"title":"both"}`), 200)
 		// A create of version 2 gives version 1 the default.
 		second := want(t, s.at(c, "POST", "/v2/todos", "V2e", `{"title":"new"}`), 201).members(t)
@@ -115,7 +129,7 @@ func TestAPIVersions(t *testing.T) {
 			t.Errorf("version 1 shows a row of version 2 as %v", m)
 		}
 		// The lists.
-		for version, shown := range map[string][]string{"/v1": {"color", "done", "href", "id", "kind", "note", "title"}, "/v2": {"color", "href", "id", "kind", "title"}} {
+		for version, shown := range map[string][]string{"/v1": {"color", "done", "href", "id", "kind", "label", "note", "tag", "title"}, "/v2": {"color", "href", "id", "kind", "tag", "title"}} {
 			items, _ := want(t, s.at(c, "GET", version+"/todos?search=color%3D%27green%27", "", ""), 200).members(t)["items"].([]any)
 			if len(items) != 1 {
 				t.Fatalf("the list of %s gave %v", version, items)
@@ -130,7 +144,7 @@ func TestAPIVersions(t *testing.T) {
 			}
 		}
 		// A stored answer belongs to its version and its path.
-		if again := s.at(c, "POST", "/v1/todos", "V1", `{"title":"old","done":true,"note":"kept","color":"red"}`); again.status != 201 || string(again.body) != string(created.body) || again.header.Get("Idempotent-Replayed") != "true" {
+		if again := s.at(c, "POST", "/v1/todos", "V1", `{"title":"old","done":true,"note":"kept","color":"red","label":"first"}`); again.status != 201 || string(again.body) != string(created.body) || again.header.Get("Idempotent-Replayed") != "true" {
 			t.Errorf("the replay of version 1 gave %s", again)
 		}
 		if other := s.at(c, "POST", "/v2/todos", "V1", `{"title":"old"}`); other.status != 422 && other.status != 409 {

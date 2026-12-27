@@ -699,10 +699,10 @@ func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, 
 			if !ok {
 				continue
 			}
-			from = firstName(renamed, entity.Name, from)
 			if reason := namedElsewhere(entity, field.Name, invariants, collections, false); reason != "" {
-				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet", entity.Name, field.Name, reason)
+				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet. If no release has this rename yet, keep the name %s for now. Do not drop the field instead: a drop deletes its values for good", entity.Name, field.Name, reason, from)
 			}
+			from = firstName(renamed, entity.Name, from)
 			if slices.ContainsFunc(entities[i].Fields, func(f types.Field) bool { return f.Name == from }) {
 				return nil, fmt.Errorf("the entity %s declares a field %s, which is the API name of the renamed field %s; give the new field another name", entity.Name, from, field.Name)
 			}

@@ -7,20 +7,69 @@ import (
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
-// APIMember is one name that a version of the API shows for a field. Old marks a name that a later version no longer
-// shows.
+// MajorVersion gives the major version of an API: the number of the last segment of its base path, v and a number, or
+// 1 when the base path has no such segment, and whether it has one.
+func MajorVersion(basePath string) (int, bool) {
+	if _, version, ok := types.SplitVersion(basePath); ok {
+		return version, true
+	}
+	return 1, false
+}
+
+// EarliestVersion gives the earliest major version of the API that the service serves: the one of its base path with
+// no earlier version.
+func EarliestVersion(basePath string, earlier []types.EarlierVersion) int {
+	version, _ := MajorVersion(basePath)
+	for _, v := range earlier {
+		version = min(version, v.Version)
+	}
+	return version
+}
+
+// APIMember is one name of a field in a major version of the API. Old marks a deprecated name.
 type APIMember struct {
 	Name string
 	Old  bool
 }
 
-// APIMembers gives the names that the major version of the API shows for the field: none for a field whose last
-// version is earlier (ST-DECL-INV129), else its name. The version 0 is the current one.
+// APIMembers gives the names that a major version of the API shows for a field: none for a field whose last version is
+// earlier (ST-DECL-INV129), else its present name first, the name that the author wrote, and each old name whose last
+// version is not earlier (ST-SUP-RC20-OC73). Field.Name is the permanent ID, which the API shows only as one of these.
+// With the earliest version that a service serves it gives each name that any of its versions shows.
 func APIMembers(field types.Field, version int) []APIMember {
 	if !field.ShownIn(version) {
 		return nil
 	}
-	return []APIMember{{Name: field.Name}}
+	members := []APIMember{{Name: field.WrittenName()}}
+	for _, old := range field.OldNames {
+		if old.LastVersion >= version {
+			members = append(members, APIMember{Name: old.Name, Old: true})
+		}
+	}
+	return members
+}
+
+// RenamedInAPI tells whether a version of the API shows a field under another name than its ID, or under two names.
+func RenamedInAPI(field types.Field, version int) bool {
+	members := APIMembers(field, version)
+	return len(members) > 1 || len(members) == 1 && members[0].Name != field.Name
+}
+
+// MemberLastVersions gives the last version of the API that shows each name of the field which the current version,
+// current, does not show. last is the last version of the field in the place that asks, or 0.
+func MemberLastVersions(field types.Field, last, earliest, current int) map[string]int {
+	names := map[string]int{}
+	for _, member := range APIMembers(field, earliest) {
+		if last != 0 {
+			names[member.Name] = last
+		}
+	}
+	for _, old := range field.OldNames {
+		if _, shown := names[old.Name]; old.LastVersion >= earliest && old.LastVersion < current && (!shown || old.LastVersion < last) {
+			names[old.Name] = old.LastVersion
+		}
+	}
+	return names
 }
 
 // EarlierDocument is the name of the OpenAPI document of an earlier major version, beside openapi.json of the current

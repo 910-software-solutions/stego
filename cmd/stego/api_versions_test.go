@@ -11,7 +11,7 @@ var apiVersionChecks = []string{
 }
 
 // versionedService is ST-DECL-TD02 at version 2 of its API, beside version 1. Version 1 alone has the fields done and
-// note of Todo, the delete and the patch of color.
+// note of Todo, the delete, the patch of color, and the old name label of the field tag.
 func versionedService() string {
 	edit := func(service, old, new string) string {
 		if !strings.Contains(service, old) {
@@ -21,9 +21,10 @@ func versionedService() string {
 	}
 	service := edit(td02Plain, "base_path: /api/todo/v1\n", "base_path: /api/todo/v2\nearlier_versions:\n  - {version: 1, deprecated: 2027-01-10, until: 2027-06-30}\n")
 	service = edit(service, "      - {name: done, type: bool, default: false}\n", "      - {name: done, type: bool, default: false, last_version: 1}\n"+
-		"      - {name: note, type: string, optional: true, max_length: 100, last_version: 1}\n      - {name: color, type: string, optional: true, max_length: 100}\n")
+		"      - {name: note, type: string, optional: true, max_length: 100, last_version: 1}\n      - {name: color, type: string, optional: true, max_length: 100}\n"+
+		"      - {name: tag, id: label, old_names: [{name: label, last_version: 1}], type: string, optional: true, max_length: 100}\n")
 	service = edit(service, "    operations: [create, read, update, delete, list]\n", "    operations: [create, read, update, list, patch]\n    old_operations: [{name: delete, last_version: 1}]\n"+
-		"    patchable: [title, note]\n    old_patchable: [{name: color, last_version: 1}]\n")
+		"    patchable: [title, note, tag]\n    old_patchable: [{name: color, last_version: 1}]\n")
 	return withIdempotency(onRuntimePath(service), "create, patch")
 }
 

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/format"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -131,51 +133,58 @@ func writeEarlierValidation(buf *bytes.Buffer, versions []int) {
 // versioned tells whether the service serves an earlier version of the API.
 func (w *runtimeHandlerWriter) versioned() bool { return len(w.ctx.EarlierVersions) > 0 }
 
-// hiddenPatch gives the patchable fields of the collection that the current version does not take.
-func (w *runtimeHandlerWriter) hiddenPatch() []types.Field {
-	var fields []types.Field
-	for _, f := range w.c.patchFields() {
-		if w.c.decl.PatchLastVersion(f) != 0 {
-			fields = append(fields, f)
+// hiddenNames sets the last version of each API name that the current version does not show: hidden for the fields of the
+// entity, and hiddenPatch for those that a patch takes.
+func (w *runtimeHandlerWriter) hiddenNames() {
+	w.hidden, w.hiddenPatch = map[string]int{}, map[string]int{}
+	if !w.versioned() {
+		return
+	}
+	current, _ := gen.MajorVersion(w.ctx.BasePath)
+	for _, f := range w.c.entity.Fields {
+		maps.Copy(w.hidden, gen.MemberLastVersions(f, f.LastVersion, w.version(), current))
+	}
+	if w.c.ops[types.OpPatch] {
+		for _, f := range w.c.patchFields() {
+			maps.Copy(w.hiddenPatch, gen.MemberLastVersions(f, w.c.decl.PatchLastVersion(f), w.version(), current))
 		}
 	}
-	return fields
 }
 
-// lastVersions writes the last version of each field, and of each patchable field, that the current version does not
-// have (ST-DECL-INV129).
+// lastVersions writes the last version of each name of a field, and of each patchable field, that the current version
+// does not have (ST-DECL-INV129).
 func (w *runtimeHandlerWriter) lastVersions() {
 	c := w.c
-	write := func(name, text string, fields []types.Field, last func(types.Field) int) {
-		if len(fields) == 0 {
+	write := func(name, text string, last map[string]int) {
+		if len(last) == 0 {
 			return
 		}
 		w.f("// %s%s %s\nvar %s%s = map[string]int{", c.camel, name, text, c.camel, name)
-		for _, f := range fields {
-			w.f("%q: %d, ", f.Name, last(f))
+		for _, member := range slices.Sorted(maps.Keys(last)) {
+			w.f("%q: %d, ", member, last[member])
 		}
 		w.f("}\n\n")
 	}
-	write("LastVersions", "gives the last version of the API that shows each field of "+c.entity.Name+" which the current one does not show.",
-		c.entity.HiddenFields(), func(f types.Field) int { return f.LastVersion })
-	if c.ops[types.OpPatch] {
-		write("PatchLastVersions", "gives the last version of the API whose patch takes each field that the current one does not take.",
-			w.hiddenPatch(), c.decl.PatchLastVersion)
-	}
+	write("LastVersions", "gives the last version of the API that shows each field of "+c.entity.Name+" which the current one does not show.", w.hidden)
+	write("PatchLastVersions", "gives the last version of the API whose patch takes each field that the current one does not take.", w.hiddenPatch)
 }
 
 // refuseHidden writes the refusal of each member of the body that the version of the request does not have.
-func (w *runtimeHandlerWriter) refuseHidden(fields []types.Field, name, message string) {
-	if len(fields) == 0 {
+func (w *runtimeHandlerWriter) refuseHidden(op types.Operation) {
+	last, name, message := w.hidden, "LastVersions", "the member is not a field of "+w.c.entity.Name
+	if op == types.OpPatch {
+		last, name, message = w.hiddenPatch, "PatchLastVersions", "the member is not a patchable field of "+w.c.decl.Name
+	}
+	if len(last) == 0 {
 		return
 	}
-	w.f("\tif member := hiddenMember(r.Context(), body, %s%s); member != \"\" {\n", w.c.camel, name)
+	w.f("\tif member := hiddenMember(r.Context(), %s, %s%s); member != \"\" {\n", w.sentBody(), w.c.camel, name)
 	w.f("\t\thandleError(w, r, Validation([]ValidationError{{Field: member, Message: %q}}))\n\t\treturn\n\t}\n", message)
 }
 
 // shown gives the expression of the fields of the map fields that the version of the request has.
 func (w *runtimeHandlerWriter) shown(fields string) string {
-	if len(w.c.entity.HiddenFields()) == 0 {
+	if len(w.hidden) == 0 {
 		return fields
 	}
 	return fmt.Sprintf("shownFields(r.Context(), %s, %sLastVersions)", fields, w.c.camel)

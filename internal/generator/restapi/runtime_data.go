@@ -574,6 +574,14 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	pkg := path.Base(ctx.OutputNamespace)
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"log/slog\"\n\t\"net\"\n\t\"net/http\"\n\t\"net/url\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"time\"\n\t\"unicode/utf8\"\n\n", pkg)
 	fmt.Fprintf(&b, "\t\"go.opentelemetry.io/otel/attribute\"\n\t\"go.opentelemetry.io/otel/metric\"\n\n")
+	renamed := slices.ContainsFunc(ctx.Collections, func(c types.Collection) bool {
+		return slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
+			return e.Name == c.Entity && renamedInAPI(e, gen.EarliestVersion(ctx.BasePath, ctx.EarlierVersions))
+		})
+	})
+	if renamed {
+		b.WriteString("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
+	}
 	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/authn\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
 	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/probe\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n\n")
 	fmt.Fprintf(&b, "\tdata %q\n", dataImport)
@@ -602,7 +610,11 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		fmt.Fprintf(&b, "data.%sEntity", name)
 	}
 	b.WriteString("}\n}\n\n")
-	b.WriteString(runtimeHelpers)
+	if renamed {
+		b.WriteString(renamedHelpers(runtimeHelpers))
+	} else {
+		b.WriteString(runtimeHelpers)
+	}
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
 	if hasSlots {
@@ -1350,6 +1362,8 @@ type runtimeHandlerWriter struct {
 	keys       *idempotencyHeader
 	envelope   bool
 	slotsAlias string
+	// hidden and hiddenPatch are the last versions of the names that the current version does not have (hiddenNames).
+	hidden, hiddenPatch map[string]int
 }
 
 func (w *runtimeHandlerWriter) f(format string, args ...any) { fmt.Fprintf(&w.Buffer, format, args...) }
@@ -1358,6 +1372,7 @@ func (w *runtimeHandlerWriter) f(format string, args ...any) { fmt.Fprintf(&w.Bu
 // type, and one method per declared operation that calls Run.
 func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slotsImportPath string, keys *idempotencyHeader) ([]byte, error) {
 	w := &runtimeHandlerWriter{c: c, ctx: ctx, keys: keys, envelope: ctx.Conventions.ResponseFormat == "envelope"}
+	w.hiddenNames()
 	if c.ops[types.OpUpsert] {
 		// The lookup of an upsert is a list of the upsert command over the entity of the release, with each field of
 		// the lookup as a parameter that the handler binds from the decoded body (ST-SUP-RC20-OC13,
@@ -1420,6 +1435,9 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if needUUID {
 		w.f("\t\"github.com/google/uuid\"\n\n")
 	}
+	if w.renamed() {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
+	}
 	// Each handler binds the verified identity through command.BindIdentity.
 	w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
 	if hasWrite {
@@ -1440,6 +1458,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	w.f(")\n\n")
 	w.lastVersions()
+	w.namesTable()
 	w.declarations()
 	w.f("// %sHandler serves the collection %s on the command and the query runtime (ST-SUP-RC20-OC37): each\n", c.pascal, c.decl.Name)
 	w.f("// operation calls the Run of its generated command or query, and the handler holds no store.\n")
@@ -1584,7 +1603,9 @@ func (w *runtimeHandlerWriter) declarations() {
 		for _, f := range e.Fields {
 			// An implicit field has one value in the collection, which the list filters on already.
 			if kind := searchKind(f, w.ctx.PrefixIndexed(e.Name, f.Name)); kind != "" && !implicit[f.Name] {
-				w.f("%q: query.%s, ", f.Name, kind)
+				for _, name := range apiNames(f, w.version()) {
+					w.f("%q: query.%s, ", name, kind)
+				}
 			}
 		}
 		w.f("}\n\n")
@@ -1592,8 +1613,15 @@ func (w *runtimeHandlerWriter) declarations() {
 		// (ST-SUP-RC20-OC57, decision ST-DECL-Q50).
 		if out := unsearchedFields(e, implicit); len(out) > 0 {
 			w.f("// %sUnsearchedFields are the public string fields that a list neither searches nor orders, as they have no\n// search index: each sets searchable: false or has a max_length over 500 (ST-SUP-RC20-OC57).\nvar %sUnsearchedFields = map[string]query.FieldKind{", c.camel, c.camel)
-			for _, name := range out {
-				w.f("%q: query.KindString, ", name)
+			for _, id := range out {
+				for _, f := range e.Fields {
+					if f.Name != id {
+						continue
+					}
+					for _, name := range apiNames(f, w.version()) {
+						w.f("%q: query.KindString, ", name)
+					}
+				}
 			}
 			w.f("}\n\n")
 		}
@@ -1634,13 +1662,13 @@ func (w *runtimeHandlerWriter) fingerprintFields(op types.Operation) []string {
 	var fields []string
 	if op == types.OpPatch {
 		for _, f := range w.c.patchFields() {
-			fields = append(fields, f.Name)
+			fields = append(fields, apiNames(f, w.version())...)
 		}
 		return fields
 	}
 	for _, f := range w.c.entity.Fields {
 		if !isServerManaged(f) {
-			fields = append(fields, f.Name)
+			fields = append(fields, apiNames(f, w.version())...)
 		}
 	}
 	return fields
@@ -1720,9 +1748,15 @@ func (w *runtimeHandlerWriter) helpers() {
 	}
 	presented := "v"
 	if w.envelope {
-		presented = fmt.Sprintf("presentEntity(v, %q, v.ID, %s)", e.Name, w.hrefExpr("v"))
+		value := "v"
+		if w.renamed() {
+			value = c.camel + "Names.Answer(v)"
+		}
+		presented = fmt.Sprintf("presentEntity(%s, %q, v.ID, %s)", value, e.Name, w.hrefExpr("v"))
+	} else if w.renamed() {
+		presented = c.camel + "Names.Answer(v)"
 	}
-	if len(e.HiddenFields()) > 0 {
+	if len(w.hidden) > 0 {
 		presented = fmt.Sprintf("hideFields(ctx, %s, %sLastVersions)", presented, c.camel)
 	}
 	w.f("\treturn %s\n}\n\n", presented)
@@ -1832,13 +1866,24 @@ func (w *runtimeHandlerWriter) patchMembers() {
 	for i, name := range allowed {
 		quoted[i] = strconv.Quote(name)
 	}
-	// The text names no field of an earlier version, which the current one refuses.
-	hidden := w.hiddenPatch()
-	shown := slices.DeleteFunc(slices.Clone(names[1:]), func(name string) bool {
-		return slices.ContainsFunc(hidden, func(f types.Field) bool { return f.Name == name })
-	})
-	message := "the member is not a patchable field of " + c.decl.Name + "; a patch takes only " + strings.Join(shown, ", ") + " and kind"
+	message := w.patchMessage()
 	w.unknownMembers(c.pascal+"PatchRequest{}", quoted, message)
+}
+
+func (w *runtimeHandlerWriter) patchMessage() string {
+	var names []string
+	for _, f := range w.c.patchFields() {
+		// The text names no field of an earlier version, which the current one refuses.
+		if f.Name != "kind" && w.c.decl.PatchLastVersion(f) == 0 {
+			names = append(names, f.WrittenName())
+		}
+	}
+	return "the member is not a patchable field of " + w.c.decl.Name + "; a patch takes only " + strings.Join(names, ", ") + " and kind"
+}
+
+func (w *runtimeHandlerWriter) writeMessage() string {
+	name := w.c.entity.Name
+	return "the member is not a field of " + name + "; a create, an update or an upsert takes only the fields of " + name + " and kind, in the letter case of the OpenAPI document"
 }
 
 // unknownMembers writes the refusal of each member of rawMap that is not one of the quoted names, compared in their
@@ -1871,7 +1916,7 @@ func (w *runtimeHandlerWriter) writeMembers() {
 	for i, name := range names {
 		quoted[i] = strconv.Quote(name)
 	}
-	message := "the member is not a field of " + e.Name + "; a create, an update or an upsert takes only the fields of " + e.Name + " and kind, in the letter case of the OpenAPI document"
+	message := w.writeMessage()
 	w.unknownMembers(e.Name+"{}", quoted, message)
 }
 
@@ -1953,11 +1998,11 @@ func (w *runtimeHandlerWriter) clientTimeText(zero string, fields []types.Field)
 		if !f.ClientSetTime() {
 			continue
 		}
-		invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" must be an RFC 3339 time, such as "+clientTimeExample)
+		invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" must be an RFC 3339 time, such as "+clientTimeExample)
 		w.f("\tfor member, raw := range rawMap {\n\t\tif !strings.EqualFold(member, %q) || string(raw) == \"null\" {\n\t\t\tcontinue\n\t\t}\n", f.Name)
 		w.f("\t\tvar text string\n\t\tif err := json.Unmarshal(raw, &text); err != nil {\n\t\t\treturn %s, %s\n\t\t}\n", zero, invalid)
 		w.f("\t\tparsed, err := time.Parse(time.RFC3339, text)\n\t\tif err != nil {\n\t\t\treturn %s, %s\n\t\t}\n", zero, invalid)
-		year := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" must be an RFC 3339 time whose UTC year is from 1 to 9999, such as "+clientTimeExample)
+		year := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" must be an RFC 3339 time whose UTC year is from 1 to 9999, such as "+clientTimeExample)
 		w.f("\t\tif utcYear := parsed.UTC().Year(); utcYear < 1 || utcYear > 9999 {\n\t\t\treturn %s, %s\n\t\t}\n\t}\n", zero, year)
 	}
 }
@@ -1973,7 +2018,7 @@ func (w *runtimeHandlerWriter) clientTimeValue(v, zero string, fields []types.Fi
 		}
 		name := v + "." + toPascalCase(f.Name)
 		if f.Optional || pointers {
-			invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" must be an RFC 3339 time after the zero time, such as "+clientTimeExample)
+			invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" must be an RFC 3339 time after the zero time, such as "+clientTimeExample)
 			w.f("\tif %s != nil && %s.IsZero() {\n\t\treturn %s, %s\n\t}\n", name, name, zero, invalid)
 			continue
 		}
@@ -1982,7 +2027,7 @@ func (w *runtimeHandlerWriter) clientTimeValue(v, zero string, fields []types.Fi
 			// leave the field out: the create checks it (keptCreate).
 			continue
 		}
-		required := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" is required: an RFC 3339 time after the zero time, such as "+clientTimeExample)
+		required := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" is required: an RFC 3339 time after the zero time, such as "+clientTimeExample)
 		w.f("\tif %s.IsZero() {\n\t\treturn %s, %s\n\t}\n", name, zero, required)
 	}
 }
@@ -2451,7 +2496,10 @@ func (w *runtimeHandlerWriter) keyedStart(op types.Operation) {
 
 // readBody writes the read of the body, at most MaxRequestBody bytes.
 func (w *runtimeHandlerWriter) readBody() {
-	w.f("\tbody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body cannot be read\"))\n\t\treturn\n\t}\n")
+	w.f("\t%s, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body cannot be read\"))\n\t\treturn\n\t}\n", w.sentBody())
+	if w.renamed() {
+		w.readNames()
+	}
 }
 
 // ancestors writes the parent chain check of a fill (ST-SUP-RC20-OC24, ST-SUP-Q156). It decides a permission only on
@@ -2552,8 +2600,9 @@ func (w *runtimeHandlerWriter) create() {
 	w.f("// Create runs the generated command create of %s through Run: the before slots run in its fill, before the\n// write; the row, its audit row and the idempotency key commit together (ST-SUP-RC20-OC37).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Create(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
 	w.keyedStart(types.OpCreate)
+	w.checkNames(types.OpCreate)
 	w.decodeBody("create")
-	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, body, %sCreateFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()), c.camel)
+	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sCreateFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, \"\")\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
@@ -2584,14 +2633,16 @@ func (w *runtimeHandlerWriter) update() {
 	w.f("// Update runs the generated command update of %s through Run, on the row of the path's ID.\n", c.decl.Name)
 	w.f("func (h *%sHandler) Update(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(true)
+	w.checkNames(types.OpUpdate)
 	w.decodeBody("update")
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, body)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()))
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, id)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, func(ctx context.Context, %s %s, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpUpdate), c.pascal, c.lower, e.Name)
 	w.ancestors(false, "idempotency.Response{}", false)
 	w.lockRow()
+	w.settle(c.lower, "decode"+c.pascal, nil)
 	w.f("\t\t%s.ID = id\n", c.lower)
 	w.keptUpdate()
 	w.hiddenUpdate()
@@ -2639,14 +2690,13 @@ func (w *runtimeHandlerWriter) viewDiffers(name, value string) string {
 // and AIP-203 refuses a changed value of an immutable field (walkthrough 8, step 30).
 func (w *runtimeHandlerWriter) decodeBody(op string) {
 	c, e := w.c, w.c.entity
-	w.refuseHidden(e.HiddenFields(), "LastVersions", "the member is not a field of "+e.Name)
 	if c.scope == "" {
 		w.f("\tif _, err := decode%s(body); err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.Name)
 		return
 	}
 	w.f("\tgiven, err := decode%s(body)\n\tif err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.Name)
 	w.f("\tif given.%s != \"\" && given.%s != scope {\n", toPascalCase(c.scope), toPascalCase(c.scope))
-	w.f("\t\thandleError(w, r, Validation([]ValidationError{{Field: %q, Message: %q}}))\n\t\treturn\n\t}\n", c.scope,
+	w.f("\t\thandleError(w, r, Validation([]ValidationError{{Field: %q, Message: %q}}))\n\t\treturn\n\t}\n", w.label(c.scope),
 		"the body names another "+c.decl.ParentEntity()+" than the path; leave the field out or give the value of the path")
 }
 
@@ -2735,8 +2785,9 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("// Upsert runs the generated command upsert of %s through Run: it creates the row of the natural key %s, or\n// updates the stored one, and answers 201 or 200 (ST-SUP-RC20-OC13).\n", c.decl.Name, strings.Join(c.decl.UpsertKey, ", "))
 	w.f("func (h *%sHandler) Upsert(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
 	w.start(true)
+	w.checkNames(types.OpUpsert)
 	w.decodeBody("upsert")
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, body)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()))
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, \"\")\n")
 	optimistic := c.decl.Concurrency == types.ConcurrencyOptimistic
 	if optimistic {
@@ -2788,6 +2839,11 @@ func (w *runtimeHandlerWriter) upsert() {
 	}
 	w.parents("")
 	w.f("\t\tcreated, err := repo.Create(ctx, %s, parents...)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.toData(c.lower))
+	if w.renamed() {
+		// A create settles no two values; it is refused after the create decided the parent, as the check of the kept
+		// fields is (keptCreateCheck).
+		w.f("\t\tif refused := names.Disputed(); len(refused) > 0 {\n\t\t\treturn idempotency.Response{}, &invalidRequest{problem: twoValues(refused), named: true}\n\t\t}\n")
+	}
 	// The check of the kept fields runs after the create decided the parent (keptCreateCheck).
 	w.keptCreateCheck()
 	w.f("\t\tpersisted = %s\n", w.fromData("created.Value()"))
@@ -2805,6 +2861,13 @@ func (w *runtimeHandlerWriter) upsert() {
 		w.f("\t\tif !ifMatchSent {\n\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionRequired, detail: \"an upsert of a stored %s needs an If-Match precondition with its generation\"}\n\t\t}\n", e.Name)
 		w.f("\t\tif !ifMatchValid || int64(stored.Generation) != ifMatch {\n\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionFailed, detail: \"the If-Match precondition does not name the stored generation of the %s\"}\n\t\t}\n", e.Name)
 	}
+	w.settle(c.lower, "decode"+c.pascal, func() {
+		w.f("\t\t\t%s.ID = stored.ID\n", c.lower)
+		// The before slots saw the other value: they decide the one that is written too.
+		w.clearServer()
+		w.forceScope("scope")
+		w.before(types.OpUpsert, nil)
+	})
 	w.keptUpdate()
 	w.hiddenUpdate()
 	w.populateUpdate()
@@ -2851,21 +2914,22 @@ func (w *runtimeHandlerWriter) patch() {
 	w.f("// Patch runs the generated command patch of %s through Run: it changes only the fields that the request\n// gives (ST-SUP-RC20-OC15).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Patch(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.keyedStart(types.OpPatch)
-	w.refuseHidden(w.hiddenPatch(), "PatchLastVersions", "the member is not a patchable field of "+c.decl.Name)
+	w.checkNames(types.OpPatch)
 	w.f("\tif _, err := decode%sPatch(body); err != nil {\n", c.pascal)
 	w.f("\t\th.rt.answerWrite(w, r, command.Request{}, \"patch\", %q, %q, false, err)\n\t\treturn\n\t}\n", e.ResourceType, e.Name)
-	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, body, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()), c.camel)
+	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", requestPath(w.versioned()), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, id)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%sPatch, func(ctx context.Context, patch %sPatchRequest, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpPatch), c.pascal, c.pascal)
 	w.ancestors(false, "idempotency.Response{}", false)
 	w.lockRow()
+	w.settle("patch", "decode"+c.pascal+"Patch", nil)
 	w.f("\t\t%s := stored\n", c.lower)
 	if w.checksKept() {
 		// A patch keeps each field that a collection write cannot change: a body that names it with another value
 		// is refused, not ignored in silence (ST-SUP-RC20-OC46).
-		w.f("\t\tif err := %sKept(body, stored, false); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel)
+		w.f("\t\tif err := %sKept(%s, stored, false); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, w.givenBody())
 	}
 	w.before(types.OpPatch, fields)
 	for _, f := range fields {
@@ -2980,7 +3044,9 @@ func (w *runtimeHandlerWriter) list() {
 	// the search orders none either, and the 400 names it (ST-SUP-RC20-OC57).
 	for _, f := range e.Fields {
 		if f.Public() && !f.Unsearched() {
-			fields = append(fields, fmt.Sprintf("%q: true", f.Name))
+			for _, name := range apiNames(f, w.version()) {
+				fields = append(fields, fmt.Sprintf("%q: true", name))
+			}
 		}
 	}
 	implicit := map[string]bool{}
@@ -2996,7 +3062,9 @@ func (w *runtimeHandlerWriter) list() {
 	// A field selection names declared fields; a secret field is cleared in each presented value (ST-SUP-RC20-OC12).
 	var declared []string
 	for _, f := range e.Fields {
-		declared = append(declared, fmt.Sprintf("%q: true", f.Name))
+		for _, name := range apiNames(f, w.version()) {
+			declared = append(declared, fmt.Sprintf("%q: true", name))
+		}
 	}
 	w.f("\tfields, err := listFields(parameters.Get(\"fields\"), %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", w.shown("map[string]bool{"+strings.Join(declared, ", ")+"}"))
 	// The filter of the list: the conditions of the search, then the scope field and the implicit fields, which
@@ -3010,6 +3078,11 @@ func (w *runtimeHandlerWriter) list() {
 		named = fmt.Sprintf("\t\tif name := unsearchedSearch(parameters.Get(\"search\"), %s, %s, query.MaxFilter-%d); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"search\", name)))\n\t\t\treturn\n\t\t}\n", w.shown(c.camel+"SearchFields"), w.shown(c.camel+"UnsearchedFields"), own)
 	}
 	w.f("\twhere, err := query.ParseSearch(parameters.Get(\"search\"), %s, query.MaxFilter-%d)\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", w.shown(c.camel+"SearchFields"), own, named)
+	if w.renamed() {
+		// The order and the search name a field as the API does, and the query runtime by its ID. The cursor holds the
+		// ID, so a page that began under one name goes on under the other.
+		w.f("\tfor i := range order {\n\t\torder[i].Field = %sNames.ID(order[i].Field)\n\t}\n\tfor i := range where {\n\t\twhere[i].Field = %sNames.ID(where[i].Field)\n\t}\n", c.camel, c.camel)
+	}
 	// A searched ref takes only a UUID (ST-SUP-RC20-OC59, decision ST-SUP-Q242 (a)).
 	var refs []string
 	for _, f := range e.Fields {
