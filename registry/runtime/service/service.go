@@ -322,7 +322,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		stages.end(ctx, stage)
 	}
 	if p.Membership != nil {
-		if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+		if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Membership.Roles != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -522,6 +522,12 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			list.ServiceCursors = svc.queries
 		}
 		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, list); err != nil {
+			return nil, err
+		}
+	}
+	// The routes of the members of a tenant, whose cursor is sealed as the query cursors are too (ST-SUP-RC27-OC25).
+	if p.Membership != nil && p.Membership.Roles != nil {
+		if svc.tenants.people, err = p.Membership.Roles.serve(svc); err != nil {
 			return nil, err
 		}
 	}

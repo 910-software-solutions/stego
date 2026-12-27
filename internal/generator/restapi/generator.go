@@ -1760,7 +1760,15 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		spec.Paths[revocationRoute] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationStatusOperation()}}
 	}
 	if tenants != nil && tenants.Membership {
+		// What the members do with each other in the tenant of the request, and the acceptance, which selects none.
+		inTenant, accept := memberOperations(basePath, tenants.Members, tenancy.AdminRelation(tenants.Provisioning))
+		if err := mergeRoutes(&spec, inTenant); err != nil {
+			return gen.File{}, err
+		}
 		requireTenant(&spec)
+		if err := mergeRoutes(&spec, accept); err != nil {
+			return gen.File{}, err
+		}
 		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
 		if err := mergeRoutes(&spec, map[string]map[string]openAPIOperation{strings.TrimSuffix(basePath, "/") + tenancy.OpenPath: own}); err != nil {
 			return gen.File{}, err

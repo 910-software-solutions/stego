@@ -105,7 +105,9 @@ type runtimeWiringData struct {
 	Inbox string
 	// Membership is true when the tenant of a request comes from the list of members (ST-DECL-INV120): the wiring then
 	// states no tenant claim, and MembersFromSubject tells the migration job to fill the list.
-	Membership, MembersFromSubject                                                  bool
+	Membership, MembersFromSubject bool
+	// Members are the declared roles of the members and the limits of the invitations, or nil (ST-DECL-EN29).
+	Members                                                                         *wiredMembers
 	Service, DeclarationVersion, SubjectType, TenantClaim, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -286,6 +288,13 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		data.EveryoneMayOpen = everyone
 	}
+	if data.Membership && svc.Tenancy.Members != nil {
+		members, err := wireMembers(svc, in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.Members = members
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	source, err := renderRuntimeWiring(data)
@@ -368,6 +377,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// The caller's own tenants and the change of the administrators (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 		if data.Membership {
 			tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+				tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
+			}
 		}
 		for _, route := range tenantRoutes {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))

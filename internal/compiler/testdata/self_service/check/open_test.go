@@ -96,6 +96,8 @@ type fixture struct {
 	key    *authntest.Key
 	issuer string
 	a, b   string
+	// claims changes the claims of the token of each request, when it is not nil.
+	claims func(sub string, claims map[string]any)
 	// migrate runs the migration job with more settings, and restart starts one more replica.
 	migrate func(settings ...string) (string, error)
 	restart func() string
@@ -225,6 +227,9 @@ type answer struct {
 func (f *fixture) send(base, sub, method, path, body string, headers ...string) answer {
 	f.t.Helper()
 	claims := authntest.Claims(f.issuer, audience, sub, time.Now())
+	if f.claims != nil {
+		f.claims(sub, claims)
+	}
 	request, err := http.NewRequest(method, base+basePath+path, strings.NewReader(body))
 	must(f.t, err)
 	request.Header.Set("Authorization", "Bearer "+authntest.Mint(f.t, authntest.Header("k1"), claims, f.key))

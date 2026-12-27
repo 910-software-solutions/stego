@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
+	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -369,6 +370,11 @@ func (d *deriver) access() error {
 		}
 		if svc.Tenancy.FromMembership() {
 			add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
+			for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+				if o.Permission != "" {
+					add(memberAction(o), p.ResourceType, o.Permission, "tenancy.members")
+				}
+			}
 		}
 	}
 	permissions := map[string]bool{}

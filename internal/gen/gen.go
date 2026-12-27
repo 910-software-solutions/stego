@@ -1209,6 +1209,9 @@ type Tenancy struct {
 	// Membership is true when the tenant of a request comes from the list of members, which the request selects with the
 	// header Stego-Tenant, and not from a claim (ST-DECL-INV120).
 	Membership bool
+	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
+	// declaration states none.
+	Members *types.TenantMembers
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

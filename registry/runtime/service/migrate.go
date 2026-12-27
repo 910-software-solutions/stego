@@ -529,6 +529,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 			return failed(StepSettings, errors.New("the fill of the list of members needs the issuer of the persons (MigrationSettings.MembersIssuer)"))
 		}
 		tenantList += members
+		if membership.Roles != nil {
+			roles, err := tenant.MemberRolesMigration(tenants, m.RuntimeRole, membership.Roles.Admin)
+			if err != nil {
+				return failed(StepSettings, err)
+			}
+			tenantList += roles
+		}
 	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {

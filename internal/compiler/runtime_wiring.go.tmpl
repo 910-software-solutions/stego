@@ -22,7 +22,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands}}
+{{- if or .API .Commands .Members}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
@@ -226,7 +226,27 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- if .Membership}}
 		// The tenant of a request is one that its verified person belongs to, which the header Stego-Tenant selects
 		// (ST-DECL-INV120, ST-SUP-RP04-LC12).
+{{- if .Members}}
+		Membership: &service.Membership{
+{{- if .MembersFromSubject}}
+			FromSubject: true,
+{{- end}}
+			// The roles of the members and the limits of the invitations, and who may give each role (ST-DECL-EN29,
+			// ST-DECL-INV121).
+			Roles: &service.MemberRoles{
+				Permission: {{printf "%q" .Members.Permission}}, View: {{printf "%q" .Members.View}}, Admin: {{printf "%q" .AdminRelation}},
+				Roles: map[string]command.MemberRole{
+{{- range .Members.Roles}}
+					{{printf "%q" .Name}}: {GivenBy: {{printf "%q" .GivenBy}}{{if .Givers}}, Givers: []string{{"{"}}{{range $i, $g := .Givers}}{{if $i}}, {{end}}{{printf "%q" $g}}{{end}}{{"}"}}{{end}}{{if .Label}}, Label: {{printf "%q" .Label}}{{end}}},
+{{- end}}
+				},
+				SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
+				Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+			},
+		},
+{{- else}}
 		Membership: &service.Membership{{"{"}}{{if .MembersFromSubject}}FromSubject: true{{end}}{{"}"}},
+{{- end}}
 {{- end}}
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
@@ -577,6 +597,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		case "mine":
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			rt.routes.Handle(o.Route, svc.MyTenants())
+{{- end}}
+{{- if .Members}}
+		case "members":
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
 {{- end}}
 		}
 	}

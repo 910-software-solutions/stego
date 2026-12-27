@@ -24,6 +24,10 @@ type Membership struct {
 	// claim before: the migration job makes the person whose subject is the ID of a tenant its one member, when the tenant
 	// has none (ST-SUP-RP04-LC12).
 	FromSubject bool
+	// Roles is given for a service that declares tenancy.members (ST-DECL-EN29): its members then invite, give and take
+	// roles and remove each other, on the routes of MemberRoutes. With none, no route of theirs exists and the database
+	// gets no table of roles.
+	Roles *MemberRoles
 }
 
 // AdminsTailPath is the path of the change of the administrators of a tenant after the path of the tenants.
@@ -38,24 +42,32 @@ func (p Parts) checkMembership() error {
 		return fmt.Errorf("service: the parts name the tenant claim %s and the membership as the tenancy source; the tenant of a request has one source", p.TenantClaim)
 	case p.Membership != nil && p.Provisioning == nil:
 		return errors.New("service: a service whose tenancy source is membership needs its tenant provisioning, which writes the list of members")
+	case p.Membership != nil && p.Membership.Roles != nil:
+		return p.Membership.Roles.check(p.Provisioning)
 	}
 	return nil
 }
 
 // checkMembers refuses a database that lacks the list of members that this release reads, as checkRelease refuses one
-// whose migration job has not finished (ST-SUP-RP04-LC12): a request would else fail with no word of the cause.
-func checkMembers(ctx context.Context, db *sql.DB, service, schema string) error {
+// whose migration job has not finished (ST-SUP-RP04-LC12): a request would else fail with no word of the cause. With
+// roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15).
+func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles bool) error {
 	ready, err := tenant.MembersReady(ctx, db, schema)
+	what, table := "the list of members, stego_members", "stego_members"
+	if err == nil && ready && roles {
+		ready, err = tenant.MemberRolesReady(ctx, db, schema)
+		what, table = "the roles and the invitations of the members, stego_member_roles and stego_invitations", "stego_member_roles"
+	}
 	switch {
 	case err != nil:
 		return fmt.Errorf("service: %w", err)
 	case ready:
 		return nil
 	}
-	text := fmt.Sprintf("the list of members, stego_members of the schema %s with its functions, is not in the database, or the runtime role may not call them. "+
+	text := fmt.Sprintf(what+" of the schema %s with the functions, is not in the database, or the runtime role may not call them. "+
 		"Run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job %s-migrate-<release> of the base) and wait until it "+
 		"completes; this process stops, and it starts again until then", schema, service)
-	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "table", "stego_members", "stage", "service.start.migration")
+	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "table", table, "stage", "service.start.migration")
 	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
 }
 
