@@ -995,7 +995,8 @@ func renderCounter(w *writer, e *entity, f *entityField) {
 }
 
 // renderEventData writes EventData and EventVersion of an entity that declares event fields (ST-SUP-RC32-OC25): each
-// declared field by its declared name, in the order of the list, as the change event holds it (ST-SUP-RP10-LC55).
+// declared field by its declared name, in the order of the list, as the change event holds it (ST-SUP-RP10-LC55). It
+// writes EventPII too when one of them is pii: their declared names, which the event of a delete holds as null.
 func renderEventData(w *writer, e *entity) {
 	ev := e.decl.Events
 	if ev == nil {
@@ -1006,8 +1007,12 @@ func renderEventData(w *writer, e *entity) {
 		byName[f.decl.Name] = f
 	}
 	members := make([]string, 0, len(ev.Fields))
+	var pii []string
 	for _, name := range ev.Fields {
 		f := byName[name]
+		if f.sensitivity == "pii" {
+			pii = append(pii, strconv.Quote(name))
+		}
 		value := "v." + f.goName
 		switch {
 		case f.pointer:
@@ -1021,6 +1026,9 @@ func renderEventData(w *writer, e *entity) {
 	}
 	w.f("\t// The change event of each write holds these fields of the row (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)).\n")
 	w.f("\tEventData: func(v %s) map[string]any {\n\t\treturn map[string]any{%s}\n\t},\n\tEventVersion: %d,\n", e.goName, strings.Join(members, ", "), ev.EventVersion())
+	if len(pii) > 0 {
+		w.f("\tEventPII: []string{%s},\n", strings.Join(pii, ", "))
+	}
 }
 
 // renderEntity writes the Go type, the repository declaration and the repository accessor of one entity.

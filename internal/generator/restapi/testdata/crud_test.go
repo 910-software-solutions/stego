@@ -219,6 +219,11 @@ var tables = []string{"orders", "customers", "todos", "folders", "books", "setti
 var forgetCustomer = command.Must(command.NewCommand(command.CommandSpec[struct{}]{Name: "forget-customer",
 	Writes: []command.Declared{data.CustomerEntity}, Probe: func(*probe.Probe) struct{} { return struct{}{} }}))
 
+// writeMemo is a command that writes a memo and stages its change events, as a service with kafka-events does.
+var writeMemo = command.Must(command.NewCommand(command.CommandSpec[struct{}]{Name: "write-memo",
+	Writes: []command.Declared{data.MemoEntity}, Probe: func(*probe.Probe) struct{} { return struct{}{} },
+	ChangeEvents: []command.ChangeEvents{{Entity: "Memo", Created: "crud.memo.created", Updated: "crud.memo.updated", Deleted: "crud.memo.deleted"}}}))
+
 // env is the running service: its database with the runtime role, its runtimes and its HTTP server.
 type env struct {
 	// ring is the key ring of the sealed secrets, which a check opens a stored secret with.
@@ -1675,6 +1680,49 @@ func TestCrud(t *testing.T) {
 		}
 		if n := e.count(`SELECT count(*) FROM customers WHERE tenant_id = $1`, a.tenant.ID()); n != 0 {
 			t.Errorf("%d customers after the retry, want none", n)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC55-T03 The change event of a delete holds no value of a pii field whose type changed, so that its column has another name", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const mark = "retyped-mark"
+		value, id := mark, ""
+		run := func(fill func(ctx context.Context, memos *data.MemoRepo) error) {
+			_, err := command.Run(e.ctx, e.commands, writeMemo, command.Request{Tenant: a.tenant, Principal: a.principal},
+				func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, h *command.Handle[struct{}]) (idempotency.Response, error) {
+					memos, err := data.MemoRepository(h)
+					if err != nil {
+						return idempotency.Response{}, err
+					}
+					return idempotency.Response{Status: http.StatusNoContent}, fill(ctx, memos)
+				})
+			must(t, err)
+		}
+		run(func(ctx context.Context, memos *data.MemoRepo) error {
+			row, err := memos.Create(ctx, data.Memo{ID: command.NewID(), Title: "shown", Aside: &value})
+			if err == nil {
+				id = row.ID()
+			}
+			return err
+		})
+		e.own(a, "memo", id)
+		run(func(ctx context.Context, memos *data.MemoRepo) error {
+			row, err := memos.GetForDelete(ctx, id)
+			if err != nil {
+				return err
+			}
+			return memos.Delete(ctx, row)
+		})
+		for kind, want := range map[string]string{
+			"crud.memo.created": `{"aside": "` + mark + `", "title": "shown"}`,
+			"crud.memo.deleted": `{"aside": null, "title": "shown"}`,
+		} {
+			var got string
+			must(t, e.admin.QueryRowContext(e.ctx, `SELECT convert_from(payload, 'UTF8')::jsonb ->> 'data' FROM stego_outbox.messages WHERE destination = 'kafka' AND kind = $1 AND resource_key = 'memo:' || $2`, kind, id).Scan(&got))
+			if got != want {
+				t.Errorf("the event %s holds %s, want %s", kind, got, want)
+			}
 		}
 	})
 

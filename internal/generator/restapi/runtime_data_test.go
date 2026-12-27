@@ -161,14 +161,16 @@ func crudContext() gen.Context {
 		// Memo gives long text fields on a listed entity (erp-demo G10, decision ST-DECL-Q50): body of at most 4000
 		// characters and summary of at most 1000, which can each pass the size of a b-tree entry, so they are out of the
 		// search; tag of at most 40 with searchable: false; title of at most 200, which a list searches; aside, pii of
-		// at most 1000, which a 400 never names (security review of PR #22, MK); and lead of at most 500, the longest
+		// at most 1000, which a 400 never names (security review of PR #22, MK), and whose type changed once, so its column
+		// has another name (ST-SUP-RP10-LC55-T03); and lead of at most 500, the longest
 		// string that keeps its search index (security review of PR #22, test gap 6).
 		types.Entity{Name: "Memo", Fields: []types.Field{{Name: "title", Type: types.FieldTypeString, MaxLength: memoLength(200)},
 			{Name: "body", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(4000)},
 			{Name: "summary", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(1000)},
 			{Name: "tag", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(40), Searchable: memoSearchable(false)},
-			{Name: "aside", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(1000), Sensitivity: "pii"},
+			{Name: "aside", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(1000), Sensitivity: "pii", Column: "aside_string"},
 			{Name: "lead", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(500)}},
+			Events:              &types.EntityEvents{Fields: []string{"title", "aside"}, PIIReasons: map[string]string{"aside": "the test of a delete event"}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "memo", Permissions: permissions(types.OpUpdate, types.OpDelete), PublicReasons: reasons}},
 		// Invoice gives refs on a listed entity (decision ST-SUP-Q242 (a), the vendor filter of the ERP purchase
 		// orders): folder_id sets searchable: true, so a list searches it for equality; payer_id has no searchable
@@ -906,6 +908,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC34-T03 A failed after slot is retried through the outbox, never reaches the answer, and each failure and retry is visible",
 	"ST-SUP-RC20-OC34-T09 The request of an after slot of an entity with a pii field is sealed in the queue, opens for the fill only, and goes when the slot ran or the row is deleted",
 	"ST-SUP-RP10-LC62-T07 After a delete of a row no column of any table holds a personal value of it, and a retry of its create gives 410 and makes no row",
+	"ST-SUP-RP10-LC55-T03 The change event of a delete holds no value of a pii field whose type changed, so that its column has another name",
 	"ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: the audit names it, also for a delete by a command, and a grant and the delete of the service remove it",
 	"ST-SUP-RP05-LC14-T05 A create, an update and a patch that the audit record cannot hold answer 413 with the limit and the field, and store nothing",
 	"ST-SUP-RC20-OC35-T01 Every route takes the tenant from the verified identity",
