@@ -583,6 +583,12 @@ func authProviders(names []string, components map[string]*registry.Component) []
 	return providers
 }
 
+// settingFault gives a fault of the setting key of a component, so that checking names the setting by its path under
+// overrides. The text and the fault never hold the value.
+func settingFault(component, key, format string, args ...any) error {
+	return &gen.InputFault{Component: component, Setting: key, Message: fmt.Sprintf(format, args...)}
+}
+
 // declaredAuthentication gives the verifier of the runtime data path the settings that the declaration states for
 // its auth provider, which win over the settings of the deployment: issuer, audience, header, public_key_file,
 // key_id, roles_claim and algorithms of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
@@ -618,7 +624,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			}
 			s, ok := value.(string)
 			if !ok {
-				return "", fmt.Errorf("the setting %s of %s must be text", key, name)
+				return "", settingFault(name, key, "the setting %s of %s must be text", key, name)
 			}
 			return s, nil
 		}
@@ -633,7 +639,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 		// The key ID names the one key of the public key file; a key document names its keys itself
 		// (ST-SUP-RP13-LC19).
 		if data.KeyID != "" && data.KeyFile == "" {
-			return fmt.Errorf("the setting key_id of %s is only for a public_key_file: state the public key file, or drop key_id", name)
+			return settingFault(name, "key_id", "the setting key_id of %s is only for a public_key_file: state the public key file, or drop key_id", name)
 		}
 		// The accepted algorithms: the runtime verifier accepts a token only when its alg is in the list and is the one
 		// algorithm of the key that its kid selects (ST-SUP-RP13-LC03). RS256 alone, the default of the verifier too, is
@@ -644,7 +650,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 		}
 		// A public key file holds one RSA key (ST-SUP-RP13-LC19), whose one algorithm is RS256.
 		if data.KeyFile != "" && !slices.Contains(algorithms, "RS256") {
-			return fmt.Errorf("the setting algorithms of %s must hold RS256 with a public_key_file, which holds one RSA key", name)
+			return settingFault(name, "algorithms", "the setting algorithms of %s must hold RS256 with a public_key_file, which holds one RSA key", name)
 		}
 		if !isDefault {
 			data.Algorithms = algorithms

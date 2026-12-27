@@ -20,6 +20,9 @@ import (
 
 // A wrapper can retain HTTP deadlines at the instant of a hijack.
 // The generated socket writer must clear them after the connection transfers.
+// The wrapper sets its deadline at the hijack, so it bounds nothing before the upgrade. The deadlines of http.Server
+// cannot take its place: http.Server clears them at a hijack itself, and its shortest one also bounds the TLS
+// handshake, which a busy host can pass.
 type tightDeadlineWriter struct{ http.ResponseWriter }
 
 func (w tightDeadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -43,8 +46,6 @@ func socketServer(t *testing.T, f *fixture) (*Backend, *httptest.Server, <-chan 
 		result := tracing.ObserveHTTP(b, tightDeadlineWriter{w}, r)
 		complete <- result
 	}))
-	server.Config.ReadTimeout = 80 * time.Millisecond
-	server.Config.WriteTimeout = 80 * time.Millisecond
 	server.StartTLS()
 	b.origin, _ = url.Parse(server.URL)
 	t.Cleanup(server.Close)
@@ -70,7 +71,7 @@ func TestApplicationSocketDelivery(t *testing.T) {
 		conn := openSocket(t, server, c)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		// The connection must survive the ordinary HTTP server deadline.
+		// The connection must survive the deadline that tightDeadlineWriter retains.
 		time.Sleep(120 * time.Millisecond)
 		for _, kind := range []websocket.MessageType{websocket.MessageBinary, websocket.MessageText} {
 			data := []byte("stdin")

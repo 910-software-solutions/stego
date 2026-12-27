@@ -50,6 +50,7 @@ func newGRPCProject(t *testing.T, binary string) *wiringProject {
 // it proves.
 var grpcCheckIDs = []string{
 	"ST-SUP-RC27-OC11-T01 A gRPC call of a tenant that is not provisioned is refused before any handler",
+	"ST-SUP-RP13-LC24-T05 A gRPC call with a refused token gets UNAUTHENTICATED as before, and the log names the fixed reason",
 	"ST-SUP-RC07-OC19-T01 A gRPC call runs its command or query fill with the same handling as HTTP",
 	"ST-SUP-RC33-OC08-T01 A stream query gets a gRPC stream and no HTTP route",
 	"ST-SUP-RC32-OC15-T03 A command on the service-level resource creates a row with no parent over gRPC and HTTP",

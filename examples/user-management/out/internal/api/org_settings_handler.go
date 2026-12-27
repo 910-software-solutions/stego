@@ -306,7 +306,9 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		answerWaitFailure(w, r, err)
 		return
 	}
-	result, err := command.Run(r.Context(), h.rt.Commands, orgSettingsUpsertCommand, req, decodeOrgSettings, func(ctx context.Context, orgsetting OrgSetting, ch *command.Handle[struct{}]) (idempotency.Response, error) {
+	// inserts tells whether the last run of fill found no row of the key, so it was to insert one.
+	inserts := false
+	fill := func(ctx context.Context, orgsetting OrgSetting, ch *command.Handle[struct{}]) (idempotency.Response, error) {
 		// The parent is the deepest resource that the path names: it is read with the read permission of its entity,
 		// which decides it (ST-SUP-RC20-OC24).
 		{
@@ -331,6 +333,7 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return idempotency.Response{}, err
 		}
+		inserts = len(found) == 0
 		if len(found) == 0 {
 			id, err := uuid.NewV7()
 			if err != nil {
@@ -401,7 +404,23 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		return jsonResponse(http.StatusOK, response), nil
-	})
+	}
+	result, err := command.Run(r.Context(), h.rt.Commands, orgSettingsUpsertCommand, req, decodeOrgSettings, fill)
+	if inserts {
+		// The insert met a unique key: the row can be the caller's own, which the lookup hides until the relay wrote its
+		// relationships. The wait gives only time, and the second run decides at the provider as the first one did.
+		again, waitErr := h.rt.Commands.AwaitOwnWritesAfterConflict(w, r, b.Tenant, b.Principal, err)
+		if waitErr != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			answerWaitFailure(w, r, waitErr)
+			return
+		}
+		if again {
+			result, err = command.Run(r.Context(), h.rt.Commands, orgSettingsUpsertCommand, req, decodeOrgSettings, fill)
+		}
+	}
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "upsert", "org_setting", "OrgSetting", true, err)
 		return

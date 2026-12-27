@@ -43,8 +43,38 @@ func (*Generator) ConsumedSlots() []string {
 	return append([]string(nil), consumedSlots...)
 }
 
-// ValidateContext checks collection capabilities, fields, names, and routes.
+// ValidateContext checks collection capabilities, fields, names, and routes, and makes the generated data package,
+// whose commands and queries refuse an entity that they cannot read or write.
 func (*Generator) ValidateContext(ctx gen.Context) error {
+	if err := validateContext(ctx); err != nil || len(ctx.Collections) == 0 {
+		return err
+	}
+	entities, first := collectionEntities(ctx)
+	collections, err := runtimeCollections(ctx, entities, first)
+	if err != nil {
+		return err
+	}
+	_, _, err = generateRuntimeData(ctx, collections)
+	return err
+}
+
+// collectionEntities gives the entities by name, and the first collection of each entity.
+func collectionEntities(ctx gen.Context) (map[string]types.Entity, map[string]types.Collection) {
+	entities := make(map[string]types.Entity, len(ctx.Entities))
+	for _, entity := range ctx.Entities {
+		entities[entity.Name] = entity
+	}
+	first := make(map[string]types.Collection, len(ctx.Collections))
+	for _, collection := range ctx.Collections {
+		if _, exists := first[collection.Entity]; !exists {
+			first[collection.Entity] = collection
+		}
+	}
+	return entities, first
+}
+
+// validateContext holds the checks of ValidateContext that make no file.
+func validateContext(ctx gen.Context) error {
 	if err := gen.ValidateHTTPBasePath(ctx.BasePath); err != nil {
 		return err
 	}
@@ -171,22 +201,13 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	return gen.ValidateGoPackageNamespace(ctx.OutputNamespace)
 }
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
-	if err := g.ValidateContext(ctx); err != nil {
+	if err := validateContext(ctx); err != nil {
 		return nil, nil, err
 	}
 	if len(ctx.Collections) == 0 {
 		return nil, nil, nil
 	}
-	entityMap := make(map[string]types.Entity, len(ctx.Entities))
-	for _, entity := range ctx.Entities {
-		entityMap[entity.Name] = entity
-	}
-	collectionMap := make(map[string]types.Collection, len(ctx.Collections))
-	for _, collection := range ctx.Collections {
-		if _, exists := collectionMap[collection.Entity]; !exists {
-			collectionMap[collection.Entity] = collection
-		}
-	}
+	entityMap, collectionMap := collectionEntities(ctx)
 	var files []gen.File
 	wiring := &gen.Wiring{}
 
@@ -1617,7 +1638,8 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Responses: map[string]openAPIResponse{
 						"200": {Description: "Updated", Content: jsonContent(responseSchema)},
 						"201": {Description: "Created", Content: jsonContent(responseSchema)},
-						"409": {Description: "Conflict — the row of the key changed during the request"},
+						"409": {Description: "Conflict — the row of the key changed during the request, or a row that the caller cannot see holds the key"},
+						"503": {Description: upsertPendingDescription},
 					},
 				}
 				if eb.Concurrency == types.ConcurrencyOptimistic {
@@ -3568,6 +3590,13 @@ var revocationPendingDescription = "Service unavailable. With the problem code r
 	"answer is not final: send it again after Retry-After (1 second). " + revocationHeader + " is pending, or unknown " +
 	"for a revocation that the caller did not make. Without this code, the database or the authorization provider " +
 	"could not serve the request now; send it again after Retry-After."
+
+// upsertPendingDescription is the description of the answer 503 revocation_pending of an upsert that names no
+// revocation (ST-SUP-RC20-OC13, decision ST-SUP-Q307 (a)). addRevocationPending adds the description of one that does.
+const upsertPendingDescription = "Service unavailable. With the problem code revocation_pending: a row that the caller " +
+	"cannot see holds the key, a write of the caller was still pending, and the upsert did not wait for it because the " +
+	"service already waits for as many revocations as its waiter limits let it. Nothing was written, so the answer is " +
+	"not final: send the upsert again after Retry-After"
 
 // addRevocationPending adds the answer 503 revocation_pending, with its headers Retry-After and Authz-Revocation, to
 // the responses of an operation that takes Authz-Revocation-After (decision ST-SUP-Q238 (b), (d)).

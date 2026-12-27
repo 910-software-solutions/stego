@@ -2,7 +2,10 @@ package command
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -187,6 +190,55 @@ func TestAwaitOwnWrites(t *testing.T) {
 		}
 		if code := <-answers; code != http.StatusNotFound {
 			t.Fatalf("the amend after the wait answered %d, want 404", code)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC61-T01 After a unique violation, AwaitOwnWritesAfterConflict waits for the caller's own pending write and asks for one more run, and any other end of the command waits for nothing", func(t *testing.T) {
+		r := newRevocationEnvOf(t, 2*time.Second, 0, 1)
+		unique, other := &conflictError{text: "a unique violation", unique: true}, &conflictError{text: "a lock timeout"}
+		// after gives the answer of the call for err as who, its headers and its time.
+		after := func(who string, err error) (bool, error, http.Header, time.Duration) {
+			ctx := r.identity[who]
+			b, bindErr := BindIdentity(ctx, "user")
+			if bindErr != nil {
+				t.Fatal(bindErr)
+			}
+			w, request := httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/orders", nil).WithContext(ctx)
+			start := time.Now()
+			again, waitErr := r.rt.AwaitOwnWritesAfterConflict(w, request, b.Tenant, b.Principal, err)
+			return again, waitErr, w.Header(), time.Since(start)
+		}
+		held := r.placed("u-7@t1", "ow7")
+		r.placed("u-7@t1", "ow7b")
+		for name, err := range map[string]error{"success": nil, "another conflict": other, "a deny": ErrDenied, "an unknown commit": ErrCommitUnknown} {
+			if again, waitErr, header, took := after("u-7@t1", err); again || waitErr != nil || len(header) != 0 || took > time.Second {
+				t.Errorf("after %s: again %v, %v, %v after %v, want false at once with no header", name, again, waitErr, header, took)
+			}
+		}
+		// Another caller of the tenant has no pending write: it waits for nothing, and its command may run once more, as
+		// the relay can have written the relationships since the lookup.
+		if again, waitErr, header, took := after("u-8@t1", unique); !again || waitErr != nil || len(header) != 0 || took > time.Second {
+			t.Errorf("a caller with no pending write: again %v, %v, %v after %v, want true at once with no header", again, waitErr, header, took)
+		}
+		// The one place of t1 is held: the call does not wait and asks for no run.
+		hold := r.statusAsync("u-7@t1", held, "wait=1")
+		time.Sleep(300 * time.Millisecond)
+		again, waitErr, header, took := after("u-7@t1", fmt.Errorf("the insert: %w", unique))
+		if again || !errors.Is(waitErr, ErrRevocationPending) || header.Get("Retry-After") != "1" || header.Get(authz.RevocationHeader) != "pending" || took > 600*time.Millisecond {
+			t.Errorf("over a waiter limit: again %v, %v, %v after %v, want ErrRevocationPending at once with Retry-After: 1 and Authz-Revocation: pending", again, waitErr, header, took)
+		}
+		<-hold
+		// With no relay the write is still pending at the end of the wait: that is no error, and the command decides.
+		r.placed("u-7@t1", "ow7c")
+		if again, waitErr, header, took := after("u-7@t1", unique); !again || waitErr != nil || len(header) != 0 || took < 1800*time.Millisecond || took > 3500*time.Millisecond {
+			t.Errorf("a write still pending at the end of the wait: again %v, %v, %v after %v, want true after the cap of 2s with no header", again, waitErr, header, took)
+		}
+		// A client that went away gets no second run.
+		gone, cancel := context.WithCancel(r.identity["u-7@t1"])
+		cancel()
+		r.identity["gone"] = gone
+		if again, waitErr, _, _ := after("gone", unique); again || waitErr == nil {
+			t.Errorf("a client that went away: again %v, %v, want false with an error", again, waitErr)
 		}
 	})
 

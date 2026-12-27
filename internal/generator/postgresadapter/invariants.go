@@ -657,7 +657,7 @@ func generateDuplicateCounts(ctx gen.Context) (gen.File, bool, error) {
 		}
 		model, err := uniqueInvariantOf(ctx, change)
 		if err != nil {
-			return gen.File{}, false, fmt.Errorf("schema change %s: %w", change.ID, err)
+			return gen.File{}, false, changeFault(change, ": %w", err)
 		}
 		tenant := ""
 		for _, entity := range ctx.Entities {

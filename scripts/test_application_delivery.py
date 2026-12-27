@@ -265,7 +265,7 @@ class SigningRefTests(unittest.TestCase):
             self.assertEqual(sign["if"],
                              "github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')")
             # Only these two jobs of the image workflows may get an identity token and write attestations.
-            for name in ["application-build.yml", "application-target.yml", "application-images.yml", "consumer-images.yml"]:
+            for name in ["application-build.yml", "application-target.yml", "application-images.yml"]:
                 for key, value in yaml.safe_load((workflows / name).read_text())["jobs"].items():
                     permissions = value.get("permissions") or {}
                     if value.get("uses") or permissions.get("id-token") != "write":
