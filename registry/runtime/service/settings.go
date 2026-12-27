@@ -13,9 +13,12 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The fixed names of the settings of the process environment (ST-SUP-RP14-LC01).
@@ -31,6 +34,16 @@ const (
 	// IssuerSetting and AudienceSetting are the issuer and the audience that each bearer token must name.
 	IssuerSetting   = "STEGO_AUTHN_ISSUER"
 	AudienceSetting = "STEGO_AUTHN_AUDIENCE"
+	// CompanyDomainSetting says what makes a sign-in of the one provider one of a company with a domain of its own, in one
+	// of three forms (authn.CompanyDomain): claim=<claim that holds the domain>, email=<claim>,verified=<claim that must be
+	// true>, or only=<the one domain of the provider>. CompanySetting is the claim that tells the companies of the provider
+	// apart. Each is optional; an entry of the file of ProvidersFileSetting states its own.
+	CompanyDomainSetting = "STEGO_AUTHN_COMPANY_DOMAIN"
+	CompanySetting       = "STEGO_AUTHN_COMPANY"
+	// DomainSightSetting and DomainLapseSetting are the two times of the TXT record of a domain (tenant.DomainTimes), such
+	// as 24h. Each is optional.
+	DomainSightSetting = "STEGO_JOIN_DOMAIN_SIGHT"
+	DomainLapseSetting = "STEGO_JOIN_DOMAIN_LAPSE"
 	// PublicURLSetting is the URL of the service as apps see it, which the public document of the sign-in provider names
 	// (ST-SUP-RP14-LC16). It is optional: with no value there is no document. Only the api mode reads it.
 	PublicURLSetting = "STEGO_PUBLIC_URL"
@@ -113,6 +126,12 @@ type Settings struct {
 	Providers []SignInProvider
 	// Issuer and Audience are the issuer and the audience of the bearer tokens.
 	Issuer, Audience string
+	// CompanyDomain says what proves the company domain of a sign-in, or is zero, and Company is the claim that tells the
+	// companies of the provider apart, or empty.
+	CompanyDomain authn.CompanyDomain
+	Company       string
+	// DomainTimes are the times of the record of a domain, with their defaults.
+	DomainTimes tenant.DomainTimes
 	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
 	PublicURL string
 	// KeysURL and KeysFile name the key document of the issuer, and KeyFile the public key file that the
@@ -199,7 +218,7 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, ProvidersFileSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, ProvidersFileSetting, CompanyDomainSetting, CompanySetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -210,7 +229,7 @@ func settingComponent(variable, auth string) string {
 		return "query"
 	case KeyRingFileSetting:
 		return "command"
-	case OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
+	case DomainSightSetting, DomainLapseSetting, OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
 		return "tenancy"
 	}
 	return ""
@@ -262,7 +281,7 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 		if s.Providers, err = readProviders(); err != nil {
 			return Settings{}, err
 		}
-		for _, name := range []string{IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting} {
+		for _, name := range []string{IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting, CompanyDomainSetting, CompanySetting} {
 			if os.Getenv(name) != "" {
 				return Settings{}, settingError(name, "must not be set: the declaration states a list of sign-in providers, which "+ProvidersFileSetting+" gives")
 			}
@@ -285,6 +304,9 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	} else if s.ExtraCursorKey, err = extraCursorKey(s.CursorKey); err != nil {
 		return Settings{}, err
 	}
+	if s.DomainTimes, err = readDomainTimes(os.Getenv(DomainSightSetting), os.Getenv(DomainLapseSetting)); err != nil {
+		return Settings{}, err
+	}
 	s.ServiceVersion = os.Getenv(VersionSetting)
 	return s, nil
 }
@@ -298,7 +320,10 @@ func (s *Settings) readProvider(stated Auth) error {
 	if s.Audience, err = declared(AudienceSetting, stated.Audience); err != nil {
 		return err
 	}
-	s.RoleClaim = stated.RoleClaim
+	if s.CompanyDomain, err = readCompanyDomain(os.Getenv(CompanyDomainSetting)); err != nil {
+		return err
+	}
+	s.Company, s.RoleClaim = os.Getenv(CompanySetting), stated.RoleClaim
 	s.Algorithms, s.SubjectClaim = slices.Clone(stated.Algorithms), stated.SubjectClaim
 	s.AcceptIDToken = stated.AcceptIDToken
 	// A key ID with no public key file goes on too, and the key set refuses the start with it.
@@ -543,4 +568,50 @@ func connectionString(name, fileName string) (string, error) {
 		return "", invalid
 	}
 	return value, nil
+}
+
+// readCompanyDomain reads the value of CompanyDomainSetting; the verifier checks the names and the domain in it.
+func readCompanyDomain(value string) (authn.CompanyDomain, error) {
+	var d authn.CompanyDomain
+	if value == "" {
+		return d, nil
+	}
+	refused := func() (authn.CompanyDomain, error) {
+		return authn.CompanyDomain{}, settingError(CompanyDomainSetting, "must be claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>")
+	}
+	for _, part := range strings.Split(value, ",") {
+		key, text, _ := strings.Cut(part, "=")
+		field := map[string]*string{"claim": &d.Claim, "email": &d.Email, "verified": &d.Verified, "only": &d.Only}[key]
+		if field == nil || *field != "" || text == "" {
+			return refused()
+		}
+		*field = text
+	}
+	if one := d.Claim != "" || d.Only != ""; one && strings.Contains(value, ",") || !one && (d.Email == "" || d.Verified == "") {
+		return refused()
+	}
+	return d, nil
+}
+
+// readDomainTimes reads the values of DomainSightSetting and DomainLapseSetting.
+func readDomainTimes(sight, lapse string) (tenant.DomainTimes, error) {
+	var times tenant.DomainTimes
+	for _, field := range []struct {
+		name, value string
+		into        *time.Duration
+	}{{DomainSightSetting, sight, &times.Sight}, {DomainLapseSetting, lapse, &times.Lapse}} {
+		if field.value == "" {
+			continue
+		}
+		d, err := time.ParseDuration(field.value)
+		if err != nil || d <= 0 {
+			return tenant.DomainTimes{}, settingError(field.name, "must be a time such as 24h")
+		}
+		*field.into = d
+	}
+	times, err := times.Check()
+	if err != nil {
+		return tenant.DomainTimes{}, settingError(DomainSightSetting+" or "+DomainLapseSetting, "is out of its range: the sight is from 4h, and the end from the sight to 720h")
+	}
+	return times, nil
 }

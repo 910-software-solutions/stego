@@ -229,6 +229,10 @@ type Service struct {
 	version     string
 	beat        *lease.Beat
 	tenants     *tenantProvisioning
+	// domainTimes are the times of the records of the domains, and publicURL the URL of the service as others see it, which
+	// the deployment may set.
+	domainTimes tenant.DomainTimes
+	publicURL   string
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
@@ -246,7 +250,7 @@ func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings 
 		return trusted
 	}
 	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
-		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
+		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken, CompanyDomain: s.CompanyDomain, Company: s.Company,
 		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys[0]}
 }
 
@@ -317,7 +321,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
 		return nil, err
 	}
-	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members != nil); err != nil {
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members); err != nil {
 		return nil, err
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
@@ -405,6 +409,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc.issuers = s.issuers()
+	svc.domainTimes, svc.publicURL = s.DomainTimes, s.PublicURL
 	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
 	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
 	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {

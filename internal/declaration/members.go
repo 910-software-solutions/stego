@@ -19,8 +19,10 @@ const membersPath = "tenancy.members"
 const (
 	minSignInWithin, maxSignInWithin     = time.Minute, 24 * time.Hour
 	minInvitationLife, maxInvitationLife = time.Hour, 168 * time.Hour
-	maxOpenInvitations                   = 1_000
-	maxTenantMembers                     = 10_000
+	// maxAdminClaimWait is MaxAdminClaimWait of the package tenant of the runtime library.
+	maxAdminClaimWait  = 336 * time.Hour
+	maxOpenInvitations = 1_000
+	maxTenantMembers   = 10_000
 	// maxMemberRoles is the most roles beside the admin role: one member can then hold the admin role too.
 	maxMemberRoles   = 32
 	maxRoleLabelSize = 100
@@ -103,6 +105,21 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 			fault(membersPath+"."+n.key, strconv.Itoa(n.n), "%s is from 1 to %d", n.key, n.high)
 		}
 	}
+	if members.Join != nil {
+		domain, directory := members.Join.Domain, members.Join.Directory
+		if domain == nil && directory == nil {
+			fault(membersPath+".join", "", "the join names no way; add %s.join.domain.roles with the roles that a domain may give, %s.join.directory.roles with those that a directory may give, or remove %s.join", membersPath, membersPath, membersPath)
+		}
+		if domain != nil {
+			faults = append(faults, joinFaults(members, provisioning.Admin, "domain", domain.Roles)...)
+			if wait, err := time.ParseDuration(domain.ClaimWait()); err != nil || wait < 0 || wait > maxAdminClaimWait || wait%time.Second != 0 {
+				fault(membersPath+".join.domain.admin_claim_wait", domain.AdminClaimWait, "the wait of a claim of the admin role is from 0s to 336h, in whole seconds, and the declaration states %q", domain.AdminClaimWait)
+			}
+		}
+		if directory != nil {
+			faults = append(faults, joinFaults(members, provisioning.Admin, "directory", directory.Roles)...)
+		}
+	}
 	const proof = membersPath + ".recent_sign_in.proof"
 	switch recent := members.RecentSignIn; {
 	case recent.ProofClaim() != types.SignInByAuthTime && recent.ProofClaim() != types.SignInByIssuedAt:
@@ -110,6 +127,31 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 		faults[len(faults)-1].Allowed = []string{types.SignInByAuthTime, types.SignInByIssuedAt}
 	case recent.ProofClaim() == types.SignInByIssuedAt && strings.TrimSpace(recent.Reason) == "":
 		fault(membersPath+".recent_sign_in.reason", "", "the proof issued_at takes the age of the token, and a thief who can renew a token passes it; state the reason in recent_sign_in.reason, or take the proof auth_time")
+	}
+	return faults
+}
+
+// joinFaults holds one way to join to the declared roles: it names one or more, each once, and never the admin role, so
+// nobody becomes an administrator of a tenant by a way that no member decides for the one person.
+func joinFaults(members *types.TenantMembers, admin, name string, roles []string) []ValidationError {
+	path := membersPath + ".join." + name + ".roles"
+	if len(roles) == 0 {
+		return []ValidationError{membersFault("service", path, "", "the way %s to join names no role; add one or more of tenancy.members.roles", name)}
+	}
+	var faults []ValidationError
+	for i, role := range roles {
+		_, declared := members.Roles[role]
+		at := path + "[" + strconv.Itoa(i) + "]"
+		switch {
+		case role == admin:
+			faults = append(faults, membersFault("service", at, role, "the way %s to join gives the admin role %s; an administrator raises each person by hand, so name another role", name, role))
+		case !declared:
+			f := membersFault("service", at, role, "the way %s to join gives the role %q, which is not one of tenancy.members.roles", name, role)
+			f.Allowed = sortedKeys(members.Roles)
+			faults = append(faults, f)
+		case slices.Contains(roles[:i], role):
+			faults = append(faults, membersFault("service", at, role, "the way %s to join names the role %s two times; remove one", name, role))
+		}
 	}
 	return faults
 }

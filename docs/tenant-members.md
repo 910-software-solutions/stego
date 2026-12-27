@@ -248,6 +248,9 @@ tenancy:
 | `invitation_life` | The life of an invitation, 1 hour to 168 hours. The default is 168 hours, 7 days. |
 | `open_invitations` | The most open invitations of one tenant, 1 to 1000. The default is 100. |
 | `max_members` | The most members of one tenant, 1 to 10,000. The default is 1000. |
+| `join.domain.roles` | The roles that a domain of a company may give, of those in `roles`. With none, the default, nobody joins by a domain. |
+| `join.domain.admin_claim_wait` | How long a member waits who claims the admin role by a proof of the domain, 0 to 336 hours. The default is 0. |
+| `join.directory.roles` | The roles that the directory of a company may give. With none, the default, no tenant connects a directory. |
 
 **The name of a role is its permanent ID.** The rows and the tuples of the people
 hold it, so never give it another meaning, and never use a name again. To change
@@ -364,6 +367,12 @@ backend answers 401 with `error: sign_in_not_recent` and a `login_url`:
 A service that is already live can add `members` later. Each member has the
 admin role then, as before.
 
+## Let a whole company in
+
+An invitation admits one person. To admit the people of a company by its domain,
+or by its directory with SCIM, declare `join`. See
+[Let the people of a company join](company-join.md).
+
 ## Accounts
 
 A person is an account: a random UUID that the service makes. Each grant, each
@@ -399,7 +408,8 @@ person came in and who was removed. An invitation has the digest of its secret,
 its roles, its times, and the accounts of who made it and who accepted it. The
 runtime role cannot read these tables: it calls functions that each answer for
 one person or one tenant. A service does not start on a database without them, and
-says so: run the migration job first.
+says so: run the migration job first. With `join` there are more tables: see
+[what the service keeps of a company](company-join.md#what-the-service-keeps).
 
 Each change writes one audit row in the record of that tenant,
 `provision-tenant`, `open-tenant`, `set-admins` or `retire-tenant`, with the

@@ -151,6 +151,10 @@ var operationCodes = map[string][]string{
 	"acceptTenantInvitation": {"invitation.not_valid", "member.exists", "member.limit"},
 	"inviteTenantMember":     {"invitation.limit"},
 	"removeTenantMember":     {"member.last_admin"},
+	"addTenantDomain":        {"domain.exists", "domain.limit"},
+	"joinTenant":             {"join.not_open", "member.limit", "tenant.company_sign_in"},
+	"setCompanySignIn":       {"company_sign_in.not_yours"},
+	"connectTenantDirectory": {"directory.exists", "directory.sign_in", "directory.not_found", "directory.limit", "directory.admin_role", "member.last_admin"},
 }
 
 func raw(v any) (schema, error) {

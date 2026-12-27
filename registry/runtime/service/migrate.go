@@ -508,7 +508,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}
 	tenantList += members
 	if m.Parts != nil && m.Parts.Members != nil {
-		roles, err := tenant.MemberRolesMigration(tenants, m.RuntimeRole, m.Parts.Members.Admin)
+		roles, err := m.Parts.Members.migration(tenants, m.RuntimeRole)
 		if err != nil {
 			return failed(StepSettings, err)
 		}

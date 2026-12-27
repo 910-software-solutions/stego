@@ -115,7 +115,14 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
 		"secret": {Type: "string", Format: "password", WriteOnly: true, Sensitive: true, Description: "The secret of the invitation. It goes in the body only, never in a path or a query"}}))}
-	return tenant, map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept}}
+	own = map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept}}
+	if m.Joins() {
+		member.Properties["domain_id"] = text("The ID of the domain by which the person joined, when they came with one")
+		member.Properties["by"] = openAPISchema{Type: "string", Enum: []string{"directory", "domain", "invitation"}, Description: "The way in which the person came in; not there for one whom the operator named"}
+		joinOperations(memberDocument{base: base, prefer: accept.Parameters, admin: admin, role: role, roles: roles, account: account, member: one, operation: operation,
+			change: change, page: page}, m, tenant, own)
+	}
+	return tenant, own
 }
 
 // preferParam gives the header Prefer of a change of the grants.

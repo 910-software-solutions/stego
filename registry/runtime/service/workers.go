@@ -645,7 +645,11 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil {
+	var checkDomains, checkDirectories func(context.Context) error
+	if svc.tenants != nil && svc.tenants.people != nil {
+		checkDomains, checkDirectories = svc.tenants.people.CheckDomains, svc.tenants.people.CheckDirectories
+	}
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && checkDomains == nil && checkDirectories == nil {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -712,6 +716,18 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 		jobs = append(jobs, lease.Job{Name: RelateJobName, Interval: ResealInterval, Run: func(ctx context.Context, _ *lease.Held) error {
 			_, err := relate.Run(ctx)
 			return err
+		}})
+	}
+	if checkDomains != nil {
+		// The record that proves each domain of a tenant is looked up again, and a domain whose record is gone ends.
+		jobs = append(jobs, lease.Job{Name: command.DomainCheckJob, Interval: command.DomainCheckInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			return checkDomains(ctx)
+		}})
+	}
+	if checkDirectories != nil {
+		// Each member whom a request of a directory left is set right: a large group, or a person whom it disabled.
+		jobs = append(jobs, lease.Job{Name: command.DirectoryCheckJob, Interval: command.DirectoryCheckInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			return checkDirectories(ctx)
 		}})
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {

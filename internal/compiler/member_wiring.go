@@ -20,6 +20,12 @@ type wiredMembers struct {
 	Within, Life time.Duration
 	Proof        string
 	Open, Most   int
+	// DomainRoles are the roles that a proved domain may give, and DirectoryRoles those that a directory may give, in
+	// order, or none. ClaimWait is the wait of a claim of the admin role by a proof of the domain.
+	DomainRoles, DirectoryRoles []string
+	ClaimWait                   time.Duration
+	// Events is the first part of the names of the events of a tenant, or empty for a service with no change events.
+	Events string
 }
 
 // wiredRole is one role: who gives it, and the roles that reach that permission (declaration.MemberGivers).
@@ -36,7 +42,13 @@ func wireMembers(service *types.ServiceDeclaration, authz gen.Context) (*wiredMe
 	if err != nil {
 		return nil, fmt.Errorf("the members of a tenant need the authorization schema, which tells who may give each role: %w", err)
 	}
-	wired := &wiredMembers{Permission: members.Permission, View: members.ViewPermission(), Proof: members.RecentSignIn.ProofClaim(), Open: members.Open(), Most: members.Most()}
+	wired := &wiredMembers{Permission: members.Permission, View: members.ViewPermission(), Proof: members.RecentSignIn.ProofClaim(), Open: members.Open(), Most: members.Most(),
+		DomainRoles: slices.Sorted(slices.Values(members.DomainRoles())), DirectoryRoles: slices.Sorted(slices.Values(members.DirectoryRoles()))}
+	if len(wired.DomainRoles) > 0 {
+		if wired.ClaimWait, err = time.ParseDuration(members.Join.Domain.ClaimWait()); err != nil {
+			return nil, fmt.Errorf("tenancy.members.join.domain.admin_claim_wait: %w", err)
+		}
+	}
 	if wired.Within, err = time.ParseDuration(members.RecentSignIn.Age()); err != nil {
 		return nil, fmt.Errorf("tenancy.members.recent_sign_in.within: %w", err)
 	}

@@ -1765,11 +1765,11 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if err := mergeRoutes(&spec, inTenant); err != nil {
 			return gen.File{}, err
 		}
-		requireTenant(&spec)
+		requireTenant(&spec, tenants.Members != nil && tenants.Members.Joins())
 		if err := mergeRoutes(&spec, accept); err != nil {
 			return gen.File{}, err
 		}
-		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
+		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil, tenants.Members != nil && tenants.Members.Joins())
 		if err := mergeRoutes(&spec, map[string]map[string]openAPIOperation{strings.TrimSuffix(basePath, "/") + tenancy.OpenPath: own}); err != nil {
 			return gen.File{}, err
 		}
@@ -1790,8 +1790,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 const tenantHeader = "Stego-Tenant"
 
 // requireTenant gives each operation of spec the required header Stego-Tenant and its two refusals: each route of the
-// document is behind the tenant check of the service, the status of a revocation too (ST-SUP-RC20-OC53).
-func requireTenant(spec *openAPISpec) {
+// document is behind the tenant check of the service, the status of a revocation too (ST-SUP-RC20-OC53). joins tells that
+// the people of a company join a tenant, whose tenant then opens with the sign-in of the company.
+func requireTenant(spec *openAPISpec, joins bool) {
+	forbidden := "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of " + tenantHeader
+	if joins {
+		forbidden += "; or tenant.company_sign_in: the caller came by their company, and this sign-in is not the one of the company"
+	}
 	for _, item := range spec.Paths {
 		for method, op := range item.Operations {
 			op.Parameters = append(slices.Clone(op.Parameters), openAPIParam{Name: tenantHeader, In: "header", Required: true,
@@ -1803,7 +1808,7 @@ func requireTenant(spec *openAPISpec) {
 			}
 			for status, text := range map[string]string{
 				"400": "problem code tenant.required: the header " + tenantHeader + " is absent, given more than once or not 1 to 255 visible ASCII characters",
-				"403": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of " + tenantHeader,
+				"403": forbidden,
 			} {
 				response := responses[status]
 				if response.Description != "" {
@@ -1823,9 +1828,13 @@ func requireTenant(spec *openAPISpec) {
 
 // ownTenantOperations gives the two operations with which a client finds the tenant of its other requests:
 // the list of the caller's own tenants (ST-SUP-RC27-OC20) and, with opens, the
-// opening of a new one (ST-SUP-RC27-OC19). The tenant check exempts both, so they take no Stego-Tenant.
-func ownTenantOperations(opens bool) map[string]openAPIOperation {
+// opening of a new one (ST-SUP-RC27-OC19). joins is as for requireTenant. The tenant check exempts both, so they take no Stego-Tenant.
+func ownTenantOperations(opens, joins bool) map[string]openAPIOperation {
 	one := openAPISchema{Type: "object", Required: []string{"tenant_id"}, Properties: map[string]openAPISchema{"tenant_id": {Type: "string"}}}
+	mine := openAPISchema{Type: "object", Required: one.Required, Properties: maps.Clone(one.Properties)}
+	if joins {
+		mine.Properties["open"] = openAPISchema{Type: "boolean", Description: "False when the tenant opens with the sign-in of the company of the caller only, and not with this one; else not there"}
+	}
 	operations := map[string]openAPIOperation{"get": {
 		Summary:     "List the tenants that the caller belongs to",
 		OperationID: "listMyTenants",
@@ -1834,7 +1843,7 @@ func ownTenantOperations(opens bool) map[string]openAPIOperation {
 			"200": {Description: "The active tenants of the caller, at most 100, each one a value of the header " + tenantHeader,
 				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"account", "items"}, Properties: map[string]openAPISchema{
 					"account": {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
-					"items":   {Type: "array", Items: &one}}})},
+					"items":   {Type: "array", Items: &mine}}})},
 			"401": {Description: "Unauthorized"},
 			"500": {Description: "Internal error"},
 		},
