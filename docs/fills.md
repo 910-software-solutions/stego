@@ -35,7 +35,6 @@ error_type_base: https://errors.example.test/wallets/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
@@ -1189,19 +1188,20 @@ provisioning resource type. A schema with no relation `service` on the type
 No route and no declaration writes the relation `auditor` of a person on the
 tenant resource. To give the rows to a person who is not an admin of the
 Provision, an operator writes the grant in SpiceDB, on the tenant-qualified ID
-of the tenant resource. For the tenant `acme` and the user `dora` of the
-issuer `https://idp.example.test`:
+of the tenant resource. For the tenant `acme` and a person, whose account ID is
+the `account` that `GET <base path>/stego/my-tenants` gives them:
 
 ```bash
 b64() { printf %s "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
 t=$(b64 acme)
-zed relationship create "tenant:$t/$t" auditor "user:$(b64 https://idp.example.test)|$(b64 dora)"
+zed relationship create "tenant:$t/$t" auditor "user:$ACCOUNT"
 ```
 
-A grant on `tenant:acme` gives nothing. The ID of a user is the base64url of
-the issuer, a `|`, and the base64url of the `sub` claim. The issuer must be
-the `iss` claim of the token byte for byte: with another text, such as one
-with a `/` at the end, the grant names another user and gives nothing.
+A grant on `tenant:acme` gives nothing. The ID of a user is their account ID,
+never the `sub` or the email of the token: a grant with another text names
+nobody and gives nothing. A person who has never got anything from the service
+has no account yet. Make them a member of a tenant first (see [Add or remove a
+person](tenant-members.md#add-or-remove-a-person)).
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To

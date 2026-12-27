@@ -58,8 +58,7 @@ error_type_base: https://errors.example.test/inventory/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -250,6 +249,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -507,11 +507,12 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision, Retire, the tenant list and the opening of a person's own tenant
+Provision, Retire, the tenant list and the opening of a new tenant
 are decided on `service:<service name>`.
 
-SpiceDB knows a person by the user ID
-`<base64url of the issuer>|<base64url of the sub claim>`.
+SpiceDB knows a person by their account, a random ID that the service makes:
+`user:<account ID>`. `GET <base path>/stego/my-tenants` gives the caller their
+own `account`.
 
 The first grant in a new tenant comes from Provision. Declare the relation
 with `admin` in `tenancy.provisioning`, such as
@@ -534,9 +535,9 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
-| `POST <base path>/stego/my-tenants` | Opens the tenant that the caller's own token names, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
-| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. Served only with `tenancy.source: membership` (see [Let several people share one tenant](tenant-members.md)). | `provision` |
-| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. Served only with `tenancy.source: membership`. | none: each signed-in person reads their own list |
+| `POST <base path>/stego/my-tenants` | Opens a new tenant, with the caller as its first member and administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
+| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. See [Let several people share one tenant](tenant-members.md). | `provision` |
+| `GET <base path>/stego/my-tenants` | Gives the account of the caller and the tenants that they belong to. | none: each signed-in person reads their own list |
 
 For example, to retire the tenant `acme`:
 
@@ -1314,8 +1315,7 @@ Each generated client knows the answer:
 
 ### What the limits count
 
-- A caller is the issuer and the subject of a verified token, never an
-  address. A program that calls with a token of its own is a caller too.
+- A caller is the person of a verified token, never an address. A program that calls with a token of its own is a caller too.
 - Each request after the sign-in check counts one: a request to a path that
   no route has, and a stream or a request with `Prefer: wait`, however long
   it lasts. The health routes and the API document do not count, and neither
@@ -2197,6 +2197,7 @@ want a shorter wait:
 ```bash
 curl -X POST https://<host>/api/projects/v1/projects/$PROJECT/tasks \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Stego-Tenant: $TENANT" \
   -H "Idempotency-Key: \"$KEY\"" \
   -H "Authz-Revocation-After: $LOCATION" \
   -d '{"title":"first task"}'
@@ -2290,6 +2291,7 @@ the tuples, in walkthrough 22 for 0.2 to 0.4 s):
 ```bash
 curl -X POST https://<host>/api/erp/v1/jobs/$JOB/convert \
   -H "Authorization: Bearer $SECOND_USER_TOKEN" \
+  -H "Stego-Tenant: $TENANT" \
   -H "Idempotency-Key: \"$KEY\"" \
   -H "Authz-Revocation-After: $LOCATION" \
   -H "Prefer: wait=5" \

@@ -143,7 +143,7 @@ reasons are:
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
-| `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
+| `subject`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
 | `format` | The credential is not a JWT, such as an opaque access token. |
 
 The line holds no token, claim, key ID, path, method or argument, so it does
@@ -689,7 +689,7 @@ Each other check stays: the algorithms of the allow list and the algorithm of
 the key, the header `typ` (`JWT`, `at+jwt` or `application/at+jwt`, or no
 `typ`, which RFC 7519 lets a provider leave out), the refusal of `crit`,
 `jku`, `jwk` and `x5u`, the issuer, the expiry, the issue time and the
-not-before time with the clock skew, the subject claim and the tenant claim.
+not-before time with the clock skew, and the subject claim.
 A logout token or another security event token (a token that
 holds `events`) is always refused. The setting does not change how the
 verifier checks an access token.
@@ -725,11 +725,10 @@ checks (see above). Also:
 
 From runtime v0.264.0 (rest-crud 3.357.0, rpc-service and browser-service
 1.357.0), a service can sign in with [Dex](https://dexidp.io). This section is
-from the source of Dex v2.41.1 and v2.46.0. Three settings of `service.yaml`
-are different from those of other providers: `accept_id_token`, `audience` and
-`tenancy.claim`.
+from the source of Dex v2.41.1 and v2.46.0. Two settings of `service.yaml`
+are different from those of other providers: `accept_id_token` and `audience`.
 
-This declaration is for a Dex with one connector for each organisation:
+This declaration is for a Dex:
 
 ```yaml
 kind: service
@@ -742,8 +741,7 @@ error_type_base: https://api.example.com/errors/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: federated_claims.connector_id
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -781,6 +779,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -830,64 +829,26 @@ connectors:
 - `expiry.idTokens` of Dex is the lifetime of both tokens. Its default is 24
   hours, and a token cannot be revoked, so set a shorter time.
 
-### The tenant claim
+### The person and the tenant
 
-Dex sends no claim for a tenant, and its configuration cannot add one. The
-default claim `tenant_id` is in no Dex token, so with it each token gets 401
-with the reason `tenant claim`. Choose one of these two claims:
+Dex sends no claim for a tenant, and the service needs none: its own list says
+who belongs to which tenant (see [Let several people share one
+tenant](tenant-members.md)). Each request names its tenant in the header
+`Stego-Tenant` or the gRPC metadata key `stego-tenant`. A proxy of your own must
+send that header, and must never drop it.
 
-| `tenancy.claim` | The tenant is | Use it when |
-|---|---|---|
-| `federated_claims.connector_id` | the `id` of the Dex connector through which the user signed in | each connector lets in the members of one organisation only |
-| `sub` | the user | each user works alone, and no row is ever shared |
+Dex makes the `sub` from the connector ID and the ID of the user at the
+connector. So a person who signs in through two connectors is two accounts, and
+an `id` of a connector that you change gives each of its users a new account,
+with no tenant. Do not change the `id` of a connector, and do not give an old
+`id` to another connector.
 
-With `federated_claims.connector_id`:
-
-- The web client must ask for the scope `federated:id`, such as
-  `openid federated:id`. Without the scope, the token has no
-  `federated_claims`, and it gets 401 with the reason `tenant claim`.
-- Each user of a connector is in the same tenant. Thus a connector that lets in
-  more than one organisation puts them all in one tenant, which is not safe.
-  Limit each connector to its organisation, such as with `orgs` of the GitHub
-  connector, `hostedDomains` of the Google connector, or `tenant` of the
-  Microsoft connector. Without them, these connectors can let in any account of
-  that provider. The local passwords of Dex are one connector too, with the ID
-  `local`.
-- Do not change the `id` of a connector, and do not give an old `id` to another
-  organisation. The first loses the rows of the tenant for its users, and the
-  second shows them to the other organisation.
-
-With `sub`, Dex makes the value from the connector ID and the ID of the user at
-the connector. Thus each user is a tenant of their own: two users can never see
-one row, also when a grant in SpiceDB allows it. A person who signs in through
-two connectors is two users and two tenants.
-
-With each of the two claims, an operator must provision each tenant before its
-first request, with the claim value as the `tenant_id`: `acme` in the example
-above, or the `sub` of each user. Before that, its requests get 403 with the
-code `tenant.not_provisioned`. See
-[A command with no resource member](commands-queries-workers.md#a-command-with-no-resource-member).
-Choose the claim before you provision the first tenant: when you change it
-later, the rows stay with the old tenants.
-
-The claim alone selects the tenant. A client need not name it, but it can,
-with the header `Stego-Tenant` or the gRPC metadata key `stego-tenant`. A
-request that names another tenant than the one of its token, more than one
-tenant or an empty value gets the same 403 `tenant.not_provisioned`, so a
-client never writes in another tenant than the one it named. The browser
-backend sends the header to the API with its setting `tenant_header: true`, and
-without it refuses a request that has it with 400 `tenant.not_forwarded`. A proxy of your own must do one of the two:
-send the header, or refuse the request. It must never drop the header.
-
-These claims of Dex are not safe as the tenant, or cannot be one:
-
-| Claim | Why not |
-|---|---|
-| `email`, `name`, `preferred_username` | The identity provider behind the connector gives the value. The user or that provider can change it, and two connectors can give the same value. Thus one organisation can take a value of another one and read its rows. |
-| `federated_claims.user_id` | It is unique in one connector only. Two users of two connectors can have the same value, and then they share one tenant. |
-| `iss`, `aud` | The value is the same for each user, so all organisations are in one tenant. For a service of one organisation, use `federated_claims.connector_id` with one connector: then a connector that you add later does not get into its tenant. |
-| `nonce`, `at_hash`, `c_hash`, `jti`, `sid` | The value changes with the token or the session, so a user loses the rows of the tenant at the next sign-in. |
-| `groups`, `email_verified`, `federated_claims` and the times | The value is not one text. Each token gets 401 with the reason `tenant claim`. |
+A connector that lets in each account of its provider lets in each of them as a
+caller. They belong to no tenant until they open one or an operator adds them.
+To keep strangers out, limit the connector, such as with `orgs` of the GitHub
+connector, `hostedDomains` of the Google connector, or `tenant` of the Microsoft
+connector, or say who may open a tenant (see [Let people open their own tenant,
+or stop it](#let-people-open-their-own-tenant-or-stop-it)).
 
 When a user of Dex gets 401, read [Find why a token gets
 401](#find-why-a-token-gets-401).
@@ -1592,14 +1553,15 @@ gone:
 
 ## Provision or retire a tenant on more than one replica
 
-Each API replica keeps the answer of the tenant list for each tenant for at
-most 5 seconds (`tenant.MaxGateAge`). The replica that serves a Provision or
-a Retire drops its own answer for that tenant after the commit, so it acts on
-the change at once. Each other replica can keep its old answer for up to
-5 seconds after the commit (erp-demo production run, 2026-11-27):
+Each API replica keeps the list of the tenants of a person for at most
+5 seconds (`tenant.MaxMembersAge`). The replica that serves a Provision or
+a Retire drops its own answers after the commit, so it acts on the change at
+once. For each other replica:
 
-- After a Provision, another replica can refuse a request of the new tenant
-  with 403 and the code `tenant.not_provisioned` for up to 5 seconds.
+- After a Provision, a replica whose answer lacks the new tenant reads the list
+  again, so the tenant works at once. It does so at most 5 times in 5 seconds
+  for one person: a client that asked more often for a tenant that was not there
+  yet can get 403 `tenant.not_provisioned` for up to 5 seconds.
 - After a Retire, another replica can admit a request of the retired tenant
   for up to 5 seconds. A request that it admitted runs to its end, with its
   writes: up to 10 seconds for an HTTP request or a unary gRPC call, and up
@@ -1610,11 +1572,8 @@ What to do:
 
 - In a client or a setup script that sends its first requests just after a
   Provision, retry a 403 `tenant.not_provisioned` for up to 5 seconds, with a
-  short pause, such as 500 ms, between the attempts. Do not retry it after
-  that time: then the tenant is not provisioned. A service whose people open
-  their own tenants does not need this: its replicas keep no answer of a
-  tenant that is not in the list, so a new tenant works on each replica at
-  once (ST-SUP-RC27-OC11).
+  pause of 1 second or more between the attempts. Do not retry it after that
+  time: then the person does not belong to the tenant.
 - Before you tell a customer that a retire is done, wait 5 seconds plus the
   longest request time after the Retire answered: 15 seconds for a service
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`
@@ -1678,8 +1637,8 @@ A service needs no operator to start, or to let people open their own tenants.
 
 ## Let people open their own tenant, or stop it
 
-A service that declares `self_service` in its tenant provisioning lets a
-signed-in person open the tenant that their token names. You decide who. Name
+A service that declares `self_service` in its tenant provisioning, or no
+provisioning at all, lets a signed-in person open a new tenant. You decide who. Name
 the relation with `opener: opener` in the provisioning, then set
 `STEGO_PROVISIONING_OPENERS` as the list of the operators above. It takes a
 list of persons, or one of two words:
