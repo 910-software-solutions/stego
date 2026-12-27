@@ -960,6 +960,10 @@ func TestFileColumn(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"state":"ready","bytes":10,"id":"x"}`), &given); err != nil || !given.IsZero() || given.State() != Ready || none.State() != Empty || given.bytes != 10 {
 			t.Errorf("a file from JSON gave %+v, %v", given, err)
 		}
+		var scanned, bare File
+		if err := errors.Join(IntoScanned(&scanned).Scan(value), IntoScanned(&bare).Scan(nil)); err != nil || scanned.Scan() != ScanNone || back.Scan() != "" || bare.View() != (View{State: Empty, Scan: ScanNone}) || !bare.IsZero() {
+			t.Errorf("a file of a field with a scan has the mark %q, %+v, %v", scanned.Scan(), bare, err)
+		}
 		if !f.Accepted([]string{Any}) || f.Accepted([]string{"image/png"}) {
 			t.Error("a file whose bytes show no type is taken by a list, or refused by any")
 		}

@@ -123,12 +123,12 @@ func (b *body) Read(out []byte) (n int, err error) {
 	return n, nil
 }
 
-// Checked gives the file of a row after the answer of its scan: Ready, or Refused.
+// Checked gives the file of a row after the answer of its scan: Ready with the mark ScanPassed, or Refused.
 func (f File) Checked(v Verdict) File {
 	if f.state == Checking && !f.IsNew() {
-		f.state = Ready
+		f.state, f.scan = Ready, ScanPassed
 		if v.Refused {
-			f.state = Refused
+			f.state, f.scan = Refused, ""
 		}
 	}
 	return f

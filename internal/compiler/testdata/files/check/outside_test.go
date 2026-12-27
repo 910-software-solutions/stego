@@ -90,6 +90,10 @@ func TestFilesOutside(t *testing.T) {
 		file, _ := s.get(t, owner, path).want(t, "the read of the clip", http.StatusOK).json(t)["sound"].(map[string]any)
 		return fmt.Sprint(file["state"])
 	}
+	mark := func(path string) any {
+		file, _ := s.get(t, owner, path).want(t, "the read of the clip", http.StatusOK).json(t)["sound"].(map[string]any)
+		return file["scan"]
+	}
 	objects := func() (n int) {
 		for _, name := range bucket.Names() {
 			if strings.HasPrefix(name, "files/") {
@@ -102,7 +106,7 @@ func TestFilesOutside(t *testing.T) {
 	sound := flac(3<<20 + 17)
 
 	t.Run("ST-SUP-RP31-LC06-T10 In a generated service nobody reads a file before its scan is clean, and nobody reads a refused one", func(t *testing.T) {
-		if got := s.put(t, owner, clip+"/sound", "audio/flac", sound).want(t, "the upload", http.StatusCreated).json(t); got["state"] != "checking" {
+		if got := s.put(t, owner, clip+"/sound", "audio/flac", sound).want(t, "the upload", http.StatusCreated).json(t); got["state"] != "checking" || got["scan"] != "none" {
 			t.Errorf("the upload answered the file %v, want one that is checked first", got)
 		}
 		if state(clip) == "checking" {
@@ -114,10 +118,16 @@ func TestFilesOutside(t *testing.T) {
 		if got := s.get(t, owner, clip+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, sound) {
 			t.Error("the download gave other bytes")
 		}
+		if got := mark(clip); got != "passed" {
+			t.Errorf("a clean file has the mark %v", got)
+		}
 		bad := create(t, album+"/clips", `{"name":"bad.flac"}`)
 		s.put(t, owner, bad+"/sound", "audio/flac", append(flac(300<<10), marked...)).want(t, "the upload of a marked file", http.StatusCreated)
 		eventually(t, "the marked file is not refused", func() bool { return state(bad) == "refused" })
 		s.get(t, owner, bad+"/sound").want(t, "the download of a refused file", http.StatusNotFound)
+		if got := mark(bad); got != "none" {
+			t.Errorf("a refused file has the mark %v", got)
+		}
 		s.send(t, owner, http.MethodDelete, bad, nil).want(t, "the delete of the clip", http.StatusNoContent)
 	})
 

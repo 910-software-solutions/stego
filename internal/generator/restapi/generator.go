@@ -1853,7 +1853,7 @@ func fieldToOpenAPISchema(f types.Field) openAPISchema {
 	case types.FieldTypeJsonb:
 		s.Description = "Arbitrary JSON value"
 	case types.FieldTypeFile:
-		s = fileSchema()
+		s = fileSchema(f)
 	}
 	if f.Computed {
 		s.ReadOnly = true

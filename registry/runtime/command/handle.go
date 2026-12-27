@@ -867,13 +867,27 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	return &Entity[T]{spec: spec}, nil
 }
 
-// eventData gives the declared event fields of a value and their version, or nil for an entity that declares none
-// (ST-SUP-RP10-LC55).
+// eventData gives the declared event fields of a value and their version (ST-SUP-RP10-LC55), and the mark of the scan of
+// each file of a field that declares one (ST-SUP-RP31-LC06), or nil for an entity with none of them.
 func (e *Entity[T]) eventData(value T) *eventData {
-	if e.spec.EventData == nil {
-		return nil
+	var data *eventData
+	if e.spec.EventData != nil {
+		data = &eventData{declared: true, fields: e.spec.EventData(value), version: e.spec.EventVersion}
 	}
-	return &eventData{fields: e.spec.EventData(value), version: e.spec.EventVersion}
+	for _, f := range e.spec.Files {
+		file := f.Get(value)
+		if !f.Scan || file.IsZero() {
+			continue
+		}
+		if data == nil {
+			data = &eventData{}
+		}
+		if data.scans == nil {
+			data.scans = map[string]string{}
+		}
+		data.scans[f.Name] = file.Scan()
+	}
+	return data
 }
 
 // deletedData is eventData for a delete of the row value: each declared field that is pii is null, so that an erasure
@@ -884,6 +898,7 @@ func (e *Entity[T]) deletedData(value T) *eventData {
 	if data == nil {
 		return nil
 	}
+	data.scans = nil
 	for name := range data.fields {
 		if slices.Contains(e.spec.EventPII, name) || e.spec.Fields[name] == audit.PII {
 			data.fields[name] = nil

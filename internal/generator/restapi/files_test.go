@@ -92,6 +92,25 @@ func TestFileDocument(t *testing.T) {
 			t.Errorf("an upload of any type states %v", content)
 		}
 	})
+	t.Run("ST-SUP-RP31-LC06-T15 Each answer with a file of a field with a scan holds the mark of the scan as a required member, and one of a field with no scan has no such member", func(t *testing.T) {
+		scanned := photo
+		scanned.Name, scanned.Scan = "scanned", &types.FileScan{Provider: types.ScanClamAV}
+		_, document := fileDocument(t, photo, scanned)
+		row := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		upload := func(name string) *openapi3.Schema {
+			return document.Paths.Value("/api/todo/v1/todos/{id}/" + name).Put.Responses.Status(201).Value.Content["application/json"].Schema.Value
+		}
+		for where, s := range map[string]*openapi3.Schema{"the row": row.Properties["scanned"].Value, "the upload": upload("scanned")} {
+			if !slices.Contains(s.Required, "scan") || s.Properties["scan"] == nil || !slices.Equal(s.Properties["scan"].Value.Enum, []any{"none", "passed", "too_large"}) {
+				t.Errorf("%s has the members %v and requires %v", where, s.Properties, s.Required)
+			}
+		}
+		for where, s := range map[string]*openapi3.Schema{"the row": row.Properties["photo"].Value, "the upload": upload("photo")} {
+			if s.Properties["scan"] != nil {
+				t.Errorf("%s of a field with no scan has a mark", where)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC20-OC63-T17 The handler decides an upload on the permission upload and a download on the permission read, and a personal file or a personal name makes the download personal", func(t *testing.T) {
 		public := photo
 		public.Sensitivity = "public"

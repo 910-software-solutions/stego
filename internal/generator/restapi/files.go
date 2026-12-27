@@ -248,8 +248,8 @@ func mustUpload(put, address http.Handler, err error) (http.Handler, http.Handle
 `
 
 // fileSchema is the schema of a file member: what a read gives of the file of a row.
-func fileSchema() openAPISchema {
-	return openAPISchema{Type: "object", ReadOnly: true, Required: []string{"state"},
+func fileSchema(f types.Field) openAPISchema {
+	s := openAPISchema{Type: "object", ReadOnly: true, Required: []string{"state"},
 		Description: "The file of the row. An upload or a command sets it, and a download gives its bytes; a file goes with its row.",
 		Properties: map[string]openAPISchema{
 			"state": {Type: "string", Enum: []string{"empty", "checking", "ready", "refused"},
@@ -258,6 +258,13 @@ func fileSchema() openAPISchema {
 			"media_type": {Type: "string", Description: "The media type of the file, which its first bytes fit; absent when the row has none"},
 			"sha256":     {Type: "string", Description: "The SHA-256 of the bytes, in hexadecimal; absent when the row has none"},
 		}}
+	if f.Scan != nil {
+		// Each answer holds the mark, so that an application cannot miss it (ST-SUP-RP31-LC06).
+		s.Required = append(s.Required, "scan")
+		s.Properties["scan"] = openAPISchema{Type: "string", Enum: []string{"none", "passed", "too_large"},
+			Description: "passed: the scanner checked the whole file and found nothing. too_large: the file is a video that is larger than the scanner takes, so nobody checked it; tell the reader. none: no scanner answered for it: the row has no file, the file waits or was refused, or it is from before the field had a scan."}
+	}
+	return s
 }
 
 // binary is the body of a file of at most most bytes, which maxLength states for a generated client.
@@ -291,7 +298,7 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 	if f.MediaTypes.Any() {
 		types = "any type; the service stores the type that the first bytes show, else application/octet-stream"
 	}
-	file := jsonContent(fileSchema())
+	file := jsonContent(fileSchema(f))
 	operations := map[string]openAPIOperation{
 		"get": revocationHeaders("get", openAPIOperation{
 			Summary:     "Download the " + f.Name + " of one " + e.Name + " via " + c.Name,
@@ -418,8 +425,8 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 				openAPIParam{Name: "Repr-Digest", In: "header", Schema: openAPISchema{Type: "string"}, Description: "sha-256=:<base64>:, the hash of the whole file (RFC 9530), in the request that ends the upload: a file with another hash answers 400"}),
 			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{partialUpload: {Schema: binary(f.FileBytes())}}},
 			Responses: map[string]openAPIResponse{
-				"200": {Description: "The row has this file already, with the same bytes; nothing changed", Headers: whole, Content: jsonContent(fileSchema())},
-				"201": {Description: "The upload is complete, and the row has the file now", Headers: whole, Content: jsonContent(fileSchema())},
+				"200": {Description: "The row has this file already, with the same bytes; nothing changed", Headers: whole, Content: jsonContent(fileSchema(f))},
+				"201": {Description: "The upload is complete, and the row has the file now", Headers: whole, Content: jsonContent(fileSchema(f))},
 				"204": {Description: "The bytes are stored, and the upload goes on", Headers: uploadHeaders("Upload-Complete", "Upload-Offset")},
 				"400": {Description: "Bad request. With the problem code file.incomplete: the request ended before the last byte that it states, and what came is stored; with file.upload: the headers are not right, or the bytes do not fit the size of the file, which ends the upload; with file.digest: the bytes do not have the hash of Repr-Digest, which ends the upload"},
 				"404": none,

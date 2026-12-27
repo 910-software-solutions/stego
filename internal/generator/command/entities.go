@@ -619,7 +619,7 @@ func renderScanValues(w *writer, e *entity, indent string) {
 		case f.compared:
 			targets = append(targets, fmt.Sprintf("command.ComparedAt(&v.%s)", f.goName))
 		case f.decl.IsFile():
-			targets = append(targets, fmt.Sprintf("files.Into(&v.%s)", f.goName))
+			targets = append(targets, fileTarget(f))
 		default:
 			targets = append(targets, "&v."+f.goName)
 		}
@@ -958,7 +958,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 	targets := []string{"&v.ID"}
 	for _, f := range e.fields {
 		if f.decl.IsFile() {
-			targets = append(targets, fmt.Sprintf("files.Into(&v.%s)", f.goName))
+			targets = append(targets, fileTarget(f))
 			continue
 		}
 		targets = append(targets, "&v."+f.goName)
@@ -1065,6 +1065,14 @@ func renderEventData(w *writer, e *entity) {
 	if len(pii) > 0 {
 		w.f("\tEventPII: []string{%s},\n", strings.Join(pii, ", "))
 	}
+}
+
+// fileTarget is the scan target of the column of a file field. A field with a scan shows the mark of it.
+func fileTarget(f *entityField) string {
+	if f.decl.Scan != nil {
+		return fmt.Sprintf("files.IntoScanned(&v.%s)", f.goName)
+	}
+	return fmt.Sprintf("files.Into(&v.%s)", f.goName)
 }
 
 // hasFiles tells whether the entity has a file field.

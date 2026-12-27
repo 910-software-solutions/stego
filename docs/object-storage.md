@@ -35,6 +35,13 @@ and the bucket needs no public address and no link.
 
 - **State.** With a scan, a file is `checking` after its upload, and then `ready`
   or `refused`. A download gives 404 until it is `ready`. The row shows the state.
+- **The mark of the scan.** Each file of a field with a scan has the member `scan`.
+  It is always there, also in the types of the generated clients, so show it to
+  your readers. `passed`: the scanner checked the whole file and found nothing.
+  `too_large`: the file is a video that is larger than the scanner takes, so nobody
+  checked it. `none`: no scanner answered for it, such as for a file from before
+  the field had a scan. The audit record has the mark too, and so has each change
+  event of the row, as `"scan": {"<field>": "passed"}`.
 - **An upload that goes on.** The client starts with `Upload-Complete: ?0` and
   `Upload-Length`. The answer has the address of the upload in `Location`. `HEAD`
   on it tells the stored bytes in `Upload-Offset`, `PATCH` sends the next ones,
