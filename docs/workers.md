@@ -80,6 +80,25 @@ without a decision. Correct the cause and send it again with `not_acted`, or
 drop it with `discarded` (see
 [See and resolve the parked messages](commands-queries-workers.md#see-and-resolve-the-parked-messages)).
 
+A service with tenant provisioning can do this for every tenant at once, on
+the permission of Retire:
+
+```
+POST <base path>/stego/retiring/<destination>:resolve
+{"resolution": "not_acted", "count": 5}
+```
+
+- `count` is the number of failed messages that you saw. When it is another
+  one now, the answer is 409 with the number in `failed`, and nothing changes.
+- The call takes only the messages that had failed when it counted them. A
+  message that fails later is never dropped by it.
+- One call resolves at most 500 messages. While the answer has a `next`, call
+  again with `{"resolution": "not_acted", "next": "<next>"}` and no `count`.
+- The answer gives `resolved`, and `failed`, the number that has failed now.
+  When it is not 0 at the end, look at the new ones and start again.
+- Each message gets its audit row `resolve-parked-message` in its own tenant.
+- The route works only for a job that retires: 409 for each other one.
+
 You cannot remove a worker too early. The migration job of each release reads
 the record of the environment at its step `jobs_drained`, before it changes
 anything. It stops with the fault `outbox.job_not_drained` when:

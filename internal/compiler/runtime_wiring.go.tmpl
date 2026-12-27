@@ -429,6 +429,8 @@ func provisioning() *service.Provisioning {
 			p.MyTenantsRoute = o.Route
 		}
 	}
+	// The operator resolves the failed messages of a job that retires on the permission of Retire.
+	p.RetiringRoute = "POST " + strings.TrimSuffix(basePath, "/") + "/stego/retiring/{action}"
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
 	// such route and answers 404 (ST-SUP-RC27-OC16, decision ST-SUP-Q234 (a)).
 	if p.List != "" {
@@ -645,6 +647,10 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			rt.routes.Handle(o.Route, svc.MyTenants())
 		}
+	}
+	// The failed messages of a job that retires, all at once, for the operator.
+	if retiring := svc.RetiringMessages(); retiring != nil {
+		rt.routes.Handle(provisioning().RetiringRoute, retiring)
 	}
 	return rt, nil
 }

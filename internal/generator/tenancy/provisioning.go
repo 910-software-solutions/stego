@@ -70,6 +70,13 @@ func ListRoute(basePath string) string {
 	return "GET " + strings.TrimSuffix(basePath, "/") + ProvisionPath
 }
 
+// RetiringRoute gives the route by which the operator resolves the failed messages of a job that retires, all at once,
+// of a service whose base path is basePath: POST <base path>/stego/retiring/{action}, where action is
+// <destination>:resolve.
+func RetiringRoute(basePath string) string {
+	return "POST " + strings.TrimSuffix(basePath, "/") + "/stego/retiring/{action}"
+}
+
 // ownPrefix is the path under the base path that the generated service keeps for its own routes.
 const ownPrefix = "/stego"
 

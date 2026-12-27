@@ -37,6 +37,10 @@ type Provisioning struct {
 	// path>/stego/tenants, the tenant list of the operator; with no List, the service serves no tenant list
 	// (ST-SUP-RC27-OC16).
 	List, ListRoute string
+	// RetiringRoute is POST <base path>/stego/retiring/{action}, where action is <destination>:resolve: the operator
+	// sends every failed message of a job that retires again, or drops them, on the Retire permission. Empty, the
+	// generated code is of an earlier runtime, and the service serves no such route.
+	RetiringRoute string
 	// Open is the permission of the self-service of ResourceType, OpenRoute POST <base path>/stego/my-tenants, through
 	// which a signed-in person opens a new tenant, and OpenPerHour the most new tenants of the service in one hour. With no Open, the service serves no such route (ST-SUP-RC27-OC19).
 	Open, OpenRoute string
@@ -81,6 +85,9 @@ func (p *Provisioning) check() error {
 	if p.ListRoute != "" && p.ListRoute != "GET "+base {
 		return fmt.Errorf("service: the route of the tenant list must be GET <base path>%s", TenantsPath)
 	}
+	if p.RetiringRoute != "" && p.RetiringRoute != tenantRoutesTag+strings.TrimSuffix(base, TenantsPath)+RetiringPath {
+		return fmt.Errorf("service: the route of the failed messages of a job that retires must be POST <base path>%s", RetiringPath)
+	}
 	if p.List != "" && p.ListRoute == "" {
 		return errors.New("service: the tenant list needs its route")
 	}
@@ -116,6 +123,8 @@ type tenantProvisioning struct {
 	retire    http.Handler
 	// list is the tenant list of the operator, or nil when the schema declares no list_tenants (ST-SUP-RC27-OC16).
 	list http.Handler
+	// retiring resolves the failed messages of a job that retires, or nil when the parts give it no route.
+	retiring http.Handler
 	// open is the opening of a new tenant by a signed-in person, or nil when the declaration gives no self-service
 	// (ST-SUP-RC27-OC19).
 	open        http.Handler
@@ -150,7 +159,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		subjectType: svc.parts.SubjectType, patterns: map[string]bool{}}
 	// The caller of each route of the provisioning may belong to no tenant: each is decided on the service-level resource,
 	// or gives only what is the caller's own (ST-SUP-RC27-OC11).
-	for _, route := range []string{p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.ListRoute, p.OpenRoute} {
+	for _, route := range []string{p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.ListRoute, p.OpenRoute, p.RetiringRoute} {
 		if route != "" {
 			tp.patterns[route] = true
 			tp.exempt.Handle(route, tp.marker)
@@ -164,6 +173,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		// A tenant that a person opens gets messages at once, on each replica (ST-SUP-RC27-OC12).
 		gate.KeepNoAbsent()
 	}
+
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
@@ -396,6 +406,12 @@ func writeTenantProblemWith(w http.ResponseWriter, httpStatus int, base, code, d
 // schema declares no list_tenants (ST-SUP-RC27-OC16).
 func (svc *Service) TenantList() http.Handler {
 	return svc.tenants.list
+}
+
+// RetiringMessages gives the handler of POST <base path>/stego/retiring/{action}, which the generated code registers at
+// Provisioning.RetiringRoute, or nil for a service that has no such route.
+func (svc *Service) RetiringMessages() http.Handler {
+	return svc.tenants.retiring
 }
 
 // OpenTenant gives the handler of the opening of a new tenant by a signed-in person, POST <base
