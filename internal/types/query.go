@@ -19,6 +19,9 @@ type Query struct {
 	ResourceMember string `yaml:"resource_member,omitempty"`
 	// Route is the method and path the query is served at under the base path, such as GET /reservations/open.
 	Route string `yaml:"route"`
+	// LastVersion is the last major version of the API that has the route, and 0 when the current one has it
+	// (ST-DECL-INV129).
+	LastVersion int `yaml:"last_version,omitempty"`
 	// Refusals are the refusals that the fill may return.
 	Refusals []Refusal `yaml:"refusals,omitempty"`
 	// Method is the protobuf method, as package.Service/Method, a unary method or a server stream, that serves the

@@ -271,6 +271,10 @@ type Context struct {
 	// "/api/hyperfleet/v1"). Empty string means paths are served from root.
 	BasePath string
 
+	// EarlierVersions are the earlier major versions of the API that the binary serves beside the one of BasePath
+	// (ST-DECL-INV129). Generators must not change them.
+	EarlierVersions []types.EarlierVersion
+
 	// ServiceName is the service declaration's name (e.g. "hyperfleet-api").
 	// Generators use this to derive error code prefixes and other
 	// service-scoped identifiers.
@@ -1274,6 +1278,12 @@ type Wiring struct {
 	// Example: "%s.Handler(%s)" for struct-type middleware → "authMiddleware.Handler(mux)".
 	// Required when MiddlewareConstructor is non-nil.
 	MiddlewareWrapExpr string
+
+	// HandlerConstructor, if non-nil, names the constructor whose value wraps the whole HTTP handler of the process,
+	// outside each middleware and each discovery route, by the format string HandlerWrapExpr, with the two %s verbs of
+	// MiddlewareWrapExpr (ST-SUP-RP34).
+	HandlerConstructor *int
+	HandlerWrapExpr    string
 
 	// NeedsDB indicates whether this component requires a database connection.
 	// The assembler uses this to determine whether to emit database setup code

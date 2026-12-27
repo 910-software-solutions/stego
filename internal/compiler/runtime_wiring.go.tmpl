@@ -20,6 +20,9 @@ import (
 
 	"google.golang.org/grpc"
 
+{{- if .Versions}}
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
+{{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
 {{- if or .API .Commands}}
@@ -140,6 +143,9 @@ var grants = []string{
 // routes of its declared commands and queries.
 type Runtime struct {
 	svc       *service.Service
+{{- if .Versions}}
+	versions   *apiversion.Door
+{{- end}}
 {{- if .API}}
 	afterSlots *api.AfterSlots
 {{- end}}
@@ -487,6 +493,14 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			rt = nil
 		}
 	}()
+{{- if .Versions}}
+	if rt.versions, err = apiversion.New(apiVersions); err != nil {
+		return nil, err
+	}
+	if err = rt.versions.Meter(svc.Telemetry().MeterProvider()); err != nil {
+		return nil, err
+	}
+{{- end}}
 {{- if .Commands}}
 	if err = commandhandlers.Register(rt.routes, svc.Commands(), commandhandlers.BoundFills(), commandhandlers.Options{Retention: retention}); err != nil {
 		return nil, err
@@ -643,6 +657,30 @@ func (rt *Runtime) Readiness() http.Handler {
 // (ST-SUP-RP04-LC07).
 const tenantSchema = "public"
 
+{{if .Versions -}}
+// apiVersions are the major versions of the API that the declaration serves (ST-DECL-INV129), and the routes that only
+// an earlier one has, each at the base path of its last version.
+var apiVersions = apiversion.Config{
+	Prefix:   {{printf "%q" .Versions.Prefix}},
+	Current:  {{.Versions.Current}},
+	Document: {{.Versions.Document}},
+	Earlier: []apiversion.Earlier{
+{{- range .Versions.Earlier}}
+		// Version {{.Version}} is deprecated from {{.Deprecated}}, and {{.Until}} is its last day.
+		{Version: {{.Version}}, Deprecated: time.Unix({{.DeprecatedUnix}}, 0), End: time.Unix({{.EndUnix}}, 0)},
+{{- end}}
+	},
+	Kept: []string{
+{{- range .Versions.Kept}}
+		{{printf "%q" .}},
+{{- end}}
+	},
+}
+
+// Versioned puts the door of the API versions before next, the whole handler of the process (ST-SUP-RP34).
+func (rt *Runtime) Versioned(next http.Handler) http.Handler { return rt.versions.Handler(next) }
+
+{{end -}}
 // Routes serves the declared commands and queries, each at its route, the revocation status route and, in the api
 // mode, the parked-message routes.
 func (rt *Runtime) Routes() http.Handler { return rt.routes }

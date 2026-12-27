@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -480,7 +481,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", "", member)
 			return
 		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
+		fingerprint, err := idempotency.Fingerprint(r.Method, apiversion.Path(r), body)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return

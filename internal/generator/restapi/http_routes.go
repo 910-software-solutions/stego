@@ -30,14 +30,14 @@ func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
 			return nil, err
 		}
 		for _, operation := range collection.Operations {
-			route, err := collectionHTTPRoute(operation, ctx.BasePath+base)
+			route, err := collectionHTTPRoute(operation, types.VersionBase(ctx.BasePath, collection.OperationLastVersion(operation))+base)
 			if err != nil {
 				return nil, err
 			}
 			routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
 		}
 	}
-	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
+	for _, route := range serviceDiscoveryRoutes(ctx) {
 		routes = append(routes, gen.HTTPRoute{Pattern: route.pattern(), Discovery: true})
 	}
 	return routes, nil
@@ -76,6 +76,15 @@ func discoveryHTTPRoutes(base string) []httpRoute {
 		{"GET", base + "/openapi.html", "ServeOpenAPIUI"},
 		{"GET", metadata, "ServeMetadata"},
 	}
+}
+
+// serviceDiscoveryRoutes gives the discovery routes of each major version that the service serves.
+func serviceDiscoveryRoutes(ctx gen.Context) []httpRoute {
+	routes := discoveryHTTPRoutes(ctx.BasePath)
+	for _, version := range ctx.EarlierVersionNumbers() {
+		routes = append(routes, discoveryHTTPRoutes(types.VersionBase(ctx.BasePath, version))...)
+	}
+	return routes
 }
 
 func validateCollectionHTTPPath(value string) error {
@@ -130,7 +139,7 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			return fmt.Errorf("collection %q path_prefix: %w", collection.Name, err)
 		}
 		for _, operation := range collection.Operations {
-			route, err := collectionHTTPRoute(operation, ctx.BasePath+path)
+			route, err := collectionHTTPRoute(operation, types.VersionBase(ctx.BasePath, collection.OperationLastVersion(operation))+path)
 			if err != nil {
 				return err
 			}
@@ -139,7 +148,7 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			}
 		}
 	}
-	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
+	for _, route := range serviceDiscoveryRoutes(ctx) {
 		path := route.path
 		if path == "/{$}" {
 			path = "/"

@@ -139,6 +139,9 @@ type Field struct {
 	// of the release before cannot hold a wider value. The table does not read them. The declaration never sets them.
 	HeldMin *float64 `yaml:"-" json:"HeldMin,omitempty"`
 	HeldMax *float64 `yaml:"-" json:"HeldMax,omitempty"`
+	// LastVersion is the last major version of the API that shows the field, and 0 for a field that the current version
+	// shows (ST-DECL-INV129). The stored field stays, for that version, until a schema change drops it.
+	LastVersion int `yaml:"last_version,omitempty" json:"LastVersion,omitempty"`
 }
 
 // FieldAttempts is the limit of wrong checks of a compare-only secret field (ST-DECL-EN03 Attempts), from 1 to 100
@@ -416,6 +419,12 @@ type Collection struct {
 	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
 	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
 	Patchable   []string          `yaml:"patchable,omitempty"`
+	// LastVersion is the last major version of the API that has the collection, and 0 when the current one has it.
+	// OldOperations and OldPatchable are the operations and the patchable fields that only earlier versions have; the
+	// parser puts their names into Operations and Patchable too (ST-DECL-INV129).
+	LastVersion   int             `yaml:"last_version,omitempty" json:"LastVersion,omitempty"`
+	OldOperations []VersionedName `yaml:"old_operations,omitempty" json:"OldOperations,omitempty"`
+	OldPatchable  []VersionedName `yaml:"old_patchable,omitempty" json:"OldPatchable,omitempty"`
 }
 
 // ScopeField returns the scope field name (key) from the Scope map. For
@@ -560,11 +569,14 @@ type ServiceDeclaration struct {
 	// DeclarationVersion is the declaration version the file is written in (ST-DECL-EN01, Declaration version). A
 	// declaration that states none is at version 1, the version of every declaration before the field
 	// (ST-GEN-UC10, ST-GEN-Q56).
-	DeclarationVersion string       `yaml:"declaration_version,omitempty"`
-	BasePath           string       `yaml:"base_path,omitempty"`
-	ErrorTypeBase      string       `yaml:"error_type_base,omitempty"`
-	Entities           []Entity     `yaml:"entities"`
-	Collections        []Collection `yaml:"-"`
+	DeclarationVersion string `yaml:"declaration_version,omitempty"`
+	BasePath           string `yaml:"base_path,omitempty"`
+	// EarlierVersions are the earlier major versions of the API that the binary serves beside the one of BasePath
+	// (ST-DECL-INV129).
+	EarlierVersions []EarlierVersion `yaml:"earlier_versions,omitempty"`
+	ErrorTypeBase   string           `yaml:"error_type_base,omitempty"`
+	Entities        []Entity         `yaml:"entities"`
+	Collections     []Collection     `yaml:"-"`
 	// DroppedEntities are the declared entities with dropped_by, and DroppedCollections the collections over them
 	// (ST-GEN-Q47): reading the declaration takes them out of Entities and Collections, so that only the code that
 	// gives back the stored shape of an earlier step reads them. EntityOrder and CollectionOrder are the names of
@@ -697,6 +709,7 @@ func (sd *ServiceDeclaration) UnmarshalYAML(value *yaml.Node) error {
 				return fmt.Errorf("parsing collection %q: %w", collName, err)
 			}
 			coll.Name = collName
+			coll.joinOld()
 			raw.Collections = append(raw.Collections, coll)
 		}
 		break
@@ -781,7 +794,7 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c.Name}
 		// Marshal the collection without the Name field.
 		valNode := &yaml.Node{}
-		valBytes, err := yaml.Marshal(c)
+		valBytes, err := yaml.Marshal(c.withoutOld())
 		if err != nil {
 			return nil, fmt.Errorf("marshaling collection %q: %w", c.Name, err)
 		}
@@ -813,6 +826,13 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 	}
 	if sd.BasePath != "" {
 		addField("base_path", sd.BasePath)
+	}
+	if len(sd.EarlierVersions) > 0 {
+		node := &yaml.Node{}
+		if err := node.Encode(sd.EarlierVersions); err != nil {
+			return nil, err
+		}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "earlier_versions"}, node)
 	}
 	if sd.ErrorTypeBase != "" {
 		addField("error_type_base", sd.ErrorTypeBase)

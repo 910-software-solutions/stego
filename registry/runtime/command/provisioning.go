@@ -21,6 +21,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -549,7 +550,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 		admins := func() ([]authz.Subject, error) {
 			return spec.adminSubjects(named.Admins, named.Admins != nil, callerIssuer)
 		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
+		fingerprint, err := idempotency.Fingerprint(r.Method, apiversion.Path(r), body)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return

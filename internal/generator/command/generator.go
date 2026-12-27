@@ -637,7 +637,7 @@ func (m *model) planRoute(cmd *command) error {
 	if !ok || verb != "POST" || !commandRoutePath.MatchString(routePath) {
 		return fmt.Errorf("command: the command %s has the route %q; a command route is POST and a path", decl.Name, decl.Route)
 	}
-	cmd.pattern = "POST " + m.basePath + routePath
+	cmd.pattern = "POST " + types.VersionBase(m.basePath, decl.LastVersion) + routePath
 	var err error
 	if cmd.request, err = m.messages.find(cmd.goName + "Request"); err != nil {
 		return fmt.Errorf("command: the command %s: %w", decl.Name, err)

@@ -647,10 +647,13 @@ func readProjectFill(projectDir, name string) ([]byte, error) {
 // active components (ST-DECL-INV47), as ST-GEN-INV28 states for the routes of components. Declaring checks the
 // method and the form of each route, and that the routes of the declaration do not conflict with each other.
 func validateOperationRoutes(svcDecl *types.ServiceDeclaration, components map[string][]gen.HTTPRoute) []ValidationError {
-	type operation struct{ kind, name, path, route string }
+	type operation struct {
+		kind, name, path, route string
+		lastVersion             int
+	}
 	var operations []operation
 	for i, command := range svcDecl.Commands {
-		operations = append(operations, operation{"command", command.Name, fmt.Sprintf("commands[%d].route", i), command.Route})
+		operations = append(operations, operation{"command", command.Name, fmt.Sprintf("commands[%d].route", i), command.Route, command.LastVersion})
 	}
 	for i, query := range svcDecl.Queries {
 		if query.Route == "" {
@@ -658,7 +661,7 @@ func validateOperationRoutes(svcDecl *types.ServiceDeclaration, components map[s
 			// empty route of every other query.
 			continue
 		}
-		operations = append(operations, operation{"query", query.Name, fmt.Sprintf("queries[%d].route", i), query.Route})
+		operations = append(operations, operation{"query", query.Name, fmt.Sprintf("queries[%d].route", i), query.Route, query.LastVersion})
 	}
 	var faults []ValidationError
 	for _, op := range operations {
@@ -666,7 +669,7 @@ func validateOperationRoutes(svcDecl *types.ServiceDeclaration, components map[s
 		for name, routes := range components {
 			groups[name] = routes
 		}
-		groups[" "+op.kind+" "+op.name] = []gen.HTTPRoute{{Pattern: declaration.OperationPattern(svcDecl.BasePath, op.route)}}
+		groups[" "+op.kind+" "+op.name] = []gen.HTTPRoute{{Pattern: declaration.OperationPattern(types.VersionBase(svcDecl.BasePath, op.lastVersion), op.route)}}
 		if err := gen.ValidateHTTPRouteGroups(groups); err != nil {
 			faults = append(faults, ValidationError{Category: op.kind, Rule: "operation-route", Path: op.path, Found: op.route, Message: fmt.Sprintf("%s %q has the route %q, which conflicts with a route of the service: %v", op.kind, op.name, op.route, err)})
 		}

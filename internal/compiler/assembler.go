@@ -1528,6 +1528,17 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 		fmt.Fprintf(buf, "\ttopMux.Handle(\"/\", %s)\n", handlerExpr)
 		handlerExpr = "topMux"
 	}
+	for i, cw := range input.Wirings {
+		if cw.Wiring != nil && cw.Wiring.HandlerConstructor != nil {
+			name := rawConstructorVarName(cw.Wiring.Constructors[*cw.Wiring.HandlerConstructor])
+			for _, r := range wiringRenames[i] {
+				if r.ConstructorIndex == *cw.Wiring.HandlerConstructor {
+					name = r.FinalVar
+				}
+			}
+			handlerExpr = fmt.Sprintf(cw.Wiring.HandlerWrapExpr, name, handlerExpr)
+		}
+	}
 	buf.WriteString("\tstegoStage = \"http.configure\"\n\tstegoStartStage(stegoStage)\n")
 	buf.WriteString("\thttpTLS, err := stegoHTTPTransport()\n\tif err != nil { return err }\n")
 	buf.WriteString("\tstegoStage = \"http.listen\"\n\tstegoStartStage(stegoStage)\n")
