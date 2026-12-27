@@ -105,3 +105,54 @@ func TestSelfService(t *testing.T) {
 		expectAccepted(t, check(t, sub, good, Facts{ComponentsUnresolved: true}))
 	})
 }
+
+func TestGrantRelations(t *testing.T) {
+	const t06 = "ST-SUP-RP14-LC15-T06 A relation of the operators or the openers that the migration job could not give, or that gives them nothing, is refused"
+	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire}\n"
+	const plain = "definition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
+	service, schema := td03Files(t)
+	good := strings.Replace(schema, plain, "definition service {\n\trelation operator: user\n\trelation closer: user\n\trelation opener: user | user:*\n\trelation crew: document\n\trelation anyone: user:*\n\trelation spare: user\n\trelation admin: user\n"+
+		"\tpermission manage = operator\n\tpermission provision = manage\n\tpermission retire = operator + closer\n\tpermission open_tenant = opener + crew + anyone\n}\n", 1)
+	if good == schema {
+		t.Fatal("the schema of TD03 holds no definition service")
+	}
+	const self = ", admin: admin, self_service: {permission: open_tenant}"
+	declared := func(more string) string {
+		return change(t, change(t, service, "  claim: tenant\n", "  claim: sub\n"), line, "  provisioning: {resource_type: service, provision: provision, retire: retire"+more+"}\n")
+	}
+	t.Run(t06+": accepted with each of the two, with both, and with a relation of one permission of the operators", func(t *testing.T) {
+		for _, more := range []string{", operator: operator", ", operator: closer", self + ", opener: opener", self + ", operator: operator, opener: opener"} {
+			expectAccepted(t, checkTD03(t, declared(more), good))
+		}
+	})
+	const operator, opener = "tenancy.provisioning.operator", "tenancy.provisioning.opener"
+	for _, c := range []struct {
+		name, more, path string
+		texts            []string
+	}{
+		{"an operator relation that the schema lacks", ", operator: boss", operator, []string{"boss", "lacks", "relation boss: user"}},
+		{"a permission as the operator relation", ", operator: manage", operator, []string{"manage", "lacks"}},
+		{"an operator relation that gives nothing", ", operator: spare", operator, []string{"spare", "gives them nothing", "provision or retire"}},
+		{"the opener relation as the operator relation", self + ", operator: opener", operator, []string{"gives them nothing"}},
+		{"an opener relation with no self-service", ", opener: opener", opener, []string{"declares no self-service"}},
+		{"the operator relation as the opener relation", self + ", operator: operator, opener: operator", opener, []string{"gives them nothing", "open_tenant"}},
+		{"an opener relation of another subject type", self + ", opener: crew", opener, []string{"does not admit the subject type user"}},
+		{"an opener relation that admits everyone and no person", self + ", opener: anyone", opener, []string{"does not admit the subject type user"}},
+	} {
+		t.Run(t06+": "+c.name, func(t *testing.T) {
+			fault := expectOneFault(t, checkTD03(t, declared(c.more), good), "tenant-provisioning", c.texts...)
+			if fault.Path != c.path {
+				t.Errorf("want the fault at %s, got %+v", c.path, fault)
+			}
+		})
+	}
+	t.Run(t06+": everyone is for a relation that admits the wildcard of the persons", func(t *testing.T) {
+		compiled, err := CompileAuthzSchema("authz/schema.zed", []byte(good))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !compiled.AdmitsEveryone("service", "opener", "user") || compiled.AdmitsEveryone("service", "operator", "user") || compiled.AdmitsEveryone("service", "opener", "document") {
+			t.Error("the relation opener admits user:*, and the relation operator does not")
+		}
+	})
+}

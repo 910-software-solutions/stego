@@ -33,6 +33,11 @@ type TenantProvisioning struct {
 	// SelfService lets a signed-in person open the tenant that their own verified token names, or nil when only the
 	// operator makes tenants (ST-DECL-INV113, ST-SUP-RC27-OC19).
 	SelfService *SelfService `yaml:"self_service,omitempty" json:"SelfService,omitempty"`
+	// Operator is the relation of the resource type that the migration job gives the operators that the deployment
+	// names, and Opener the relation that it gives the people who may open a tenant, or "" when a person writes these
+	// grants to the provider directly (ST-SUP-RP14-LC15).
+	Operator string `yaml:"operator,omitempty" json:"Operator,omitempty"`
+	Opener   string `yaml:"opener,omitempty" json:"Opener,omitempty"`
 }
 
 // DefaultOpeningsPerHour is the most new tenants of a service in one hour when its self-service states no number

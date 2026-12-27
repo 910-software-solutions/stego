@@ -96,6 +96,9 @@ type fixture struct {
 	key    *authntest.Key
 	issuer string
 	a, b   string
+	// migrate runs the migration job with more settings, and restart starts one more replica.
+	migrate func(settings ...string) (string, error)
+	restart func() string
 }
 
 // start makes a database with the roles of the tenancy component, runs the migration job of the binary and starts two
@@ -132,10 +135,13 @@ func start(t *testing.T) *fixture {
 	}
 	common := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)),
 		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1"}
-	if output, err := run(binary, append(common, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole)), "migrate"); err != nil {
+	f := &fixture{t: t, ctx: context.Background(), admin: admin, key: authntest.NewKey(t, "k1")}
+	f.migrate = func(settings ...string) (string, error) {
+		return run(binary, append(append(slices.Clone(common), "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole)), settings...), "migrate")
+	}
+	if output, err := f.migrate(); err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", err, output)
 	}
-	f := &fixture{t: t, ctx: context.Background(), admin: admin, key: authntest.NewKey(t, "k1")}
 	keys := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(authntest.Document(f.key.JWK()))
@@ -156,6 +162,7 @@ func start(t *testing.T) *fixture {
 		"STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring)+"\n")),
 		"STEGO_AUTHN_ISSUER="+f.issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_URL="+keys.URL+"/keys", "STEGO_AUTHN_CA_FILE="+ca)
 	f.a, f.b = replica(t, binary, env), replica(t, binary, env)
+	f.restart = func() string { return replica(t, binary, env) }
 	return f
 }
 
@@ -412,6 +419,42 @@ func TestOpen(t *testing.T) {
 		}
 		if a := f.open(f.b, "mallory"); a.status != http.StatusServiceUnavailable || a.body.Code != "tenant.open_busy" || a.header.Get("Retry-After") == "" || f.listed("mallory") != 0 {
 			t.Errorf("the opening over the limit answered %d %s %v, want 503 tenant.open_busy with Retry-After", a.status, a.text, a.header)
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC15-T05 A service starts with openers and no operator, and the operator that the deployment names then retires a tenant", func(t *testing.T) {
+		f.write(remove, "opener", "*")
+		f.eventually("a refused opening after the tuple is deleted", func() bool { return f.open(f.a, "nils").status == http.StatusNotFound })
+		// A list that names no issuer needs the issuer of the service, which this job does not get.
+		if output, err := f.migrate(`STEGO_PROVISIONING_OPERATORS=[{"subject":"op"}]`); err == nil || !strings.Contains(output, "STEGO_AUTHN_ISSUER") {
+			t.Fatalf("the job with no issuer gave %v, want a refusal that names STEGO_AUTHN_ISSUER:\n%s", err, output)
+		}
+		if output, err := f.migrate("STEGO_PROVISIONING_OPENERS=everyone"); err != nil {
+			t.Fatalf("the job with openers and no operator: %v\n%s", err, output)
+		}
+		whole := func() []string {
+			return slices.DeleteFunc(f.tuples(), func(s string) bool { return !strings.HasPrefix(s, unqualified+"#") })
+		}
+		if got := whole(); !slices.Equal(got, []string{unqualified + "#opener@*"}) {
+			t.Fatalf("the service-level resource has the tuples %v, want the openers and no operator", got)
+		}
+		execAll(t, f.admin, "UPDATE stego_tenants SET provisioned_at = now() - interval '2 hours'")
+		c := f.restart()
+		f.eventually("the opening of nils on a service with no operator", func() bool { return f.open(c, "nils").status == http.StatusCreated })
+		if a := f.send(c, "op", http.MethodPost, "/stego/tenants/nils/retire", ""); a.status != http.StatusNotFound {
+			t.Fatalf("with no operator, a retire answered %d %s, want 404", a.status, a.text)
+		}
+		if output, err := f.migrate(`STEGO_PROVISIONING_OPERATORS=[{"subject":"op"}]`, "STEGO_AUTHN_ISSUER="+f.issuer); err != nil || strings.Contains(output, f.subject("op")) {
+			t.Fatalf("the job with the first operator: %v\n%s", err, output)
+		}
+		if got := whole(); !slices.Equal(got, []string{unqualified + "#opener@*", unqualified + "#operator@" + f.subject("op")}) {
+			t.Fatalf("the service-level resource has the tuples %v, want the openers and the operator", got)
+		}
+		f.eventually("the retire of the operator", func() bool {
+			return f.send(c, "op", http.MethodPost, "/stego/tenants/nils/retire", "").status == http.StatusOK
+		})
+		if a := f.open(c, "nils"); a.status != http.StatusConflict || a.body.Code != "tenant.retired" {
+			t.Fatalf("the opening of the retired tenant answered %d %s, want 409 tenant.retired", a.status, a.text)
 		}
 	})
 }

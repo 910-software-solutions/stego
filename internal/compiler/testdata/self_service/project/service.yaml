@@ -17,6 +17,8 @@ tenancy:
     retire: retire
     admin: admin
     self_service: {permission: open_tenant, per_hour: 4}
+    operator: operator
+    opener: opener
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

@@ -20,6 +20,7 @@ var selfServiceChecks = []string{
 	"ST-SUP-RC27-OC19-T07 A person opens a tenant, creates a row in it and reads it, and a second person reads nothing of it",
 	"ST-SUP-RC27-OC19-T08 A person who may open a tenant cannot provision, retire or list tenants of the generated service",
 	"ST-SUP-RC27-OC19-T10 A body of the opening with a member is refused by the generated service",
+	"ST-SUP-RP14-LC15-T05 A service starts with openers and no operator, and the operator that the deployment names then retires a tenant",
 }
 
 // The proof of the opening of a tenant through the stego binary (ST-SUP-RC27-OC19): stego apply generates the service

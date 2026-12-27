@@ -93,6 +93,16 @@ func CheckOwnRoute(route string) error {
 	return nil
 }
 
+// GrantRelations gives the declared relations of the operators and of the people who may open a tenant, whose lists the
+// migration job takes from the deployment (ST-SUP-RP14-LC15), or "" for each that the provisioning p does not name.
+// Checking holds them to the schema first (ST-DECL-EN27).
+func GrantRelations(p *types.TenantProvisioning) (operator, opener string) {
+	if p == nil {
+		return "", ""
+	}
+	return p.Operator, p.Opener
+}
+
 // AdminRelation gives the relation that the generated Provision gives each first administrator of a new tenant: the
 // declared admin relation of the provisioning p, or "" when p is nil or declares none, so that Provision takes no
 // administrators (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).

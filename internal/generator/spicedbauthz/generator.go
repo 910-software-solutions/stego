@@ -159,6 +159,25 @@ func ListsTenants(ctx gen.Context) (bool, error) {
 	return false, nil
 }
 
+// EveryoneMayOpen tells whether the schema admits everyone, the wildcard of the persons such as user:*, on the opener
+// relation of the tenant provisioning, so the deployment may name everyone in place of persons (ST-SUP-RP14-LC15). It
+// is false for a provisioning with no opener relation.
+func EveryoneMayOpen(ctx gen.Context) (bool, error) {
+	p, err := read(ctx)
+	if err != nil {
+		return false, err
+	}
+	provisioning := ctx.Tenancy.Provisioning
+	if provisioning == nil || provisioning.Opener == "" {
+		return false, nil
+	}
+	schema, err := declaration.CompileAuthzSchema(ctx.Authorization.SchemaPath, []byte(p.Schema))
+	if err != nil {
+		return false, fmt.Errorf("spicedb-authz: %w", err)
+	}
+	return schema.AdmitsEveryone(provisioning.ResourceType, provisioning.Opener, ctx.Authorization.SubjectFromIdentity), nil
+}
+
 // read reads the context into the plan of the emitted code.
 func read(ctx gen.Context) (plan, error) {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
