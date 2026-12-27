@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -291,9 +290,4 @@ func TestFilesOutside(t *testing.T) {
 		s.restart(t)
 		s.get(t, owner, album).want(t, "a read of the service with no files", http.StatusOK)
 	})
-	if t.Failed() {
-		if dir := os.Getenv("STEGO_KEEP"); dir != "" {
-			_ = os.WriteFile(filepath.Join(dir, "service.log"), []byte(s.log.String()), 0o600)
-		}
-	}
 }

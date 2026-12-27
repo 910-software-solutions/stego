@@ -50,11 +50,11 @@ var filesOutsideChecks = []string{
 // filesOutsideReleases are the releases of the example service with object storage after its first one, in their order:
 // the file field of the documents goes, and then the one of the clips, which is the last one of the service. Each one has
 // the steps of the ones before it and one step more.
-var filesOutsideReleases = []struct{ env, change, phase string }{
-	{"STEGO_FILES_DROP_BINARY=", "document-content-drop", "expand"},
-	{"STEGO_FILES_DROPPED_BINARY=", "document-content-drop", "contract"},
-	{"STEGO_FILES_LAST_BINARY=", "clip-sound-drop", "expand"},
-	{"STEGO_FILES_NONE_BINARY=", "clip-sound-drop", "contract"},
+var filesOutsideReleases = []struct{ change, phase string }{
+	{"document-content-drop", "expand"},
+	{"document-content-drop", "contract"},
+	{"clip-sound-drop", "expand"},
+	{"clip-sound-drop", "contract"},
 }
 
 // filesOutsideRelease gives the project of the release number i of filesOutsideReleases. A command that takes or makes a
@@ -123,15 +123,14 @@ func TestFilesOutsideService(t *testing.T) {
 		p.write("out/filescheck/"+to, string(data))
 	}
 	// The next releases are built beside the first one, one after the other, because they share most packages.
-	var next []string
-	projects := map[string]*wiringProject{}
-	for i, r := range filesOutsideReleases {
-		projects[r.env] = filesOutsideRelease(t, i)
-		next = append(next, r.env+filepath.Join(projects[r.env].dir, "bin", "service"))
+	projects := make([]*wiringProject, len(filesOutsideReleases))
+	for i := range filesOutsideReleases {
+		projects[i] = filesOutsideRelease(t, i)
 	}
+	next := func(i int) string { return filepath.Join(projects[i].dir, "bin", "service") }
 	built := buildBeside(t, func() error {
-		for _, r := range filesOutsideReleases {
-			if err := projects[r.env].release(filepath.Join(projects[r.env].dir, "bin", "service")); err != nil {
+		for i, r := range filesOutsideReleases {
+			if err := projects[i].release(next(i)); err != nil {
 				return fmt.Errorf("the release %s of %s: %w", r.phase, r.change, err)
 			}
 		}
@@ -144,14 +143,12 @@ func TestFilesOutsideService(t *testing.T) {
 	if err := built(); err != nil {
 		t.Fatal(err)
 	}
-	if dir := os.Getenv("STEGO_KEEP"); dir != "" {
-		_ = os.CopyFS(dir, os.DirFS(p.dir))
-	}
 	endpoint, key := startWiringSpiceDB(t)
 	run := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout=480s", "-v", "-run", "^TestFilesOutside$", "./out/filescheck")
 	run.Dir = p.dir
-	run.Env = append(localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
-		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary), next...)
+	run.Env = localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t),
+		"STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary,
+		"STEGO_FILES_DROP_BINARY="+next(0), "STEGO_FILES_DROPPED_BINARY="+next(1), "STEGO_FILES_LAST_BINARY="+next(2), "STEGO_FILES_NONE_BINARY="+next(3))
 	output, err := run.CombinedOutput()
 	if err != nil {
 		t.Errorf("the check of the generated service: %v\n%s", err, output)

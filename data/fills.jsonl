@@ -197,6 +197,7 @@
 {"source_id":"ST-DECL-INV111-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DECL-INV112-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DECL-INV116-RL","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-DECL-INV127-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DECL-INV13-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DECL-INV14-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DECL-INV15-RL","target_id":"ST-PAT-GO-CODE-SL01"}
@@ -1151,6 +1152,8 @@
 {"source_id":"ST-SUP-TOOL19","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-SUP-TOOL20","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-SUP-TOOL21","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-SUP-TOOL22","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-SUP-TOOL23","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-VO01-VT","target_id":"ST-PAT-GO-CODE-SL02"}
 {"source_id":"ST-VO02-VT","target_id":"ST-PAT-GO-CODE-SL02"}
 {"source_id":"ST-VO03-VT","target_id":"ST-PAT-GO-CODE-SL02"}
