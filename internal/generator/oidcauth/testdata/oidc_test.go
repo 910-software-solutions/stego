@@ -34,7 +34,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -307,8 +307,7 @@ func (s *service) identity(own, otherSubject string) {
 	if id == "" {
 		t.Fatalf("the create gave no id: %s", created.body)
 	}
-	tn, err := tenant.ParseTenant("org-1")
-	must(t, err)
+	tn := tenanttest.Tenant(t, "org-1")
 	subject := s.subject(own)
 	resourceID, err := authz.ResourceID(tn, id)
 	must(t, err)
