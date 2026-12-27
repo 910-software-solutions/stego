@@ -39,6 +39,8 @@ type Gate struct {
 	query  string
 	maxAge time.Duration
 	now    func() time.Time
+	// absentFresh is true for a gate that keeps no answer of an absent tenant (KeepNoAbsent).
+	absentFresh bool
 	// read, when set by a test, runs after each read of the list and before its answer is stored.
 	read func(id string)
 
@@ -66,6 +68,12 @@ func NewGate(db *sql.DB, schema string, maxAge time.Duration) (*Gate, error) {
 		query: "SELECT retired_at IS NULL FROM " + quotedSchema + ".stego_tenants WHERE tenant_id = $1"}, nil
 }
 
+// KeepNoAbsent makes the gate read the tenant list again for each request of a tenant that the list does not hold, in
+// place of the kept answer. A service where a person opens their own tenant needs it (ST-SUP-RC27-OC11): a replica
+// that refused the person before the opening else refuses them for up to the age of its answers after it. The answer of
+// an active and of a retired tenant is kept as before. A service calls it before it serves the first request.
+func (g *Gate) KeepNoAbsent() { g.absentFresh = true }
+
 // Active reports whether t is an active tenant of the tenant list: one that the list holds with no retire time. It
 // refuses the zero tenant. A failed read is an error, which the caller refuses, so the gate fails closed.
 func (g *Gate) Active(ctx context.Context, t Tenant) (bool, error) {
@@ -80,16 +88,19 @@ func (g *Gate) Active(ctx context.Context, t Tenant) (bool, error) {
 	if ok && entry.cached && now.Sub(entry.at) >= 0 && now.Sub(entry.at) < g.maxAge {
 		return entry.active, nil
 	}
-	var active bool
+	var active, absent bool
 	err := g.db.QueryRowContext(ctx, g.query, t.id).Scan(&active)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		active = false
+		active, absent = false, true
 	case err != nil:
 		return false, fmt.Errorf("tenant: read the tenant list for %s: %w", t.id, err)
 	}
 	if g.read != nil {
 		g.read(t.id)
+	}
+	if absent && g.absentFresh {
+		return false, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
