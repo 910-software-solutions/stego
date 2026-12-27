@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
@@ -635,6 +636,47 @@ func TestEventFields(t *testing.T) {
 			`{"entity":"Txn","action":"updated","id":"x1","data":{"amount":45,"at":"2026-11-18T08:30:00.123456Z","kind":"deposit","note":"rent","wallet_id":"w1"},"data_version":2}`,
 			`{"entity":"Txn","action":"deleted","id":"x1","data":{"amount":45,"at":"2026-11-18T08:30:00.123456Z","kind":"deposit","note":"rent","wallet_id":"w1"},"data_version":2}`,
 			`{"entity":"Order","action":"created","id":"o-ev"}`,
+		}
+		for i, m := range staged {
+			if m.payload != want[i] {
+				t.Errorf("payload %d is %s, want %s", i, m.payload, want[i])
+			}
+		}
+	})
+	t.Run("ST-SUP-RP10-LC55-T02 The change event of a delete holds null for each pii field, and the events of the create and the update hold its value", func(t *testing.T) {
+		s := txnSpec()
+		s.Fields = audit.Fields{"note": audit.PII, "kind": audit.PII}
+		s.State = func(v txn) map[string]any { return map[string]any{"id": v.ID, "kind": v.Kind, "note": StateOf(v.Note)} }
+		private, err := NewEntity(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := e.runtime(func(c *Config) { c.Entities, c.Ring = []Declared{private}, vaultRing(t, "1 "+throwawayKey(t)) })
+		cmd := e.command("record-private", func(s *CommandSpec[testProbe]) { s.ChangeEvents = changeEventsOf("Txn") }, private)
+		note := "rent of Ann"
+		if _, err := e.runOn(rt, cmd, e.request("ev-3", u7(t), "k-ev3", `{}`), fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+			r := repo(t, h, private)
+			x, err := r.Create(ctx, txn{ID: "x3", WalletID: "w1", Kind: "deposit", Amount: 40, Note: &note, At: at})
+			if err != nil {
+				return err
+			}
+			v := x.Value()
+			v.Amount = 45
+			if x, err = r.Update(ctx, x, v); err != nil {
+				return err
+			}
+			return r.Delete(ctx, x)
+		})); err != nil {
+			t.Fatal(err)
+		}
+		staged := e.staged("ev-3")
+		want := []string{
+			`{"entity":"Txn","action":"created","id":"x3","data":{"amount":40,"at":"2026-11-18T08:30:00.123456Z","kind":"deposit","note":"rent of Ann","wallet_id":"w1"},"data_version":2}`,
+			`{"entity":"Txn","action":"updated","id":"x3","data":{"amount":45,"at":"2026-11-18T08:30:00.123456Z","kind":"deposit","note":"rent of Ann","wallet_id":"w1"},"data_version":2}`,
+			`{"entity":"Txn","action":"deleted","id":"x3","data":{"amount":45,"at":"2026-11-18T08:30:00.123456Z","kind":null,"note":null,"wallet_id":"w1"},"data_version":2}`,
+		}
+		if len(staged) != len(want) {
+			t.Fatalf("staged %s, want three change events", kinds(staged))
 		}
 		for i, m := range staged {
 			if m.payload != want[i] {

@@ -301,7 +301,8 @@ type EntitySpec[T any] struct {
 	ReadOnly bool
 	// EventData gives the declared event fields of a value by their declared names, and EventVersion their version
 	// from 1: the change event of each write of the entity then holds them as data and data_version
-	// (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)). Nil is an event with no field value.
+	// (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)); the event of a delete holds null for each field that Fields marks as
+	// pii. Nil is an event with no field value.
 	EventData    func(value T) map[string]any
 	EventVersion int
 	// AfterSeal is the entity after the contract step of each of its open seals, with the sealed column alone of each
@@ -782,6 +783,21 @@ func (e *Entity[T]) eventData(value T) *eventData {
 		return nil
 	}
 	return &eventData{fields: e.spec.EventData(value), version: e.spec.EventVersion}
+}
+
+// deletedData is eventData for a delete of the row value: each declared field that is pii is null, so that an erasure
+// sends no personal value (ST-SUP-RP10-LC55).
+func (e *Entity[T]) deletedData(value T) *eventData {
+	data := e.eventData(value)
+	if data == nil {
+		return nil
+	}
+	for name := range data.fields {
+		if e.spec.Fields[name] == audit.PII {
+			data.fields[name] = nil
+		}
+	}
+	return data
 }
 
 // readOnly tells whether the entity is the read-only declaration of an entity that a worker reads.
@@ -2950,7 +2966,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := s.buffer(e.auditType(), e.spec.Fields, from2.meta.ID, e.spec.State(from2.value), nil); err != nil {
 		return err
 	}
-	if err := s.stageChange(e.spec.Name, e.spec.ResourceType, from2.meta.ID, ActionDeleted, e.eventData(from2.value)); err != nil {
+	if err := s.stageChange(e.spec.Name, e.spec.ResourceType, from2.meta.ID, ActionDeleted, e.deletedData(from2.value)); err != nil {
 		return err
 	}
 	s.written[rowKey{e.spec.Name, from2.meta.ID}] = -1
