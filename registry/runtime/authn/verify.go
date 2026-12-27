@@ -119,6 +119,7 @@ const (
 	errNotBefore     = refusal("not before")
 	errRoles         = refusal("role claim")
 	errTenant        = refusal("tenant claim")
+	errAuthTime      = refusal("sign-in time")
 	errContext       = refusal("context")
 )
 
@@ -403,12 +404,18 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
+	authTime, hasAuthTime, err := v.authTime(claims)
+	if err != nil {
+		return Identity{}, err
+	}
+	// registered has checked iat.
+	issued, _ := numericDate(claims, "iat")
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
 	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, person: v.person, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
-		familyName: p.familyName, expires: expires}, nil
+		familyName: p.familyName, expires: expires, issued: issued, authTime: authTime, hasAuthTime: hasAuthTime}, nil
 }
 
 // tokenKind refuses a token that is no access token (ST-SUP-RP13-LC03): a logout token, which holds events, always;
