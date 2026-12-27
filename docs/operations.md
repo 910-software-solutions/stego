@@ -541,6 +541,84 @@ can go to `oidc-auth` in one release:
 The issuer does not change, so each person keeps their grants. The pods must
 reach the discovery document at `<issuer>/.well-known/openid-configuration`.
 
+## Move the sign-in provider to a new address
+
+SpiceDB, the audit record and, with `tenancy.claim: sub`, the tenant list know
+a person by an ID that holds the issuer. So a service whose issuer changes
+would see only new people. From the next stego release, you can state that the
+new issuer names the same people, and each person keeps their ID, their
+grants and their rows. The ID holds the first issuer for ever, also after a
+second move.
+
+### Before you start
+
+- Do this only for **the same accounts at a new address**, such as a new
+  client ID at Kanidm or a new domain of the same provider. Each person must
+  have the same `sub` at both addresses.
+- Never do it for another provider. When a person or an administrator there
+  can choose a `sub`, that person gets the ID, and the data, of somebody
+  else.
+- Who can change these settings can act as any person of the service, unless
+  the declaration states the issuer. Give that right only to those who may
+  deploy the service.
+
+### The move
+
+1. Take the release with this function, and change nothing else in it. The
+   first pod records the issuer that the service has. To see it, run
+   `SELECT issuer FROM stego_person_issuer` in the service database, in the
+   schema of the table `stego_tenants`.
+2. Sign in one person at both addresses, and compare the `sub` of the two
+   tokens. Stop when they differ.
+3. Deploy the new issuer and the statement together:
+
+   ```
+   STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks-2
+   STEGO_AUTHN_KNOWN_AS_FOR=https://idm.example.com/oauth2/openid/tasks-2
+   STEGO_AUTHN_KNOWN_AS=https://idm.example.com/oauth2/openid/tasks
+   ```
+
+   When the declaration states the issuer, state `known_as` and
+   `known_as_for` beside it in `service.yaml` in place of the settings. The
+   service then refuses the settings.
+4. Point the apps to the new address. A new pod refuses a token of the old
+   address with 401, so each person signs in again. An old pod refuses a token
+   of the new address until the rollout ends.
+
+Keep the two settings after the move. Without them the service refuses to
+start. For the next move, change `STEGO_AUTHN_ISSUER` and
+`STEGO_AUTHN_KNOWN_AS_FOR`, and keep `STEGO_AUTHN_KNOWN_AS`: it is always the
+first issuer. STEGO never connects to that address and accepts no token of it,
+so you can give the old domain up.
+
+Two services that share one SpiceDB and its grants must state the same
+`STEGO_AUTHN_KNOWN_AS`.
+
+**Do not go back to a release from before step 1 after step 3.** That release
+knows nothing of the statement and gives each person a new ID.
+
+### A start that is refused after a change of the issuer
+
+A pod whose issuer is not the recorded one, and that no statement explains,
+refuses to start at the stage
+`service.start.setting.<auth provider>.STEGO_AUTHN_ISSUER`. A rolling deploy
+stops at that pod, and the pods before go on. There are three answers:
+
+- The change was a mistake: set the issuer back.
+- The new issuer names the same people: state it, as in the move above.
+- The people are new, and **the people before lose their access**: set
+  `STEGO_AUTHN_REPLACES` to the recorded issuer for one release. The first new
+  pod records the new issuer. Remove the setting after the rollout. A pod with
+  the old issuer then no longer starts. The grants and the rows of the people
+  before stay in the databases.
+
+### The ID of a person after a move
+
+When you write a grant with `zed`, or a user ID into a field, use the recorded
+issuer, and not the `iss` of the token. After a move they differ. In the body
+of Provision, an administrator can have the present issuer or the first one:
+the grant holds the first one in both cases.
+
 ## Accept an ID token as the bearer (oidc-auth)
 
 From runtime v0.204.0 (rest-crud 3.273.0, rpc-service and browser-service

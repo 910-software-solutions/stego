@@ -1136,7 +1136,9 @@ zed relationship create "tenant:$t/$t" auditor "user:$(b64 https://idp.example.t
 A grant on `tenant:acme` gives nothing. The ID of a user is the base64url of
 the issuer, a `|`, and the base64url of the `sub` claim. The issuer must be
 the `iss` claim of the token byte for byte: with another text, such as one
-with a `/` at the end, the grant names another user and gives nothing.
+with a `/` at the end, the grant names another user and gives nothing. For a
+service whose sign-in provider moved, use the first issuer (see [Move the
+sign-in provider to a new address](operations.md#move-the-sign-in-provider-to-a-new-address)).
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To
