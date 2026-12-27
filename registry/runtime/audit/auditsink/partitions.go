@@ -95,6 +95,8 @@ const formerText = `DO $former$
 DECLARE
 	v_next date := (pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'UTC') + interval '1 month')::date;
 	v_end text;
+	v_reads text[];
+	v_read text;
 	r record;
 BEGIN
 	IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class AS c WHERE c.oid = pg_catalog.to_regclass('{s}.{t}') AND c.relkind = 'r') THEN
@@ -104,12 +106,25 @@ BEGIN
 	LOCK TABLE {s}.{t} IN ACCESS EXCLUSIVE MODE;
 	ALTER TABLE {s}.{t} RENAME TO {before};
 	ALTER TABLE {s}.{before} RENAME CONSTRAINT {t}_pkey TO {before}_pkey;
-	-- The partition is for the maintenance alone: each role reaches the entries through the table.
-	FOR r IN SELECT DISTINCT a.grantee FROM pg_catalog.pg_class AS c, pg_catalog.aclexplode(c.relacl) AS a
-		WHERE c.oid = '{s}.{before}'::pg_catalog.regclass AND a.grantee <> c.relowner AND a.grantee <> 0 LOOP
-		EXECUTE pg_catalog.format('REVOKE ALL ON TABLE {s}.{before} FROM %I', r.grantee::pg_catalog.regrole);
+	-- The partition is for the maintenance alone: each role reaches the entries through the table. So each role that
+	-- read the former table, or columns of it, such as one of an export, reads the new table, and the former one goes
+	-- back to its owner. The text of a regrole is a quoted name already.
+	SELECT pg_catalog.array_agg(DISTINCT pg_catalog.format('GRANT SELECT%s ON TABLE {s}.{t} TO %s', g.columns, g.grantee::pg_catalog.regrole)) INTO v_reads
+		FROM (SELECT '' AS columns, a.grantee, a.privilege_type FROM pg_catalog.pg_class AS c, pg_catalog.aclexplode(c.relacl) AS a
+			WHERE c.oid = '{s}.{before}'::pg_catalog.regclass
+			UNION ALL SELECT pg_catalog.format(' (%I)', t.attname), a.grantee, a.privilege_type FROM pg_catalog.pg_attribute AS t, pg_catalog.aclexplode(t.attacl) AS a
+			WHERE t.attrelid = '{s}.{before}'::pg_catalog.regclass AND NOT t.attisdropped) AS g
+		WHERE g.grantee <> 0 AND g.privilege_type = 'SELECT';
+	FOR r IN SELECT a.grantee FROM pg_catalog.pg_class AS c, pg_catalog.aclexplode(c.relacl) AS a
+		WHERE c.oid = '{s}.{before}'::pg_catalog.regclass AND a.grantee <> c.relowner AND a.grantee <> 0
+		UNION SELECT a.grantee FROM pg_catalog.pg_class AS c, pg_catalog.pg_attribute AS t, pg_catalog.aclexplode(t.attacl) AS a
+		WHERE c.oid = '{s}.{before}'::pg_catalog.regclass AND t.attrelid = c.oid AND a.grantee <> c.relowner AND a.grantee <> 0 LOOP
+		EXECUTE pg_catalog.format('REVOKE ALL ON TABLE {s}.{before} FROM %s CASCADE', r.grantee::pg_catalog.regrole);
 	END LOOP;
 	{table}
+	FOREACH v_read IN ARRAY COALESCE(v_reads, '{}') LOOP
+		EXECUTE v_read;
+	END LOOP;
 	FOR i IN 0..2 LOOP
 		PERFORM {s}.add_month((v_next + pg_catalog.make_interval(months => i))::date);
 	END LOOP;

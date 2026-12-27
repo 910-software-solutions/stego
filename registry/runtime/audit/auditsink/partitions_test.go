@@ -373,4 +373,67 @@ func TestPartitions(t *testing.T) {
 			t.Errorf("the maintenance does not hold the retention and the role: %v\n%s", err, text)
 		}
 	})
+
+	t.Run("ST-SUP-RP05-LC15-T11 A role that read the table of an earlier release, with a plain or a quoted name, reads the partitioned table and not the former one", func(t *testing.T) {
+		e := newEnv(t)
+		e.asOwner(t, "DROP TABLE stego_audit_sink.entries; DROP FUNCTION stego_audit_sink.add_month(date), stego_audit_sink.first_id(date), "+MaintainFunction+"()")
+		e.asOwner(t, strings.ReplaceAll(formerTable, "{worker}", e.workerRole))
+		suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		plain, quoted, columns, given, other := "reader_"+suffix, "Audit-Reader@"+suffix+".example", "columns_"+suffix, "given-"+suffix, "other_"+suffix
+		for _, role := range []string{plain, quoted, columns, given, other} {
+			name := `"` + role + `"`
+			if _, err := e.admin.Exec("CREATE ROLE " + name + " NOLOGIN; GRANT USAGE ON SCHEMA stego_audit_sink TO " + name); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := e.admin.Exec("DROP OWNED BY " + name + "; DROP ROLE " + name); err != nil {
+					t.Errorf("drop the role %s: %v", role, err)
+				}
+			})
+		}
+		// One reader gave its right on, so a revoke from it alone would fail.
+		e.asOwner(t, `GRANT SELECT ON stego_audit_sink.entries TO `+plain+`; GRANT SELECT ON stego_audit_sink.entries TO "`+quoted+`" WITH GRANT OPTION;
+			GRANT SELECT (entry_id, "hash") ON stego_audit_sink.entries TO `+columns+`; GRANT INSERT ON stego_audit_sink.entries TO `+other)
+		if _, err := e.admin.Exec(`SET ROLE "` + quoted + `"; GRANT SELECT ON stego_audit_sink.entries TO "` + given + `"; RESET ROLE`); err != nil {
+			t.Fatal(err)
+		}
+		id := eventID(t, time.Now())
+		e.insert(t, id)
+		e.migrate(t)
+		read := func(role, what, table string) error {
+			tx, err := e.admin.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`SET LOCAL ROLE "` + role + `"`); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := tx.QueryRow("SELECT count("+what+") FROM stego_audit_sink."+table+" WHERE entry_id = $1", id).Scan(&n); err != nil {
+				return err
+			}
+			if n != 1 {
+				t.Errorf("the role %s reads %d entries, want 1", role, n)
+			}
+			return nil
+		}
+		for role, what := range map[string]string{plain: "body", quoted: "body", given: "body", columns: "hash"} {
+			if err := read(role, what, "entries"); err != nil {
+				t.Errorf("the role %s lost its access to the entries: %v", role, err)
+			}
+			if err := read(role, "entry_id", formerPartition); err == nil {
+				t.Errorf("the role %s still reads the former table itself", role)
+			}
+		}
+		if err := read(columns, "body", "entries"); err == nil {
+			t.Error("a role that read two columns reads the body now")
+		}
+		if err := read(other, "entry_id", "entries"); err == nil {
+			t.Error("a role that could not read the former table reads the entries now")
+		}
+		if n := e.count(t, "SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = 'stego_audit_sink."+formerPartition+"'::regclass AND a.grantee <> c.relowner"); n != 0 {
+			t.Errorf("%d rights of other roles are left on the former table", n)
+		}
+	})
 }

@@ -57,6 +57,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/crud/out/api"
+	"example.com/crud/out/api/data"
 	"example.com/crud/out/slots"
 )
 
@@ -195,6 +196,10 @@ definition invoice {
 
 var tables = []string{"orders", "customers", "todos", "folders", "books", "settings", "events", "quotas", "meetings", "labels", "racks", "cards", "marks", "tickets", "memos", "invoices"}
 
+// forgetCustomer is a command of a service that deletes a customer. Its audit row holds its own name as the action.
+var forgetCustomer = command.Must(command.NewCommand(command.CommandSpec[struct{}]{Name: "forget-customer",
+	Writes: []command.Declared{data.CustomerEntity}, Probe: func(*probe.Probe) struct{} { return struct{}{} }}))
+
 // env is the running service: its database with the runtime role, its runtimes and its HTTP server.
 type env struct {
 	// ring is the key ring of the sealed secrets, which a check opens a stored secret with.
@@ -203,7 +208,9 @@ type env struct {
 	ctx   context.Context
 	admin *sql.DB
 	// runtime is the pool of the runtime role, which row-level security holds (security review sec-73, M2).
-	runtime  *sql.DB
+	runtime *sql.DB
+	// commands is the command runtime of the service, for a command that a test declares itself.
+	commands *command.Runtime
 	server   *httptest.Server
 	verifier *authn.Verifier
 	key      *authntest.Key
@@ -557,6 +564,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	must(t, worker.Register(outbox.Destination{Name: api.AfterSlotsDestination, Idempotent: true, MustLand: true,
 		Handler: func(ctx context.Context, _ *sql.Tx, d outbox.Delivery) error { return after.Deliver(ctx, d) }}))
 	go func() { _ = worker.Run(context.Background()) }()
+	e.commands = commands
 	rt := &api.Runtime{Commands: commands, Queries: queries, Probes: probes, AfterSlots: after}
 
 	e.key = authntest.NewKey(t, "k1")
@@ -1640,7 +1648,7 @@ func TestCrud(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: a grant and the delete of the service", func(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: the audit names it, also for a delete by a command, and a grant and the delete of the service remove it", func(t *testing.T) {
 		e := service(t)
 		tenantID := newTenant()
 		a, operator := e.as("u-1", tenantID), e.as("u-operator", tenantID)
@@ -1658,6 +1666,9 @@ func TestCrud(t *testing.T) {
 		id := first.member(t, "id")
 		e.own(a, "customer", id)
 		e.setWaiting(id, "parked")
+		// A second customer goes by a command of the service, and a third one stays with a change.
+		byCommand := e.create(a, "customers", "customer", `{"name":"`+mark+`","api_token":"tok","plan":"free"}`)
+		stays := e.create(a, "customers", "customer", `{"name":"C","api_token":"tok","plan":"free"}`)
 		// The backup of T0: the row with each table that holds a copy of it.
 		dump := []string{"customers", "idempotency_keys", "idempotency_rows", "stego_outbox.messages"}
 		for i, table := range dump {
@@ -1675,10 +1686,41 @@ func TestCrud(t *testing.T) {
 			t.Fatalf("the delete answered %d", code)
 		}
 		e.disown(a, "customer", id)
+		_, err := command.Run(e.ctx, e.commands, forgetCustomer, command.Request{Tenant: a.tenant, Principal: a.principal, Key: "k-" + uuid.NewString(), Fingerprint: "f-" + byCommand},
+			func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, h *command.Handle[struct{}]) (idempotency.Response, error) {
+				repo, err := data.CustomerRepository(h)
+				if err != nil {
+					return idempotency.Response{}, err
+				}
+				row, err := repo.GetForDelete(ctx, byCommand)
+				if err != nil {
+					return idempotency.Response{}, err
+				}
+				return idempotency.Response{Status: http.StatusNoContent}, repo.Delete(ctx, row)
+			})
+		must(t, err)
+		e.disown(a, "customer", byCommand)
+		if r := e.send(a, http.MethodPut, "/api/v1/customers/"+stays, "k-"+uuid.NewString(), `{"name":"D","api_token":"tok","plan":"pro"}`); r.status != http.StatusOK {
+			t.Fatalf("the change of the customer that stays answered %d %s", r.status, r.body)
+		}
 		// The restore brings the state of T0 back, but SpiceDB keeps no relationship of the row.
 		for i, table := range dump {
 			_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DELETE FROM %s WHERE tenant_id = '%s'; INSERT INTO %s OVERRIDING SYSTEM VALUE SELECT * FROM dump_%d", table, a.tenant.ID(), table, i))
 			must(t, err)
+		}
+		// The entries that the docs name: the outcome ok, a state before and none after, whatever the action. The audit
+		// is not a part of the dump, as with the HTTPS sink.
+		removed := map[string]string{}
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT resource_id, action FROM audit_event WHERE tenant_id = $1 AND resource_type = 'customer' AND outcome = 'ok' AND before IS NOT NULL AND after IS NULL`, a.tenant.ID())
+		must(t, err)
+		for rows.Next() {
+			var row, action string
+			must(t, rows.Scan(&row, &action))
+			removed[row] = action
+		}
+		must(t, rows.Err())
+		if want := map[string]string{id: "delete", byCommand: "forget-customer"}; !maps.Equal(removed, want) {
+			t.Fatalf("the audit names the deleted rows %v, want %v", removed, want)
 		}
 		if r := create(); r.status != http.StatusCreated || !strings.Contains(string(r.body), mark) {
 			t.Fatalf("after the restore a retry of the create answered %d %s, want the answer of the dump", r.status, r.body)
@@ -1686,12 +1728,14 @@ func TestCrud(t *testing.T) {
 		if code := remove(operator); code != http.StatusNotFound {
 			t.Fatalf("the delete with no grant answered %d, want 404", code)
 		}
-		e.own(operator, "customer", id)
-		if code := remove(operator); code != http.StatusNoContent {
-			t.Fatalf("the delete with the grant answered %d, want 204", code)
-		}
-		if r := e.send(operator, http.MethodGet, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNotFound {
-			t.Errorf("a read of the row answered %d, want 404", r.status)
+		for row := range removed {
+			e.own(operator, "customer", row)
+			if r := e.send(operator, http.MethodDelete, "/api/v1/customers/"+row, "", ""); r.status != http.StatusNoContent {
+				t.Fatalf("the delete with the grant answered %d %s, want 204", r.status, r.body)
+			}
+			if r := e.send(operator, http.MethodGet, "/api/v1/customers/"+row, "", ""); r.status != http.StatusNotFound {
+				t.Errorf("a read of the row answered %d, want 404", r.status)
+			}
 		}
 		if r := create(); r.status != http.StatusGone {
 			t.Errorf("a retry of the create answered %d %s, want 410", r.status, r.body)
@@ -1702,6 +1746,9 @@ func TestCrud(t *testing.T) {
 		found := e.holders(mark)
 		if !slices.Equal(found, []string{"public.dump_0"}) {
 			t.Errorf("the value is in %v, want in the backup alone", found)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
+			t.Errorf("%d customers are left, want the one that nobody deleted", n)
 		}
 	})
 
