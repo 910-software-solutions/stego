@@ -37,6 +37,14 @@ func fileDocument(t *testing.T, fields ...types.Field) (map[string]string, *open
 	return out, document
 }
 
+// entitySchema gives the schema of the entity in the schema of one row of an answer, which adds the version of the row.
+func entitySchema(row *openapi3.Schema) *openapi3.Schema {
+	if len(row.AllOf) == 2 {
+		return row.AllOf[0].Value
+	}
+	return row
+}
+
 func TestFileDocument(t *testing.T) {
 	size := types.ByteSize{Bytes: 5 << 20, Whole: true, Text: "5MiB"}
 	photo := types.Field{Name: "photo", Type: types.FieldTypeFile, MaxBytes: &size, MediaTypes: types.MediaTypes{"image/jpeg", "image/png"}, NameFrom: "title", Sensitivity: "pii"}
@@ -70,7 +78,7 @@ func TestFileDocument(t *testing.T) {
 			}
 		}
 		// The row shows the file, and the server ignores one in a request of the row, as each member that it sets.
-		read := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		read := entitySchema(document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value)
 		if read.Properties["photo"] == nil || !read.Properties["photo"].Value.ReadOnly {
 			t.Errorf("the row does not show its photo as a read-only member")
 		}
@@ -146,7 +154,7 @@ func TestFileDocument(t *testing.T) {
 		scanned := photo
 		scanned.Name, scanned.Scan = "scanned", &types.FileScan{Provider: types.ScanClamAV}
 		_, document := fileDocument(t, photo, scanned)
-		row := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		row := entitySchema(document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value)
 		upload := func(name string) *openapi3.Schema {
 			return document.Paths.Value("/api/todo/v1/todos/{id}/" + name).Put.Responses.Status(201).Value.Content["application/json"].Schema.Value
 		}

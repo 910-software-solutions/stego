@@ -3836,6 +3836,27 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if g, _ := updated.object(t)["generation"].(float64); g != 2 || amount(id) != 20 {
 			t.Fatalf("the update has the generation %v and the amount %d, want 2 and 20", updated.object(t)["generation"], amount(id))
 		}
+		// If-None-Match: * makes a new row only. The same request sent again gets a clear answer, also with a version.
+		first := func(body, ifMatch string) reply {
+			t.Helper()
+			return e.sendWith(a, http.MethodPut, quotas, "", body, map[string]string{"If-None-Match": "*", "If-Match": ifMatch})
+		}
+		made := first(`{"name":"net","amount":5}`, "")
+		if made.status != http.StatusCreated || made.header.Get("ETag") != `"1"` {
+			t.Fatalf("the first create answered %d %s, want 201", made.status, made.body)
+		}
+		e.own(a, "quota", made.member(t, "id"))
+		for name, r := range map[string]reply{
+			"the same request again":   first(`{"name":"net","amount":5}`, ""),
+			"one that names a version": first(`{"name":"net","amount":6}`, `"1"`),
+		} {
+			if problem := r.object(t); r.status != http.StatusPreconditionFailed || problem["code"] != "row.exists" || !strings.Contains(fmt.Sprint(problem["detail"]), "is there already") {
+				t.Errorf("%s answered %d %s, want 412 row.exists", name, r.status, r.body)
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM quotas WHERE name = 'net' AND amount = 5 AND version = 1`); n != 1 {
+			t.Errorf("%d rows of the first create, want 1 as it was made", n)
+		}
 		// A caller of the tenant who may not edit the folder gets 404 for a key with no stored row and for a stored
 		// key alike, with If-Match and without, so the precondition tells it nothing about which rows exist. The
 		// viewer may read the folder and its quotas, and the stranger has no relation at all.
@@ -3849,6 +3870,9 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			} {
 				if got := e.sendWith(c, http.MethodPut, quotas, "", r.body, map[string]string{"If-Match": r.ifMatch}); got.status != http.StatusNotFound {
 					t.Errorf("the upsert of %s by %s answered %d %s, want 404", name, who, got.status, got.body)
+				}
+				if got := e.sendWith(c, http.MethodPut, quotas, "", r.body, map[string]string{"If-None-Match": "*"}); got.status != http.StatusNotFound {
+					t.Errorf("the upsert of a new row only, of %s by %s, answered %d %s, want 404", name, who, got.status, got.body)
 				}
 			}
 		}

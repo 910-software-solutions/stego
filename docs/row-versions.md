@@ -44,8 +44,8 @@ that changes the row that it names. A move of a row to another parent is an
 update of its reference, so it has the same rule.
 
 - **An upsert** needs `If-Match` only when the row of its key exists. For a new
-  key, send no `If-Match`: the upsert makes the row. An `If-Match` for a key
-  with no row gets 412.
+  key, send `If-None-Match: *` in its place: see "The first save of an upsert".
+  An `If-Match` for a key with no row gets 412.
 - **A command** needs it when its fill updates or deletes the row of its
   resource. A command that only reads that row needs none. Over gRPC the version
   goes in the metadata `if-match`, and comes back in the metadata `etag`; a
@@ -85,6 +85,50 @@ the row has your values, the change is done.
 
 409 is another answer: a value that must be unique is taken, or two writes met
 at the same moment.
+
+## The first save of an upsert
+
+An upsert finds its row by a key, so an app can save a row that it never read.
+Send `If-None-Match: *` with the first save. It says: make a new row, and
+change none.
+
+| The row of the key | The answer | The code |
+|---|---|---|
+| is not there | 201, with the `ETag` of the new row | |
+| is there | 412, nothing changed | `row.exists` |
+
+A phone can lose the answer of its first save and send the save again. The
+second one then gets 412 `row.exists`, because the first one made the row. Go on
+like this:
+
+1. Read the row, with a list that filters on the key.
+2. When the row has the values that you sent, the save is done.
+3. When it has others, somebody else made it. Show them, or make your change on
+   them, and send it with the version of the row in `If-Match`, without
+   `If-None-Match`.
+
+```ts
+async function saveSetting(name: string, value: string) {
+  try {
+    return (await client.upsertSettings({ifNoneMatch: "*", body: {name, value}})).body;
+  } catch (error) {
+    if (!(error instanceof SDKError && error.versionChanged)) throw error;
+  }
+  const {body: found} = await client.listSettings({search: `name = '${name.replaceAll("'", "''")}'`});
+  return found.items[0]; // With your value, the save is done. With another one, show it before you change it.
+}
+```
+
+A new key with neither header also makes the row, and a stored row with neither
+header gets 428. `If-None-Match: *` gives the clearer answer. When the insert
+meets a row that the caller may not see, or two first saves meet at the same
+moment, the answer can be 409.
+
+## A file of a row
+
+An upload raises the version of its row. Read the row again before the next
+change of it. An upload itself needs no version: a file field takes one file,
+and a second one gets 409.
 
 ## The generated clients
 

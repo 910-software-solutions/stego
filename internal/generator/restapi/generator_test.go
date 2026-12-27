@@ -3931,7 +3931,7 @@ func TestGenerate_CORSMiddleware_Generated(t *testing.T) {
 				if !strings.Contains(content, `w.Header().Set("Access-Control-Expose-Headers", "Retry-After,ETag")`) {
 					t.Error("cors.go does not expose the ETag, which a change names in If-Match")
 				}
-				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,If-Match,Stego-Tenant"`) {
+				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,If-Match,If-None-Match,Stego-Tenant"`) {
 					t.Error("cors.go missing default headers")
 				}
 

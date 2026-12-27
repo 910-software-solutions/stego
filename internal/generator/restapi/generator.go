@@ -909,7 +909,7 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_ORIGINS: comma-separated list of the allowed origins, such as\n")
 	fmt.Fprintf(&buf, "//     https://app.example.com; with none, the middleware sets no CORS header\n")
 	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_METHODS: allowed HTTP methods (default: GET,POST,PATCH,PUT,DELETE,OPTIONS)\n")
-	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization,If-Match)\n")
+	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization,If-Match,If-None-Match)\n")
 	fmt.Fprintf(&buf, "//\n")
 	fmt.Fprintf(&buf, "// A request whose Origin is one of the allowed origins gets that origin back in\n")
 	fmt.Fprintf(&buf, "// Access-Control-Allow-Origin, and may read Retry-After; an origin that is not listed gets no CORS header.\n")
@@ -927,7 +927,7 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\tallowedHeaders := os.Getenv(\"CORS_ALLOWED_HEADERS\")\n")
 	fmt.Fprintf(&buf, "\tif allowedHeaders == \"\" {\n")
-	allowed := "Content-Type,Authorization,If-Match"
+	allowed := "Content-Type,Authorization,If-Match,If-None-Match"
 	if pooled {
 		// Each request of such a service names its tenant (ST-SUP-RC27-OC11).
 		allowed += "," + tenantHeader
@@ -2492,8 +2492,9 @@ func rowSchema(entityRef string) openAPISchema {
 
 // The headers of the version of a row (ST-SUP-RP35).
 const (
-	ifMatchHeader = "If-Match"
-	etagHeader    = "ETag"
+	ifMatchHeader     = "If-Match"
+	ifNoneMatchHeader = "If-None-Match"
+	etagHeader        = "ETag"
 )
 
 // versionHeaders gives the operation of a collection its part of the version of a row (ST-SUP-RC20-OC76): each answer
@@ -2512,7 +2513,13 @@ func versionHeaders(method string, item bool, op openAPIOperation) openAPIOperat
 	if !item {
 		description += " Leave it out for a row that is not there yet; a row that has the key needs it."
 	}
-	return withVersion(op, item, description, tag)
+	op = withVersion(op, item, description, tag)
+	if !item {
+		op.Parameters = append(op.Parameters, openAPIParam{Name: ifNoneMatchHeader, In: "header", Schema: openAPISchema{Type: "string"},
+			Description: "The value * makes a new row only: when a row has the key, the answer is 412 with the problem code row.exists, and nothing changes. Send it with the first save of a row, so that a request that is sent again gets a clear answer."})
+		op.Responses["412"] = openAPIResponse{Description: op.Responses["412"].Description + ". With the problem code row.exists: a row has the key, and " + ifNoneMatchHeader + " asks for a new one only; read the row"}
+	}
+	return op
 }
 
 // withTag states the ETag of each answer of op that holds a row.

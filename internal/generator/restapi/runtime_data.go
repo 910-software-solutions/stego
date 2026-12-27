@@ -1148,6 +1148,9 @@ func versionProblem(kind string, o command.Outcome) *ServiceError {
 	if o.Status == http.StatusPreconditionRequired {
 		detail = "a change of a stored " + kind + " names the version that it was made on: send the ETag of the last read of the " + kind + " in the header If-Match, such as If-Match: \"7\"; each row also gives it as the member version"
 	}
+	if o.Code == rowversion.CodeExists {
+		detail = "a " + kind + " with this key is there already, and If-None-Match: * asks for a new one only; it can be the one that this request made when it was sent before. Read it: when it is what you want, nothing is left to do, and otherwise make the change on it and send it with its ETag in If-Match, without If-None-Match"
+	}
 	problem := errorForStatus(o.Status, detail)
 	problem.Code = o.Code
 	return problem
@@ -2874,6 +2877,7 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, \"\")\n")
 	w.match(types.OpUpsert)
+	w.f("\tabsentOnly := rowversion.AbsentOnly(r.Header)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	run := fmt.Sprintf("command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, fill)", w.commandVar(types.OpUpsert), c.pascal)
@@ -2933,6 +2937,9 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("\t\tallowed, err := ch.Authz().Evaluate(ctx, %q, from, nil)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n\t\tif !allowed {\n\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t}\n", e.Permissions[types.OpUpsert])
 	w.f("\t\tstored := %s\n\t\t%s.ID = stored.ID\n", w.fromData("from.Value()"), c.lower)
 	w.notInCollection()
+	// A first create that is sent again finds its own row: the answer says that the row is there, and not that a
+	// version is missing (ST-SUP-RC20-OC14).
+	w.f("\t\tif absentOnly {\n\t\t\treturn idempotency.Response{}, rowversion.ErrExists\n\t\t}\n")
 	w.checkVersion()
 	w.settle(c.lower, "decode"+c.pascal, func() {
 		w.f("\t\t\t%s.ID = stored.ID\n", c.lower)
