@@ -149,13 +149,17 @@ func (w *runtimeHandlerWriter) lockTree(op types.Operation, row string) {
 	case types.OpPatch:
 		// No patch gives a reference, so a patch moves no row.
 	default:
-		for _, f := range c.entity.Fields {
-			if f.Name == c.entity.Tree.Parent && !keptField(f) {
-				w.f("\t\t// A move takes the lock of the tree before the lock of the row (ST-SUP-RP10-LC66).\n\t\ttreeParent := \"\"\n\t\tif %s.%s != nil {\n\t\t\ttreeParent = *%s.%s\n\t\t}\n", c.lower, name, c.lower, name)
-				w.f("\t\tif err := repo.LockTreeForMove(ctx, %s, treeParent); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", row)
-			}
+		if treeMoves(c.entity) {
+			w.f("\t\t// A move takes the lock of the tree before the lock of the row (ST-SUP-RP10-LC66).\n\t\ttreeParent := \"\"\n\t\tif %s.%s != nil {\n\t\t\ttreeParent = *%s.%s\n\t\t}\n", c.lower, name, c.lower, name)
+			w.f("\t\tif err := repo.LockTreeForMove(ctx, %s, treeParent); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", row)
 		}
 	}
+}
+
+// treeMoves tells whether an update of a row of the tree may give it another parent: a parent that a collection write
+// keeps moves no row.
+func treeMoves(e types.Entity) bool {
+	return slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Name == e.Tree.Parent && !keptField(f) })
 }
 
 // treeID writes the read of the row of the path of an operation that names one.
@@ -413,10 +417,17 @@ func treeCountSchema(description string) openAPISchema {
 		Properties: map[string]openAPISchema{"count": {Type: "integer"}, "more": {Type: "boolean"}}}
 }
 
-// treeConflictResponse gives the operation op of an entity with a tree its 409 (ST-SUP-RC20-OC69).
+// treeConflictResponse gives the operation op of an entity with a tree its 409 (ST-SUP-RC20-OC69). A patch gives no
+// reference, so it moves no row.
 func treeConflictResponse(e types.Entity, operation types.Operation, op openAPIOperation) openAPIOperation {
 	codes := "tree.circle when the row would be below itself, tree.depth when a row would be deeper than " + fmt.Sprint(e.Tree.Depth()) + " levels"
 	switch operation {
+	case types.OpPatch:
+		return op
+	case types.OpUpdate:
+		if !treeMoves(e) {
+			return op
+		}
 	case types.OpCreate:
 		codes = "tree.depth when the row would be deeper than " + fmt.Sprint(e.Tree.Depth()) + " levels"
 	case types.OpDelete:
