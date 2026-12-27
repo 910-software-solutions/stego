@@ -1025,6 +1025,13 @@ With no `relationships`, no create writes `owner`, and only a command with
 `relationships_written` can write it. A command cannot write a relation of
 `relationships`, the relation of a reference, or `tenant`.
 
+Give each of these a relation of its own. `stego validate` refuses an entity
+with two relationships, two references, or a relationship and a reference that
+name one relation: a change of one would take away the relationship of the
+other. For two references to one entity, such as `folder_id` and `shelf_id`,
+declare two relations in the schema, and name both in the permissions that
+need them.
+
 Declare the `owner` relationship in the first release of an entity when you
 may at a later time limit its rows to the person who made them. STEGO writes
 the creator of a row only as this SpiceDB relation, at the create. The row in
