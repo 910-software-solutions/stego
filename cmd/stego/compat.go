@@ -168,11 +168,15 @@ func validateCause(err error) string {
 	return "declaration"
 }
 
-// formatWarnings gives each warning of the check as text: the entity and the field, what the author must know, and one
-// line for each store of an old value (ST-GEN-UC14-R06).
+// formatWarnings gives each warning of the check as text: the entity and the field, what the author must know, and for
+// a warning of old values one line for each store of them (ST-GEN-UC14-R06).
 func formatWarnings(warnings []compiler.BaseWarning) string {
 	var out strings.Builder
 	for _, w := range warnings {
+		if len(w.Stores) == 0 {
+			fmt.Fprintf(&out, "warning %s %s.%s: %s\n", w.Rule, w.Entity, w.Field, w.Message)
+			continue
+		}
 		// The message names the stores in one sentence for the JSON output; the text gives each on a line of its own.
 		message, _, _ := strings.Cut(w.Message, " for this long: ")
 		fmt.Fprintf(&out, "warning %s %s.%s: %s for this long:\n", w.Rule, w.Entity, w.Field, message)

@@ -366,3 +366,74 @@ func TestMarkOperations(t *testing.T) {
 		}
 	})
 }
+
+func TestMarkChanges(t *testing.T) {
+	// history gives the service with the changes and the steps, each as change phase.
+	history := func(service string, changes []string, steps ...string) string {
+		var out strings.Builder
+		out.WriteString(service + "schema_changes:\n")
+		for _, change := range changes {
+			id, kind, _ := strings.Cut(change, " ")
+			fmt.Fprintf(&out, "  - {id: %s, kind: %s, entity: Node}\n", id, kind)
+		}
+		out.WriteString("schema_history:\n")
+		for _, step := range steps {
+			change, phase, _ := strings.Cut(step, " ")
+			fmt.Fprintf(&out, "  - {change: %s, phase: %s}\n", change, phase)
+		}
+		return out.String()
+	}
+	both, none := marksOf(t, treeService), treeService
+	t.Run("ST-DECL-INV57-T A change of a mark names its entity alone", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, history(both, []string{"t trash", "a archive"}, "t expand", "a expand")))
+		wantNoFault(t, schemaFaults(t, history(none, []string{"t untrash", "a unarchive"}, "t expand", "a expand")))
+		for _, kind := range []string{"trash", "archive", "untrash", "unarchive"} {
+			for _, value := range []string{"field: name", "from: x", "fill_value: 1", "definition: x", "relation: viewer"} {
+				service := change(t, history(both, []string{"m " + kind}, "m expand"), "entity: Node}\nschema", "entity: Node, "+value+"}\nschema")
+				key, _, _ := strings.Cut(value, ":")
+				wantFault(t, schemaFaults(t, service, "schema-change-kind"), `"m"`, key)
+			}
+		}
+	})
+	t.Run("ST-DECL-INV58-T A change of a mark agrees with the setting of the entity at its step, and the changes of one mark take turns", func(t *testing.T) {
+		cycle := []string{"t trash", "u untrash", "v trash"}
+		wantNoFault(t, schemaFaults(t, history(both, cycle, "t expand", "t contract", "u expand", "u contract", "v expand")))
+		wantNoFault(t, schemaFaults(t, history(none, cycle[:2], "t expand", "t contract", "u expand")))
+		wantNoFault(t, schemaFaults(t, history(both, []string{"a archive", "b unarchive", "c archive"}, "a expand", "b expand", "b contract", "c expand")))
+		// The table that an add step makes comes first, and a trash after it is a change of a table with rows.
+		wantNoFault(t, schemaFaults(t, history(both, []string{"n add", "t trash"}, "n expand", "t expand")))
+		for _, c := range []struct {
+			name, service, says string
+		}{
+			{"a trash of an entity with none", history(none, []string{"t trash"}, "t expand"), "does not declare trash"},
+			{"an archive of an entity with none", history(none, []string{"a archive"}, "a expand"), "does not declare archive"},
+			{"an untrash of an entity that keeps it", history(both, []string{"t untrash"}, "t expand"), "still declares trash"},
+			{"an unarchive of an entity that keeps it", history(both, []string{"a unarchive"}, "a expand"), "still declares archive"},
+			{"a second trash", history(both, []string{"t trash", "u trash"}, "t expand", "u expand"), `"t" gives the entity trash already`},
+			{"a second untrash", history(none, []string{"t untrash", "u untrash"}, "t expand", "t contract", "u expand"), `"t" takes trash from the entity already`},
+			{"an untrash while the trash is open", history(none, cycle[:2], "t expand", "u expand"), `"t" of the same mark is not finished`},
+			{"an untrash before the contract step of the trash", history(none, cycle[:2], "t expand", "u expand", "t contract"), `"t" of the same mark is not finished`},
+			{"a trash before the step that adds the entity", history(both, []string{"t trash", "n add"}, "t expand", "n expand"), "declares no such entity"},
+			{"a trash of an entity that is not declared", change(t, history(both, []string{"t trash"}, "t expand"), "kind: trash, entity: Node", "kind: trash, entity: Leaf"), "declares no such entity"},
+		} {
+			faults := schemaFaults(t, c.service, "schema-change-entity")
+			if !slices.ContainsFunc(faults, func(f ValidationError) bool {
+				return strings.Contains(f.Message, c.says) && strings.HasSuffix(f.Path, ".entity") && !strings.Contains(f.Message, `the field ""`)
+			}) {
+				t.Errorf("%s: no fault says %q: %v", c.name, c.says, faults)
+			}
+		}
+		for _, column := range []string{"trashed_at", "archived_by", "trashed_under"} {
+			drop := both + "schema_changes:\n  - {id: mark-drop, kind: drop, entity: Node, field: " + column + ", definition: \"string, after name\"}\nschema_history:\n  - {change: mark-drop, phase: expand}\n"
+			wantFault(t, schemaFaults(t, drop, "schema-change-entity"), "adds to the table of an entity with trash or archive itself", column)
+		}
+	})
+	t.Run("ST-DECL-INV59-T An archive has an expand step only, and each other change of a mark has a contract step too", func(t *testing.T) {
+		wantFault(t, schemaFaults(t, history(both, []string{"a archive"}, "a expand", "a contract"), "schema-step"), `"a"`, "archive has an expand step only")
+		wantNoFault(t, schemaFaults(t, history(both, []string{"t trash"}, "t expand", "t contract")))
+		wantNoFault(t, schemaFaults(t, history(none, []string{"t untrash", "a unarchive"}, "t expand", "a expand", "t contract", "a contract")))
+	})
+	t.Run("ST-DECL-INV61-T A change of a mark has no backfill, so it needs no controller mode", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, history(both, []string{"t trash", "a archive"}, "t expand", "a expand")+"modes: [api]\n", "schema-change-mode"))
+	})
+}

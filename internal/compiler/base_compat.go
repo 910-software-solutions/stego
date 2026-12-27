@@ -135,7 +135,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		return check, err
 	}
 	declared := declaration
-	check.Warnings = oldCopyWarnings(declared, head)
+	check.Warnings = append(oldCopyWarnings(declared, head), untrashWarnings(declared, head)...)
 	if LongTextIndexed(state.LastApplied) {
 		// The generator of the base gave a search index to each public string field of a listed entity, also to one
 		// whose max_length is over 500 (decision ST-DECL-Q50): its stored shape keeps that index, which a relax with
@@ -161,6 +161,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, relaxRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, uniqueRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, indexRuntimeFaults(state.LastApplied, declaration, head)...)
+	check.Faults = append(check.Faults, marksRuntimeFaults(state.LastApplied, declaration, head, "v"+MarksRuntimeVersion)...)
 	check.Faults = append(check.Faults, sealRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
@@ -610,6 +611,7 @@ func validateBaseSchema(applied *AppliedState, base, head *types.ServiceDeclarat
 	faults = append(faults, uniqueAddFaults(base, head)...)
 	faults = append(faults, relaxFaults(base, head)...)
 	faults = append(faults, withinFaults(base, head)...)
+	faults = append(faults, untrashFaults(base, head)...)
 	faults = append(faults, droppedEntityFaults(base, head)...)
 	faults = append(faults, eventFieldFaults(base, head)...)
 	faults = append(faults, resourceTypeFaults(base, head)...)
@@ -1235,7 +1237,8 @@ func shapeOf(field types.Field) fieldShape {
 
 // storedEntity is the stored shape of one entity: its fields in the order of the declaration, the declared
 // invariants of kind unique on it, and the settings of the entity that change its table: its tenant, versioned,
-// kind and generation fields; and the parent of its tree, or empty. A loose entity is one that a drop removed: only its
+// kind and generation fields; the parent of its tree, or empty; and whether its rows can go to the trash and to the
+// archive, without keep_for, which is not in the table. A loose entity is one that a drop removed: only its
 // name is known.
 type storedEntity struct {
 	Name     string
@@ -1243,6 +1246,8 @@ type storedEntity struct {
 	Uniques  []storedUnique
 	Settings string
 	Tree     string
+	Trash    bool
+	Archive  bool
 	Loose    bool
 	// Listed tells that a collection lists the entity, so that its searched fields have search indexes: only then
 	// does a field out of the search differ in its stored shape (fieldShape.Unsearched). A change of the lists has
@@ -1287,6 +1292,104 @@ func treeFault(old, entity *storedEntity) (BaseFault, bool) {
 	return fault, true
 }
 
+// markFaults refuses a trash or an archive of the entity that differs from the one of the base (ST-DECL-INV128,
+// ST-SUP-RC01-OC60): the table of the setting has the columns and the indexes of its mark, which a schema change of the
+// kind trash or archive gives to a table with rows, and one of the kind untrash or unarchive takes away when no row has
+// the mark.
+func markFaults(old, entity *storedEntity) []BaseFault {
+	var faults []BaseFault
+	differs := func(setting string, had, has bool, gives, takes string) {
+		if had == has {
+			return
+		}
+		kind, message := setting, fmt.Sprintf("the head gives %s the setting %s, which no schema step declares; the tables of the release that runs now have rows, so declare %s step, which %s", entity.Name, setting, article(setting), gives)
+		if had {
+			kind = "un" + setting
+			message = fmt.Sprintf("the head takes the setting %s from %s, which no schema step declares; %s, so declare %s step, which waits while a row has the mark, says how many, and then takes the columns away. First release a version in which no collection has the operation %s and no command calls it", setting, entity.Name, takes, article(kind), setting)
+		}
+		faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: entity.Name, Field: setting, Message: message,
+			Declare: []SuggestedChange{{ID: kebab(entity.Name) + "-" + kind, Kind: kind, Entity: entity.Name, Phase: "expand"}}})
+	}
+	differs("trash", old.Trash, entity.Trash, "adds the columns of the mark and builds the unique indexes that do not count a row in the trash", "a row in the trash would come back to life for everybody")
+	differs("archive", old.Archive, entity.Archive, "adds the columns and the index of the mark", "an archived row would be in each list and could be written again")
+	return faults
+}
+
+// article gives the word with a or an before it.
+func article(word string) string {
+	if strings.ContainsRune("aeiou", rune(word[0])) {
+		return "an " + word
+	}
+	return "a " + word
+}
+
+// untrashFaults refuses a new step of a change of the kind untrash or unarchive while a collection of the base still has
+// the operation that sets the mark (ST-SUP-RC01-OC60): the release that runs now could mark a row after the step
+// counted them, and the head does not know the mark.
+func untrashFaults(base, head *types.ServiceDeclaration) []BaseFault {
+	var faults []BaseFault
+	for _, change := range takenMarks(base, head) {
+		mark, _, _ := change.Mark()
+		var collections []string
+		for _, c := range base.Collections {
+			if c.Entity == change.Entity && slices.Contains(c.Operations, mark) {
+				collections = append(collections, c.Name)
+			}
+		}
+		if len(collections) > 0 {
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: change.Entity, Field: string(mark), Message: fmt.Sprintf("the schema change %s takes the setting %s from %s, but the release that runs now has the operation %s in the collections %s, so a person could mark a row while the step runs; first release a version that keeps the setting and does not have this operation, bring the marked rows back or delete them, and then declare the change",
+				change.ID, mark, change.Entity, mark, strings.Join(collections, ", "))})
+		}
+	}
+	return faults
+}
+
+// takenMarks gives each change of the kind untrash or unarchive with a step that the base does not have.
+func takenMarks(base, head *types.ServiceDeclaration) []types.SchemaChange {
+	var taken []types.SchemaChange
+	for _, change := range head.SchemaChanges {
+		if _, gives, ok := change.Mark(); ok && !gives && slices.ContainsFunc(newSteps(base, head), func(s types.SchemaStep) bool { return s.Change == change.ID }) {
+			taken = append(taken, change)
+		}
+	}
+	return taken
+}
+
+// newSteps gives the steps of the schema history of the head after the ones of the base.
+func newSteps(base, head *types.ServiceDeclaration) []types.SchemaStep {
+	return head.SchemaHistory[min(len(base.SchemaHistory), len(head.SchemaHistory)):]
+}
+
+// UntrashRule is the rule that a warning of untrashWarnings names.
+const UntrashRule = "ST-SUP-RC01-OC60"
+
+// untrashWarnings warns of each command and worker of the base that writes an entity from which a new step takes a mark
+// (ST-SUP-RC01-OC60). The declaration does not tell whether its code sets the mark, so the check cannot refuse it: most
+// commands do not, and a refusal would never end. The step itself takes care that no such code sets a mark after it
+// counted the rows.
+func untrashWarnings(base, head *types.ServiceDeclaration) []BaseWarning {
+	var warnings []BaseWarning
+	for _, change := range takenMarks(base, head) {
+		mark, _, _ := change.Mark()
+		var writers []string
+		for _, c := range base.Commands {
+			if slices.Contains(c.Writes, change.Entity) {
+				writers = append(writers, "the command "+c.Name)
+			}
+		}
+		for _, w := range base.Workers {
+			if slices.Contains(w.Writes, change.Entity) {
+				writers = append(writers, "the worker "+w.Name)
+			}
+		}
+		if len(writers) > 0 && slices.ContainsFunc(newSteps(base, head), func(s types.SchemaStep) bool { return s.Change == change.ID && s.Phase == "expand" }) {
+			warnings = append(warnings, BaseWarning{Rule: UntrashRule, Entity: change.Entity, Field: string(mark), Stores: []OldCopy{},
+				Message: fmt.Sprintf("the schema change %s takes the setting %s from %s, and in the release that runs now %s can write it. The check does not see whether this code calls %s: if it does, first release a version that does not, because after the step such a call fails", change.ID, mark, change.Entity, strings.Join(writers, ", "), map[types.Operation]string{types.OpTrash: "Trash", types.OpArchive: "Archive"}[mark])})
+		}
+	}
+	return warnings
+}
+
 func treeOperations() []string {
 	names := make([]string, len(types.TreeOperations))
 	for i, op := range types.TreeOperations {
@@ -1303,13 +1406,14 @@ func (e *storedEntity) field(name string) int {
 // position from of the schema history or after it, last step first: from 0 gives the baseline, with every step
 // undone. An add removes its field or entity, a rename gives the field its From name, a retype gives it its From
 // type, a require removes its field, a drop brings back its field or entity, a unique removes its invariant or takes
-// the unique off its field (types.WithoutUnique), a tree takes the tree off its entity, and a
+// the unique off its field (types.WithoutUnique), a tree takes the tree off its entity, a trash and an archive take the
+// setting off it and an untrash and an unarchive give it back, and a
 // relax gives its field what it was before the change (types.SchemaChange.RelaxedFrom). A relax that does not relax
 // its field is not undone, so the shape before it differs from the base, and relaxFaults names the reason.
 func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 	var entities []*storedEntity
 	stored := func(entity types.Entity) *storedEntity {
-		stored := &storedEntity{Name: entity.Name, Settings: entitySettings(entity)}
+		stored := &storedEntity{Name: entity.Name, Settings: entitySettings(entity), Trash: entity.Trash != nil, Archive: entity.Archive}
 		if entity.Tree != nil {
 			stored.Tree = entity.Tree.Parent
 		}
@@ -1396,6 +1500,10 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 			}
 		case "tree":
 			entity.Tree = ""
+		case "trash", "untrash":
+			entity.Trash = change.Kind == "untrash"
+		case "archive", "unarchive":
+			entity.Archive = change.Kind == "unarchive"
 		case "unique":
 			if change.UniqueOfField(service.Entities) {
 				// A unique of a field is undone by taking its unique off the field and its group (ST-GEN-INV33,
@@ -1530,6 +1638,7 @@ func baselineFaults(base, head []*storedEntity) []BaseFault {
 		if fault, differs := treeFault(old, entity); differs {
 			faults = append(faults, fault)
 		}
+		faults = append(faults, markFaults(old, entity)...)
 		faults = append(faults, fieldFaults(old, entity)...)
 		for _, unique := range entity.Uniques {
 			at := slices.IndexFunc(old.Uniques, func(u storedUnique) bool { return u.Name == unique.Name })
@@ -1839,6 +1948,41 @@ func indexRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclarat
 		}
 		return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
 			"the base runs %s, whose schema check refuses the prefix index that the index %s builds, so its pods cannot restart after the step's index migration; deploy a release with the runtime library %s or later, with no new schema step, first", pinned, step.Change, IndexRuntimeVersion)}}
+	}
+	return nil
+}
+
+// MarksRuntimeVersion is the first runtime library version whose schema check accepts what a step of the trash or the
+// archive adds to a table (ST-SUP-RC01-OC60): the indexes with a condition on a mark, the function of a sum_limit that
+// does not count a row in the trash, and the CHECK of an untrash or an unarchive. The bump that releases it sets it to
+// its own version, with no v before it: the next run of scripts/runtime-bump.sh refuses a Go source that still names the
+// version before as "vX.Y.Z".
+const MarksRuntimeVersion = "0.0.0-set-at-the-bump"
+
+// marksRuntimeFaults refuses a head with a new step of the trash or the archive when the record at the base pins a
+// runtime library before version first, or none: the schema check of that release refuses the indexes of the step, so
+// its pods cannot restart after it. The fault names the runtime version to deploy first (ST-GEN-INV36). A base with no
+// postgres-adapter has no schema check of its tables.
+func marksRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclaration, first string) []BaseFault {
+	if _, pinned := applied.Components["postgres-adapter"]; !pinned {
+		return nil
+	}
+	version := "no runtime library"
+	if applied.Archetype != nil && applied.Archetype.Runtime != nil && applied.Archetype.Runtime.Version != "" {
+		version = applied.Archetype.Runtime.Version
+	}
+	if semver.IsValid(version) && semver.Compare(version, first) >= 0 {
+		return nil
+	}
+	for _, step := range newSteps(base, head) {
+		at := slices.IndexFunc(head.SchemaChanges, func(c types.SchemaChange) bool { return c.ID == step.Change })
+		if at < 0 {
+			continue
+		}
+		if _, _, marks := head.SchemaChanges[at].Mark(); marks {
+			return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
+				"the base runs %s, whose schema check refuses the indexes of the step of %s, so its pods cannot restart after it; deploy a release with the runtime library %s or later, with no new schema step, first", version, step.Change, first)}}
+		}
 	}
 	return nil
 }
