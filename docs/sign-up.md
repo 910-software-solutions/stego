@@ -23,6 +23,7 @@ tenancy:
     retire: retire
     admin: admin
     self_service: {permission: open_tenant, per_hour: 100}
+    opener: opener
 ```
 
 | Setting | Meaning |
@@ -31,6 +32,7 @@ tenancy:
 | `admin` | The relation that the person gets in the new tenant. It is required. |
 | `self_service.permission` | The permission that decides who may open a tenant. |
 | `self_service.per_hour` | The most new tenants of the whole service in one hour, 1 to 10,000. The default is 100. |
+| `opener` | The relation of the people who may open a tenant. The migration job gives it to the people that the deployment names. Leave it out to write the grants with `zed` yourself. |
 
 Add the permission to the resource type of the provisioning in
 `authz/schema.zed`, with a relation of its own:
@@ -54,29 +56,31 @@ to manage the tenants of others.
 
 ## Turn it on
 
-Nobody can open a tenant before you write the grant. To let each signed-in
-person open their own, write one tuple with the SpiceDB preshared key:
+Nobody can open a tenant before the deployment says who. To let each signed-in
+person open their own, set this in the ConfigMap `notes-config` and run the
+migration job:
 
-```bash
-zed relationship create service:notes opener "user:*"
+```yaml
+STEGO_PROVISIONING_OPENERS: everyone
 ```
 
-To let only some people do it, write a tuple for each of them. The
-[user ID](../registry/archetypes/rpc-service/README.md#the-user-id) is made
-from the issuer and the subject.
+To let only some people do it, give a list of them, such as
+`[{"subject": "ann"}]`. To stop new tenants, set `none`. See
+[Let people open their own tenant, or stop it](operations.md#let-people-open-their-own-tenant-or-stop-it).
 
-To stop new tenants at once, delete the tuple. The tenants that are open stay
-open:
+To stop new tenants at once, delete the tuple too. The tenants that are open
+stay open:
 
 ```bash
 zed relationship delete service:notes opener "user:*"
 ```
 
-Both take up to 5 seconds to work (see
+A change takes up to 5 seconds to work (see
 [Write a grant in SpiceDB yourself](operations.md#write-a-grant-in-spicedb-yourself)).
 
 The service needs no operator for this. An operator is needed only to retire
-a tenant, to list the tenants, or to add a tenant for somebody else.
+a tenant, to list the tenants, or to add a tenant for somebody else. See
+[Name the operators of a service in its deployment](operations.md#name-the-operators-of-a-service-in-its-deployment).
 
 ## Call it from your app
 

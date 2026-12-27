@@ -1113,23 +1113,80 @@ What to do:
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`
   (security review of PR #14, L4).
 
+## Name the operators of a service in its deployment
+
+An operator provisions, retires and lists the tenants of a service. The
+migration job can give the operators their grant, so nobody needs the SpiceDB
+preshared key on their own machine (ST-SUP-RP14-LC15).
+
+1. Name the relation in the declaration, and release:
+
+   ```yaml
+   provisioning: {resource_type: service, provision: provision, retire: retire, operator: operator}
+   ```
+
+2. Set the list in the ConfigMap `<service>-config`. `subject` is the `sub`
+   claim of the person:
+
+   ```yaml
+   STEGO_PROVISIONING_OPERATORS: '[{"subject": "dora"}, {"subject": "sam"}]'
+   ```
+
+3. Run the migration job. Argo CD runs it at each sync. With plain
+   `kubectl`, delete the finished Job and apply the base again.
+
+What to know:
+
+- **The list is exact.** The job adds each person of the list and removes
+  each other holder of the relation. The first run also removes the grants
+  that somebody wrote with `zed`, so name them all.
+- **No value changes nothing.** With no setting, the job reads and writes no
+  such grant. To remove the last operator, use `zed`: a list of operators has
+  at least one person.
+- **The issuer.** A person gets the issuer of the service, from the
+  declaration or `STEGO_AUTHN_ISSUER`. Before you move to a new issuer, add
+  `{"subject": "dora", "issuer": "https://new.example"}` beside the entry of
+  today. With no issuer from any of the three, the job stops and names the
+  setting.
+- **A file.** `STEGO_PROVISIONING_OPERATORS_FILE` names a file that holds the
+  list, for a list that a mounted ConfigMap gives. Mount it with the mode
+  0440.
+- **A wrong list stops the job** before it changes the database or SpiceDB,
+  and the release does not start. The failure record names the setting, and no
+  person.
+- **Who can set the list can manage each tenant.** Review a change of it as a
+  change of the code. The job writes one line
+  `migrate.provisioning.grants_set` for each relation, with the counts and no
+  person: the history of the deployment is the record of who was named.
+- A new or a removed grant can take up to 5 seconds to work (see
+  [Write a grant in SpiceDB yourself](#write-a-grant-in-spicedb-yourself)).
+
+A service needs no operator to start, or to let people open their own tenants.
+
 ## Let people open their own tenant, or stop it
 
 A service that declares `self_service` in its tenant provisioning lets a
-signed-in person open the tenant that their token names. You decide who with
-the relation of its permission, such as `opener`:
+signed-in person open the tenant that their token names. You decide who. Name
+the relation with `opener: opener` in the provisioning, then set
+`STEGO_PROVISIONING_OPENERS` as the list of the operators above. It takes a
+list of persons, or one of two words:
+
+| Value | Who may open a tenant |
+|---|---|
+| `everyone` | Each person that the identity provider signs in for the service. The relation must admit the wildcard: `relation opener: user \| user:*`. |
+| `none` | Nobody. The tenants that are open stay open. |
+| no value | The grants stay as they are. |
+
+To stop new tenants at once, delete the tuple. Then set the value `none`, or
+the next run of the migration job writes the tuple again:
 
 ```bash
-zed relationship create service:<service name> opener "user:*"  # each signed-in person
-zed relationship delete service:<service name> opener "user:*"  # stop new tenants
+zed relationship delete service:<service name> opener "user:*"
 ```
 
-The delete stops new tenants only. The WARN line
-`command.provisioning.open_busy` tells that the service has as many new
-tenants in the last hour as `per_hour` allows: look for an abuse of sign-up,
-or raise `per_hour` in the declaration and release. The operator needs a grant
-of their own, `operator`, only to retire a tenant, to list the tenants, or to
-add a tenant for somebody else. See
+The WARN line `command.provisioning.open_busy` tells that the service has as
+many new tenants in the last hour as `per_hour` allows: look for an abuse of
+sign-up, or raise `per_hour` in the declaration and release. See
 [Let people open their own tenant](sign-up.md).
 
 ## Write a grant in SpiceDB yourself
