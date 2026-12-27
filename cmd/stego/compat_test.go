@@ -504,6 +504,26 @@ func relaxNotes(fields string) string {
 
 const relaxBaseFields = "[{name: title, type: string, min_length: 1, max_length: 40}, {name: mood, type: enum, values: [calm, busy]}, {name: size, type: string, max_length: 8}, {name: shade, type: enum, optional: true, values: [a, b]}]"
 
+func TestCompatRateLimits(t *testing.T) {
+	t.Run("ST-DECL-INV124-T F: stego compat warns of a head that enforces a limit or lowers one, with no fault", func(t *testing.T) {
+		t.Parallel()
+		s := newSmallService(t)
+		if output, code := s.compat(t, "--base", "HEAD"); code != 0 || strings.Contains(output, "429") {
+			t.Fatalf("with no change: exit %d, want 0 and no warning:\n%s", code, output)
+		}
+		s.write(t, "service.yaml", smallServiceDeclaration+"rate_limits: {mode: enforce, caller: {rate: 5/s, burst: 200}}\n")
+		stdout, stderr, err := s.stego(t, "compat", "--base", "HEAD", "--json")
+		if code := exitCode(t, err); code != 0 {
+			t.Fatalf("exit %d, want 0:\n%s%s", code, stdout, stderr)
+		}
+		for _, want := range []string{"warning: rate_limits.mode changes from report to enforce", "warning: rate_limits.caller is lower: it was 20/s with a burst of 200 and is 5/s with a burst of 200; clients"} {
+			if strings.Count(stderr, want) != 1 || strings.Contains(stdout, "rate_limits") {
+				t.Errorf("standard error does not hold %q one time, or the JSON object holds it:\n%s%s", want, stderr, stdout)
+			}
+		}
+	})
+}
+
 func TestCompatRelax(t *testing.T) {
 	t.Run("ST-GEN-UC14-R03-T02 stego compat accepts each relax of a field of the base and refuses each narrowing", func(t *testing.T) {
 		t.Parallel()

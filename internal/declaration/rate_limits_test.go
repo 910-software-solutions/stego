@@ -176,4 +176,42 @@ func TestRateLimits(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	t.Run("ST-DECL-INV124-T E: A change to the mode enforce and each lower limit is named, and no other change is", func(t *testing.T) {
+		enforce := "{mode: enforce, caller: {rate: 20/s, burst: 200}, tenant: {rate: 200/s, burst: 1000}}"
+		plain := limited(t, "", enforce, "", "", "")
+		routes := limited(t, "", enforce, "{list: {caller: {rate: 5/s, burst: 10}}}", "{caller: {rate: 60/m, burst: 60}}", "{unlimited: true, reason: health}")
+		single := "{kind: single}"
+		for _, c := range []struct {
+			name       string
+			base, head *types.ServiceDeclaration
+			want       []string
+		}{
+			{"no change", routes, routes, nil},
+			{"nothing stated to the same numbers with enforce", limited(t, "", "", "", "", ""), plain, []string{"rate_limits.mode changes from report to enforce"}},
+			{"none to enforce", limited(t, "", "{mode: none, reason: x}", "", "", ""), plain, []string{"rate_limits.mode changes from none to enforce"}},
+			{"none to report", limited(t, "", "{mode: none, reason: x}", "", "", ""), limited(t, "", "", "", "", ""), nil},
+			{"enforce to none", plain, limited(t, "", "{mode: none, reason: x}", "", "", ""), nil},
+			{"a lower rate, and a higher tenant", plain, limited(t, "", "{mode: enforce, caller: {rate: 1199/m, burst: 200}, tenant: {rate: 201/s, burst: 1001}}", "", "", ""),
+				[]string{"rate_limits.caller is lower: it was 20/s with a burst of 200 and is 1199/m with a burst of 200"}},
+			{"the same rate in another unit", plain, limited(t, "", "{mode: enforce, caller: {rate: 1200/m, burst: 200}}", "", "", ""), nil},
+			{"a smaller burst of the tenant", plain, limited(t, "", "{mode: report, tenant: {rate: 200/s}}", "", "", ""), []string{"rate_limits.tenant is lower"}},
+			{"a limit of its own below that of the service", plain, routes, []string{"the rate limit of list of the collection invoices.caller", "the rate limit of the command send-campaign.caller"}},
+			{"a limit in place of unlimited", routes, limited(t, "", enforce, "{list: {caller: {rate: 5/s, burst: 10}}}", "{caller: {rate: 60/m, burst: 60}}", ""),
+				[]string{"the rate limit of the query open-invoices.caller is lower: it was no limit", "the rate limit of the query open-invoices.tenant is lower: it was no limit"}},
+			{"a limit of its own taken away", routes, plain, []string{"open-invoices.caller", "open-invoices.tenant"}},
+			{"a service of one tenant", limited(t, single, "", "", "", ""), limited(t, single, "", "", "", ""), nil},
+			{"a wrong limit", plain, limited(t, "", "{mode: enforce, caller: {rate: fast}}", "", "", ""), nil},
+		} {
+			got := RateLimitChanges(c.base, c.head)
+			if len(got) != len(c.want) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+				continue
+			}
+			for i, want := range c.want {
+				if !strings.Contains(got[i], want) {
+					t.Errorf("%s: %q, want %q", c.name, got[i], want)
+				}
+			}
+		}
+	})
 }
