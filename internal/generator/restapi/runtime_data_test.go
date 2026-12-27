@@ -1665,6 +1665,16 @@ func TestCORSUnset(t *testing.T) {
 	}
 }
 
+func TestCORSExposed(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example")
+	for origin, want := range map[string]string{"https://app.example": "Retry-After", "https://evil.example": "", "": ""} {
+		w, _ := serve(t, http.MethodGet, origin)
+		if got := w.Header().Get("Access-Control-Expose-Headers"); got != want {
+			t.Errorf("the origin %q may read the headers %q, want %q", origin, got, want)
+		}
+	}
+}
+
 func TestCORSSet(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example, https://admin.example")
 	w, called := serve(t, http.MethodGet, "https://admin.example")
@@ -1690,7 +1700,7 @@ func TestCORSSet(t *testing.T) {
 `
 
 func TestCORSOrigins(t *testing.T) {
-	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
+	corsRun := func(t *testing.T, run string) {
 		ctx := basicContext()
 		ctx.Conventions.CORS = "enabled"
 		files, _, err := new(Generator).Generate(onRuntime(ctx))
@@ -1705,9 +1715,15 @@ func TestCORSOrigins(t *testing.T) {
 		}
 		p.write("api/cors_test.go", []byte(corsCheck))
 		p.write("go.mod", []byte("module example.com/cors\n\ngo 1.26.12\n"))
-		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "./api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", run, "-v", "./api"); err != nil || !strings.Contains(string(output), "--- PASS") {
 			t.Fatalf("the CORS check failed: %v\n%s", err, output)
 		}
+	}
+	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
+		corsRun(t, "TestCORSUnset|TestCORSSet")
+	})
+	t.Run("ST-SUP-RC20-OC27-T03 A script of a listed origin may read Retry-After, and one of another origin nothing", func(t *testing.T) {
+		corsRun(t, "TestCORSExposed")
 	})
 }
 

@@ -433,6 +433,10 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 				return err
 			}
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
+			if wiring.OperationPatterns == nil {
+				wiring.OperationPatterns = map[string]string{}
+			}
+			wiring.OperationPatterns[c.decl.Name+"."+string(op)] = route.pattern()
 		}
 		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase) {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))

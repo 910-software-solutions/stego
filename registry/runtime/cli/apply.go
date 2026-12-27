@@ -695,7 +695,7 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 				if !retried && response.StatusCode >= 400 && response.StatusCode < 500 {
 					results[i].Status = "failed"
 				}
-				outcomeErr = fmt.Errorf("apply request failed (HTTP %d)%s", response.StatusCode, problemFacts(response))
+				outcomeErr = fmt.Errorf("apply request failed (HTTP %d)%s%s", response.StatusCode, problemFacts(response), tryAgain(response))
 			} else {
 				row, decodeErr := object(response.Body)
 				var id, name string

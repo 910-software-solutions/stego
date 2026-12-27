@@ -283,6 +283,7 @@ var fillBaseService = onRuntimePath(`kind: service
 name: fills
 archetype: rest-crud
 language: go
+rate_limits: {mode: enforce}
 entities:
   - name: User
     fields:

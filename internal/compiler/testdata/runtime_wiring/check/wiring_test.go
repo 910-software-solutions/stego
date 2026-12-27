@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -711,6 +712,7 @@ func (r *spiceRecorder) total() int {
 // reply is one answer of the service.
 type reply struct {
 	status int
+	header http.Header
 	body   []byte
 }
 
@@ -748,7 +750,7 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	must(t, err)
-	return reply{status: response.StatusCode, body: data}
+	return reply{status: response.StatusCode, header: response.Header, body: data}
 }
 
 func count(t *testing.T, db *sql.DB, query string, args ...any) int {
@@ -1172,6 +1174,31 @@ func TestWiring(t *testing.T) {
 		other := s.as("u-"+uuid.NewString()[:8], owner.tenant.ID())
 		if got := s.send(&other, http.MethodPost, "/orders/"+order+"/notes", "k-"+uuid.NewString(), `{"text":"denied"}`); got.status != http.StatusNotFound {
 			t.Errorf("the command of a caller who may not edit the order answered %d %s, want 404", got.status, got.body)
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC19-T13 A route of the generated service refuses the caller that is over its limit, and no other caller or route", func(t *testing.T) {
+		s.t = t
+		busy, quiet := s.as("u-"+uuid.NewString()[:8], owner.tenant.ID()), s.as("u-"+uuid.NewString()[:8], owner.tenant.ID())
+		missing := "/orders/" + uuid.NewString()
+		// The declaration gives the delete of an order 3 requests at one time and one each minute.
+		for i := range 3 {
+			if got := s.send(&busy, http.MethodDelete, missing, "", ""); got.status != http.StatusNotFound {
+				t.Fatalf("delete %d answered %d %s, want 404", i, got.status, got.body)
+			}
+		}
+		got := s.send(&busy, http.MethodDelete, missing, "", "")
+		if got.status != http.StatusTooManyRequests || got.member(t, "code") != "rate.caller_limited" {
+			t.Fatalf("the delete over the limit answered %d %s, want 429 rate.caller_limited", got.status, got.body)
+		}
+		if after, err := strconv.Atoi(got.header.Get("Retry-After")); err != nil || after < 1 || after > 60 {
+			t.Errorf("the delete over the limit has the Retry-After %q, want 1 to 60", got.header.Get("Retry-After"))
+		}
+		if got := s.send(&quiet, http.MethodDelete, missing, "", ""); got.status != http.StatusNotFound {
+			t.Errorf("the delete of another caller answered %d %s, want 404", got.status, got.body)
+		}
+		if got := s.send(&busy, http.MethodGet, missing, "", ""); got.status != http.StatusNotFound {
+			t.Errorf("a read of the busy caller answered %d %s, want 404", got.status, got.body)
 		}
 	})
 

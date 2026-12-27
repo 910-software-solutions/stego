@@ -348,21 +348,59 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 	return svc.tenants.provision, svc.tenants.retire
 }
 
+// CallTenant gives the function that names the tenant of a call which Authenticate verified, with which the gRPC
+// transport shares its places among the tenants (ST-SUP-RC07-OC22), or nil for a service of one tenant. A call with no
+// valid tenant has the name "", because each handler refuses it.
+func (svc *Service) CallTenant() func(context.Context) string {
+	if svc.single {
+		return nil
+	}
+	return func(ctx context.Context) string {
+		identity, ok := authn.FromContext(ctx)
+		if !ok {
+			return ""
+		}
+		t, err := tenant.New(tenant.Claim(identity))
+		if err != nil {
+			return ""
+		}
+		return t.ID()
+	}
+}
+
 // Authenticate verifies the credential of a gRPC call and, for a service that declares its provisioning, refuses a
 // call whose verified tenant is not an active tenant of the tenant list with PERMISSION_DENIED and the code
-// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). The transport answers any other error as
-// UNAUTHENTICATED.
+// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). A call over a rate limit is refused with
+// RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
+// answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	if err != nil {
 		return nil, err
 	}
-	if svc.tenants == nil {
+	p, ok := passage{}, false
+	if svc.door != nil {
+		if p, ok = callPassage(verified); !ok {
+			return nil, errors.New("service: the call has no verified identity")
+		}
+		if refused := svc.door.caller(ctx, p); refused != nil {
+			return nil, refused.rpcError()
+		}
+	}
+	admitted := func() (context.Context, error) {
+		if ok {
+			if refused := svc.door.tenant(ctx, p); refused != nil {
+				return nil, refused.rpcError()
+			}
+		}
 		return verified, nil
+	}
+	if svc.tenants == nil {
+		return admitted()
 	}
 	switch err := svc.tenants.admit(verified); {
 	case err == nil:
-		return verified, nil
+		return admitted()
 	case errors.Is(err, errNotProvisioned):
 		return nil, status.Error(codes.PermissionDenied, tenant.ErrNotProvisionedCode)
 	case tenant.Unavailable(err):

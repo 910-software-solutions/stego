@@ -53,7 +53,17 @@ var (
 	backfillCompleted  = builtin("schema.backfill.completed", Event, Info, backfillClass, "change")
 	backfillStalled    = builtin("schema.backfill.stalled", Event, Error, backfillClass, "change")
 	backfillThrottled  = builtin("schema.backfill.throttled", Counter, Warn, backfillClass, "change", "reason")
+
+	requestLimited   = builtin("request.limited", Counter, Warn, requestClass, "route", "limit", "outcome")
+	requestOverLimit = overLimit()
 )
+
+// overLimit is request.over_limit: the fields of request.limited, and the count of the events held back.
+func overLimit() *Observation {
+	o := builtin("request.over_limit", Event, Warn, requestClass, "route", "limit", "outcome")
+	o.fields = append(o.fields, field{name: "held_back", typ: FieldInteger})
+	return o
+}
 
 // builtinMessages are the fixed messages of the console lines of the built-in observations (walkthrough 25, L-1).
 var builtinMessages = map[string]string{
@@ -75,10 +85,12 @@ var builtinMessages = map[string]string{
 	"schema.backfill.completed":        "A backfill completed",
 	"schema.backfill.stalled":          "A backfill stalled",
 	"schema.backfill.throttled":        "A backfill was throttled",
+	"request.limited":                  "A request was over its limit",
+	"request.over_limit":               "A caller or a tenant sent more requests than its limit",
 }
 
 // builtinObservations are the built-in observations, whose names no declared observation may take.
-var builtinObservations = []*Observation{telemetryStarted, telemetryStopped, serviceReady, serviceStopping, serviceFailed, httpDiagnostic, schemaMismatch, workerRunFailed, workerRunCompleted, workerTickFailed, workerTickSkipped, workerTenantUnreached, backfillRows, backfillFailedRows, backfillDuplicates, backfillCompleted, backfillStalled, backfillThrottled}
+var builtinObservations = []*Observation{telemetryStarted, telemetryStopped, serviceReady, serviceStopping, serviceFailed, httpDiagnostic, schemaMismatch, workerRunFailed, workerRunCompleted, workerTickFailed, workerTickSkipped, workerTenantUnreached, backfillRows, backfillFailedRows, backfillDuplicates, backfillCompleted, backfillStalled, backfillThrottled, requestLimited, requestOverLimit}
 
 // builtinName tells whether name is the name of a built-in observation.
 func builtinName(name string) bool {

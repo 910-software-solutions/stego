@@ -397,6 +397,24 @@ func TestRevocationPendingCode(t *testing.T) {
 	})
 }
 
+func TestRateLimitCodes(t *testing.T) {
+	t.Run("ST-SUP-RC24-OC17-T02 The browser client lists the two codes of the rate limits, with or without declared codes, once and in order", func(t *testing.T) {
+		for _, declared := range []any{nil, []any{"record_name_exists"}, []any{"rate.tenant_limited", "a_code"}} {
+			config := map[string]any{}
+			if declared != nil {
+				config["error_codes"] = declared
+			}
+			codes, err := errorCodes(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.IsSorted(codes) || !slices.Contains(codes, "rate.caller_limited") || !slices.Contains(codes, "rate.tenant_limited") || len(codes) != len(slices.Compact(slices.Clone(codes))) {
+				t.Errorf("with error_codes %v the client lists %v, want the two codes once, in order", declared, codes)
+			}
+		}
+	})
+}
+
 func TestPattern(t *testing.T) {
 	t.Run("ST-SUP-RC24-OC14-T03 A document whose string member has a pattern is made into a client that does not hold or check the pattern", func(t *testing.T) {
 		// walkthrough 29, TS-PATTERN: the rest-api document of a field with a pattern gives the pattern.
