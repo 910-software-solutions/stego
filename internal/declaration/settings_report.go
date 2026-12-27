@@ -1,6 +1,8 @@
 package declaration
 
 import (
+	"fmt"
+
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -69,6 +71,12 @@ func auditSettings(service *types.ServiceDeclaration) []Setting {
 			resolved("audit.pii", audit.PII, auditRedact),
 		)
 		settings = append(settings, stated("audit.retention", audit.Retention)...)
+		// How long the entries of the viewers stay is a setting of a service that serves them (ST-DECL-EN10).
+		if serves(service, types.OpViewers) {
+			settings = append(settings, resolved("audit.viewers_kept", audit.ViewersKept, fmt.Sprintf("%d days", types.DefaultViewersKeptDays)))
+		} else {
+			settings = append(settings, stated("audit.viewers_kept", audit.ViewersKept)...)
+		}
 	}
 	return append(settings, stated("audit.reason", audit.Reason)...)
 }

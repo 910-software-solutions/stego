@@ -57,6 +57,10 @@ const (
 	OpList   Operation = "list"
 	OpUpsert Operation = "upsert"
 	OpPatch  Operation = "patch"
+	// OpActivity serves who created, changed and deleted a row, and OpViewers who viewed it and when they last did
+	// (ST-DECL-EN04, ST-SUP-RC20-OC70).
+	OpActivity Operation = "activity"
+	OpViewers  Operation = "viewers"
 )
 
 // ValidOperations is the set of all valid Operation values.
@@ -68,6 +72,9 @@ var ValidOperations = map[Operation]bool{
 	OpList:   true,
 	OpUpsert: true,
 	OpPatch:  true,
+
+	OpActivity: true,
+	OpViewers:  true,
 }
 
 // Field represents a single field within an entity definition.
@@ -304,6 +311,9 @@ type Entity struct {
 	// Events are the fields that each change event of the entity carries, or nil for an event with no field value
 	// (ST-DECL-EN02, ST-DECL-INV105, decision ST-SUP-Q184 (c)).
 	Events *EntityEvents `yaml:"events,omitempty" json:"Events,omitempty"`
+	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
+	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
+	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`
 }
 
 // Convention captures the archetype's conventions.
