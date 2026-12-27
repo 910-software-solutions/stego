@@ -102,9 +102,14 @@ func TestProviderAway(t *testing.T) {
 		require(t, refreshes() == before, "a renewal asked in the pause")
 		eventually(t, func() bool { return !b.away.waiting("other") }, "the pause does not end")
 		require(t, b.away.waiting("one"), "the person who caused the pause has the next turn")
-		require(t, b.away.ask() && !b.away.ask(), "two renewals ask at one time after the pause")
-		b.away.answer("other", providerAnswered)
-		require(t, b.away.ask() && b.away.ask(), "the renewals do not go on after an answer")
+		ask := func() bool { ok, _ := b.away.ask(); return ok }
+		ok, turn := b.away.ask()
+		require(t, ok && turn && !ask(), "two renewals ask at one time after the pause")
+		// One from before the pause ends now. It does not have the turn, so it does not give it back.
+		b.away.answer("old", false, providerUnknown)
+		require(t, !ask(), "a renewal from before the pause gave the turn of another one back")
+		b.away.answer("other", turn, providerAnswered)
+		require(t, ask() && ask(), "the renewals do not go on after an answer")
 		endPauses(b)
 		// A refusal of the token is an answer: it holds back nobody.
 		f.oidc.setMode("status-400")

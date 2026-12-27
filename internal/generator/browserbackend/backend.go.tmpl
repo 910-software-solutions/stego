@@ -268,9 +268,11 @@ const providerPause=time.Second
 const personPause=2*providerPause
 func(a *providerAway)held()bool{return !a.until.IsZero()&&(a.asking||time.Now().Before(a.until))}
 func(a *providerAway)waiting(subject string)bool{a.mu.Lock();defer a.mu.Unlock();return a.held()||time.Now().Before(a.people[subject])}
-func(a *providerAway)ask()bool{a.mu.Lock();defer a.mu.Unlock();if a.held(){return false};a.asking=!a.until.IsZero();return true}
-func(a *providerAway)answer(subject string,outcome providerOutcome){
- a.mu.Lock();defer a.mu.Unlock();a.asking=false;now:=time.Now()
+// ask tells whether a renewal can ask, and whether it has the one turn after a pause. Only that one gives the turn back:
+// a renewal from before the pause can end while the turn is taken.
+func(a *providerAway)ask()(ok,turn bool){a.mu.Lock();defer a.mu.Unlock();if a.held(){return false,false};a.asking=!a.until.IsZero();return true,a.asking}
+func(a *providerAway)answer(subject string,turn bool,outcome providerOutcome){
+ a.mu.Lock();defer a.mu.Unlock();if turn{a.asking=false};now:=time.Now()
  switch outcome{case providerAnswered:a.until=time.Time{};return;case providerUnknown:return;case providerSilent:a.until=now.Add(providerPause)}
  for key,until:=range a.people{if !now.Before(until){delete(a.people,key)}}
  if a.people==nil{a.people=map[string]time.Time{}};a.people[subject]=now.Add(personPause)

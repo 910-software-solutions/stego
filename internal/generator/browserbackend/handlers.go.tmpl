@@ -83,9 +83,9 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
 }
 // renew sends the renewal of a session of one person, unless the provider is away.
 func(b *Backend)renew(ctx context.Context,subject,refresh string)(token oauthTokens,err error){
- if !b.away.ask(){return token,errNotAsked}
+ ok,turn:=b.away.ask();if !ok{return token,errNotAsked}
  // A panic counts as a provider that is away, so that the next renewal can ask.
- start,outcome:=time.Now(),providerSilent;defer func(){b.away.answer(subject,outcome)}()
+ start,outcome:=time.Now(),providerSilent;defer func(){b.away.answer(subject,turn,outcome)}()
  token,err=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{refresh}})
  // One person must not hold back the renewals of the others, so only a renewal that waited for providerPause does that.
  quick:=time.Since(start)<providerPause
