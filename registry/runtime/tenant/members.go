@@ -11,7 +11,6 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // MaxMemberships is the most active tenants that one person may belong to (ST-SUP-RP04-LC12), so the read of a person's
@@ -542,6 +541,6 @@ func EndMembers(ctx context.Context, q Querier, schema string, t Tenant) error {
 
 // undefinedFunction tells whether err is the answer of a database that lacks the function of the statement.
 func undefinedFunction(err error) bool {
-	var answer *pgconn.PgError
-	return errors.As(err, &answer) && answer.Code == "42883"
+	var answer interface{ SQLState() string }
+	return errors.As(err, &answer) && answer.SQLState() == "42883"
 }
