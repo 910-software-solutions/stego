@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -162,7 +163,7 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 			if err := m.clear(ctx, held, p); err != nil {
 				reasons = append(reasons, "the removal of the objects of a dropped field stopped: "+err.Error())
 			}
-			if err := m.sweep(ctx, held, p); err != nil {
+			if err := m.sweep(ctx, held, p, tenants); err != nil {
 				reasons = append(reasons, "the search for objects with no record stopped: "+err.Error())
 			}
 		}
@@ -485,7 +486,7 @@ func (m *Mover) nameLarge(ctx context.Context, tx *sql.Tx, t tenant.Tenant, f *m
 		return nil
 	}
 	f.next = newObject()
-	if _, err := tx.ExecContext(ctx, `SELECT stego_files.object_add($1, $2)`, f.next, f.to); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT stego_files.object_add_large($1, $2, $3::uuid)`, f.next, f.to, f.id); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET next_store = $3, next_object = $4, next_parts = CASE WHEN $5 = 0 THEN '{}'::text[] ELSE next_parts END WHERE tenant_id = $1 AND id = $2::uuid`,
@@ -647,10 +648,13 @@ func (m *Mover) clear(ctx context.Context, held *lease.Held, p *place) error {
 
 // sweep removes, once a day, the objects older than orphanAfter that no record names (ST-SUP-RP31-LC05). The name of an
 // object is in the database before the object is in the store, so an old object with no name there has no file.
-func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place) error {
+func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place, tenants []tenant.Tenant) error {
 	id := p.known()
 	state, err := readState(ctx, m.cfg.DB, id)
 	if err != nil || state.swept && state.sweptAge < sweepEvery {
+		return err
+	}
+	if err := m.leftovers(ctx, held, id, tenants); err != nil {
 		return err
 	}
 	for after, more := "", true; more; {
@@ -682,6 +686,53 @@ func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place) error {
 		}
 	}
 	return writeStore(ctx, held, id, "swept", nil, nil, 0)
+}
+
+// leftovers marks the objects of the large files whose record is gone for orphanAfter while no removal named them, so that
+// clear removes them. A pod of a release that does not know large files leaves such ones when it deletes a row
+// (ST-SUP-RP31-LC02). A name and its record come in one transaction, and tenants are all of them, the retired ones too.
+func (m *Mover) leftovers(ctx context.Context, held *lease.Held, store string, tenants []tenant.Tenant) error {
+	for after := "00000000-0000-0000-0000-000000000000"; ; {
+		page, err := objects(ctx, m.cfg.DB, `SELECT * FROM stego_files.objects_files($1, $2::uuid)`, store, after)
+		if err != nil || len(page) == 0 {
+			return err
+		}
+		after = page[len(page)-1]
+		all, err := json.Marshal(page)
+		if err != nil {
+			return err
+		}
+		there := map[string]bool{}
+		for _, t := range tenants {
+			if err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
+				var found []byte
+				if err := tx.QueryRowContext(ctx, `SELECT coalesce(pg_catalog.jsonb_agg(f.id), '[]') FROM stego_files.files AS f
+	JOIN pg_catalog.jsonb_array_elements_text($2::jsonb) AS n(id) ON f.id = n.id::uuid WHERE f.tenant_id = $1`, t.ID(), string(all)).Scan(&found); err != nil {
+					return err
+				}
+				var ids []string
+				if err := json.Unmarshal(found, &ids); err != nil {
+					return err
+				}
+				for _, id := range ids {
+					there[id] = true
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		lost, err := json.Marshal(slices.DeleteFunc(slices.Clone(page), func(id string) bool { return there[id] }))
+		if err != nil {
+			return err
+		}
+		if err := held.WithToken(ctx, func(ctx context.Context, tx *sql.Tx, _ int64) error {
+			_, err := tx.ExecContext(ctx, `SELECT stego_files.objects_lost($1, $2::jsonb, $3::jsonb, $4)`, store, string(all), string(lost), orphanAfter.Seconds())
+			return err
+		}); err != nil {
+			return err
+		}
+	}
 }
 
 func unknown(ctx context.Context, db *sql.DB, store string, names []string) ([]string, error) {

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 )
 
 // fileAPI is an API with file routes: a stored file, and a gate that a test sets to hold or to watch a transfer.
@@ -577,4 +579,100 @@ func TestUploads(t *testing.T) {
 			}
 		}
 	})
+
+	large, every := longBytes, sessionEvery
+	longBytes, sessionEvery = 100, 20*time.Millisecond
+	defer func() { longBytes, sessionEvery = large, every }()
+	sound := func(size int, write func(http.ResponseWriter)) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			with(200, "Content-Type", "audio/mpeg", "Content-Disposition", "attachment", "Content-Length", strconv.Itoa(size))(w)
+			write(w)
+		}
+	}
+	all := func(size int) func(http.ResponseWriter) {
+		return sound(size, func(w http.ResponseWriter) { io.WriteString(w, strings.Repeat("a", size)) })
+	}
+
+	t.Run("ST-SUP-RC02-OC61-T09 Long transfers have places of their own, so slow ones stop no other file", func(t *testing.T) {
+		var releases []func()
+		for i := range files.DefaultLargeTransfers + 1 {
+			if release := f.backend.longTransfers.Try("other-"+strconv.Itoa(i), 1); release != nil {
+				releases = append(releases, release)
+			}
+		}
+		require(t, len(releases) == files.DefaultLargeTransfers, "the long transfers have "+strconv.Itoa(len(releases))+" places")
+		want(t, serve("GET", "sound", 0, nil, all(300)), 503, "Retry-After", "1", "Content-Range", "")
+		want(t, serve("PUT", "sound", 300, map[string]string{"Content-Type": "audio/mpeg"}, with(201)), 503, "Retry-After", "1")
+		want(t, serve("GET", "sound", 0, nil, all(90)), 200)
+		want(t, serve("PUT", "sound", 90, map[string]string{"Content-Type": "audio/mpeg"}, with(201)), 201)
+		for _, release := range releases {
+			release()
+		}
+		// Each place comes back at the end, and an ordinary one is free while a long download runs.
+		for range 2 * files.DefaultLargeTransfers {
+			w := serve("GET", "sound", 0, nil, all(300))
+			require(t, w.Code == 200 && w.Body.Len() == 300, "a long download with a free place gives "+strconv.Itoa(w.Code))
+		}
+	})
+
+	t.Run("ST-SUP-RC02-OC61-T10 A long transfer ends soon after the sign-out, a download and an upload", func(t *testing.T) {
+		for _, method := range []string{"GET", "PUT"} {
+			active, csrf = login(t, f)
+			begun := make(chan struct{})
+			ended := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				if method == "GET" {
+					ended <- serve("GET", "sound", 0, nil, sound(5<<30, func(w http.ResponseWriter) {
+						close(begun)
+						for {
+							if _, err := io.WriteString(w, "a"); err != nil {
+								return
+							}
+							w.(http.Flusher).Flush()
+							time.Sleep(time.Millisecond)
+						}
+					}))
+					return
+				}
+				*api = clipAPI{server: api.server, answer: with(201)}
+				r := httptest.NewRequest("PUT", origin+apiPrefix+"/clips/one/sound", &drops{begun: begun})
+				r.ContentLength = 8 << 20
+				r.AddCookie(active)
+				r.Header.Set("Origin", origin)
+				r.Header.Set(CSRFHeader, csrf)
+				r.Header.Set("Content-Type", "audio/mpeg")
+				w := httptest.NewRecorder()
+				f.backend.ServeHTTP(w, r)
+				ended <- w
+			}()
+			<-begun
+			select {
+			case <-ended:
+				t.Fatal("the " + method + " ended while its session holds")
+			case <-time.After(10 * sessionEvery):
+			}
+			require(t, f.backend.store.remove(t.Context(), active.Value) == nil, "the session stays")
+			select {
+			case w := <-ended:
+				if method == "PUT" && w.Code != 401 {
+					t.Errorf("the upload of a session that ended gives %d", w.Code)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("the " + method + " goes on after the sign-out")
+			}
+		}
+	})
+}
+
+// drops is the body of a slow client: one byte in each millisecond.
+type drops struct{ begun chan struct{} }
+
+func (d *drops) Read(p []byte) (int, error) {
+	if d.begun != nil {
+		close(d.begun)
+		d.begun = nil
+	}
+	time.Sleep(time.Millisecond)
+	p[0] = 'a'
+	return 1, nil
 }

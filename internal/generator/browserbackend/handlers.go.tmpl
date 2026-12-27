@@ -32,11 +32,18 @@ func(b *Backend)login(w http.ResponseWriter,r *http.Request){
  for key,value:=range map[string]string{"client_id":b.provider.options.ClientID,"redirect_uri":b.origin.String()+"/auth/callback","response_type":"code","scope":b.config.OAuthScope,"state":state,"nonce":nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
  target.RawQuery=values.Encode();setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target.String(),302)
 }
+// MaxEndedRevocations is the most sign-ins whose ended sessions are revoked at one time after their answer.
+const MaxEndedRevocations=8
 // revokeEnded revokes the tokens of the sessions that a new sign-in ended, in 5 seconds for all. Their sessions are gone,
-// so a provider that is away does not stop the new sign-in; a token that stays ends at its own time.
+// so the sign-in does not wait for the provider; a token that stays ends at its own time. Above MaxEndedRevocations the
+// sign-in does the work itself, so the work that waits stays bounded.
 func(b *Backend)revokeEnded(ctx context.Context,ended []session){
- if len(ended)==0{return};work,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
- for _,value:=range ended{_ = b.provider.revoke(work,value)}
+ if len(ended)==0{return}
+ revoke:=func(){
+  work,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
+  for _,value:=range ended{_ = b.provider.revoke(work,value)}
+ }
+ select{case b.ended<-struct{}{}:b.revocations.Go(func(){defer func(){<-b.ended}();revoke()});default:revoke()}
 }
 func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if len(values)!=1{failure(w,400);return};switch key{case "code","state","session_state","iss","error","error_description","error_uri":default:failure(w,400);return}}

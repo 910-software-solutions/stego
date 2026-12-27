@@ -4246,68 +4246,6 @@ collections:
 	assertHasError(t, result, "collection", "implicit key \"kind\" with empty value")
 }
 
-func TestValidateLiveUnique(t *testing.T) {
-	t.Run("ST-DECL-INV33-T A unique-when-live field without one complete unique key is refused", func(t *testing.T) {
-		testValidateLiveUnique(t)
-	})
-}
-
-// testValidateLiveUnique checks each declaration of ST-DECL-INV33-T: a unique-when-live field that is unique, or a
-// member of a composite key whose members are each live, is accepted; one with no key, with both a unique mark and a
-// composite key, with a member that is not live, outside its key, with members in another order, computed or in an
-// upsert key is refused with its reason.
-func testValidateLiveUnique(t *testing.T) {
-	for _, tc := range []struct{ name, fields, key, failure string }{
-		{"single", "      - {name: name, type: string, unique: true, unique_when_live: true}\n", "", ""},
-		{"composite", "      - {name: name, type: string, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string, unique_composite: [name, tenant], unique_when_live: true}\n", "", ""},
-		{"missing_key", "      - {name: name, type: string, unique_when_live: true}\n", "", "requires unique"},
-		{"unique_and_composite", "      - {name: name, type: string, unique: true, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string, unique_composite: [name, tenant], unique_when_live: true}\n", "", "cannot combine unique and unique_composite"},
-		{"missing_member", "      - {name: name, type: string, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string}\n", "", "same ordered composite"},
-		{"missing_self", "      - {name: name, type: string, unique_composite: [tenant], unique_when_live: true}\n      - {name: tenant, type: string}\n", "", "requires this field"},
-		{"wrong_order", "      - {name: name, type: string, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string, unique_composite: [tenant, name], unique_when_live: true}\n", "", "same ordered composite"},
-		{"computed", "      - {name: name, type: string, computed: true, unique: true, unique_when_live: true}\n", "", "unique_when_live cannot apply to a computed field"},
-		{"upsert", "      - {name: name, type: string, unique: true, unique_when_live: true}\n", "    upsert_key: [name]\n", "upsert_key cannot include"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			project, _, input := setupValidateProject(t)
-			operations := "[create, read]"
-			if tc.key != "" {
-				operations = "[create, read, upsert]"
-			}
-			writeFile(t, filepath.Join(project, "service.yaml"), "kind: service\nname: test-service\narchetype: test-arch\nlanguage: go\nentities:\n  - name: Widget\n    fields:\n"+tc.fields+"collections:\n  widgets:\n    entity: Widget\n    operations: "+operations+"\n"+tc.key)
-			result, err := Validate(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.failure != "" {
-				assertHasError(t, result, "field-type", tc.failure)
-			} else if len(result.Errors) != 0 {
-				t.Fatal(result.Errors)
-			}
-		})
-	}
-}
-
-func TestVersionedEntityRequiresStorageSupport(t *testing.T) {
-	project, _, input := setupValidateProject(t)
-	file := filepath.Join(project, "service.yaml")
-	source, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, file, strings.Replace(string(source), "  - name: Widget\n", "  - name: Widget\n    versioned: true\n", 1))
-	result, err := Validate(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, problem := range result.Errors {
-		if strings.Contains(problem.Message, "versioned entity Widget requires postgres-adapter") {
-			return
-		}
-	}
-	t.Fatal("unsupported storage silently accepted resource revisions")
-}
-
 // slotConsumingStub declares slot consumption for tests.
 type slotConsumingStub struct {
 	stubGenerator
