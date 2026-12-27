@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -123,6 +124,9 @@ type MembersSpec struct {
 	// Domains is given for a service in which the people of a company join a tenant by the domain of the company. Nil: no
 	// such route exists.
 	Domains *DomainJoin
+	// Directory is given for a service in which the directory of a company says who comes into a tenant. Nil: no such route
+	// exists.
+	Directory *DirectoryJoin
 }
 
 // MemberCursors reads and seals the cursor of the list of members, for one tenant and one person, as the query runtime
@@ -138,6 +142,11 @@ type MemberRoutes struct {
 	// The routes of a service with MembersSpec.Domains, else nil. Joinable and Join serve a caller who may have no tenant
 	// yet, so the tenant check of the service exempts them, as it does Accept.
 	Domains, AddDomain, CheckDomain, SetDomain, EndDomain, Joinable, Join http.Handler
+	// The routes of a service with MembersSpec.Directory, else nil. SCIM serves every path under DirectoryJoin.Path to the
+	// directory itself, which has a secret and no sign-in, so neither the verifier nor the tenant check comes before it.
+	Directory, ConnectDirectory, SetDirectory, EndDirectory, AddDirectorySecret, EndDirectorySecret, DirectoryUsers, DirectoryGroups, MapGroup, Backups, NameBackups, SCIM http.Handler
+	// CheckDirectories sets the members of each tenant with a directory right, for the controller, or nil.
+	CheckDirectories func(context.Context) error
 	// CheckDomains looks the due records up again, for the controller, or nil.
 	CheckDomains func(context.Context) error
 }
@@ -198,7 +207,24 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 		routes.Domains = m.reads(ListDomainsCommand, DomainResourceType, m.role(spec.AdminRelation).GivenBy, m.listDomains)
 		routes.AddDomain, routes.CheckDomain = m.changes(m.addDomain), m.changes(m.checkDomain)
 		routes.SetDomain, routes.EndDomain = m.changes(m.setDomain), m.changes(m.endDomain)
-		routes.Joinable, routes.Join, routes.CheckDomains = http.HandlerFunc(m.joinable), http.HandlerFunc(m.joinTenant), m.checkDomains
+		routes.CheckDomains = m.checkDomains
+	}
+	if spec.Directory != nil {
+		if err := spec.Directory.check(m); err != nil {
+			return nil, err
+		}
+		admin := m.role(spec.AdminRelation).GivenBy
+		routes.Directory = m.reads(GetDirectoryCommand, DirectoryResourceType, admin, m.getDirectory)
+		routes.ConnectDirectory, routes.SetDirectory, routes.EndDirectory = m.changes(m.connectDirectory), m.changes(m.setDirectory), m.changes(m.endDirectory)
+		routes.AddDirectorySecret, routes.EndDirectorySecret = m.changes(m.addDirectorySecret), m.changes(m.endDirectorySecret)
+		routes.DirectoryUsers = m.reads(ListDirectoryUsersCommand, DirectoryUserResourceType, admin, m.listDirectoryUsers)
+		routes.DirectoryGroups = m.reads(ListDirectoryGroupsCommand, DirectoryGroupResourceType, admin, m.listDirectoryGroups)
+		routes.MapGroup, routes.NameBackups = m.changes(m.mapGroup), m.changes(m.nameBackups)
+		routes.Backups = m.reads(GetBackupsCommand, MemberResourceType, spec.View, m.getBackups)
+		routes.SCIM, routes.CheckDirectories = m.scim(), m.checkDirectories
+	}
+	if spec.Domains != nil || spec.Directory != nil {
+		routes.Joinable, routes.Join = http.HandlerFunc(m.joinable), http.HandlerFunc(m.joinTenant)
 	}
 	return routes, nil
 }
@@ -235,6 +261,11 @@ type memberWrite struct {
 	got, lost     []string
 	status        int
 	answer        any
+	// ends are members whom the change takes out beside person, and last runs after that. settles tells that the change
+	// moved what the directory means, so the members are set right after it.
+	ends    []string
+	last    func(ctx context.Context) error
+	settles bool
 }
 
 // changes serves a change of the members of the tenant of the request, whose route read reads the request into a
@@ -400,7 +431,8 @@ func (m *members) failed(err error, text string) error {
 func (m *members) write(ctx context.Context, change *memberChange, req Request, held []string) (Result, tenantRevocation, error) {
 	var result Result
 	var made tenantRevocation
-	var person string
+	var persons []string
+	more := false
 	hooked, caller := false, req.Principal.Subject().String()
 	keyRequest := m.rt.keyed(idempotency.Request{Tenant: req.Tenant.ID(), Principal: caller, Key: req.Key, Fingerprint: req.Fingerprint, Retention: req.Retention})
 	err := tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, req.Tenant, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
@@ -425,13 +457,20 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 			if err != nil {
 				return idempotency.Response{}, err
 			}
-			person = written.person
+			if persons = nil; written.person != "" {
+				persons = append(persons, written.person)
+			}
 			if err := m.record(ctx, tx, req, t, change.command, change.resourceType, change.resource, written.before, written.after); err != nil {
 				return idempotency.Response{}, err
 			}
 			if made, err = m.relate(ctx, tx, req, t, written); err != nil {
 				return idempotency.Response{}, err
 			}
+			others, err := m.after(ctx, tx, q, req, t, written)
+			if err != nil {
+				return idempotency.Response{}, err
+			}
+			persons, more = append(persons, others.persons...), others.more
 			return memberAnswer(written.status, written.answer, made.made)
 		})
 		if err != nil {
@@ -446,8 +485,14 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 	}})
 	switch {
 	case err == nil:
-		if person != "" {
+		for _, person := range persons {
 			m.Members.Forget(person)
+		}
+		if more {
+			// The change stands. Whom this does not reach, the job of the controller sets right.
+			if err := m.settleRest(ctx, callerOf(req), req.Tenant); err != nil {
+				slog.WarnContext(ctx, "command: some members do not have the roles of the directory yet", "error", err.Error())
+			}
 		}
 		if change.finish != nil && result.Problem == "" && !result.Replayed {
 			if result.Response.Body, err = change.finish(result.Response.Body); err != nil {
@@ -461,12 +506,41 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 	return Result{}, tenantRevocation{}, m.changeError(err, hooked)
 }
 
+// after does what written says beside its own member: it takes out each of ends, and sets the members right.
+func (m *members) after(ctx context.Context, tx *sql.Tx, q tenant.Querier, req Request, t tenant.Tenant, written memberWrite) (settled, error) {
+	var done settled
+	by := callerOf(req)
+	for _, person := range written.ends {
+		held, err := tenant.RolesOf(ctx, q, m.Schema, t, person)
+		if err != nil {
+			return settled{}, err
+		}
+		if err := tenant.Block(ctx, q, m.Schema, t, person); err != nil {
+			return settled{}, err
+		}
+		if err := m.endByDirectory(ctx, tx, q, req, by, t, person, held); err != nil {
+			return settled{}, err
+		}
+		done.persons = append(done.persons, person)
+	}
+	if written.last != nil {
+		if err := written.last(ctx); err != nil {
+			return settled{}, err
+		}
+	}
+	if written.settles {
+		return m.settle(ctx, tx, q, req, by, t)
+	}
+	return done, nil
+}
+
 // changeError gives the outcome of a failed tenant.ChangeMembers. hooked tells that the failure is one of the COMMIT,
 // whose outcome may not be known.
 func (m *members) changeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
 		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned,
-		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen} {
+		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen,
+		tenant.ErrNoDirectory, tenant.ErrDirectoryExists, tenant.ErrDirectoryLimit, tenant.ErrDirectoryUser, errDirectorySignIn, errDirectoryAdmin, errVersion} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -490,6 +564,16 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeDomainExists)
 	case errors.Is(err, tenant.ErrDomainLimit):
 		return conflict(ErrorCodeDomainLimit)
+	case errors.Is(err, tenant.ErrNoDirectory):
+		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNoDirectory, Audit: audit.OutcomeFailed}
+	case errors.Is(err, tenant.ErrDirectoryExists):
+		return conflict(ErrorCodeDirectoryExists)
+	case errors.Is(err, tenant.ErrDirectoryLimit):
+		return conflict(ErrorCodeDirectoryLimit)
+	case errors.Is(err, errDirectorySignIn):
+		return conflict(ErrorCodeDirectorySignIn)
+	case errors.Is(err, errDirectoryAdmin):
+		return conflict(ErrorCodeDirectoryAdmin)
 	case errors.Is(err, tenant.ErrNotOpen):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotOpen, Audit: audit.OutcomeDenied}
 	case errors.Is(err, tenant.ErrLastAdmin):
@@ -531,14 +615,20 @@ func (m *members) givenBy(roles []string) []string {
 
 // memberFields are the members of the states of these audit rows. None holds a person, an address, a title or a secret.
 var memberFields = audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain, "domain": audit.Plain, "domain_id": audit.Plain,
-	"state": audit.Plain, "sight": audit.Plain, "cause": audit.Plain}
+	"state": audit.Plain, "sight": audit.Plain, "cause": audit.Plain, "directory_user_id": audit.Plain, "domain_too": audit.Plain, "gives_admin": audit.Plain,
+	"members": audit.Plain, "backups": audit.Plain, "active": audit.Plain, "added": audit.Plain, "removed": audit.Plain}
 
 // record writes the one audit row of a change in its transaction, with the caller as the actor (ST-SUP-RC27-OC26). Its
 // states hold roles, an ID and a time, and no secret, digest or name.
 func (m *members) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.Tenant, command, resourceType, resource string, before, after map[string]any) error {
+	return m.recordBy(ctx, tx, req, callerOf(req), t, command, resourceType, resource, before, after)
+}
+
+// recordBy is record with the actor by, such as the directory of the tenant.
+func (m *members) recordBy(ctx context.Context, tx *sql.Tx, req Request, by actor, t tenant.Tenant, command, resourceType, resource string, before, after map[string]any) error {
 	cfg := m.rt.cfg
 	e := audit.Event{
-		TenantID: t.ID(), ActorID: req.Principal.Subject().String(), ActorKind: actorKind(req.Principal),
+		TenantID: t.ID(), ActorID: by.id, ActorKind: by.kind,
 		ActorIP: audit.Untrusted(req.ActorIP), UserAgent: audit.Untrusted(req.UserAgent),
 		Action: command, Operation: command, ResourceType: resourceType, ResourceID: resource,
 		Outcome: audit.OutcomeOK, RequestID: req.RequestID, IdempotencyKey: req.Key,
@@ -830,11 +920,7 @@ func (m *members) setMember(ctx context.Context, q tenant.Querier, t tenant.Tena
 	}
 	written := memberWrite{before: states(held), after: states(roles), person: person, got: roles, status: http.StatusOK,
 		answer: memberAnswerItem{Person: person, Roles: m.roleItems(roles)}}
-	for _, relation := range m.relations {
-		if !slices.Contains(roles, relation.Name) {
-			written.lost = append(written.lost, relation.Name)
-		}
-	}
+	written.lost = m.others(roles)
 	return written, nil
 }
 
@@ -998,7 +1084,9 @@ type memberItem struct {
 	MemberSince  time.Time  `json:"member_since"`
 	InvitationID string     `json:"invitation_id,omitempty"`
 	DomainID     string     `json:"domain_id,omitempty"`
-	Me           bool       `json:"me,omitempty"`
+	// By is the way in which the person came in: invitation, domain or directory; empty for whom the operator named.
+	By string `json:"by,omitempty"`
+	Me bool   `json:"me,omitempty"`
 }
 
 // invitationItem is one open invitation of the list.
@@ -1072,7 +1160,7 @@ func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Req
 	caller := b.Principal.Subject().String()
 	items := make([]memberItem, len(rows))
 	for i, row := range rows {
-		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), Me: row.Person == caller}
+		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), By: string(row.Way), Me: row.Person == caller}
 		if row.Way == tenant.ByInvitation {
 			items[i].InvitationID = row.Source
 		}

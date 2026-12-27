@@ -23,6 +23,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/companydomain"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/txhold"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
@@ -367,16 +368,58 @@ func (m *members) joiner(r *http.Request) (tenant.Joiner, Bound, authn.Identity,
 	return j, b, identity, nil
 }
 
-// joinableItem is one tenant that the caller may join.
+// joinableItem is one tenant that the caller may join. By is the way: domain, with the domain and its title, or directory.
 type joinableItem struct {
-	TenantID string   `json:"tenant_id"`
-	Title    string   `json:"title,omitempty"`
-	Domain   string   `json:"domain"`
-	Role     roleItem `json:"role"`
+	TenantID string     `json:"tenant_id"`
+	By       string     `json:"by"`
+	Title    string     `json:"title,omitempty"`
+	Domain   string     `json:"domain,omitempty"`
+	Roles    []roleItem `json:"roles"`
 }
 
-// joinable lists the tenants that the caller may join by the company domain of their verified sign-in. It makes no
-// membership. A sign-in that proves no domain gets an empty list.
+// openTo gives each tenant that the caller may join and is not in: by its directory, and else by the domain of the
+// company, but for a tenant whose directory alone says who comes.
+func (m *members) openTo(ctx context.Context, joiner tenant.Joiner, identity authn.Identity) ([]joinableItem, error) {
+	items := []joinableItem{}
+	seen := map[string]bool{}
+	if m.Directory != nil {
+		open, err := tenant.JoinableByDirectory(ctx, m.rt.cfg.DB, m.Schema, directoryJoiner(joiner.Person, identity), m.Directory.Roles)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range open {
+			if seen[o.Tenant.ID()] = true; !o.Member {
+				items = append(items, joinableItem{TenantID: o.Tenant.ID(), By: string(tenant.ByDirectory), Roles: m.roleItems(o.Roles)})
+			}
+		}
+	}
+	if m.Domains == nil {
+		return items, nil
+	}
+	open, err := tenant.JoinableTenants(ctx, m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles, m.Domains.Times.Sight)
+	if err != nil || len(open) == 0 {
+		return items, err
+	}
+	only := map[string]bool{}
+	if m.Directory != nil {
+		tenants := make([]tenant.Tenant, len(open))
+		for i, o := range open {
+			tenants[i] = o.Tenant
+		}
+		if only, err = tenant.OnlyByDirectory(ctx, m.rt.cfg.DB, m.Schema, tenants...); err != nil {
+			return nil, err
+		}
+	}
+	for _, o := range open {
+		if o.Fresh && !o.Member && !seen[o.Tenant.ID()] && !only[o.Tenant.ID()] {
+			items = append(items, joinableItem{TenantID: o.Tenant.ID(), By: string(tenant.ByDomain), Title: o.Title, Domain: joiner.Domain.String(), Roles: m.roleItems([]string{o.Role})})
+		}
+	}
+	return items, nil
+}
+
+// joinable lists the tenants that the caller may join by the directory or the company domain of their verified sign-in. It
+// makes no membership. A sign-in that proves neither gets an empty list.
 func (m *members) joinable(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -384,23 +427,17 @@ func (m *members) joinable(w http.ResponseWriter, r *http.Request) {
 		m.rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 		return
 	}
-	joiner, _, _, err := m.joiner(r)
+	joiner, _, identity, err := m.joiner(r)
 	if err != nil {
 		m.rt.writeProblem(w, http.StatusUnauthorized, "", "")
 		return
 	}
-	open, err := tenant.JoinableTenants(r.Context(), m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles, m.Domains.Times.Sight)
+	items, err := m.openTo(r.Context(), joiner, identity)
 	if err != nil {
 		o := memberOutcome(m.failed(err, "the tenants that a person may join were not read"))
 		otel.SetErrorCode(r.Context(), o.AnswerCode())
 		m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
-	}
-	items := []joinableItem{}
-	for _, o := range open {
-		if o.Fresh && !o.Member {
-			items = append(items, joinableItem{TenantID: o.Tenant.ID(), Title: o.Title, Domain: joiner.Domain.String(), Role: m.roleItems([]string{o.Role})[0]})
-		}
 	}
 	body, err := json.Marshal(struct {
 		Items []joinableItem `json:"items"`
@@ -415,8 +452,8 @@ func (m *members) joinable(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// joinTenant makes the caller a member of the tenant that the body names, when the tenant proved the company domain of
-// their verified sign-in. The tenant check exempts it, because the caller has no tenant yet. It takes no key: a second
+// joinTenant makes the caller a member of the tenant that the body names, when its directory has their verified
+// sign-in, or the tenant proved the company domain of it. The tenant check exempts it, because the caller has no tenant yet. It takes no key: a second
 // call changes nothing and gets the same answer. Each tenant that does not admit the caller gets one answer.
 func (m *members) joinTenant(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -439,7 +476,7 @@ func (m *members) joinTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := Request{Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
-	result, made, err := m.joinByDomain(r.Context(), req, identity, joiner, asked.TenantID)
+	result, made, err := m.join(r.Context(), req, identity, joiner, asked.TenantID)
 	if err != nil {
 		o := memberOutcome(err)
 		m.rt.unlistedOutcome(r.Context(), JoinTenantCommand, o, Bound{})
@@ -447,6 +484,79 @@ func (m *members) joinTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.rt.answerChange(w, r, result, made)
+}
+
+// join lets the caller in by the directory of the tenant id, and else by its domain. The directory is first, because the
+// person then follows it from the start.
+func (m *members) join(ctx context.Context, req Request, caller authn.Identity, joiner tenant.Joiner, id string) (Result, tenantRevocation, error) {
+	if m.Directory != nil {
+		result, made, err := m.joinByDirectory(ctx, req, caller, joiner.Person, id)
+		if !errors.Is(err, tenant.ErrNotOpen) || m.Domains == nil {
+			return result, made, err
+		}
+	}
+	return m.joinByDomain(ctx, req, caller, joiner, id)
+}
+
+// directoryJoiner is the caller as a person who may come in by a directory.
+func directoryJoiner(person string, identity authn.Identity) tenant.DirectoryJoiner {
+	company, _ := identity.Company()
+	return tenant.DirectoryJoiner{SignIn: signInDigest(identity), Company: company, Person: person}
+}
+
+// joinByDirectory finds the tenant id among those whose directory has the sign-in of the caller, and makes them a member.
+// Who is a member already gets the roles of the directory beside those that they have.
+func (m *members) joinByDirectory(ctx context.Context, req Request, caller authn.Identity, person, id string) (Result, tenantRevocation, error) {
+	if caller.CompanyMissing() {
+		return Result{}, tenantRevocation{}, tenant.ErrNotOpen
+	}
+	j := directoryJoiner(person, caller)
+	open, err := tenant.JoinableByDirectory(ctx, m.rt.cfg.DB, m.Schema, j, m.Directory.Roles)
+	if err != nil {
+		return Result{}, tenantRevocation{}, m.failed(err, "the directories that admit a person were not read")
+	}
+	at := slices.IndexFunc(open, func(o tenant.DirectoryJoinable) bool { return o.Tenant.ID() == id })
+	if at < 0 {
+		return Result{}, tenantRevocation{}, tenant.ErrNotOpen
+	}
+	result, made, err := m.admit(ctx, req, caller, open[at].Tenant, JoinTenantCommand, func(ctx context.Context, q tenant.Querier, t tenant.Tenant, who tenant.Newcomer) (admitted, error) {
+		if j.Person, _ = seal.SubjectOf(who.Principal); j.Person == "" {
+			return admitted{}, errors.New("command: the admission of a person has no principal")
+		}
+		gives, err := tenant.DirectoryOpens(ctx, q, m.Schema, t, j, m.Directory.Roles)
+		if err != nil {
+			return admitted{}, err
+		}
+		already, err := tenant.Admit(ctx, q, m.Schema, t, tenant.Admission{Newcomer: who, Way: tenant.ByDirectory, Source: gives.Record, Roles: gives.Roles, MaxMembers: m.MaxMembers})
+		if err != nil {
+			return admitted{}, err
+		}
+		in := admitted{roles: gives.Roles, source: map[string]any{"directory_user_id": gives.Record}, already: already}
+		if already {
+			// The record is bound now, so the member drifted from it, and the directory sets them right.
+			tx, ok := txhold.Of(q)
+			if !ok {
+				return admitted{}, errors.New("command: the admission of a person has no transaction of the tenant runtime")
+			}
+			own := req
+			if own.Principal, ok = who.Principal.(authz.Principal); !ok {
+				return admitted{}, errors.New("command: the admission of a person has no principal")
+			}
+			_, err := m.settle(ctx, tx, q, own, callerOf(own), t)
+			return in, err
+		}
+		if _, err := tenant.GrantByDirectory(ctx, q, m.Schema, t, j.Person, gives.Roles, true); err != nil {
+			return admitted{}, err
+		}
+		if gives.AdminAgain && !slices.Contains(in.roles, m.AdminRelation) {
+			if err := tenant.AdminAgain(ctx, q, m.Schema, t, j.Person); err != nil {
+				return admitted{}, err
+			}
+			in.roles = append(slices.Clone(in.roles), m.AdminRelation)
+		}
+		return in, nil
+	})
+	return result, made, notOpen(err)
 }
 
 // joinByDomain finds the tenant id among those that proved the domain of joiner, looks its record up again when the last
@@ -468,6 +578,15 @@ func (m *members) joinByDomain(ctx context.Context, req Request, caller authn.Id
 		}
 	}
 	result, made, err := m.admit(ctx, req, caller, target.Tenant, JoinTenantCommand, func(ctx context.Context, q tenant.Querier, t tenant.Tenant, who tenant.Newcomer) (admitted, error) {
+		if m.Directory != nil {
+			only, err := tenant.OnlyByDirectory(ctx, q, m.Schema, t)
+			if err != nil {
+				return admitted{}, err
+			}
+			if only[t.ID()] {
+				return admitted{}, tenant.ErrNotOpen
+			}
+		}
 		source, role, err := tenant.DomainOpens(ctx, q, m.Schema, t, joiner.Domain, m.Domains.Roles, m.Domains.Times.Sight)
 		if err != nil {
 			return admitted{}, err

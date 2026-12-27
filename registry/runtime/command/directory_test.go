@@ -1,0 +1,421 @@
+package command
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/910-software-solutions/stego/registry/runtime/scim"
+)
+
+const scimPath = "/stego/scim/v2"
+
+// directoryFixture is a tenant whose administrator ann connected the directory of their company, with its secret.
+type directoryFixture struct {
+	*rolesFixture
+	zone   *zone
+	secret string
+	client string
+}
+
+// unconnected is the fixture before the connection. The company of a sign-in is corp, but for eve, who is of evil at the
+// same provider, and gus, who is of none.
+func unconnected(t *testing.T) *directoryFixture {
+	t.Helper()
+	z := &zone{}
+	f := newRolesFixture(t, func(s *MembersSpec) {
+		s.Domains = &DomainJoin{Roles: []string{"editor"}, Resolver: z}
+		s.Directory = &DirectoryJoin{Roles: []string{"editor", "manager"}, Path: scimPath, PublicURL: "https://todo.example"}
+		s.MaxMembers = 20
+	})
+	f.address = func(sub string, claims map[string]any) {
+		claims["tid"], claims["email"], claims["email_verified"] = "corp", sub+"@corp.com", true
+		switch sub {
+		case "eve":
+			claims["tid"] = "evil"
+		case "gus":
+			delete(claims, "tid")
+		}
+	}
+	return &directoryFixture{rolesFixture: f, zone: z}
+}
+
+func connected(t *testing.T) *directoryFixture {
+	t.Helper()
+	d := unconnected(t)
+	d.must(t, http.StatusCreated, `"waiting":0`, "ann", "POST /stego/directory", "connect", `{"default_role":"editor"}`)
+	d.newSecret(t, "secret")
+	return d
+}
+
+func (d *directoryFixture) newSecret(t *testing.T, key string) (id string) {
+	t.Helper()
+	var made struct {
+		SecretID string `json:"secret_id"`
+		ClientID string `json:"client_id"`
+		Secret   string `json:"secret"`
+	}
+	if err := json.Unmarshal([]byte(d.must(t, http.StatusCreated, `"secret_shown":true`, "ann", "POST /stego/directory/secrets", key, "")), &made); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(made.Secret, DirectorySecretPrefix) || len(made.Secret) != len(DirectorySecretPrefix)+43 {
+		t.Fatalf("the secret is %q", made.Secret)
+	}
+	d.secret, d.client = made.Secret, made.ClientID
+	return made.SecretID
+}
+
+// scim sends a request of the directory and requires its status and a text of its answer.
+func (d *directoryFixture) scim(t *testing.T, status int, text, route, body string, headers ...string) string {
+	t.Helper()
+	method, path, _ := strings.Cut(route, " ")
+	r := httptest.NewRequest(method, scimPath+path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+d.secret)
+	r.Header.Set("Content-Type", scim.ContentType)
+	for i := 0; i+1 < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	d.handler.ServeHTTP(w, r)
+	got := w.Body.String()
+	if w.Code != status || !strings.Contains(got, text) {
+		t.Fatalf("%s with %s answered %d %s, want %d with %q", route, body, w.Code, got, status, text)
+	}
+	if got != "" && w.Header().Get("Content-Type") != scim.ContentType {
+		t.Errorf("%s answered the type %q", route, w.Header().Get("Content-Type"))
+	}
+	d.provider.land(t)
+	return got
+}
+
+func idOf(t *testing.T, body string) string {
+	t.Helper()
+	var resource struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &resource); err != nil || resource.ID == "" {
+		t.Fatalf("no ID in %s: %v", body, err)
+	}
+	return resource.ID
+}
+
+func scimUserBody(sub string) string {
+	return fmt.Sprintf(`{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"externalId":%q,"userName":"%s@corp.com","displayName":"The name of %s","active":true,
+		"emails":[{"primary":true,"type":"work","value":"%s@corp.com"}],"password":"1mz050nq"}`, sub, sub, sub, sub)
+}
+
+const patchOp = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[`
+
+// add sends sub, and joined lets them come in too.
+func (d *directoryFixture) add(t *testing.T, sub string) string {
+	t.Helper()
+	return idOf(t, d.scim(t, http.StatusCreated, `"active":true`, "POST /Users", scimUserBody(sub)))
+}
+
+func (d *directoryFixture) joined(t *testing.T, sub string) string {
+	t.Helper()
+	id := d.add(t, sub)
+	d.must(t, http.StatusOK, "team", sub, joinRoute, "", joinTeam)
+	return id
+}
+
+func (d *directoryFixture) off(t *testing.T, id string) {
+	t.Helper()
+	d.scim(t, http.StatusOK, `"active":false`, "PATCH /Users/"+id, patchOp+`{"op":"Replace","path":"active","value":"False"}]}`)
+}
+
+func (d *directoryFixture) on(t *testing.T, id string) {
+	t.Helper()
+	d.scim(t, http.StatusOK, `"active":true`, "PATCH /Users/"+id, patchOp+`{"op":"replace","value":{"active":true}}]}`)
+}
+
+func (d *directoryFixture) wantMembers(t *testing.T, want string) {
+	t.Helper()
+	if got := d.listed(t); got != want {
+		t.Fatalf("the members are %q, want %q", got, want)
+	}
+}
+
+func TestDirectory(t *testing.T) {
+	t.Run("An administrator connects the directory of their own sign-in, and one with no company or no right does not", func(t *testing.T) {
+		d := unconnected(t)
+		d.join(t, "bob", `"editor"`)
+		d.must(t, http.StatusNotFound, ErrorCodeNoDirectory, "ann", "GET /stego/directory", "", "")
+		d.must(t, http.StatusNotFound, ErrorCodeDenied, "bob", "POST /stego/directory", "k1", `{}`)
+		d.must(t, http.StatusBadRequest, "default_role", "ann", "POST /stego/directory", "k2", `{"default_role":"admin"}`)
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "k3", personBody("bob", `"admin"`))
+		body := d.must(t, http.StatusCreated, `"domain_too":true,"gives_admin":false`, "ann", "POST /stego/directory", "k4", `{"default_role":"editor"}`)
+		if !strings.Contains(body, `"issuer":"`+memberIssuer+`","company":"corp"`) || !strings.Contains(body, `"address":"https://todo.example/stego/scim/v2"`) {
+			t.Errorf("the connection is %s", body)
+		}
+		d.must(t, http.StatusConflict, ErrorCodeDirectoryExists, "ann", "POST /stego/directory", "k5", `{}`)
+		first := d.newSecret(t, "s1")
+		if replay := d.must(t, http.StatusCreated, `"secret_shown":false`, "ann", "POST /stego/directory/secrets", "s1", ""); strings.Contains(replay, DirectorySecretPrefix) {
+			t.Errorf("a replay gives the secret: %s", replay)
+		}
+		old := d.secret
+		d.newSecret(t, "s2")
+		d.must(t, http.StatusConflict, ErrorCodeDirectoryLimit, "ann", "POST /stego/directory/secrets", "s3", "")
+		d.scim(t, http.StatusOK, "", "GET /Users", "")
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/directory/secrets/"+first+"/end", "s4", "")
+		d.scim(t, http.StatusUnauthorized, "opens nothing", "GET /Users", "", "Authorization", "Bearer "+old)
+		d.scim(t, http.StatusOK, "", "GET /Users", "")
+		d.must(t, http.StatusNotFound, ErrorCodeNoDirectory, "ann", "POST /stego/directory/secrets/"+first+"/end", "s5", "")
+	})
+	t.Run("A private account at the provider of many companies connects nothing", func(t *testing.T) {
+		d := unconnected(t)
+		company := d.address
+		d.address = func(sub string, claims map[string]any) { company(sub, claims); delete(claims, "tid") }
+		d.must(t, http.StatusConflict, ErrorCodeDirectorySignIn, "ann", "POST /stego/directory", "k", `{"default_role":"editor"}`)
+		// A person with no company joins no directory either, also one whose record has their subject.
+		d.address = company
+		d.must(t, http.StatusCreated, "", "ann", "POST /stego/directory", "k2", `{"default_role":"editor"}`)
+		d.newSecret(t, "s")
+		d.add(t, "gus")
+		d.must(t, http.StatusOK, noTenants, "gus", joinableRoute, "", "")
+		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "gus", joinRoute, "", joinTeam)
+	})
+	t.Run("A person waits until they come in by their own sign-in, and an address, another company and another tenant open nothing", func(t *testing.T) {
+		d := connected(t)
+		d.add(t, "bob")
+		d.wantMembers(t, "ann=admin")
+		d.must(t, http.StatusOK, `"state":"waiting"`, "ann", "GET /stego/directory/users", "", "")
+		// eve has the subject of a record, at the same provider, and is of another company; dan has only the address of one.
+		d.add(t, "eve")
+		d.scim(t, http.StatusCreated, "", "POST /Users", strings.Replace(scimUserBody("dan"), `"externalId":"dan"`, `"externalId":"another"`, 1))
+		for _, sub := range []string{"eve", "dan", "cid"} {
+			d.must(t, http.StatusOK, noTenants, sub, joinableRoute, "", "")
+			d.must(t, http.StatusNotFound, ErrorCodeNotOpen, sub, joinRoute, "", joinTeam)
+		}
+		if got := d.must(t, http.StatusOK, "", "bob", joinableRoute, "", ""); got != `{"items":[{"tenant_id":"team","by":"directory","roles":[{"role":"editor","label":"Contributor"}]}]}` {
+			t.Errorf("bob may join %s", got)
+		}
+		for range 2 {
+			d.must(t, http.StatusOK, "team", "bob", joinRoute, "", joinTeam)
+		}
+		d.wantMembers(t, "ann=admin bob=editor")
+		d.must(t, http.StatusOK, `"by":"directory"`, "ann", "GET /stego/members", "", "")
+		if n := d.auditRows(team, JoinTenantCommand); n != 1 {
+			t.Errorf("%d audit rows of the join", n)
+		}
+	})
+	t.Run("Each form of a disable takes the person out at once, and no other way lets them in until the directory does", func(t *testing.T) {
+		d := connected(t)
+		d.proved(t, d.zone, "domain")
+		id := d.joined(t, "bob")
+		put := strings.Replace(scimUserBody("bob"), `"active":true`, `"active":false`, 1)
+		for i, off := range []func(){func() { d.off(t, id) }, func() {
+			d.scim(t, http.StatusOK, `"active":false`, "PATCH /Users/"+id, patchOp+`{"op":"replace","value":{"active":false}}]}`)
+		},
+			func() { d.scim(t, http.StatusOK, `"active":false`, "PUT /Users/"+id, put) }} {
+			off()
+			d.wantMembers(t, "ann=admin")
+			if d.holds(t, memberSubject("bob"), "editor") {
+				t.Errorf("the form %d left the role at the provider", i)
+			}
+			d.must(t, http.StatusOK, noTenants, "bob", joinableRoute, "", "")
+			d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", joinTeam)
+			d.on(t, id)
+			d.must(t, http.StatusOK, "team", "bob", joinRoute, "", joinTeam)
+			d.wantMembers(t, "ann=admin bob=editor")
+		}
+		d.scim(t, http.StatusNoContent, "", "DELETE /Users/"+id, "")
+		d.scim(t, http.StatusNotFound, "", "GET /Users/"+id, "")
+		d.wantMembers(t, "ann=admin")
+		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", joinTeam)
+		// A state that this service cannot read never leaves the person in with a success.
+		id = d.joined(t, "cid")
+		for _, value := range []string{`"no"`, `0`, `null`, `[false]`, `{}`} {
+			d.scim(t, http.StatusBadRequest, "invalid", "PATCH /Users/"+id, patchOp+`{"op":"replace","path":"active","value":`+value+`}]}`)
+		}
+		if n := d.auditRows(team, DirectoryDisableCommand); n != 3 {
+			t.Errorf("%d audit rows of a disable, want 3", n)
+		}
+	})
+	t.Run("A member who came by an invitation follows the directory from the moment that it sends them", func(t *testing.T) {
+		d := connected(t)
+		d.join(t, "bob", `"manager"`)
+		id := d.add(t, "bob")
+		d.wantMembers(t, "ann=admin bob=editor+manager")
+		d.off(t, id)
+		d.wantMembers(t, "ann=admin")
+		// An administrator invites them anew, and a directory that says the same again changes nothing.
+		again := d.invited(t, "ann", "again", `"manager"`)
+		d.must(t, http.StatusOK, "team", "bob", "POST /stego/invitations/accept", "", `{"secret":"`+again.Secret+`"}`)
+		d.off(t, id)
+		if err := d.routes.CheckDirectories(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		d.wantMembers(t, "ann=admin bob=manager")
+	})
+	t.Run("A removal by an administrator holds against the directory", func(t *testing.T) {
+		d := connected(t)
+		id := d.joined(t, "bob")
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/members/remove", "r", personBody("bob", ""))
+		d.off(t, id)
+		d.on(t, id)
+		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", joinTeam)
+		d.join(t, "bob", `"editor"`)
+		d.wantMembers(t, "ann=admin bob=editor")
+	})
+	t.Run("A group gives a role that an administrator mapped, and the admin role only with the switch", func(t *testing.T) {
+		d := connected(t)
+		bob, cid := d.joined(t, "bob"), d.joined(t, "cid")
+		group := idOf(t, d.scim(t, http.StatusCreated, `"members":[]`, "POST /Groups", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"Crew","externalId":"g1"}`))
+		d.scim(t, http.StatusNoContent, "", "PATCH /Groups/"+group, patchOp+`{"op":"Add","path":"members","value":[{"$ref":null,"value":"`+bob+`"},{"value":"`+cid+`"}]}]}`)
+		d.wantMembers(t, "ann=admin bob=editor cid=editor")
+		mapped := func(roles string) string { return `{"group_id":"` + group + `","roles":[` + roles + `]}` }
+		d.must(t, http.StatusOK, `"people":2`, "ann", "POST /stego/directory/groups/roles", "m1", mapped(`"manager"`))
+		d.wantMembers(t, "ann=admin bob=editor+manager cid=editor+manager")
+		d.must(t, http.StatusConflict, ErrorCodeDirectoryAdmin, "ann", "POST /stego/directory/groups/roles", "m2", mapped(`"admin"`))
+		d.must(t, http.StatusOK, `"gives_admin":true`, "ann", "POST /stego/directory/set", "m3", `{"gives_admin":true}`)
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/directory/groups/roles", "m4", mapped(`"admin"`))
+		d.wantMembers(t, "ann=admin bob=admin+editor cid=admin+editor")
+		// Entra takes out with a list: the others stay.
+		d.scim(t, http.StatusNoContent, "", "PATCH /Groups/"+group, patchOp+`{"op":"Remove","path":"members","value":[{"value":"`+bob+`"}]}]}`)
+		d.wantMembers(t, "ann=admin bob=editor cid=admin+editor")
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/directory/set", "m5", `{"gives_admin":false}`)
+		d.wantMembers(t, "ann=admin bob=editor cid=editor")
+		if d.holds(t, memberSubject("cid"), "admin") {
+			t.Error("the provider holds the admin role that the switch took back")
+		}
+		d.scim(t, http.StatusNoContent, "", "DELETE /Groups/"+group, "")
+		d.scim(t, http.StatusOK, `"totalResults":0`, "GET /Groups", "")
+	})
+	t.Run("When the directory ends the last administrator the backup person takes over in the same change", func(t *testing.T) {
+		d := connected(t)
+		d.joined(t, "bob")
+		d.must(t, http.StatusOK, `"warnings":["one_administrator","no_backup"]`, "bob", "GET /stego/members/backups", "", "")
+		d.must(t, http.StatusNotFound, "", "ann", "POST /stego/members/backups", "b1", `{"persons":["`+memberSubject("dan")+`"]}`)
+		d.must(t, http.StatusOK, `"warnings":["one_administrator"]`, "ann", "POST /stego/members/backups", "b2", `{"persons":["`+memberSubject("bob")+`"]}`)
+		ann := d.add(t, "ann")
+		d.wantMembers(t, "ann=admin+editor bob=editor")
+		d.off(t, ann)
+		if got := d.must(t, http.StatusOK, "", "bob", "GET /stego/members/backups", "", ""); got != `{"administrators":1,"backups":[],"warnings":["one_administrator","no_backup"]}` {
+			t.Errorf("the standing is %s", got)
+		}
+		if !d.holds(t, memberSubject("bob"), "admin") || d.holds(t, memberSubject("ann"), "admin") || d.auditRows(team, BackupBecameAdminCommand) != 1 {
+			t.Error("the backup person is not the administrator, or there is no audit row of it")
+		}
+	})
+	t.Run("With the directory alone nobody comes in by the domain", func(t *testing.T) {
+		d := connected(t)
+		d.proved(t, d.zone, "domain")
+		d.must(t, http.StatusOK, `"by":"domain"`, "bob", joinableRoute, "", "")
+		d.must(t, http.StatusOK, `"domain_too":false`, "ann", "POST /stego/directory/set", "s", `{"domain_too":false}`)
+		d.must(t, http.StatusOK, noTenants, "bob", joinableRoute, "", "")
+		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", joinTeam)
+	})
+	t.Run("The end of the connection takes a choice, deletes each name, and ends the secrets", func(t *testing.T) {
+		for choice, want := range map[string]string{"keep": "ann=admin bob=editor cid=manager", "remove": "ann=admin cid=manager"} {
+			d := connected(t)
+			d.joined(t, "bob")
+			d.join(t, "cid", `"manager"`)
+			d.must(t, http.StatusBadRequest, "members", "ann", "POST /stego/directory/end", "e1", `{}`)
+			d.must(t, http.StatusOK, choice, "ann", "POST /stego/directory/end", "e2", `{"members":"`+choice+`"}`)
+			d.wantMembers(t, want)
+			d.scim(t, http.StatusUnauthorized, "", "GET /Users", "")
+			if n := d.count("SELECT (SELECT count(*) FROM stego_directory_users) + (SELECT count(*) FROM stego_directory_secrets)"); n != 0 {
+				t.Errorf("%d rows stay", n)
+			}
+		}
+	})
+	t.Run("No name, address or secret is in an audit row", func(t *testing.T) {
+		d := connected(t)
+		id := d.joined(t, "bob")
+		d.scim(t, http.StatusOK, "", "PATCH /Users/"+id, patchOp+`{"op":"replace","path":"displayName","value":"Another name"}]}`)
+		d.off(t, id)
+		for _, text := range []string{"corp.com", "name of", "Another", DirectorySecretPrefix, "1mz050nq"} {
+			if n := d.count("SELECT count(*) FROM audit_event AS e WHERE row_to_json(e)::text LIKE '%" + text + "%'"); n != 0 {
+				t.Errorf("%d audit rows hold %q", n, text)
+			}
+		}
+		if n := d.count("SELECT count(*) FROM audit_event WHERE actor_id = 'directory:" + d.client + "'"); n != 4 {
+			t.Errorf("%d audit rows of the directory, want add, change, disable and the end of the member", n)
+		}
+	})
+}
+
+func TestSCIM(t *testing.T) {
+	t.Run("The questions of Entra and Okta get their answers, and another question is refused", func(t *testing.T) {
+		d := connected(t)
+		bob := d.add(t, "Bob")
+		d.add(t, "cid")
+		empty := `"totalResults":0`
+		for filter, want := range map[string]string{
+			`userName eq "bOb@corp.com"`: bob, `externalId eq "Bob"`: bob, `externalId eq "bob"`: empty, `id eq "` + bob + `"`: bob, `id eq "x"`: empty,
+			`emails[type eq "work"].value eq "BOB@corp.com"`: bob, `userName eq "bob@corp.com" and active eq true`: bob, `userName eq "bob@corp.com" and active eq false`: empty,
+			`userName eq "141acc87-6a1d-4b5b-a2ce-ed6e8d6ec4a9"`: empty,
+		} {
+			if got := d.scim(t, http.StatusOK, want, "GET /Users?filter="+url.QueryEscape(filter), ""); want != empty && !strings.Contains(got, `"totalResults":1`) {
+				t.Errorf("%s gave %s", filter, got)
+			}
+		}
+		for _, filter := range []string{`userName co "bob"`, `userName eq "a" or id eq "b"`, `phoneNumbers eq "1"`, `displayName eq "x"`, `active eq "true"`, `emails.type eq "work"`,
+			`emails[type eq "home"].value eq "a"`, `userName eq "a" and userName eq "b"`} {
+			d.scim(t, http.StatusBadRequest, scim.InvalidFilter, "GET /Users?filter="+url.QueryEscape(filter), "")
+		}
+		if got := d.scim(t, http.StatusOK, `"totalResults":2`, "GET /Users?startIndex=2&count=1", ""); !strings.Contains(got, `"itemsPerPage":1`) || !strings.Contains(got, `"startIndex":2`) {
+			t.Errorf("the page is %s", got)
+		}
+		d.scim(t, http.StatusOK, `"Resources":[]`, "GET /Users?count=0", "")
+		if got := d.scim(t, http.StatusOK, bob, "GET /Users/"+bob, ""); strings.Contains(got, "password") || strings.Contains(got, "1mz050nq") || !strings.Contains(got, "https://todo.example/stego/scim/v2/Users/"+bob) {
+			t.Errorf("the person is %s", got)
+		}
+		for route, text := range map[string]string{"GET /ServiceProviderConfig": `"patch"`, "GET /ResourceTypes": `"totalResults":2`, "GET /ResourceTypes/User": "/Users", "GET /Schemas": "userName",
+			"GET /Schemas/" + scim.GroupSchema: "displayName"} {
+			d.scim(t, http.StatusOK, text, route, "")
+		}
+	})
+	t.Run("An address, a method, a body, a version and a person that are not good each get the answer of the standard", func(t *testing.T) {
+		d := connected(t)
+		bob := d.add(t, "bob")
+		for route, status := range map[string]int{"GET /Users/x": 404, "GET /Users/": 404, "GET /Users/" + bob + "/x": 404, "GET /Me": 404, "POST /Bulk": 404, "DELETE /Users": 405, "POST /Users/" + bob: 405,
+			"GET /Groups/" + bob: 404, "GET /Schemas/x": 404} {
+			d.scim(t, status, scim.ErrorSchema, route, "")
+		}
+		d.scim(t, http.StatusConflict, scim.Uniqueness, "POST /Users", scimUserBody("bob"))
+		d.scim(t, http.StatusBadRequest, scim.InvalidSyntax, "POST /Users", `[]`)
+		d.scim(t, http.StatusRequestEntityTooLarge, scim.TooMany, "POST /Users", strings.Repeat(" ", scim.MaxBody+1))
+		d.scim(t, http.StatusPreconditionFailed, "", "PUT /Users/"+bob, scimUserBody("bob"), "If-Match", `W/"7"`)
+		d.scim(t, http.StatusOK, "", "PUT /Users/"+bob, scimUserBody("bob"), "If-Match", `W/"1"`)
+		for _, member := range []string{"00000000-0000-4000-8000-000000000000", "x"} {
+			d.scim(t, http.StatusBadRequest, scim.InvalidValue, "POST /Groups", `{"displayName":"G","members":[{"value":"`+member+`"}]}`)
+		}
+	})
+	t.Run("A secret of another form, an unknown one and none open nothing, and a token is good for its connection", func(t *testing.T) {
+		d := connected(t)
+		unknown := DirectorySecretPrefix + strings.Repeat("A", 43)
+		for _, header := range []string{"", "Bearer", "Bearer x", "Bearer " + unknown, "Basic " + d.secret, "Bearer " + strings.TrimPrefix(d.secret, DirectorySecretPrefix)} {
+			d.scim(t, http.StatusUnauthorized, "opens nothing", "GET /Users", "", "Authorization", header)
+		}
+		ask := func(status int, text, client, secret, grant string) string {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodPost, scimPath+"/token", strings.NewReader(url.Values{"grant_type": {grant}, "client_id": {client}, "client_secret": {secret}}.Encode()))
+			w := httptest.NewRecorder()
+			d.handler.ServeHTTP(w, r)
+			if w.Code != status || !strings.Contains(w.Body.String(), text) || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("the token answered %d %s, want %d with %q", w.Code, w.Body, status, text)
+			}
+			return w.Body.String()
+		}
+		ask(http.StatusUnauthorized, "invalid_client", d.client, unknown, "client_credentials")
+		ask(http.StatusUnauthorized, "invalid_client", "another", d.secret, "client_credentials")
+		ask(http.StatusBadRequest, "unsupported_grant_type", d.client, d.secret, "password")
+		var token struct {
+			Token string `json:"access_token"`
+		}
+		if err := json.Unmarshal([]byte(ask(http.StatusOK, `"expires_in":3600`, d.client, d.secret, "client_credentials")), &token); err != nil {
+			t.Fatal(err)
+		}
+		d.scim(t, http.StatusOK, "", "GET /Users", "", "Authorization", "Bearer "+token.Token)
+		ask(http.StatusUnauthorized, "invalid_client", d.client, token.Token, "client_credentials")
+		d.exec("UPDATE stego_directory_secrets SET expires_at = now() - interval '1 second' WHERE of_secret IS NOT NULL")
+		d.scim(t, http.StatusUnauthorized, "", "GET /Users", "", "Authorization", "Bearer "+token.Token)
+	})
+}

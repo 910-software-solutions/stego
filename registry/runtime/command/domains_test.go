@@ -119,7 +119,7 @@ func TestDomains(t *testing.T) {
 		z.set(false, *d.Record)
 		f.must(t, http.StatusOK, `"state":"proved"`, "ann", check, "c3", "")
 		if got := f.must(t, http.StatusOK, "", "bob", joinableRoute, "", ""); got !=
-			`{"items":[{"tenant_id":"team","title":"Corp, Charlotte","domain":"corp.com","role":{"role":"editor","label":"Contributor"}}]}` {
+			`{"items":[{"tenant_id":"team","by":"domain","title":"Corp, Charlotte","domain":"corp.com","roles":[{"role":"editor","label":"Contributor"}]}]}` {
 			t.Errorf("bob may join %s", got)
 		}
 		if f.listed(t) != "ann=admin" {

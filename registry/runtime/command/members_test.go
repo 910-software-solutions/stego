@@ -71,6 +71,13 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 		}
 		f.exec(domains)
 	}
+	if spec.Directory != nil {
+		directory, err := tenant.DirectoryMigration("public", f.roles[0], "admin", spec.Domains != nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(directory)
+	}
 	if f.routes, err = ServeMembers(f.rt, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +93,19 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 			"POST /stego/domains/{id}/check": f.routes.CheckDomain, "POST /stego/domains/{id}/set": f.routes.SetDomain, "POST /stego/domains/{id}/end": f.routes.EndDomain} {
 			mux.Handle(route, f.gated(h))
 		}
+	}
+	company := ""
+	if spec.Directory != nil {
+		company = "tid"
+		for route, h := range map[string]http.Handler{"GET /stego/directory": f.routes.Directory, "POST /stego/directory": f.routes.ConnectDirectory,
+			"POST /stego/directory/set": f.routes.SetDirectory, "POST /stego/directory/end": f.routes.EndDirectory, "POST /stego/directory/secrets": f.routes.AddDirectorySecret,
+			"POST /stego/directory/secrets/{id}/end": f.routes.EndDirectorySecret, "GET /stego/directory/users": f.routes.DirectoryUsers,
+			"GET /stego/directory/groups": f.routes.DirectoryGroups, "POST /stego/directory/groups/roles": f.routes.MapGroup,
+			"GET /stego/members/backups": f.routes.Backups, "POST /stego/members/backups": f.routes.NameBackups} {
+			mux.Handle(route, f.gated(h))
+		}
+	}
+	if spec.Domains != nil || spec.Directory != nil {
 		mux.Handle("GET /stego/joinable-tenants", f.routes.Joinable)
 		mux.Handle("POST /stego/join", f.routes.Join)
 	}
@@ -94,7 +114,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 		t.Fatal(err)
 	}
 	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts,
-		CompanyDomain: authn.CompanyDomain{Email: "email", Verified: "email_verified"}})
+		CompanyDomain: authn.CompanyDomain{Email: "email", Verified: "email_verified"}, Company: company})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +122,10 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	provisioning := f.handler
 	members := verifier.Middleware(mux)
 	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if spec.Directory != nil && strings.HasPrefix(r.URL.Path, spec.Directory.Path+"/") {
+			f.routes.SCIM.ServeHTTP(w, r)
+			return
+		}
 		if !strings.HasPrefix(r.URL.Path, "/stego/tenants") && !strings.HasPrefix(r.URL.Path, "/stego/my-tenants") {
 			members.ServeHTTP(w, r)
 			return
