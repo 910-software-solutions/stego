@@ -243,6 +243,10 @@ Each answer gives the account as it is then:
 - A sign-in that was taken off opens nothing on the replica that served the
   call at once, and on the others within 5 seconds. An open gRPC stream can go
   on until its limit, as for a person who is taken out of a tenant.
+- **An operator whom the deployment names** by a subject and an issuer must
+  change that list too, before they take the old sign-in off. The migration job
+  makes a new account for a sign-in in the list that opens none, and gives the
+  relation to that account.
 - The browser backend cannot add a second sign-in yet: its tokens never reach
   the page, so an app needs its own sign-in to do step 2.
 
