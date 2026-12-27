@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -86,18 +85,23 @@ func (r *Repository[T]) checkAuditSize(args []any, from *view[T], value T) error
 	return nil
 }
 
-// textSize is the length of a column value of a string or bytes type, or of a pointer to one, and 0 for another one.
-func textSize(a any) int {
-	v := reflect.ValueOf(a)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-	switch v.Kind() {
-	case reflect.String:
-		return v.Len()
-	case reflect.Slice:
-		if v.Type().Elem().Kind() == reflect.Uint8 {
-			return v.Len()
+// textSize is the length of a column value of a type that can be large, a text or bytes, which a JSON field is too, or
+// of a pointer to one, and 0 for another one.
+func textSize(value any) int {
+	switch v := value.(type) {
+	case string:
+		return len(v)
+	case []byte:
+		return len(v)
+	case json.RawMessage:
+		return len(v)
+	case *string:
+		if v != nil {
+			return len(*v)
+		}
+	case *[]byte:
+		if v != nil {
+			return len(*v)
 		}
 	}
 	return 0
