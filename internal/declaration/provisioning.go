@@ -204,7 +204,8 @@ func checkProvisioningSchema(service *types.ServiceDeclaration, schema *AuthzSch
 	}
 	faults = append(faults, checkAdminRelation(service, schema, definition)...)
 	faults = append(faults, checkGrantRelations(service, schema, definition)...)
-	return append(faults, checkSelfServiceSchema(service, schema, definition)...)
+	faults = append(faults, checkSelfServiceSchema(service, schema, definition)...)
+	return append(faults, checkMembersSchema(service, schema, definition)...)
 }
 
 // checkTenantServiceRelation holds the relation service of the type tenant to the tenant provisioning
