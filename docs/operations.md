@@ -80,7 +80,7 @@ the keys under `attributes`:
 | `http.server.request.completed` | Each HTTP request, with or without a collector | `http.request.method`, `http.route` (the route template, such as `/orders/{id}`, or `/jobs/{job_id}/status:convert` for a declared command route), `http.response.status_code`, `stego.duration_seconds`, `error.type` for a status of 500 or more, and `stego.error_code`, the fixed code of the answer, for a status of 400 or more, such as `SVC-AUT-001` for a 401 of the authentication, `tenant.not_provisioned` for a 403 of the tenant check, `unavailable` or `internal` (from otel-tracing 1.26.0 and runtime v0.208.0; never a value of the request). The router sets `http.route`, so an answer that comes before the router has no `http.route`, also on a path that a route matches: a 401 of the authentication; a 403 `tenant.not_provisioned` and a 503 of the tenant check, such as when the database takes no connection; a 503 of a process that does not run the api mode; and a 400 or 413 of the request check of a collection body, such as a body that is not JSON, or a missing `Idempotency-Key` on a route that requires the key (walkthrough 27, R-ROUTE; walkthrough 28, R-ROUTE2). A path that no route matches has none too. To find why such a request was refused, read `stego.error_code`. To find such lines of one route, filter on the status and the method. | INFO for a normal status, WARN for 400 to 499, ERROR for 500 or more |
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
-| `authn.token.refused` | An HTTP request whose token the verifier refused with 401, at most one line for each reason in one minute | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
+| `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `service.authn.former_issuer_refused` | A start whose former issuer gives no key set, so its tokens are refused until the pod starts again (see [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth)) | none | WARN |
 | `service.authn.former_issuer_ended` | A start whose former issuer has an end time that is past | none | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
@@ -129,8 +129,11 @@ request is the INFO line.
 The 401 answer does not tell the caller why the verifier refused the token.
 From runtime v0.264.0 (rest-crud 3.357.0, rpc-service and browser-service
 1.357.0), the WARN line `authn.token.refused` tells the operator:
-`stego.reason` is one fixed text for the first check that failed. The most
-frequent ones are:
+`stego.reason` is one fixed text for the first check that failed. A gRPC call
+with a refused token gets `UNAUTHENTICATED` with the text `invalid access
+token` for each reason, and writes the same line from runtime v0.266.1
+(rest-crud 3.361.0, rpc-service and browser-service 1.361.0). The most frequent
+reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
@@ -144,11 +147,12 @@ frequent ones are:
 | `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
 | `format` | The credential is not a JWT, such as an opaque access token. |
 
-The line holds no token, claim, key ID or path. When the service sends
-traces, its `trace_id` is that of the access line of the same request. Any
+The line holds no token, claim, key ID, path, method or argument, so it does
+not tell if the token came over HTTP or gRPC. When the service sends traces,
+the `trace_id` of the line of an HTTP request is that of its access line. Any
 caller can cause the line, so `stego.held_back` shows how many refusals had no
-line of their own. A request with no Bearer credential writes only its access
-line, and so does a gRPC call.
+line of their own. A request or a call with no Bearer credential does not write
+this line.
 
 ### Alert on a full disk or no memory of the database
 
@@ -752,7 +756,8 @@ Turn it on only for a backend-for-frontend:
 When the provider gives JWT access tokens, send the access token and keep the
 setting off. Dex is an exception: it puts `at_hash` in its access token too, so
 for Dex set `accept_id_token: true` and make the `audience` the Dex client ID
-(from runtime v0.264.0; before, each Dex token got 401).
+(from runtime v0.264.0; before, each Dex token got 401). See
+[Set up Dex](#set-up-dex-oidc-auth).
 
 ### What the verifier accepts
 
@@ -811,6 +816,168 @@ checks (see above). Also:
 - The browser-backend that STEGO generates sends the access token to the API,
   not the ID token. The opt-in is for a backend-for-frontend that is not
   generated by STEGO, such as the web server of erp-demo.
+
+## Set up Dex (oidc-auth)
+
+From runtime v0.264.0 (rest-crud 3.357.0, rpc-service and browser-service
+1.357.0), a service can sign in with [Dex](https://dexidp.io). This section is
+from the source of Dex v2.41.1 and v2.46.0. Three settings of `service.yaml`
+are different from those of other providers: `accept_id_token`, `audience` and
+`tenancy.claim`.
+
+This declaration is for a Dex with one connector for each organisation:
+
+```yaml
+kind: service
+name: notes
+archetype: rest-crud
+language: go
+base_path: /api/notes/v1
+error_type_base: https://api.example.com/errors/
+
+tenancy:
+  kind: pooled
+  key: tenant_id
+  claim: federated_claims.connector_id
+  provisioning: {resource_type: service, provision: provision, retire: retire}
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+audit:
+  level: change
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    issuer: https://dex.example.com
+    audience: notes-web
+    accept_id_token: true
+  postgres-adapter:
+    schema_generation: tables-v1
+    writer_lease: "off"
+
+entities:
+  - name: Note
+    resource_type: note
+    permissions: {create: public, read: view, list: view, update: edit, delete: edit}
+    public_reasons: {create: a new note has no resource to decide on before it exists}
+    fields:
+      - { name: title, type: string, min_length: 1, max_length: 255 }
+
+collections:
+  notes:
+    entity: Note
+    operations: [create, read, update, delete, list]
+```
+
+Its schema, `authz/schema.zed`:
+
+```zed
+definition user {}
+
+definition service {
+	relation operator: user
+	permission provision = operator
+	permission retire = operator
+}
+
+definition note {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+```
+
+The Dex configuration that agrees with it has these parts:
+
+```yaml
+issuer: https://dex.example.com
+expiry:
+  idTokens: 1h
+staticClients:
+  - id: notes-web
+    # name, secret and redirectURIs of the web client
+connectors:
+  - id: acme
+    # type, name and config of the identity provider of the organisation acme
+```
+
+### The issuer, the audience and accept_id_token
+
+- `issuer` is the `issuer` of the Dex configuration, character for character.
+  It must be an HTTPS URL. When a private authority signed the certificate of
+  Dex, give its CA in `STEGO_AUTHN_CA_FILE`.
+- `audience` is the `id` of the Dex client of the web client. Dex has no name
+  for an API of its own: the `aud` of each token is the ID of the client that
+  asked for it. A token that Dex issued for a peer client too has two
+  audiences, and the verifier refuses it with the reason `audience`.
+- `accept_id_token` must be `true`. Dex makes its access token as it makes its
+  ID token, with `at_hash`, so with `false` each Dex token gets 401 with the
+  reason `id token`. The verifier cannot tell the two tokens of Dex from each
+  other. Read [The risk](#the-risk) first.
+- The web client must send a `nonce` in each authorization request.
+- Leave out `algorithms`: Dex signs with RS256 when its configuration names no
+  other algorithm.
+- `expiry.idTokens` of Dex is the lifetime of both tokens. Its default is 24
+  hours, and a token cannot be revoked, so set a shorter time.
+
+### The tenant claim
+
+Dex sends no claim for a tenant, and its configuration cannot add one. The
+default claim `tenant_id` is in no Dex token, so with it each token gets 401
+with the reason `tenant claim`. Choose one of these two claims:
+
+| `tenancy.claim` | The tenant is | Use it when |
+|---|---|---|
+| `federated_claims.connector_id` | the `id` of the Dex connector through which the user signed in | each connector lets in the members of one organisation only |
+| `sub` | the user | each user works alone, and no row is ever shared |
+
+With `federated_claims.connector_id`:
+
+- The web client must ask for the scope `federated:id`, such as
+  `openid federated:id`. Without the scope, the token has no
+  `federated_claims`, and it gets 401 with the reason `tenant claim`.
+- Each user of a connector is in the same tenant. Thus a connector that lets in
+  more than one organisation puts them all in one tenant, which is not safe.
+  Limit each connector to its organisation, such as with `orgs` of the GitHub
+  connector, `hostedDomains` of the Google connector, or `tenant` of the
+  Microsoft connector. Without them, these connectors can let in any account of
+  that provider. The local passwords of Dex are one connector too, with the ID
+  `local`.
+- Do not change the `id` of a connector, and do not give an old `id` to another
+  organisation. The first loses the rows of the tenant for its users, and the
+  second shows them to the other organisation.
+
+With `sub`, Dex makes the value from the connector ID and the ID of the user at
+the connector. Thus each user is a tenant of their own: two users can never see
+one row, also when a grant in SpiceDB allows it. A person who signs in through
+two connectors is two users and two tenants.
+
+With each of the two claims, an operator must provision each tenant before its
+first request, with the claim value as the `tenant_id`: `acme` in the example
+above, or the `sub` of each user. Before that, its requests get 403 with the
+code `tenant.not_provisioned`. See
+[A command with no resource member](commands-queries-workers.md#a-command-with-no-resource-member).
+Choose the claim before you provision the first tenant: when you change it
+later, the rows stay with the old tenants.
+
+These claims of Dex are not safe as the tenant, or cannot be one:
+
+| Claim | Why not |
+|---|---|
+| `email`, `name`, `preferred_username` | The identity provider behind the connector gives the value. The user or that provider can change it, and two connectors can give the same value. Thus one organisation can take a value of another one and read its rows. |
+| `federated_claims.user_id` | It is unique in one connector only. Two users of two connectors can have the same value, and then they share one tenant. |
+| `iss`, `aud` | The value is the same for each user, so all organisations are in one tenant. For a service of one organisation, use `federated_claims.connector_id` with one connector: then a connector that you add later does not get into its tenant. |
+| `nonce`, `at_hash`, `c_hash`, `jti`, `sid` | The value changes with the token or the session, so a user loses the rows of the tenant at the next sign-in. |
+| `groups`, `email_verified`, `federated_claims` and the times | The value is not one text. Each token gets 401 with the reason `tenant claim`. |
+
+When a user of Dex gets 401, read [Find why a token gets
+401](#find-why-a-token-gets-401).
 
 ## Rotate the cursor key
 

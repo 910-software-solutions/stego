@@ -199,7 +199,7 @@ type Verifier struct {
 	problem    string
 	code       string
 	now        func() time.Time
-	// refused holds back the lines of the refused tokens of Middleware.
+	// refused holds back the lines of the refused tokens of Middleware and Authenticate, one limit for both.
 	refused refusalLog
 }
 
