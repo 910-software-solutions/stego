@@ -68,55 +68,119 @@ func TestProviderAway(t *testing.T) {
 			eventually(t, func() bool { return records(c) == 201 }, "a session did not go on after the provider came back")
 		}
 	})
-	t.Run("ST-SUP-RC02-OC64-T06 After a renewal with no answer one renewal at a time asks, and one person cannot hold back the others", func(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC64-T06 After a renewal that waited for no answer one renewal at a time asks, and one that failed at once holds back its own person only", func(t *testing.T) {
 		f := setup(t)
 		b := f.backend
 		ctx := context.Background()
-		renew := func(ctx context.Context) error {
-			_, err := b.renew(ctx, "initial-refresh-value")
+		renew := func(ctx context.Context, person string) error {
+			_, err := b.renew(ctx, person, "initial-refresh-value")
 			return err
 		}
 		refreshes := func() int { _, n, _ := f.oidc.counts(); return n }
-		endPause := func() {
-			b.away.mu.Lock()
-			defer b.away.mu.Unlock()
-			b.away.until = time.Now().Add(-time.Millisecond)
-		}
-		for _, mode := range []string{"status-429", "status-503", "status-504", "cut"} {
+		for _, mode := range []string{"status-429", "status-502", "status-503", "status-500", "cut"} {
 			f.oidc.setMode(mode)
-			first := renew(ctx)
-			require(t, errors.Is(first, errNotAsked) || errors.Is(first, errLost), mode+": a renewal with no answer is taken for a refusal")
 			before := refreshes()
-			for range 20 {
-				require(t, errors.Is(renew(ctx), errNotAsked), mode+": a renewal in the pause was not held back")
+			for range 5 {
+				err := renew(ctx, "one")
+				require(t, errors.Is(err, errNotAsked) || errors.Is(err, errLost), mode+": a renewal with no answer is taken for a refusal")
 			}
-			require(t, refreshes() == before, mode+": a renewal asked in the pause")
-			endPause()
-			require(t, b.away.ask() && !b.away.ask(), mode+": two renewals ask at one time after the pause")
-			b.away.answer(providerAnswered)
-			require(t, b.away.ask() && b.away.ask(), mode+": the renewals do not go on after an answer")
+			require(t, refreshes() == before+5 && !b.away.waiting("other"), mode+": a renewal that failed at once holds back another person")
+			require(t, b.away.waiting("one"), mode+": the person can ask again at once")
+			endPauses(b)
 		}
+		f.oidc.setMode("")
+		// The same status after a second held a place for that time.
+		f.oidc.mu.Lock()
+		f.oidc.limited = map[string]time.Duration{"slow": providerPause + 50*time.Millisecond}
+		f.oidc.mu.Unlock()
+		_, err := b.renew(ctx, "one", "slow")
+		require(t, errors.Is(err, errNotAsked), "a slow 429 is taken for an answer")
+		before := refreshes()
+		for range 20 {
+			require(t, b.away.waiting("other") && errors.Is(renew(ctx, "other"), errNotAsked), "a renewal in the pause was not held back")
+		}
+		require(t, refreshes() == before, "a renewal asked in the pause")
+		eventually(t, func() bool { return !b.away.waiting("other") }, "the pause does not end")
+		require(t, b.away.waiting("one"), "the person who caused the pause has the next turn")
+		require(t, b.away.ask() && !b.away.ask(), "two renewals ask at one time after the pause")
+		b.away.answer("other", providerAnswered)
+		require(t, b.away.ask() && b.away.ask(), "the renewals do not go on after an answer")
+		endPauses(b)
 		// A refusal of the token is an answer: it holds back nobody.
 		f.oidc.setMode("status-400")
-		require(t, errors.Is(renew(ctx), errSession) && errors.Is(renew(ctx), errSession), "a refused token held back the next renewal")
+		require(t, errors.Is(renew(ctx, "one"), errSession) && !b.away.waiting("one") && !b.away.waiting("other"), "a refused token held back a renewal")
 		f.oidc.setMode("")
 		// A caller that left at once and a backend with no free place tell nothing about the provider.
 		gone, cancel := context.WithCancel(ctx)
 		cancel()
-		require(t, renew(gone) != nil && renew(ctx) == nil, "a caller that left held back another person")
+		require(t, renew(gone, "one") != nil && !b.away.waiting("one"), "a caller that left at once held back a renewal")
 		end := holdRenewals(t, f, b)
-		full := renew(ctx)
+		full := renew(ctx, "one")
 		end()
-		require(t, errors.Is(full, errNoPlace) && renew(ctx) == nil, "a full backend held back the next renewal")
+		require(t, errors.Is(full, errNoPlace) && !b.away.waiting("one"), "a full backend held back a renewal")
 		// A renewal that panics gives its turn back.
 		transport := b.provider.transport
 		b.provider.transport = nil
 		func() {
 			defer func() { _ = recover() }()
-			_ = renew(ctx)
+			_ = renew(ctx, "one")
 		}()
 		b.provider.transport = transport
-		endPause()
-		require(t, renew(ctx) == nil, "a renewal that panicked kept its turn")
+		eventually(t, func() bool { return renew(ctx, "other") == nil }, "a renewal that panicked kept its turn")
+	})
+	t.Run("ST-SUP-RC02-OC64-T07 One person whose renewals get 429, at once or late, holds back nobody else", func(t *testing.T) {
+		for name, wait := range map[string]time.Duration{"at once": 0, "late": providerPause + 100*time.Millisecond} {
+			f := setup(t)
+			records := func(c *http.Cookie) int {
+				return send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{c}, nil).Code
+			}
+			// One person with four sessions, each with a page that asks without a break.
+			var limited []*http.Cookie
+			for range 4 {
+				c := dueSession(t, f)
+				changeSession(t, f, c, func(value *session) { value.Subject, value.Refresh = "limited", "limited" })
+				limited = append(limited, c)
+			}
+			f.oidc.mu.Lock()
+			f.oidc.limited = map[string]time.Duration{"limited": wait}
+			f.oidc.mu.Unlock()
+			var others []*http.Cookie
+			for range 10 {
+				others = append(others, dueSession(t, f))
+			}
+			require(t, records(limited[0]) == 503, name+": the 429 did not keep the session")
+			stop := make(chan struct{})
+			var pages, people sync.WaitGroup
+			for _, c := range limited {
+				pages.Go(func() {
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+							if code := records(c); code != 503 {
+								t.Errorf("%s: a page of the person with the limit got %d, want 503", name, code)
+								return
+							}
+						}
+					}
+				})
+			}
+			for _, c := range others {
+				people.Go(func() {
+					// A page asks again after the second of Retry-After.
+					for range 8 {
+						if records(c) == 201 {
+							return
+						}
+						time.Sleep(time.Second)
+					}
+					t.Errorf("%s: another person could not renew", name)
+				})
+			}
+			people.Wait()
+			close(stop)
+			pages.Wait()
+		}
 	})
 }

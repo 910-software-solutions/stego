@@ -248,23 +248,32 @@ const ReservedRequests=8
 // of its client. Anyone can send a callback with a made-up code, and the renewals of the sessions need the other half
 // (ST-SUP-RC02-OC65).
 const MaxLoginExchanges=client.MaxConcurrentRequests/2
-// providerAway holds back the renewals after one that got no answer: for providerPause nobody asks, and then one renewal
-// at a time asks, until the provider answers one. The sessions stay, so their pages ask again each second. Without this,
-// a provider that takes connections and is silent would hold each permit of the backend for as long as it is silent.
-type providerAway struct{mu sync.Mutex;until time.Time;asking bool}
+// providerAway holds back the renewals after one that waited for providerPause and got no answer about its token: for
+// providerPause nobody asks, and then one renewal at a time asks, until the provider answers one. The sessions stay, so
+// their pages ask again each second. Without this, a provider that takes connections and is silent would hold each
+// permit of the backend for as long as it is silent. A renewal that fails sooner holds no permit for long, and its cause
+// can be one person alone, such as a rate limit: it holds back no other person.
+// Each renewal with no answer also holds back the sessions of its own person, by the subject of the identity token, for
+// personPause. That is longer than the pause of all, so that the person who caused it does not take the next turn each
+// time, not with many sessions either.
+type providerAway struct{mu sync.Mutex;until time.Time;asking bool;people map[string]time.Time}
 type providerOutcome int
 const(
  providerSilent providerOutcome=iota
+ providerFailed
  providerAnswered
  providerUnknown
 )
 const providerPause=time.Second
+const personPause=2*providerPause
 func(a *providerAway)held()bool{return !a.until.IsZero()&&(a.asking||time.Now().Before(a.until))}
-func(a *providerAway)waiting()bool{a.mu.Lock();defer a.mu.Unlock();return a.held()}
+func(a *providerAway)waiting(subject string)bool{a.mu.Lock();defer a.mu.Unlock();return a.held()||time.Now().Before(a.people[subject])}
 func(a *providerAway)ask()bool{a.mu.Lock();defer a.mu.Unlock();if a.held(){return false};a.asking=!a.until.IsZero();return true}
-func(a *providerAway)answer(outcome providerOutcome){
- a.mu.Lock();defer a.mu.Unlock();a.asking=false
- switch outcome{case providerAnswered:a.until=time.Time{};case providerSilent:a.until=time.Now().Add(providerPause)}
+func(a *providerAway)answer(subject string,outcome providerOutcome){
+ a.mu.Lock();defer a.mu.Unlock();a.asking=false;now:=time.Now()
+ switch outcome{case providerAnswered:a.until=time.Time{};return;case providerUnknown:return;case providerSilent:a.until=now.Add(providerPause)}
+ for key,until:=range a.people{if !now.Before(until){delete(a.people,key)}}
+ if a.people==nil{a.people=map[string]time.Time{}};a.people[subject]=now.Add(personPause)
 }
 // ownRoute tells whether the path is one that the backend answers itself, with no request to an API: a route of
 // /auth/*, and{{if .EmbeddedAssets}} each other path under no API prefix and not under /telemetry/: the embedded assets, the

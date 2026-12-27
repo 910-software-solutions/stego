@@ -177,6 +177,8 @@ type fakeOIDC struct {
 	entered, release              chan struct{}
 	// holdCodes, when it is set, keeps each exchange of a code until it is closed.
 	holdCodes chan struct{}
+	// limited has refresh tokens that get 429, each after its time, as with a rate limit for one person.
+	limited map[string]time.Duration
 }
 
 func provider(t *testing.T) *fakeOIDC {
@@ -245,6 +247,13 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			f.revokes++
 			f.mu.Unlock()
 			w.WriteHeader(200)
+			return
+		}
+		if wait, ok := f.limited[r.Form.Get("refresh_token")]; ok {
+			f.refreshes++
+			f.mu.Unlock()
+			time.Sleep(wait)
+			w.WriteHeader(429)
 			return
 		}
 		mode := f.mode

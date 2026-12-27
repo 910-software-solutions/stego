@@ -34,11 +34,27 @@ func kept(t *testing.T, f *fixture, name string, active *http.Cookie) {
 	require(t, err == nil && state == "active" && value.Refresh == "initial-refresh-value", name+": the session was removed, claimed or changed")
 }
 
+// dueSession gives a session of a person of its own, whose next request renews the token.
 func dueSession(t *testing.T, f *fixture) *http.Cookie {
 	t.Helper()
 	active, _ := login(t, f)
-	expireAccess(t, f, active)
+	subject, _ := randomValue()
+	changeSession(t, f, active, func(value *session) {
+		value.Subject, value.AccessExpires = subject, time.Now().Add(-time.Minute).Unix()
+	})
 	return active
+}
+
+func changeSession(t *testing.T, f *fixture, active *http.Cookie, change func(*session)) {
+	t.Helper()
+	value, _, _, err := f.backend.store.read(context.Background(), active.Value)
+	require(t, err == nil, "the session cannot be read")
+	change(&value)
+	payload, err := f.backend.store.seal(active.Value, value)
+	require(t, err == nil, "the session cannot be sealed")
+	hash, _ := sessionHash(active.Value)
+	_, err = f.db.Exec("UPDATE public.stego_browser_sessions SET payload=$2 WHERE id_hash=$1", hash, payload)
+	require(t, err == nil, "the session cannot be stored")
 }
 
 // holdRenewals fills each place that an instance has at the provider with the renewal of a session, and gives the
@@ -63,6 +79,14 @@ func holdRenewals(t *testing.T, f *fixture, b *Backend) func() {
 			require(t, <-answers == 200, "a renewal that waited failed")
 		}
 	}
+}
+
+// endPauses does what the time does: no renewal waits any more (ST-SUP-RC02-OC64-T05 to T07).
+func endPauses(b *Backend) {
+	b.away.mu.Lock()
+	defer b.away.mu.Unlock()
+	b.away.until = time.Time{}
+	clear(b.away.people)
 }
 
 func withCode(target, code string) string {
@@ -136,8 +160,7 @@ func TestRenewalNotSent(t *testing.T) {
 			f.backend.provider.transport.ca = f.options.IssuerCA
 			f.backend.provider.transport.mu.Unlock()
 			f.oidc.setMode("")
-			// The provider answered another renewal, so this one does not wait for the pause (ST-SUP-RC02-OC64-T05).
-			f.backend.away.answer(providerAnswered)
+			endPauses(f.backend)
 			require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 201, name+": the session did not go on")
 			_, after, _ := f.oidc.counts()
 			require(t, after-before <= 2, name+": the renewal went to the provider too often")
@@ -172,8 +195,6 @@ func TestCutAnswer(t *testing.T) {
 			// Only the row of the first login of each session is left (ST-SUP-RC02-OC24).
 			require(t, sessionRows(t, f) == i+1, mode+": a lost answer left a row")
 			f.oidc.setMode("")
-			// The provider answers again.
-			f.backend.away.answer(providerAnswered)
 		}
 	})
 }

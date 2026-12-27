@@ -409,10 +409,12 @@ request gets 503 with `Retry-After: 1`: the backend has no free place for it,
 no connection, no verified TLS or no readable client secret, or the provider or
 a proxy in front of it answers 429, 502 or 503. Thus an identity provider that
 cannot be reached, or whose proxy says so with 502 or 503, does not sign people
-out. After a renewal with no answer, an instance sends none for one second, and
-then one at a time until the provider answers, so a silent provider does not
-hold the places of the other requests. The session still ends one hour after
-the login. A lost or uncertain renewal still requires a new login, and so does
+out. After a renewal that waited one second or more and got no answer about its
+token, an instance sends none for one second, and then one at a time until the
+provider answers, so a silent provider does not hold the places of the other
+requests. A renewal that fails sooner, such as with a rate limit for one person,
+holds back nobody else. Each of the two holds back the renewals of its own
+person for two seconds, so one person cannot take each turn. The session still ends one hour after the login. A lost or uncertain renewal still requires a new login, and so does
 a 500 or 504: the provider may have used the refresh token. Sign-out takes precedence.
 A cancelled renewal releases its stored claim with a separate five-second
 cleanup deadline. Known tokens that were not saved are revoked within that

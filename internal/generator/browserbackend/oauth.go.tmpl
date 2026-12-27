@@ -27,9 +27,9 @@ type oauthTransport struct{mu sync.Mutex;ca string;clients map[string]*client.Cl
 type oauthTokens struct{Access string `json:"access_token"`;Refresh string `json:"refresh_token"`;ID string `json:"id_token"`;Type string `json:"token_type"`;Expires int64 `json:"expires_in"`}
 // errNotAsked is the error of a request that the provider did not take: it was never sent, or the answer is 429, or the
 // 502 or 503 of a provider or a proxy that is not ready. It is no answer about the token or the code, which stay good
-// (ST-SUP-RC02-OC64, ST-SUP-RC02-OC65); a provider refuses these with 400 or 401 (RFC 6749 section 5.2). A 502 can hide
-// a token that the provider used; it then refuses the next request, and the session ends there. errNoPlace is the
-// errNotAsked of a backend with no free place. errLost is the error of a request that the provider may have done.
+// (ST-SUP-RC02-OC64, ST-SUP-RC02-OC65); a provider refuses these with 400 or 401 (RFC 6749 section 5.2). A 502 or
+// 503 can hide a token that the provider used; it then refuses the next request, and the session ends there. errNoPlace
+// is the errNotAsked of a backend with no free place. errLost is the error of a request that the provider may have done.
 var errNotAsked=errors.New("browser identity provider did not take the request")
 var errNoPlace=fmt.Errorf("%w: no free place",errNotAsked)
 var errLost=errors.New("browser identity provider gave no answer")
