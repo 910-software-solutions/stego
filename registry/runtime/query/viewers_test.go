@@ -1,9 +1,14 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -429,6 +434,40 @@ CREATE TRIGGER removed AFTER DELETE ON stego_viewers.entries REFERENCING OLD TAB
 			if _, err := ViewersManifest(role); err == nil {
 				t.Errorf("the manifest takes the role %q", role)
 			}
+		}
+	})
+}
+
+func TestAnswerNow(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC28-T12 The client has the whole answer before the view is written, and the answer is the one of a read with no viewers", func(t *testing.T) {
+		value := map[string]any{"id": "1", "title": "a <b> & c"}
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			AnswerNow(w, value)
+			// The view would be written here: the handler goes on until the client has read its answer.
+			select {
+			case <-release:
+			case <-time.After(10 * time.Second):
+				t.Error("the client did not get its answer while the handler goes on")
+			}
+		}))
+		defer server.Close()
+		response, err := http.Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		got, err := io.ReadAll(response.Body)
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want bytes.Buffer
+		if err := json.NewEncoder(&want).Encode(value); err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/json" || !bytes.Equal(got, want.Bytes()) {
+			t.Errorf("the answer is %d %s %q, want %q", response.StatusCode, response.Header.Get("Content-Type"), got, want.Bytes())
 		}
 	})
 }

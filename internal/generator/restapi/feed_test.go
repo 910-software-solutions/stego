@@ -132,4 +132,20 @@ func TestFeedGeneration(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("ST-SUP-RC20-OC70-T16 The generated code builds for a collection that serves only a read, only the activity or only the viewers", func(t *testing.T) {
+		c := crudContext()
+		c.SlotBindings = slices.DeleteFunc(c.SlotBindings, func(b types.SlotDeclaration) bool { return b.Collection != "orders" })
+		only := map[string][]types.Operation{"books": {types.OpRead}, "folder-books": {types.OpViewers}, "red-events": {types.OpActivity, types.OpViewers},
+			"folder-racks": {types.OpRead}, "rack-cards": {types.OpRead}, "card-marks": {types.OpActivity}, "folders": {types.OpRead}, "invoices": {types.OpList}, "orders": {types.OpCreate}}
+		c.Collections = slices.DeleteFunc(c.Collections, func(collection types.Collection) bool { return only[collection.Name] == nil })
+		for i := range c.Collections {
+			c.Collections[i].Operations, c.Collections[i].Patchable, c.Collections[i].UpsertKey = only[c.Collections[i].Name], nil, nil
+		}
+		if len(c.Collections) != len(only) {
+			t.Fatalf("the test service has %d collections, want %d", len(c.Collections), len(only))
+		}
+		p := newCrudProject(t, c, crudFiles(t, c))
+		p.mustGo("vet", "-trimpath", "./out/...")
+	})
 }

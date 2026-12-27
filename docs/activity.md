@@ -103,7 +103,7 @@ declared query, a command, and a read of `activity` or `viewers`.
 
 - A person has one entry for each row. A second view less than 15 minutes after
   the last one changes nothing, so `last_viewed` can be 15 minutes early.
-- STEGO writes the view after the answer is sent, and never makes a read fail or
+- STEGO writes the view after it sent the answer, and never makes a read fail or
   wait for a lock. A view that cannot be written in half a second is lost. Watch
   the metric `query.view.failed` for that. So the list tells who saw a row, and
   is not a proof that a person did not see it.

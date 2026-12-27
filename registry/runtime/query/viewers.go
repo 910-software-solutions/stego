@@ -1,11 +1,14 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -148,6 +151,22 @@ func viewWrite(e *entity) string {
   AND EXISTS (SELECT 1 FROM row_there) AND EXISTS (SELECT 1 FROM free))
 INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_id, first_viewed_at, last_viewed_at)
  SELECT $1, $2, $3, $4, pg_catalog.now(), pg_catalog.now() FROM row_there WHERE NOT EXISTS (SELECT 1 FROM entry)`
+}
+
+// AnswerNow writes value as the JSON answer of a read and sends it at once, with its length, so that the client has the
+// whole answer before the handler goes on to RecordView and does not wait for the view (ST-SUP-RP11-LC28). A writer
+// that cannot send at once keeps the answer until the handler ends. It writes the bytes that a json.Encoder writes.
+func AnswerNow(w http.ResponseWriter, value any) {
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(value); err != nil {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	if _, err := w.Write(body.Bytes()); err != nil {
+		return
+	}
+	_ = http.NewResponseController(w).Flush()
 }
 
 // RecordView writes that the principal viewed the row of the entity r with the ID id, for the generated read handler

@@ -5320,6 +5320,10 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if got := e.send(reader, http.MethodGet, mark, "", ""); got.status != http.StatusOK {
 			t.Fatalf("the read answered %d %s", got.status, got.body)
 		}
+		// The answer goes out before the view is written.
+		e.eventually("the read did not count as a view", func() bool {
+			return e.count(`SELECT count(*) FROM stego_viewers.entries WHERE tenant_id = $1 AND resource_id = $2`, tn, m) == 1
+		})
 		// The owner and the historian see the two changes, the latest first, with the name of the changed field and no value.
 		for name, who := range map[string]caller{"the owner": a, "the historian": historian} {
 			got := e.send(who, http.MethodGet, mark+"/activity", "", "")
@@ -5469,6 +5473,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if got := e.send(a, http.MethodGet, "/api/v1/books/"+id, "", ""); got.status != http.StatusOK {
 			t.Fatalf("the read answered %d %s", got.status, got.body)
 		}
+		// The answer goes out before the view is written.
+		e.eventually("the read did not count as a view", func() bool { return views() == 1 })
 		if n := views(); n != 1 {
 			t.Errorf("%d views after the read, want 1", n)
 		}

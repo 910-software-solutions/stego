@@ -1517,7 +1517,12 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 			w.feed(op)
 		}
 	}
-	formatted, err := format.Source(w.Bytes())
+	source := w.Bytes()
+	if !bytes.Contains(source, []byte("json.")) {
+		// The only answer of the collection is the one of a read that counts as a view, which the runtime writes.
+		source = bytes.Replace(source, []byte("\t\"encoding/json\"\n"), nil, 1)
+	}
+	formatted, err := format.Source(source)
 	if err != nil {
 		return nil, fmt.Errorf("formatting the handler: %w\n%s", err, w.Bytes())
 	}
@@ -2985,11 +2990,13 @@ func (w *runtimeHandlerWriter) read() {
 	w.ancestors(true, e.Name+"{}", false)
 	w.f("\t\treturn %sFromView(loaded.Value()), nil\n\t})\n", c.camel)
 	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
-	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n", c.camel, w.presentedArgs("value"))
-	if w.viewed() {
-		w.f("\t// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.\n\th.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.Entity%sView(), id)\n", e.Name)
+	if !w.viewed() {
+		w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
+		return
 	}
-	w.f("}\n\n")
+	// The answer goes out before the view is written, so the caller does not wait for the view.
+	w.f("\tquery.AnswerNow(w, %sPresented(%s))\n", c.camel, w.presentedArgs("value"))
+	w.f("\t// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.\n\th.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.Entity%sView(), id)\n}\n\n", e.Name)
 }
 
 // viewed tells whether a collection of the service serves the viewers of the entity of the collection: each read of a
