@@ -543,21 +543,19 @@ func validationDocument(spec []byte, kinds ...[]string) ([]byte, error) {
 	return document, nil
 }
 
-// oneNameIsEnough takes out of the required members of a schema each one that has an old name: a request may give the
-// value under the old name only. The handler checks that a request gives one of the names (ST-SUP-RC20-OC73).
+// oneNameIsEnough takes out of a schema the parts that ask for one of the names of a field: the handler checks them, and
+// its problem names the field (runtimeHandlerWriter.checkNames).
 func oneNameIsEnough(value any) {
 	schema, _ := value.(map[string]any)
-	properties, _ := schema["properties"].(map[string]any)
-	required, _ := schema["required"].([]any)
-	for _, property := range properties {
-		if property, ok := property.(map[string]any); ok && property["x-stego-old-name-of"] != nil {
-			required = slices.DeleteFunc(required, func(name any) bool { return name == property["x-stego-old-name-of"] })
-		}
-	}
-	if len(required) == 0 {
-		delete(schema, "required")
+	parts, _ := schema["allOf"].([]any)
+	parts = slices.DeleteFunc(parts, func(part any) bool {
+		only, _ := part.(map[string]any)
+		return len(only) == 1 && only["anyOf"] != nil
+	})
+	if len(parts) == 0 {
+		delete(schema, "allOf")
 	} else {
-		schema["required"] = required
+		schema["allOf"] = parts
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -125,18 +126,36 @@ func checkDocument(data []byte) error {
 // documentMarks are the extensions that an OpenAPI input may hold, each with a boolean value.
 var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-old-address": true}
 
+// AtAddress stands in an operation ID between the first ID and the address, in the document of a collection that is
+// served at more than one address.
+const AtAddress = "At"
+
 // WithoutOldAddresses takes the operations at the old addresses of a collection, and the schemas that only they use, out
-// of a document. A client that is made now uses the present address, which gives the same rows (ST-SUP-RC20-OC73).
+// of a document, and gives the operations at the present address the first operation IDs. A client that is made now uses
+// the present address, which gives the same rows, and its methods keep their names (ST-SUP-RC20-OC73).
 func WithoutOldAddresses(doc *openapi3.T) {
 	const mark = "x-stego-old-address"
+	var old []string
 	for p, item := range doc.Paths.Map() {
 		for method, operation := range item.Operations() {
 			if operation.Extensions[mark] == true {
+				old = append(old, operation.OperationID)
 				item.SetOperation(method, nil)
 			}
 		}
 		if len(item.Operations()) == 0 {
 			doc.Paths.Delete(p)
+		}
+	}
+	for _, item := range doc.Paths.Map() {
+		for _, operation := range item.Operations() {
+			for _, id := range old {
+				address, found := strings.CutPrefix(operation.OperationID, id+AtAddress)
+				if found && address != "" && address[0] >= 'A' && address[0] <= 'Z' {
+					operation.OperationID = id
+					break
+				}
+			}
 		}
 	}
 	if doc.Components == nil {
@@ -146,6 +165,43 @@ func WithoutOldAddresses(doc *openapi3.T) {
 		if schema != nil && schema.Value != nil && schema.Value.Extensions[mark] == true {
 			delete(doc.Components.Schemas, name)
 		}
+	}
+}
+
+// RequirePresentNames makes each schema require the present name of a field where the document asks for one of its
+// names: a client that is made now gives the present one (ST-SUP-RC20-OC73).
+func RequirePresentNames(doc *openapi3.T) {
+	if doc.Components == nil {
+		return
+	}
+	for _, ref := range doc.Components.Schemas {
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		schema := ref.Value
+		schema.AllOf = slices.DeleteFunc(schema.AllOf, func(part *openapi3.SchemaRef) bool {
+			if part == nil || part.Ref != "" || part.Value == nil || part.Value.Type != nil || len(part.Value.Properties)+len(part.Value.Required)+len(part.Value.AllOf) != 0 || len(part.Value.AnyOf) < 2 {
+				return false
+			}
+			present := ""
+			for _, choice := range part.Value.AnyOf {
+				if choice.Value == nil || len(choice.Value.Required) != 1 {
+					return false
+				}
+				name := choice.Value.Required[0]
+				property := schema.Properties[name]
+				if property == nil || property.Value == nil {
+					return false
+				}
+				if property.Value.Extensions["x-stego-old-name-of"] == nil {
+					present = name
+				}
+			}
+			if present != "" {
+				schema.Required = append(schema.Required, present)
+			}
+			return present != ""
+		})
 	}
 }
 
@@ -191,6 +247,7 @@ func Load(ctx gen.Context) (*openapi3.T, error) {
 		return nil, fmt.Errorf("cannot resolve captured OpenAPI contract: %w", err)
 	}
 	WithoutOldAddresses(doc)
+	RequirePresentNames(doc)
 	if err := checkSchemaGraph(doc); err != nil {
 		return nil, err
 	}

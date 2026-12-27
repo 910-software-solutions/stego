@@ -10,6 +10,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/gosdk"
 	"github.com/910-software-solutions/stego/internal/generator/typescriptsdk"
+	"github.com/910-software-solutions/stego/internal/openapicontract"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -56,7 +57,12 @@ func TestOldNames(t *testing.T) {
 	ctx := renamedContext()
 	files := crudFiles(t, ctx)
 	type schema struct {
-		Required   []string `json:"required"`
+		Required []string `json:"required"`
+		AllOf    []struct {
+			AnyOf []struct {
+				Required []string `json:"required"`
+			} `json:"anyOf"`
+		} `json:"allOf"`
 		Properties map[string]struct {
 			Deprecated bool   `json:"deprecated"`
 			OldNameOf  string `json:"x-stego-old-name-of"`
@@ -75,7 +81,7 @@ func TestOldNames(t *testing.T) {
 		}
 		return document.Components.Schemas
 	}
-	t.Run("ST-SUP-RC20-OC73-T04 The document gives both names, marks the old one deprecated and requires the present one, and the request check takes either", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73-T04 The document gives both names, marks the old one deprecated and asks a request for one of them, and the request check takes either", func(t *testing.T) {
 		request, err := validationDocument(files["api/openapi.json"])
 		if err != nil {
 			t.Fatal(err)
@@ -86,11 +92,11 @@ func TestOldNames(t *testing.T) {
 			if old := s.Properties["title"]; !old.Deprecated || old.OldNameOf != "subject" || s.Properties["subject"].Deprecated {
 				t.Errorf("%s holds title as %+v and subject as %+v", name, old, s.Properties["subject"])
 			}
-			if !slices.Contains(s.Required, "subject") || slices.Contains(s.Required, "title") {
-				t.Errorf("%s requires %v", name, s.Required)
+			if answer := name == "Todo"; slices.Contains(s.Required, "subject") != answer || slices.Contains(s.Required, "title") != answer || (len(s.AllOf) == 1 && fmt.Sprint(s.AllOf[0].AnyOf) == "[{[subject]} {[title]}]") == answer {
+				t.Errorf("%s requires %v and %+v: an answer gives both names, and a request one of them", name, s.Required, s.AllOf)
 			}
-			if c, ok := checked[name]; ok != (name != "Todo") || slices.Contains(c.Required, "subject") {
-				t.Errorf("the request check of %s requires %v, so it refuses a body with the old name", name, c.Required)
+			if c, ok := checked[name]; ok != (name != "Todo") || len(c.AllOf) != 0 {
+				t.Errorf("the request check of %s requires %v, and the handler gives the better problem", name, c.AllOf)
 			}
 		}
 		if s := schemas["Memo"]; s.Properties["abstract"].Deprecated {
@@ -156,8 +162,15 @@ func TestOldNames(t *testing.T) {
 			t.Error("the document of the next major version holds an old name, or not the present one")
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 The Go and the TypeScript client take the document", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73-T04 The Go and the TypeScript client take the document, with the present addresses and the first operation IDs", func(t *testing.T) {
 		input := gen.Context{ModuleName: "example.com/sdk", OutDirName: "out", OutputNamespace: "sdk", ServiceName: "crud", ComponentConfig: map[string]any{}, ServiceOpenAPI: files["api/openapi.json"]}
+		doc, err := openapicontract.Load(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Paths.Value("/api/v1/folders/{folder_id}/racks") != nil || doc.Paths.Value("/api/v1/folders/{folder_id}/stands").Post.OperationID != "createFolderRacks" || !slices.Contains(doc.Components.Schemas["TodoCreateRequest"].Value.Required, "subject") {
+			t.Error("a client gets an old address, another operation ID or no required present name")
+		}
 		if _, _, err := new(gosdk.Generator).Generate(input); err != nil {
 			t.Errorf("the Go client: %v", err)
 		}

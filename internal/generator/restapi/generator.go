@@ -1360,7 +1360,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
-		nameMembers(&schema, e, apiVersion(basePath))
+		nameMembers(&schema, e, apiVersion(basePath), false)
 		spec.Components.Schemas[e.WrittenName()] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
@@ -1448,13 +1448,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(createRequired) > 0 {
 			createSchema.Required = createRequired
 		}
-		nameMembers(&createSchema, e, apiVersion(basePath))
+		nameMembers(&createSchema, e, apiVersion(basePath), true)
 		spec.Components.Schemas[e.WrittenName()+"CreateRequest"] = createSchema
 		if hasUpdateRequest(e) {
 			if len(updateRequired) > 0 {
 				updateSchema.Required = updateRequired
 			}
-			nameMembers(&updateSchema, e, apiVersion(basePath))
+			nameMembers(&updateSchema, e, apiVersion(basePath), true)
 			spec.Components.Schemas[e.WrittenName()+"UpdateRequest"] = updateSchema
 		}
 	}
@@ -1718,7 +1718,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{presentKind(eb, collectionMap, entityMap, basePath)}, Description: "The name of the entity; a patch may leave it out."}
 				}
 				patchSchema.Closed = true
-				nameMembers(&patchSchema, entity, apiVersion(basePath))
+				nameMembers(&patchSchema, entity, apiVersion(basePath), true)
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
@@ -2456,6 +2456,7 @@ type openAPISchema struct {
 	Maximum     *float64                 `json:"maximum,omitempty"`
 	Default     any                      `json:"default,omitempty"`
 	AllOf       []openAPISchema          `json:"allOf,omitempty"`
+	AnyOf       []openAPISchema          `json:"anyOf,omitempty"`
 	// AdditionalProperties is the schema of each member of a map, as the protobuf JSON form of a map field writes it.
 	AdditionalProperties *openAPISchema `json:"additionalProperties,omitempty"`
 	// Sensitive marks a secret member of a command message (ST-SUP-RC20-OC54).

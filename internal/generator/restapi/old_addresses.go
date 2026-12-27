@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/openapicontract"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -244,9 +245,22 @@ func (w *runtimeHandlerWriter) requestPath() string {
 }
 
 // addOldAddresses writes the operations of a collection at its old addresses into the document, each deprecated and
-// with the old kind in its schemas. A generated client leaves them out (openapicontract.Load).
+// with the old kind in its schemas. The oldest address keeps the operation IDs, from which a client names its methods,
+// and each later one has IDs with its own address. A client of STEGO leaves the old addresses out and has the first IDs
+// (openapicontract.WithoutOldAddresses).
 func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddress, collection, item map[string]openAPIOperation, entity, patch string) {
 	schemas := []string{entity, entity + "CreateRequest", entity + "UpdateRequest", patch}
+	if len(addresses) == 1 {
+		return
+	}
+	named := func(id string, i int) string {
+		if i == len(addresses)-1 {
+			return id
+		}
+		words := strings.FieldsFunc(addresses[i].path, func(r rune) bool { return r == '/' })
+		words = slices.DeleteFunc(words, func(word string) bool { return strings.HasPrefix(word, "{") })
+		return id + openapicontract.AtAddress + collectionToPascalCase(strings.Join(words, "-"))
+	}
 	for i, old := range addresses[1:] {
 		refs := map[string]string{}
 		if old.kind != addresses[0].kind {
@@ -257,24 +271,24 @@ func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddre
 				}
 				// The schemas of the entity have the names that they had, which the CLI reads the kind of an apply
 				// document from.
-				named := name + "Of" + old.kind
+				schemaName := name + "Of" + old.kind
 				if rest, own := strings.CutPrefix(name, entity); own && name != patch {
-					named = old.kind + rest
+					schemaName = old.kind + rest
 				}
-				refs["#/components/schemas/"+name] = "#/components/schemas/" + named
+				refs["#/components/schemas/"+name] = "#/components/schemas/" + schemaName
 				schema.OldAddress = true
 				schema.Properties = maps.Clone(schema.Properties)
 				if kind, held := schema.Properties["kind"]; held && len(kind.Enum) > 0 {
 					kind.Enum = []string{old.kind}
 					schema.Properties["kind"] = kind
 				}
-				spec.Components.Schemas[named] = schema
+				spec.Components.Schemas[schemaName] = schema
 			}
 		}
 		at := func(operations map[string]openAPIOperation) map[string]openAPIOperation {
 			out := map[string]openAPIOperation{}
 			for method, op := range operations {
-				op.OperationID = fmt.Sprintf("%sOld%d", op.OperationID, i+1)
+				op.OperationID = named(op.OperationID, i+1)
 				op.Deprecated, op.OldAddress = true, true
 				op.Description = joinDescription(op.Description, "An old address of "+base+addresses[0].path+", which serves the same rows. Use that address.")
 				if op.RequestBody != nil {
@@ -296,6 +310,12 @@ func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddre
 		}
 		if len(item) > 0 {
 			spec.Paths[base+old.path+"/{id}"] = openAPIPathItem{Operations: at(item)}
+		}
+	}
+	for _, operations := range []map[string]openAPIOperation{collection, item} {
+		for method, op := range operations {
+			op.OperationID = named(op.OperationID, 0)
+			operations[method] = op
 		}
 	}
 }
