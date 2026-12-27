@@ -175,12 +175,33 @@ environment:
   - name: STEGO_SECRET_KEY_RING_FILE
     type: path
     required: false
-    description: "The key ring of the secret fields and stored answers: a key ID and a base64 key of 32 bytes on each line; the first seals. Required for a secret or pii field, or a secret command member."
-    required_when: "the service has a secret field or a pii field or a command member marked debug_redact"
+    description: "The key ring of the secret fields and stored answers: a key ID and a base64 key of 32 bytes on each line; the first seals. Required for a secret, pii or file field, or a secret command member."
+    required_when: "the service has a secret field, a pii field, a file field or a command member marked debug_redact"
     secret: false
     secret_source: {name: "{service}-secret-key-ring", key: key-ring}
     read_with: sealed
     example: "/etc/stego/secret/key-ring"
+  - name: STEGO_FILES_TENANT_BYTES
+    type: integer
+    required: false
+    description: "The most bytes that the files of one tenant take together. With no value, it is tenant_bytes of the declaration, or 1 GiB."
+    secret: false
+    read_with: files
+    example: "5368709120"
+  - name: STEGO_FILES_TRANSFERS
+    type: integer
+    required: false
+    description: "The most uploads and downloads of a pod at one time, 1 to 256, or 16 with no value. Each can take 8 MiB, and all together at most half of GOMEMLIMIT."
+    secret: false
+    read_with: files
+    example: "16"
+  - name: STEGO_FILES_TRANSFERS_PER_PRINCIPAL
+    type: integer
+    required: false
+    description: "The most uploads and downloads of one principal in a pod at one time, at most STEGO_FILES_TRANSFERS. With no value, it is 4."
+    secret: false
+    read_with: files
+    example: "4"
 
 # The platform needs (ST-SUP-EN09): the key ring of the secret fields, only for a service whose generated code imports
 # the sealing runtime (ST-SUP-RC32-OC21).

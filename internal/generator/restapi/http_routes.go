@@ -36,6 +36,13 @@ func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
 			}
 			routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
 		}
+		for _, entity := range ctx.Entities {
+			if entity.Name == collection.Entity {
+				for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+base) {
+					routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
+				}
+			}
+		}
 	}
 	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
 		routes = append(routes, gen.HTTPRoute{Pattern: route.pattern(), Discovery: true})
@@ -136,6 +143,16 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			}
 			if err := registerHTTPRoute(mux, route); err != nil {
 				return fmt.Errorf("collection %q: %w", collection.Name, err)
+			}
+		}
+		for _, entity := range ctx.Entities {
+			if entity.Name != collection.Entity {
+				continue
+			}
+			for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+path) {
+				if err := registerHTTPRoute(mux, route); err != nil {
+					return fmt.Errorf("collection %q: %w", collection.Name, err)
+				}
 			}
 		}
 	}

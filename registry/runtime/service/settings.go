@@ -130,6 +130,8 @@ type Settings struct {
 	// Ring is the key ring of the secret fields, which ReadKeyRing reads for a service with a readable secret field,
 	// or nil (ST-SUP-RP14-LC12).
 	Ring *sealed.Ring
+	// Files are the settings of the files, which ReadFileSettings reads for a service with a file field, or nil.
+	Files *FileSettings
 }
 
 // MigrationSettings are the settings of the migration job, which ReadMigrationSettings reads.
@@ -193,7 +195,7 @@ func settingComponent(variable, auth string) string {
 		return "spicedb-authz"
 	case CursorKeyFileSetting, ExtraCursorKeyFileSetting:
 		return "query"
-	case KeyRingFileSetting:
+	case KeyRingFileSetting, FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting:
 		return "command"
 	}
 	return ""

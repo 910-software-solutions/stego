@@ -45,6 +45,9 @@ type DownloadSpec[T any] struct {
 	SubjectType string
 	// ID gives the ID of the row that the path names.
 	ID func(r *http.Request) string
+	// Check refuses, with ErrNotFound, a decided row that is not one of the collection that the path names, or is nil
+	// for a path that names no more than the row (ST-SUP-RC20-OC24).
+	Check func(ctx context.Context, r *http.Request, h *Handle[struct{}], value T) error
 }
 
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
@@ -119,6 +122,11 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		row, err := repo.Get(ctx, id)
 		if err != nil {
 			return found{}, err
+		}
+		if s.Check != nil {
+			if err := s.Check(ctx, r, h, row.Value()); err != nil {
+				return found{}, err
+			}
 		}
 		at := found{file: s.File(row.Value())}
 		if at.file.State() != files.Ready {

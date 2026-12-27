@@ -101,7 +101,7 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 		if err := u.rt.filesWait(ctx); err != nil {
 			return Result{}, err
 		}
-		there, err := u.decide(ctx, req)
+		there, err := u.decide(ctx, r, req)
 		if err != nil {
 			return Result{}, err
 		}
@@ -144,9 +144,9 @@ func (u *upload[T]) onUpload(w http.ResponseWriter, r *http.Request, id string) 
 	none := func() error { return nil }
 	switch r.Method {
 	case http.MethodHead:
-		u.handle(w, r, false, none, func(ctx context.Context, req Request) (Result, error) { return u.place(ctx, req, id) })
+		u.handle(w, r, false, none, func(ctx context.Context, req Request) (Result, error) { return u.place(ctx, r, req, id) })
 	case http.MethodDelete:
-		u.handle(w, r, false, none, func(ctx context.Context, req Request) (Result, error) { return u.cancel(ctx, req, id) })
+		u.handle(w, r, false, none, func(ctx context.Context, req Request) (Result, error) { return u.cancel(ctx, r, req, id) })
 	case http.MethodPatch:
 		var offset int64
 		var complete bool
@@ -188,8 +188,8 @@ func (u *upload[T]) limits() string {
 
 // find decides the permission on the row and reads the upload id, whose turn this request takes. there is the file of
 // the row now.
-func (u *upload[T]) find(ctx context.Context, req Request, id string) (c *files.Continued, there files.File, err error) {
-	if there, err = u.decide(ctx, req); err != nil {
+func (u *upload[T]) find(ctx context.Context, r *http.Request, req Request, id string) (c *files.Continued, there files.File, err error) {
+	if there, err = u.decide(ctx, r, req); err != nil {
 		return nil, there, err
 	}
 	err = u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
@@ -209,8 +209,8 @@ func (u *upload[T]) find(ctx context.Context, req Request, id string) (c *files.
 }
 
 // place answers how many bytes of the upload are stored.
-func (u *upload[T]) place(ctx context.Context, req Request, id string) (Result, error) {
-	c, _, err := u.find(ctx, req, id)
+func (u *upload[T]) place(ctx context.Context, r *http.Request, req Request, id string) (Result, error) {
+	c, _, err := u.find(ctx, r, req, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -223,8 +223,8 @@ func (u *upload[T]) place(ctx context.Context, req Request, id string) (Result, 
 }
 
 // cancel removes the upload with its bytes.
-func (u *upload[T]) cancel(ctx context.Context, req Request, id string) (Result, error) {
-	c, _, err := u.find(ctx, req, id)
+func (u *upload[T]) cancel(ctx context.Context, r *http.Request, req Request, id string) (Result, error) {
+	c, _, err := u.find(ctx, r, req, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -239,7 +239,7 @@ func (u *upload[T]) cancel(ctx context.Context, req Request, id string) (Result,
 
 // proceed stores the bytes of a request that continues the upload id, and ends the upload when complete says so.
 func (u *upload[T]) proceed(ctx context.Context, w http.ResponseWriter, r *http.Request, req Request, id string, offset int64, complete bool, digest []byte) (Result, error) {
-	c, there, err := u.find(ctx, req, id)
+	c, there, err := u.find(ctx, r, req, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -285,7 +285,7 @@ func (u *upload[T]) proceed(ctx context.Context, w http.ResponseWriter, r *http.
 		u.abandon(ctx, req.Tenant, c)
 		return Result{}, err
 	}
-	result, err := u.show(ctx, req, f)
+	result, err := u.show(ctx, r, req, f)
 	var exists *FileError
 	if err == nil && result.Response.Status != http.StatusCreated || errors.As(err, &exists) && exists.Code == CodeFileExists {
 		u.abandon(ctx, req.Tenant, c)

@@ -383,6 +383,10 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
+	fileTables, err := fileText(m.Parts, m.RuntimeRole, m.WorkerRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
 	workerText, floorText, err := workerGrants(m)
 	if err != nil {
 		return failed(StepSettings, err)
@@ -534,6 +538,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		{StepAuditSink, sinkTable},
 		{StepInbox, inboxText(m.Inbox, tenants, m.WorkerRole)},
 		{StepIdempotencyKeys, keys},
+		{StepFileTables, fileTables},
 		// The grants of the worker role are in the one transaction of the authorization tables: a table-level REVOKE
 		// also takes back the column grants on the token of each protected table, which the authorization text gives
 		// again, and the floor exists only after that text. So no committed state lacks a grant that the running
@@ -542,7 +547,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		{StepRuntimeGrants, granted(m.Grants, m.RuntimeRole)},
 	}
 	for _, t := range texts {
-		if t.text == "" && t.name == StepInbox {
+		if t.text == "" && (t.name == StepInbox || t.name == StepFileTables) {
 			continue
 		}
 		if err := step(t.name, func() error { return textStep(ctx, conn, m.OwnerRole, t.name, t.text) }); err != nil {
