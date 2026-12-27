@@ -93,8 +93,10 @@ const openMessages = `SELECT m.destination,
 	GROUP BY m.destination`
 
 // backlogFunction is the relay function backlog. It reads the messages of every tenant and gives counts for each
-// destination, and nothing of a tenant or a message, so the request-path role may run it too, for the operator who
-// resolves the failed messages of a job that retires.
+// destination, and nothing of a tenant or a message. Only the worker role may run it. The function failed counts the
+// failed messages of one job that retires, with the time of the last failure, and gives no row for another
+// destination. The request-path role may run it too, for the operator who resolves those messages. Its caller names
+// the retired tenants, so it can tell the number of one tenant, which that role can read under the tenant policy too.
 var backlogFunction = `
 CREATE OR REPLACE FUNCTION stego_outbox.backlog(p_now timestamptz, p_retired jsonb)
 RETURNS TABLE (r_destination text, r_worker text, r_state text, r_waiting bigint, r_failed bigint, r_retired bigint, r_age double precision)
@@ -108,6 +110,16 @@ SELECT COALESCE(d.destination, o.destination), COALESCE(d.worker, ''),
 FROM stego_outbox.destinations AS d FULL JOIN open AS o ON o.destination = d.destination
 WHERE d.declared OR o.destination IS NOT NULL
 ORDER BY 1
+$fn$;
+CREATE OR REPLACE FUNCTION stego_outbox.failed(p_destination text, p_retired jsonb)
+RETURNS TABLE (r_failed bigint, r_last timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $fn$
+SELECT pg_catalog.count(*), pg_catalog.max(m.parked_at) FROM stego_outbox.messages AS m
+WHERE m.destination = p_destination AND m.state = 'parked'
+	AND m.tenant_id NOT IN (SELECT pg_catalog.jsonb_array_elements_text(COALESCE(p_retired, '[]'::jsonb)))
+HAVING EXISTS (SELECT 1 FROM stego_outbox.destinations AS d
+	WHERE d.destination = p_destination AND d.declared AND d.sent AND NOT d.sends)
 $fn$;
 `
 
@@ -166,6 +178,38 @@ func (q *Queue) Backlog(ctx context.Context, retired []string) ([]Backlog, error
 		all = append(all, b)
 	}
 	return all, canceled(ctx, rows.Err())
+}
+
+// Failed are the failed messages of a job that retires, as one count saw them.
+type Failed struct {
+	Count int64
+	// Last is the time of the last failure among them. A message that failed later was not counted.
+	Last time.Time
+}
+
+// FailedOf counts the failed messages of the destination, over every tenant but the retired ones, and tells whether
+// the destination retires. The count of another destination is 0.
+func (q *Queue) FailedOf(ctx context.Context, destination string, retired []string) (Failed, bool, error) {
+	if q == nil || q.db == nil {
+		return Failed{}, false, errors.New("outbox: the queue needs a database")
+	}
+	list, err := tenantsText(retired)
+	if err != nil {
+		return Failed{}, false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var failed Failed
+	var last sql.NullTime
+	err = q.db.QueryRowContext(ctx, `SELECT r_failed, r_last FROM stego_outbox.failed($1::text, $2::jsonb)`, destination, list).Scan(&failed.Count, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Failed{}, false, nil
+	}
+	if err != nil {
+		return Failed{}, false, canceled(ctx, err)
+	}
+	failed.Last = last.Time
+	return failed, true, nil
 }
 
 // tenantsText writes tenant IDs as the JSON list that the counts take.

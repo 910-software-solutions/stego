@@ -174,9 +174,10 @@ func TestRetiringMessages(t *testing.T) {
 			"the authorization relay":               {"ops", "authz", `{"resolution":"discarded","count":0}`, http.StatusConflict},
 			"a drop of messages that need not land": {"ops", "loose", `{"resolution":"discarded","count":1}`, http.StatusConflict},
 			"acted for every message":               {"ops", "billing", `{"resolution":"acted","count":1}`, http.StatusBadRequest},
+			"a count and a next":                    {"ops", "billing", `{"resolution":"discarded","count":1,"next":"AAAA"}`, http.StatusBadRequest},
 			"no count":                              {"ops", "billing", `{"resolution":"discarded"}`, http.StatusBadRequest},
 			"a member that is not one of the body":  {"ops", "billing", `{"resolution":"discarded","count":1,"tenant":"t1"}`, http.StatusBadRequest},
-			"a next that the service did not give":  {"ops", "billing", `{"resolution":"discarded","count":1,"next":"AAAA"}`, http.StatusBadRequest},
+			"a next that the service did not give":  {"ops", "billing", `{"resolution":"discarded","next":"AAAA"}`, http.StatusBadRequest},
 		} {
 			t.Run(name, func(t *testing.T) { call(t, "t1", c.subject, c.destination, c.body, c.status) })
 		}
@@ -204,10 +205,23 @@ func TestRetiringMessages(t *testing.T) {
 		if first["resolved"] != float64(RetiringLimit) || first["failed"] != 20.0 || next == "" {
 			t.Fatalf("the first call gave %v", first)
 		}
+		// Three more fail before the next call: one in a tenant that is done, one in the tenant that is not, and one in a
+		// tenant that the call has not reached. The operator did not see them, so next never takes them.
+		park(t, "t1", "billing", 1)
+		park(t, "t2", "billing", 1)
+		park(t, "t3", "billing", 1)
 		// The next one is for this caller, this job and this resolution only.
-		call(t, "t1", "ops", "billing", `{"resolution":"not_acted","count":20,"next":"`+next+`"}`, http.StatusBadRequest)
-		if last := call(t, "t1", "ops", "billing", `{"resolution":"discarded","count":20,"next":"`+next+`"}`, http.StatusOK); last["resolved"] != 20.0 || last["failed"] != 0.0 || last["next"] != nil {
+		call(t, "t1", "ops", "billing", `{"resolution":"not_acted","next":"`+next+`"}`, http.StatusBadRequest)
+		call(t, "t1", "ops", "loose", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusBadRequest)
+		if last := call(t, "t1", "ops", "billing", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusOK); last["resolved"] != 20.0 || last["failed"] != 3.0 || last["next"] != nil {
 			t.Fatalf("the last call gave %v", last)
+		}
+		// The same next once more finds nothing of its own.
+		if again := call(t, "t1", "ops", "billing", `{"resolution":"discarded","next":"`+next+`"}`, http.StatusOK); again["resolved"] != 0.0 || again["failed"] != 3.0 {
+			t.Fatalf("the repeated call gave %v", again)
+		}
+		if got := states(t, "billing"); got != "t1 discarded 300, t1 parked 1, t2 discarded 220, t2 parked 1, t3 parked 1" {
+			t.Fatalf("the messages are %s", got)
 		}
 	})
 }

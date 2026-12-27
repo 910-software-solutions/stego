@@ -90,9 +90,12 @@ POST <base path>/stego/retiring/<destination>:resolve
 
 - `count` is the number of failed messages that you saw. When it is another
   one now, the answer is 409 with the number in `failed`, and nothing changes.
-- The answer gives `resolved`, and `failed`, the number that is left. One call
-  resolves at most 500 messages. Repeat it, with the new `count` and with the
-  `next` of the answer when it has one, until `failed` is 0.
+- The call takes only the messages that had failed when it counted them. A
+  message that fails later is never dropped by it.
+- One call resolves at most 500 messages. While the answer has a `next`, call
+  again with `{"resolution": "not_acted", "next": "<next>"}` and no `count`.
+- The answer gives `resolved`, and `failed`, the number that has failed now.
+  When it is not 0 at the end, look at the new ones and start again.
 - Each message gets its audit row `resolve-parked-message` in its own tenant.
 - The route works only for a job that retires: 409 for each other one.
 
