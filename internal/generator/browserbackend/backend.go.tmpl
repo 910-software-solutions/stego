@@ -33,7 +33,7 @@ const CSRFHeader="X-CSRF-Token"
 type asset struct{Source,Path,Hash string}
 type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
 type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile string}
-type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges chan struct{};away providerAway}
+type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges,ended chan struct{};revocations sync.WaitGroup;away providerAway}
 
 // NewBrowserBackendWithTelemetry binds startup to the process telemetry runtime.
 // Generated assembly closes the backend before it closes that runtime.
@@ -99,7 +99,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
   authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
  });if err!=nil{provider.close();upstream.Close();closeAPIs(apis);return nil,err}
- b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges)}
+ b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges),ended:make(chan struct{},MaxEndedRevocations)}
  b.main=apiRoute{upstream:upstream};poolAPIs(&b.main,b.apis)
  err=startupStep(ctx,telemetry.StartupBrowserRoutes,func(context.Context)error{
   if json.Unmarshal([]byte(generatedConfiguration),&b.config)!=nil{return errors.New("invalid generated browser configuration")}
@@ -110,7 +110,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  });if err!=nil{b.Close();return nil,err}
  return b,nil
 }
-func(b *Backend)Close(){b.close.Do(func(){ {{if .LocalApplication}}b.sockets.close();b.sockets.wg.Wait();{{end}}b.provider.close();b.upstream.Close();closeAPIs(b.apis)})}
+func(b *Backend)Close(){b.close.Do(func(){ {{if .LocalApplication}}b.sockets.close();b.sockets.wg.Wait();{{end}}b.revocations.Wait();b.provider.close();b.upstream.Close();closeAPIs(b.apis)})}
 // apiRoute is one declared API of the setting apis: its prefix and the bounded client of its one fixed origin, which
 // STEGO_BROWSER_API_URLS gives at start and which never changes after (ST-SUP-RC02-OC58).
 type apiRoute struct{name,prefix string;upstream *client.Client;permits,waits chan struct{};sessions *waitSessions}
