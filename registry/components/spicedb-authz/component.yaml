@@ -87,6 +87,13 @@ environment:
     description: "A PEM file of certificate authorities that the connection to SpiceDB adds to the system roots. When it has no value, the connection uses the system roots."
     secret: false
     example: "/etc/stego/spicedb/ca.crt"
+  - name: STEGO_SPICEDB_TAKE_OVER
+    type: string
+    required: false
+    description: "The permanent ID of the service whose SpiceDB the migration job takes over once, or no_service for a schema that names none. When it has no value, the job refuses the SpiceDB of another service."
+    secret: false
+    read_by_mode: migrate
+    example: "old-orders"
 # The platform needs (ST-SUP-EN09): the preshared key of SpiceDB, the connection string of the relay role and the
 # network path to SpiceDB on its gRPC port.
 needs:

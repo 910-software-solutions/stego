@@ -272,6 +272,11 @@ it: `admin + manager + (editor - suspended)`. A person whom `suspended` holds
 back could otherwise invite a second account of their own, which it does not.
 A role with such a permission cannot give itself.
 
+A relation whose grants can have a condition or an end time, as in
+`user with expiration`, may not reach a permission that gives a role: a role has
+neither, so a person could give for good what they have for a time. Give a
+temporary right on the things themselves, not on giving roles.
+
 The service must use the runtime data path. The provider must tell the time of
 the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 

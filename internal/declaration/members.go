@@ -208,6 +208,10 @@ func checkMembersSchema(service *types.ServiceDeclaration, schema *AuthzSchema, 
 			continue
 		}
 		for _, g := range givers {
+			if relation := schema.limitedGrant(resourceType, g); relation != "" {
+				fault(givenPath, givenBy, nil, "%s of the schema %s reaches %s, so it gives the role %s, and a grant of %s can have a condition or an end time, which a role has not: a person could then give for good what they have for a time. Take %s out of %s, and give the temporary right on the things themselves, not on giving roles", g, schema.Path, givenBy, role, relation, g, givenBy)
+				break
+			}
 			if lacks := schema.uncovered(resourceType, g, role); len(lacks) > 0 {
 				fault(givenPath, givenBy, nil, "%s of the schema %s reaches %s, so it gives the role %s, and STEGO cannot prove that it holds %s, which the role reaches: a person could then give more than they have. Add %s there with +, or name another permission in %s", g, schema.Path, givenBy, role, strings.Join(lacks, " and "), g, givenPath)
 				break
