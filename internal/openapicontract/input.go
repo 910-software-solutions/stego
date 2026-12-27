@@ -59,10 +59,13 @@ func InputFiles(config map[string]any) ([]string, error) {
 // serviceDocument is the name under which Load reads the service's own OpenAPI document (gen.Context.ServiceOpenAPI).
 const serviceDocument = "openapi.json"
 
+// MaxDocument is the most bytes of an OpenAPI input.
+const MaxDocument = 1 << 20
+
 // Check syntax before the OpenAPI loader. YAML aliases and duplicate keys must
 // not change the meaning of a captured contract.
 func checkDocument(data []byte) error {
-	if len(data) == 0 || len(data) > 1<<20 {
+	if len(data) == 0 || len(data) > MaxDocument {
 		return fmt.Errorf("OpenAPI input must contain 1 through 1048576 bytes")
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))

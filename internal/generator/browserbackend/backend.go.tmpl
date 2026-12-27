@@ -18,7 +18,9 @@ import (
  "strings"
  "sync"
  "time"
- client {{printf "%q" .Client}}
+ client {{printf "%q" .Client}}{{if .Files}}
+ "{{.Runtime}}/files"
+ "{{.Runtime}}/httpclient"{{end}}
 )
 
 {{if .EmbeddedAssets}}//go:embed public
@@ -31,7 +33,7 @@ const CSRFHeader="X-CSRF-Token"
 type asset struct{Source,Path,Hash string}
 type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
 type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile string}
-type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve chan struct{}}
+type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve chan struct{}{{if .Files}};files []fileRoute;transfers *files.Transfers{{end}}}
 
 // NewBrowserBackendWithTelemetry binds startup to the process telemetry runtime.
 // Generated assembly closes the backend before it closes that runtime.
@@ -85,33 +87,36 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  // The store has copied these keys. Clear them before network discovery.
  for _,key:=range keys{clear(key)}
  var upstream *client.Client
- var apis []apiRoute
+ var apis []apiRoute{{if .Files}}
+ var mainFiles *httpclient.Client{{end}}
  err=startupStep(ctx,telemetry.StartupBrowserUpstream,func(context.Context)error{
   {{if .LocalApplication}}upstream=client.NewLocalApplication();return nil{{else}}var err error;upstream,err=client.New(client.Options{BaseURL:o.Upstream,CAFile:o.UpstreamCA});if err!=nil{return upstreamCAFault()}
-  apis,err=declaredAPIs(o,origin);if err!=nil{upstream.Close()};return err{{end}}
+  {{if .Files}}mainFiles,err=newFileClient(o.Upstream,o.UpstreamCA);if err!=nil{upstream.Close();return upstreamCAFault()}
+  {{end}}apis,err=declaredAPIs(o,origin);if err!=nil{upstream.Close(){{if .Files}};mainFiles.Close(){{end}}};return err{{end}}
  });if err!=nil{return nil,err}
  var provider *oauthProvider
  err=startupStep(ctx,telemetry.StartupBrowserDiscovery,func(step context.Context)error{
   var err error;provider,err=discover(step,o);return err
- });if err!=nil{upstream.Close();closeAPIs(apis);return nil,err}
+ });if err!=nil{upstream.Close();{{if .Files}}mainFiles.Close();{{end}}closeAPIs(apis);return nil,err}
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
   authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
- });if err!=nil{provider.close();upstream.Close();closeAPIs(apis);return nil,err}
+ });if err!=nil{provider.close();upstream.Close();{{if .Files}}mainFiles.Close();{{end}}closeAPIs(apis);return nil,err}
  b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests)}
- b.main=apiRoute{upstream:upstream};poolAPIs(&b.main,b.apis)
+ b.main=apiRoute{upstream:upstream{{if .Files}},files:mainFiles{{end}}};{{if .Files}}b.transfers=files.NewPlaces(files.DefaultTransfers,files.DefaultTransfersEach);{{end}}poolAPIs(&b.main,b.apis)
  err=startupStep(ctx,telemetry.StartupBrowserRoutes,func(context.Context)error{
   if json.Unmarshal([]byte(generatedConfiguration),&b.config)!=nil{return errors.New("invalid generated browser configuration")}
-  b.main.prefix=b.config.Prefix
+  b.main.prefix=b.config.Prefix{{if .Files}}
+  var err error;if b.files,err=fileRoutes();err!=nil{return errors.New("invalid generated browser file routes")}{{end}}
   if b.config.LogoutScope=="identity_provider"{var err error;b.logoutTarget,b.logoutOrigin,err=provider.logoutTarget(origin);if err!=nil{return err}}
   for _,route:=range b.config.Routes{pattern:=regexp.QuoteMeta(route);pattern=strings.ReplaceAll(pattern,`\{id\}`,`[^/]+`);compiled,err:=regexp.Compile("^"+pattern+"$");if err!=nil{return errors.New("invalid generated browser route")};b.routes=append(b.routes,compiled)}
   return nil
  });if err!=nil{b.Close();return nil,err}
  return b,nil
 }
-func(b *Backend)Close(){b.close.Do(func(){ {{if .LocalApplication}}b.sockets.close();b.sockets.wg.Wait();{{end}}b.provider.close();b.upstream.Close();closeAPIs(b.apis)})}
+func(b *Backend)Close(){b.close.Do(func(){ {{if .LocalApplication}}b.sockets.close();b.sockets.wg.Wait();{{end}}b.provider.close();b.upstream.Close();{{if .Files}}b.main.files.Close();{{end}}closeAPIs(b.apis)})}
 // apiRoute is one declared API of the setting apis: its prefix and the bounded client of its one fixed origin, which
 // STEGO_BROWSER_API_URLS gives at start and which never changes after (ST-SUP-RC02-OC58).
-type apiRoute struct{name,prefix string;upstream *client.Client;permits,waits chan struct{};sessions *waitSessions}
+type apiRoute struct{name,prefix string;upstream *client.Client;{{if .Files}}files *httpclient.Client;{{end}}permits,waits chan struct{};sessions *waitSessions}
 // waitSessions counts the slots of the wait pool of one API that each session holds (MaxWaitsPerSession), one for
 // each revocation that its requests wait for, the requests that share each slot (MaxReadsPerWait), and the requests
 // that wait on the API in all (waiting), at most limit: half of the permits of the API, so that the requests that
@@ -174,7 +179,8 @@ func declaredAPIs(o options,origin *url.URL)([]apiRoute,error){
   delete(given,api.Name)
   target,err:=httpsURL(address);if err!=nil||target.Path!=""||target.RawQuery!=""||target.ForceQuery||cookieHost(target)==cookieHost(origin)||(cookieHost(target)==cookieHost(issuer)&&target.Port()==issuer.Port()){closeAPIs(routes);return nil,apiURLsFault("browser API "+api.Name+" requires an HTTPS origin other than those of the console and the issuer")}
   c,err:=client.New(client.Options{BaseURL:address,CAFile:o.UpstreamCA});if err!=nil{closeAPIs(routes);return nil,upstreamCAFault()}
-  routes=append(routes,apiRoute{name:api.Name,prefix:api.Prefix,upstream:c})
+  {{if .Files}}f,err:=newFileClient(address,o.UpstreamCA);if err!=nil{c.Close();closeAPIs(routes);return nil,upstreamCAFault()}
+  {{end}}routes=append(routes,apiRoute{name:api.Name,prefix:api.Prefix,upstream:c{{if .Files}},files:f{{end}}})
  }
  for name:=range given{closeAPIs(routes);return nil,apiURLsFault("STEGO_BROWSER_API_URLS names the API "+name+", which the declaration does not give")}
  return routes,nil
@@ -214,7 +220,7 @@ const(
  localUpstreamRemedy="remove STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS and STEGO_BROWSER_API_CA_FILE from the environment: the compiler sets the address of the local application; then start the service again"
  apiURLsRemedy="set STEGO_BROWSER_API_URLS to name=origin for each API of the setting apis of the declaration, joined by commas: each declared name once and no other name, each origin an HTTPS origin with no path, on a cookie host other than those of the console and the issuer; then start the service again"
 )
-func closeAPIs(routes []apiRoute){for _,r:=range routes{r.upstream.Close()}}
+func closeAPIs(routes []apiRoute){for _,r:=range routes{r.upstream.Close(){{if .Files}};r.files.Close(){{end}}}}
 // apiPrefix gives the prefix and the client of the API whose prefix the path is under, at a whole segment: the
 // declared prefixes do not overlap, so at most one matches. It gives no client for a path under no API prefix.
 func(b *Backend)apiPrefix(p string)*apiRoute{
@@ -255,12 +261,16 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  w.Header().Set("Content-Security-Policy","default-src 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'")
  w.Header().Set("Strict-Transport-Security","max-age=31536000")
  {{if .LocalApplication}}if socketRequest(r){b.socket(w,r);return}
+ {{end}}limit:=20*time.Second
+ {{if .Files}}// A transfer of a file has the time of its largest size, and gives its permit back when its checks are done.
+ file:=b.fileRoute(r)
+ if file!=nil{limit=files.TransferTime(max(file.most(),file.Bytes))+time.Minute}
  {{end}}held:=b.permits
  if b.ownRoute(r.URL.Path){select{case b.reserve<-struct{}{}:held=b.reserve;default:}}
  if held==b.permits{select{case b.permits<-struct{}{}:default:failure(w,503);return}}
- defer func(){<-held}()
+ {{if .Files}}var once sync.Once;free:=func(){once.Do(func(){<-held})};defer free(){{else}}defer func(){<-held}(){{end}}
  original:=r;defer func(){original.Pattern=r.Pattern}()
- ctx,cancel:=context.WithTimeout(r.Context(),20*time.Second);defer cancel();r=r.WithContext(ctx)
+ ctx,cancel:=context.WithTimeout(r.Context(),limit);defer cancel();r=r.WithContext(ctx)
  if r.TLS==nil||r.Host!=b.origin.Host||r.URL.RawPath!=""||len(r.URL.Path)>4096||len(r.URL.RawQuery)>8192||strings.ContainsAny(r.URL.Path,"\\\x00\r\n")||strings.Contains(r.URL.Path,"//")||strings.Contains(r.URL.Path+"/","/./")||strings.Contains(r.URL.Path+"/","/../"){failure(w,400);return}
  if len(r.Header.Values("Sec-Fetch-Site"))>1{failure(w,400);return}
  if site:=r.Header.Get("Sec-Fetch-Site");site=="cross-site"||site=="same-site"{
@@ -275,7 +285,7 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  case "/auth/logout":r.Pattern="/auth/logout";if r.URL.RawQuery!=""{failure(w,400);return};if r.Method=="GET"{b.confirmLogout(w,r);return};if r.Method!="POST"{w.Header().Set("Allow","GET, POST");failure(w,405);return};b.logout(w,r);return
  }
  if strings.HasPrefix(r.URL.Path,"/telemetry/"){r.Pattern="/telemetry/v1/{signal}";b.telemetry(w,r);return}
- if route:=b.apiPrefix(r.URL.Path);route!=nil{r.Pattern=route.prefix+"/{resource}";b.proxy(w,r);return}
+ if route:=b.apiPrefix(r.URL.Path);route!=nil{r.Pattern=route.prefix+"/{resource}";b.proxy(w,r{{if .Files}},file,free{{end}});return}
  {{if not .EmbeddedAssets}}
  if r.Method!="GET"&&r.Method!="HEAD"{failure(w,405);return}
  if b.browserPath(r.URL.Path) {for i,route:=range b.routes{if route.MatchString(r.URL.Path){r.Pattern=b.config.Routes[i];break}};b.proxy(w,r);return}

@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/910-software-solutions/stego/internal/gen"
 )
 
 // File is what an operation says of the bytes of a file that its body or its answer is: the media types, in their order,
@@ -49,5 +52,53 @@ func FileOf(content openapi3.Content) (*File, error) {
 		out.Types, out.Bytes = append(out.Types, name), int64(*most)
 	}
 	slices.Sort(out.Types)
+	return out, nil
+}
+
+// FileRoute is one route of an API whose request body or answer is larger than JSON: an upload, a download, or a
+// command that takes files beside its JSON.
+type FileRoute struct {
+	Method, Path string
+	// Parts tells that the route is a command with files, which takes multipart/form-data beside application/json.
+	Parts bool
+	// Types and Bytes are the media types and the most bytes of the body of a PUT, or of the answer of a GET.
+	Types []string
+	Bytes int64
+}
+
+// FileRoutes gives the routes with files of the OpenAPI document data, which name names in a fault, by their path and
+// their method.
+func FileRoutes(name string, data []byte) ([]FileRoute, error) {
+	doc, err := Load(gen.Context{ComponentConfig: map[string]any{"document": name}, Inputs: map[string][]byte{name: data}})
+	if err != nil {
+		return nil, err
+	}
+	var out []FileRoute
+	for path, item := range doc.Paths.Map() {
+		for method, op := range item.Operations() {
+			if op.RequestBody != nil {
+				if op.RequestBody.Value.Content["multipart/form-data"] != nil {
+					out = append(out, FileRoute{Method: method, Path: path, Parts: true})
+				}
+				file, err := FileOf(op.RequestBody.Value.Content)
+				if err != nil {
+					return nil, err
+				}
+				if file != nil {
+					out = append(out, FileRoute{Method: method, Path: path, Types: file.Types, Bytes: file.Bytes})
+				}
+			}
+			if ok := op.Responses.Value("200"); method == "GET" && ok != nil {
+				file, err := FileOf(ok.Value.Content)
+				if err != nil {
+					return nil, err
+				}
+				if file != nil {
+					out = append(out, FileRoute{Method: method, Path: path, Types: file.Types, Bytes: file.Bytes})
+				}
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b FileRoute) int { return strings.Compare(a.Path+" "+a.Method, b.Path+" "+b.Method) })
 	return out, nil
 }

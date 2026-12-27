@@ -214,7 +214,9 @@ func revocationPending(w http.ResponseWriter,state string){
 // beside a checked Location: the headers of content and cache, and the response headers of the STEGO API contract.
 // Authz-Revocation-Location is returned only in the form of revocationLocation.
 var forwardedResponseHeaders=[...]string{"Content-Type","ETag","Retry-After","Idempotent-Replayed","Authz-Revocation","Preference-Applied"}
-func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
+// proxy checks the session and the CSRF value of a request and sends it to its API.{{if .Files}} file is the declared route with a
+// file that it goes to, or nil, and free gives the permit of the request back before the transfer of the file.{{end}}
+func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *fileRoute,free func(){{end}}){
  switch r.Method{case "GET","HEAD","POST","PUT","PATCH","DELETE":default:w.Header().Set("Allow","GET, HEAD, POST, PUT, PATCH, DELETE");failure(w,405);return}
  // A ; in a path segment (a matrix parameter, or the ..; of a servlet container) and a percent sign after the decode
  // (a double encoding such as %252e) mean another path to a lenient upstream than to this proxy, so no such path
@@ -225,8 +227,11 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  id:=cookieID(r,SessionCookie)
  if r.Method!="GET"&&r.Method!="HEAD"{value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return};if value.Kind!="active"||{{if .LocalApplication}}!b.applicationCSRF(r){{else}}!b.csrf(r,value){{end}}{failure(w,403);return}}
  {{if .LocalApplication}}value,ok:=b.applicationSession(w,r);if !ok{return}{{else}}value,err:=b.active(r.Context(),id);if err!=nil{sessionError(w,err);return}{{end}}
- if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
- body,err:=io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}
+ {{if .Files}}var body []byte
+ if file!=nil{if !file.sized(w,r){return}}else{
+ {{end}}if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
+ {{if .Files}}var err error;body,err={{else}}body,err:={{end}}io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}{{if .Files}}
+ }{{end}}
  if (r.Method=="GET"||r.Method=="HEAD")&&len(body)!=0{failure(w,400);return}
  headers:=http.Header{"Authorization":{"Bearer "+value.Access}}
  for _,name:=range forwardedRequestHeaders{values:=r.Header.Values(name);if len(values)>1{failure(w,400);return};if len(values)==1&&name!="Prefer"{headers.Set(name,values[0])}}
@@ -237,8 +242,8 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  // to the API of api_prefix. It takes a permit of that API, and a waiting read a wait of that API, so that a slow
  // API cannot take the capacity of another.
  route:=b.apiPrefix(r.URL.Path);if route==nil{route=&b.main}
- prefix,api:=route.prefix,route.upstream
- select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ api:=route.upstream
+ {{if .Files}}if file==nil{ {{end}}select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}{{if .Files}} }{{end}}
  // A request that waits takes a slot of its session for its revocation and a slot of the wait pool of its API. The
  // requests of one session for one revocation share one slot, at most MaxReadsPerWait of them, as the service makes
  // one wait of them (decision ST-SUP-Q238 (c)), and the requests that wait on one API are at most half of its permits
@@ -261,10 +266,19 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
    headers.Set("Prefer","wait=0")
   }
  }
- upstream,err:=api.Do(r.Context(),r.Method,r.URL.RequestURI(),headers,body);if err!=nil{failure(w,502);return}
- if upstream.StatusCode==401{if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie);reauthenticate(w);return}
- for _,name:=range forwardedResponseHeaders{if value:=upstream.Header.Get(name);value!=""{w.Header().Set(name,value)}}
- if location:=upstream.Header.Get("Authz-Revocation-Location");location!=""&&revocationLocation.MatchString(location){w.Header().Set("Authz-Revocation-Location",location)}
- if location:=upstream.Header.Get("Location");location!=""{target,err:=url.Parse(location);if err!=nil||target.IsAbs()||target.Host!=""||target.RawPath!=""||path.Clean(target.Path)!=target.Path||!strings.HasPrefix(target.Path,prefix+"/")||strings.ContainsAny(location,"\\\r\n\x00"){failure(w,502);return};w.Header().Set("Location",location)}
- w.WriteHeader(upstream.StatusCode);if r.Method!="HEAD"{_,_=w.Write(upstream.Body)}
+ {{if .Files}}if file!=nil{free();b.transfer(w,r,route,file,headers,id);return}
+ {{end}}upstream,err:=api.Do(r.Context(),r.Method,r.URL.RequestURI(),headers,body);if err!=nil{failure(w,502);return}
+ b.answer(w,r,route,id,upstream.StatusCode,upstream.Header,upstream.Body)
+}
+// forwardAnswer sets the headers of forwardedResponseHeaders and a well-formed Authz-Revocation-Location.
+func forwardAnswer(w http.ResponseWriter,upstream http.Header){
+ for _,name:=range forwardedResponseHeaders{if value:=upstream.Get(name);value!=""{w.Header().Set(name,value)}}
+ if location:=upstream.Get("Authz-Revocation-Location");location!=""&&revocationLocation.MatchString(location){w.Header().Set("Authz-Revocation-Location",location)}
+}
+// answer gives the whole answer of an API to the browser. A 401 ends the session.
+func(b *Backend)answer(w http.ResponseWriter,r *http.Request,route *apiRoute,id string,status int,header http.Header,body []byte){
+ if status==401{if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie);reauthenticate(w);return}
+ forwardAnswer(w,header)
+ if location:=header.Get("Location");location!=""{target,err:=url.Parse(location);if err!=nil||target.IsAbs()||target.Host!=""||target.RawPath!=""||path.Clean(target.Path)!=target.Path||!strings.HasPrefix(target.Path,route.prefix+"/")||strings.ContainsAny(location,"\\\r\n\x00"){failure(w,502);return};w.Header().Set("Location",location)}
+ w.WriteHeader(status);if r.Method!="HEAD"{_,_=w.Write(body)}
 }

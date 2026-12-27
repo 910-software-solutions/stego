@@ -125,6 +125,8 @@
 {"record_id":"ST-VO62-VT","file":"internal/gen/http_routes.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/input.go"}
 {"record_id":"ST-GL04","file":"internal/openapicontract/file.go"}
+{"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/files.go.tmpl"}
+{"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/testdata/files/files_test.go"}
 {"record_id":"ST-SUP-RC06-G01","file":"internal/generator/gosdk/files.go"}
 {"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/files.go.tmpl"}
 {"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/testdata/files_test.go"}
