@@ -173,7 +173,9 @@ type fakeOIDC struct {
 	codes                         map[string]authorization
 	mode                          string
 	exchanges, refreshes, revokes int
-	entered, release              chan struct{}
+	// asked is the query of the last authorization request.
+	asked            url.Values
+	entered, release chan struct{}
 }
 
 func provider(t *testing.T) *fakeOIDC {
@@ -223,6 +225,7 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		code, _ := randomValue()
 		f.mu.Lock()
+		f.asked = q
 		f.codes[code] = authorization{q.Get("nonce"), q.Get("code_challenge"), q.Get("redirect_uri")}
 		f.mu.Unlock()
 		target := q.Get("redirect_uri") + "?" + url.Values{"code": {code}, "state": {q.Get("state")}, "iss": {f.server.URL}}.Encode()
@@ -291,6 +294,14 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			claims["iat"] = now - 600
 		case "auth-time":
 			claims["auth_time"] = "yesterday"
+		case "silent":
+			// A provider that takes no notice of prompt and max_age: its own session answers, with the time of the
+			// sign-in of an hour ago.
+			claims["auth_time"] = now - 3600
+		case "epoch":
+			claims["auth_time"] = 0
+		case "no-auth-time":
+			delete(claims, "auth_time")
 		case "roles":
 			claims["roles"] = true
 		case "at-hash":
@@ -344,6 +355,8 @@ type fixture struct {
 	// revocationID, when set, is the id that the status route answers in place of the id of its path, as an answer
 	// for another revocation (security review of PR #63, I6).
 	revocationID string
+	// challenge, when set, holds the WWW-Authenticate headers of the API.
+	challenge []string
 	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
 	// line, and not with a timeout of the package.
 	done chan struct{}
@@ -360,6 +373,7 @@ func setup(t *testing.T) *fixture {
 		f.paths = append(f.paths, r.URL.RequestURI())
 		status := f.status
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
+		challenge := f.challenge
 		f.mu.Unlock()
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
 			if revocationState == "" {
@@ -399,6 +413,9 @@ func setup(t *testing.T) *fixture {
 		w.Header().Set("Authz-Revocation", "pending")
 		w.Header().Set("Authz-Revocation-Location", revocationLocation)
 		w.Header().Set("Preference-Applied", "wait=4")
+		for _, value := range challenge {
+			w.Header().Add("WWW-Authenticate", value)
+		}
 		w.WriteHeader(status)
 		io.WriteString(w, `{"id":"record-1","name":"one"}`)
 	}))
