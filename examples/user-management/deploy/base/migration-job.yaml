@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/component: migration
     app.kubernetes.io/name: user-management
     app.kubernetes.io/part-of: user-management
-  name: user-management-migrate-de1baf8ee3
+  name: user-management-migrate-4a900bffc6
 spec:
   activeDeadlineSeconds: 7200
   backoffLimit: 2
@@ -259,30 +259,6 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   key: STEGO_OTEL_TOKEN_FILE
-                  name: user-management-config
-                  optional: true
-            - name: STEGO_PROVISIONING_OPENERS
-              valueFrom:
-                configMapKeyRef:
-                  key: STEGO_PROVISIONING_OPENERS
-                  name: user-management-config
-                  optional: true
-            - name: STEGO_PROVISIONING_OPENERS_FILE
-              valueFrom:
-                configMapKeyRef:
-                  key: STEGO_PROVISIONING_OPENERS_FILE
-                  name: user-management-config
-                  optional: true
-            - name: STEGO_PROVISIONING_OPERATORS
-              valueFrom:
-                configMapKeyRef:
-                  key: STEGO_PROVISIONING_OPERATORS
-                  name: user-management-config
-                  optional: true
-            - name: STEGO_PROVISIONING_OPERATORS_FILE
-              valueFrom:
-                configMapKeyRef:
-                  key: STEGO_PROVISIONING_OPERATORS_FILE
                   name: user-management-config
                   optional: true
             - name: STEGO_SERVICE_VERSION

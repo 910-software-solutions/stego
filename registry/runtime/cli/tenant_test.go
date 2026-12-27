@@ -65,7 +65,7 @@ func TestTenant(t *testing.T) {
 		_, _, err := run(append([]string{"login", "--url", server.URL, "--token-file", token, "--ca-file", ca}, more...)...)
 		return err
 	}
-	t.Run("ST-SUP-RC04-OC39-T01 A command sends the tenant of its flag, else the one that login kept, and with neither it sends nothing", func(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC41-T01 A command sends the tenant of its flag, else the one that login kept, and with neither it sends nothing", func(t *testing.T) {
 		if err := login(); err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +92,7 @@ func TestTenant(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-SUP-RC04-OC39-T02 A tenant that no header can carry is refused with no request, and an application with no tenant takes no flag", func(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC41-T02 A tenant that no header can carry is refused with no request, and an application with no tenant takes no flag", func(t *testing.T) {
 		for _, id := range []string{"", "a b", "t\u00e9", "a\nb", strings.Repeat("t", 256)} {
 			for _, args := range [][]string{{"list-notes", "--tenant=" + id}, {"apply", "-f", document, "--tenant=" + id}} {
 				if _, requests, err := run(args...); err == nil || requests != "" || (id != "" && strings.Contains(err.Error(), id)) {
@@ -128,7 +128,7 @@ func TestTenant(t *testing.T) {
 			t.Error("a member took the flag of the tenant")
 		}
 	})
-	t.Run("ST-SUP-RC04-OC39-T04 The document of the service sets the tenant of the commands and the resources of a factory", func(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC41-T04 The document of the service sets the tenant of the commands and the resources of a factory", func(t *testing.T) {
 		factory := Application{Commands: []Command{{Method: "GET", Path: "/notes"}, {Method: "GET", Path: "/my-tenants"}}, Resources: []ApplyResource{{Path: "/notes"}}}
 		got, err := IdempotentWritesFrom(factory, []byte(`{"paths":{"/notes":{"parameters":[{"name":"Stego-Tenant","in":"header"}],"get":{},"post":{}},"/my-tenants":{"get":{}}}}`))
 		if err != nil || !got.Commands[0].Tenant || got.Commands[1].Tenant || !got.Resources[0].Tenant || factory.Commands[0].Tenant {

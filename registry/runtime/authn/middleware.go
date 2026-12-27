@@ -250,6 +250,7 @@ var statusNames = map[int]string{
 	http.StatusMethodNotAllowed:      "method-not-allowed",
 	http.StatusConflict:              "conflict",
 	http.StatusPreconditionFailed:    "precondition-failed",
+	http.StatusPreconditionRequired:  "precondition-required",
 	http.StatusUnprocessableEntity:   "unprocessable-content",
 	http.StatusRequestEntityTooLarge: "content-too-large",
 	http.StatusInternalServerError:   "internal",

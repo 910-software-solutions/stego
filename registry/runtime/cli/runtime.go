@@ -27,7 +27,14 @@ import (
 type Field struct {
 	Flag, Key, Type, RelativeFlag string
 	Required, Nullable            bool
+	// Old are the earlier names of the field that the API still takes. The CLI takes each one in the place of the
+	// present name, says so on standard error, and sends the present name (ST-SUP-RC20-OC73).
+	Old []OldField
 }
+
+// OldField is an earlier name of a field: its flag, empty for a secret field, and its member.
+type OldField struct{ Flag, Key string }
+
 type PathParameter struct{ Flag, Key string }
 
 // IdempotentWrites states that the service keeps the Idempotency-Key of this POST or PATCH command: its OpenAPI
@@ -37,7 +44,7 @@ type PathParameter struct{ Flag, Key string }
 //
 // Tenant states that the operation takes the required header Stego-Tenant, because the service takes the tenant of a
 // request from a membership of the person: the CLI sends the tenant of --tenant, or the one that login kept
-// (ST-SUP-RC04-OC39). IdempotentWritesFrom sets it too.
+// (ST-SUP-RC04-OC41). IdempotentWritesFrom sets it too.
 type Command struct {
 	Name                                            []string
 	Method, Path                                    string
@@ -177,6 +184,12 @@ func validate(app Application) error {
 				}
 				flags[f.RelativeFlag] = true
 			}
+			for _, old := range f.Old {
+				if !word.MatchString(old.Flag) || !property.MatchString(old.Key) || flags[old.Flag] || keys[old.Key] || reservedFlag(old.Flag) || pathFlags[old.Flag] || c.Query {
+					return errors.New("invalid old name of a CLI field")
+				}
+				flags[old.Flag], keys[old.Key] = true, true
+			}
 			switch f.Type {
 			case "string", "string-list", "integer", "boolean":
 			default:
@@ -189,6 +202,12 @@ func validate(app Application) error {
 				return errors.New("invalid CLI body field")
 			}
 			keys[f.Key] = true
+			for _, old := range f.Old {
+				if old.Flag != "" || !property.MatchString(old.Key) || keys[old.Key] {
+					return errors.New("invalid old name of a CLI field")
+				}
+				keys[old.Key] = true
+			}
 			switch f.Type {
 			case "string", "string-list", "integer", "boolean":
 			default:
@@ -416,6 +435,9 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 			return err
 		}
 		delete(values, "body")
+		if err := presentNames(append(append([]Field(nil), c.Fields...), c.BodyFields...), body); err != nil {
+			return err
+		}
 		// A file that holds a secret body field is private, as the token file is (security review of PR #460, L3, and of PR
 		// #462, L3).
 		for _, f := range c.BodyFields {
@@ -423,6 +445,9 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 				return errors.New("a request body file that holds a secret field must be your own file and must not permit access by other users")
 			}
 		}
+	}
+	if err := presentFlags(c.Fields, values); err != nil {
+		return err
 	}
 	now := time.Now()
 	for flag, value := range values {
@@ -533,7 +558,7 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		keepRevocation(ctx, app, cfg, response)
 	}
 	if !success && retried {
-		return fmt.Errorf("API request outcome is unknown after a second request with the same key (HTTP %d); retrieve the resource before a retry", response.StatusCode)
+		return fmt.Errorf("API request outcome is unknown after a second request with the same key (HTTP %d); retrieve the resource before a retry%s", response.StatusCode, tryAgain(response))
 	}
 	// A 5xx answer to a write that was not sent again, such as one with no Idempotency-Kept header, can follow a write
 	// that the service did (ST-SUP-RC04-OC34).
@@ -541,7 +566,7 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		return fmt.Errorf("API request failed (HTTP %d); the write was not sent again and can have been done; retrieve the resource before a new write", response.StatusCode)
 	}
 	if !success {
-		return fmt.Errorf("API request failed (HTTP %d)%s", response.StatusCode, problemFacts(response))
+		return fmt.Errorf("API request failed (HTTP %d)%s%s", response.StatusCode, problemFacts(response), tryAgain(response))
 	}
 	emptyResponse := response.StatusCode == 204 || response.StatusCode == 205
 	for _, code := range c.EmptyResponses {
@@ -656,7 +681,51 @@ const keptHeader = "Idempotency-Kept"
 // sent again one time, after a short wait, with the same key and body, so the service gives the stored answer of a
 // write that it did (ST-SUP-RC04-OC31, ST-SUP-RC04-OC34). retried tells that the second request was sent: its answer,
 // when it is not a success, leaves the outcome of the write unknown, as the first request can still be in its
-// transaction. No other request is sent again (ST-SUP-RC04-OC05).
+// transaction, also when a rate limit refused the second request. Each request, also one that is no write, is sent
+// again one time after a refusal of a rate limit (oneWait.do, ST-SUP-RC04-OC39), and no other request is sent again
+// (ST-SUP-RC04-OC05).
+
+// presentNames gives each member of a body the present name of its field in place of an old one (ST-SUP-RC20-OC73). A
+// body with two names of one field is refused before any request.
+func presentNames(fields []Field, body map[string]json.RawMessage) error {
+	for _, f := range fields {
+		for _, old := range f.Old {
+			value, given := body[old.Key]
+			if !given {
+				continue
+			}
+			if _, both := body[f.Key]; both {
+				return fmt.Errorf("the request fields %s and %s are two names of one field: give %s only", old.Key, f.Key, f.Key)
+			}
+			delete(body, old.Key)
+			body[f.Key] = value
+			_, _ = fmt.Fprintf(warnings, "warning: the request field %s has the new name %s; the old name goes with a later major version of the API\n", old.Key, f.Key)
+		}
+	}
+	return nil
+}
+
+// presentFlags does for the flags what presentNames does for the members of a body.
+func presentFlags(fields []Field, values map[string]string) error {
+	for _, f := range fields {
+		for _, old := range f.Old {
+			value, given := values[old.Flag]
+			if !given {
+				continue
+			}
+			for _, flag := range []string{f.Flag, f.RelativeFlag} {
+				if _, both := values[flag]; both {
+					return fmt.Errorf("the flags --%s and --%s give one field: give --%s only", old.Flag, flag, flag)
+				}
+			}
+			delete(values, old.Flag)
+			values[f.Flag] = value
+			_, _ = fmt.Fprintf(warnings, "warning: the flag --%s has the new name --%s; the old name goes with a later major version of the API\n", old.Flag, f.Flag)
+		}
+	}
+	return nil
+}
+
 // missingField names a required field that the request lacks: the flag that gives it, or, for a secret member with
 // no flag, the member that --body FILE gives, and never a value (ST-SUP-RC04-OC11; walkthrough 24: create-sites said
 // required request field is missing and did not name the field).
@@ -667,8 +736,9 @@ func missingField(f Field) error {
 	return fmt.Errorf("the required request field %s is missing: give it in --body FILE", strconv.Quote(printableText(f.Key)))
 }
 func send(ctx context.Context, keeps bool, transport *client.Client, method, route string, headers http.Header, payload []byte) (response client.Response, retried bool, err error) {
+	var limit oneWait
 	if method != "POST" && method != "PATCH" {
-		response, err = transport.Do(ctx, method, route, headers, payload)
+		response, err = limit.do(ctx, transport, method, route, headers, payload)
 		return
 	}
 	key, err := idempotencyKey()
@@ -677,7 +747,7 @@ func send(ctx context.Context, keeps bool, transport *client.Client, method, rou
 	}
 	headers = headers.Clone()
 	headers.Set("Idempotency-Key", key)
-	response, err = transport.Do(ctx, method, route, headers, payload)
+	response, err = limit.do(ctx, transport, method, route, headers, payload)
 	if !keeps || !uncertain(response, err) || ctx.Err() != nil {
 		warnRelease(keeps, response, err)
 		return
@@ -695,7 +765,7 @@ func send(ctx context.Context, keeps bool, transport *client.Client, method, rou
 		return response, false, err
 	case <-timer.C:
 	}
-	response, err = transport.Do(ctx, method, route, headers, payload)
+	response, err = limit.do(ctx, transport, method, route, headers, payload)
 	warnRelease(keeps, response, err)
 	return response, true, err
 }

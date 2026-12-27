@@ -25,6 +25,15 @@ import (
 {{- if or .API .Commands}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
+{{- if .Files}}
+	"github.com/910-software-solutions/stego/registry/runtime/files"
+{{- if .Files.Scans}}
+	"github.com/910-software-solutions/stego/registry/runtime/files/clamav"
+{{- end}}
+{{- if .Files.ObjectStorage}}
+	"github.com/910-software-solutions/stego/registry/runtime/files/objectstore"
+{{- end}}
+{{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -208,11 +217,32 @@ func checkConsumerTopic() error {
 var afterSlotsRules = outbox.Rules{Name: api.AfterSlotsDestination, Idempotent: true, MustLand: true}
 {{- end}}
 
+// limits are the rate limits of the declaration, which the service runtime counts each request against and which the
+// deployment may change with STEGO_RATE_LIMITS (ST-SUP-RP14-LC19, ST-SUP-RP14-LC20).
+var limits = service.Limits{Mode: service.Limit{{if eq .Limits.Mode "enforce"}}Enforce{{else if eq .Limits.Mode "none"}}None{{else}}Report{{end}}
+{{- with .Limits.Caller}},
+	Caller: {{.}}{{end}}
+{{- with .Limits.Tenant}},
+	Tenant: {{.}}{{end}}
+{{- with .Limits.Routes}},
+	Routes: []service.RouteLimit{
+{{- range .}}
+		{Name: {{printf "%q" .Name}}, Patterns: []string{ {{- range $i, $p := .Patterns}}{{if $i}}, {{end}}{{printf "%q" $p}}{{end -}} }
+		{{- if .Unlimited}}, Unlimited: true{{end}}{{with .Caller}}, Caller: {{.}}{{end}}{{with .Tenant}}, Tenant: {{.}}{{end}}},
+{{- end}}
+	}
+{{- end}}}
+
 // parts are what varies with the declaration of the service, which service.New takes. The outbox worker gets the
 // destinations of the service's components{{if .API}} and the after slots of the collections (ST-SUP-RC20-OC34){{end}}.
 func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 	return service.Parts{
 		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,
+		Limits: limits,
+{{- if .SingleTenant}}
+		// One tenant holds the whole service, so there are no connections to share among tenants.
+		SingleTenant: true,
+{{- end}}
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
 		// The start refuses a database whose ledger holds another body of a migration of the release
@@ -235,6 +265,16 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The relations of the authorization schema: a relation service of the type tenant makes Provision relate the
 		// tenant resource to the service-level resource of the tenant (ST-SUP-RC27-OC18).
 		Relations: svcauthz.Relations,
+{{- if .Activity}}
+		// A collection serves the activity of its rows: the migration job gives the audit table the index that it reads
+		// (ST-SUP-RC28-OC10).
+		Activity: true,
+{{- end}}
+{{- if .ViewersKeptDays}}
+		// A collection serves the viewers of its rows: the time for which the entry of a person is kept after the latest
+		// view (ST-SUP-RP11-LC28).
+		ViewersKept: {{.ViewersKeptDays}} * 24 * time.Hour,
+{{- end}}
 {{- if .CreatesWithChildren}}
 		// The schema text of the release, whose canonical digest the pod computes at start: a reference to a row of the
 		// same call is decided by its create only while SpiceDB serves a schema of that digest (ST-SUP-RP10-LC59).
@@ -294,8 +334,19 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		Reseal: svcstorage.ResealColumns,
 {{- end}}
 {{- if .Ring}}
-		// A secret or a pii field: the service does not start without the key ring (ST-SUP-RP14-LC12).
+		// A secret, a pii{{if .Files}} or a file{{end}} field: the service does not start without the key ring (ST-SUP-RP14-LC12).
 		KeyRing: true,
+{{- end}}
+{{- if .Files}}
+		// The files of the service: the declared most bytes of a tenant, or zero, and the entities with a file field, whose
+		// files the controller removes when their row is gone.
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Entities: []files.Entity{ {{- range $i, $e := .Files.Entities}}{{if $i}}, {{end}}{ID: {{printf "%q" $e.ID}}, Table: {{printf "%q" $e.Table}}}{{end -}} }{{if .Files.ObjectStorage}},
+			// The files go to a bucket of object storage after their upload (ST-SUP-RP31-LC04).
+			ObjectStorage: true{{end}}{{if .Files.Scans}},
+			// Each file of these fields waits for the answer of its scan before anyone reads it (ST-SUP-RP31-LC06).
+			Scans: []command.CheckedField{ {{- range $i, $s := .Files.Scans}}{{if $i}}, {{end}}{{$s}}{{end -}} },
+			{{.Files.ScanEvents}}{{else}}{{if .Files.ObjectStorage}},
+			{{end}}{{end}}},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).
@@ -308,7 +359,34 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The declared rules of the destinations that the outbox worker registers, which the resolver of the api mode
 		// applies to a parked message (ST-SUP-RP14-LC10).
 		Destinations: destinations(),
+		// Who sends to each destination: the migration job stops a release that takes a job out while messages wait for it.
+		Senders: senders(),
 	}
+}
+
+// senders gives each destination of the service but authz, which the runtime adds, with the worker that consumes it
+// and the commands, the workers and the subscriptions that send to it, each with the permission that a consuming
+// worker decides for it.
+func senders() []outbox.Declared {
+	declared := []outbox.Declared{
+{{- range .Jobs}}
+		{Destination: {{printf "%q" .Destination}}, Worker: {{printf "%q" .Worker}}{{if .Senders}}, Senders: {{printf "%#v" .Senders}}{{end}}},
+{{- end}}
+{{- if .API}}
+		{Destination: afterSlotsRules.Name, Runtime: true},
+{{- end}}
+	}
+{{- if .Effects}}
+	effects := map[string]map[string]string{
+{{- range .Effects}}
+		{{printf "%q" .Destination}}: {{printf "%#v" .Senders}},
+{{- end}}
+	}
+{{- end}}
+	for _, name := range svcoutbox.Destinations {
+		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}, Runtime: {{.RuntimeSends}}})
+	}
+	return declared
 }
 
 // destinations gives the declared rules of each destination that the outbox worker of the service registers: those
@@ -450,6 +528,22 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		return nil, err
 	}
 	settings.Ring = ring
+{{- end}}
+{{- if .Files}}
+	// The settings of the files, which the deployment may set (ST-SUP-RC20-OC65).
+	if settings.Files, err = service.ReadFileSettings({{.Files.OneTenant}}); err != nil {
+		return nil, err
+	}
+{{- if .Files.ObjectStorage}}
+	if settings.Files.Outside, err = service.ReadFileStoreSettings(objectstore.Open); err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- if .Files.Scans}}
+	if settings.Files.Scanners, err = service.ReadFileScanners(clamav.Open); err != nil {
+		return nil, err
+	}
+{{- end}}
 {{- end}}
 	var workerSettings service.WorkerSettings
 	if selection.Has(modes.Worker) {

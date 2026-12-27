@@ -174,6 +174,9 @@ func checkNeeds(component *Component) error {
 				return fault("resource_names", "the resource name %q: %s", resourceName, err)
 			}
 		}
+		if need.ReadWith != "" && !runtimePackagePath.MatchString(need.ReadWith) {
+			return fault("read_with", "%q is not the path of a package under the runtime module, such as files/objectstore", need.ReadWith)
+		}
 		given := map[string]bool{"keys": len(need.Keys) > 0, "engine": need.Engine != "", "port": need.Port != 0,
 			"api_group": need.APIGroup != "", "resource": need.Resource != "", "verbs": len(need.Verbs) > 0, "level": need.Level != "",
 			"resource_names": len(need.ResourceNames) > 0}

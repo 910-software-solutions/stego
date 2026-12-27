@@ -411,10 +411,22 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 	return svc.tenants.provision, svc.tenants.retire
 }
 
+// CallTenant gives the function that names the tenant of a call which Authenticate admitted, with which the gRPC
+// transport shares its places among the tenants (ST-SUP-RC07-OC22), or nil for a service of one tenant. A call with no
+// proven membership has the name "", because each handler refuses it.
+func (svc *Service) CallTenant() func(context.Context) string {
+	if svc.single {
+		return nil
+	}
+	return func(ctx context.Context) string { return provenTenant(ctx, svc.parts.SubjectType) }
+}
+
 // Authenticate verifies the credential of a gRPC call, unary or a stream, and refuses a call before any handler that names
 // a tenant to which the verified person does not belong with PERMISSION_DENIED and the code tenant.not_provisioned, and one
 // that does not name one tenant in the metadata key stego-tenant with INVALID_ARGUMENT, the code tenant.required and a
-// detail that names the key (ST-SUP-RC27-OC11). The transport answers any other error as UNAUTHENTICATED.
+// detail that names the key (ST-SUP-RC27-OC11). A call over a rate limit is refused with
+// RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
+// answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	switch {
@@ -425,9 +437,25 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 	case err != nil:
 		return nil, err
 	}
+	p := passage{}
+	if svc.door != nil {
+		var ok bool
+		if p, ok = callPassage(verified); !ok {
+			return nil, errors.New("service: the call has no verified identity")
+		}
+		if refused := svc.door.caller(ctx, p); refused != nil {
+			return nil, refused.rpcError()
+		}
+	}
 	admitted, err := svc.tenants.admitMember(verified, metadata.ValueFromIncomingContext(verified, tenant.MetadataKey))
 	switch {
 	case err == nil:
+		if svc.door != nil {
+			// The admitted context holds the membership that the tenant check proved, whose tenant pays for the call.
+			if refused := svc.door.tenant(admitted, p); refused != nil {
+				return nil, refused.rpcError()
+			}
+		}
 		return admitted, nil
 	case errors.Is(err, errTenantRequired):
 		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()

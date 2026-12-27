@@ -104,7 +104,7 @@ func applyLookup(ctx context.Context, transport *client.Client, headers http.Hea
 	lookup, cancel := context.WithTimeout(ctx, applyLookupTimeout)
 	defer cancel()
 	get := func(route string) (client.Response, error) {
-		response, err := transport.Do(lookup, "GET", route, r.headers(headers), nil)
+		response, err := new(oneWait).do(lookup, transport, "GET", route, r.headers(headers), nil)
 		if err == nil {
 			r.seen(ctx, response)
 		}
@@ -119,7 +119,7 @@ func applyLookup(ctx context.Context, transport *client.Client, headers http.Hea
 			return nil, err
 		}
 		if response.StatusCode != 200 {
-			return nil, fmt.Errorf("apply lookup failed (HTTP %d)", response.StatusCode)
+			return nil, fmt.Errorf("apply lookup failed (HTTP %d)%s", response.StatusCode, tryAgain(response))
 		}
 		row, err := object(response.Body)
 		if err != nil {
@@ -156,7 +156,7 @@ func applyLookup(ctx context.Context, transport *client.Client, headers http.Hea
 			return nil, err
 		}
 		if response.StatusCode != 200 {
-			return nil, fmt.Errorf("apply lookup failed (HTTP %d)", response.StatusCode)
+			return nil, fmt.Errorf("apply lookup failed (HTTP %d)%s", response.StatusCode, tryAgain(response))
 		}
 		list, err := object(response.Body)
 		if err != nil {

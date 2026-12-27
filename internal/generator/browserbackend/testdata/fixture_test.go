@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -175,6 +176,10 @@ type fakeOIDC struct {
 	mode                          string
 	exchanges, refreshes, revokes int
 	entered, release              chan struct{}
+	// holdCodes, when it is set, keeps each exchange of a code until it is closed.
+	holdCodes chan struct{}
+	// limited has refresh tokens that get 429, each after its time, as with a rate limit for one person.
+	limited map[string]time.Duration
 }
 
 func provider(t *testing.T) *fakeOIDC {
@@ -245,7 +250,31 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(200)
 			return
 		}
+		if wait, ok := f.limited[r.Form.Get("refresh_token")]; ok {
+			f.refreshes++
+			f.mu.Unlock()
+			time.Sleep(wait)
+			w.WriteHeader(429)
+			return
+		}
 		mode := f.mode
+		status, answered := strings.CutPrefix(mode, "status-")
+		if answered || mode == "cut" {
+			// The provider or a proxy got the whole request. It answers a status and does not use the code or the
+			// token, or its answer never arrives.
+			if r.Form.Get("grant_type") == "refresh_token" {
+				f.refreshes++
+			} else {
+				f.exchanges++
+			}
+			f.mu.Unlock()
+			if answered {
+				code, _ := strconv.Atoi(status)
+				w.WriteHeader(code)
+				return
+			}
+			panic(http.ErrAbortHandler)
+		}
 		if r.Form.Get("grant_type") == "refresh_token" {
 			f.refreshes++
 			entered, release := f.entered, f.release
@@ -261,17 +290,21 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if mode == "lost-refresh" {
-				w.WriteHeader(503)
-				return
-			}
 			json.NewEncoder(w).Encode(oauthTokens{Access: "refreshed-access-value", Refresh: "rotated-refresh-value", Type: "Bearer", Expires: 300})
 			return
 		}
 		auth, ok := f.codes[r.Form.Get("code")]
 		delete(f.codes, r.Form.Get("code"))
 		f.exchanges++
+		hold := f.holdCodes
 		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		challenge := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		if !ok || r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("redirect_uri") != auth.redirect || base64.RawURLEncoding.EncodeToString(challenge[:]) != auth.challenge {
 			w.WriteHeader(400)
@@ -337,6 +370,9 @@ type fixture struct {
 	// Authz-Revocation-Location that the API answers.
 	hold, held         chan struct{}
 	revocationLocation string
+	// slow, when set, keeps each request for the record slow at the API until it is closed; slowGot gets one value for
+	// each.
+	slow, slowGot chan struct{}
 	// revocationState, when set, is the state of each revocation that the status route of the test API answers to
 	// the session, with 200; when it is empty, the route answers 404, as for a revocation that another user made.
 	// While it is pending, a request with Authz-Revocation-After and wait=0 answers 404, as the read that the API
@@ -345,6 +381,8 @@ type fixture struct {
 	// revocationID, when set, is the id that the status route answers in place of the id of its path, as an answer
 	// for another revocation (security review of PR #63, I6).
 	revocationID string
+	// limitCode, when set, is the problem code of a 429 that the API answers with Retry-After: 7, as its rate limit does.
+	limitCode string
 	// requireTenant, when it is not empty, is the one tenant whose requests the status route of the API takes, as the tenant
 	// check of a service whose tenancy source is membership does on each route.
 	requireTenant string
@@ -362,10 +400,25 @@ func setup(t *testing.T) *fixture {
 		f.mu.Lock()
 		f.requests = append(f.requests, r.Header.Clone())
 		f.paths = append(f.paths, r.URL.RequestURI())
-		status := f.status
+		status, limitCode := f.status, f.limitCode
+		slow, slowGot := f.slow, f.slowGot
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
 		requireTenant := f.requireTenant
 		f.mu.Unlock()
+		if limitCode != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(429)
+			io.WriteString(w, `{"status":429,"code":"`+limitCode+`"}`)
+			return
+		}
+		if slow != nil && strings.HasSuffix(r.URL.Path, "/records/slow") {
+			slowGot <- struct{}{}
+			select {
+			case <-slow:
+			case <-f.done:
+			}
+		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
 			if requireTenant != "" && !slices.Equal(r.Header.Values("Stego-Tenant"), []string{requireTenant}) {
 				http.Error(w, "tenant.required", 400)
@@ -538,4 +591,14 @@ func expireAccess(t *testing.T, f *fixture, c *http.Cookie) {
 }
 func mutationHeaders(csrf string) http.Header {
 	return http.Header{"Origin": {origin}, CSRFHeader: {csrf}, "Content-Type": {"application/json"}}
+}
+
+// csrfOf gives the CSRF value of a session.
+func csrfOf(t *testing.T, f *fixture, active *http.Cookie) string {
+	t.Helper()
+	value, _, _, err := f.backend.store.read(context.Background(), active.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value.CSRF
 }

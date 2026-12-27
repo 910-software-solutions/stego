@@ -511,7 +511,7 @@ func renderServer(ctx gen.Context, p *rpcPlan) ([]byte, error) {
 	for i, s := range p.services {
 		f("\t\t%s.Register%sServer(registrar, srv%d)\n", strings.SplitN(alias(s.ident), ".", 2)[0], s.service.GoName, i)
 	}
-	f("\t\treturn nil\n\t}, transport.Options{IdentityInfo: identityInfo})\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
+	f("\t\treturn nil\n\t}, transport.Options{IdentityInfo: identityInfo, Tenant: rt.CallTenant()})\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
 	f("\treturn &Runtime{transport: server}, nil\n}\n\n")
 	f("// identityInfo gives the subject and the expiry of the verified identity of a stream, which the transport ends the\n// stream at.\n")
 	f("func identityInfo(ctx context.Context) (string, time.Time) {\n\tid, ok := authn.FromContext(ctx)\n\tif !ok {\n\t\treturn \"\", time.Time{}\n\t}\n\treturn id.UserID(), id.ExpiresAt()\n}\n\n")

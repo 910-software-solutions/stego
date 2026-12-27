@@ -86,6 +86,44 @@ comma-separated list of `name=origin`, such as
   time, put an API gateway behind one entry.
 - A local application cannot declare `apis`.
 
+### Files
+
+The proxy takes at most 1 MiB for a request and 4 MiB for an answer. For an API
+with file fields, or with commands that take files, give its OpenAPI document in
+`file_documents`:
+
+```yaml
+overrides:
+  browser-backend:
+    api_prefix: /api/files/v1
+    file_documents: [api/files.json]
+```
+
+The path is relative to the project. Copy the document that `stego apply` writes in the
+project of the API (`out/internal/api/openapi.json`), and copy it again when a
+file field changes. The backend takes the uploads, the downloads and the commands
+with files from it, with the largest size of each. It passes them on piece by
+piece and stores nothing.
+
+- The backend checks the session, the CSRF value and the length before it reads
+  the first byte. An upload with no length gets 411, and one that is too large
+  413.
+- The transfers have 16 places of their own, and one person has at most 4, with any
+  number of sessions. The last free place goes only to a person with none. A command with files takes its
+  place after its JSON part, so that a request that sends nothing holds none. A
+  transfer with no place gets 503 with `Retry-After: 1`, and takes nothing from
+  the other requests.
+- A request with `Content-Range` or `Content-Encoding` gets 400, as from the API.
+  `Repr-Digest` goes to the API, which compares the hash with the bytes.
+- A download reaches the browser only as an attachment, never as a page of the
+  console. The backend answers 502 for an answer of the API that is not an
+  attachment of a declared type.
+- For a service with object storage, the backend also passes the start, the parts,
+  the state and the end of an upload that continues, and a part of a download
+  (ST-SUP-RC02-OC66). Each part has the same checks as an upload.
+- Each document must hold a route with a file under `api_prefix` or a prefix of
+  `apis`. A local application cannot declare `file_documents`.
+
 Run the service binary with the one argument `migrate` before service startup
 (version 4.6.0). The Kubernetes base writes this migration Job with the Secret
 `<service>-database-owner`, as for a rest-crud service. The mode migrate reads
@@ -270,6 +308,38 @@ in. It does not include OAuth tokens. Mutations require the exact Origin and
 `X-CSRF-Token` headers. The API prefix forwards the user's server-held access
 token to the configured API. It does not accept bearer tokens from the browser.
 
+A start of a login writes nothing to the database (version 4.25.0). The
+backend keeps the pending login, for 5 minutes, only in the login cookie of
+the browser. AES-256-GCM seals it with a key that the backend derives from the
+session key for that one login. Thus no number of started logins stops the
+login of another person. Before 4.25.0 the backend kept at most 1,000 pending
+logins in the session table, and a program that started about 4 logins a
+second stopped each new login of the service. The callback uses a login one
+time: it writes a row to the session table before it sends the code to the
+identity provider, so each instance refuses the same login a second time. When
+the provider does not accept the code, the backend removes the row. Thus
+made-up codes do not fill the table. These rows do not count against the limit
+of 10,000 sessions.
+
+- The login cookie is at most about 4 KB. It holds the return path, so a long
+  `return_to` makes it long; with a short one it is less than 1 KB. A proxy
+  or an ingress in front of the service must accept response headers of 8 KB.
+  For NGINX, set `proxy_buffer_size 8k`: its default can be 4 KB, and it then
+  answers 502 to a login with a long `return_to`. A return path that does not
+  fit in the cookie becomes `/`.
+- A second login in the same browser, such as in another tab, replaces the
+  first one, as before. The callback of the first one gets 400.
+- A change of the session key keeps the pending logins while the old key stays
+  in the key file, as it keeps the sessions.
+- At most 8 callbacks exchange a code at one time in each instance. At most 16
+  renewals of sessions have places of their own at the identity provider, so
+  made-up codes do not sign people out, and renewals do not stop a login. A
+  callback that finds no place gets 503 with `Retry-After: 1` and keeps the
+  login: load the page again.
+- The backend does not limit how many logins one address starts. A program can
+  still send very many requests: limit the rate of `/auth/` for each client
+  address at the ingress, which sees the true address.
+
 The API prefix sends to the API only the browser request headers of this
 list. It sends each one only when the browser gives it one time, and refuses
 a request with two values of one with 400. It sends no other browser header,
@@ -289,7 +359,9 @@ second less than the request timeout of the API prefix: the API prefix sends
 `wait=4` when the browser gives no wait or a longer one. At most 4 such
 requests wait at one time for the whole service, shared among the APIs, so
 that they never take the capacity of the other requests, and one session
-waits for at most one revocation at one time. The requests of one session for
+waits for at most one revocation at one time. One person does not take each
+waiting place of an API that has two or more, whatever number of sessions they
+have. The requests of one session for
 one revocation, such as the reads that a page sends at once after a create,
 share one wait, at most 6 of them. A request past these limits is not sent
 with `wait=0` while its revocation is pending, because its read would not show
@@ -319,6 +391,22 @@ or revoke a token. The form requires the session CSRF value and an exact Origin
 match. POST without a form still uses `X-CSRF-Token` and returns 204 after local
 session removal and token revocation. Failed revocation returns an error; the
 local session stays removed.
+
+A client that is slow takes no place of the other users before it has a
+session. The body of a POST to `/auth/logout` is at most 4 KB and must come in
+5 seconds; without it, the request gets 400. An embedded asset or document
+gives its place back before its bytes go out. An ingress in front of the
+service must still limit the connections of each address.
+
+One person, in all their sessions together, never takes each of the 16 requests
+that an instance runs at one time, or each request of one API when it has two or
+more. While other persons use the instance (in the last 5 minutes), one person
+takes at most three quarters of them. A person who is alone takes 14 of the 16;
+the others stay free for the next person. So a slow line, a slow API or a
+program of one person does not shut out the others. A request above that gets
+503 with `Retry-After: 1`, for a write before the backend reads its body. The backend
+knows a person by the subject of the identity token. A busy instance leaves a
+person who comes later fewer places, so run more instances for more users.
 
 Set `logout_scope: identity_provider` to send a confirmed browser form to the
 identity provider's discovered logout endpoint after local sign-out. The default
@@ -371,8 +459,19 @@ script policy. The response ETag includes the settings.
 Concurrent requests wait for an active token renewal across backend instances.
 The wait has a two-second deadline and uses the caller's cancellation signal.
 Only the request that claims the stored session can renew its token. A stalled
-renewal returns temporary unavailability and keeps the session cookie. A lost
-or uncertain renewal still requires a new login. Sign-out takes precedence.
+renewal returns temporary unavailability and keeps the session cookie. A
+renewal that the identity provider did not take keeps the session too, and the
+request gets 503 with `Retry-After: 1`: the backend has no free place for it,
+no connection, no verified TLS or no readable client secret, or the provider or
+a proxy in front of it answers 429, 502 or 503. Thus an identity provider that
+cannot be reached, or whose proxy says so with 502 or 503, does not sign people
+out. After a renewal that waited one second or more and got no answer about its
+token, an instance sends none for one second, and then one at a time until the
+provider answers, so a silent provider does not hold the places of the other
+requests. A renewal that fails sooner, such as with a rate limit for one person,
+holds back nobody else. Each of the two holds back the renewals of its own
+person for two seconds, so one person cannot take each turn. The session still ends one hour after the login. A lost or uncertain renewal still requires a new login, and so does
+a 500 or 504: the provider may have used the refresh token. Sign-out takes precedence.
 A cancelled renewal releases its stored claim with a separate five-second
 cleanup deadline. Known tokens that were not saved are revoked within that
 budget. The cancelled request cannot prevent this cleanup.

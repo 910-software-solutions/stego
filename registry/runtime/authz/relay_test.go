@@ -301,6 +301,27 @@ func TestRelay(t *testing.T) {
 		env.waitState(t, id, outbox.Parked)
 	})
 
+	t.Run("ST-SUP-RP06-LC06-T12 The relay leaves out a tuple of a worker relation that the served schema does not have, and holds one of a relation that a newer release added", func(t *testing.T) {
+		env := newPG(t)
+		fake := &relationSchema{served: []string{"worker_kept", "worker_newer"}}
+		worker := env.newWorker(t, env.relay(t, fake), nil)
+		run(t, worker)
+		of := func(relation, tenantID string) Tuple {
+			return Tuple{Resource: Resource{Type: TenantType, ID: qualify(tenantID, "self")}, Relation: relation, Subject: Subject{Type: "service_account", ID: "w"}}
+		}
+		// The controller of the release before stages the two for a worker that the running release took out.
+		touch := env.enqueue(t, "t1", OperationTouch, of("worker_gone", "t1"))
+		env.waitState(t, touch, outbox.Done)
+		env.waitState(t, env.enqueue(t, "t1", OperationDelete, of("worker_gone", "t1")), outbox.Done)
+		newer := env.enqueue(t, "t1", OperationTouch, of("worker_newer", "t1"))
+		waitFor(t, func() bool { return leftFor(t, env, newer, UnknownRelationCode) })
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if len(fake.touches)+len(fake.deletes) != 0 {
+			t.Fatalf("the provider got %v and %v", fake.touches, fake.deletes)
+		}
+	})
+
 	t.Run("ST-SUP-RP06-LC06-T06 The relay parks a tuple of the floor marker, leaves a tuple of a relation that is not on its allow list, and writes neither", func(t *testing.T) {
 		env := newPG(t)
 		fake := &fakeRelationships{}
@@ -689,6 +710,14 @@ func waitFor(t *testing.T, condition func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// relationSchema is a relationships port that also reads the relations of the type tenant of its served schema.
+type relationSchema struct {
+	fakeRelationships
+	served []string
+}
+
+func (r *relationSchema) RelationsOf(context.Context, string) ([]string, error) { return r.served, nil }
 
 // leftFor tells whether the message id is pending with no attempt and the failure code code, as the relay leaves a
 // message that it cannot read; a message that is parked or done fails the test at once.
@@ -1394,6 +1423,79 @@ func TestTenantResources(t *testing.T) {
 		}
 		if len(endless.searchCalls) != maxSearchCalls || maxSearchCalls > 50 {
 			t.Fatalf("the provider got %d calls, want the bound %d", len(endless.searchCalls), maxSearchCalls)
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC22-T11 A search page stops at the bound of dropped results and tells their number", func(t *testing.T) {
+		// Each provider page is full of foreign results; the first one also holds own results.
+		own := 1
+		fake := &recorder{}
+		fake.search = func(request SearchRequest) SearchResult {
+			result := SearchResult{Next: NewPageToken("fake", "more", Fresh())}
+			for i := range request.Page.Limit {
+				tenantID := "t2"
+				if len(fake.searchCalls) == 1 && i < own {
+					tenantID = "t1"
+				}
+				result.Resources = append(result.Resources, order(t, tenantID, fmt.Sprintf("o-%d", i)))
+			}
+			return result
+		}
+		handle := bindUnit(t, newUnitRuntime(t, fake), nil, mustPerson(t, "bob"))
+		page, err := handle.Search(ctx, "view", "order", nil, Page{Limit: 1000})
+		if err != nil || len(page.Keys) != 1 || page.Next.IsZero() {
+			t.Fatalf("the page holds %v with a next page %t, %v; want the own result and a next page", page.Keys, !page.Next.IsZero(), err)
+		}
+		if page.Dropped < MaxSearchDropped || page.Dropped >= MaxSearchDropped+1000 {
+			t.Errorf("the page tells %d dropped results, want the first count from %d on", page.Dropped, MaxSearchDropped)
+		}
+		if n := len(fake.searchCalls); n != 11 {
+			t.Errorf("the provider got %d calls, want 11: 999 dropped results at each", n)
+		}
+		own, fake.searchCalls = 0, nil
+		if _, err := handle.Search(ctx, "view", "order", nil, Page{Limit: 1000}); !errors.Is(err, ErrSearchExhausted) {
+			t.Fatalf("only foreign results gave %v, want ErrSearchExhausted", err)
+		}
+		if n := len(fake.searchCalls); n != MaxSearchDropped/1000 {
+			t.Errorf("the provider got %d calls, want %d", n, MaxSearchDropped/1000)
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC22-T10 A person with grants in two tenants reads each page of a search in one of them", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		bob := mustPerson(t, "bob")
+		var tuples []Tuple
+		var want []string
+		for i := range 9 {
+			key := fmt.Sprintf("o-%d", i)
+			want = append(want, key)
+			for _, tenantID := range []string{"t1", "t2", "t3"} {
+				tuples = append(tuples, Tuple{Resource: order(t, tenantID, key), Relation: "viewer", Subject: bob.Subject()})
+			}
+		}
+		if _, err := db.provider.Touch(ctx, tuples, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, limits := range [][]int{{1}, {2}, {4}, {5}, {8}, {100}, {1, 4, 2, 100}} {
+			handle := bindUnit(t, newUnitRuntime(t, db.provider), nil, bob)
+			var got []string
+			var token PageToken
+			for n := 0; n == 0 || !token.IsZero(); n++ {
+				limit := limits[min(n, len(limits)-1)]
+				page, err := handle.Search(ctx, "view", "order", nil, Page{Token: token, Limit: limit})
+				if err != nil {
+					t.Fatalf("the limits %v: page %d with the limit %d: %v", limits, n+1, limit, err)
+				}
+				if len(page.Keys) > limit || (len(page.Keys) < limit && !page.Next.IsZero()) {
+					t.Fatalf("the limits %v: page %d holds %v with a next page %t, want %d keys before the end", limits, n+1, page.Keys, !page.Next.IsZero(), limit)
+				}
+				got = append(got, page.Keys...)
+				token = page.Next
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("the limits %v: the pages in t1 hold %v, want each of %v once", limits, got, want)
+			}
 		}
 	})
 

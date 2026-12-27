@@ -21,6 +21,9 @@ type Facts struct {
 	// RuntimeData is true for a service on the runtime data path, whose outbox relay and audit sink run in the worker
 	// mode and whose audit jobs run in the controller mode (ST-DECL-INV89).
 	RuntimeData bool
+	// RateLimitsUnserved is true when the active component set is known and does not hold the components of the runtime
+	// data path, whose service runtime counts the requests (ST-SUP-RP14-LC19).
+	RateLimitsUnserved bool
 	// CollectionsUnserved is true when the active component set is known and has no component that serves
 	// collections (ST-DECL-INV92).
 	CollectionsUnserved bool
@@ -90,6 +93,7 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateObservationCounts(service.Observations)...)
 	faults = append(faults, validateFillModules(service.FillModules)...)
 	faults = append(faults, validateRuntimeData(service, facts)...)
+	faults = append(faults, validateRateLimitsServed(service, facts)...)
 	return faults
 }
 

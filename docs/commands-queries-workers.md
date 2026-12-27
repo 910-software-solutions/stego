@@ -36,6 +36,13 @@ that your schema needs. The example declares:
 - The worker `ship-orders`, which runs every minute, creates one shipment for
   each fulfilled order and marks the order `shipped`.
 
+The entity `Warehouse` declares the relationship `manager` with
+`subject_source: caller`: the runtime makes the caller of the create the
+manager of the new warehouse. Declare such a relationship in the first release
+of an entity when you may at a later time limit its rows to their creator. No
+later step can give it to the rows that are there (see [Who writes the
+relations of a new row](fills.md#who-writes-the-relations-of-a-new-row)).
+
 A test of the STEGO repository runs `stego validate` on this declaration,
 with the schema and the proto file below (ST-STD-DOCS-R02). Each smaller
 part of a declaration on this page is a part of this declaration.
@@ -59,6 +66,10 @@ authorization:
   subject_from_identity: user
 audit:
   level: change
+rate_limits:
+  mode: enforce                        # enforce, report or none
+  caller: {rate: 20/s, burst: 200}     # one person or one program
+  tenant: {rate: 200/s, burst: 1000}   # all callers of one tenant together
 
 entities:
   - name: Warehouse
@@ -118,6 +129,9 @@ collections:
     entity: Order
     scope: { warehouse_id: Warehouse }
     operations: [create, read, list]
+    rate_limits:
+      default: {caller: {rate: 10/s, burst: 50}}   # each operation of the collection
+      create: {caller: {rate: 60/m, burst: 20}}    # this operation
 
 commands:
   - name: place-order
@@ -160,6 +174,7 @@ commands:
     fill: grant-clerk
     route: POST /warehouses/{warehouse_id}/clerks
     relationships_written: [warehouse#clerk]
+    rate_limit: {caller: {rate: 100/h, burst: 20}, tenant: {rate: 500/h, burst: 100}}
 
 queries:
   - name: open-orders
@@ -175,6 +190,7 @@ queries:
     resource_member: orderId
     fill: order-summary
     route: GET /orders/{orderId}/summary
+    rate_limit: {unlimited: true, reason: the displays of a warehouse read it each second}
 
 workers:
   - name: fulfill-orders
@@ -453,6 +469,7 @@ commands:
 | `relationships_written` | The SpiceDB relations that the fill can write, as `resource_type#relation`. Optional. |
 | `retry_on_conflict` | How many times the runtime runs the fill again after a write conflict: 0 to 3. The default is 0. |
 | `lock_timeout` | How long a statement waits for a row lock: from `100ms` to `10s`. The default is `2s`. |
+| `rate_limit` | The limit of its route, in place of that of the service. See [Limit requests](#limit-requests). Optional. |
 | `waits_for_own_writes` | `true` makes the command wait, before its decision, until the relay wrote the relationships of the caller's own earlier writes. The default is `false`. See [See your own earlier writes in a later command](#see-your-own-earlier-writes-in-a-later-command). Optional. |
 
 ### The route and the resource member
@@ -626,6 +643,33 @@ release before: the retry gets `idempotency-key-reused`, and the client sends
 it again with a new key. The runtime never answers the sealed bytes as a
 body.
 
+A delete of a row closes the answers that can hold it. When a command or a
+worker deletes a row of an entity with a `pii` field, or an update empties
+such a field, the runtime replaces each stored answer that can hold the value
+with status 410 and the problem type `idempotency-answer-erased`, in the
+same transaction. A retry with the key of that answer gets the 410: the first
+request ran, and its answer is no longer kept. It gives no value back and
+makes no new row. The same key with another request is still
+`idempotency-key-reused`.
+
+- A command that answers with an empty body, or with `{}`, keeps its answer.
+  Give a command that deletes a row an empty answer, so that a retry of it
+  gets the same answer.
+- A command that deletes a row with a `pii` field and answers with content
+  gives that answer once. A retry of it gets the 410.
+- A create, an update or a patch of a collection keeps its own answer, also
+  when it empties a `pii` field, because that answer is the row after the
+  write. So a client that clears a phone number and loses the connection gets
+  the 200 on its retry. A command that empties such a field and answers with
+  content gives that answer once, because the content can hold the old value.
+- A command that read a row with no lock, and whose row another command
+  changed or deleted before the end, also gives its answer once. So a 410 does
+  not always mean that the row is gone: the row was deleted **or changed**.
+- An answer that an entity with a `pii` field is not in does not change.
+
+See [What a delete leaves](operations.md#what-a-delete-leaves) for the other
+copies of a deleted row.
+
 ### Refusals
 
 A refusal is an answer that the fill gives when a business rule stops the
@@ -666,16 +710,19 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A key that is not one structured string of 1 to 255 characters | 400 | `InvalidArgument` | `idempotency-key-invalid` |
 | The same key with another request | 422 | `FailedPrecondition` | `idempotency-key-reused` |
 | The same key while the first request runs | 409 | `Aborted` | `idempotency-key-in-progress` |
+| The same request again, after a delete closed its answer | 410 | `FailedPrecondition` | `idempotency-answer-erased` |
 | A message that cannot be read | 400 | `InvalidArgument` | `bad_request` |
 | An `authz-revocation-after` value that is not a revocation, or more than one `authz-revocation-after` value | 400 | `InvalidArgument` | `bad_request` |
 | A call that its client cancelled, or whose deadline passed, during the wait for a revocation | none | `Canceled` or `DeadlineExceeded`, the status of the context | the text of the context error |
 | A value that the checks of the command refuse | 400 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the field | `invalid` |
+| A change that its audit record cannot hold (see [How large a value can be](#how-large-a-value-can-be)) | 413 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the largest field and the limit | `too_large` |
 | The caller does not have the permission on the row, or the row is not there | 404 | `NotFound` | `denied` |
 | The fill returns `command.ErrNotFound` | 404 | `NotFound` | `not_found` |
 | A declared refusal of status 400 or 422 | 400, 422 | `InvalidArgument` | the code of the refusal |
 | A declared refusal of status 403 | 403 | `PermissionDenied` | the code of the refusal |
 | A declared refusal of status 404 | 404 | `NotFound` | the code of the refusal |
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
+| A delete of a row that other rows refer to | 409 | `FailedPrecondition` | `reference.in_use` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
 | A decision that the authorization provider cannot make now, a database that cannot serve now, or a statement that ran past its statement timeout (SQLSTATE 57014) while the caller still waits | 503 | `Unavailable` | `undecided` or `unavailable` |
 | Any other error | 500 | `Internal` | `internal` |
@@ -935,6 +982,9 @@ The rules of the declaration, which `stego validate` checks:
   would have no parent to decide on.
 - A child entity has no `resource_type`, `permissions`, `relationships` or
   `context_fields`.
+- A command that writes a child entity names the entity of each required
+  reference to a parent in its `writes` or its `reads`, because the fill gives
+  the loaded parent to each write and each locked read.
 - Only a command writes or reads a child entity. A collection, a query and a
   worker that names one is refused, because none of them decides each row on
   its parent. A collection with a create, an update, a patch or an upsert is
@@ -976,6 +1026,7 @@ queries:
 | `route` | `GET` and a path under `base_path`. |
 | `fill` | The name of the one fill. |
 | `refusals` | The refusals that the fill can return, as for a command. Optional. |
+| `rate_limit` | The limit of its route, in place of that of the service. See [Limit requests](#limit-requests). Optional. |
 
 ### A get query and a list query
 
@@ -1110,6 +1161,13 @@ Before, a list compared text in the collation of the database, such as
 A query fill that orders text with its own SQL gets the collation that it
 writes.
 
+## Commands that take files
+
+A command with `files` takes many small files with its request, in one
+transaction, such as 1,000 short sounds. A fill can also make a file with
+`h.NewFile`. See [Commands and workers](files.md#commands-and-workers) in the
+guide of the files.
+
 ## Commands and queries in the OpenAPI document
 
 From rest-api 4.17.0, the OpenAPI document of the service
@@ -1150,6 +1208,177 @@ The generated clients come from this document. Bind the mixin `go-sdk` for a
 Go client (`out/sdk`) and the mixin `cli-application` for a CLI
 (`out/cli/cmd`), with `mixins: [go-sdk, cli-application]`. See the READMEs of [go-sdk](../registry/components/go-sdk/README.md) and
 [cli-application](../registry/components/cli-application/README.md).
+
+## Limit requests
+
+A service counts the requests of each caller and of each tenant, so that one
+program with a fault, or one busy tenant, cannot take the service from the
+others. `stego init` writes the limits into a new `service.yaml`:
+
+<!-- excerpt -->
+```yaml
+rate_limits:
+  mode: enforce                        # enforce, report or none
+  caller: {rate: 20/s, burst: 200}     # one person or one program
+  tenant: {rate: 200/s, burst: 1000}   # all callers of one tenant together
+```
+
+`burst` requests can come at one time, and then as many as `rate` gives. A
+`rate` is a whole number from 1 to 100,000 for each second, minute or hour,
+such as `20/s`, `60/m` or `10/h`. With no `burst`, the burst is the number of
+the rate. The rate must fill the burst in at most one hour. A service with
+`tenancy: {kind: single}` has no limit of a tenant.
+
+The `mode` is one of these:
+
+| Mode | A request over a limit |
+|---|---|
+| `enforce` | gets the answer 429 |
+| `report` | is served, and counted. This is the mode of a service that states none, and `stego validate` warns of it |
+| `none` | is not counted. Give a `reason` in place of the numbers |
+
+Give a route its own limit where the default does not fit it, such as a route
+that sends mail or calls a model that you pay for. A collection has a limit for
+each operation, and `default` for the operations that it does not name:
+
+<!-- excerpt -->
+```yaml
+  warehouse-orders:
+    entity: Order
+    scope: { warehouse_id: Warehouse }
+    operations: [create, read, list]
+    rate_limits:
+      default: {caller: {rate: 10/s, burst: 50}}   # each operation of the collection
+      create: {caller: {rate: 60/m, burst: 20}}    # this operation
+```
+
+A command and a query have one:
+
+<!-- excerpt -->
+```yaml
+  - name: grant-clerk
+    writes: [Warehouse]
+    resource_type: warehouse
+    permission: manage
+    resource_member: warehouse_id
+    fill: grant-clerk
+    route: POST /warehouses/{warehouse_id}/clerks
+    relationships_written: [warehouse#clerk]
+    rate_limit: {caller: {rate: 100/h, burst: 20}, tenant: {rate: 500/h, burst: 100}}
+```
+
+A route can have no limit, with a reason:
+
+<!-- excerpt -->
+```yaml
+  - name: order-summary
+    reads: [Order]
+    resource_type: order
+    permission: view
+    resource_member: orderId
+    fill: order-summary
+    route: GET /orders/{orderId}/summary
+    rate_limit: {unlimited: true, reason: the displays of a warehouse read it each second}
+```
+
+The nearest limit wins: the
+operation, then the `default` of the collection, then the service. The caller
+and the tenant resolve apart, so a route that states only `caller` still takes
+from the tenant limit of the service. A route with a number of its own has a
+count of its own, and does not take from the limit of the service. So the
+limits of many routes add up, also when each one is low. To lower what one
+caller can send in all, lower the number of the service.
+
+### The answer over a limit
+
+| | HTTP | gRPC |
+|---|---|---|
+| Status | 429 | `RESOURCE_EXHAUSTED` |
+| Code | `rate.caller_limited` or `rate.tenant_limited`, in the problem body | the same, as the message |
+| When to try again | `Retry-After`, in whole seconds | `google.rpc.RetryInfo` |
+
+The service refuses the request before it reads the `Idempotency-Key` and
+before it does any work. So send the same request again, with the same key,
+after that time. The answer says that this request did nothing. It says nothing
+of an earlier request with the same key whose answer was lost.
+
+Each generated client knows the answer:
+
+- The CLI waits for a `Retry-After` of at most 5 seconds and sends the request
+  one more time. Else it ends and says when to try again.
+- The Go SDK gives `RateLimited(status, header, body)`, which tells the answer
+  and the time.
+- The TypeScript SDK gives `SDKError` with `status` 429, `apiCode` and
+  `retryAfter`.
+- The browser backend passes the answer to the browser.
+
+### What the limits count
+
+- A caller is the issuer and the subject of a verified token, never an
+  address. A program that calls with a token of its own is a caller too.
+- Each request after the sign-in check counts one: a request to a path that
+  no route has, and a stream or a request with `Prefer: wait`, however long
+  it lasts. The health routes and the API document do not count, and neither
+  do workers, consumers and the relay.
+- Each pod counts for itself, in memory. With 3 pods, a caller can get up to 3
+  times the number, and a restart begins again. So a limit is no quota for a
+  bill.
+
+While another tenant is active, one tenant also holds at most three quarters of
+the database connections of a pod, in each mode. Its other requests wait in a
+line of its own, at most 5 seconds, and then get 503 with `Retry-After: 1`. A
+tenant that is alone uses all of them. See [the connections of one
+tenant](delivery.md#the-connections-of-one-tenant).
+
+The gRPC server of a pod handles 128 calls and 32 streams at one time. A tenant
+that is alone uses all 128 calls and 28 streams. While another tenant is
+active, one tenant holds at most 96 calls and 24 streams, and more busy tenants
+hold about equal parts. A call of a tenant that holds few waits at most 2
+seconds for a place. Each other call or stream with no place gets
+`RESOURCE_EXHAUSTED` at once.
+
+A stream can stay open for minutes, so the pod keeps 4 streams free for the
+next tenant. `STEGO_GRPC_STREAMS_KEPT` changes the 4, from 0 to 8. With 0, one
+tenant can use all 32, and the next one can wait until a stream ends. An RPC
+process of its own (`grpc-processes`) shares nothing among tenants.
+
+These places are apart from the limits above: with `mode: enforce`, a tenant
+that is alone still gets 429 over its rate.
+
+Both rules protect the tenants from each other. Between the people of one
+tenant, only the limit of the caller protects.
+
+### Turn the limits on in a service that exists
+
+A service that states nothing starts to count when it takes this release, and
+refuses nobody.
+
+1. Look at the counter `request.limited` for a week of normal work, imports
+   and night jobs too. Its fields are the route, the limit (`caller` or
+   `tenant`) and the outcome. The event `request.over_limit` names the tenant
+   and the opaque ID of the caller.
+2. Give a higher number to each caller and tenant that needs it, in
+   `STEGO_RATE_LIMITS` of the deployment.
+3. Write `mode: enforce`. To try it in one environment first, set
+   `STEGO_RATE_LIMITS={"mode":"enforce"}` there.
+
+To change a number of one deployment, or to stop the refusals in an incident,
+see [the rate limits of a deployment](operations.md#change-the-rate-limits-of-a-deployment).
+`stego compat` warns of a change that can refuse a request which the version
+before served.
+
+### What belongs at the edge
+
+The limits stand after the sign-in check, so they do not do the work of the
+load balancer, the gateway or the CDN in front of the service:
+
+- They do not stop a network flood. When packets, connections or TLS
+  handshakes fill the machine, the request never gets to the service.
+- They do not limit by address, and they do not stop a flood of bad tokens.
+  The service refuses a bad token with no database call, so the flood stays
+  cheap, but only the edge sees the true address of the client.
+- They do not limit the guesses of a password. The sign-in provider does.
+- A person with a hundred accounts has a hundred limits.
 
 ## Declare a worker
 
@@ -1771,6 +2000,21 @@ When the field that the reference is held within is optional, the database
 also holds a CHECK: a row that sets the reference and leaves that field empty
 gives 400 `invalid` with the field of the reference.
 
+### A limit on the rows of one parent
+
+`at_most` on a reference states the most rows that can name one row through it
+(ST-DECL-INV127), from 1 to 10,000. For at most 20 photos of one album, the
+reference is `album_id: {relation: album, permission: edit, at_most: 20}`.
+
+A create, and an update that changes the reference, counts the rows under a lock
+of that parent, so requests at the same time cannot pass the limit together
+(ST-SUP-RP10-LC65). The refusal is 409 with the code `reference.full`, the field
+and the limit. Requests for one parent wait for each other; those for another
+parent do not. The count needs an index that starts with the reference, and
+checking warns when there is none. Rows that are there when a release brings or
+lowers the limit stay. A lock is of one database, so SQL that a person writes by
+hand does not follow the limit.
+
 ### A failed statement
 
 When a statement of a command, a worker or a consumer fails and the failure is
@@ -1798,6 +2042,26 @@ runs: the prepared statement of a connection is then stale. The runtime makes
 each connection of the pool prepare its statements again, and runs the
 command once more with no wait. A query answers 500 one time, and the next
 call passes (ST-SUP-RP04-LC11).
+
+### How large a value can be
+
+Two limits hold for a value, and each is 1 MiB (1,048,576 bytes):
+
+- **The body of a request.** A collection write over it is answered 413, and
+  a command 400. JSON makes some values longer: a line break takes 2 bytes,
+  and a control character 6.
+- **The audit record of a change.** It holds each `public` value: the new one
+  two times, in the state and in the patch, and the old one one time. Thus a
+  create can hold about 520,000 bytes of public values, and a replacement of
+  one value by another of the same length about 345,000 bytes. A write over
+  the limit is answered 413 `too_large`, or `InvalidArgument` over gRPC, before
+  the statement of the row. The answer names the limit and the field that takes
+  the most, and no value. The fill does not run again, and the idempotency key
+  can be used again.
+
+The audit record does not hold a `pii` or `secret` value, so only the first
+limit holds for it. Give a field that can be large a `max_length` under these
+limits, so that the caller sees the bound in the OpenAPI contract.
 
 ### A value that breaks a declared constraint
 
@@ -1829,6 +2093,23 @@ unique in the whole tenant. Make it unique under its parent with
 such as `{ name: name, type: string, unique_composite: [team_id, name] }`. Then
 the conflict tells only of the rows under the parent of the write. A get query of a key that is not a UUID is a missing
 row: 404, or `NotFound` over gRPC, with no statement.
+
+### A delete of a row in use
+
+A row that another row refers to cannot be deleted. The foreign key of the
+table refuses the delete, also when another request adds the other row at the
+same moment. The answer is 409 with the problem code `reference.in_use`, from
+a collection and from a command, or `FailedPrecondition` over gRPC. Nothing
+changes, and the fill does not run again. The same request works when the
+other rows are gone.
+
+The answer does not say which rows refer to the row, because the caller may not
+be allowed to see them. It does tell a caller who may delete the row that
+something refers to it.
+
+The browser client gives the error `apiCode: "reference.in_use"`. The Go SDK
+gives `ReferenceInUse(status, body)`. The CLI prints the last part of the
+problem type, `reference-in-use`, when the service sets `error_type_base`.
 
 ### A declared invariant
 
@@ -1874,7 +2155,9 @@ new index or trigger on a table of the base. For a `unique` invariant that
 step is the unique change of the invariant, from postgres-adapter 6.42.0
 (see [The unique change of a declared invariant](schema-changes.md#the-unique-change-of-a-declared-invariant)):
 the changes of its entity before that change's first step are then no
-refusal.
+refusal. A release of rest-crud 3.306.0 to 3.362.0 left a declared invariant
+out of the database with no message: see [An invariant that an earlier release
+left out](schema-changes.md#an-invariant-that-an-earlier-release-left-out).
 
 ### Outage answers
 
