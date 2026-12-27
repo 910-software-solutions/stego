@@ -18,6 +18,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
+	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/generator/spicedbauthz"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
@@ -162,9 +163,59 @@ type runtimeWiringData struct {
 	// Duplicates are the IDs of the unique changes of a declared invariant whose last step is expand: the migration
 	// job runs the backfill of each, which counts the duplicate groups of its key (ST-SUP-RC01-OC35).
 	Duplicates []string
+	// Trees are the entities with a tree that a collection, a command or a worker writes, in the order of the
+	// declaration, whose rows below a deleted row the outbox worker deletes (ST-SUP-RP10-LC67); TreeImports are the
+	// packages of their values, by the name that the wiring gives each; and TreeAttempts tells that a field of one of
+	// them counts wrong checks.
+	Trees        []wiredTree
+	TreeImports  []wiredImport
+	TreeAttempts bool
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
+}
+
+// wiredTree is one tree entity in the runtime wiring: its name, the Go expression of its generated declaration, a
+// *command.Entity, and its table.
+type wiredTree struct{ Entity, Value, Table string }
+
+// wiredImport is one package that the runtime wiring imports under a name of its own.
+type wiredImport struct{ Name, Path string }
+
+// trees sets the data of the tree entities of the declaration. The value of an entity comes from the first package that
+// declares it to be written: the data package of the collections, else the package of the commands, else that of the
+// workers. A tree that none of them writes has no value, and no row of it can be deleted.
+func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(component string, sub ...string) string) {
+	sources := []struct {
+		wiredImport
+		writes func(entity string) bool
+	}{
+		{wiredImport{"collectionentities", pkg(restAPIComponent, "data")}, func(entity string) bool {
+			return d.API != "" && slices.ContainsFunc(svc.Collections, func(c types.Collection) bool { return c.Entity == entity })
+		}},
+		{wiredImport{"commandentities", pkg(commandComponent)}, func(entity string) bool {
+			return slices.ContainsFunc(svc.Commands, func(c types.Command) bool { return slices.Contains(c.Writes, entity) })
+		}},
+		{wiredImport{"workerentities", pkg(workerComponent)}, func(entity string) bool {
+			return slices.ContainsFunc(svc.Workers, func(w types.Worker) bool { return slices.Contains(w.Writes, entity) })
+		}},
+	}
+	for _, e := range svc.Entities {
+		if e.Tree == nil {
+			continue
+		}
+		for _, source := range sources {
+			if source.Path == "" || !source.writes(e.Name) {
+				continue
+			}
+			if !slices.Contains(d.TreeImports, source.wiredImport) {
+				d.TreeImports = append(d.TreeImports, source.wiredImport)
+			}
+			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
+			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
+			break
+		}
+	}
 }
 
 // runtimeWiring gives the runtime wiring package of a service on the runtime data path and its wiring of main.go
@@ -249,6 +300,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 			return nil, ComponentWiring{}, fmt.Errorf("the declared subscriptions need the components %s and %s, which generate their inboxes and their consuming workers", kafkaConsumerComponent, workerComponent)
 		}
 	}
+	data.trees(svc, pkg)
 	if data.ProblemCode == "" {
 		return nil, ComponentWiring{}, fmt.Errorf("the service name %q gives no problem code prefix", svc.Name)
 	}
