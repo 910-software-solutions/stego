@@ -1473,7 +1473,7 @@ func TestTreeRemoval(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC67-T11 A step deletes no more rows after half of the time to its deadline, at least one row, and stages the rest", func(t *testing.T) {
 		e := newTreeEnv(t, nil)
 		e.seed("r")
-		e.exec(`INSERT INTO tree_nodes (tenant_id, id, space_id, parent_id, name) SELECT 't1', 'c' || i, 's1', 'r', 'c' || i FROM generate_series(1, 30) i`)
+		e.exec(`INSERT INTO tree_nodes (tenant_id, id, space_id, parent_id, name) SELECT 't1', 'c' || i, 's1', 'r', 'c' || i FROM generate_series(1, 60) i`)
 		if err := e.do(e.remove("r")); err != nil {
 			t.Fatal(err)
 		}
@@ -1485,8 +1485,9 @@ func TestTreeRemoval(t *testing.T) {
 		if err := e.step(ctx, e.removal()); err != nil {
 			t.Fatal(err)
 		}
-		if left := e.count(`SELECT count(*) FROM tree_nodes`); left < 11 || left > 30 {
-			t.Fatalf("%d rows are left, want a part of 31", left)
+		if left := e.count(`SELECT count(*) FROM tree_nodes`); left < 11 || left > 60 {
+			// Each row reads the clock once or more, and half of the time is 50 reads.
+			t.Fatalf("%d rows are left, want a part of 61", left)
 		}
 		// With no time at all, one row for each message.
 		before := e.count(`SELECT count(*) FROM tree_nodes`)

@@ -1908,7 +1908,7 @@ The destination decides which resolutions it accepts (ST-SUP-RP01-LC13):
 
 - An idempotent destination refuses `acted` with 409. To send such a message
   again is safe, and `acted` would lose what the delivery writes. These
-  destinations are idempotent: `authz`, the audit sink, the change events, a
+  destinations are idempotent: `authz`, `authz.cleanup`, the audit sink, the change events, a
   subscription that a worker consumes, and each destination of an effect whose
   component declares it with `idempotent: true` in its setting
   `destinations`. For them, correct the cause and send the message again with
@@ -1951,6 +1951,21 @@ relationship writes and deletes of SpiceDB. When you discard a message that
 removes an access, SpiceDB keeps that access: the revocation is never
 applied. Send the message again with `not_acted`. The destination `authz` is
 idempotent, so it refuses `acted`.
+
+The destination `authz.cleanup` removes the relationships of rows that a call
+deleted in a large number: with `DeleteAll` or `DeleteSome`, or below a deleted
+row of a [tree](trees.md). It has a claim slot of its own, so a large delete
+holds back no new row and no revocation. STEGO uses it only when the schema
+proves that these relationships give nobody a permission on a row that is left.
+For a type such as a team, whose members have a role on a project, the
+relationships go through `authz`, before each later write of the same row. So
+the end of somebody's access never waits for a clean-up.
+
+**Note:** The deleted rows are gone for each caller of the service at the commit.
+SpiceDB still holds their relationships until the clean-up is done, for some
+seconds, or for minutes after a delete of tens of thousands of rows. If another
+service asks SpiceDB itself about such a row, it gets the old answer until then.
+Let that service read the row from this service first.
 
 ### Take the change events of another service
 

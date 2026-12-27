@@ -439,6 +439,20 @@ func (s *SpiceDB) Delete(ctx context.Context, filters []Filter, preconditions []
 	return tokenOf(response.GetDeletedAt())
 }
 
+// DeleteResource deletes every relationship of one resource, whatever its relation and its subject (ST-SUP-RP06-LC29).
+// It refuses a resource with no type or with an ID that names no tenant and no key, so it never deletes the
+// relationships of another one.
+func (s *SpiceDB) DeleteResource(ctx context.Context, resource Resource) error {
+	if err := resource.qualified(); err != nil {
+		return Refused(err)
+	}
+	if _, err := s.permissions.DeleteRelationships(ctx, &v1.DeleteRelationshipsRequest{
+		RelationshipFilter: spiceFilter(Filter{ResourceType: resource.Type, ResourceID: resource.ID})}); err != nil {
+		return spiceError("delete the relationships", err)
+	}
+	return nil
+}
+
 // DeletePrefix deletes at most limit relationships of resourceType whose resource ID starts with prefix, with partial
 // deletions allowed, and tells how many it deleted and whether some may remain (ST-SUP-RC27-OC15). It refuses an
 // empty type, prefix or limit, so it never deletes the relationships of a whole type.

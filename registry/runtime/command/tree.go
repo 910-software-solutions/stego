@@ -619,7 +619,11 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	if s.az, err = rt.cfg.Authz.Bind(tx, d.Tenant, system, entity.relations()); err != nil {
 		return outbox.TransientRefusal(internalf("the authorization handle was not bound"))
 	}
+	s.tuples, s.removed = &[]authz.TupleWrite{}, map[string][]string{}
 	left, err := entity.removeStep(ctx, s, removal.Root)
+	if err == nil {
+		err = s.writeTuples(ctx)
+	}
 	if err == nil && left {
 		err = s.stageRemoval(removal, d.Principal, d.Origin)
 	}

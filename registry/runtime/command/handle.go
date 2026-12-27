@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"log/slog"
 	"slices"
 	"strings"
@@ -310,6 +311,11 @@ type EntitySpec[T any] struct {
 	// service's schema: a delete of a row clears each of them on the row's resource, whatever wrote the tuple
 	// (ST-SUP-Q118). The handle is bound with them, but a fill relates only its own relations.
 	Relations []string
+	// Cleanup is true when the schema proves that a relationship of a deleted row gives nobody a permission on a row
+	// that is left: no resource names a row of the entity but by a reference, which holds the row. The relationships of
+	// the rows of a DeleteAll and of a removal then go through authz.CleanupDestination, behind no grant and before
+	// none (ST-SUP-RP06-LC29).
+	Cleanup bool
 	// Sealed is true when the entity has a readable secret field, which Values gives as SealAt and Scan reads into
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
@@ -573,11 +579,12 @@ func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.
 	return nil
 }
 
-// writeTuples enqueues the kept tuple writes of a call over many rows in one step, and ends the keeping.
+// writeTuples enqueues the kept tuple writes of a call over many rows in one step, with the clean-up of the rows that
+// it removed, and ends the keeping.
 func (s *state) writeTuples(ctx context.Context) error {
-	writes := *s.tuples
-	s.tuples = nil
-	if len(writes) == 0 {
+	writes, removed := *s.tuples, s.removed
+	s.tuples, s.removed = nil, nil
+	if len(writes) == 0 && len(removed) == 0 {
 		return nil
 	}
 	if err := s.setLockTimeout(ctx); err != nil {
@@ -585,6 +592,11 @@ func (s *state) writeTuples(ctx context.Context) error {
 	}
 	if _, err := s.az.WriteAll(ctx, writes); err != nil {
 		return s.afterWrite(ctx, "relate", err)
+	}
+	for _, resourceType := range slices.Sorted(maps.Keys(removed)) {
+		if err := s.az.RemoveRows(ctx, resourceType, removed[resourceType]); err != nil {
+			return s.afterWrite(ctx, "clean up", err)
+		}
 	}
 	return nil
 }
@@ -615,12 +627,36 @@ func (r *Repository[T]) unrelateAll(ctx context.Context, id string) error {
 	if len(relations) == 0 {
 		return nil
 	}
+	if s.removed != nil && e.spec.Cleanup {
+		s.removed[e.spec.ResourceType] = append(s.removed[e.spec.ResourceType], id)
+		return nil
+	}
 	resource, err := authz.NewResource(s.tenant, e.spec.ResourceType, id)
 	if err != nil {
 		return s.breakWith(internalf("the row of %s has a key that is not a resource key", e.spec.Name))
 	}
 	for _, relation := range relations {
 		if err := s.writeTuple(ctx, authz.OperationDeleteRelation, authz.Tuple{Resource: resource, Relation: relation}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearRemoved deletes, before a new row is related, the relationships of a removed row whose ID the new row ids takes
+// and which wait for the clean-up of the relay (ST-SUP-RP06-LC29): through the destination of the grants, so the deletes
+// land before the grants of the new row. A CreateAll asks once for all of its rows, at its end.
+func (r *Repository[T]) clearRemoved(ctx context.Context, ids ...string) error {
+	s, e := r.st, r.entity
+	if !e.spec.Cleanup || s.tuples != nil {
+		return nil
+	}
+	removed, err := s.az.Removed(ctx, e.spec.ResourceType, ids)
+	if err != nil {
+		return s.afterWrite(ctx, "clean up", err)
+	}
+	for _, id := range removed {
+		if err := r.unrelateAll(ctx, id); err != nil {
 			return err
 		}
 	}
@@ -1981,6 +2017,9 @@ type state struct {
 	// tuples, when it is not nil, collects the tuple writes of a CreateAll or a DeleteAll, which writes them in one
 	// step at its end.
 	tuples *[]authz.TupleWrite
+	// removed, when it is not nil, collects by resource type the IDs of the rows with EntitySpec.Cleanup that a DeleteAll
+	// or a removal deleted, whose relationships writeTuples hands to the clean-up of the relay (ST-SUP-RP06-LC29).
+	removed map[string][]string
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
@@ -3043,6 +3082,9 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	written, meta, err := st.scan(s.opening(row))
 	if err != nil {
 		return nil, nil, r.failWrite(ctx, "create "+e.spec.Name, scanFailed(err))
+	}
+	if err := r.clearRemoved(ctx, meta.ID); err != nil {
+		return nil, nil, err
 	}
 	if len(rows) > 0 {
 		if err := r.relate(ctx, meta.ID, refs, nil); err != nil {

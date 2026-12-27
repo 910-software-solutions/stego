@@ -40,7 +40,7 @@ type Destination struct {
 
 // reservedDestinations are the destinations that only the authorization handle, the audit runtime and the delete of a
 // row of a tree write to (ST-SUP-RP10-LC07, ST-SUP-RP10-LC67).
-var reservedDestinations = map[string]bool{authz.DestinationName: true, audit.SinkDestination: true, TreeRemovalDestination: true}
+var reservedDestinations = map[string]bool{authz.DestinationName: true, authz.CleanupDestination: true, audit.SinkDestination: true, TreeRemovalDestination: true}
 
 // checkDestinations checks the declared destinations of a command or a worker and maps them by name.
 func checkDestinations(owner string, destinations []Destination) (map[string]Destination, error) {

@@ -147,6 +147,15 @@ func TestTreeEntity(t *testing.T) {
 			t.Errorf("the list of an entity with no tree is %q and %v", plain.Read, err)
 		}
 	})
+	t.Run("ST-SUP-RP06-LC29-T10 The entity whose removed rows leave no permission behind says so, and one whose rows give others a permission does not", func(t *testing.T) {
+		for want, schema := range map[int]string{2: treeSchema, 1: strings.Replace(treeSchema, "relation editor: user", "relation editor: user | space#owner", 1)} {
+			ctx := treeContext()
+			ctx.Inputs = map[string][]byte{"authz/schema.zed": []byte(schema)}
+			if n := strings.Count(line(treeFile(t, ctx, []string{"Node", "Space"}, nil)), " Cleanup: true, "); n != want {
+				t.Errorf("%d entities have the clean-up, want %d", n, want)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP10-LC66-T21 A tree is removable only when the schema proves the delete of the rows below a row and no other reference holds them, and a view of it only walks up", func(t *testing.T) {
 		for what, c := range map[string]struct {
 			change func(*gen.Context)

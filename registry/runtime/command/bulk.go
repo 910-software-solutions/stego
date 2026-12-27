@@ -47,6 +47,16 @@ func (r *Repository[T]) CreateAll(ctx context.Context, values []T, parents ...Re
 		}
 		stored = append(stored, added...)
 	}
+	kept := s.tuples
+	s.tuples = nil
+	ids := make([]string, len(out))
+	for i, row := range out {
+		ids[i] = row.ID()
+	}
+	if err := r.clearRemoved(ctx, ids...); err != nil {
+		return nil, err
+	}
+	s.tuples = kept
 	if err := s.writeTuples(ctx); err != nil {
 		return nil, err
 	}
@@ -161,8 +171,8 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	if err := r.deleteFiles(ctx, values...); err != nil {
 		return 0, false, err
 	}
-	s.tuples = &[]authz.TupleWrite{}
-	defer func() { s.tuples = nil }()
+	s.tuples, s.removed = &[]authz.TupleWrite{}, map[string][]string{}
+	defer func() { s.tuples, s.removed = nil, nil }()
 	for _, row := range rows {
 		if err := r.deleted(ctx, row.value, row.meta); err != nil {
 			return 0, false, err

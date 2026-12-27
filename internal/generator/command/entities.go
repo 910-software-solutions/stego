@@ -145,6 +145,8 @@ type entity struct {
 	// removable is true for an entity with a tree whose schema proves that a delete of a row may delete the rows below
 	// it (ST-DECL-INV118).
 	removable bool
+	// cleanup is true when the removed rows of the entity leave no permission behind (EntitySpec.Cleanup).
+	cleanup bool
 	// witnessFields is true in a service that declares creates_with_children: each reference gives its field and
 	// whether it is required, which the runtime checks the witnesses of a bind against (ST-SUP-RP10-LC59).
 	witnessFields bool
@@ -226,6 +228,8 @@ type Relations struct {
 	entities []types.Entity
 	// removable holds the names of the entities with a tree in which a delete of a row deletes the rows below it.
 	removable map[string]bool
+	// cleanup holds the names of the entities whose removed rows leave no permission behind (EntitySpec.Cleanup).
+	cleanup map[string]bool
 }
 
 // Of gives the names of the relations that the schema declares on the resource type.
@@ -258,9 +262,15 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	if err != nil {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
-	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities}
+	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities, Slots: ctx.SlotBindings}
 	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities}
 	for _, e := range ctx.Entities {
+		if authzschema.NothingBehind(service, schema, e) {
+			if relations.cleanup == nil {
+				relations.cleanup = map[string]bool{}
+			}
+			relations.cleanup[e.Name] = true
+		}
 		if e.Tree != nil {
 			if relations.removable == nil {
 				relations.removable = map[string]bool{}
@@ -342,7 +352,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children, removable: relations.removable[e.Name], invariants: relations.invariants, entities: relations.entities}
+		witnessFields: relations.children, removable: relations.removable[e.Name], cleanup: relations.cleanup[e.Name], invariants: relations.invariants, entities: relations.entities}
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
@@ -1349,6 +1359,9 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 			quoted[i] = fmt.Sprintf("%q", name)
 		}
 		w.f("\tRelations: []string{%s},\n", strings.Join(quoted, ", "))
+		if e.cleanup {
+			w.f("\tCleanup: true,\n")
+		}
 	}
 	if e.tenant {
 		// The runtime relates each new row to its tenant (ST-SUP-RP10-LC05, ST-SUP-Q132).

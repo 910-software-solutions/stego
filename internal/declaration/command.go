@@ -72,12 +72,15 @@ func validateCommandFill(commands []types.Command, facts Facts) []ValidationErro
 const (
 	treeRemovalDestination = "command.tree-removals"
 	treeRemovalWorker      = "tree-removal"
+	// cleanupDestination is the outbox destination of the relationships of removed rows (CleanupDestination of
+	// registry/runtime/authz).
+	cleanupDestination = "authz.cleanup"
 )
 
 // reservedDestinations are the outbox destinations that no effect may name: a relationship tuple goes only through
 // the authorization handle, an audit row only through the audit runtime, and the removal of the rows below a row of a
 // tree only through the delete of the row.
-var reservedDestinations = map[string]bool{"authz": true, "audit": true, treeRemovalDestination: true}
+var reservedDestinations = map[string]bool{"authz": true, "audit": true, treeRemovalDestination: true, cleanupDestination: true}
 
 // validateCommandEffects checks each effect of each command (ST-DECL-INV42): its destination is one that an active
 // component declares or that a worker of the declaration consumes, it is not authz or audit, and its effect name is
