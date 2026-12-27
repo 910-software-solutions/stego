@@ -544,7 +544,7 @@ name: documents
 archetype: rest-crud
 language: go
 base_path: /api/v1
-tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 overrides:
@@ -569,6 +569,7 @@ definition service_account {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }

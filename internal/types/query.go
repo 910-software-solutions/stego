@@ -30,4 +30,6 @@ type Query struct {
 	// CreatesWithChildren is read only so that checking can refuse it: a query writes no row, so it may not declare
 	// it (ST-DECL-INV108).
 	CreatesWithChildren bool `yaml:"creates_with_children,omitempty"`
+	// RateLimit is the limit of the route of the query, or nil when it takes from the service budget (ST-DECL-EN30).
+	RateLimit *RouteLimit `yaml:"rate_limit,omitempty"`
 }

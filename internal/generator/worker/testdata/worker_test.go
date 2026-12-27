@@ -39,6 +39,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -746,10 +747,10 @@ func person(t *testing.T, subject string) authz.Principal {
 	token := authntest.Mint(t, authntest.Header("k1"), authntest.Claims(issuer, audience, subject, time.Now()), key)
 	keys, err := authn.ParseKeys(authntest.Document(key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
 	principal, err := authz.Person("user", id)
 	must(t, err)

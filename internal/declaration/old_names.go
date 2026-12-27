@@ -19,6 +19,31 @@ func validateOldNames(service *types.ServiceDeclaration) []ValidationError {
 	version, _ := gen.MajorVersion(service.BasePath)
 	// One name stands for one field in all the versions that the service serves together.
 	earliest := gen.EarliestVersion(service.BasePath, service.EarlierVersions)
+	kinds := map[string]string{}
+	for ei, e := range service.Entities {
+		if e.DroppedBy != "" {
+			continue
+		}
+		refuse := func(path, found, format string, args ...any) {
+			faults = append(faults, ValidationError{Category: "entity", Rule: "old-name", Path: entityPath(ei) + path, Found: found, Message: fmt.Sprintf(format, args...)})
+		}
+		for oi, old := range e.OldNames {
+			path := fmt.Sprintf(".old_names[%d]", oi)
+			if !types.EntityNameForm.MatchString(old.Name) {
+				refuse(path+".name", old.Name, "the old name %q of the entity %s does not match %s", old.Name, e.WrittenName(), types.EntityNameForm)
+			}
+			if old.LastVersion < 1 || old.LastVersion > version {
+				refuse(path+".last_version", fmt.Sprint(old.LastVersion), "the old name %s of the entity %s has the last version %d; it is the last major version of the API that serves the name, from 1 to %d, the version of the base path", old.Name, e.WrittenName(), old.LastVersion, version)
+			}
+		}
+		for _, member := range gen.EntityMembers(e, earliest) {
+			if other, taken := kinds[member.Name]; taken && member.Old || taken && other != e.WrittenName() {
+				refuse(".old_names", member.Name, "the API would show %s for the entity %s and for the entity %s; a name of the API stands for one entity", member.Name, other, e.WrittenName())
+				continue
+			}
+			kinds[member.Name] = e.WrittenName()
+		}
+	}
 	for ei, e := range service.Entities {
 		shown := map[string]string{}
 		renamed := false

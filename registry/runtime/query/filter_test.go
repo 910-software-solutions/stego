@@ -366,6 +366,274 @@ func TestSmallListSearch(t *testing.T) {
 	})
 }
 
+func TestSmallListOnce(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC20-T15 A list with no order of an entity of small expected cardinality gives each row once in the order of the key, also with a filter over the text of its cursor", func(t *testing.T) {
+		spice := startSpiceDB(t)
+		e := newEnv(t)
+		user, folder := authz.Subject{Type: "user", ID: "u-7"}, authz.Resource{Type: "folder", ID: "f-1"}
+		tuples := []authz.Tuple{{Resource: folder, Relation: "viewer", Subject: user}}
+		var all, even []string
+		for i := range 12 {
+			id := fmt.Sprintf("o-%02d", i)
+			e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) VALUES ('t1', $1, $2)", id, i%2)
+			if i%4 == 3 {
+				continue // This order is hidden.
+			}
+			// The principal reaches each order itself, and some through the folder too, so the search gives those twice.
+			tuples = append(tuples, authz.Tuple{Resource: resourceIn(t, "t1", "order", id), Relation: "viewer", Subject: user})
+			if i%3 != 1 {
+				tuples = append(tuples, authz.Tuple{Resource: resourceIn(t, "t1", "order", id), Relation: "folder", Subject: authz.Subject{Type: "folder", ID: "f-1"}})
+			}
+			all = append(all, id)
+			if i%2 == 0 {
+				even = append(even, id)
+			}
+		}
+		if _, err := spice.provider.Touch(context.Background(), tuples, nil); err != nil {
+			t.Fatal(err)
+		}
+		found, err := spice.provider.Search(context.Background(), authz.SearchRequest{Subject: user, Action: authz.Action{Name: "view"}, ResourceType: "order",
+			Consistency: authz.Fresh(), Page: authz.Page{Limit: 100}})
+		if err != nil || len(found.Resources) <= len(all) {
+			t.Fatalf("the search gives %d results for %d orders (%v), so the case proves nothing", len(found.Resources), len(all), err)
+		}
+		rt := e.servedRuntime(t, spice.provider)
+		searched := orderEntity(t, true)
+		q := mustListQuery(t, "list-searched-orders", searched, "view")
+		tn, p := mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")
+		for _, c := range []struct {
+			name  string
+			where []Equal
+			want  []string
+		}{
+			{"no filter", nil, all},
+			{"a filter", []Equal{{Field: "total", Value: int64(0)}}, even},
+		} {
+			for _, limits := range [][]int{{1}, {2}, {3}, {100}, {4, 1, 2}} {
+				var got []string
+				text := ""
+				for n := 0; n == 0 || text != ""; n++ {
+					if n > 20 {
+						t.Fatalf("%s, limits %v: the list does not end", c.name, limits)
+					}
+					after, err := rt.ParseCursor(q, tn, p, text)
+					if err != nil {
+						t.Fatal(err)
+					}
+					limit := limits[min(n, len(limits)-1)]
+					page, err := Run(context.Background(), rt, q, bound(t, "t1", "user:u-7", q.Name()), struct{}{},
+						func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (ListResult[Order], error) {
+							repo, err := Repo(h, searched)
+							if err != nil {
+								return ListResult[Order]{}, err
+							}
+							return repo.List(ctx, ListRequest{Limit: limit, After: after, Where: c.where})
+						})
+					if err != nil {
+						t.Fatalf("%s, limits %v: page %d: %v", c.name, limits, n+1, err)
+					}
+					for _, item := range page.Items {
+						got = append(got, item.ID())
+					}
+					if text = ""; page.More {
+						if len(page.Items) != limit {
+							t.Errorf("%s, limits %v: page %d holds %d orders before the end, want %d", c.name, limits, n+1, len(page.Items), limit)
+						}
+						if text, err = rt.CursorText(q, tn, p, page.Next); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if !slices.Equal(got, c.want) {
+					t.Errorf("%s, limits %v: the pages give %v, want %v", c.name, limits, got, c.want)
+				}
+			}
+		}
+	})
+	t.Run("ST-SUP-RP11-LC20-T16 The bound of the searched keys counts each key once, and holds for a list with no order too", func(t *testing.T) {
+		e := newEnv(t)
+		keys := MaxSearchKeys
+		// The search gives each key two times, one time in each half.
+		port := &fakeDecision{decide: func(authz.EvaluationRequest) bool { return true }, search: func(r authz.SearchRequest) authz.SearchResult {
+			from := 0
+			if cursor, _, ok := r.Page.Token.CursorFor("fake"); ok {
+				fmt.Sscan(cursor, &from)
+			}
+			to := min(from+r.Page.Limit, 2*keys)
+			var result authz.SearchResult
+			for i := from; i < to; i++ {
+				result.Resources = append(result.Resources, resourceIn(t, "t1", "order", fmt.Sprintf("k-%05d", i%keys)))
+			}
+			if to < 2*keys {
+				result.Next = authz.NewPageToken("fake", fmt.Sprint(to), authz.Fresh())
+			}
+			return result
+		}}
+		rt := e.servedRuntime(t, port)
+		searched := orderEntity(t, true)
+		q := mustListQuery(t, "list-searched-orders", searched, "view")
+		for _, order := range [][]OrderBy{nil, {{Field: "total"}}} {
+			for _, c := range []struct {
+				keys    int
+				refused bool
+			}{{MaxSearchKeys, false}, {MaxSearchKeys + 1, true}} {
+				keys = c.keys
+				_, err := Run(context.Background(), rt, q, bound(t, "t1", "user:u-7", q.Name()), struct{}{},
+					func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (ListResult[Order], error) {
+						repo, err := Repo(h, searched)
+						if err != nil {
+							return ListResult[Order]{}, err
+						}
+						return repo.List(ctx, ListRequest{Order: order})
+					})
+				if errors.Is(err, ErrTooManyKeys) != c.refused || (err != nil && !c.refused) {
+					t.Errorf("a list in the order %v with %d keys, each given twice, gave %v; want it refused: %t", order, c.keys, err, c.refused)
+				}
+			}
+		}
+	})
+}
+
+func TestSmallListForeign(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC20-T17 A list whose search mostly gives rows of other tenants pages the table, and may change between the two ways at each page", func(t *testing.T) {
+		e := newEnv(t)
+		var visible []string
+		total := map[string]int{}
+		for i := range 30 {
+			id := fmt.Sprintf("o-%02d", i)
+			e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) VALUES ('t1', $1, $2)", id, i%2)
+			if total[id] = i % 2; i%3 == 1 {
+				visible = append(visible, id)
+			}
+		}
+		allowed := map[string]bool{}
+		for _, id := range visible {
+			allowed[resourceIn(t, "t1", "order", id).ID] = true
+		}
+		// The search gives some visible orders, then foreign results of another tenant, then the other visible orders.
+		before, foreign := 0, 0
+		port := &fakeDecision{decide: func(r authz.EvaluationRequest) bool { return allowed[r.Resource.ID] }, search: func(r authz.SearchRequest) authz.SearchResult {
+			from := 0
+			if cursor, _, ok := r.Page.Token.CursorFor("fake"); ok {
+				fmt.Sscan(cursor, &from)
+			}
+			to := min(from+r.Page.Limit, len(visible)+foreign)
+			var result authz.SearchResult
+			for i := from; i < to; i++ {
+				switch {
+				case i < before:
+					result.Resources = append(result.Resources, resourceIn(t, "t1", "order", visible[i]))
+				case i < before+foreign:
+					result.Resources = append(result.Resources, resourceIn(t, "t2", "order", fmt.Sprintf("f-%05d", i)))
+				default:
+					result.Resources = append(result.Resources, resourceIn(t, "t1", "order", visible[i-foreign]))
+				}
+			}
+			if to < len(visible)+foreign {
+				result.Next = authz.NewPageToken("fake", fmt.Sprint(to), authz.Fresh())
+			}
+			return result
+		}}
+		reader := sdkmetric.NewManualReader()
+		az, err := authz.New(authz.Config{Provider: port, DB: e.db, Schema: "authz", Outbox: e.queue})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, err := New(Config{DB: e.db, AuditDB: e.auditDB, Audit: e.writer, AuditSettings: audit.Settings{Level: audit.LevelChange},
+			Authz: az, Service: "shop", Meter: sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		searched := orderEntity(t, true)
+		q := mustListQuery(t, "list-searched-orders", searched, "view")
+		abandoned := func() (count int64) {
+			var data metricdata.ResourceMetrics
+			if err := reader.Collect(context.Background(), &data); err != nil {
+				t.Fatal(err)
+			}
+			for _, scope := range data.ScopeMetrics {
+				for _, m := range scope.Metrics {
+					if sum, ok := m.Data.(metricdata.Sum[int64]); ok && m.Name == "query.list.search_abandoned" {
+						for _, point := range sum.DataPoints {
+							count += point.Value
+							if entity, _ := point.Attributes.Value("entity"); point.Attributes.Len() != 1 || entity.AsString() != "order" {
+								t.Errorf("a data point has the attributes %v, want the entity order only", point.Attributes.ToSlice())
+							}
+						}
+					}
+				}
+			}
+			return count
+		}
+		for _, c := range []struct {
+			name string
+			// before is the number of visible orders before the foreign results, and foreign their number at each page
+			// of the list in turn.
+			before  int
+			foreign []int
+		}{
+			{"below the bound", 5, []int{MaxForeignResults - 1}},
+			{"no own row before the bound", 0, []int{MaxForeignResults}},
+			{"some own rows before the bound", 5, []int{MaxForeignResults + MaxLimit}},
+			{"far over the bound", 5, []int{6 * MaxForeignResults}},
+			{"a change to the table and back", 5, []int{0, MaxForeignResults + MaxLimit}},
+			{"a change to the search and back", 5, []int{MaxForeignResults + MaxLimit, 0}},
+		} {
+			before = c.before
+			for _, order := range [][]OrderBy{nil, {{Field: "total", Descending: true}}} {
+				for _, where := range [][]Equal{nil, {{Field: "total", Value: int64(1)}}} {
+					for _, limit := range []int{3, 100} {
+						name := fmt.Sprintf("%s, order %v, filter %v, limit %d", c.name, order, where, limit)
+						var want, got []string
+						for _, id := range visible {
+							if where == nil || total[id] == 1 {
+								want = append(want, id)
+							}
+						}
+						if order != nil {
+							slices.SortStableFunc(want, func(a, b string) int { return total[b] - total[a] })
+						}
+						counted, over := abandoned(), int64(0)
+						var after Cursor
+						for n := 0; ; n++ {
+							if n > 20 {
+								t.Fatalf("%s: the list does not end", name)
+							}
+							if foreign = c.foreign[n%len(c.foreign)]; foreign >= MaxForeignResults {
+								over++
+							}
+							page, err := Run(context.Background(), rt, q, bound(t, "t1", "user:u-7", q.Name()), struct{}{},
+								func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (ListResult[Order], error) {
+									repo, err := Repo(h, searched)
+									if err != nil {
+										return ListResult[Order]{}, err
+									}
+									return repo.List(ctx, ListRequest{Limit: limit, After: after, Order: order, Where: where})
+								})
+							if err != nil {
+								t.Fatalf("%s: page %d: %v", name, n+1, err)
+							}
+							for _, item := range page.Items {
+								got = append(got, item.ID())
+							}
+							if !page.More {
+								break
+							}
+							after = page.Next
+						}
+						if !slices.Equal(got, want) {
+							t.Errorf("%s: the pages hold %v, want %v", name, got, want)
+						}
+						if n := abandoned() - counted; n != over {
+							t.Errorf("%s: the metric counts %d lists, want %d", name, n, over)
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestSmallListOrder(t *testing.T) {
 	t.Run("ST-SUP-RP11-LC20-T06 An ordered list of an entity of small expected cardinality reads only the searched keys, and more keys than the bound fail closed", func(t *testing.T) {
 		e := newEnv(t)
@@ -901,7 +1169,7 @@ func TestSmallListOrderWork(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP11-LC20-T09 The work of a filtered list of an entity of small expected cardinality in the order of the key does not depend on whether hidden rows match its filter", func(t *testing.T) {
-		// A full search page of 1000 keys with the filter total = 77, which reads the search page (searchPage).
+		// A full page of 1000 keys with the filter total = 77, which takes the keys of the search and reads their rows in the order of the key.
 		load(t, page...)
 		request := ListRequest{Limit: 1000, Where: []Equal{{Field: "total", Value: int64(77)}}}
 		matchIDs, match := listBuffers(t, "t5", request)

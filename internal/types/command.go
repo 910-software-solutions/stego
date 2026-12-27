@@ -61,6 +61,11 @@ type Command struct {
 	// caller's own earlier writes in its tenant, so it sees each row that the caller wrote before the relay wrote its
 	// relationships (ST-DECL-EN18, decision ST-SUP-Q256 (a)). False when it is not given.
 	WaitsForOwnWrites bool `yaml:"waits_for_own_writes,omitempty"`
+	// Files states that the command takes files with its request, as multipart/form-data (ST-DECL-EN18,
+	// ST-SUP-RC20-OC66). Nil is a command with a JSON request.
+	Files *CommandFiles `yaml:"files,omitempty"`
+	// RateLimit is the limit of the route of the command, or nil when it takes from the service budget (ST-DECL-EN30).
+	RateLimit *RouteLimit `yaml:"rate_limit,omitempty"`
 }
 
 // Effect is one effect that a command or a worker may stage: the outbox destination and the effect name, which is

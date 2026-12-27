@@ -426,6 +426,9 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 				f.To = r.entity(at+".to", f.To)
 			}
 			f.UniqueComposite = fields(at+".unique_composite", name, f.UniqueComposite)
+			if f.NameFrom != "" {
+				f.NameFrom = r.field(at+".name_from", name, f.NameFrom)
+			}
 		}
 		e.GenerationFields = fields(path+".generation_fields", name, e.GenerationFields)
 		if e.Observations != nil {
@@ -469,6 +472,9 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 		c := &sd.Collections[i]
 		path, entity := "collections."+c.Name, c.Entity
 		c.Entity = r.entity(path+".entity", entity)
+		if c.Entity != entity {
+			c.EntityLabel = entity
+		}
 		c.Scope = byField(r, path+".scope", entity, c.Scope)
 		for field, parent := range c.Scope {
 			c.Scope[field] = r.entity(path+".scope", parent)

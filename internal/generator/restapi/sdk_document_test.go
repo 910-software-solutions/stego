@@ -76,4 +76,24 @@ func TestSDKsOfTheServiceDocument(t *testing.T) {
 			t.Errorf("the TypeScript SDK of a document with x-kept and x-stego-opaque gave %d files and %v, want files", len(files), err)
 		}
 	})
+
+	t.Run("ST-SUP-RC20-OC70-T18 The Go SDK of the service has a method for each feed, whose answer names the actor and the times", func(t *testing.T) {
+		document, err := new(Generator).OpenAPIDocument(crudContext())
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, _, err := new(gosdk.Generator).Generate(gen.Context{ModuleName: "example.com/crud", OutDirName: "out", OutputNamespace: "sdk", ServiceName: "crud", ComponentConfig: map[string]any{}, ServiceOpenAPI: document})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var source strings.Builder
+		for _, file := range files {
+			source.Write(file.Bytes())
+		}
+		for _, name := range []string{"ActivityOfCardMarks", "ViewersOfCardMarks", "OnBehalfOf", "FirstViewed", "LastViewed", "personal data"} {
+			if !strings.Contains(source.String(), name) {
+				t.Errorf("the Go SDK does not hold %s", name)
+			}
+		}
+	})
 }

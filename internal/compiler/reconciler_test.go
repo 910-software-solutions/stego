@@ -3313,16 +3313,12 @@ func TestReleaseIdentityNote(t *testing.T) {
 func TestUserManagementRetireGuard(t *testing.T) {
 	t.Run("ST-SUP-RC35-OC13-T12 The generated user-management service gives the runtime its definitions, which have no definition tenant, so its Retire reads no worker relation", func(t *testing.T) {
 		root := filepath.Join("..", "..", "examples", "user-management")
-		declaration, err := os.ReadFile(filepath.Join(root, "service.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(declaration), "provisioning:") {
-			t.Fatal("examples/user-management declares no tenant provisioning, so this check proves nothing")
-		}
 		wiring, err := os.ReadFile(filepath.Join(root, "out", "internal", "stegoruntime", "runtime.go"))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !strings.Contains(string(wiring), "service.Provisioning{") {
+			t.Fatal("examples/user-management has no tenant provisioning, so this check proves nothing")
 		}
 		if !strings.Contains(string(wiring), "Definitions: svcauthz.Definitions,") {
 			t.Fatal("the runtime wiring of examples/user-management gives the service runtime no definitions of its schema")

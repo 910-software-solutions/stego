@@ -41,7 +41,8 @@ func TestKeyRingNeed(t *testing.T) {
 		pin := registry.RuntimePin{Module: "github.com/910-software-solutions/stego/registry/runtime", Version: "v0.236.0", Sum: "h1:a"}
 		source := &registry.SecretSource{Name: "{service}-secret-key-ring", Key: "key-ring"}
 		variables := []registry.EnvironmentVariable{{Name: "STEGO_MODE"}, {Name: "STEGO_SECRET_KEY_RING_FILE", Type: "path", SecretSource: source, ReadWith: "sealed"}}
-		needs := []registry.Need{{Kind: "secret", Name: "{service}-secret-key-ring", Keys: []string{"key-ring"}}, {Kind: "secret", Name: "{service}-other", Keys: []string{"k"}}}
+		needs := []registry.Need{{Kind: "secret", Name: "{service}-secret-key-ring", Keys: []string{"key-ring"}}, {Kind: "secret", Name: "{service}-other", Keys: []string{"k"}},
+			{Kind: "egress", Name: "{service}-elsewhere", Port: 443, ReadWith: "files/objectstore"}}
 		plain := []gen.File{{Path: "internal/api/data/entities.go", Content: []byte("package data\n\nimport \"github.com/910-software-solutions/stego/registry/runtime/command\"\n")}}
 		sealed := append(slices.Clone(plain), gen.File{Path: "internal/api/data/vault.go", Content: []byte("package data\n\nimport \"github.com/910-software-solutions/stego/registry/runtime/sealed\"\n")})
 		for _, c := range []struct {
@@ -49,8 +50,9 @@ func TestKeyRingNeed(t *testing.T) {
 			files []gen.File
 			want  int
 		}{{"no secret field", plain, 1}, {"a secret field", sealed, 2}} {
-			read := readVariables(variables, runtimePackages(c.files, pin))
-			got := readNeeds(needs, variables, read)
+			imported := runtimePackages(c.files, pin)
+			read := readVariables(variables, imported)
+			got := readNeeds(needs, variables, read, imported)
 			if len(read) != c.want || len(got) != c.want {
 				t.Errorf("a service with %s lists %d variables and %d needs, want %d of each", c.name, len(read), len(got), c.want)
 			}

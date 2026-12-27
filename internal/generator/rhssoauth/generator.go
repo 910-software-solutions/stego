@@ -14,6 +14,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 //go:embed sso.go.tmpl
@@ -71,7 +72,11 @@ func publicPaths(ctx gen.Context) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	unique := []string{}
-	for _, p := range append(paths, ctx.BasePath+"/openapi") {
+	paths = append(paths, ctx.BasePath+"/openapi")
+	for _, version := range ctx.EarlierVersionNumbers() {
+		paths = append(paths, types.VersionBase(ctx.BasePath, version)+"/openapi")
+	}
+	for _, p := range paths {
 		if !seen[p] {
 			unique = append(unique, p)
 			seen[p] = true

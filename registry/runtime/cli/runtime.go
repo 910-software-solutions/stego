@@ -41,10 +41,15 @@ type PathParameter struct{ Flag, Key string }
 // operation carries the Idempotency-Key header parameter (the idempotency component). Then the CLI sends the write
 // again one time, with the same key, after a transport failure, an expired request or a 5xx answer that carries
 // Idempotency-Kept: 1. The CLI sends a new key with each POST and PATCH in either case. IdempotentWritesFrom sets it from the OpenAPI document.
+//
+// Tenant states that the operation takes the required header Stego-Tenant, because the service takes the tenant of a
+// request from a membership of the person: the CLI sends the tenant of --tenant, or the one that login kept
+// (ST-SUP-RC04-OC41). IdempotentWritesFrom sets it too.
 type Command struct {
 	Name                                            []string
 	Method, Path                                    string
 	ID, Query, Confirm, Sensitive, IdempotentWrites bool
+	Tenant                                          bool
 	PathParameters                                  []PathParameter
 	Fields                                          []Field
 	BodyFields                                      []Field
@@ -164,7 +169,10 @@ func validate(app Application) error {
 			}
 			emptyCodes[code] = true
 		}
-		flags, keys := map[string]bool{}, map[string]bool{}
+		flags, keys := map[string]bool{tenantFlag: c.Tenant}, map[string]bool{}
+		if c.Tenant && pathFlags[tenantFlag] {
+			return errors.New("invalid CLI path parameter")
+		}
 		for _, f := range c.Fields {
 			if !word.MatchString(f.Flag) || !property.MatchString(f.Key) || flags[f.Flag] || keys[f.Key] || reservedFlag(f.Flag) || pathFlags[f.Flag] {
 				return errors.New("invalid CLI field")
@@ -282,6 +290,10 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		if len(app.Resources) > 0 {
 			names = append(names, "apply -f FILE [--dry-run] [-o json]")
 		}
+		if takesTenant(app) {
+			names[0] += " [--tenant ID]"
+			names[1] += " [--tenant ID]"
+		}
 		for _, c := range app.Commands {
 			names = append(names, strings.Join(c.Name, " "))
 		}
@@ -359,6 +371,9 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		if c.Confirm {
 			names = append(names, "--yes")
 		}
+		if c.Tenant {
+			names = append(names, "--tenant ID (default: the tenant that login --tenant kept)")
+		}
 		sort.Strings(names)
 		_, err := fmt.Fprintln(output, strings.Join(names, "\n"))
 		return err
@@ -384,6 +399,13 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		}
 		route = strings.Replace(route, "{"+p.Key+"}", url.PathEscape(value), 1)
 		delete(values, p.Flag)
+	}
+	tenantID, given := "", false
+	if c.Tenant {
+		if tenantID, given = values[tenantFlag]; given && !validTenant(tenantID) {
+			return errTenant
+		}
+		delete(values, tenantFlag)
 	}
 	outputFile, outputSet := values["output-file"]
 	delete(values, "output-file")
@@ -517,6 +539,11 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 	if payload != nil {
 		headers.Set("Content-Type", "application/json")
 	}
+	if c.Tenant {
+		if err := selectTenant(headers, tenantID, cfg); err != nil {
+			return err
+		}
+	}
 	response, retried, err := send(ctx, c.IdempotentWrites, transport, c.Method, route, headers, payload)
 	if err != nil {
 		return err
@@ -531,7 +558,7 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		keepRevocation(ctx, app, cfg, response)
 	}
 	if !success && retried {
-		return fmt.Errorf("API request outcome is unknown after a second request with the same key (HTTP %d); retrieve the resource before a retry", response.StatusCode)
+		return fmt.Errorf("API request outcome is unknown after a second request with the same key (HTTP %d); retrieve the resource before a retry%s", response.StatusCode, tryAgain(response))
 	}
 	// A 5xx answer to a write that was not sent again, such as one with no Idempotency-Kept header, can follow a write
 	// that the service did (ST-SUP-RC04-OC34).
@@ -539,7 +566,7 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		return fmt.Errorf("API request failed (HTTP %d); the write was not sent again and can have been done; retrieve the resource before a new write", response.StatusCode)
 	}
 	if !success {
-		return fmt.Errorf("API request failed (HTTP %d)%s", response.StatusCode, problemFacts(response))
+		return fmt.Errorf("API request failed (HTTP %d)%s%s", response.StatusCode, problemFacts(response), tryAgain(response))
 	}
 	emptyResponse := response.StatusCode == 204 || response.StatusCode == 205
 	for _, code := range c.EmptyResponses {
@@ -654,7 +681,10 @@ const keptHeader = "Idempotency-Kept"
 // sent again one time, after a short wait, with the same key and body, so the service gives the stored answer of a
 // write that it did (ST-SUP-RC04-OC31, ST-SUP-RC04-OC34). retried tells that the second request was sent: its answer,
 // when it is not a success, leaves the outcome of the write unknown, as the first request can still be in its
-// transaction. No other request is sent again (ST-SUP-RC04-OC05).
+// transaction, also when a rate limit refused the second request. Each request, also one that is no write, is sent
+// again one time after a refusal of a rate limit (oneWait.do, ST-SUP-RC04-OC39), and no other request is sent again
+// (ST-SUP-RC04-OC05).
+
 // presentNames gives each member of a body the present name of its field in place of an old one (ST-SUP-RC20-OC73). A
 // body with two names of one field is refused before any request.
 func presentNames(fields []Field, body map[string]json.RawMessage) error {
@@ -706,8 +736,9 @@ func missingField(f Field) error {
 	return fmt.Errorf("the required request field %s is missing: give it in --body FILE", strconv.Quote(printableText(f.Key)))
 }
 func send(ctx context.Context, keeps bool, transport *client.Client, method, route string, headers http.Header, payload []byte) (response client.Response, retried bool, err error) {
+	var limit oneWait
 	if method != "POST" && method != "PATCH" {
-		response, err = transport.Do(ctx, method, route, headers, payload)
+		response, err = limit.do(ctx, transport, method, route, headers, payload)
 		return
 	}
 	key, err := idempotencyKey()
@@ -716,7 +747,7 @@ func send(ctx context.Context, keeps bool, transport *client.Client, method, rou
 	}
 	headers = headers.Clone()
 	headers.Set("Idempotency-Key", key)
-	response, err = transport.Do(ctx, method, route, headers, payload)
+	response, err = limit.do(ctx, transport, method, route, headers, payload)
 	if !keeps || !uncertain(response, err) || ctx.Err() != nil {
 		warnRelease(keeps, response, err)
 		return
@@ -734,7 +765,7 @@ func send(ctx context.Context, keeps bool, transport *client.Client, method, rou
 		return response, false, err
 	case <-timer.C:
 	}
-	response, err = transport.Do(ctx, method, route, headers, payload)
+	response, err = limit.do(ctx, transport, method, route, headers, payload)
 	warnRelease(keeps, response, err)
 	return response, true, err
 }
@@ -774,6 +805,9 @@ func warnRelease(keeps bool, response client.Response, err error) {
 // (PATCH on its path and /{id}) carries it too; false on each other command and resource. Paths match with any name in
 // each {} segment. The rest-api component states the parameter on each create and patch when the service has the
 // idempotency component (ST-SUP-RC30-OC01). A parameter given by $ref is not followed, so its write is not sent again.
+//
+// It also sets Tenant, on each command whose operation carries the header parameter Stego-Tenant, and on each apply
+// resource whose create carries it.
 func IdempotentWritesFrom(app Application, document []byte) (Application, error) {
 	invalid := errors.New("invalid OpenAPI document")
 	if len(document) > client.MaxResponseBytes {
@@ -789,14 +823,16 @@ func IdempotentWritesFrom(app Application, document []byte) (Application, error)
 		Name string `json:"name"`
 		In   string `json:"in"`
 	}
-	keyed := map[string]bool{}
+	keyed, tenants := map[string]bool{}, map[string]bool{}
 	for route, item := range spec.Paths {
 		var shared []parameter
 		if raw, ok := item["parameters"]; ok && json.Unmarshal(raw, &shared) != nil {
 			return app, invalid
 		}
 		for method, raw := range item {
-			if method != "post" && method != "patch" {
+			switch method {
+			case "get", "post", "patch", "put", "delete":
+			default:
 				continue
 			}
 			var operation struct {
@@ -806,7 +842,10 @@ func IdempotentWritesFrom(app Application, document []byte) (Application, error)
 				return app, invalid
 			}
 			for _, p := range append(append([]parameter(nil), shared...), operation.Parameters...) {
-				if p.In == "header" && strings.EqualFold(p.Name, "Idempotency-Key") {
+				if p.In == "header" && strings.EqualFold(p.Name, tenantHeader) {
+					tenants[strings.ToUpper(method)+" "+routeShape(route)] = true
+				}
+				if (method == "post" || method == "patch") && p.In == "header" && strings.EqualFold(p.Name, "Idempotency-Key") {
 					keyed[strings.ToUpper(method)+" "+routeShape(route)] = true
 				}
 			}
@@ -817,11 +856,13 @@ func IdempotentWritesFrom(app Application, document []byte) (Application, error)
 	for i := range result.Commands {
 		c := &result.Commands[i]
 		c.IdempotentWrites = keyed[c.Method+" "+routeShape(c.Path)]
+		c.Tenant = tenants[c.Method+" "+routeShape(c.Path)]
 	}
 	result.Resources = append([]ApplyResource(nil), app.Resources...)
 	for i := range result.Resources {
 		r := &result.Resources[i]
 		r.IdempotentWrites = keyed["POST "+routeShape(r.Path)] && (len(r.PatchFields) == 0 || keyed["PATCH "+routeShape(r.Path+"/{id}")])
+		r.Tenant = tenants["POST "+routeShape(r.Path)]
 	}
 	return result, nil
 }

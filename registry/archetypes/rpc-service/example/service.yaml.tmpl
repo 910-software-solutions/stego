@@ -5,12 +5,8 @@ name: {{service}}
 archetype: rpc-service
 language: go
 base_path: /api/{{service}}/v1
-# The query runtime reads tenant-owned tables, so the service is pooled; an operator adds and retires tenants.
-tenancy:
-  kind: pooled
-  key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+# Each row belongs to a tenant, and only the members of a tenant reach it. No setting is needed: the definition service of
+# authz/schema.zed says who may open a tenant and who provisions, retires and administers one.
 # Each query decides a permission of a resource type of the schema in authz/schema.zed.
 authorization:
   provider: spicedb
@@ -18,6 +14,11 @@ authorization:
   subject_from_identity: user
 audit:
   level: change
+# A request over the limit of its caller or its tenant is refused. Give a route that needs another number a rate_limit.
+rate_limits:
+  mode: enforce
+  caller: {rate: 20/s, burst: 200}
+  tenant: {rate: 200/s, burst: 1000}
 overrides:
   postgres-adapter:
     schema_generation: tables-v1

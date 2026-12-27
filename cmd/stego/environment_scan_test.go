@@ -72,7 +72,7 @@ var (
 	// runtimeOwners are the runtime packages whose settings a component declares, by their path in the runtime
 	// module, with the components that wire them.
 	runtimeOwners = map[string][]string{
-		"service":            {"postgres-adapter", "spicedb-authz", "query", "command", "jwt-auth", "rh-sso-auth", "oidc-auth"},
+		"service":            {"postgres-adapter", "spicedb-authz", "query", "command", "jwt-auth", "rh-sso-auth", "oidc-auth", "tenancy"},
 		"modes":              {"command"},
 		"probe":              {"domain-probe"},
 		"otel":               {"otel-tracing"},

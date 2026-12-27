@@ -26,6 +26,15 @@ import (
 {{- if or .API .Commands}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
+{{- if .Files}}
+	"github.com/910-software-solutions/stego/registry/runtime/files"
+{{- if .Files.Scans}}
+	"github.com/910-software-solutions/stego/registry/runtime/files/clamav"
+{{- end}}
+{{- if .Files.ObjectStorage}}
+	"github.com/910-software-solutions/stego/registry/runtime/files/objectstore"
+{{- end}}
+{{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -67,8 +76,6 @@ const (
 	DeclarationVersion = {{printf "%q" .DeclarationVersion}}
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = {{printf "%q" .SubjectType}}
-	// tenantClaim is the dotted path of the claim that names the caller's tenant.
-	tenantClaim = {{printf "%q" .TenantClaim}}
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
 	problemType = {{printf "%q" .ProblemType}}
 	problemCode = {{printf "%q" .ProblemCode}}
@@ -160,7 +167,7 @@ type Runtime struct {
 var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, Header: declaredHeader, KeyFile: declaredKeyFile,
 	{{- if .KeyID}} KeyID: {{printf "%q" .KeyID}},{{end}}
 	RoleClaim: declaredRoleClaim, Component: declaredAuthComponent{{if .Discovery}}, Discovery: true, CAFile: declaredCAFile, SubjectClaim: declaredSubjectClaim,
-	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{end}}
+	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{if .ProviderList}}, ProviderList: true{{end}}{{end}}
 	{{- if and (not .Discovery) .Algorithms}}, Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{end}}}
 
 // StartStage names the stage of a start that a setting, the database pool, the key source or the schema manifest
@@ -214,11 +221,32 @@ func checkConsumerTopic() error {
 var afterSlotsRules = outbox.Rules{Name: api.AfterSlotsDestination, Idempotent: true, MustLand: true}
 {{- end}}
 
+// limits are the rate limits of the declaration, which the service runtime counts each request against and which the
+// deployment may change with STEGO_RATE_LIMITS (ST-SUP-RP14-LC19, ST-SUP-RP14-LC20).
+var limits = service.Limits{Mode: service.Limit{{if eq .Limits.Mode "enforce"}}Enforce{{else if eq .Limits.Mode "none"}}None{{else}}Report{{end}}
+{{- with .Limits.Caller}},
+	Caller: {{.}}{{end}}
+{{- with .Limits.Tenant}},
+	Tenant: {{.}}{{end}}
+{{- with .Limits.Routes}},
+	Routes: []service.RouteLimit{
+{{- range .}}
+		{Name: {{printf "%q" .Name}}, Patterns: []string{ {{- range $i, $p := .Patterns}}{{if $i}}, {{end}}{{printf "%q" $p}}{{end -}} }
+		{{- if .Unlimited}}, Unlimited: true{{end}}{{with .Caller}}, Caller: {{.}}{{end}}{{with .Tenant}}, Tenant: {{.}}{{end}}},
+{{- end}}
+	}
+{{- end}}}
+
 // parts are what varies with the declaration of the service, which service.New takes. The outbox worker gets the
 // destinations of the service's components{{if .API}} and the after slots of the collections (ST-SUP-RC20-OC34){{end}}.
 func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 	return service.Parts{
-		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType, TenantClaim: tenantClaim,
+		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,
+		Limits: limits,
+{{- if .SingleTenant}}
+		// One tenant holds the whole service, so there are no connections to share among tenants.
+		SingleTenant: true,
+{{- end}}
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
 		// The start refuses a database whose ledger holds another body of a migration of the release
@@ -241,6 +269,16 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The relations of the authorization schema: a relation service of the type tenant makes Provision relate the
 		// tenant resource to the service-level resource of the tenant (ST-SUP-RC27-OC18).
 		Relations: svcauthz.Relations,
+{{- if .Activity}}
+		// A collection serves the activity of its rows: the migration job gives the audit table the index that it reads
+		// (ST-SUP-RC28-OC10).
+		Activity: true,
+{{- end}}
+{{- if .ViewersKeptDays}}
+		// A collection serves the viewers of its rows: the time for which the entry of a person is kept after the latest
+		// view (ST-SUP-RP11-LC28).
+		ViewersKept: {{.ViewersKeptDays}} * 24 * time.Hour,
+{{- end}}
 {{- if .CreatesWithChildren}}
 		// The schema text of the release, whose canonical digest the pod computes at start: a reference to a row of the
 		// same call is decided by its create only while SpiceDB serves a schema of that digest (ST-SUP-RP10-LC59).
@@ -294,16 +332,25 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- if .API}}
 		Collections: api.Entities(),
 {{- end}}
-{{- if .Provisioning}}
 		Provisioning: provisioning(),
-{{- end}}
 {{- if .Sealed}}
 		// The readable secret fields, which the controller moves to the first key of the key ring (ST-SUP-RP10-LC46).
 		Reseal: svcstorage.ResealColumns,
 {{- end}}
 {{- if .Ring}}
-		// A secret or a pii field: the service does not start without the key ring (ST-SUP-RP14-LC12).
+		// A secret, a pii{{if .Files}} or a file{{end}} field: the service does not start without the key ring (ST-SUP-RP14-LC12).
 		KeyRing: true,
+{{- end}}
+{{- if .Files}}
+		// The files of the service: the declared most bytes of a tenant, or zero, and the entities with a file field, whose
+		// files the controller removes when their row is gone.
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Entities: []files.Entity{ {{- range $i, $e := .Files.Entities}}{{if $i}}, {{end}}{ID: {{printf "%q" $e.ID}}, Table: {{printf "%q" $e.Table}}}{{end -}} }{{if .Files.ObjectStorage}},
+			// The files go to a bucket of object storage after their upload (ST-SUP-RP31-LC04).
+			ObjectStorage: true{{end}}{{if .Files.Scans}},
+			// Each file of these fields waits for the answer of its scan before anyone reads it (ST-SUP-RP31-LC06).
+			Scans: []command.CheckedField{ {{- range $i, $s := .Files.Scans}}{{if $i}}, {{end}}{{$s}}{{end -}} },
+			{{.Files.ScanEvents}}{{else}}{{if .Files.ObjectStorage}},
+			{{end}}{{end}}},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).
@@ -316,7 +363,34 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The declared rules of the destinations that the outbox worker registers, which the resolver of the api mode
 		// applies to a parked message (ST-SUP-RP14-LC10).
 		Destinations: destinations(),
+		// Who sends to each destination: the migration job stops a release that takes a job out while messages wait for it.
+		Senders: senders(),
 	}
+}
+
+// senders gives each destination of the service but authz, which the runtime adds, with the worker that consumes it
+// and the commands, the workers and the subscriptions that send to it, each with the permission that a consuming
+// worker decides for it.
+func senders() []outbox.Declared {
+	declared := []outbox.Declared{
+{{- range .Jobs}}
+		{Destination: {{printf "%q" .Destination}}, Worker: {{printf "%q" .Worker}}{{if .Senders}}, Senders: {{printf "%#v" .Senders}}{{end}}},
+{{- end}}
+{{- if .API}}
+		{Destination: afterSlotsRules.Name, Runtime: true},
+{{- end}}
+	}
+{{- if .Effects}}
+	effects := map[string]map[string]string{
+{{- range .Effects}}
+		{{printf "%q" .Destination}}: {{printf "%#v" .Senders}},
+{{- end}}
+	}
+{{- end}}
+	for _, name := range svcoutbox.Destinations {
+		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}, Runtime: {{.RuntimeSends}}})
+	}
+	return declared
 }
 
 // destinations gives the declared rules of each destination that the outbox worker of the service registers: those
@@ -332,7 +406,6 @@ func destinations() []outbox.Rules {
 {{- end}}
 	return rules
 }
-{{- if .Provisioning}}
 
 // provisioning gives the declared tenant provisioning from the entries of Provision and Retire in the
 // operation-to-permission table (ST-SUP-RC27-OC09, ST-SUP-RC29-OC15).
@@ -346,20 +419,39 @@ func provisioning() *service.Provisioning {
 			p.Retire, p.RetireRoute = o.Permission, o.Route
 		case "list":
 			p.List = o.Permission
+{{- if .SelfService}}
+		case "open":
+			// A signed-in person opens a new tenant (ST-SUP-RC27-OC19).
+			p.Open, p.OpenRoute, p.OpenPerHour = o.Permission, o.Route, {{.SelfService.OpeningsPerHour}}
+			p.OpenPerPerson = {{.SelfService.TenantsPerPerson}}
+{{- end}}
+		case "admins":
+			// The change of the administrators of a tenant, which the Provision permission decides (ST-SUP-RC27-OC21).
+			p.AdminsRoute = o.Route
+		case "mine":
+			// The own tenants of the caller (ST-SUP-RC27-OC20).
+			p.MyTenantsRoute = o.Route
 		}
 	}
+	// The operator resolves the failed messages of a job that retires on the permission of Retire.
+	p.RetiringRoute = "POST " + strings.TrimSuffix(basePath, "/") + "/stego/retiring/{action}"
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
 	// such route and answers 404 (ST-SUP-RC27-OC16, decision ST-SUP-Q234 (a)).
 	if p.List != "" {
 		p.ListRoute = "GET " + strings.TrimSuffix(basePath, "/") + "/stego/tenants"
 	}
-{{- if .AdminRelation}}
 	// Provision gives each first administrator that its body names this relation in the new tenant (ST-SUP-RC27-OC13).
 	p.AdminRelation = {{printf "%q" .AdminRelation}}
+{{- if .OperatorRelation}}
+	// The migration job gives the operators that the deployment names this relation (ST-SUP-RP14-LC15).
+	p.OperatorRelation = {{printf "%q" .OperatorRelation}}
+{{- end}}
+{{- if .OpenerRelation}}
+	// The migration job gives the people who may open a tenant this relation (ST-SUP-RP14-LC15).
+	p.OpenerRelation, p.OpenersMayBeEveryone = {{printf "%q" .OpenerRelation}}, {{.EveryoneMayOpen}}
 {{- end}}
 	return p
 }
-{{- end}}
 
 // declaredModes are the modes that the declaration states, in the order api, worker, controller: the binary runs
 // these and no other, and all selects them all (ST-GEN-INV26, ST-DECL-EN01).
@@ -443,6 +535,27 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	}
 	settings.Ring = ring
 {{- end}}
+{{- if .Files}}
+	// The settings of the files, which the deployment may set (ST-SUP-RC20-OC65).
+	if settings.Files, err = service.ReadFileSettings({{.Files.OneTenant}}); err != nil {
+		return nil, err
+	}
+{{- if .Files.Large}}
+	if err = service.ReadLargeFileSettings(settings.Files); err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- if .Files.ObjectStorage}}
+	if settings.Files.Outside, err = service.ReadFileStoreSettings(objectstore.Open); err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- if .Files.Scans}}
+	if settings.Files.Scanners, err = service.ReadFileScanners(clamav.Open); err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- end}}
 	var workerSettings service.WorkerSettings
 	if selection.Has(modes.Worker) {
 		if workerSettings, err = service.ReadWorkerSettings(true); err != nil {
@@ -523,10 +636,10 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	// The parked-message list and resolve of an operator, behind authentication and in the api mode only
 	// (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
 	svc.RegisterParked(rt.routes, basePath, selection)
-{{- if .Provisioning}}
 	// Provision and Retire, which the service serves itself, come from their entries of the operation-to-permission
 	// table only (ST-SUP-RC27-OC09, ST-SUP-RC29-OC15).
 	provision, retire := svc.TenantRoutes()
+	account, addSignIn, detachSignIn := svc.MyAccount()
 	for _, o := range svcauthz.Operations {
 		switch o.Tenant {
 		case "provision":
@@ -538,9 +651,32 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			if list := svc.TenantList(); list != nil {
 				rt.routes.Handle(o.Route, list)
 			}
+{{- if .SelfService}}
+		case "open":
+			// The opening of a tenant by a signed-in person (ST-SUP-RC27-OC19).
+			if open := svc.OpenTenant(); open != nil {
+				rt.routes.Handle(o.Route, open)
+			}
+{{- end}}
+		case "admins":
+			// The change of the administrators of a tenant (ST-SUP-RC27-OC21).
+			rt.routes.Handle(o.Route, svc.TenantAdmins())
+		case "mine":
+			// The own tenants of the caller (ST-SUP-RC27-OC20).
+			rt.routes.Handle(o.Route, svc.MyTenants())
+		case "account":
+			// The own account of the caller and the changes of its sign-ins (ST-SUP-RC27-OC34).
+			rt.routes.Handle(o.Route, account)
+		case "add-sign-in":
+			rt.routes.Handle(o.Route, addSignIn)
+		case "detach-sign-in":
+			rt.routes.Handle(o.Route, detachSignIn)
 		}
 	}
-{{- end}}
+	// The failed messages of a job that retires, all at once, for the operator.
+	if retiring := svc.RetiringMessages(); retiring != nil {
+		rt.routes.Handle(provisioning().RetiringRoute, retiring)
+	}
 	return rt, nil
 }
 
@@ -617,6 +753,10 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
+
+// SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
+// no public URL (ST-SUP-RP14-LC16).
+func (rt *Runtime) SignIn() http.Handler { return rt.svc.SignIn() }
 
 // Readiness answers the readiness of the worker and controller modes that the process runs, and names each worker
 // that stopped and each job that is not healthy (ST-SUP-RP09-LC05); before Run started the workers they are not
@@ -758,6 +898,13 @@ func Migrate(ctx context.Context) error {
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts({{if .API}}nil{{end}})
+{{- if or .OperatorRelation .OpenerRelation}}
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+{{- end}}
 	return service.Migrate(ctx, settings, service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },

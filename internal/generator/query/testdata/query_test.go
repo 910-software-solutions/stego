@@ -45,6 +45,7 @@ import (
 	"example.com/shop/out/queries"
 	"example.com/shop/out/queries/serve"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -54,6 +55,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 //go:embed tables.sql
@@ -216,6 +218,8 @@ func (bearer) RequireTransportSecurity() bool { return false }
 
 // shop is the running test service.
 type shop struct {
+	// tenants holds the tenant that each token was made for, as the header Stego-Tenant of its requests would name it.
+	tenants sync.Map
 	// codes holds the code of the completion log of each request, in order.
 	codesMu sync.Mutex
 	codes   []string
@@ -244,7 +248,7 @@ func resourceID(tenantID, key string) string {
 
 // subject is the SpiceDB subject ID that the authorization runtime maps the user ID of a token of issuer to.
 func subject(user string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte(user))
+	return accounttest.ID(issuer, user)
 }
 
 // start makes the database, the schema in SpiceDB, the rows and the relationships, and serves the handlers.
@@ -422,7 +426,7 @@ func start(t *testing.T) *shop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "SHOP", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SHOP", Keys: keys, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +456,7 @@ func start(t *testing.T) *shop {
 	// wrapper gives it (ST-SUP-RP03-LC12).
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := otel.WithErrorCode(r.Context())
-		mux.ServeHTTP(w, r.WithContext(ctx))
+		s.admit(t, verifier, mux).ServeHTTP(w, r.WithContext(ctx))
 		code, _ := otel.ErrorCode(ctx)
 		s.codesMu.Lock()
 		s.codes = append(s.codes, code)
@@ -492,8 +496,28 @@ func (s *shop) token(t *testing.T, user, tenantID string, life time.Duration) st
 	now := time.Now()
 	claims := authntest.Claims(issuer, audience, user, now.Add(-time.Minute))
 	claims["exp"] = now.Add(life).Unix()
-	claims["tenant"] = tenantID
-	return authntest.Mint(t, authntest.Header(s.key.ID), claims, s.key)
+	// Each token is one of its own, also two of one person for two tenants in one second.
+	claims["jti"] = uuid.NewString()
+	token := authntest.Mint(t, authntest.Header(s.key.ID), claims, s.key)
+	s.tenants.Store(token, tenantID)
+	return token
+}
+
+// admit gives next as the tenant check of the service gives it a request: with the tenant that the fixture made the
+// token of the request for, when the verifier takes the token, and with no identity, which each handler verifies itself.
+func (s *shop) admit(t *testing.T, verifier *authn.Verifier, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identity, err := accounttest.Verified(t, verifier, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		id, ok := s.tenants.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if err == nil && ok {
+			person, err := authz.Person("user", identity)
+			if err != nil {
+				t.Error(err)
+			}
+			r = r.WithContext(tenanttest.Context(t, r.Context(), person, id.(string)))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // get sends a GET of path with the bearer token, when it is not empty, and gives the status and the body.

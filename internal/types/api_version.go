@@ -78,8 +78,8 @@ func VersionBase(basePath string, version int) string {
 	return fmt.Sprintf("%s/v%d", prefix, version)
 }
 
-// lastVersions joins the last version of a thing with that of what holds it: the earlier one, where 0 is none.
-func lastVersions(own, holder int) int {
+// EarlierLast joins the last version of a thing with that of what holds it: the earlier one, where 0 is none.
+func EarlierLast(own, holder int) int {
 	if own == 0 || holder != 0 && holder < own {
 		return holder
 	}
@@ -95,7 +95,7 @@ func (c Collection) OperationLastVersion(op Operation) int {
 			own = old.LastVersion
 		}
 	}
-	return lastVersions(own, c.LastVersion)
+	return EarlierLast(own, c.LastVersion)
 }
 
 // PatchLastVersion gives the last major version whose patch takes the field, or 0 when the current one does.
@@ -106,7 +106,7 @@ func (c Collection) PatchLastVersion(field Field) int {
 			own = old.LastVersion
 		}
 	}
-	return lastVersions(own, field.LastVersion)
+	return EarlierLast(own, field.LastVersion)
 }
 
 // joinOld puts the operations and the patchable fields that only earlier versions have behind those of the current

@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,9 +99,9 @@ type Config struct {
 	// DecisionTimeout is the time limit of each call of the decision provider; a call past it is answered 503 with
 	// Retry-After, or Unavailable over gRPC (walkthrough 10, B5). Zero is DefaultDecisionTimeout.
 	DecisionTimeout time.Duration
-	// PrincipalWaiters is the most calls of WaitFor of one principal of a tenant that wait at one time, inside
-	// TenantWaiters, so one principal cannot use up the waiter limit of its tenant (review of PR #428, L2). Zero is
-	// DefaultPrincipalWaiters.
+	// PrincipalWaiters is the most calls of WaitFor of one principal that wait at one time, over all its tenants and inside
+	// TenantWaiters, so one principal cannot use up the waiter limit of its tenant (review of PR #428, L2), nor that of
+	// the replica with many tenants. Zero is DefaultPrincipalWaiters.
 	PrincipalWaiters int
 	// Meter gives the metric of the search results that a handle drops because they name another tenant
 	// (ST-SUP-RP06-LC22). Nil records no metric; DroppedResults counts them still.
@@ -159,8 +161,8 @@ type Runtime struct {
 	tenantWaiters int
 	waitingMu     sync.Mutex
 	waiting       map[string]int
-	// principalWaiters is the limit of the waits of one principal of a tenant, and waitingPrincipal the waits of each
-	// principal of a tenant now.
+	// principalWaiters is the limit of the waits of one principal, and waitingPrincipal the waits of each principal now,
+	// over all its tenants: one person can belong to 100 tenants (ST-SUP-RP04-LC12).
 	principalWaiters int
 	waitingPrincipal map[string]int
 	// shared holds the wait of each principal of a tenant for each revocation that waits now, by sharedKey: the
@@ -449,8 +451,13 @@ func (h *Handle) batch(ctx context.Context, action string, rows []Row, c Context
 // maxSearchCalls is the most provider pages that one Handle.Search reads to fill its page.
 const maxSearchCalls = 50
 
-// ErrSearchExhausted is the error of Handle.Search when maxSearchCalls provider pages give no result of the handle's
-// tenant before the end of the search: an empty page is never returned before the end.
+// MaxSearchDropped is the number of dropped results after which one Handle.Search reads no further provider page: the
+// provider cannot search one tenant only, so a principal with much access in other tenants would make it read on.
+const MaxSearchDropped = 10000
+
+// ErrSearchExhausted is the error of Handle.Search when maxSearchCalls provider pages, or MaxSearchDropped dropped
+// results, give no result of the handle's tenant before the end of the search: an empty page is never returned before
+// the end.
 var ErrSearchExhausted = errors.New("authz: the search read its most provider pages and found no resource of the tenant")
 
 // Search returns one page of the resources of resourceType that the principal may do action on, at least as fresh
@@ -459,9 +466,9 @@ var ErrSearchExhausted = errors.New("authz: the search read its most provider pa
 // (ST-SUP-RP06-LC05). The page maps each result back to the key of its row, in Keys, only when the result is of
 // resourceType and its ID is the tenant-qualified form of the handle's tenant; it drops and counts every other result
 // (ST-SUP-RP06-LC22). Because a drop can empty a provider page, Search reads further provider pages until it has
-// page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages; so it
-// never returns an empty page before the end, and returns ErrSearchExhausted when the bound is reached with no
-// result.
+// page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages and until
+// it dropped MaxSearchDropped results; so it never returns an empty page before the end, and returns
+// ErrSearchExhausted when a bound is reached with no result.
 func (h *Handle) Search(ctx context.Context, action, resourceType string, c Context, page Page) (SearchResult, error) {
 	floor, err := h.floor(ctx)
 	if err != nil {
@@ -481,10 +488,14 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 		mapped := h.runtime.mapSearch(ctx, h.tenant, resourceType, result)
 		filled.Resources = append(filled.Resources, mapped.Resources...)
 		filled.Keys = append(filled.Keys, mapped.Keys...)
+		filled.Dropped += mapped.Dropped
 		filled.Next, filled.Token = mapped.Next, mapped.Token
 		full := len(filled.Resources) > 0 && (page.Limit == 0 || len(filled.Resources) >= page.Limit)
 		if full || filled.Next.IsZero() {
 			return filled, nil
+		}
+		if filled.Dropped >= MaxSearchDropped {
+			break
 		}
 		request.Page.Token = filled.Next
 	}
@@ -510,6 +521,7 @@ func (r *Runtime) mapSearch(ctx context.Context, t tenant.Tenant, resourceType s
 		mapped.Resources = append(mapped.Resources, resource)
 		mapped.Keys = append(mapped.Keys, key)
 	}
+	mapped.Dropped = int(dropped)
 	if dropped > 0 {
 		r.dropped.Add(dropped)
 		if r.droppedMetric != nil {
@@ -552,77 +564,60 @@ func (l *List) Page(ctx context.Context, rows []Row) ([]Row, error) {
 	return allowed, nil
 }
 
-// tenantDecision is the decision that tenant.Requested takes. Only DecideTenant makes one, after an allow, with the
+// tenantDecision is the decision that tenant.Requested takes. Only DecideTenantFor makes one, after an allow, with the
 // mark of the internal seal constructor.
 type tenantDecision struct {
 	seal.DecisionMark
 }
 
-// DecideTenant decides the permission named as action, provision or retire, as DecideTenantPermission decides it.
-func (h *Handle) DecideTenant(ctx context.Context, action tenant.RequestAction, tenantID string, resource Resource, c Context) (tenant.Decision, bool, error) {
-	return h.DecideTenantPermission(ctx, action, string(action), tenantID, resource, c)
-}
-
-// DecideTenantPermission decides permission, the declared permission of action, provision or retire, on resource at the
-// floor, for a request that names the tenant tenantID (ST-SUP-RP06-LC17, ST-DECL-EN27). resource is the
-// service-level resource of ServiceResource, such as service:todo-svc, whose ID is not tenant-qualified: the one
-// exception of ST-SUP-RP06-LC22, so a grant on a resource of one tenant, such as service:<tenant>/todo-svc, never
-// decides a provision or a retire. It refuses a resource whose ID is tenant-qualified with ErrQualifiedService. On an
-// allow it returns the decision that tenant.Requested takes, whose mark the internal seal constructor makes with
-// exactly that tenant ID and that action, so the allow serves only the one action on the one tenant, and true; on a
-// deny it returns no decision and false.
-func (h *Handle) DecideTenantPermission(ctx context.Context, action tenant.RequestAction, permission, tenantID string, resource Resource, c Context) (tenant.Decision, bool, error) {
-	if action != tenant.ProvisionAction && action != tenant.RetireAction {
-		return nil, false, errors.New("authz: the tenant action is not provision or retire")
-	}
-	if err := validType("permission", permission); err != nil {
-		return nil, false, err
+// DecideTenantFor decides permission, the declared permission of action, which is provision, retire, admins or open, on
+// resource for the principal p, for a request that names the tenant tenantID, or an opening whose tenant ID the runtime
+// made (ST-SUP-RP06-LC17, ST-DECL-EN27). p has no tenant: it is the caller of a provisioning route, such as an operator, or
+// a person who opens their first tenant. So it takes no transaction and no tenant, reads the floor as Port reads it, and
+// reads no table of a tenant. resource is the service-level resource of ServiceResource, such as service:todo-svc, whose ID
+// is not tenant-qualified: the one exception of ST-SUP-RP06-LC22, so a grant on a resource of one tenant, such as
+// service:<tenant>/todo-svc, never decides one of them. It refuses a resource whose ID is tenant-qualified with
+// ErrQualifiedService. On an allow it returns the decision that tenant.Requested takes, whose mark the internal seal
+// constructor makes with exactly that tenant ID and that action, so the allow serves only the one action on the one tenant,
+// and true; on a deny it returns no decision and false.
+func (r *Runtime) DecideTenantFor(ctx context.Context, p Principal, action tenant.RequestAction, permission, tenantID string, resource Resource) (tenant.Decision, bool, error) {
+	switch action {
+	case tenant.ProvisionAction, tenant.RetireAction, tenant.AdminsAction, tenant.OpenAction:
+	default:
+		return nil, false, errors.New("authz: the tenant action is not provision, retire, admins or open")
 	}
 	if tenantID == "" {
 		return nil, false, errors.New("authz: the request names no tenant")
 	}
-	if err := resource.service(); err != nil {
+	allowed, err := r.DecideServiceFor(ctx, p, permission, resource)
+	if err != nil || !allowed {
 		return nil, false, err
-	}
-	floor, err := h.floor(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	result, err := h.runtime.port.evaluateService(ctx, EvaluationRequest{
-		Subject:     h.principal.subject,
-		Action:      Action{Name: permission},
-		Resource:    resource,
-		Context:     c,
-		Consistency: atFloor(floor, Token{}),
-	}, Token{})
-	if err != nil {
-		return nil, false, err
-	}
-	if !result.Allowed {
-		return nil, false, nil
 	}
 	return tenantDecision{DecisionMark: seal.NewDecisionMark(tenantID, string(action))}, true, nil
 }
 
-// DecideService decides permission on the service-level resource resource at the floor, for a request that names no
-// tenant, such as the tenant list of an operator (ST-SUP-RC27-OC16). resource is of ServiceResource, whose ID is not
-// tenant-qualified; it refuses one whose ID is with ErrQualifiedService. It tells whether the permission is allowed.
-func (h *Handle) DecideService(ctx context.Context, permission string, resource Resource) (bool, error) {
+// DecideServiceFor decides permission on the service-level resource resource for the principal p at the floor, for a
+// request that names no tenant, such as the tenant list of an operator (ST-SUP-RC27-OC16), as DecideTenantFor does. It
+// tells whether the permission is allowed.
+func (r *Runtime) DecideServiceFor(ctx context.Context, p Principal, permission string, resource Resource) (bool, error) {
+	if p.IsZero() {
+		return false, errors.New("authz: no principal")
+	}
 	if err := validType("permission", permission); err != nil {
 		return false, err
 	}
 	if err := resource.service(); err != nil {
 		return false, err
 	}
-	floor, err := h.floor(ctx)
+	at, err := r.port.currentFloor(ctx)
 	if err != nil {
 		return false, err
 	}
-	result, err := h.runtime.port.evaluateService(ctx, EvaluationRequest{
-		Subject:     h.principal.subject,
+	result, err := r.port.evaluateService(ctx, EvaluationRequest{
+		Subject:     p.subject,
 		Action:      Action{Name: permission},
 		Resource:    resource,
-		Consistency: atFloor(floor, Token{}),
+		Consistency: atFloor(at, Token{}),
 	}, Token{})
 	if err != nil {
 		return false, err
@@ -834,22 +829,34 @@ func (h *Handle) enqueue(ctx context.Context, operation Operation, tuple Tuple, 
 	if err != nil {
 		return Revocation{}, err
 	}
+	message, err := h.message(revocation, operation, tuple, key)
+	if err != nil {
+		return Revocation{}, err
+	}
+	if _, err := h.tx.ExecContext(ctx, "INSERT INTO "+h.runtime.schema+
+		".authz_revocation_tuples (message_id, revocation_id, tenant_id) VALUES ($1, $2, $3)",
+		message.ID, revocation, h.tenant.ID()); err != nil {
+		return Revocation{}, failedStatement("authz: the tuple of the revocation cannot be recorded", err)
+	}
+	if err := h.runtime.outbox.Enqueue(ctx, h.tx, message); err != nil {
+		return Revocation{}, failedStatement(fmt.Sprintf("authz: the %s of %s cannot be enqueued for the relay", operation, tuple.Resource.Type+"#"+tuple.Relation), err)
+	}
+	return Revocation{id: revocation}, nil
+}
+
+// message makes the message of one tuple write for the relay.
+func (h *Handle) message(revocation uuid.UUID, operation Operation, tuple Tuple, key string) (outbox.Message, error) {
 	messageID, err := uuid.NewRandom()
 	if err != nil {
-		return Revocation{}, errors.New("authz: no message identity can be made")
+		return outbox.Message{}, errors.New("authz: no message identity can be made")
 	}
 	body, err := json.Marshal(payload{Version: payloadVersion, Operation: operation, Revocation: revocation,
 		Tuple: tupleJSON{ResourceType: tuple.Resource.Type, ResourceID: tuple.Resource.ID, Relation: tuple.Relation,
 			SubjectType: tuple.Subject.Type, SubjectID: tuple.Subject.ID, SubjectRelation: tuple.SubjectRelation}})
 	if err != nil {
-		return Revocation{}, errors.New("authz: the tuple cannot be encoded")
+		return outbox.Message{}, errors.New("authz: the tuple cannot be encoded")
 	}
-	if _, err := h.tx.ExecContext(ctx, "INSERT INTO "+h.runtime.schema+
-		".authz_revocation_tuples (message_id, revocation_id, tenant_id) VALUES ($1, $2, $3)",
-		messageID, revocation, h.tenant.ID()); err != nil {
-		return Revocation{}, failedStatement("authz: the tuple of the revocation cannot be recorded", err)
-	}
-	if err := h.runtime.outbox.Enqueue(ctx, h.tx, outbox.Message{
+	return outbox.Message{
 		ID:          messageID,
 		Destination: DestinationName,
 		ResourceKey: resourceKey(tuple.Resource.Type, key),
@@ -860,8 +867,75 @@ func (h *Handle) enqueue(ctx context.Context, operation Operation, tuple Tuple, 
 		Principal:   h.principal.subject.String(),
 		MustLand:    true,
 		Idempotent:  true,
-	}); err != nil {
-		return Revocation{}, failedStatement(fmt.Sprintf("authz: the %s of %s cannot be enqueued for the relay", operation, tuple.Resource.Type+"#"+tuple.Relation), err)
+	}, nil
+}
+
+// TupleWrite is one write of WriteAll: OperationTouch or OperationDelete of the tuple, or OperationDeleteRelation of
+// every tuple of its relation on its resource, whatever the subject.
+type TupleWrite struct {
+	Operation Operation
+	Tuple     Tuple
+}
+
+// WriteAll enqueues many tuple writes as Relate, Unrelate and UnrelateAll enqueue one, with the same checks, and with
+// one statement for each outbox.MaxBatchSize of them. It checks each write before it writes anything. When they make
+// more than one batch, it writes them in the order of the locks of their resource keys, so two transactions never wait
+// on each other in a cycle, and it keeps the order of the writes of one resource. No write is no revocation.
+func (h *Handle) WriteAll(ctx context.Context, writes []TupleWrite) (Revocation, error) {
+	if len(writes) == 0 {
+		return Revocation{}, nil
+	}
+	writes = slices.Clone(writes)
+	keys := make([]string, len(writes))
+	for i, w := range writes {
+		relation := Relation{ResourceType: w.Tuple.Resource.Type, Name: w.Tuple.Relation}
+		if !h.allowed[relation] {
+			return Revocation{}, fmt.Errorf("authz: the handle may not write the relation %s", relation)
+		}
+		var err error
+		switch w.Operation {
+		case OperationTouch, OperationDelete:
+			if err = w.Tuple.valid(); err == nil {
+				keys[i], err = tupleKey(h.tenant, w.Tuple)
+			}
+		case OperationDeleteRelation:
+			var filter Filter
+			if filter, err = RelationFilter(w.Tuple.Resource, w.Tuple.Relation); err == nil {
+				keys[i], err = keyIn(h.tenant, filter.ResourceID)
+			}
+			writes[i].Tuple = Tuple{Resource: w.Tuple.Resource, Relation: w.Tuple.Relation}
+		default:
+			err = fmt.Errorf("authz: %q is no write of a tuple", w.Operation)
+		}
+		if err != nil {
+			return Revocation{}, err
+		}
+	}
+	revocation, err := h.revocation(ctx)
+	if err != nil {
+		return Revocation{}, err
+	}
+	messages, ids := make([]outbox.Message, len(writes)), make([]string, len(writes))
+	for i, w := range writes {
+		if messages[i], err = h.message(revocation, w.Operation, w.Tuple, keys[i]); err != nil {
+			return Revocation{}, err
+		}
+		ids[i] = messages[i].ID.String()
+	}
+	if _, err := h.tx.ExecContext(ctx, "INSERT INTO "+h.runtime.schema+
+		".authz_revocation_tuples (message_id, revocation_id, tenant_id) SELECT m.id, $2, $3 FROM pg_catalog.unnest($1::uuid[]) AS m(id)",
+		ids, revocation, h.tenant.ID()); err != nil {
+		return Revocation{}, failedStatement("authz: the tuples of the revocation cannot be recorded", err)
+	}
+	if len(messages) > outbox.MaxBatchSize {
+		slices.SortStableFunc(messages, func(a, b outbox.Message) int {
+			return cmp.Compare(outbox.LockKey(h.tenant.ID(), a.Destination, a.ResourceKey), outbox.LockKey(h.tenant.ID(), b.Destination, b.ResourceKey))
+		})
+	}
+	for batch := range slices.Chunk(messages, outbox.MaxBatchSize) {
+		if err := h.runtime.outbox.Enqueue(ctx, h.tx, batch...); err != nil {
+			return Revocation{}, failedStatement("authz: the tuple writes cannot be enqueued for the relay", err)
+		}
 	}
 	return Revocation{id: revocation}, nil
 }
@@ -986,8 +1060,8 @@ const DefaultWaiters = 100
 // (ST-SUP-RP06-LC24).
 const DefaultTenantWaiters = 10
 
-// DefaultPrincipalWaiters is the most calls of WaitFor of one principal of a tenant that wait at one time when Config
-// gives none: fewer than DefaultTenantWaiters, so one principal with its own pending revocations leaves places for
+// DefaultPrincipalWaiters is the most calls of WaitFor of one principal that wait at one time when Config gives none:
+// fewer than DefaultTenantWaiters, so one principal with its own pending revocations leaves places for
 // the other principals of its tenant (review of PR #428, L2).
 const DefaultPrincipalWaiters = 4
 
@@ -1376,8 +1450,8 @@ func pendingPastCap(ctx context.Context, waitCap time.Duration) {
 	}
 }
 
-// startWait takes a place of the waiter limit, of the waiter limit of tenant t and of the waiter limit of principal p
-// in t, and tells whether it took all three; when it did not, it holds none.
+// startWait takes a place of the waiter limit, of the waiter limit of tenant t and of the waiter limit of principal p,
+// and tells whether it took all three; when it did not, it holds none.
 func (r *Runtime) startWait(t tenant.Tenant, p Principal) bool {
 	r.waitingMu.Lock()
 	defer r.waitingMu.Unlock()
@@ -1391,7 +1465,7 @@ func (r *Runtime) takePlaces(t tenant.Tenant, p Principal) bool {
 	default:
 		return false
 	}
-	principal := waiterKey(t, p)
+	principal := p.Subject().String()
 	if r.waiting[t.ID()] >= r.tenantWaiters || r.waitingPrincipal[principal] >= r.principalWaiters {
 		<-r.waiters
 		return false
@@ -1401,7 +1475,7 @@ func (r *Runtime) takePlaces(t tenant.Tenant, p Principal) bool {
 	return true
 }
 
-// waiterKey is the key of principal p of tenant t in the principal waiter counts.
+// waiterKey is the key of principal p of tenant t, the start of the key of a shared wait.
 func waiterKey(t tenant.Tenant, p Principal) string {
 	return t.ID() + "\x00" + p.Subject().String()
 }
@@ -1418,7 +1492,7 @@ func (r *Runtime) givePlaces(t tenant.Tenant, p Principal) {
 	if r.waiting[t.ID()]--; r.waiting[t.ID()] <= 0 {
 		delete(r.waiting, t.ID())
 	}
-	principal := waiterKey(t, p)
+	principal := p.Subject().String()
 	if r.waitingPrincipal[principal]--; r.waitingPrincipal[principal] <= 0 {
 		delete(r.waitingPrincipal, principal)
 	}

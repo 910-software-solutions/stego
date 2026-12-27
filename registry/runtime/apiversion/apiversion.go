@@ -129,7 +129,7 @@ func (d *Door) Handler(next http.Handler) http.Handler {
 		if d.requests != nil {
 			d.requests.Add(r.Context(), 1, metric.WithAttributes(attribute.Int("stego.api.version", version)))
 		}
-		request := &request{version: version, path: r.URL.Path, rawPath: r.URL.RawPath}
+		request := &request{version: version, segment: len(d.prefix) + 1, path: r.URL.Path}
 		inner := r.WithContext(context.WithValue(r.Context(), requestKey{}, request))
 		if version != d.current && !unclean(rest) {
 			inner.URL = d.address(r, version, rest)
@@ -218,8 +218,10 @@ type requestKey struct{}
 
 // request is what the door keeps of a request: the version of its path, and the path as the client sent it.
 type request struct {
-	version       int
-	path, rawPath string
+	version int
+	path    string
+	// segment is the number of the segment of the path that names the version.
+	segment int
 }
 
 func from(ctx context.Context) *request {
@@ -256,15 +258,34 @@ func Path(r *http.Request) string {
 	return r.URL.Path
 }
 
-// AsSent gives the request with the path as the client sent it.
-func AsSent(r *http.Request) *http.Request {
-	kept := from(r.Context())
-	if kept == nil || kept.path == "" || kept.path == r.URL.Path {
+// InVersion gives an escaped path of the service with the version of the request, for a link that the client follows. A
+// path behind the door names the current version, or the last one that has the route.
+func InVersion(ctx context.Context, escaped string) string {
+	kept := from(ctx)
+	if kept == nil || kept.path == "" {
+		return escaped
+	}
+	segments := strings.Split(escaped, "/")
+	if kept.segment < len(segments) {
+		segments[kept.segment] = "v" + strconv.Itoa(kept.version)
+	}
+	return strings.Join(segments, "/")
+}
+
+// InItsVersion gives the request with the path that its route has in the version of the request, for a check that
+// knows the routes of each version.
+func InItsVersion(r *http.Request) *http.Request {
+	here := r.URL.EscapedPath()
+	escaped := InVersion(r.Context(), here)
+	if escaped == here {
 		return r
 	}
-	sent := *r
 	address := *r.URL
-	address.Path, address.RawPath = kept.path, kept.rawPath
-	sent.URL = &address
-	return &sent
+	address.Path, _ = url.PathUnescape(escaped)
+	if address.RawPath = ""; address.EscapedPath() != escaped {
+		address.RawPath = escaped
+	}
+	moved := *r
+	moved.URL = &address
+	return &moved
 }

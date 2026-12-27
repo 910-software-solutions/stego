@@ -30,16 +30,12 @@ var errBadSeal = errors.New("query: no cursor key opens the cursor")
 // ErrNoCursorKey is the error of a cursor text with a runtime that has no cursor key.
 var ErrNoCursorKey = errors.New("query: the runtime has no cursor key")
 
-// The parts of the text form of a cursor.
+// The parts of the text form of a cursor. The kinds 1 and 3 were the search cursors of earlier runtimes, which held the
+// page token of the provider: ParseCursor refuses them, and the caller starts the list again.
 const (
 	cursorVersion = 3
 	cursorTable   = 0
-	cursorSearch  = 1
 	cursorOrdered = 2
-
-	consistencyNone    = 0
-	consistencyFresh   = 1
-	consistencyAtLeast = 2
 )
 
 // cursorDomain separates the key and the associated data of a cursor from every other use of the cursor key.
@@ -55,10 +51,30 @@ func (rt *Runtime) CursorText(q *Query, t tenant.Tenant, p authz.Principal, c Cu
 	if c == (Cursor{}) {
 		return "", nil
 	}
+	if t.IsZero() {
+		if rt.cursorAEAD == nil {
+			return "", ErrNoCursorKey
+		}
+		return "", errors.New("query: a cursor needs its query, tenant and principal")
+	}
+	return rt.cursorText(q, t.ID(), p, c)
+}
+
+// ServiceCursorText is CursorText for a list of the whole service whose caller has no tenant: the tenant list of the
+// operator in a service whose tenancy source is membership (ST-SUP-RC27-OC16). No tenant is sealed in it, so
+// ParseCursor refuses it for each tenant, and ParseServiceCursor refuses a cursor of a tenant.
+func (rt *Runtime) ServiceCursorText(q *Query, p authz.Principal, c Cursor) (string, error) {
+	if c == (Cursor{}) {
+		return "", nil
+	}
+	return rt.cursorText(q, "", p, c)
+}
+
+func (rt *Runtime) cursorText(q *Query, tenantID string, p authz.Principal, c Cursor) (string, error) {
 	if rt.cursorAEAD == nil {
 		return "", ErrNoCursorKey
 	}
-	if q == nil || t.IsZero() || p.IsZero() {
+	if q == nil || p.IsZero() {
 		return "", errors.New("query: a cursor needs its query, tenant and principal")
 	}
 	payload := []byte{cursorVersion}
@@ -70,32 +86,16 @@ func (rt *Runtime) CursorText(q *Query, t tenant.Tenant, p authz.Principal, c Cu
 		payload = appendText(payload, c.values)
 		payload = appendText(payload, c.after)
 		payload = appendText(payload, c.filter)
-	case c.page.IsZero():
+	default:
 		payload = append(payload, cursorTable)
 		payload = appendText(payload, c.after)
 		payload = appendText(payload, c.filter)
-	default:
-		provider := c.page.Provider()
-		cursor, first, _ := c.page.CursorFor(provider)
-		payload = append(payload, cursorSearch)
-		payload = appendText(payload, provider)
-		payload = appendText(payload, cursor)
-		token, atLeast := first.Token()
-		switch {
-		case atLeast:
-			payload = append(payload, consistencyAtLeast)
-			payload = appendText(payload, token.Text())
-		case first.IsFresh():
-			payload = append(payload, consistencyFresh)
-		default:
-			payload = append(payload, consistencyNone)
-		}
 	}
 	nonce := make([]byte, rt.cursorAEAD.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, t, p))
+	sealed := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, tenantID, p))
 	return base64.RawURLEncoding.EncodeToString(append([]byte{cursorVersion}, sealed...)), nil
 }
 
@@ -103,13 +103,25 @@ func (rt *Runtime) CursorText(q *Query, t tenant.Tenant, p authz.Principal, c Cu
 // The empty text is the start of the list. It refuses, with ErrBadCursor and with no row read, a text that does not
 // decode, that does not open because it was changed, or that another service, query, tenant or principal got.
 func (rt *Runtime) ParseCursor(q *Query, t tenant.Tenant, p authz.Principal, text string) (Cursor, error) {
+	if text != "" && rt.cursorAEAD != nil && t.IsZero() {
+		return Cursor{}, ErrBadCursor
+	}
+	return rt.parseCursor(q, t.ID(), p, text)
+}
+
+// ParseServiceCursor is ParseCursor for a cursor of ServiceCursorText.
+func (rt *Runtime) ParseServiceCursor(q *Query, p authz.Principal, text string) (Cursor, error) {
+	return rt.parseCursor(q, "", p, text)
+}
+
+func (rt *Runtime) parseCursor(q *Query, tenantID string, p authz.Principal, text string) (Cursor, error) {
 	if text == "" {
 		return Cursor{}, nil
 	}
 	if rt.cursorAEAD == nil {
 		return Cursor{}, ErrNoCursorKey
 	}
-	if q == nil || t.IsZero() || p.IsZero() || len(text) > MaxCursorText {
+	if q == nil || p.IsZero() || len(text) > MaxCursorText {
 		return Cursor{}, ErrBadCursor
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(text)
@@ -120,7 +132,7 @@ func (rt *Runtime) ParseCursor(q *Query, t tenant.Tenant, p authz.Principal, tex
 	nonce, sealed := raw[1:1+nonceSize], raw[1+nonceSize:]
 	// Each key of the ring opens a cursor; the first seals (ST-SUP-RP11-LC23). The nonce and overhead sizes are the
 	// same for each, all AES-256-GCM.
-	data := rt.cursorData(q, t, p)
+	data := rt.cursorData(q, tenantID, p)
 	var payload []byte
 	err = errBadSeal
 	for _, aead := range rt.openAEADs {
@@ -149,37 +161,6 @@ func (rt *Runtime) ParseCursor(q *Query, t tenant.Tenant, p authz.Principal, tex
 			return Cursor{}, ErrBadCursor
 		}
 		return Cursor{after: after, started: true, order: order, values: values, filter: filter}, nil
-	case cursorSearch:
-		provider, rest, ok1 := readText(rest)
-		cursor, rest, ok2 := readText(rest)
-		if !ok1 || !ok2 || len(rest) == 0 || cursor == "" {
-			return Cursor{}, ErrBadCursor
-		}
-		var first authz.Consistency
-		switch rest[0] {
-		case consistencyAtLeast:
-			text, tail, ok := readText(rest[1:])
-			if !ok || len(tail) != 0 {
-				return Cursor{}, ErrBadCursor
-			}
-			token, err := authz.ParseToken(text)
-			if err != nil {
-				return Cursor{}, ErrBadCursor
-			}
-			first = authz.AtLeast(token)
-		case consistencyFresh:
-			if len(rest) != 1 {
-				return Cursor{}, ErrBadCursor
-			}
-			first = authz.Fresh()
-		case consistencyNone:
-			if len(rest) != 1 {
-				return Cursor{}, ErrBadCursor
-			}
-		default:
-			return Cursor{}, ErrBadCursor
-		}
-		return Cursor{page: authz.NewPageToken(provider, cursor, first)}, nil
 	default:
 		return Cursor{}, ErrBadCursor
 	}
@@ -187,9 +168,9 @@ func (rt *Runtime) ParseCursor(q *Query, t tenant.Tenant, p authz.Principal, tex
 
 // cursorData is the associated data of a sealed cursor: the service, the query name, the tenant and the principal,
 // each length-prefixed, so no two sets of parts give the same data.
-func (rt *Runtime) cursorData(q *Query, t tenant.Tenant, p authz.Principal) []byte {
+func (rt *Runtime) cursorData(q *Query, tenantID string, p authz.Principal) []byte {
 	var data []byte
-	for _, part := range []string{cursorDomain, rt.service, q.name, t.ID(), p.Subject().String()} {
+	for _, part := range []string{cursorDomain, rt.service, q.name, tenantID, p.Subject().String()} {
 		data = appendText(data, part)
 	}
 	return data
@@ -236,9 +217,9 @@ func KeyCursor(after string) Cursor {
 }
 
 // Key gives the key after which a list in key order goes on, empty for the start. It is false for a cursor of an
-// ordered list, a filtered list or a resource search, which a list in key order refuses.
+// ordered list or a filtered list, which a list in key order refuses.
 func (c Cursor) Key() (string, bool) {
-	if c.order != "" || c.filter != "" || !c.page.IsZero() {
+	if c.order != "" || c.filter != "" {
 		return "", false
 	}
 	return c.after, true

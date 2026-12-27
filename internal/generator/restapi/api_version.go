@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"go/format"
@@ -47,7 +48,7 @@ func discoveryMetadata(serviceName, basePath string, collections []types.Collect
 		}
 		href := basePath + collPath
 		topLevelCollections = append(topLevelCollections, collectionEntry{
-			Name: eb.Entity,
+			Name: cmp.Or(eb.EntityLabel, eb.Entity),
 			Href: href,
 		})
 	}
@@ -206,11 +207,15 @@ func (w *runtimeHandlerWriter) hiddenUpdate() {
 
 // hrefExpr gives the expression of the href of the API value v, in the version of the request.
 func (w *runtimeHandlerWriter) hrefExpr(v string) string {
-	expression := w.c.hrefExpr(v)
+	return w.inVersion(w.c.hrefExpr(v))
+}
+
+// inVersion gives the expression of a link of the service with the base path of the version of the request.
+func (w *runtimeHandlerWriter) inVersion(expression string) string {
 	if !w.versioned() {
 		return expression
 	}
-	return "apiBase(ctx) + \"" + strings.TrimPrefix(expression, "\""+w.ctx.BasePath)
+	return "apiBase(r.Context()) + \"" + strings.TrimPrefix(expression, "\""+w.ctx.BasePath)
 }
 
 // versionHelpers gives the file of the helpers that the handlers of a service with an earlier version share.

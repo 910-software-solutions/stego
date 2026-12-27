@@ -134,7 +134,7 @@ func TestDoor(t *testing.T) {
 	})
 }
 
-func TestAsSent(t *testing.T) {
+func TestInItsVersion(t *testing.T) {
 	t.Parallel()
 	door, err := New(config())
 	if err != nil {
@@ -145,9 +145,9 @@ func TestAsSent(t *testing.T) {
 		if inner.URL.EscapedPath() != "/api/shop/v3/orders/a%2Fb" || inner.URL.RawQuery != "x=1" {
 			t.Errorf("behind the door the address is %s", inner.URL)
 		}
-		sent := AsSent(inner)
+		sent := InItsVersion(inner)
 		if body, _ := io.ReadAll(sent.Body); sent.URL.String() != "/api/shop/v1/orders/a%2Fb?x=1" || string(body) != "body" {
-			t.Errorf("AsSent gives %s and %q", sent.URL, body)
+			t.Errorf("InItsVersion gives %s and %q", sent.URL, body)
 		}
 		if Shows(inner.Context(), 0) || !Shows(inner.Context(), 1) || !Shows(inner.Context(), 2) {
 			t.Error("version 1 has the things whose last version is 1 or 2")
@@ -156,7 +156,7 @@ func TestAsSent(t *testing.T) {
 	if r.URL.Path != "/api/shop/v1/orders/a/b" {
 		t.Errorf("the door changed the request of its caller: %s", r.URL)
 	}
-	if Shows(context.Background(), 1) || Of(context.Background()) != 0 || Path(r) != r.URL.Path || AsSent(r) != r {
+	if Shows(context.Background(), 1) || Of(context.Background()) != 0 || Path(r) != r.URL.Path || InItsVersion(r) != r {
 		t.Error("a request with no door is one of the current version")
 	}
 	if With(context.Background(), 1); !Shows(With(context.Background(), 1), 1) || Shows(With(context.Background(), 2), 1) {

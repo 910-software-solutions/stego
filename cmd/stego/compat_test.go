@@ -32,6 +32,14 @@ type compatResult struct {
 			Phase string `json:"phase"`
 		} `json:"declare"`
 	} `json:"faults"`
+	Warnings []struct {
+		Entity string `json:"entity"`
+		Field  string `json:"field"`
+		Stores []struct {
+			Store     string `json:"store"`
+			Retention string `json:"retention"`
+		} `json:"stores"`
+	} `json:"warnings"`
 }
 
 // exitCode gives the exit status of a finished stego run.
@@ -448,7 +456,7 @@ func TestCompat(t *testing.T) {
 			}
 		}
 		// The remedy of each fault is taken, and each run names what the new names show.
-		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title, old_names: [{name: title, last_version: 1}]", "name: token", "name: api_token, id: token, old_names: [{name: token, last_version: 1}]", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
+		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title, old_names: [{name: title, last_version: 1}]", "name: token", "name: api_token, id: token, old_names: [{name: token, last_version: 1}]", "name: Tag\n", "name: Tag\n    id: Tag\n    old_names: [{name: Tag, last_version: 1}]\n").Replace(notes)))
 		for _, command := range []string{"compat", "plan"} {
 			stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
 			for _, want := range []string{"renamed: Note.heading has the id title", "renamed: Note.api_token has the id token", "renamed: Label has the id Tag"} {
@@ -596,7 +604,80 @@ func relaxNotes(fields string) string {
 
 const relaxBaseFields = "[{name: title, type: string, min_length: 1, max_length: 40}, {name: mood, type: enum, values: [calm, busy]}, {name: size, type: string, max_length: 8}, {name: shade, type: enum, optional: true, values: [a, b]}]"
 
+func TestCompatRateLimits(t *testing.T) {
+	t.Run("ST-DECL-INV124-T F: stego compat warns of a head that enforces a limit or lowers one, with no fault", func(t *testing.T) {
+		t.Parallel()
+		s := newSmallService(t)
+		if output, code := s.compat(t, "--base", "HEAD"); code != 0 || strings.Contains(output, "429") {
+			t.Fatalf("with no change: exit %d, want 0 and no warning:\n%s", code, output)
+		}
+		s.write(t, "service.yaml", smallServiceDeclaration+"rate_limits: {mode: enforce, caller: {rate: 5/s, burst: 200}}\n")
+		stdout, stderr, err := s.stego(t, "compat", "--base", "HEAD", "--json")
+		if code := exitCode(t, err); code != 0 {
+			t.Fatalf("exit %d, want 0:\n%s%s", code, stdout, stderr)
+		}
+		for _, want := range []string{"warning: rate_limits.mode changes from report to enforce", "warning: rate_limits.caller is lower: it was 20/s with a burst of 200 and is 5/s with a burst of 200; clients"} {
+			if strings.Count(stderr, want) != 1 || strings.Contains(stdout, "rate_limits") {
+				t.Errorf("standard error does not hold %q one time, or the JSON object holds it:\n%s%s", want, stderr, stdout)
+			}
+		}
+	})
+}
+
 func TestCompatRelax(t *testing.T) {
+	t.Run("ST-GEN-UC14-R06-T01 stego compat and stego plan warn of a public field that becomes personal, with each store of its old values and its retention", func(t *testing.T) {
+		t.Parallel()
+		s := newSmallService(t)
+		if err := os.RemoveAll(filepath.Join(s.service, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		fields := func(profile, rest string) string {
+			return strings.Replace(noteFields("[{name: title, type: string}, {name: "+profile+", type: jsonb, optional: true"+rest+"}]"), "audit: {level: change}", "audit: {level: change, retention: 7 months}", 1)
+		}
+		s.write(t, "service.yaml", fields("profile", ""))
+		s.must(t, "apply")
+		git(t, s.service, "init", "-q")
+		git(t, s.service, "add", "-A")
+		git(t, s.service, "commit", "-q", "-m", "a public profile")
+		stores := []string{"the audit rows (audit_event): 7 months", "the audit sink: 7 months in the default sink", "the outbox (stego_outbox.messages): 7 days after the delivery",
+			"the stored answers (idempotency_keys): 24h", "the WAL: ", "the backups and the snapshots of the disk: "}
+		warned := func(name, output, field string) {
+			t.Helper()
+			if !strings.Contains(output, "warning ST-GEN-UC14-R06 Note."+field+": the field was public in the base and is pii now.") {
+				t.Errorf("%s does not warn of Note.%s:\n%s", name, field, output)
+			}
+			for _, store := range stores {
+				if !strings.Contains(output, "\n  "+store) {
+					t.Errorf("%s does not name %q:\n%s", name, store, output)
+				}
+			}
+			if strings.Contains(output, "the change events") {
+				t.Errorf("%s names the change events of a field that no event carries", name)
+			}
+		}
+		if out, code := s.compat(t, "--base", "HEAD"); code != 0 || strings.Contains(out, "warning ST-GEN-UC14-R06") {
+			t.Errorf("compat of the unchanged declaration exits %d with\n%s", code, out)
+		}
+		s.write(t, "service.yaml", fields("profile", ", sensitivity: pii"))
+		out, code := s.compat(t, "--base", "HEAD")
+		if code != 0 || !strings.Contains(out, "No fault") {
+			t.Errorf("a public field that becomes pii exits %d, want 0 and no fault:\n%s", code, out)
+		}
+		warned("compat", out, "profile")
+		result, code := s.compatJSON(t)
+		if code != 0 || len(result.Warnings) != 1 || result.Warnings[0].Entity != "Note" || result.Warnings[0].Field != "profile" || len(result.Warnings[0].Stores) != len(stores) {
+			t.Errorf("compat --json exits %d with the warnings %+v, want one of Note.profile with %d stores", code, result.Warnings, len(stores))
+		}
+		stdout, stderr, err := s.stego(t, "plan", "--base", "HEAD")
+		if err != nil {
+			t.Fatalf("plan: %v\n%s%s", err, stdout, stderr)
+		}
+		warned("plan", stdout, "profile")
+		// A field that is renamed in the same change is the field of its old name.
+		s.write(t, "service.yaml", fields("about", ", sensitivity: pii")+"schema_changes:\n  - {id: note-about-rename, kind: rename, entity: Note, field: about, from: profile}\nschema_history:\n  - {change: note-about-rename, phase: expand}\n")
+		out, _ = s.compat(t, "--base", "HEAD")
+		warned("compat of a renamed field", out, "about")
+	})
 	t.Run("ST-GEN-UC14-R03-T02 stego compat accepts each relax of a field of the base and refuses each narrowing", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)

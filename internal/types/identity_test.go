@@ -15,24 +15,23 @@ import (
 // or a field by its written name (reference), names one by its permanent ID (id), or names none (none). A key of a map
 // is <Type>.<key>{key}, and its value <Type>.<key>.
 var declarationKeys = map[string]string{
-	"ArgoCDDelivery.project":              "none",
-	"Audit.level":                         "none",
-	"Audit.pii":                           "none",
-	"Audit.reason":                        "none",
-	"Audit.retention":                     "none",
-	"Audit.sink":                          "none",
-	"Authorization.provider":              "none",
-	"Authorization.schema_path":           "none",
-	"Authorization.subject_from_identity": "none",
-	"Authorization.system_subject_type":   "none",
-	// An entry of api_breaks names a field as the API shows it, in the words of the fault that asks for the entry.
-	"APIBreak.field":            "none",
-	"APIBreak.operation":        "none",
-	"APIBreak.reason":           "none",
-	"EarlierVersion.deprecated": "none",
-	"EarlierVersion.until":      "none",
-	// The name of old_patchable; one of old_operations is an operation and no field.
-	"VersionedName.name":                           "reference",
+	"APIBreak.field":                               "id", // the entity and the field as the document of the API names them
+	"APIBreak.operation":                           "none",
+	"APIBreak.reason":                              "none",
+	"ArgoCDDelivery.project":                       "none",
+	"Audit.level":                                  "none",
+	"Audit.pii":                                    "none",
+	"Audit.reason":                                 "none",
+	"Audit.retention":                              "none",
+	"Audit.sink":                                   "none",
+	"Audit.viewers_kept":                           "none",
+	"Authorization.provider":                       "none",
+	"Authorization.schema_path":                    "none",
+	"Authorization.subject_from_identity":          "none",
+	"Authorization.system_subject_type":            "none",
+	"EarlierVersion.deprecated":                    "none",
+	"EarlierVersion.until":                         "none",
+	"VersionedName.name":                           "reference", // of old_patchable; one of old_operations is no field
 	"Collection.concurrency":                       "none",
 	"Collection.entity":                            "reference",
 	"Collection.implicit":                          "none",
@@ -40,6 +39,7 @@ var declarationKeys = map[string]string{
 	"Collection.operations":                        "none",
 	"Collection.patchable":                         "reference",
 	"Collection.path_prefix":                       "none",
+	"Collection.rate_limits{key}":                  "none",
 	"Collection.scope":                             "reference",
 	"Collection.scope{key}":                        "reference",
 	"Collection.upsert_key":                        "reference",
@@ -56,6 +56,7 @@ var declarationKeys = map[string]string{
 	"Command.retry_on_conflict":                    "none",
 	"Command.route":                                "none",
 	"Command.writes":                               "reference",
+	"CommandFiles.members":                         "none", // members of the request message
 	"Controller.lease_ttl":                         "none",
 	"Controller.name":                              "none",
 	"Controller.resync":                            "none",
@@ -76,6 +77,7 @@ var declarationKeys = map[string]string{
 	"DeliverySource.repo":                          "none",
 	"Effect.destination":                           "none",
 	"Effect.name":                                  "none",
+	"Entity.activity_after_delete":                 "none",
 	"Entity.cleanup_owners":                        "none",
 	"Entity.cleanup_targets":                       "reference",
 	"Entity.cleanup_targets{key}":                  "none",
@@ -89,14 +91,15 @@ var declarationKeys = map[string]string{
 	"Entity.observations":                          "reference",
 	"Entity.observations{key}":                     "none",
 	"Entity.tenant":                                "none",
+	"Entity.viewers_after_erasure":                 "none",
 	"EntityAuthorization.context_fields":           "none", // request.<caveat parameter>
+	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityAuthorization.permissions":              "none",
 	"EntityAuthorization.permissions{key}":         "none",
 	"EntityAuthorization.public_reasons":           "none",
 	"EntityAuthorization.public_reasons{key}":      "none",
 	"EntityAuthorization.references{key}":          "reference",
 	"EntityAuthorization.resource_type":            "none",
-	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityEvents.fields":                          "reference",
 	"EntityEvents.pii_reasons":                     "none",
 	"EntityEvents.pii_reasons{key}":                "reference",
@@ -107,8 +110,11 @@ var declarationKeys = map[string]string{
 	"Field.default":                                "none",
 	"Field.deleting":                               "none",
 	"Field.filled_by":                              "none", // a fill
+	"Field.format":                                 "none",
 	"Field.id":                                     "id",
+	"Field.media_types":                            "none",
 	"Field.name":                                   "reference", // the name itself, which reading replaces with the ID
+	"Field.name_from":                              "reference",
 	"Field.pattern":                                "none",
 	"Field.sensitivity":                            "none",
 	"Field.to":                                     "reference",
@@ -118,6 +124,8 @@ var declarationKeys = map[string]string{
 	"Field.values":                                 "none",
 	"Field.writable":                               "none",
 	"FieldAttempts.unlock_after":                   "none",
+	"FileScan.keep_refused":                        "none",
+	"FileScan.provider":                            "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
 	"Idempotency.fingerprint":                      "none",
@@ -152,6 +160,10 @@ var declarationKeys = map[string]string{
 	"Query.resource_member":                        "none",
 	"Query.resource_type":                          "none",
 	"Query.route":                                  "none",
+	"RateLimit.burst":                              "none",
+	"RateLimit.rate":                               "none",
+	"RateLimits.mode":                              "none",
+	"RateLimits.reason":                            "none",
 	"Reference.permission":                         "none",
 	"Reference.relation":                           "none",
 	"Reference.within":                             "reference",
@@ -161,6 +173,7 @@ var declarationKeys = map[string]string{
 	"Relationship.subject_field":                   "reference",
 	"Relationship.subject_source":                  "none",
 	"Relationship.subject_type":                    "none",
+	"RouteLimit.reason":                            "none",
 	"SchemaChange.conversion":                      "none",
 	"SchemaChange.definition":                      "id", // after F
 	"SchemaChange.entity":                          "id",
@@ -179,11 +192,11 @@ var declarationKeys = map[string]string{
 	"ServiceDeclaration.component_namespaces{key}": "none",
 	"ServiceDeclaration.declaration_version":       "none",
 	"ServiceDeclaration.error_type_base":           "none",
+	"ServiceDeclaration.id":                        "id",
 	"ServiceDeclaration.kind":                      "none",
 	"ServiceDeclaration.language":                  "none",
 	"ServiceDeclaration.mixins":                    "none",
 	"ServiceDeclaration.modes":                     "none",
-	"ServiceDeclaration.id":                        "id",
 	"ServiceDeclaration.name":                      "none", // the name itself, which reading replaces with the ID
 	"ServiceDeclaration.overrides":                 "id",   // a setting of the type entity-ref or field-ref
 	"ServiceDeclaration.overrides{key}":            "none",
@@ -256,7 +269,7 @@ func declarationTexts(t *testing.T, value reflect.Value, typ reflect.Type, key s
 			}
 		}
 	case reflect.Struct:
-		if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[MinorUnits]() {
+		if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[MinorUnits]() || typ == reflect.TypeFor[ByteSize]() {
 			return
 		}
 		for i := range typ.NumField() {
@@ -319,6 +332,7 @@ entities:
       - {name: new_state, id: old_state, type: string}
       - {name: new_start, id: old_start, type: timestamp}
       - {name: new_end, id: old_end, type: timestamp}
+      - {name: new_paper, id: old_paper, type: file, sensitivity: pii, name_from: new_state}
   - name: NewNote
     id: OldNote
     dropped_by: drop-note
@@ -469,7 +483,7 @@ func testDeclarationWithNoIDStaysAsWritten(t *testing.T) {
 		}
 	}
 	text := strings.Join(lines, "\n")
-	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "body", "order"} {
+	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "paper", "body", "order"} {
 		text = strings.ReplaceAll(text, ", id: old_"+name, "")
 	}
 	sd := readRenamed(t, strings.ReplaceAll(text, "OldNote", "NewNote"))

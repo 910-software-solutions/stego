@@ -481,6 +481,11 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 		if err := unmountedLedgers(source.Service); err != nil {
 			return nil, err
 		}
+		// The contexts of a run that only checks leave out parts of the declaration, so a plan that is written is never
+		// made from them: a part that is left out would be missing in the service with no message (ST-STD-TXN-R17).
+		if source.Resolved.CheckOnly {
+			return nil, errors.New("the plan was prepared as a check, which leaves out parts of the declaration; this is a fault of stego, and nothing is written")
+		}
 	}
 	serviceData, svcDecl, reg := source.ServiceData, source.Service, source.Registry
 	existingState, inputSnapshots, moduleData, err := captureProjectInputs(input.ProjectDir, serviceData)
@@ -1054,7 +1059,7 @@ func requirementsFiles(write RequirementsWriter, svcDecl *types.ServiceDeclarati
 			return nil, err
 		}
 		variables := readVariables(declaredModeVariables(component.Variables(), svcDecl.Modes), imported)
-		componentNeeds := readNeeds(component.Needs, component.Variables(), variables)
+		componentNeeds := readNeeds(component.Needs, component.Variables(), variables, imported)
 		variables, componentNeeds = perSubscription(variables, componentNeeds, svcDecl.Subscriptions)
 		if runtimeData && slices.Contains(authProviders([]string{name}, components), name) {
 			componentNeeds = runtimeIssuerNeeds(componentNeeds, variables)
@@ -1167,15 +1172,16 @@ func readVariables(variables []registry.EnvironmentVariable, imported map[string
 
 // readNeeds gives the needs of a component that the generated service has: each need, but a secret need that only
 // variables that the service does not read name as their secret source, such as the key ring of the secret fields of a
-// service with none (ST-SUP-RC32-OC21).
-func readNeeds(needs []registry.Need, all, read []registry.EnvironmentVariable) []registry.Need {
+// service with none (ST-SUP-RC32-OC21), and a need whose Read with names a package of the runtime library that the
+// generated code does not import.
+func readNeeds(needs []registry.Need, all, read []registry.EnvironmentVariable, imported map[string]bool) []registry.Need {
 	named := func(list []registry.EnvironmentVariable, need string) bool {
 		return slices.ContainsFunc(list, func(v registry.EnvironmentVariable) bool {
 			return v.SecretSource != nil && v.SecretSource.Name == need
 		})
 	}
 	return slices.DeleteFunc(slices.Clone(needs), func(n registry.Need) bool {
-		return named(all, n.Name) && !named(read, n.Name)
+		return n.ReadWith != "" && !imported[n.ReadWith] || named(all, n.Name) && !named(read, n.Name)
 	})
 }
 

@@ -18,7 +18,7 @@ import (
 // runtimeFunctions its functions that a statement calls.
 var (
 	runtimeTables = []string{"messages", "audit_event", "audit_chain_heads", "audit_anchor_boundaries", "audit_retention_checkpoints",
-		"idempotency_keys", "authz_floor", "authz_revocations", "authz_revocation_tuples", "leases", "stego_tenants"}
+		"idempotency_keys", "idempotency_rows", "authz_floor", "authz_revocations", "authz_revocation_tuples", "leases", "stego_tenants"}
 	runtimeFunctions = []string{"claim", "move", "release", "purge_parked", "purge_done", "blocked", "oldest", "resolve",
 		"audit_maintain", "idempotency_keys_purge", "authz_revocation_state"}
 )

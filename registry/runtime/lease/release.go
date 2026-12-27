@@ -85,6 +85,56 @@ func Releases(runtimeRole string) (string, error) {
 	return fmt.Sprintf(releasesText, `"`+runtimeRole+`"`), nil
 }
 
+// ServingLabel gives the version label of the release report of a process that serves the features, such as activity:
+// the label version, cut so that the whole fits a label, and then the features, so that a later migration job can tell
+// that a process still serves one (Serving). With no feature it is version as it is. A release has the name of its
+// last migration, and two releases of one schema have the same name, so the name does not tell it.
+func ServingLabel(version string, features ...string) string {
+	if len(features) == 0 {
+		return version
+	}
+	tail := servingMark + strings.Join(features, ",")
+	version = label(version)
+	return version[:min(len(version), max(0, maxLabel-len(tail)))] + tail
+}
+
+// servingMark is what stands between the version and the features in a label of ServingLabel.
+const servingMark = " serves:"
+
+// Serving tells in tx, a transaction of the owner role, whether a process that serves the feature reports itself: a
+// report of a label of ServingLabel that names it, within ReleaseWindow of its intervals. It is false on a database
+// with no table of the reports, on which no process can report. The label comes from the process, so a label that
+// names a feature that the process does not serve only makes the caller wait.
+func Serving(ctx context.Context, tx *sql.Tx, feature string) (bool, error) {
+	var table bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('stego_schema.releases') IS NOT NULL").Scan(&table); err != nil || !table {
+		return false, err
+	}
+	var serving bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stego_schema.releases r
+ WHERE r.seen_at + r.every_ms * $2::pg_catalog.int4 * interval '1 millisecond' > pg_catalog.clock_timestamp()
+ AND $1::pg_catalog.text = ANY (pg_catalog.string_to_array(pg_catalog.substring(r.version, '`+servingMark+`([a-z,]+)$'), ',')))`,
+		feature, ReleaseWindow).Scan(&serving)
+	return serving, err
+}
+
+// EnsureReleases makes in tx, a transaction of the owner role, the table of the release reports and its functions
+// for the runtime role when the database lacks them, so that the processes of a release that serves a feature report
+// themselves also when no schema step made them (Releases). It leaves functions that are there as they are: an open
+// seal change has its own release_stop.
+func EnsureReleases(ctx context.Context, tx *sql.Tx, runtimeRole string) error {
+	text, err := Releases(runtimeRole)
+	if err != nil {
+		return err
+	}
+	var made bool
+	if err := tx.QueryRowContext(ctx, beatMade).Scan(&made); err != nil || made {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS stego_schema;\n"+text)
+	return err
+}
+
 // releaseName is the grammar of a release: the name of a migration of the ledger.
 var releaseName = regexp.MustCompile(`^[0-9a-z_-]{1,200}$`)
 
@@ -202,11 +252,14 @@ func startBeat(ctx context.Context, db *sql.DB, release, version string, every t
 	return b, nil
 }
 
-// label keeps the printable ASCII characters of the version, at most 64.
+// maxLabel is the most characters of a version label.
+const maxLabel = 64
+
+// label keeps the printable ASCII characters of the version, at most maxLabel.
 func label(version string) string {
 	var b strings.Builder
 	for _, r := range version {
-		if r >= ' ' && r <= '~' && b.Len() < 64 {
+		if r >= ' ' && r <= '~' && b.Len() < maxLabel {
 			b.WriteRune(r)
 		}
 	}

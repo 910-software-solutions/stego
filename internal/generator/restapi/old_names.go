@@ -227,10 +227,9 @@ func renamedHelpers(helpers string) string {
 }
 
 // nameMembers gives the schema the names of the API in place of the IDs. An old name is deprecated and says which name
-// replaces it, and the schema requires only the present one: the server also takes the old one in its place, which
-// validationDocument reads from OldNameOf. A member with two names has no default, because the request check would write
+// replaces it. An answer always gives each name of a required field, and a request gives one of them. A member with two names has no default, because the request check would write
 // the default under the name that the body leaves out, beside the value under the other.
-func nameMembers(schema *openAPISchema, e types.Entity, version int) {
+func nameMembers(schema *openAPISchema, e types.Entity, version int, request bool) {
 	if !renamedInAPI(e, version) {
 		return
 	}
@@ -251,10 +250,16 @@ func nameMembers(schema *openAPISchema, e types.Entity, version int) {
 			property.Description = joinDescription(property.Description, fmt.Sprintf("The default is %v.", property.Default))
 			property.Default, property.OtherDefault = nil, property.Default
 		}
-		for i, name := range schema.Required {
-			if name == f.Name {
-				schema.Required = slices.Clone(schema.Required)
-				schema.Required[i] = members[0].Name
+		if i := slices.Index(schema.Required, f.Name); i >= 0 {
+			schema.Required = slices.Delete(slices.Clone(schema.Required), i, i+1)
+			var oneOf []openAPISchema
+			for _, member := range members {
+				oneOf = append(oneOf, openAPISchema{Required: []string{member.Name}})
+			}
+			if request && len(members) > 1 {
+				schema.AllOf = append(slices.Clone(schema.AllOf), openAPISchema{AnyOf: oneOf})
+			} else {
+				schema.Required = slices.Insert(schema.Required, i, apiNames(f, version)...)
 			}
 		}
 		for _, member := range members {

@@ -11,11 +11,11 @@ import (
 // the commit under test in a project of ST-DECL-TD01 with ST-DECL-TD02 changed in one named place, and reads the
 // structured output of stego validate --json (ST-DECL-CLI02), with the settings that checking reports.
 
-// tenancyClaim is ST-DECL-TD02 with pooled tenancy, the key tenant_id that the runtime data path needs, and the
-// claim given. The stated tenancy selects
-// the tenancy component, which is alpha, so the declaration accepts it (ST-GEN-INV37).
-func tenancyClaim(claim string) string {
-	return onRuntimePath(td02Plain + "tenancy:\n  kind: pooled\n  key: tenant_id\n  claim: \"" + claim + "\"\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n" +
+// pooledTenancy is ST-DECL-TD02 with pooled tenancy, the key tenant_id that the runtime data path needs, and the further
+// setting of the tenancy given, or none. The stated tenancy selects the tenancy component, which is alpha, so the
+// declaration accepts it (ST-GEN-INV37).
+func pooledTenancy(setting string) string {
+	return onRuntimePath(td02Plain + "tenancy:\n  kind: pooled\n  key: tenant_id\n" + setting + "  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n" +
 		acceptanceOf("tenancy", "tenancy builder pilot"))
 }
 
@@ -80,11 +80,10 @@ func expectOnByDefault(t *testing.T, document declaration.FaultsDocument) {
 func TestDeclareTenancyWithAuditSettings(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-DECL-UC05-FL-T An author declares tenancy, audit, tenant kinds and sensitivity, and checking accepts them with the defaults filled in", func(t *testing.T) {
-		service := strings.Replace(tenancyClaim("org.id"), "max_length: 255}", "max_length: 255, sensitivity: pii}", 1)
+		service := strings.Replace(pooledTenancy(""), "max_length: 255}", "max_length: 255, sensitivity: pii}", 1)
 		service = addEntities(service, "  - name: Plan\n    tenant: shared\n    fields:\n      - {name: label, type: string}\n  - name: Job\n    tenant: system\n    fields:\n      - {name: state, type: string}\n")
 		document := acceptedSettings(t, service)
 		expectSetting(t, document, "tenancy.kind", "pooled", false)
-		expectSetting(t, document, "tenancy.claim", "org.id", false)
 		// The runtime data path needs the audit log selected by its stated setting, so the declaration states the
 		// level; the chain and the anchor stay defaults.
 		expectSetting(t, document, "audit.level", "change", false)
@@ -102,7 +101,6 @@ func TestDeclareTenancyWithAuditSettings(t *testing.T) {
 		document := acceptedSettings(t, td02Plain[:strings.Index(td02Plain, "entities:\n")])
 		expectSetting(t, document, "tenancy.kind", "pooled", true)
 		expectSetting(t, document, "tenancy.key", "tenant_id", true)
-		expectSetting(t, document, "tenancy.claim", "tenant_id", true)
 		expectOnByDefault(t, document)
 	})
 
@@ -128,31 +126,25 @@ func TestDeclareTenancyWithAuditSettings(t *testing.T) {
 		expectSetting(t, document, "audit.reason", "Stateless proxy with no data of its own", false)
 	})
 
-	t.Run("ST-DECL-UC05-R03-T01 A tenancy claim that is a path in the verified token is accepted", func(t *testing.T) {
-		expectSetting(t, acceptedSettings(t, tenancyClaim("org.id")), "tenancy.claim", "org.id", false)
+	t.Run("ST-DECL-UC05-R03-T01 A tenancy that states no way to the tenant is accepted, because there is one", func(t *testing.T) {
+		acceptedSettings(t, pooledTenancy(""))
 	})
 
-	requestPart := func(t *testing.T, claim string) {
+	refused := func(t *testing.T, setting string) {
 		t.Helper()
-		fault := refusedFault(t, tenancyClaim(claim), "tenancy.claim")
-		if fault.Found != claim || !strings.Contains(fault.Message, "request part") {
-			t.Errorf("want a fault that names the claim %s and says that it names a request part, got %+v", claim, fault)
+		key, _, _ := strings.Cut(strings.TrimSpace(setting), ":")
+		document, run := validateJSON(t, td02Project(t, pooledTenancy(setting)))
+		if run.code == 0 || document.Accepted || len(document.Faults) == 0 || !strings.Contains(document.Faults[0].Path+document.Faults[0].Message, key) {
+			t.Errorf("stego validate took %q or did not name the setting (exit %d):\n%s", setting, run.code, run.stdout)
 		}
 	}
-	t.Run("ST-DECL-UC05-R03-T02 A tenancy claim taken from a request header is refused, naming the claim", func(t *testing.T) {
-		requestPart(t, "header.X-Tenant-ID")
+	t.Run("ST-DECL-UC05-R03-T02 A tenancy that takes the tenant from a claim of the token is refused, naming the setting", func(t *testing.T) {
+		refused(t, "  claim: org.id\n")
+		refused(t, "  source: claim\n")
 	})
-	t.Run("ST-DECL-UC05-R03-T03 A tenancy claim taken from a body field is refused, naming the claim", func(t *testing.T) {
-		requestPart(t, "body.org_id")
-	})
-
-	t.Run("ST-DECL-UC05-R03-T04 A tenancy claim that does not follow the token claim path grammar is refused, naming the claim", func(t *testing.T) {
-		for _, claim := range []string{"org..id", "org id"} {
-			fault := refusedFault(t, tenancyClaim(claim), "tenancy.claim")
-			if fault.Found != claim || !strings.Contains(fault.Message, "not a token claim path") {
-				t.Errorf("want a fault that names the claim %q as not a token claim path, got %+v", claim, fault)
-			}
-		}
+	t.Run("ST-DECL-UC05-R03-T03 A tenancy that takes the tenant from a part of the request is refused, naming the setting", func(t *testing.T) {
+		refused(t, "  claim: header.X-Tenant-ID\n")
+		refused(t, "  header: X-Tenant-ID\n")
 	})
 
 	t.Run("ST-DECL-UC05-R04-T01 An entity tenant other than owned, shared or system is refused, and an omitted one is owned", func(t *testing.T) {

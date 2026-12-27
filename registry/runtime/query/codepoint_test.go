@@ -60,7 +60,7 @@ func listStatements(e *entity) map[string]string {
 	filter, _ := e.filterSQL(where, nil, 2)
 	got["first key page"], got["next key page"] = e.keyStatements(filter, 4)
 	filter, _ = e.filterSQL(where, nil, 3)
-	got["search page"] = e.searchStatement(filter)
+	got["searched keys in the order of the key"], _ = e.orderedStatement(nil, true, nil, "k", 0, where, []string{"k"})
 	return got
 }
 
@@ -81,8 +81,8 @@ func TestCodePointSQL(t *testing.T) {
 				` ORDER BY name DESC NULLS LAST, total ASC NULLS LAST, id ASC`,
 			"first key page": `SELECT id, name, total FROM app.items WHERE tenant_id = $1 AND name = $2 AND total = $3 ORDER BY id LIMIT $4`,
 			"next key page":  `SELECT id, name, total FROM app.items WHERE tenant_id = $1 AND name = $2 AND total = $3 AND id > $4 ORDER BY id LIMIT $5`,
-			"search page": `WITH v AS MATERIALIZED (SELECT * FROM app.items WHERE tenant_id = $1 AND id = ANY($2)) SELECT id, name, total FROM v` +
-				` WHERE true AND name = $3 AND total = $4 ORDER BY id`,
+			"searched keys in the order of the key": `WITH v AS MATERIALIZED (SELECT * FROM app.items WHERE tenant_id = $1 AND id = ANY($5)) SELECT id, name, total FROM v` +
+				` WHERE true AND name = $3 AND total = $4 AND ((id > $2)) ORDER BY id ASC`,
 		}
 		const tenantC = `tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1`
 		const nameC = `name COLLATE pg_catalog."C"`
@@ -102,8 +102,8 @@ func TestCodePointSQL(t *testing.T) {
 				` ORDER BY ` + nameC + ` DESC NULLS LAST, total ASC NULLS LAST, id ASC`,
 			"first key page": `SELECT id, name, total FROM app.items WHERE ` + tenantC + ` AND ` + nameC + ` = $2 AND total = $3 ORDER BY id LIMIT $4`,
 			"next key page":  `SELECT id, name, total FROM app.items WHERE ` + tenantC + ` AND ` + nameC + ` = $2 AND total = $3 AND id > $4 ORDER BY id LIMIT $5`,
-			"search page": `WITH v AS MATERIALIZED (SELECT * FROM app.items WHERE ` + tenantC + ` AND id = ANY($2)) SELECT id, name, total FROM v` +
-				` WHERE true AND ` + nameC + ` = $3 AND total = $4 ORDER BY id`,
+			"searched keys in the order of the key": `WITH v AS MATERIALIZED (SELECT * FROM app.items WHERE ` + tenantC + ` AND id = ANY($5)) SELECT id, name, total FROM v` +
+				` WHERE true AND ` + nameC + ` = $3 AND total = $4 AND ((id > $2)) ORDER BY id ASC`,
 		}
 		// An entity whose search indexes are in the C collation and that collates no column: the tenant predicate
 		// twice, and every other part as before.
