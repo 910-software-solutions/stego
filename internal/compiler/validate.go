@@ -95,6 +95,8 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
 	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
 	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
+	// A permission that nobody can hold hides its rows with no other sign.
+	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
 }
 

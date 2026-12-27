@@ -283,6 +283,89 @@ migration Job is `<service>-migrate-<release>`.
 A browser service has one Deployment, `<service>`, which reads the key `url`
 of `<service>-database`. Its migration Job reads `<service>-database-owner`.
 
+## Give the database logins their passwords
+
+The role migration (`out/internal/tenancy/migrations/roles.sql`) makes the
+roles of a rest-crud or an rpc-service service with no login and no password.
+No STEGO command sets a password. The database administrator gives a login to
+four of the roles, one time, after the role migration and before the first
+migration Job. For a browser service, use the SQL of the
+[browser backend](../registry/components/browser-backend/README.md) in place
+of this section.
+
+| Role | Connection setting | What connects with it |
+|---|---|---|
+| `<service>_owner` | `STEGO_MIGRATION_DATABASE_URL` | the migration Job only |
+| `<service>_runtime` | `DATABASE_URL` | each mode of the service |
+| `<service>_worker` | `STEGO_WORKER_DATABASE_URL` | the worker mode |
+| `<service>_relay` | `STEGO_RELAY_DATABASE_URL` | the worker mode, for the relationships that go to SpiceDB |
+
+Each setting has a `_FILE` form, such as `DATABASE_URL_FILE`, which names a
+file that holds the connection string. The table in [Where each secret
+is](#where-each-secret-is) gives the Secret and the key of each one. Do not
+give a login to `<service>_idempotency_purge` or `<service>_outbox_relay`:
+they own functions, and the role migration refuses one that can log in.
+
+In a role name, each `-` of the service name is a `_`. Do these steps on a
+host that only the administrator uses:
+
+1. Make a password for each role, in a file that only you can read. The
+   password has only hexadecimal digits, so it needs no encoding in a
+   connection string:
+
+   ```sh
+   (umask 077; for role in owner runtime worker relay; do openssl rand -hex 32 > "$role.password"; done)
+   ```
+
+2. Connect with `psql` as the database administrator. Make sure that the
+   server keeps passwords as SCRAM: `SHOW password_encryption` must give
+   `scram-sha-256`. If it gives `md5`, run `SET password_encryption =
+   'scram-sha-256';` in the session first. Then set each password.
+   `\password` asks for the password and sends only its SCRAM verifier. Thus
+   the password is not in the SQL, the shell history or the list of
+   processes, and the server log can hold only the verifier:
+
+   ```psql
+   SHOW password_encryption;
+   \password <service>_owner
+   \password <service>_runtime
+   \password <service>_worker
+   \password <service>_relay
+   ```
+
+3. In the same session, let the four roles log in:
+
+   ```sql
+   ALTER ROLE <service>_owner LOGIN;
+   ALTER ROLE <service>_runtime LOGIN;
+   ALTER ROLE <service>_worker LOGIN;
+   ALTER ROLE <service>_relay LOGIN;
+   ```
+
+4. Write each connection string into a file. `printf` and `$(...)` with `cat`
+   keep the password out of the list of processes, because `printf` is a part
+   of the shell:
+
+   ```sh
+   (umask 077; for role in owner runtime worker relay; do
+     printf 'postgres://%s:%s@%s/%s?sslmode=verify-full' "<service>_$role" "$(cat "$role.password")" '<host>:5432' '<database>' > "$role.url"
+   done)
+   ```
+
+5. Put each connection string into the key of its Secret, with your secret
+   operator. When you make a Secret with `kubectl`, use `--from-file`, such as
+   `--from-file=url=runtime.url`. Do not use `--from-literal`, which puts the
+   password on the command line.
+6. Remove the files: `shred -u *.password *.url`.
+
+You can run the role migration again at a later time, such as after an
+upgrade. From tenancy 2.0.1, it keeps the logins and the passwords of these
+four roles, and it resets each other attribute, such as `SUPERUSER`,
+`CREATEDB` and `BYPASSRLS`. Before that version, it set `NOLOGIN` on the four
+roles. The open connections stayed, and each new connection failed with
+SQLSTATE 28000. After such a run, do step 3 again. The passwords are still
+there.
+
 ## Rotate a database password
 
 PostgreSQL holds one password for each login. Thus, when you change the

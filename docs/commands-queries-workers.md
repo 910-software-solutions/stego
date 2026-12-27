@@ -36,6 +36,13 @@ that your schema needs. The example declares:
 - The worker `ship-orders`, which runs every minute, creates one shipment for
   each fulfilled order and marks the order `shipped`.
 
+The entity `Warehouse` declares the relationship `manager` with
+`subject_source: caller`: the runtime makes the caller of the create the
+manager of the new warehouse. Declare such a relationship in the first release
+of an entity when you may at a later time limit its rows to their creator. No
+later step can give it to the rows that are there (see [Who writes the
+relations of a new row](fills.md#who-writes-the-relations-of-a-new-row)).
+
 A test of the STEGO repository runs `stego validate` on this declaration,
 with the schema and the proto file below (ST-STD-DOCS-R02). Each smaller
 part of a declaration on this page is a part of this declaration.

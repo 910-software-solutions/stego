@@ -278,8 +278,9 @@ func (p *fillProject) unproved(t *testing.T, key string, fills ...string) string
 	return stdout
 }
 
-// fillBaseService is the declaration of ST-EXT-TD01 with no slot binding.
-var fillBaseService = onRuntimePath(`kind: service
+// fillBaseService is the declaration of ST-EXT-TD01 with no slot binding. The caller of each create owns the new row, so
+// checking gives no warning of its own (ST-DECL-UC06-R02).
+var fillBaseService = ownedByCaller(onRuntimePath(`kind: service
 name: fills
 archetype: rest-crud
 language: go
@@ -297,7 +298,7 @@ collections:
   org-groups:
     entity: Group
     operations: [create, read, delete]
-`)
+`))
 
 // slotBinding is one binding of a fill at a slot for a collection.
 type slotBinding struct{ fill, slot, collection string }
