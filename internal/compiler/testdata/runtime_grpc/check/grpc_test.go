@@ -29,8 +29,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +74,25 @@ type service struct {
 	shop  shop.ShopClient
 	// conn is the connection of shop, on which a check calls a method that no proto file declares.
 	conn *grpc.ClientConn
-	log  *bytes.Buffer
+	log  *serviceLog
+}
+
+// serviceLog holds the output of the service, which writes while a check reads.
+type serviceLog struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (l *serviceLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *serviceLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
 }
 
 func must(t testing.TB, err error) {
@@ -201,7 +221,7 @@ func start(t *testing.T) *service {
 	root, err := sql.Open("pgx", dsn)
 	must(t, err)
 	t.Cleanup(func() { root.Close() })
-	s := &service{t: t, ctx: context.Background(), log: &bytes.Buffer{}}
+	s := &service{t: t, ctx: context.Background(), log: &serviceLog{}}
 	roles := []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole}
 	t.Cleanup(func() {
 		for _, role := range roles {
@@ -568,6 +588,51 @@ func TestGRPC(t *testing.T) {
 		}
 		if n := count(t, s.admin, `SELECT (SELECT count(*) FROM notes WHERE tenant_id = $1) + (SELECT count(*) FROM audit_event WHERE tenant_id = $1)`, unknown.tenant.ID()); n != 0 {
 			t.Errorf("the refused call left %d notes and audit rows", n)
+		}
+	})
+
+	t.Run("ST-SUP-RP13-LC24-T05 A gRPC call with a refused token gets UNAUTHENTICATED as before, and the log names the fixed reason", func(t *testing.T) {
+		s.t = t
+		claims := authntest.Claims(issuer, "aud-s3cr3t-4711", "subject-s3cr3t-4711", time.Now())
+		claims["tenant"] = owner.tenant.ID()
+		other := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
+		calls := []struct{ token, reason string }{{"opaque-s3cr3t-4711", "format"}, {other, "audience"}, {"opaque-s3cr3t-4712", "format"}}
+		for _, c := range calls {
+			ctx, cancel := s.rpc(&caller{token: c.token}, "k-"+uuid.NewString(), "")
+			_, err := s.shop.AddNote(ctx, &commands.AddNoteRequest{OrderId: mine, Text: "argument-s3cr3t-4711"})
+			cancel()
+			if status.Code(err) != codes.Unauthenticated || status.Convert(err).Message() != "invalid access token" {
+				t.Errorf("the call with a token refused for %s gave %v, want UNAUTHENTICATED with the one fixed text", c.reason, err)
+			}
+		}
+		// The HTTP server of the service has the same verifier, so its refusal of the same reason is under the same limit.
+		if got := s.send(&caller{token: "opaque-s3cr3t-4713"}, http.MethodGet, "/orders/"+mine+"/summary", "", "", ""); got.status != http.StatusUnauthorized {
+			t.Errorf("the HTTP request with a refused token gave %d, want 401", got.status)
+		}
+		type line struct {
+			Severity   string         `json:"severity"`
+			Event      string         `json:"event.name"`
+			Attributes map[string]any `json:"attributes"`
+		}
+		var reasons []string
+		for deadline := time.Now().Add(10 * time.Second); len(reasons) < 2 && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			reasons = nil
+			for _, text := range strings.Split(s.log.String(), "\n") {
+				var l line
+				if json.Unmarshal([]byte(text), &l) != nil || l.Event != "authn.token.refused" {
+					continue
+				}
+				if l.Severity != "WARN" || len(l.Attributes) != 2 || l.Attributes["stego.held_back"] != float64(0) {
+					t.Errorf("the line of a refused token is %s, want WARN with stego.reason and stego.held_back 0 only", text)
+				}
+				reasons = append(reasons, fmt.Sprint(l.Attributes["stego.reason"]))
+			}
+		}
+		if !slices.Equal(reasons, []string{"format", "audience"}) {
+			t.Errorf("the refused calls wrote lines of the reasons %q, want one for format and one for audience", reasons)
+		}
+		if text := s.log.String(); strings.Contains(text, "s3cr3t") || strings.Contains(text, other) {
+			t.Error("the log of the service holds a token, a claim or an argument of a refused call")
 		}
 	})
 
