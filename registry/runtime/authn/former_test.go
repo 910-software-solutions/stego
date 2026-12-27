@@ -152,14 +152,17 @@ func TestFormer(t *testing.T) {
 		m.former.Publish(next)
 		m.clock.add(Cooldown)
 		token := m.token(t, m.before, formerAudience, "k2", next)
+		for len(m.former.Arrived()) > 0 { // the loads of the start
+			<-m.former.Arrived()
+		}
 		release := m.former.Hold()
 		result := make(chan error, 1)
 		go func() { _, err := v.Verify(ctx, token); result <- err }()
 		<-m.former.Arrived()
 		m.clock.add(time.Hour)
 		release()
-		if err := <-result; !errors.Is(err, ErrDenied) {
-			t.Fatalf("the token gave %v, want a refusal", err)
+		if err := <-result; !errors.Is(err, errIssuer) {
+			t.Fatalf("the token gave %v, want the refusal %v", err, errIssuer)
 		}
 	})
 
