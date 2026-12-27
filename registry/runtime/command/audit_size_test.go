@@ -108,5 +108,23 @@ func TestAuditSize(t *testing.T) {
 		if n := e.count("SELECT count(*) FROM " + audit.RecordSchema + "." + audit.EventsTable + " WHERE action = 'keep-customer'"); n != events {
 			t.Errorf("%d audit events more", n-events)
 		}
+		// A field whose type changed has a column with another name; the answer names the field.
+		spec := e.customerE.spec
+		spec.State = func(v customer) map[string]any {
+			return map[string]any{"id": v.ID, "name_string": v.Name, "email": v.Email}
+		}
+		spec.Constraints = map[string]string{"name_string": "name"}
+		retyped, err := NewEntity(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := e.runtime(func(c *Config) { c.Entities, c.Ring = []Declared{retyped}, vaultRing(t, "1 "+throwawayKey(t)) })
+		_, err = e.runOn(rt, e.command("keep-retyped", nil, retyped), request(), func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			_, err := repo(t, h, retyped).Create(ctx, customer{ID: "large", Name: text(530_000), Email: "a@mark.example"})
+			return idempotency.Response{Status: http.StatusCreated}, err
+		})
+		if o := OutcomeOf(err); o.Status != http.StatusRequestEntityTooLarge || o.Field != "name" {
+			t.Errorf("a create with a large value of a field whose type changed gave %v and the field %q, want 413 and name", err, o.Field)
+		}
 	})
 }

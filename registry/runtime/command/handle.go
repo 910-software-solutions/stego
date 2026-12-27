@@ -311,10 +311,12 @@ type EntitySpec[T any] struct {
 	ReadOnly bool
 	// EventData gives the declared event fields of a value by their declared names, and EventVersion their version
 	// from 1: the change event of each write of the entity then holds them as data and data_version
-	// (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)); the event of a delete holds null for each field that Fields marks as
-	// pii. Nil is an event with no field value.
+	// (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)). Nil is an event with no field value. EventPII names the members of
+	// EventData that are pii, by the same declared names: the event of a delete holds null for each. Fields does not
+	// name them, because it names columns, and the column of a field whose type changed has another name.
 	EventData    func(value T) map[string]any
 	EventVersion int
+	EventPII     []string
 	// AfterSeal is the entity after the contract step of each of its open seals, with the sealed column alone of each
 	// readable secret whose seal step is open, or nil for an entity with no open seal: the runtime takes it when a
 	// statement fails because the contract dropped the clear columns (ST-SUP-RP10-LC49).
@@ -677,6 +679,10 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if (spec.EventData == nil) != (spec.EventVersion == 0) || spec.EventVersion < 0 {
 		return nil, fmt.Errorf("command: the entity %s needs EventData with an EventVersion from 1, or neither", spec.Name)
 	}
+	if spec.EventData == nil && len(spec.EventPII) > 0 {
+		return nil, fmt.Errorf("command: the entity %s names pii event fields and has no EventData", spec.Name)
+	}
+	spec.EventPII = slices.Clone(spec.EventPII)
 	if spec.ReadOnly {
 		return newReadOnly(spec)
 	}
@@ -796,14 +802,15 @@ func (e *Entity[T]) eventData(value T) *eventData {
 }
 
 // deletedData is eventData for a delete of the row value: each declared field that is pii is null, so that an erasure
-// sends no personal value (ST-SUP-RP10-LC55).
+// sends no personal value (ST-SUP-RP10-LC55). Beside EventPII, a member with the name of a pii column is null too, so
+// that a declaration with no EventPII sends no value of a field whose column has its name.
 func (e *Entity[T]) deletedData(value T) *eventData {
 	data := e.eventData(value)
 	if data == nil {
 		return nil
 	}
 	for name := range data.fields {
-		if e.spec.Fields[name] == audit.PII {
+		if slices.Contains(e.spec.EventPII, name) || e.spec.Fields[name] == audit.PII {
 			data.fields[name] = nil
 		}
 	}

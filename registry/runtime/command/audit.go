@@ -80,7 +80,12 @@ func (r *Repository[T]) checkAuditSize(args []any, from *view[T], value T) error
 		return s.breakWith(internalf("the audit state of a row of %s cannot be encoded", e.auditType()))
 	}
 	if errors.Is(audit.CheckSize(event, time.Now()), audit.ErrTooLarge) {
-		return s.breakWith(&tooLargeError{field: largestField(event.After)})
+		// The state names the columns, and the answer names the declared field.
+		field := largestField(event.After)
+		if declared, ok := e.spec.Constraints[field]; ok {
+			field = declared
+		}
+		return s.breakWith(&tooLargeError{field: field})
 	}
 	return nil
 }
@@ -107,7 +112,7 @@ func textSize(value any) int {
 	return 0
 }
 
-// largestField is the field that takes the most bytes of the redacted state of an event.
+// largestField is the column that takes the most bytes of the redacted state of an event.
 func largestField(state audit.State) string {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(state.JSON(), &fields) != nil {
