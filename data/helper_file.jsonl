@@ -80,6 +80,7 @@
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_drop.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_relax.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_seal.go"}
+{"record_id":"ST-SUP-RC01-G23","file":"internal/generator/postgresadapter/tree_steps.go.tmpl"}
 {"record_id":"ST-SUP-RC02-G09","file":"internal/generator/browserdom/declarations.d.ts"}
 {"record_id":"ST-SUP-RC03-G01","file":"internal/generator/browsertelemetry/declarations.d.ts"}
 {"record_id":"ST-SUP-RC03-G01","file":"internal/generator/browsertelemetry/testdata/usage.mts"}
@@ -90,7 +91,10 @@
 {"record_id":"ST-SUP-RC18-G01","file":"internal/generator/outbox/runtime.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
+{"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/plain.mts"}
+{"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/usage.mts"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}
+{"record_id":"ST-SUP-RC24-G02","file":"cmd/stego/testdata/generated_service/check/tree_clients.mjs"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/runtime.test.mjs"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session-usage.mts"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session.test.mjs"}
