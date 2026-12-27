@@ -1104,11 +1104,33 @@ What to do:
 - In a client or a setup script that sends its first requests just after a
   Provision, retry a 403 `tenant.not_provisioned` for up to 5 seconds, with a
   short pause, such as 500 ms, between the attempts. Do not retry it after
-  that time: then the tenant is not provisioned.
+  that time: then the tenant is not provisioned. A service whose people open
+  their own tenants does not need this: its replicas keep no answer of a
+  tenant that is not in the list, so a new tenant works on each replica at
+  once (ST-SUP-RC27-OC11).
 - Before you tell a customer that a retire is done, wait 5 seconds plus the
   longest request time after the Retire answered: 15 seconds for a service
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`
   (security review of PR #14, L4).
+
+## Let people open their own tenant, or stop it
+
+A service that declares `self_service` in its tenant provisioning lets a
+signed-in person open the tenant that their token names. You decide who with
+the relation of its permission, such as `opener`:
+
+```bash
+zed relationship create service:<service name> opener "user:*"  # each signed-in person
+zed relationship delete service:<service name> opener "user:*"  # stop new tenants
+```
+
+The delete stops new tenants only. The WARN line
+`command.provisioning.open_busy` tells that the service has as many new
+tenants in the last hour as `per_hour` allows: look for an abuse of sign-up,
+or raise `per_hour` in the declaration and release. The operator needs a grant
+of their own, `operator`, only to retire a tenant, to list the tenants, or to
+add a tenant for somebody else. See
+[Let people open their own tenant](sign-up.md).
 
 ## Write a grant in SpiceDB yourself
 

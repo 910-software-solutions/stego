@@ -91,6 +91,11 @@ route. See the READMEs of
 
 ## Tenants and the first grant
 
+When each person has a tenant of their own, a signed-in person can open it
+with no operator (see
+[Let people open their own tenant](../../../docs/sign-up.md)). For each other
+service, read on.
+
 The service holds no data until an operator provisions a tenant. Each
 permission is decided in SpiceDB. Thus a new tenant needs one person who has
 a grant in it. Provision gives this grant.
