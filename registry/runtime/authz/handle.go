@@ -436,14 +436,89 @@ func (h *Handle) batch(ctx context.Context, action string, rows []Row, c Context
 		evaluations[i] = EvaluationRequest{Subject: h.principal.subject, Action: Action{Name: action},
 			Resource: row.Resource, Context: c, Consistency: consistency}
 	}
+	return h.evaluateAll(ctx, evaluations)
+}
+
+// evaluateAll decides the evaluations in one batch and returns one result for each.
+func (h *Handle) evaluateAll(ctx context.Context, evaluations []EvaluationRequest) ([]EvaluationResult, error) {
 	results, err := h.runtime.port.evaluateBatch(ctx, BatchRequest{Evaluations: evaluations, Semantic: ExecuteAll}, Token{})
 	if err != nil {
 		return nil, err
 	}
-	if len(results) != len(rows) {
+	if len(results) != len(evaluations) {
 		return nil, errors.New("authz: the provider did not answer every evaluation of the batch")
 	}
 	return results, nil
+}
+
+// The most evaluations of one batch of EvaluateEach, and the most bytes of their names and IDs. SpiceDB refuses a
+// bulk check of more than 10,000 items, and a gRPC client refuses an answer over 4 MiB; the answer holds each item
+// again with its result.
+const (
+	maxBatchItems = 10000
+	maxBatchBytes = 3 << 20
+	// batchItemBytes is more than the parts of one item of an answer that are not its names and IDs.
+	batchItemBytes = 64
+)
+
+// batchEnd gives the number of the first evaluations that go in one batch, at least one.
+func batchEnd(evaluations []EvaluationRequest) int {
+	size := 0
+	for i, e := range evaluations {
+		size += len(e.Resource.Type) + len(e.Resource.ID) + len(e.Action.Name) + len(e.Subject.Type) + len(e.Subject.ID) + batchItemBytes
+		if i > 0 && (i == maxBatchItems || size > maxBatchBytes) {
+			return i
+		}
+	}
+	return len(evaluations)
+}
+
+// EvaluateEach decides each of permissions on each row in one batch evaluation (ST-SUP-RP11-LC27): result[i][j] is
+// permissions[j] on rows[i]. It has the consistency of EvaluateBatch: at least as fresh as the floor, or fresh while
+// the floor is zero, whatever the tokens of the rows are, because no two tokens are compared. The rows of a list page
+// with some permissions are one provider request; only more than maxBatchItems evaluations, or more than
+// maxBatchBytes of names and IDs, go in more than one, each at the same consistency.
+func (h *Handle) EvaluateEach(ctx context.Context, permissions []string, rows []Row) ([][]bool, error) {
+	if len(permissions) == 0 {
+		return nil, errors.New("authz: the evaluation names no permission")
+	}
+	for _, row := range rows {
+		if _, err := h.key(row.Resource); err != nil {
+			return nil, err
+		}
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	floor, err := h.floor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	consistency := atFloor(floor, Token{})
+	evaluations := make([]EvaluationRequest, 0, len(rows)*len(permissions))
+	for _, row := range rows {
+		for _, permission := range permissions {
+			evaluations = append(evaluations, EvaluationRequest{Subject: h.principal.subject, Action: Action{Name: permission},
+				Resource: row.Resource, Consistency: consistency})
+		}
+	}
+	allowed := make([]bool, 0, len(evaluations))
+	for len(evaluations) > 0 {
+		end := batchEnd(evaluations)
+		results, err := h.evaluateAll(ctx, evaluations[:end])
+		if err != nil {
+			return nil, err
+		}
+		for _, result := range results {
+			allowed = append(allowed, result.Allowed)
+		}
+		evaluations = evaluations[end:]
+	}
+	each := make([][]bool, len(rows))
+	for i := range each {
+		each[i] = allowed[i*len(permissions) : (i+1)*len(permissions) : (i+1)*len(permissions)]
+	}
+	return each, nil
 }
 
 // maxSearchCalls is the most provider pages that one Handle.Search reads to fill its page.
