@@ -197,3 +197,50 @@ func TestRevocationPendingDocument(t *testing.T) {
 		}
 	})
 }
+
+func TestUpsertDocumentPending(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC13-T11 The OpenAPI document describes the 503 revocation_pending of an upsert that names no revocation, and of no other write", func(t *testing.T) {
+		files, _, err := new(Generator).Generate(crudContext())
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		var document struct {
+			Paths map[string]map[string]revocationOperation `json:"paths"`
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file.Path, "/openapi.json") {
+				if err := json.Unmarshal(file.Bytes(), &document); err != nil {
+					t.Fatalf("read openapi.json: %v", err)
+				}
+			}
+		}
+		upserts, others := 0, 0
+		for path, operations := range document.Paths {
+			for method, op := range operations {
+				pending, ok := op.Responses["503"]
+				if !ok {
+					continue
+				}
+				if !strings.Contains(pending.Description, revocationPendingDescription) {
+					t.Errorf("the 503 of %s %s does not describe a request that names a revocation: %s", method, path, pending.Description)
+				}
+				// An upsert is the PUT of a collection, which has no row ID in its path.
+				upsert := method == "put" && !strings.HasSuffix(path, "/{id}")
+				if strings.Contains(pending.Description, upsertPendingDescription) != upsert {
+					t.Errorf("the 503 of %s %s describes the wait of an upsert: %v, want %v", method, path, !upsert, upsert)
+				}
+				if upsert {
+					upserts++
+					if len(pending.Headers["Authz-Revocation"].Schema.Enum) != 2 || !strings.Contains(op.Responses["409"].Description, "holds the key") {
+						t.Errorf("the 503 of the upsert %s has the headers %v, and its 409 is %q", path, pending.Headers, op.Responses["409"].Description)
+					}
+				} else {
+					others++
+				}
+			}
+		}
+		if upserts == 0 || others == 0 {
+			t.Fatalf("the document has %d upserts and %d other operations with a 503, so the check proves nothing", upserts, others)
+		}
+	})
+}

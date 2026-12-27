@@ -1638,7 +1638,8 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Responses: map[string]openAPIResponse{
 						"200": {Description: "Updated", Content: jsonContent(responseSchema)},
 						"201": {Description: "Created", Content: jsonContent(responseSchema)},
-						"409": {Description: "Conflict — the row of the key changed during the request"},
+						"409": {Description: "Conflict — the row of the key changed during the request, or a row that the caller cannot see holds the key"},
+						"503": {Description: upsertPendingDescription},
 					},
 				}
 				if eb.Concurrency == types.ConcurrencyOptimistic {
@@ -3589,6 +3590,13 @@ var revocationPendingDescription = "Service unavailable. With the problem code r
 	"answer is not final: send it again after Retry-After (1 second). " + revocationHeader + " is pending, or unknown " +
 	"for a revocation that the caller did not make. Without this code, the database or the authorization provider " +
 	"could not serve the request now; send it again after Retry-After."
+
+// upsertPendingDescription is the description of the answer 503 revocation_pending of an upsert that names no
+// revocation (ST-SUP-RC20-OC13, decision ST-SUP-Q307 (a)). addRevocationPending adds the description of one that does.
+const upsertPendingDescription = "Service unavailable. With the problem code revocation_pending: a row that the caller " +
+	"cannot see holds the key, a write of the caller was still pending, and the upsert did not wait for it because the " +
+	"service already waits for as many revocations as its waiter limits let it. Nothing was written, so the answer is " +
+	"not final: send the upsert again after Retry-After"
 
 // addRevocationPending adds the answer 503 revocation_pending, with its headers Retry-After and Authz-Revocation, to
 // the responses of an operation that takes Authz-Revocation-After (decision ST-SUP-Q238 (b), (d)).
