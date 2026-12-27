@@ -421,6 +421,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
 	faults = append(faults, validateTreeSchema(service, schema)...)
+	faults = append(faults, followsFaults(service, schema)...)
 	return faults
 }
 

@@ -1,0 +1,239 @@
+package declaration
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/910-software-solutions/stego/internal/types"
+)
+
+// followsService is a declaration in which a task goes with its project, a comment and a check, an entity with no
+// resource type, go with their task, and a file goes with its comment.
+const followsService = `kind: service
+name: follows-svc
+archetype: rest-crud
+language: go
+base_path: /api/work/v1
+tenancy:
+  kind: pooled
+  key: tenant_id
+  claim: tenant
+  provisioning: {resource_type: service, provision: provision, retire: retire}
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+entities:
+  - name: Project
+    resource_type: project
+    permissions: {read: view, list: view, delete: remove}
+    fields:
+      - {name: name, type: string}
+  - name: Task
+    resource_type: task
+    permissions: {read: view, list: view, delete: remove}
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+    fields:
+      - {name: project_id, type: ref, to: Project}
+      - {name: name, type: string}
+  - name: Comment
+    resource_type: comment
+    permissions: {read: view, list: view, delete: remove}
+    references:
+      task_id: {relation: task, permission: add, follows: true}
+    fields:
+      - {name: task_id, type: ref, to: Task}
+      - {name: text, type: string}
+  - name: Check
+    references:
+      task_id: {permission: add, follows: true}
+    fields:
+      - {name: task_id, type: ref, to: Task}
+      - {name: text, type: string}
+  - name: Picture
+    resource_type: picture
+    permissions: {read: view, list: view, delete: remove}
+    references:
+      comment_id: {relation: comment, permission: add, follows: true}
+    fields:
+      - {name: comment_id, type: ref, to: Comment, optional: true}
+      - {name: name, type: string}
+collections:
+  projects:
+    entity: Project
+    operations: [read, delete]
+  comments:
+    entity: Comment
+    operations: [read, list, delete]
+`
+
+const followsSchema = `definition user {}
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+definition service {
+	relation operator: user
+	permission provision = operator
+	permission retire = operator
+}
+definition project {
+	relation owner: user
+	permission add = owner
+	permission view = owner
+	permission remove = owner
+}
+definition task {
+	relation project: project
+	relation assignee: user
+	permission add = project->add + assignee
+	permission view = project->view + assignee
+	permission remove = project->remove
+}
+definition comment {
+	relation task: task
+	relation author: user
+	permission add = author + task->add
+	permission view = task->view
+	permission remove = author + task->remove
+}
+definition picture {
+	relation comment: comment
+	permission view = comment->view
+	permission remove = comment->remove
+}
+`
+
+func TestFollows(t *testing.T) {
+	faults := func(t *testing.T, service, schema string) []ValidationError {
+		t.Helper()
+		return slices.DeleteFunc(checkTD03(t, service, schema), func(f ValidationError) bool { return f.Rule != ruleFollows })
+	}
+	const task, comment, picture = "entities[1].references.project_id.follows", "entities[2].references.task_id.follows", "entities[4].references.comment_id.follows"
+
+	t.Run("ST-DECL-INV130-T A: rows that follow their parent over three references are accepted, with and without a resource type, also by an optional reference, and a declaration with none keeps its YAML and JSON", func(t *testing.T) {
+		if got := checkTD03(t, followsService, followsSchema); len(got) != 0 {
+			t.Errorf("the declaration has faults: %+v", got)
+		}
+		service := readTD03(t, followsService)
+		for name, field := range map[string]string{"Task": "project_id", "Comment": "task_id", "Check": "task_id", "Picture": "comment_id"} {
+			if _, e := entityIndex(service.Entities, name); !e.References[field].Follows {
+				t.Errorf("%s does not follow by %s", name, field)
+			}
+		}
+		for _, encode := range []func(any) ([]byte, error){json.Marshal, yaml.Marshal} {
+			data, err := encode(types.Reference{Relation: "task", Permission: "add"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(strings.ToLower(string(data)), "follows") {
+				t.Errorf("a reference with no follows is %s", data)
+			}
+		}
+	})
+
+	t.Run("ST-DECL-INV130-T B: a reference that the declaration does not let follow is refused, naming the entities, the cause and the fix", func(t *testing.T) {
+		for _, c := range []struct {
+			name, from, to string
+			// path is the reference of the one fault, and texts are in its message.
+			path  string
+			texts []string
+		}{
+			{"a ledger", "  - name: Picture\n", "  - name: Picture\n    kind: ledger\n", picture, []string{"Picture is a ledger"}},
+			{"a shared entity", "  - name: Project\n", "  - name: Project\n    tenant: shared\n", task, []string{"not owned by a tenant"}},
+			{"a parent with a resource type that does not follow", "      - {name: text, type: string}\n  - name: Check", "      - {name: text, type: string}\n      - {name: customer_id, type: ref, to: Project}\n  - name: Check", comment,
+				[]string{`refers to Project by "customer_id"`, "no decision there", "add follows: true"}},
+			{"a row that keeps a follower", "collections:\n", "  - name: Note\n    fields:\n      - {name: picture_id, type: ref, to: Picture, optional: true}\ncollections:\n", picture,
+				[]string{`Note refers to Picture by "picture_id"`, "would keep a row of Picture"}},
+			{"a slot of the delete", "collections:\n", "slots:\n  - {collection: comments, slot: before_delete, gate: [x]}\ncollections:\n", comment, []string{"before_delete of comments", "deleted event"}},
+		} {
+			got := faults(t, change(t, followsService, c.from, c.to), followsSchema)
+			if len(got) != 1 || got[0].Path != c.path {
+				t.Errorf("%s: want one fault at %s, got %+v", c.name, c.path, got)
+				continue
+			}
+			for _, text := range append(c.texts, "ST-DECL-INV130") {
+				if !strings.Contains(got[0].Message, text) {
+					t.Errorf("%s: the fault does not name %q: %s", c.name, text, got[0].Message)
+				}
+			}
+		}
+	})
+
+	t.Run("ST-DECL-INV130-T C: a way of four references, a circle and a reference of an entity to itself are refused with the way", func(t *testing.T) {
+		four := change(t, followsService, "collections:\n", `  - name: Mark
+    resource_type: mark
+    permissions: {read: view, list: view, delete: remove}
+    references:
+      picture_id: {relation: picture, permission: view, follows: true}
+    fields:
+      - {name: picture_id, type: ref, to: Picture}
+collections:
+`)
+		got := faults(t, four, followsSchema+"definition mark {\n	relation picture: picture\n	permission view = picture->view\n	permission remove = picture->remove\n}\n")
+		if len(got) != 1 || !strings.Contains(got[0].Message, "Mark to Picture to Comment to Task to Project has 4 such references, and at most 3") {
+			t.Errorf("a way of four gives %+v", got)
+		}
+		circle := change(t, followsService, "      - {name: name, type: string}\n  - name: Task", "      - {name: name, type: string}\n      - {name: main_id, type: ref, to: Task, optional: true}\n  - name: Task")
+		circle = change(t, circle, "    permissions: {read: view, list: view, delete: remove}\n    fields:\n      - {name: name", "    permissions: {read: view, list: view, delete: remove}\n    references:\n      main_id: {relation: main, permission: view, follows: true}\n    fields:\n      - {name: name")
+		got = faults(t, circle, change(t, followsSchema, "	relation owner: user\n	permission add = owner", "	relation owner: user\n	relation main: task\n	permission add = owner"))
+		if !slices.ContainsFunc(got, func(f ValidationError) bool {
+			return strings.Contains(f.Message, "Project to Task to Project comes back")
+		}) {
+			t.Errorf("a circle gives %+v", got)
+		}
+		self := change(t, change(t, followsService, "      - {name: text, type: string}\n  - name: Check", "      - {name: text, type: string}\n      - {name: answer_to, type: ref, to: Comment, optional: true}\n  - name: Check"),
+			"      task_id: {relation: task, permission: add, follows: true}\n", "      task_id: {relation: task, permission: add, follows: true}\n      answer_to: {relation: above, permission: add, follows: true}\n")
+		schema := change(t, followsSchema, "	relation author: user\n", "	relation author: user\n	relation above: comment\n")
+		if got := faults(t, self, schema); len(got) != 1 || !strings.Contains(got[0].Message, "declare a tree with this reference") {
+			t.Errorf("a reference to itself gives %+v", got)
+		}
+		tree := change(t, self, "  - name: Comment\n", "  - name: Comment\n    tree: {parent: answer_to}\n")
+		if got := faults(t, tree, schema); len(got) != 1 || !strings.Contains(got[0].Message, "the parent of a tree") {
+			t.Errorf("the parent of a tree gives %+v", got)
+		}
+		// A tree whose rows follow another entity by another reference is accepted.
+		tree = change(t, tree, "answer_to: {relation: above, permission: add, follows: true}", "answer_to: {relation: above, permission: add}")
+		if got := faults(t, tree, schema); len(got) != 0 {
+			t.Errorf("a tree that follows its task gives %+v", got)
+		}
+	})
+
+	t.Run("ST-DECL-INV130-T D: a delete that the schema does not prove for each row that follows is refused, naming the permission and the fix", func(t *testing.T) {
+		for _, c := range []struct {
+			name, service, serviceTo, schema, schemaTo, path string
+			texts                                            []string
+		}{
+			{name: "a delete of the author alone", schema: "remove = author + task->remove", schemaTo: "remove = author", path: comment, texts: []string{"does not prove", "make remove of comment a union with the term task->remove"}},
+			{name: "a delete of who also adds", schema: "remove = author + task->remove", schemaTo: "remove = (author + task->remove) & add", path: comment, texts: []string{"does not prove"}},
+			{name: "another permission above", schema: "remove = author + task->remove", schemaTo: "remove = author + task->add", path: comment, texts: []string{"does not prove"}},
+			{name: "a relation that admits a person", schema: "relation task: task\n", schemaTo: "relation task: task | user\n", path: comment, texts: []string{"does not admit only task"}},
+			{name: "no permission of the row", service: "    resource_type: comment\n    permissions: {read: view, list: view, delete: remove}", serviceTo: "    resource_type: comment\n    permissions: {read: view, list: view}", path: comment, texts: []string{"Comment names no permission for delete"}},
+			{name: "no permission above", service: "    resource_type: project\n    permissions: {read: view, list: view, delete: remove}", serviceTo: "    resource_type: project\n    permissions: {read: view, list: view}", path: task, texts: []string{"Project names no permission for delete"}},
+			{name: "a public delete above", service: "    resource_type: project\n    permissions: {read: view, list: view, delete: remove}", serviceTo: "    resource_type: project\n    permissions: {read: view, list: view, delete: public}\n    public_reasons: {delete: x}", path: task, texts: []string{"is public"}},
+		} {
+			service, schema := followsService, followsSchema
+			if c.service != "" {
+				service = change(t, service, c.service, c.serviceTo)
+			}
+			if c.schema != "" {
+				schema = change(t, schema, c.schema, c.schemaTo)
+			}
+			got := slices.DeleteFunc(faults(t, service, schema), func(f ValidationError) bool { return f.Path != c.path })
+			if len(got) != 1 {
+				t.Errorf("%s: want one fault at %s, got %+v", c.name, c.path, got)
+				continue
+			}
+			for _, text := range append(c.texts, "ST-DECL-INV130") {
+				if !strings.Contains(got[0].Message, text) {
+					t.Errorf("%s: the fault does not name %q: %s", c.name, text, got[0].Message)
+				}
+			}
+		}
+	})
+}
