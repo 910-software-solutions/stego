@@ -535,7 +535,7 @@ func (s *service) provisioned(c caller) {
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: resourceID}, Relation: "operator",
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: operator.subject}}}}}})
 	must(t, err)
-	body, err := json.Marshal(map[string]string{"tenant_id": c.tenant.ID()})
+	body, err := json.Marshal(map[string]any{"tenant_id": c.tenant.ID(), "admins": []map[string]string{{"subject": "admin-of-" + c.tenant.ID()}}})
 	must(t, err)
 	if got := s.send(&operator, http.MethodPost, "/stego/tenants", "k-"+uuid.NewString(), "", string(body)); got.status != http.StatusCreated {
 		t.Fatalf("the provision of the tenant %s answered %d %s, want 201", c.tenant.ID(), got.status, got.body)

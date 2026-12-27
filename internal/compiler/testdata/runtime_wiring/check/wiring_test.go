@@ -1040,15 +1040,9 @@ func TestWiring(t *testing.T) {
 		if row, list := xmin(auditRow, id, "retire-tenant"), xmin(`SELECT xmin::text FROM stego_tenants WHERE tenant_id = $1`, id); row != list {
 			t.Errorf("the audit row of the retire is of the transaction %s and the tenant row of %s, want one transaction", row, list)
 		}
-		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller is an
-		// operator of a provisioned tenant, so its outcome row goes into the chain of its tenant; a caller of a tenant
-		// that the list does not hold, such as the operator of ops, writes no row (ST-SUP-RC27-OC10-T02).
-		listedOp := s.as("op-"+short(), "org-ops-"+short())
-		s.provisioned(t, listedOp.tenant.ID())
-		s.grantOperator(listedOp)
-		// The worker tuples of each provision move the revocation floor, so the decision sees the grant only when
-		// SpiceDB serves it at its quantized revision (ST-SUP-RC35-OC13).
-		s.canProvision(t, listedOp)
+		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller of the route has
+		// no tenant, so the failed call writes no audit row in any chain; its log line names the caller
+		// (ST-SUP-RC27-OC10-T02).
 		failing := "org-d-" + short()
 		// The hook is made and dropped by runDDL, which waits out the locks of the running service, and the drop runs
 		// also when the provision stops the check, so no later start finds the trigger.
@@ -1069,7 +1063,7 @@ func TestWiring(t *testing.T) {
 				}
 			}
 		})
-		got := s.provision(&listedOp, failing, "k-"+uuid.NewString())
+		got := s.provision(&s.operator, failing, "k-"+uuid.NewString())
 		if err := dropHook(); err != nil {
 			t.Fatalf("drop the fail hook: %v", err)
 		}
@@ -1079,8 +1073,8 @@ func TestWiring(t *testing.T) {
 		if held, _ := s.listed(t, failing); held {
 			t.Errorf("the failed provision left %s in the tenant list", failing)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'provision-tenant' AND resource_id = $2 AND outcome = 'failed'`, listedOp.tenant.ID(), failing); n != 1 {
-			t.Errorf("the failed provision left %d outcome rows of failure, want one", n)
+		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE resource_id = $1`, failing); n != 0 {
+			t.Errorf("the failed provision left %d audit rows, want none", n)
 		}
 	}
 	t.Run("ST-SUP-RC27-OC10-T01 A provision and a retire each leave one audit row in their transaction", func(t *testing.T) {

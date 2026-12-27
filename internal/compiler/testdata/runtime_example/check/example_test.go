@@ -959,11 +959,12 @@ func TestProvisionRetire(t *testing.T) {
 		s.grantOperator(operator)
 		s.awaitAllowed(operator, "service", stegoruntime.Service, "provision")
 		id := "acme-" + short()
-		if got := s.sendKeyed(operator, http.MethodPost, "/stego/tenants", "k-"+short(), `{"tenant_id":"`+id+`"}`); got.status != http.StatusCreated || got.member(t, "tenant_id") != id {
+		if got := s.sendKeyed(operator, http.MethodPost, "/stego/tenants", "k-"+short(), `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`); got.status != http.StatusCreated || got.member(t, "tenant_id") != id {
 			t.Fatalf("the provision of %s answered %d %s, want 201", id, got.status, got.body)
 		}
 
 		user := s.mint("u-"+short(), id)
+		s.join(&user)
 		created := s.sendKeyed(user, http.MethodPost, "/organizations", "k-"+short(), `{"name":"Acme `+short()+`"}`)
 		if created.status != http.StatusCreated {
 			t.Fatalf("the create of an organization answered %d %s, want 201", created.status, created.body)
