@@ -447,9 +447,9 @@ func change(ctx context.Context, db *sql.DB, schema string, t Tenant, lockTimeou
 		return err
 	}
 	if lockTimeout > 0 {
-		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", fmt.Sprintf("%dms", lockTimeout.Milliseconds())); err != nil {
+		if err := setLockTimeout(ctx, tx, lockTimeout); err != nil {
 			_ = tx.Rollback()
-			return fmt.Errorf("tenant: set the lock timeout of the opening of %s: %w", t.id, err)
+			return err
 		}
 	}
 	// The lock that HoldList takes shared: a writer that holds it ends before the change, and one that comes later
@@ -475,15 +475,30 @@ func change(ctx context.Context, db *sql.DB, schema string, t Tenant, lockTimeou
 		_ = tx.Rollback()
 		return fmt.Errorf("%w: %s", unchanged, t.id)
 	}
+	if err := runHooks(ctx, tx, t, hooks); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return Commit(ctx, tx, t)
+}
+
+// setLockTimeout bounds each later wait for a lock of tx.
+func setLockTimeout(ctx context.Context, tx *sql.Tx, lockTimeout time.Duration) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", fmt.Sprintf("%dms", lockTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("tenant: set the lock timeout of the opening of a tenant: %w", err)
+	}
+	return nil
+}
+
+// runHooks runs hooks in order in tx, the transaction of t, and gives the first error. The caller rolls back or commits.
+func runHooks(ctx context.Context, tx *sql.Tx, t Tenant, hooks []Hook) error {
 	for i, hook := range hooks {
 		if hook == nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("tenant: hook %d of tenant %s is nil", i, t.id)
 		}
 		if err := hook(ctx, querier{tx: tx}, t); err != nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("tenant: hook %d of tenant %s: %w", i, t.id, err)
 		}
 	}
-	return Commit(ctx, tx, t)
+	return nil
 }
