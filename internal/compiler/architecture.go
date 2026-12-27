@@ -478,7 +478,10 @@ func (d *deriver) dataModel() {
 			m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-open", Kind: "command", Name: "tenant-open", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning.self_service"}})
 		}
 		m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-admins", Kind: "command", Name: "tenant-admins", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning.provision"}},
-			ArchAction{ID: "query:my-tenants", Kind: "query", Name: "my-tenants", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning"}})
+			ArchAction{ID: "query:my-tenants", Kind: "query", Name: "my-tenants", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning"}},
+			ArchAction{ID: "query:my-account", Kind: "query", Name: "my-account", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning"}},
+			ArchAction{ID: "command:account-add-sign-in", Kind: "command", Name: "account-add-sign-in", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning"}},
+			ArchAction{ID: "command:account-detach-sign-in", Kind: "command", Name: "account-detach-sign-in", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning"}})
 	}
 }
 
