@@ -73,6 +73,9 @@ func TestPersonIssuer(t *testing.T) {
 		if remedy := setting.FaultRemedy(); len(remedy) > 512 || !strings.Contains(remedy, "review the lists of operators and openers") {
 			t.Errorf("%s: the remedy has %d bytes, or does not name the lists of persons: %s", what, len(remedy), remedy)
 		}
+		if strings.Contains(logs, `"stage":"`+StageSchemaManifest+`"`) {
+			t.Errorf("%s: the start went on past the check of the issuer:\n%s", what, logs)
+		}
 		if text := err.Error() + setting.FaultRemedy() + logs; strings.Contains(text, ".example") {
 			t.Errorf("%s: the refusal or the log holds an issuer:\n%s", what, text)
 		}
