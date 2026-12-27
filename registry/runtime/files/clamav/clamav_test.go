@@ -1,6 +1,7 @@
 package clamav
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -22,7 +23,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 // daemon is a stand-in of clamd on a socket: it reads one command and its stream, and answers with answer. early makes
-// it answer and close before the stream ends.
+// it answer and close before the stream ends. It answers the file of the check, which is over each limit, as a clamd
+// that tells its limits.
 func daemon(t *testing.T, answer string, early bool, got *bytes.Buffer) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "clamd.sock")
@@ -44,6 +46,7 @@ func daemon(t *testing.T, answer string, early bool, got *bytes.Buffer) string {
 				if err != nil {
 					return
 				}
+				reply, stream := answer, new(bytes.Buffer)
 				for command == "zINSTREAM\x00" && !early {
 					var size [4]byte
 					if _, err := io.ReadFull(in, size[:]); err != nil {
@@ -53,16 +56,19 @@ func daemon(t *testing.T, answer string, early bool, got *bytes.Buffer) string {
 					if n == 0 {
 						break
 					}
-					if _, err := io.CopyN(got, in, int64(n)); err != nil {
+					if _, err := io.CopyN(io.MultiWriter(got, stream), in, int64(n)); err != nil {
 						return
 					}
+				}
+				if bytes.HasPrefix(stream.Bytes(), []byte("PK")) {
+					reply = "stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND\x00"
 				}
 				if answer == "" {
 					// No answer: the connection stays open until the client gives up.
 					_, _ = io.Copy(io.Discard, in)
 					return
 				}
-				_, _ = io.WriteString(conn, answer)
+				_, _ = io.WriteString(conn, reply)
 			}()
 		}
 	}()
@@ -165,7 +171,7 @@ func TestClient(t *testing.T) {
 			"ClamAV 1.5.1/1/x\x00": "does not tell the date",
 			"HTTP/1.1 400\x00":     "no answer",
 		} {
-			c := client(t, daemon(t, answer, false, nil), 1<<20)
+			c := client(t, daemon(t, answer, false, new(bytes.Buffer)), 1<<20)
 			c.now = func() time.Time { return now }
 			if err := c.Check(context.Background()); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 				t.Errorf("%q gave %v", answer, err)
@@ -175,6 +181,37 @@ func TestClient(t *testing.T) {
 }
 
 func TestRealClamd(t *testing.T) {
+	t.Run("ST-SUP-RP31-LC06-T13 A real clamd that calls a file clean which it did not check whole is no scanner, and the error names the setting that it needs", func(t *testing.T) {
+		// Malware in 30 archives: with its default settings clamd stops before it and says clean.
+		nested := []byte(clamtest.Marker)
+		for range 30 {
+			var archive bytes.Buffer
+			w := zip.NewWriter(&archive)
+			entry, err := w.Create("a.zip")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := entry.Write(nested); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			nested = archive.Bytes()
+		}
+		for line, want := range map[string]string{"AlertExceedsMax no": "AlertExceedsMax yes", "MaxRecursion 50": "AlertExceedsMax yes", "AlertExceedsMax yes\nMaxRecursion 50": "",
+			"AlertExceedsMax yes\nMaxRecursion 100": "MaxRecursion must be at most 50"} {
+			c := client(t, clamtest.Start(t, line), MostBytes)
+			v, err := c.Scan(context.Background(), int64(len(nested)), bytes.NewReader(nested))
+			if err != nil || v.Refused != (line != "AlertExceedsMax no") {
+				t.Errorf("%q: the nested file gave %+v, %v", line, v, err)
+			}
+			if err := c.Check(context.Background()); errors.Is(err, files.ErrScanner) != (want != "") || err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: the check gave %v", line, err)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC06-T09 A real clamd passes a clean file, refuses a marked one and one that it cannot check whole, and tells that its signatures have no date", func(t *testing.T) {
 		c := client(t, clamtest.Start(t), MostBytes)
 		clean := bytes.Repeat([]byte("a clean file\n"), 60000)

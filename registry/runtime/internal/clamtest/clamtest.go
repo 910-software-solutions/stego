@@ -33,17 +33,21 @@ const Megabytes = 2
 // startTime is the time that the container has to pull its image and become ready.
 const startTime = 3 * time.Minute
 
-// Start gives the address of a clamd for one test, which the cleanup of the test removes. The container runs with
+// Start gives the address of a clamd for one test, which the cleanup of the test removes. Its configuration ends with
+// the lines, or with the one that a service needs, AlertExceedsMax yes, when there are none. The container runs with
 // podman when podman can start it, else with docker, with no privilege and no capability, as a user that is not root,
 // with a read-only root file system, 512 MiB of memory, one CPU and 64 processes, and its port on 127.0.0.1 only. The
 // TestMain of the package calls pgtest.Main, which removes the container also when the test binary is killed.
-func Start(t *testing.T) string {
+func Start(t *testing.T, lines ...string) string {
 	t.Helper()
+	if len(lines) == 0 {
+		lines = []string{"AlertExceedsMax yes"}
+	}
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"test.ndb": Signature + ":0:*:" + hex.EncodeToString([]byte(Marker)) + "\n",
-		"clamd.conf": fmt.Sprintf("Foreground yes\nTCPSocket 3310\nTCPAddr 0.0.0.0\nDatabaseDirectory /etc/clamtest\nTemporaryDirectory /tmp\nStreamMaxLength %dM\nMaxFileSize %dM\nMaxScanSize %dM\nAlertExceedsMax yes\nMaxThreads 4\n",
-			Megabytes, Megabytes, 4*Megabytes),
+		"clamd.conf": fmt.Sprintf("Foreground yes\nTCPSocket 3310\nTCPAddr 0.0.0.0\nDatabaseDirectory /etc/clamtest\nTemporaryDirectory /tmp\nStreamMaxLength %dM\nMaxFileSize %dM\nMaxScanSize %dM\nMaxThreads 4\n%s\n",
+			Megabytes, Megabytes, 4*Megabytes, strings.Join(lines, "\n")),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil { // #nosec G306 -- the container reads it as another user.
 			t.Fatal(err)

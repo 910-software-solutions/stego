@@ -5,8 +5,11 @@
 package clamav
 
 import (
+	"archive/zip"
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -26,11 +29,12 @@ const Name = "clamav"
 const MostBytes = 2000 << 20
 
 // The times of the client: dialTime for a connection, answerTime for the check after the last byte, which is more than
-// the 120 seconds that clamd itself works on one file (MaxScanTime), and OldSignatures the age of the signatures from
-// which Check calls them weak.
+// the 120 seconds that clamd itself works on one file (MaxScanTime), checkTime for one Check, and OldSignatures the age of
+// the signatures from which Check calls them weak.
 const (
 	dialTime      = 5 * time.Second
 	answerTime    = 150 * time.Second
+	checkTime     = 30 * time.Second
 	OldSignatures = 7 * 24 * time.Hour
 	maxAnswer     = 4 << 10
 	chunk         = 64 << 10
@@ -82,6 +86,10 @@ func (c *Client) Scan(ctx context.Context, size int64, body io.Reader) (files.Ve
 	if size > c.most {
 		return files.Verdict{}, fmt.Errorf("%w: the file holds more than %d bytes", files.ErrScanner, c.most)
 	}
+	return c.scan(ctx, size, body)
+}
+
+func (c *Client) scan(ctx context.Context, size int64, body io.Reader) (files.Verdict, error) {
 	conn, err := c.dial(ctx, files.TransferTime(size)+answerTime)
 	if err != nil {
 		return files.Verdict{}, err
@@ -129,7 +137,13 @@ func send(conn net.Conn, size int64, body io.Reader) (sent, source error) {
 }
 
 // Check asks clamd for its version, and tells when its signatures are older than OldSignatures.
+//
+// It also gives clamd a harmless file that is over its limits. By default clamd stops at a limit and calls the file clean,
+// so malware behind the limit passes. A clamd that does so gives no answer that counts, and gets no file: Check fails
+// with files.ErrScanner until the operator sets AlertExceedsMax.
 func (c *Client) Check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, checkTime)
+	defer cancel()
 	conn, err := c.dial(ctx, dialTime)
 	if err != nil {
 		return err
@@ -147,6 +161,15 @@ func (c *Client) Check(ctx context.Context) error {
 	if !strings.HasPrefix(answer, "ClamAV ") {
 		return fmt.Errorf("%w: the answer is not one of clamd", files.ErrScanner)
 	}
+	probe := tooDeep()
+	verdict, err := c.scan(ctx, int64(len(probe)), bytes.NewReader(probe))
+	if err != nil {
+		// A clamd with a high MaxRecursion runs out of its stack on such a file, and each person could send one.
+		return fmt.Errorf("%w; it answers its version, but not an archive in 120 archives: its setting MaxRecursion must be at most 50", err)
+	}
+	if !verdict.Refused {
+		return fmt.Errorf("%w: clamd calls a file clean that it did not check whole: its configuration needs the line AlertExceedsMax yes", files.ErrScanner)
+	}
 	if len(parts) < 3 {
 		return errors.New("clamav: clamd does not tell the date of its signatures")
 	}
@@ -158,6 +181,24 @@ func (c *Client) Check(ctx context.Context) error {
 		return fmt.Errorf("clamav: the signatures of clamd are %d days old; new malware passes", int(age/(24*time.Hour)))
 	}
 	return nil
+}
+
+// tooDeep gives a harmless text in 120 zip archives, one in the other. That is over the limit of each clamd: its
+// setting MaxRecursion ends at 100. The text is another one each time, because clamd keeps the hashes of clean files:
+// a person who uploaded an inner archive of a fixed text would make it clean.
+func tooDeep() []byte {
+	data := make([]byte, 32)
+	_, _ = rand.Read(data)
+	for range 120 {
+		var archive bytes.Buffer
+		w := zip.NewWriter(&archive)
+		// A write into memory gives no error.
+		entry, _ := w.Create("a")
+		_, _ = entry.Write(data)
+		_ = w.Close()
+		data = archive.Bytes()
+	}
+	return data
 }
 
 func (c *Client) dial(ctx context.Context, most time.Duration) (net.Conn, error) {

@@ -61,7 +61,8 @@ func clamd(t *testing.T) string {
 					}
 				}
 				answer := "stream: OK\x00"
-				if bytes.Contains(data.Bytes(), []byte(marked)) {
+				if bytes.Contains(data.Bytes(), []byte(marked)) || bytes.HasPrefix(data.Bytes(), []byte("PK")) {
+					// The second one is the archive of the check, which is over each limit of clamd.
 					answer = "stream: Check.Mark FOUND\x00"
 				}
 				fmt.Fprint(conn, answer)
