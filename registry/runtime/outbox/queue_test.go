@@ -1113,7 +1113,7 @@ func TestQueueTenancy(t *testing.T) {
 		rows.Close()
 		// move has two overloads: the move with the park cause and the move of twelve arguments of the releases before
 		// it (ST-SUP-RP01-LC16-T05); each is checked above.
-		if strings.Join(names, ",") != "blocked,claim,claim_destination,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
+		if strings.Join(names, ",") != "blocked,claim,claim_destination,empty_private,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
 			t.Fatalf("the relay functions are %v", names)
 		}
 		var relayCommands []string

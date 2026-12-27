@@ -264,6 +264,12 @@ func TestWorkers(t *testing.T) {
 			}); err != nil {
 			t.Fatalf("the command gave %v", err)
 		}
+		// A partition of the default sink is missing, as when a month passed since the migration.
+		const sinkMonths = `SELECT count(*) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+			WHERE i.inhparent = 'stego_audit_sink.entries'::regclass AND c.relname ~ '^entries_p[0-9]{6}$'`
+		if _, err := f.admin.ExecContext(ctx, `DO $$ BEGIN EXECUTE 'DROP TABLE stego_audit_sink.entries_p' || to_char((now() AT TIME ZONE 'UTC') + interval '2 months', 'YYYYMM'); END $$`); err != nil {
+			t.Fatal(err)
+		}
 		// All modes: the outbox worker on the worker role's pool, the relay on the relay role's pool, and the audit
 		// jobs under the controller lease.
 		all, err := svc.Start(ctx, StartConfig{Selection: modes.Selection{modes.All}, Workers: workerSettings,
@@ -357,6 +363,11 @@ func TestWorkers(t *testing.T) {
 		})
 		if stats, _ := all.Periodic().Stats(MaintainJobName); stats.LastFailed {
 			t.Fatal("the last maintenance failed")
+		}
+		// The same job keeps the default sink: it made the partition that was missing at the start (ST-SUP-RP05-LC15).
+		var partitions int
+		if err := f.admin.QueryRowContext(ctx, sinkMonths).Scan(&partitions); err != nil || partitions != 4 {
+			t.Fatalf("the default sink has %d partitions of months after the maintenance: %v, want 4", partitions, err)
 		}
 
 		// A second replica of the controller mode does not take the lease while the first holds it.

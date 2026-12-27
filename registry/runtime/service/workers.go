@@ -670,9 +670,14 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			lease.Job{Name: AnchorJobName, Interval: p.AnchorPeriod, Run: func(ctx context.Context, _ *lease.Held) error {
 				return anchorer.Tick(ctx, time.Now())
 			}},
-			lease.Job{Name: MaintainJobName, Interval: MaintainInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			lease.Job{Name: MaintainJobName, Interval: MaintainInterval, Run: func(ctx context.Context, held *lease.Held) error {
 				_, err := maintainer.Run(ctx)
-				return err
+				if held == nil {
+					return err
+				}
+				// The entries of the default sink go when the retention of the audit rows ends (ST-SUP-RP05-LC15).
+				_, sinkErr := auditsink.Maintain(ctx, svc.pool, held)
+				return errors.Join(err, sinkErr)
 			}})
 	}
 	if reconcile != nil {

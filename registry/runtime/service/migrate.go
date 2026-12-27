@@ -495,6 +495,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
+	// The table of the sink of a release before the partitions becomes a partition first, and the maintenance function
+	// takes the retention of the audit rows (ST-SUP-RP05-LC15).
+	sinkMaintain, err := auditsink.MaintainMigration(m.RuntimeRole, m.Parts.Workers.RetentionMonths)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	sinkTable = auditsink.PartitionMigration() + sinkTable + sinkMaintain
 	if err := step(StepTables, func() error {
 		if _, err := conn.ExecContext(ctx, asOwner); err != nil {
 			return err
