@@ -128,6 +128,11 @@ type Parts struct {
 	// stricter of these rules and the rules of the row of a parked message, and refuses a message of a destination
 	// that they do not name (ST-SUP-RP14-LC10, security review of PR #421, L3).
 	Destinations []outbox.Rules
+	// Senders are the destinations of the release but authz, each with its worker and with the commands, the workers
+	// and the subscriptions that send to it. The migration job writes them as the record of the environment, and
+	// refuses a release that takes out a destination while the last release still sends to it or while a message of it
+	// is open. Nil, the generated code is of an earlier runtime: the job checks and records nothing.
+	Senders []outbox.Declared
 	// Reseal are the readable secret fields of the entities of the service, which the controller mode moves to the
 	// first key of the key ring of Settings (ST-SUP-RP10-LC46, ST-SUP-RP14-LC12). A service with one needs the key ring.
 	Reseal []command.ResealColumn

@@ -345,8 +345,8 @@ func removable(destination string, r recorded, b Backlog) error {
 		return refuse(name + " cannot be removed yet: " + b.counts() + ". The release that runs now works them off. " +
 			"Run this job again when nothing waits. This job changed nothing")
 	case b.Failed > 0:
-		return refuse(name + " cannot be removed yet: " + b.counts() + ". Send the failed ones again or drop them with " +
-			"POST /stego/retiring/" + destination + ":resolve, and then run this job again. This job changed nothing")
+		return refuse(name + " cannot be removed yet: " + b.counts() + ". Resolve each failed message as not_acted, which sends " +
+			"it again, or as discarded, and then run this job again. This job changed nothing")
 	}
 	return nil
 }

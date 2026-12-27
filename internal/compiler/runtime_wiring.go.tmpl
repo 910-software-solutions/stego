@@ -312,7 +312,34 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The declared rules of the destinations that the outbox worker registers, which the resolver of the api mode
 		// applies to a parked message (ST-SUP-RP14-LC10).
 		Destinations: destinations(),
+		// Who sends to each destination: the migration job stops a release that takes a job out while messages wait for it.
+		Senders: senders(),
 	}
+}
+
+// senders gives each destination of the service but authz, which the runtime adds, with the worker that consumes it
+// and the commands, the workers and the subscriptions that send to it, each with the permission that a consuming
+// worker decides for it.
+func senders() []outbox.Declared {
+	declared := []outbox.Declared{
+{{- range .Jobs}}
+		{Destination: {{printf "%q" .Destination}}, Worker: {{printf "%q" .Worker}}{{if .Senders}}, Senders: {{printf "%#v" .Senders}}{{end}}},
+{{- end}}
+{{- if .API}}
+		{Destination: afterSlotsRules.Name, Runtime: true},
+{{- end}}
+	}
+{{- if .Effects}}
+	effects := map[string]map[string]string{
+{{- range .Effects}}
+		{{printf "%q" .Destination}}: {{printf "%#v" .Senders}},
+{{- end}}
+	}
+{{- end}}
+	for _, name := range svcoutbox.Destinations {
+		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}, Runtime: {{.RuntimeSends}}})
+	}
+	return declared
 }
 
 // destinations gives the declared rules of each destination that the outbox worker of the service registers: those

@@ -20,10 +20,12 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -59,6 +61,7 @@ const (
 	StepOwnerRole           = "owner_role"
 	StepJobLock             = "job_lock"
 	StepLedgerCheck         = "ledger_check"
+	StepJobsDrained         = "jobs_drained"
 	StepAuthorizationSchema = "authorization_schema"
 	StepTables              = "tables"
 	StepTenantKeys          = "tenant_keys"
@@ -460,6 +463,25 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
 		return err
 	}
+	tenants := m.TenantSchema
+	if tenants == "" {
+		tenants = "public"
+	}
+	// Before the job changes anything: a release that takes a background job out runs only when the last release of
+	// this environment sends it nothing more and no message of it is open.
+	if m.Parts.Senders != nil {
+		if err := step(StepJobsDrained, func() error {
+			return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
+				retired, err := tenant.Retired(ctx, tx, tenants)
+				if err != nil {
+					return err
+				}
+				return outbox.CheckRemoved(ctx, tx, m.OwnerRole, m.OutboxRelayRole, declaredSenders(m.Parts), retired)
+			})
+		}); err != nil {
+			return err
+		}
+	}
 	spice, err := DialSpiceDB(s.SpiceDB)
 	if err != nil {
 		return failed(StepAuthorizationSchema, err)
@@ -473,13 +495,9 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		if since, err = authz.SchemaToken(ctx, spice); err != nil {
 			return err
 		}
-		return m.WriteSchema(ctx, spice)
+		return writeSchema(ctx, m, spice)
 	}); err != nil {
 		return err
-	}
-	tenants := m.TenantSchema
-	if tenants == "" {
-		tenants = "public"
 	}
 	tenantList, err := tenant.Migration(tenants, m.RuntimeRole)
 	if err != nil {
@@ -579,7 +597,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
-	if err := step(StepSchemaAgain, func() error { return m.WriteSchema(ctx, spice) }); err != nil {
+	if err := step(StepSchemaAgain, func() error { return writeSchema(ctx, m, spice) }); err != nil {
 		return err
 	}
 	// SpiceDB reads at a quantized revision, which for some seconds after the write does not know a new definition:
@@ -631,14 +649,47 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return err
 	}
 	// Last, the release identity row: the release and the workers digest of this job's release, so only a controller
-	// of this release reconciles the worker tuples (ST-SUP-RC35-OC13). It has the time limit of the last check.
+	// of this release reconciles the worker tuples (ST-SUP-RC35-OC13). It has the time limit of the last check. The
+	// record of the destinations goes in the same transaction, so a job that fails before it changes neither.
 	return step(StepReleaseIdentity, func() error {
 		ctx, cancel := context.WithTimeout(parent, manifest.Timeout)
 		defer cancel()
 		return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
+			if m.Parts.Senders != nil {
+				if err := outbox.Record(ctx, tx, m.OwnerRole, m.OutboxRelayRole, declaredSenders(m.Parts)); err != nil {
+					return err
+				}
+			}
 			return tenant.WriteIdentity(ctx, tx, tenants, m.Parts.Identity())
 		})
 	})
+}
+
+// declaredSenders gives the destinations of the release with those that the runtime adds: the authorization relay.
+func declaredSenders(p *Parts) []outbox.Declared {
+	return append([]outbox.Declared{{Destination: authz.DestinationName, Runtime: true}}, p.Senders...)
+}
+
+// schemaWrites is the most writes of the schema of one step: the controller of the running release can give a worker
+// that this release takes out its relationship again between the delete and the write.
+const schemaWrites = 3
+
+// writeSchema writes the schema of the release. Before it, it deletes the relationships of each worker relation of a
+// worker that the release does not have, because SpiceDB refuses a schema that removes a relation with relationships.
+func writeSchema(ctx context.Context, m Migration, spice grpc.ClientConnInterface) error {
+	keep := make([]string, 0, len(m.Parts.WorkerNames))
+	for _, name := range m.Parts.WorkerNames {
+		keep = append(keep, command.WorkerTenantRelation(name))
+	}
+	for attempt := 1; ; attempt++ {
+		emptied, err := authz.RemoveWorkerRelations(ctx, spice, keep)
+		if err != nil {
+			return err
+		}
+		if err = m.WriteSchema(ctx, spice); err == nil || len(emptied) == 0 || attempt == schemaWrites {
+			return err
+		}
+	}
 }
 
 // checkManifest checks the catalog of the database on the job's one connection (manifest.CheckCatalog), as the

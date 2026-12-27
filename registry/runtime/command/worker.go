@@ -520,6 +520,10 @@ func RunConsumer[M, P any](ctx context.Context, rt *Runtime, w *Worker[P], tx *s
 		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message has no staging principal", errMessage, w.spec.Name))
 	}
 	stagerPermission, ok := w.spec.Stagers[d.Origin]
+	if !ok {
+		// A sender that an earlier release of this environment declared, whose messages still wait.
+		stagerPermission, ok = rt.formerStager(d.Destination, d.Origin)
+	}
 	if !ok || stagerPermission == "" {
 		return outbox.PermanentRefusal(fmt.Errorf("%w: %s consumes no message that %q stages", errMessage, w.spec.Name, d.Origin))
 	}

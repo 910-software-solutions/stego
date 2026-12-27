@@ -99,6 +99,12 @@ type runtimeWiringData struct {
 	// Tickers and Consumers tell whether a worker has an every trigger or a consumes trigger.
 	Workers            string
 	Tickers, Consumers bool
+	// Jobs are the destinations that the workers consume, and Effects those of the components that a command or a
+	// worker has an effect for, each with its senders. RuntimeSends is the Go expression that tells whether the runtime
+	// itself sends to the destination name of a component: the audit trail and, while an entity feeds them, the change
+	// events.
+	Jobs, Effects []sentDestination
+	RuntimeSends  string
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
 	Inbox                                                                           string
@@ -202,6 +208,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		ProblemCode: problemCode(svc.Name),
 	}
 	data.KafkaTopic = slices.Contains(in.Names, kafkaProducerComponent)
+	data.senders(svc)
 	data.Telemetry = slices.Contains(in.Names, tracingComponent)
 	for _, e := range svc.Entities {
 		for _, f := range e.Fields {
