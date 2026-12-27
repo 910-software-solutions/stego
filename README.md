@@ -388,7 +388,8 @@ path, give the collection `path_prefix`, for example `path_prefix:
 The last segment of `base_path` is `/v` and the number of the major version of
 the API. `stego validate` refuses a service with HTTP routes whose base path
 has no such number, because a later major version would have no address beside
-this one.
+this one. One program can serve two versions, such as `/v1` and `/v2`: see
+[Versions of an API](docs/api-versions.md).
 
 A route of a scoped collection names each ancestor of the row, such as
 `/workspaces/{workspace_id}/projects/{project_id}/tickets/{id}`. The handler
