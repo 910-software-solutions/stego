@@ -97,9 +97,9 @@ type Config struct {
 	// DecisionTimeout is the time limit of each call of the decision provider; a call past it is answered 503 with
 	// Retry-After, or Unavailable over gRPC (walkthrough 10, B5). Zero is DefaultDecisionTimeout.
 	DecisionTimeout time.Duration
-	// PrincipalWaiters is the most calls of WaitFor of one principal of a tenant that wait at one time, inside
-	// TenantWaiters, so one principal cannot use up the waiter limit of its tenant (review of PR #428, L2). Zero is
-	// DefaultPrincipalWaiters.
+	// PrincipalWaiters is the most calls of WaitFor of one principal that wait at one time, over all its tenants and inside
+	// TenantWaiters, so one principal cannot use up the waiter limit of its tenant (review of PR #428, L2), nor that of
+	// the replica with many tenants. Zero is DefaultPrincipalWaiters.
 	PrincipalWaiters int
 	// Meter gives the metric of the search results that a handle drops because they name another tenant
 	// (ST-SUP-RP06-LC22). Nil records no metric; DroppedResults counts them still.
@@ -159,8 +159,8 @@ type Runtime struct {
 	tenantWaiters int
 	waitingMu     sync.Mutex
 	waiting       map[string]int
-	// principalWaiters is the limit of the waits of one principal of a tenant, and waitingPrincipal the waits of each
-	// principal of a tenant now.
+	// principalWaiters is the limit of the waits of one principal, and waitingPrincipal the waits of each principal now,
+	// over all its tenants: one person can belong to 100 tenants (ST-SUP-RP04-LC12).
 	principalWaiters int
 	waitingPrincipal map[string]int
 	// shared holds the wait of each principal of a tenant for each revocation that waits now, by sharedKey: the
@@ -998,8 +998,8 @@ const DefaultWaiters = 100
 // (ST-SUP-RP06-LC24).
 const DefaultTenantWaiters = 10
 
-// DefaultPrincipalWaiters is the most calls of WaitFor of one principal of a tenant that wait at one time when Config
-// gives none: fewer than DefaultTenantWaiters, so one principal with its own pending revocations leaves places for
+// DefaultPrincipalWaiters is the most calls of WaitFor of one principal that wait at one time when Config gives none:
+// fewer than DefaultTenantWaiters, so one principal with its own pending revocations leaves places for
 // the other principals of its tenant (review of PR #428, L2).
 const DefaultPrincipalWaiters = 4
 
@@ -1388,8 +1388,8 @@ func pendingPastCap(ctx context.Context, waitCap time.Duration) {
 	}
 }
 
-// startWait takes a place of the waiter limit, of the waiter limit of tenant t and of the waiter limit of principal p
-// in t, and tells whether it took all three; when it did not, it holds none.
+// startWait takes a place of the waiter limit, of the waiter limit of tenant t and of the waiter limit of principal p,
+// and tells whether it took all three; when it did not, it holds none.
 func (r *Runtime) startWait(t tenant.Tenant, p Principal) bool {
 	r.waitingMu.Lock()
 	defer r.waitingMu.Unlock()
@@ -1403,7 +1403,7 @@ func (r *Runtime) takePlaces(t tenant.Tenant, p Principal) bool {
 	default:
 		return false
 	}
-	principal := waiterKey(t, p)
+	principal := p.Subject().String()
 	if r.waiting[t.ID()] >= r.tenantWaiters || r.waitingPrincipal[principal] >= r.principalWaiters {
 		<-r.waiters
 		return false
@@ -1413,7 +1413,7 @@ func (r *Runtime) takePlaces(t tenant.Tenant, p Principal) bool {
 	return true
 }
 
-// waiterKey is the key of principal p of tenant t in the principal waiter counts.
+// waiterKey is the key of principal p of tenant t, the start of the key of a shared wait.
 func waiterKey(t tenant.Tenant, p Principal) string {
 	return t.ID() + "\x00" + p.Subject().String()
 }
@@ -1430,7 +1430,7 @@ func (r *Runtime) givePlaces(t tenant.Tenant, p Principal) {
 	if r.waiting[t.ID()]--; r.waiting[t.ID()] <= 0 {
 		delete(r.waiting, t.ID())
 	}
-	principal := waiterKey(t, p)
+	principal := p.Subject().String()
 	if r.waitingPrincipal[principal]--; r.waitingPrincipal[principal] <= 0 {
 		delete(r.waitingPrincipal, principal)
 	}

@@ -631,6 +631,27 @@ func TestSetAdmins(t *testing.T) {
 			t.Error("a refused change wrote a member")
 		}
 	})
+	t.Run("ST-SUP-RC27-OC21-T07 After a COMMIT whose outcome nobody knows, the replica admits nobody from its cache", func(t *testing.T) {
+		f := provisioned(t, "ann", "bob")
+		f.provider.land(t)
+		for _, sub := range []string{"ann", "bob"} {
+			if _, err := f.members.Select(f.ctx, f.principal(t, sub), "org-a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A COMMIT that gives an error, as when the connection breaks at it. Here the server took nothing back or in; the
+		// delete after it stands for the change that a server can have kept.
+		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`)
+		f.exec(`CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
+		f.want(t, http.StatusInternalServerError, "", "op", route, "k-1", adminsBody("", "bob", "cid"))
+		f.exec(`DELETE FROM public.stego_members WHERE person = '`+memberSubject("ann")+`'`)
+		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "org-a"); !errors.Is(err, tenant.ErrNotMember) {
+			t.Errorf("after the failed COMMIT the removed person got %v, want a new read of the list", err)
+		}
+		if _, err := f.members.Select(f.ctx, f.principal(t, "bob"), "org-a"); err != nil {
+			t.Errorf("a person who stays got %v", err)
+		}
+	})
 	t.Run("ST-SUP-RC27-OC21-T03 A change that comes while the grants of the one before wait in the outbox leaves only the persons that it names", func(t *testing.T) {
 		f := provisioned(t, "ann")
 		f.provider.land(t)

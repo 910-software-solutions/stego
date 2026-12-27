@@ -233,7 +233,7 @@ func TestGeneratedBrowserLogout(t *testing.T) {
 func TestGeneratedRuntime(t *testing.T) {
 	ctx := fixture()
 	ctx.ComponentConfig["apis"] = []any{map[string]any{"name": "second", "prefix": "/api/second/v1"}}
-	// The two APIs take their tenant from a membership (ST-SUP-RC02-OC07-T07).
+	// The two APIs take their tenant from a membership (ST-SUP-RC02-OC07-T07, ST-SUP-RC02-OC07-T09).
 	ctx.ComponentConfig["tenant_header"] = true
 	testGeneratedRuntime(t, new(Generator), ctx, false)
 }

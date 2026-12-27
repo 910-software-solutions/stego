@@ -1012,6 +1012,12 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		// key may pass (walkthrough 24, D-k). An error of the COMMIT itself stays 500, as its outcome may not be known.
 		return Result{}, made, unavailablef("the tenant list was not changed")
 	}
+	if hooked && spec.Members != nil {
+		// The connection broke at the COMMIT, so the change can hold: a person who is taken out must not stay admitted from
+		// the cache of this replica.
+		spec.Members.ForgetTenant(target.ID())
+		spec.Members.Forget(changed...)
+	}
 	return Result{}, made, internalf("the tenant list was not changed")
 }
 
