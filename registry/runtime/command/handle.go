@@ -308,6 +308,10 @@ type EntitySpec[T any] struct {
 	// permission such as sync = tenant->worker_<name> reaches the rows of that tenant only. Only the runtime writes
 	// this relation, and a delete clears it (ST-SUP-RP10-LC05, ST-SUP-Q132). It needs a resource type on the entity.
 	Tenant bool
+	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
+	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
+	// with no resource type that a guest reads with no decision (ST-SUP-RP10-LC78).
+	Link bool
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject
@@ -327,6 +331,15 @@ type Relationship[T any] struct {
 	// Resource is true when SubjectType is a resource type of this service, so the subject's ID is tenant-qualified
 	// as the ID of a referenced row is (ST-SUP-RP06-LC22).
 	Resource bool
+	// Guest is true when the relation admits a guest too (authz.GuestType). Only a relationship whose subject is the
+	// caller takes it: the create of a guest then writes the tuple with the subject guest:<ID>. With false, the create
+	// of a guest writes no tuple of the relationship (ST-SUP-RP10-LC05).
+	Guest bool
+}
+
+// ofCaller reports whether a create writes the tuple of the relationship r for the principal p as its subject.
+func (r Relationship[T]) ofCaller(p authz.Principal) bool {
+	return r.Field == nil && (r.Guest || !p.IsGuest())
 }
 
 // Reference is one reference of a row of an entity to a row of another entity, as the declaration states it
@@ -459,8 +472,11 @@ func (r *Repository[T]) subjects(value T, create bool) ([]declaredTuple, error) 
 		case rel.Field == nil && !create:
 			continue
 		case rel.Field == nil:
+			if !rel.ofCaller(s.principal) {
+				continue
+			}
 			subject = s.principal.Subject()
-			if subject.Type != rel.SubjectType {
+			if !s.principal.IsGuest() && subject.Type != rel.SubjectType {
 				return nil, s.breakWith(internalf("the caller of the create of %s is a %s, and the relationship %s takes a %s", e.spec.Name, subject.Type, rel.Relation, rel.SubjectType))
 			}
 		default:
@@ -716,6 +732,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 		if _, err := authz.ParseRelation(spec.ResourceType + "#" + r.Relation); err != nil {
 			return nil, fmt.Errorf("command: the relationship of %s: %w", spec.Name, err)
 		}
+		if r.Guest && r.Field != nil {
+			return nil, fmt.Errorf("command: the relationship %s of %s takes its subject from a field, which never names a guest", r.Relation, spec.Name)
+		}
 		if (r.Field == nil) != (r.FieldName == "") {
 			return nil, fmt.Errorf("command: the relationship %s of %s needs the field name with the field, and only then", r.Relation, spec.Name)
 		}
@@ -736,6 +755,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 			return nil, fmt.Errorf("command: a schema relation of %s: %w", spec.Name, err)
 		}
 	}
+	if spec.Link && (spec.ResourceType != "" || len(spec.Parent) > 0) {
+		return nil, fmt.Errorf("command: the link %s has a resource type or a parent, and a link is read with no decision", spec.Name)
+	}
 	spec.Parent = slices.Clone(spec.Parent)
 	spec.Relationships = slices.Clone(spec.Relationships)
 	spec.Relations = slices.Clone(spec.Relations)
@@ -751,8 +773,8 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	}
 	if spec.SelectForUpdate != "" || spec.SelectForDelete != "" || spec.Insert != "" || spec.Update != "" || spec.Delete != "" ||
 		spec.Values != nil || spec.State != nil || spec.KeyChanged != nil || spec.Sealed || len(spec.Relationships) > 0 ||
-		len(spec.Relations) > 0 || spec.Tenant || spec.LockAtMost != 0 || spec.EventData != nil {
-		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events or a Lock at most", spec.Name)
+		len(spec.Relations) > 0 || spec.Tenant || spec.Link || spec.LockAtMost != 0 || spec.EventData != nil {
+		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events, a Lock at most or the mark of a link", spec.Name)
 	}
 	if spec.ResourceType != "" && spec.ReadPermission == "" {
 		return nil, fmt.Errorf("command: the entity %s has a resource type and no read permission", spec.Name)
@@ -1749,7 +1771,13 @@ type state struct {
 	// commandPermission is the command's declared permission, which a command's locked read and write decide too
 	// (ST-SUP-RP10-LC05); empty for a command without one and for a worker.
 	commandPermission string
-	writes            map[Declared]bool
+	// storedPermission is the permission that the fill of an upsert decides on the stored row (CommandSpec.
+	// StoredPermission), and storedRows holds each row on which the fill decided it with an allow. allows counts the
+	// decisions of the attempt that allowed. They hold what a guest may do (ST-SUP-RP10-LC78).
+	storedPermission string
+	storedRows       map[rowKey]bool
+	allows           int
+	writes           map[Declared]bool
 	// reads are the read-only entities that a worker or a command declares it reads (ST-SUP-RP10-LC53).
 	reads map[Declared]bool
 	// attempts are the counts that the call resets when it commits, by row, and chargeFailed is set when a charge of a
@@ -2151,6 +2179,7 @@ func (r *Repository[T]) GetForDelete(ctx context.Context, id string, parent ...R
 
 func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, parents []Ref) (Loaded[T], error) {
 	s, e := r.st, r.entity
+	allows := s.allows
 	var value T
 	var meta Meta
 	err := sql.ErrNoRows
@@ -2213,6 +2242,9 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		// The lock holds, at a token that the command's permission allows: a check of this row may run (decision
 		// ST-SUP-Q209 (d); security review of PR #491, L2).
 		s.decide(e.spec.ResourceType, meta.ID)
+	}
+	if err := r.guestRead(allows); err != nil {
+		return nil, err
 	}
 	if err := s.auditRead(ctx, e.spec.PII, e.auditType(), meta.ID); err != nil {
 		return nil, err
@@ -2322,6 +2354,7 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	if l == nil || l.entity != r.entity || limit < 1 {
 		return nil, fmt.Errorf("command: a list of %s needs its own list and a limit of at least 1", r.entity.spec.Name)
 	}
+	allows := r.st.allows
 	args, bound, empty, err := r.listArgs(ctx, l, args)
 	if err != nil || empty {
 		return nil, err
@@ -2330,6 +2363,10 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	// (ST-SUP-RP10-LC38, security review of PR #416, M1).
 	if r.isChild() && bound == nil {
 		return nil, r.st.breakWith(internalf("the list %s of the child entity %s takes its parent row, which decides it", l.spec.Name, r.entity.spec.Name))
+	}
+	// The parent of the list is decided by now, and the rows of an entity with no resource type take no other decision.
+	if err := r.guestRead(allows); err != nil {
+		return nil, err
 	}
 	rows, err := r.readList(ctx, l, limit, args)
 	if err != nil {
@@ -2355,6 +2392,7 @@ func (r *Repository[T]) ListForUpdate(ctx context.Context, l *List[T], parent Re
 	if l == nil || l.entity != e || l.spec.Lock == "" || e.spec.LockAtMost == 0 {
 		return nil, fmt.Errorf("command: %s has no locked list of that name: the entity declares no Lock at most", e.spec.Name)
 	}
+	allows := s.allows
 	args, bound, empty, err := r.listArgs(ctx, l, args)
 	if err != nil || empty {
 		return nil, err
@@ -2391,6 +2429,12 @@ func (r *Repository[T]) ListForUpdate(ctx context.Context, l *List[T], parent Re
 	}
 	if len(allowed) == 0 && parent != nil && !r.isChild() {
 		return nil, s.breakWith(internalf("a locked list of %s takes no parent", e.spec.Name))
+	}
+	// A child whose loaded parent has no row decided nothing, and has nothing to tell.
+	if len(allowed) > 0 || parent == nil {
+		if err := r.guestRead(allows); err != nil {
+			return nil, err
+		}
 	}
 	first := map[string]string{}
 	for _, row := range allowed {
@@ -2724,15 +2768,22 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	// A create decides on each row that the new row refers to, and an optional reference that is not set is not
 	// decided (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). A reference to a row that a Create of this attempt wrote is decided
 	// by the record of that create when the declaration opts in and the schema proves it (ST-SUP-RP10-LC59).
+	decided := false
 	for i, p := range rows {
 		allows, err := s.decideCreateReference(ctx, e.spec.Name, refs[i], p)
 		if err != nil {
 			return nil, err
 		}
+		decided = decided || len(allows) > 0 || s.wrote(p.entity, p.id)
 		for _, a := range allows {
 			records = append(records, witnessRecord{subject: a.subject, permission: a.permission, resourceType: p.resourceType,
 				resourceID: p.id, field: refs[i].field, relation: refs[i].relation})
 		}
+	}
+	// The create of a guest in a command that declares no permission goes under a row that was decided, or that this
+	// attempt created (ST-SUP-RP10-LC78).
+	if s.guest() && s.commandPermission == "" && !decided {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, e.spec.Name)
 	}
 	// A reference held within a field is compared with its loaded referenced row before the row statement
 	// (ST-SUP-RP10-LC37). A worker's create that gives no parent is held by the composite key alone.
@@ -2778,7 +2829,7 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	if s.witnesses != nil {
 		// Each caller relationship tuple that the create enqueued is a witness record of the row (ST-SUP-RP10-LC59).
 		for _, rel := range e.spec.Relationships {
-			if rel.Field == nil {
+			if rel.ofCaller(s.principal) {
 				records = append(records, witnessRecord{relationship: true, subject: s.principal.Subject().String(), relation: rel.Relation})
 			}
 		}
@@ -2807,6 +2858,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	if e.spec.KeyChanged(from2.value, value) && from2.lock != lockDelete {
 		return nil, s.breakWith(internalf("an update of a key column of %s needs a value that GetForDelete locked", e.spec.Name))
+	}
+	if err := s.guestWrite(e.spec.Name, from2.meta.ID); err != nil {
+		return nil, err
 	}
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return nil, err
@@ -2883,6 +2937,9 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	// refused as a key change is (ST-SUP-RP10-LC24).
 	if from2.lock == lockUpdate {
 		return s.breakWith(internalf("a delete of %s needs a value that GetForDelete locked, not GetForUpdate", e.spec.Name))
+	}
+	if err := s.guestWrite(e.spec.Name, from2.meta.ID); err != nil {
+		return err
 	}
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return err

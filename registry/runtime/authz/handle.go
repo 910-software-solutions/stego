@@ -710,13 +710,27 @@ func tupleKey(t tenant.Tenant, tuple Tuple) (string, error) {
 
 // CheckSubject checks a direct subject of a tuple of tenant t before the tuple is built, with the checks that Relate
 // and Unrelate make of it: a type and an ID that a provider can hold, no wildcard, and, when the ID has the shape of
-// a tenant-qualified resource ID, the tenant t (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22). The command runtime checks the
-// subject of each declared relationship of a row so before the row is written (ST-SUP-Q118).
+// a tenant-qualified resource ID, the tenant t (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22). It refuses a guest, whom no field of
+// a row names. The command runtime checks the subject of each declared relationship of a row so before the row is
+// written (ST-SUP-Q118).
 func CheckSubject(t tenant.Tenant, subject Subject) error {
 	if err := subject.valid(); err != nil {
 		return err
 	}
+	if subject.isGuest() {
+		return errGuestSubject
+	}
 	return subjectIn(t, subject, "")
+}
+
+// errGuestSubject is the error of a tuple whose subject is a guest and that is not the caller's own of a create.
+var errGuestSubject = errors.New("authz: a relationship cannot name a guest, except the caller of a create")
+
+// isGuest reports whether s is a guest (GuestType). A resource type of a service can have the name guest too: its
+// subjects are rows, whose IDs are tenant-qualified (ST-SUP-RP06-LC22), which the ID of a person never is.
+func (s Subject) isGuest() bool {
+	_, _, row := splitResourceID(s.ID)
+	return s.Type == GuestType && !row
 }
 
 // subjectIn checks that a subject that is a resource is of tenant t: a subject set always, a direct subject when
@@ -819,6 +833,11 @@ func (h *Handle) write(ctx context.Context, operation Operation, tuple Tuple) (R
 	}
 	if err := tuple.valid(); err != nil {
 		return Revocation{}, err
+	}
+	// A tuple gives a guest a right, so only the runtime writes one: here for the caller of a create alone
+	// (ST-SUP-RP06-LC07, ST-SUP-RP10-LC05).
+	if tuple.Subject.isGuest() && (operation != OperationTouch || tuple.Subject != h.principal.subject) {
+		return Revocation{}, errGuestSubject
 	}
 	key, err := tupleKey(h.tenant, tuple)
 	if err != nil {

@@ -15,6 +15,11 @@ import (
 // subject service_account:<name> (ST-SUP-RP06-LC07).
 const ServiceAccountType = "service_account"
 
+// GuestType is the subject type of a guest: a person who is no member of the tenant of the transaction and was given a
+// relation on some of its rows (ST-SUP-RP06-LC07). A guest is guest:<ID>, with the ID that the same person has under the
+// declared person type, so no tuple of the person type and no wildcard of it ever counts for a guest.
+const GuestType = "guest"
+
 // Subject is the subject of an evaluation or of a tuple, in the shape of OpenID AuthZEN 1.0: a type and an ID.
 // There is no wildcard subject: an evaluation or a tuple with the ID * is refused.
 type Subject struct {
@@ -42,8 +47,20 @@ func (s Subject) valid() error {
 // an ID built from both the token's issuer and its subject, the user ID (ST-SUP-RP06-LC07): the unpadded base64url
 // form of the issuer, a |, and that of the subject. The two parts hold no |, so two verifiers with the same subject
 // value never map to one subject. It takes the concrete authn.Identity, so no other type can declare a user ID of its
-// own; the zero Identity has no issuer and no subject and is refused.
+// own; the zero Identity has no issuer and no subject and is refused. It refuses the subject type guest, which only Guest
+// gives.
 func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
+	if subjectType == GuestType {
+		return Subject{}, errPersonGuest
+	}
+	return subjectOf(subjectType, identity)
+}
+
+// errPersonGuest is the error of a declared person type that is the type of a guest: a member would then hold what was
+// given to a guest, and a guest what a member holds.
+var errPersonGuest = errors.New("authz: the person type cannot be guest, the subject type of a guest")
+
+func subjectOf(subjectType string, identity authn.Identity) (Subject, error) {
 	if identity.Issuer() == "" || identity.UserID() == "" {
 		return Subject{}, errors.New("authz: the identity has no issuer or no subject")
 	}
@@ -60,14 +77,17 @@ func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
 // PersonSubject maps the issuer and the subject (sub) claim of a person who has not called yet, such as a first
 // administrator that Provision names, to the subject of the declared subject type with the user ID of SubjectOf, so
 // a grant to it allows the same person that SubjectOf maps from a verified token of that issuer (ST-SUP-RC27-OC13,
-// ST-SUP-RP06-LC07). It refuses an empty issuer or subject, the subject type service_account, and a subject longer
-// than MaxSubjectBytes.
+// ST-SUP-RP06-LC07). It refuses an empty issuer or subject, the subject types service_account and guest, and a subject
+// longer than MaxSubjectBytes.
 func PersonSubject(subjectType, issuer, sub string) (Subject, error) {
 	if issuer == "" || sub == "" {
 		return Subject{}, errors.New("authz: the person has no issuer or no subject")
 	}
 	if subjectType == ServiceAccountType {
 		return Subject{}, errors.New("authz: a person cannot have the subject type service_account")
+	}
+	if subjectType == GuestType {
+		return Subject{}, errPersonGuest
 	}
 	subject := Subject{Type: subjectType, ID: subjectID(issuer, sub)}
 	if len(subject.String()) > MaxSubjectBytes {
@@ -111,7 +131,7 @@ func ServiceAccount(name string) (Subject, error) {
 type principalMark = seal.PrincipalMark
 
 // Principal is who acts in a transaction: a person, mapped from a verified identity, or a system, as its service
-// account. Its fields are unexported, so a principal comes only from Person, System or StagingPrincipal, and its
+// account. Its fields are unexported, so a principal comes only from Person, Guest, System or StagingPrincipal, and its
 // subject is never zero or a wildcard.
 type Principal struct {
 	principalMark
@@ -134,6 +154,20 @@ func Person(subjectType string, identity authn.Identity) (Principal, error) {
 	}
 	return principal(subject), nil
 }
+
+// Guest is the principal of a verified identity in a tenant that it is no member of, where it holds a relation on some
+// rows: the subject guest:<ID> with the ID that Person gives (ST-SUP-RP06-LC07). The command runtime and the query runtime
+// refuse a guest each step in which no permission is decided (ST-SUP-RP10-LC78, ST-SUP-RP11-LC31).
+func Guest(identity authn.Identity) (Principal, error) {
+	subject, err := subjectOf(GuestType, identity)
+	if err != nil {
+		return Principal{}, err
+	}
+	return principal(subject), nil
+}
+
+// IsGuest reports whether p is a guest.
+func (p Principal) IsGuest() bool { return p.subject.Type == GuestType }
 
 // System is the principal of a worker, a controller or the relay named name: its subject is
 // service_account:<name> (ST-SUP-RP06-LC07, ST-SUP-RP06-LC10).
