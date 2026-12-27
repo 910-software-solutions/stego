@@ -36,6 +36,13 @@ func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
 			}
 			routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
 		}
+		for _, entity := range ctx.Entities {
+			if entity.Name == collection.Entity {
+				for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+base) {
+					routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
+				}
+			}
+		}
 	}
 	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
 		routes = append(routes, gen.HTTPRoute{Pattern: route.pattern(), Discovery: true})
@@ -61,6 +68,10 @@ func collectionHTTPRoute(operation types.Operation, base string) (httpRoute, err
 		return httpRoute{"PUT", base, "Upsert"}, nil
 	case types.OpPatch:
 		return httpRoute{"PATCH", base + "/{id}", "Patch"}, nil
+	case types.OpActivity:
+		return httpRoute{"GET", base + "/{id}/activity", "Activity"}, nil
+	case types.OpViewers:
+		return httpRoute{"GET", base + "/{id}/viewers", "Viewers"}, nil
 	default:
 		return httpRoute{}, fmt.Errorf("unsupported collection route operation %q", operation)
 	}
@@ -136,6 +147,16 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			}
 			if err := registerHTTPRoute(mux, route); err != nil {
 				return fmt.Errorf("collection %q: %w", collection.Name, err)
+			}
+		}
+		for _, entity := range ctx.Entities {
+			if entity.Name != collection.Entity {
+				continue
+			}
+			for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+path) {
+				if err := registerHTTPRoute(mux, route); err != nil {
+					return fmt.Errorf("collection %q: %w", collection.Name, err)
+				}
 			}
 		}
 	}

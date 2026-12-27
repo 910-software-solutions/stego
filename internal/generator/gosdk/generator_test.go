@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -62,6 +64,7 @@ paths:
       operationId: createKeyed
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+        - {name: Stego-Tenant, in: header, required: true, schema: {type: string}}
       requestBody:
         required: true
         content:
@@ -176,6 +179,74 @@ components:
         created_time: {nullable: true, x-output-only: true, description: The server sets this member.}
 `
 
+// filesSample holds the operations with files, as the rest-api component writes them: an upload, a download and a
+// command that takes files beside its JSON.
+const filesSample = `
+  /scans/{id}:
+    get:
+      operationId: downloadScan
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The bytes
+          content:
+            application/pdf: {schema: {type: string, format: binary, maxLength: 8388608}}
+            image/png: {schema: {type: string, format: binary, maxLength: 8388608}}
+        '404': {description: Missing}
+    put:
+      operationId: uploadScan
+      x-stego-upload: true
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: Prefer, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/pdf: {schema: {type: string, format: binary, maxLength: 8388608}}
+          image/png: {schema: {type: string, format: binary, maxLength: 8388608}}
+      responses:
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /scans:add:
+    post:
+      operationId: addScans
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AddScans'}}
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /scans:import:
+    post:
+      operationId: importScans
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+components:
+  schemas:
+    File: {type: object, required: [state], properties: {state: {type: string}}}
+    AddScans: {type: object, required: [names], properties: {names: {type: array, items: {type: string}}}}
+`
+
+//go:embed testdata/files_test.go
+var filesRuntimeTest []byte
+
 func fixture() gen.Context {
 	return gen.Context{ModuleName: "example.com/sdkprobe", OutputNamespace: "sdk", ComponentConfig: map[string]any{"document": "api.yaml"}, Inputs: map[string][]byte{"api.yaml": []byte(sample)}}
 }
@@ -230,6 +301,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	if traced {
 		ctx.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
 		ctx.ServiceName = "sdk-probe"
+		ctx.Inputs["api.yaml"] = []byte(strings.Replace(sample, "\ncomponents:\n  schemas:\n", filesSample, 1))
 	}
 
 	g := new(Generator)
@@ -259,6 +331,21 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	}
 	files = append(files, gen.File{Path: "sdk/client_test.go", Content: []byte(runtimeTest)})
 	files = append(files, gen.File{Path: "sdk/nullable_test.go", Content: nullableRuntimeTest})
+	names := []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC14-T01_ReferenceInUse_tells_the_answer_409_reference.in_use_from_another_409", "TestHTTPSAndStatus/ST-SUP-RC06-OC12-T01_RateLimited_tells_the_answer_of_a_limit_and_its_retry_time_from_another_429", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"}
+	if traced {
+		files = append(files, gen.File{Path: "sdk/files_test.go", Content: filesRuntimeTest})
+		names = append(names, "TestFiles",
+			"TestFiles/ST-SUP-RC06-OC13-T01_An_upload_of_the_emitted_SDK_client_streams_the_bytes_that_the_caller_gives,_and_a_file_that_does_not_fit_makes_no_request",
+			"TestFiles/ST-SUP-RC06-OC13-T02_A_download_of_the_emitted_SDK_client_writes_the_bytes_to_the_writer_of_the_caller,_and_ends_one_that_is_too_large_or_cut",
+			"TestFiles/ST-SUP-RC06-OC13-T03_A_command_of_the_emitted_SDK_client_sends_its_JSON_first_and_each_file_under_its_name",
+			"TestFiles/ST-SUP-RC06-OC13-T04_The_transfers_of_the_emitted_SDK_client_have_16_places_of_their_own_and_end_with_the_caller_and_with_Close")
+	} else {
+		for _, file := range files {
+			if bytes.Contains(file.Bytes(), []byte("FileUpload")) || bytes.Contains(file.Bytes(), []byte("mime/multipart")) {
+				t.Errorf("%s of a document with no file holds the code of files", file.Path)
+			}
+		}
+	}
 	root := t.TempDir()
 	for _, file := range files {
 		target := filepath.Join(root, file.Path)
@@ -271,12 +358,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	}
 	var mod strings.Builder
 	mod.WriteString("module example.com/sdkprobe\ngo 1.26.12\nrequire(\n")
-	names := make([]string, 0, len(requires))
-	for name := range requires {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(requires)) {
 		fmt.Fprintf(&mod, "%s %s\n", name, requires[name])
 	}
 	mod.WriteString(")\n")
@@ -314,7 +396,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 					passed[event.Test] = true
 				}
 			}
-			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"} {
+			for _, name := range names {
 				if !passed[name] {
 					t.Fatal("missing generated SDK test result:", name)
 				}
@@ -330,17 +412,18 @@ import("context";"crypto/tls";"encoding/pem";"errors";"math";"net/http";"net/htt
 func TestHTTPSAndStatus(t *testing.T){
  t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT","")
  // keyed holds the Idempotency-Key values of each request to /keyed, in order (ST-SUP-RC06-OC10-T01).
- var keyedMu sync.Mutex;var keyed [][]string
+ var keyedMu sync.Mutex;var keyed,tenants [][]string
  server:=httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer private-token"{t.Error("token missing")}
   if r.URL.Path=="/keyed"{
-   keyedMu.Lock();keyed=append(keyed,r.Header.Values("Idempotency-Key"));keyedMu.Unlock()
+   keyedMu.Lock();keyed=append(keyed,r.Header.Values("Idempotency-Key"));tenants=append(tenants,r.Header.Values("Stego-Tenant"));keyedMu.Unlock()
    if r.Method!=http.MethodPost{t.Error("the keyed call is not a POST")}
    if r.Header.Get("Idempotency-Key")=="key-unavailable"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"unavailable\"}"));return}
    w.Header().Set("Content-Type","application/json");w.WriteHeader(201);w.Write([]byte("{\"id\":\"one\",\"name\":\"Widget\"}"));return
   }
   if r.URL.Path!="/widgets/one"&&r.URL.Path!="/prefix/widgets/one"&&!strings.HasPrefix(r.URL.Path,"/widgets/"){t.Error("unexpected API path")}
   if r.URL.Path=="/widgets/missing"{w.WriteHeader(404);return}
+  if code,ok:=strings.CutPrefix(r.URL.Path,"/widgets/limit-");ok{w.Header().Set("Content-Type","application/problem+json");if code!="none"{w.Header().Set("Retry-After","7")};w.WriteHeader(429);w.Write([]byte("{\"status\":429,\"code\":\""+map[string]string{"caller":"rate.caller_limited","tenant":"rate.tenant_limited","none":"rate.tenant_limited","quota":"quota.exceeded"}[code]+"\"}"));return}
   if r.URL.Path=="/widgets/pending"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation","pending");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"revocation_pending\"}"));return}
   if r.URL.Path=="/widgets/unavailable"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","2");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"unavailable\"}"));return}
   if r.URL.Path=="/widgets/malformed"{w.Header().Set("Content-Type","application/json");w.Write([]byte("private-token"));return}
@@ -386,13 +469,23 @@ func TestHTTPSAndStatus(t *testing.T){
  t.Run("ST-SUP-RC06-OC10-T01 The client sends the idempotency key that its caller gives",func(t *testing.T){
   taken:=func()[][]string{keyedMu.Lock();defer keyedMu.Unlock();out:=keyed;keyed=nil;return out}
   taken()
-  got,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-K1"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
+  got,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-K1",StegoTenant:"t1"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
   if err!=nil||got.StatusCode()!=201{t.Fatal("the keyed create failed",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-K1"{t.Fatalf("the client sent the keys %q, want one request with exactly the caller's key key-K1",sent)}
   // A 503 is the caller's to retry with its key: the client sends the request once.
-  again,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-unavailable"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
+  again,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-unavailable",StegoTenant:"t2"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
   if err!=nil||again.StatusCode()!=503{t.Fatal("the client lost the 503",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-unavailable"{t.Fatalf("the client sent %q for an answer 503, want one request with the caller's key and no retry of its own",sent)}
+ })
+ t.Run("ST-SUP-RC06-OC14-T01 ReferenceInUse tells the answer 409 reference.in_use from another 409",func(t *testing.T){
+  if ReferenceInUseCode!="reference.in_use"||!ReferenceInUse(409,[]byte("{\"status\":409,\"code\":\"reference.in_use\"}")){t.Fatal("the answer reference.in_use was not told")}
+  for _,other:=range []struct{status int;body string}{{409,"{\"code\":\"conflict\"}"},{404,"{\"code\":\"reference.in_use\"}"},{409,"no JSON"},{409,""}}{
+   if ReferenceInUse(other.status,[]byte(other.body)){t.Fatal("another answer was told as reference.in_use",other)}
+  }
+  })
+ t.Run("ST-SUP-RC06-OC15-T01 The client sends the tenant that its caller gives with each request, and only that one",func(t *testing.T){
+  keyedMu.Lock();defer keyedMu.Unlock()
+  if len(tenants)!=2||len(tenants[0])!=1||tenants[0][0]!="t1"||len(tenants[1])!=1||tenants[1][0]!="t2"{t.Fatalf("the two requests sent the tenants %q, want t1 and t2",tenants)}
  })
  t.Run("ST-SUP-RC06-OC11-T01 RevocationPending tells the answer 503 revocation_pending and its retry time from another 503",func(t *testing.T){
   got,err:=client.GetWidgetWithResponse(context.Background(),"pending");if err!=nil||got.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}
@@ -400,6 +493,13 @@ func TestHTTPSAndStatus(t *testing.T){
   other,err:=client.GetWidgetWithResponse(context.Background(),"unavailable");if err!=nil||other.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}
   if _,ok:=RevocationPending(other.StatusCode(),other.HTTPResponse.Header,other.Body);ok{t.Fatal("a 503 unavailable was told as revocation_pending")}
   if _,ok:=RevocationPending(404,got.HTTPResponse.Header,got.Body);ok{t.Fatal("a 404 was told as revocation_pending")}
+ })
+ t.Run("ST-SUP-RC06-OC12-T01 RateLimited tells the answer of a limit and its retry time from another 429",func(t *testing.T){
+  for id,want:=range map[string]time.Duration{"limit-caller":7*time.Second,"limit-tenant":7*time.Second,"limit-none":time.Second,"limit-quota":0}{
+   got,err:=client.GetWidgetWithResponse(context.Background(),id);if err!=nil||got.StatusCode()!=429{t.Fatal("SDK lost the 429",err)}
+   if after,ok:=RateLimited(got.StatusCode(),got.HTTPResponse.Header,got.Body);after!=want||ok!=(want!=0){t.Fatalf("the answer of %s gave %v %v, want %v",id,after,ok,want)}
+   if _,ok:=RateLimited(503,got.HTTPResponse.Header,got.Body);ok{t.Fatal("a 503 was told as the answer of a limit")}
+  }
  })
  t.Run("ST-SUP-RC06-OC07-T01 Close bounds its wait and ends the SDK client",func(t *testing.T){
   if err:=prefix.acquire(context.Background());err!=nil{t.Fatal(err)}

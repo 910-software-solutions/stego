@@ -7,7 +7,6 @@ error_type_base: https://errors.example.com/shop/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
   # Provision gives each first administrator that its body names the relation admin in the new tenant (ST-SUP-RC27-OC13).
   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
@@ -16,6 +15,12 @@ authorization:
   subject_from_identity: user
 audit:
   level: change
+# The limits of the service leave room for each check. The delete of an order has a small one, which the check of
+# ST-SUP-RP14-LC19 goes over (ST-DECL-EN30).
+rate_limits:
+  mode: enforce
+  caller: {rate: 1000/s, burst: 10000}
+  tenant: {rate: 1000/s, burst: 10000}
 idempotency:
   required_on: [create]
 # The change events of the collections go to Kafka through the outbox (ST-SUP-RC20-OC40, ST-SUP-RC18-OC31).
@@ -64,6 +69,8 @@ collections:
     entity: Order
     operations: [create, read, list, patch, delete]
     patchable: [qty, api_token]
+    rate_limits:
+      delete: {caller: {rate: 60/h, burst: 3}}
 commands:
   - name: add-note
     writes: [Note, Order]
@@ -91,6 +98,7 @@ queries:
     resource_member: orderId
     route: GET /orders/{orderId}/summary
     fill: get-order-summary
+    rate_limit: {unlimited: true, reason: the check shows a route with no limit}
 # The worker sync-partner-orders adds one to the qty of the seeded order in each tenant of the list whose ID starts
 # with org-w at each tick, and apply-note-replies consumes the messages that add-note stages, in the transaction of
 # the outbox worker as the worker role (ST-SUP-RC35, ST-SUP-Q136).

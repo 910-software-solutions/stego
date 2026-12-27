@@ -91,16 +91,24 @@ route. See the READMEs of
 
 ## Tenants and the first grant
 
-The service holds no data until an operator provisions a tenant. Each
-permission is decided in SpiceDB. Thus a new tenant needs one person who has
-a grant in it. Provision gives this grant.
+The service holds no data until it has a tenant. A signed-in person opens one,
+becomes its first administrator, and more people can join it: see
+[Let several people share one tenant](../../../docs/tenant-members.md). The
+example of this archetype declares no provisioning, so it has the default one,
+in which the relation `opener` of the type `service` says who may open a
+tenant.
+
+An operator can provision a tenant for other people too. Read on for that.
 
 ### The operator
 
 The operator holds the relation `operator` on the service-level resource of
 the whole service, `service:<service name>`, such as `service:fulfilment`.
-This ID has no tenant. No STEGO path writes this grant. The platform operator
-writes it to SpiceDB directly, one time for each service:
+This ID has no tenant. No request of the service can write this grant. The
+migration job writes it for the persons that the deployment names (see
+[Name the operators of a service in its deployment](../../../docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
+A service that does not declare `operator` in its provisioning gets the grant
+from the platform operator, who writes it to SpiceDB directly, one time:
 
 ```bash
 zed relationship create service:fulfilment operator "user:<user ID of the operator>"
@@ -129,27 +137,20 @@ echo "$(b64url https://idp.example/realms/stego)|$(b64url dora)"
 
 ### The first administrators
 
-Declare the relation that Provision gives to the first administrators of a
-new tenant, with `admin` in the provisioning:
-
-```yaml
-tenancy:
-  kind: pooled
-  key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
-```
-
-Add the relation to the resource type of the provisioning. Give it the
-permissions of the commands on the service-level resource:
+Provision gives the relation `admin` of the provisioning to the first
+administrators of a new tenant. In the default provisioning it is `admin` of
+the type `service`. Give it the permissions of the commands on the
+service-level resource:
 
 ```text
 definition service {
 	relation operator: user
+	relation opener: user | user:*
 	relation admin: user
 	relation dispatcher: user
 	permission provision = operator
 	permission retire = operator
+	permission open_tenant = opener
 	permission create_shipment = admin + dispatcher
 }
 ```
@@ -180,8 +181,7 @@ with 400 and the field `admins`:
 - the same person two times,
 - an empty `subject` or `issuer`, one longer than 1024 bytes, or one with a
   control character,
-- an `issuer` that is not the issuer whose tokens the service accepts,
-- `admins` when the provisioning declares no `admin`.
+- an `issuer` that is not the issuer whose tokens the service accepts.
 
 A replay with the same `Idempotency-Key` must send the same body: the same
 `admins` list, in the same order and in the same form. For example, an

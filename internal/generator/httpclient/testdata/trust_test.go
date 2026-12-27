@@ -71,6 +71,69 @@ func TestUntrustedServiceCertificate(t *testing.T) {
 	})
 }
 
+func TestNotSent(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC64-T04 Only a request that got no place and no connection is ErrNotSent", func(t *testing.T) {
+		hold := make(chan struct{})
+		var got atomic.Int32
+		trusted := tlsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+			got.Add(1)
+			if r.URL.Path == "/cut" {
+				panic(http.ErrAbortHandler)
+			}
+			<-hold
+		})
+		c, err := New(trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		post := func(c *Client, path string) error {
+			_, err := c.Do(context.Background(), http.MethodPost, path, nil, []byte(`{}`))
+			return err
+		}
+		// The service read the request and cut the connection, on a new connection and on each later one.
+		for range 2 {
+			if err := post(c, "/cut"); !errors.Is(err, ErrTransport) || errors.Is(err, ErrNotSent) {
+				t.Errorf("a cut answer gives %v, want ErrTransport and not ErrNotSent", err)
+			}
+		}
+		done := make(chan error, MaxConcurrentRequests)
+		for range MaxConcurrentRequests {
+			go func() { done <- post(c, "/wait") }()
+		}
+		for deadline := time.Now().Add(5 * time.Second); got.Load() < 2+MaxConcurrentRequests; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the requests did not reach the service")
+			}
+		}
+		if err := post(c, "/wait"); !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrTransport) {
+			t.Errorf("a request with no place gives %v, want ErrNotSent", err)
+		}
+		close(hold)
+		for range MaxConcurrentRequests {
+			if err := <-done; err != nil {
+				t.Errorf("a request that waited: %v", err)
+			}
+		}
+		c.Close()
+		if err := post(c, "/wait"); !errors.Is(err, ErrNotSent) {
+			t.Errorf("a request after Close gives %v, want ErrNotSent", err)
+		}
+		closed := httptest.NewTLSServer(http.NotFoundHandler())
+		closed.Close()
+		gone, err := New(Options{BaseURL: closed.URL, CAFile: trusted.CAFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gone.Close()
+		if err := post(gone, "/wait"); !errors.Is(err, ErrNotSent) {
+			t.Errorf("a refused connection gives %v, want ErrNotSent", err)
+		}
+		if n := got.Load(); n != 2+MaxConcurrentRequests {
+			t.Errorf("the service got %d requests, want %d", n, 2+MaxConcurrentRequests)
+		}
+	})
+}
+
 // expiredOptions gives the options of a TLS test server whose certificate, which signs itself and names 127.0.0.1,
 // expired an hour ago; the CA file holds that certificate.
 func expiredOptions(t *testing.T, handler http.HandlerFunc) Options {

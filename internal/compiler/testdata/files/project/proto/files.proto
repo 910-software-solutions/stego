@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package files.v1;
+
+// AddClipsRequest adds clips to an album. Each clip names the part of the request that holds its sound.
+message AddClipsRequest {
+  message Clip {
+    string name = 1;
+    int32 seconds = 2;
+    // The name of the part of the multipart request that holds the sound.
+    string sound = 3;
+  }
+  string album_id = 1;
+  repeated Clip clips = 2;
+}
+
+message AddClipsResponse {
+  repeated string clip_ids = 1;
+}
+
+// AddCoverSheetRequest adds a document that the service writes to an album.
+message AddCoverSheetRequest {
+  string album_id = 1;
+}
+
+message AddCoverSheetResponse {
+  string document_id = 1;
+}
+
+// EmptyAlbumRequest deletes the next clips of an album, with their sounds.
+message EmptyAlbumRequest {
+  string album_id = 1;
+  // The most clips to delete in this call: 1 to 1000.
+  int32 most = 2;
+}
+
+message EmptyAlbumResponse {
+  int32 deleted = 1;
+  // True when the album has more clips: call the command again.
+  bool more = 2;
+}

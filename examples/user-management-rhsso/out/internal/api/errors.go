@@ -76,6 +76,18 @@ func Conflict(detail string) *ServiceError {
 	}
 }
 
+// InUse returns the 409 ServiceError of a delete of a row that other rows refer to. It names only the entity of
+// the row, since the caller may not see the other rows.
+func InUse(entityKind string) *ServiceError {
+	return &ServiceError{
+		Type:   "https://api.example.com/errors/reference-in-use",
+		Title:  "Conflict",
+		Status: http.StatusConflict,
+		Detail: "the " + entityKind + " was not deleted: something still refers to it",
+		Code:   "reference.in_use",
+	}
+}
+
 // Validation returns a 400 ServiceError with per-field validation details.
 func Validation(errors []ValidationError) *ServiceError {
 	return &ServiceError{

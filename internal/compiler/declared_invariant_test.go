@@ -56,4 +56,46 @@ func TestDeclaredInvariantRefused(t *testing.T) {
 			t.Errorf("a service with no postgres-adapter gave %v; want the refusal of both invariants", err)
 		}
 	})
+	t.Run("ST-STD-TXN-R17-T04 A run that writes is prepared as a run that writes, and Reconcile refuses to write from a check", func(t *testing.T) {
+		// Reconcile generates from what validateSource prepares. A check leaves out the declared invariants, so a
+		// plan that is written from one would lose them with no message.
+		for _, check := range []bool{false, true} {
+			input := snapshotTestInput(t)
+			input.CheckOnly = check
+			source, err := loadCompilationSource(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := validateSource(input, source); err != nil || result.HasErrors() {
+				t.Fatalf("checking refused the service: %v %v", FormatValidation(result), err)
+			}
+			if source.Resolved.CheckOnly != check {
+				t.Errorf("a run with CheckOnly %t is prepared with CheckOnly %t", check, source.Resolved.CheckOnly)
+			}
+		}
+		input := snapshotTestInput(t)
+		source, err := loadCompilationSource(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := validateSource(input, source); err != nil {
+			t.Fatal(err)
+		}
+		source.Service.Invariants = []types.DeclaredInvariant{{Name: "one_active", Kind: "unique", On: "Widget", By: []string{"label"}}}
+		for _, check := range []bool{false, true} {
+			input.CheckOnly = check
+			resolved, err := prepareComponents(input, source, source.Resolved.Names, source.Active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(resolved.Contexts) == 0 {
+				t.Fatal("no generator got a context")
+			}
+			for name, ctx := range resolved.Contexts {
+				if got := len(ctx.Invariants); got != map[bool]int{false: 1, true: 0}[check] {
+					t.Errorf("with CheckOnly %t the generator of %s gets %d invariants", check, name, got)
+				}
+			}
+		}
+	})
 }

@@ -74,6 +74,11 @@ type Table struct {
 	// Indexes are the unique indexes that the table has: the primary key and each unique and upsert key; and each
 	// lookup index with an expression or a predicate that the table has.
 	Indexes []Index
+	// OptionalIndexes are indexes that the table may lack, such as the index of an operation that this release does
+	// not serve and that a running process of the release before still reads: when the table has an index of that
+	// exact name, it must be the index of the manifest, as one of Indexes must; when it lacks it, or when a build left
+	// it invalid, that is no fault (ST-SUP-RC28-OC10).
+	OptionalIndexes []Index
 	// RowSecurity tells that row-level security is enabled and forced on the table. Then, as with CheckGrants, the
 	// table holds no object that runs code as the role that writes or reads a row and that the manifest does not
 	// name: each trigger, foreign key, check and exclusion constraint and policy (permissive or restrictive) is the
@@ -127,7 +132,7 @@ type TenantKey struct {
 
 // runtimeTable is the grammar of the names of the tables of the runtime library, which are never the table of a
 // declared entity (ST-SUP-RP15-LC02 rule 1).
-var runtimeTable = regexp.MustCompile(`^(?:messages|idempotency_keys|attempt_counts|leases|audit_.*|authz_.*)$`)
+var runtimeTable = regexp.MustCompile(`^(?:messages|idempotency_keys|idempotency_rows|attempt_counts|leases|audit_.*|authz_.*)$`)
 
 // Column is one column: its name, its type as format_type gives it, such as character varying(255), and whether
 // the code needs it NOT NULL. A column that the code takes as nullable may be NOT NULL in the database. A column of a
@@ -440,7 +445,7 @@ func (m Manifest) Validate() error {
 				return fmt.Errorf("manifest: table %s: the constraint %s accepts NOT VALID and is no CHECK", id, c.Name)
 			}
 		}
-		for _, i := range t.Indexes {
+		for _, i := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 			if err := named("index", i.Name); err != nil {
 				return err
 			}
@@ -1710,9 +1715,10 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 			i.collations = append(i.collations, r.text(2))
 		}
 	}
-	for _, want := range t.Indexes {
+	for n, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 		got, ok := indexes[want.Name]
 		switch {
+		case !ok && n >= len(t.Indexes):
 		case !ok:
 			fault("index %s is missing", want.Name)
 		case !got.unique && !want.Lookup:
@@ -1723,7 +1729,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 			fault("index %s does not have the columns (%s) of the manifest", want.Name, strings.Join(want.Columns, ", "))
 		case got.predicate != want.Predicate:
 			fault("index %s does not have the predicate of the manifest", want.Name)
-		case !got.valid || !got.ready:
+		case (!got.valid || !got.ready) && n < len(t.Indexes):
 			fault("index %s is not valid", want.Name)
 		case !got.immediate:
 			fault("index %s is deferrable", want.Name)
@@ -1745,7 +1751,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		// cannot read holds the value: each unique index is one of the manifest too (review of PR #270). On the table
 		// of a declared entity, the unique index of a later add step is accepted in its exact form (acceptUnique).
 		namedIndexes := map[string]bool{}
-		for _, want := range t.Indexes {
+		for _, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 			namedIndexes[want.Name] = true
 		}
 		var primary []string

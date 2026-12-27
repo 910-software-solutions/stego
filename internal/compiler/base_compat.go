@@ -1,12 +1,14 @@
 package compiler
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	pathpkg "path"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
@@ -36,7 +38,13 @@ type BaseSource struct {
 	// Schema is the .zed schema that the base declaration binds, at its schema path in the service folder of the
 	// base, or nil when the base binds none or the commit does not hold it. RelateFaults reads it.
 	Schema []byte
+	// Manifest is the generated schema manifest of the base (BaseManifestFile), or nil when the commit does not hold
+	// it. CheckBase reads in it which declared invariants the release of the base gave the database.
+	Manifest []byte
 }
+
+// BaseManifestFile is the path of the generated schema manifest in the generated output of a service.
+const BaseManifestFile = "internal/storage/schema_manifest.go"
 
 // BaseCheck is the result of the check against the base (ST-GEN-QRY04): the base it took as the version that runs
 // now, and every fault, in a fixed order. No fault means that the head can run beside the base.
@@ -50,6 +58,8 @@ type BaseCheck struct {
 	// Renamed is the service, each entity and each field of the head whose name is not its ID, so that the author sees whose stored
 	// values each new name shows (ST-GEN-INV44).
 	Renamed []RenamedThing `json:"renamed,omitempty"`
+	// Warnings are what the author must know about a head that the check does not refuse for it (ST-GEN-UC14-R06).
+	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
 // RenamedThing is the service, an entity, or a field of one, whose name is not its ID, by the names that the author wrote.
@@ -126,13 +136,17 @@ const dropLoss = "the contract step of a drop deletes them for good"
 // copyFirst is the end of a fault whose remedy is a new field in the place of an old one.
 const copyFirst = "copy the values that you need to the new field before the contract step of the drop, which deletes the old ones for good"
 
-// RecordsRelease tells whether the bytes of a record name a release of its service: an apply that wrote it.
-func RecordsRelease(data []byte, name string) (bool, error) {
+// RecordedRelease tells whether the bytes of a record name a release of its service, an apply that wrote it, and gives
+// the service name that the record holds, which is empty in a record before format version 2.
+func RecordedRelease(data []byte, name string) (service string, released bool, err error) {
 	state, err := decodeState(data, name)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return state.LastApplied != nil, nil
+	if state.LastApplied == nil {
+		return "", false, nil
+	}
+	return state.LastApplied.ServiceName, true, nil
 }
 
 // HasFaults tells whether the check refused the head.
@@ -166,11 +180,14 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		check.Faults = append(check.Faults, BaseFault{Rule: BaseRecordRule, Message: fmt.Sprintf("the declaration at the base ref %s (commit %s) has the digest %s, and the record there names the declaration digest %s; the base was changed without stego apply, so it is not the version that runs. Run stego apply on the base and commit the record", base.Ref, base.Commit, digest, state.LastApplied.ServiceHash)})
 		return check, nil
 	}
-	declaration, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	// The release that applied the base took its declaration, so a field that this release has no more is no fault of it:
+	// the check compares what both know.
+	declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 	if err != nil {
 		return check, err
 	}
 	declared := declaration
+	check.Warnings = oldCopyWarnings(declared, head)
 	if LongTextIndexed(state.LastApplied) {
 		// The generator of the base gave a search index to each public string field of a listed entity, also to one
 		// whose max_length is over 500 (decision ST-DECL-Q50): its stored shape keeps that index, which a relax with
@@ -182,7 +199,9 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		// shape is the field in clear, which a seal from secret moves (ST-SUP-RC01-OC49, ST-DECL-INV102).
 		declaration = withClearSecrets(declaration)
 	}
+	declaration, unheld := withoutUnheldInvariants(state.LastApplied, base.Manifest, declaration)
 	faults := validateBaseSchema(state.LastApplied, declaration, head)
+	faults = withUnheldCause(faults, unheld)
 	for i := range faults {
 		for j, change := range faults[i].Declare {
 			if field, ok := findStoredField(declared, change.Entity, change.Field); ok && change.Kind == "seal" && field.Secret() {
@@ -202,6 +221,51 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, longKeyFaults(declared, head)...)
 	check.Faults = append(check.Faults, keyBytesFaults(declared, head)...)
 	return check, nil
+}
+
+// withoutUnheldInvariants gives a copy of the base declaration without each invariant that its release left out of the
+// database, and those invariants. The archetype versions from 3.306.0 (rest-crud) to the one with the repair wrote a
+// declared invariant to no migration and to no schema manifest, and gave no message, so the stored shape of such a
+// release does not hold it. The schema manifest of the release tells it: it has an entry for each index and each trigger
+// that the database holds. A manifest that the commit does not hold, or whose digest the record does not list, tells
+// nothing, and the declaration stays as it is. An invariant that a unique change names stays too: the generator knows
+// when its index is not there yet (ST-SUP-RC01-OC35).
+func withoutUnheldInvariants(applied *AppliedState, manifest []byte, service *types.ServiceDeclaration) (*types.ServiceDeclaration, []types.DeclaredInvariant) {
+	if len(service.Invariants) == 0 || manifest == nil || applied.Files[BaseManifestFile] != HashBytes(manifest) {
+		return service, nil
+	}
+	out := *service
+	out.Invariants = nil
+	var unheld []types.DeclaredInvariant
+	for _, invariant := range service.Invariants {
+		stepped := slices.ContainsFunc(service.SchemaChanges, func(c types.SchemaChange) bool {
+			return c.Kind == "unique" && c.Field == invariant.Name
+		})
+		entry := "{Name: " + strconv.Quote(invariant.Name) + ", "
+		if stepped || bytes.Contains(manifest, []byte(entry+"Columns: ")) || bytes.Contains(manifest, []byte(entry+"Timing: ")) {
+			out.Invariants = append(out.Invariants, invariant)
+			continue
+		}
+		unheld = append(unheld, invariant)
+	}
+	return &out, unheld
+}
+
+// withUnheldCause adds to each fault that names an invariant that the release of the base left out of the database
+// (withoutUnheldInvariants) why the base declares it and does not hold it: the table can hold rows that break it.
+func withUnheldCause(faults []BaseFault, unheld []types.DeclaredInvariant) []BaseFault {
+	for _, invariant := range unheld {
+		remove := ""
+		if invariant.Kind != "unique" {
+			remove = "; no schema change builds it on a table with rows, so remove it from the declaration"
+		}
+		for i, fault := range faults {
+			if fault.Field == invariant.Name || strings.Contains(fault.Message, " "+invariant.Name+" ") {
+				faults[i].Message += fmt.Sprintf(". The base declares %s too, but its release left it out of the database with no message, so the table can hold rows that break it: find and correct them first (docs/schema-changes.md, An invariant that an earlier release left out)%s", invariant.Name, remove)
+			}
+		}
+	}
+	return faults
 }
 
 // longKeyFaults gives a fault for each long text field of the base that is in a unique index or in the index of a
@@ -641,6 +705,7 @@ func validateBaseSchema(applied *AppliedState, base, head *types.ServiceDeclarat
 	ids := identities{base: base, head: head, explained: map[[2]string]bool{}}
 	faults := ids.faults()
 	faults = append(faults, ids.changeFaults()...)
+	faults = append(faults, apiNameFaults(base, head)...)
 	faults = append(faults, baseStepFaults(base, head)...)
 	faults = append(faults, baseChangeFaults(applied, base, head)...)
 	faults = append(faults, onePhaseFaults(base, head)...)
@@ -2285,7 +2350,7 @@ func RelateFaults(check BaseCheck, base BaseSource, head *types.ServiceDeclarati
 	if !check.Released || headSchema == nil || base.Declaration == nil || slices.ContainsFunc(check.Faults, func(f BaseFault) bool { return f.Rule == BaseRecordRule }) {
 		return nil, nil
 	}
-	declared, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 	if err != nil {
 		return nil, err
 	}

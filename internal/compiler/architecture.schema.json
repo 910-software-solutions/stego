@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "stego:architecture/3",
+  "$id": "stego:architecture/4",
   "title": "STEGO architecture model",
-  "description": "The architecture model that stego apply writes as architecture/architecture.json (ST-GEN-RM04). Version 3: each change of the schema raises the version (ST-GEN-Q43).",
+  "description": "The architecture model that stego apply writes as architecture/architecture.json (ST-GEN-RM04). Version 4: each change of the schema raises the version (ST-GEN-Q43).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -34,7 +34,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 3
+      "const": 4
     },
     "record": {
       "type": "object",
@@ -1005,7 +1005,9 @@
             "patch",
             "post",
             "void",
-            "reverse"
+            "reverse",
+            "activity",
+            "viewers"
           ]
         },
         "flow": {

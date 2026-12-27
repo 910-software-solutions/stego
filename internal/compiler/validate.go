@@ -6,6 +6,7 @@ import (
 	"go/version"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -42,6 +43,8 @@ func FormatValidation(r *ValidationResult) string { return declaration.FormatVal
 // loading failures are returned as Go errors. Component input failures and
 // semantic issues are collected in ValidationResult.Errors.
 func Validate(input ReconcilerInput) (*ValidationResult, error) {
+	// Validate writes nothing.
+	input.CheckOnly = true
 	source, err := loadCompilationSource(input)
 	var unreadable *declarationReadError
 	if errors.As(err, &unreadable) {
@@ -56,6 +59,9 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 		unproved := result.Warnings
 		result.Warnings = aliasNotices(source.Registry, source.Service, declaration.Warnings(source.Service))
 		result.Warnings = append(result.Warnings, scopedAccessWarnings(source.Service, input.ProjectDir)...)
+		if service := source.Service; runtimeDataPath(len(service.Entities) == 0 && len(service.Commands) == 0 && len(service.Queries) == 0, slices.Collect(maps.Keys(source.Active))) {
+			result.Warnings = append(result.Warnings, declaration.RateLimitWarnings(service)...)
+		}
 		result.Warnings = append(result.Warnings, unproved...)
 		declaration.NoteRenamed(source.Service, result.Warnings)
 	}
@@ -94,8 +100,12 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	// A worker's permission on each resource type it decides reaches its relation on the type tenant (walkthrough 28,
 	// CHK-WREL).
 	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
+	// The activity and the viewers of a row name people (ST-SUP-RC20-OC70).
+	warnings = append(warnings, declaration.FeedWildcardWarnings(service, schema)...)
 	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
 	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
+	// A permission that nobody can hold hides its rows with no other sign.
+	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
 }
 
@@ -272,10 +282,13 @@ func checkSource(input ReconcilerInput, source *compilationSource) (*ValidationR
 	}
 
 	if !result.HasErrors() {
-		// Validate writes nothing, so its generators get the stored shape with no schema step when generation does
-		// not carry out a declared change yet, as for a check-only plan (ST-DECL-UC09-R06).
+		// Reconcile generates from what is prepared here, so a run that writes prepares it as a run that writes. A
+		// run that only checks, and a run whose declaration generation refuses by name right after this check, prepare
+		// it as a check: the generators get the stored shape with no schema step that generation does not carry out
+		// yet (ST-DECL-UC09-R06), and no declared invariant (ST-DECL-INV30).
 		checked := input
-		checked.CheckOnly = true
+		checked.CheckOnly = input.CheckOnly || unbuiltSchemaChanges(svcDecl) != nil ||
+			unemittedInvariants(svcDecl.Invariants, slices.Collect(maps.Keys(components))) != nil
 		if facts.RuntimeData && components[auditComponent] == nil {
 			result.Errors = append(result.Errors, noAuditFault(svcDecl))
 		}
@@ -761,7 +774,14 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	}
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
+	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
+	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
+	// setting subject_claim, or sub.
+	slices.Sort(names)
+	for _, name := range authProviders(names, components) {
+		facts.AuthProvider, facts.SubjectClaim = name, subjectClaim(resolveComponentConfig(components[name], svcDecl))
+	}
 	for name := range components {
 		config, _ := svcDecl.Overrides[name].(map[string]any)
 		destinations, _ := config["destinations"].([]any)
@@ -776,6 +796,15 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	return facts, nil
 }
 
+// subjectClaim gives the token claim that an auth provider with this configuration takes the subject of the caller from:
+// its setting subject_claim, or sub, the default of the runtime verifier (ST-SUP-RP13-LC13).
+func subjectClaim(config map[string]any) string {
+	if claim, ok := config["subject_claim"].(string); ok && claim != "" {
+		return claim
+	}
+	return "sub"
+}
+
 // ResolveFillCheck reads the declaration and the active registry and gives
 // what a check of the fills needs: each slot of the active component set and
 // of the declaration's mixins, each fill that a slot binding names, and the
@@ -786,6 +815,7 @@ func ResolveFillCheck(input ReconcilerInput) (FillCheck, error) {
 		return FillCheck{}, err
 	}
 	input.QualifyFills = nil
+	input.CheckOnly = true
 	result, err := validateSource(input, source)
 	if err != nil {
 		return FillCheck{}, err

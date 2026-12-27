@@ -737,6 +737,10 @@ func TestArchetypeScaffolds(t *testing.T) {
 				switch key {
 				case "kind", "name", "archetype", "language":
 					continue
+				case "rate_limits":
+					// No example content: stego init states the limits in each declaration, with --empty too
+					// (ST-DECL-CLI01), and checking warns of a declaration with none.
+					continue
 				case "overrides":
 					for _, component := range keysOf(declared[key].(map[string]any)) {
 						for _, setting := range keysOf(declared[key].(map[string]any)[component].(map[string]any)) {
