@@ -1583,34 +1583,50 @@ SpiceDB 1.57.1, 2026-12-27, two processes on one PostgreSQL server).
 
 ### The migration Job refuses the SpiceDB of another service
 
-The schema of each release holds one empty definition that names the service,
-such as `stego_service/sorders` for the service `orders`. Before each of its
-two schema writes the migration Job reads the schema that SpiceDB serves
+The schema of each release holds one empty definition that names the service by
+its permanent ID, such as `stego_service/sorders` for the service `orders`. The
+ID is the `id` of the declaration, or the `name` when it has no `id` (see [Give
+a field or an entity a new
+name](schema-changes.md#give-a-field-or-an-entity-a-new-name)). Before each of
+its two schema writes the migration Job reads the schema that SpiceDB serves
 (ST-SUP-RP14-LC21):
 
 | The served schema | The Job |
 |---|---|
 | is empty, or names this service | goes on |
 | names another service | fails, and writes nothing to SpiceDB |
-| names no service, and the database of the service holds a release | goes on, with one WARN line `migrate.schema.adopted`: this is the first upgrade to a release with the definition, and you do nothing |
-| names no service, and this is the first release of the database | fails, and writes nothing to SpiceDB |
+| names no service, and the migration Job of an earlier release came to its end on the database of the service | goes on, with one WARN line `migrate.schema.adopted`: this is the first upgrade to a release with the definition, and you do nothing |
+| names no service, and no release came to its end on the database | fails, and writes nothing to SpiceDB |
 
 A refused Job gives the fault `spicedb.schema_owner`. The line
-`migrate.step.refused` before it names the other service. Correct
-`STEGO_SPICEDB_ENDPOINT` and the key, and run the Job again.
+`migrate.step.refused` before it gives the ID of the other service, and its
+name when that is not the ID. Correct `STEGO_SPICEDB_ENDPOINT` and the key, and
+run the Job again.
 
 The Job cannot find each error. Two Jobs that start at the same time on one
 empty SpiceDB can both pass the check, and a release from before the
 definition checks nothing. Thus give each service its own SpiceDB from the
-start. The definition holds the name of the service only, so use a SpiceDB of
+start. The definition holds the ID of the service only, so use a SpiceDB of
 its own for each environment too.
+
+### A new name of the service needs no step
+
+Change the `name`, and write the first name as `id`. The ID stays, so the
+migration Job goes on with the same SpiceDB, and the running pods go on too.
+The grants on the service-level resource, such as `service:orders`, the names
+of the database roles and the names of the Kubernetes objects also hold the ID:
+write no grant again, and make no new role.
+
+A service whose name is not its ID has its name in a comment on the definition,
+such as `// Service name: store`. Only a person reads it, and nothing is decided
+by it.
 
 ### Take over a SpiceDB
 
-Do this only when no other service uses the SpiceDB, such as after you rename
-a service, or for a SpiceDB that a removed service left:
+Do this only when no other service uses the SpiceDB, such as for a SpiceDB that
+a removed service left:
 
-1. Read the value in the line `migrate.step.refused`: the name of the other
+1. Read the value in the line `migrate.step.refused`: the ID of the other
    service, or `no_service` when the schema names none.
 2. Set `STEGO_SPICEDB_TAKE_OVER` to that value in the ConfigMap
    `<service>-config`.
@@ -1621,13 +1637,6 @@ a service, or for a SpiceDB that a removed service left:
 
 SpiceDB still refuses a schema that removes a definition or a relation that
 has relationships. The take-over changes no relationship.
-
-After a rename, write the grants on the service-level resource again (see
-[below](#write-a-grant-in-spicedb-yourself)): its ID is the name of the
-service, such as `service:orders`. The names of the database roles also come
-from the name of the service, unless you set `runtime_role` and `owner_role`
-of the component `tenancy`. Set them to the old names before you rename a
-service that has a database.
 
 ## Write a grant in SpiceDB yourself
 
