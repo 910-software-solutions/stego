@@ -395,7 +395,7 @@ func TestHTTPSAndStatus(t *testing.T){
   if err!=nil||again.StatusCode()!=503{t.Fatal("the client lost the 503",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-unavailable"{t.Fatalf("the client sent %q for an answer 503, want one request with the caller's key and no retry of its own",sent)}
  })
- t.Run("ST-SUP-RC06-OC12-T01 The client sends the tenant that its caller gives with each request, and only that one",func(t *testing.T){
+ t.Run("ST-SUP-RC06-OC15-T01 The client sends the tenant that its caller gives with each request, and only that one",func(t *testing.T){
   keyedMu.Lock();defer keyedMu.Unlock()
   if len(tenants)!=2||len(tenants[0])!=1||tenants[0][0]!="t1"||len(tenants[1])!=1||tenants[1][0]!="t2"{t.Fatalf("the two requests sent the tenants %q, want t1 and t2",tenants)}
  })

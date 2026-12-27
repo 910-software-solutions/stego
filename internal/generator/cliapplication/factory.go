@@ -47,7 +47,7 @@ type factoryCommand struct {
 	// (ST-SUP-RC04-OC33).
 	Sensitive bool
 	// Tenant tells that the operation takes the header Stego-Tenant, so the CLI sends the tenant of --tenant or of the
-	// login (ST-SUP-RC04-OC39).
+	// login (ST-SUP-RC04-OC41).
 	Tenant bool
 }
 
@@ -62,7 +62,7 @@ type factoryResource struct {
 	Kind, APIVersion, Path    string
 	CreateFields, PatchFields []factoryField
 	IdempotentWrites          bool
-	// Tenant states that the create takes the header Stego-Tenant (ST-SUP-RC04-OC39).
+	// Tenant states that the create takes the header Stego-Tenant (ST-SUP-RC04-OC41).
 	Tenant bool
 	// ConditionalPatch states that the patch operation takes the header If-Match (ST-SUP-RC04-OC38).
 	ConditionalPatch bool

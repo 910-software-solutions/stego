@@ -79,7 +79,7 @@ func TestFactoryConditionalPatch(t *testing.T) {
 }
 
 func TestFactoryTenant(t *testing.T) {
-	t.Run("ST-SUP-RC04-OC39-T03 A command and an apply resource state a tenant only when their operation takes Stego-Tenant, and no member then takes the flag", func(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC41-T03 A command and an apply resource state a tenant only when their operation takes Stego-Tenant, and no member then takes the flag", func(t *testing.T) {
 		ctx := gen.Context{Entities: noteEntities(types.Field{Name: "name", Type: "string", Unique: true})}
 		if app := factoryApp(t, ctx, serviceDocument); strings.Contains(app, "Tenant") {
 			t.Errorf("a document with no Stego-Tenant states a tenant:\n%s", app)

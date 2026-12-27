@@ -37,7 +37,7 @@ type PathParameter struct{ Flag, Key string }
 //
 // Tenant states that the operation takes the required header Stego-Tenant, because the service takes the tenant of a
 // request from a membership of the person: the CLI sends the tenant of --tenant, or the one that login kept
-// (ST-SUP-RC04-OC39). IdempotentWritesFrom sets it too.
+// (ST-SUP-RC04-OC41). IdempotentWritesFrom sets it too.
 type Command struct {
 	Name                                            []string
 	Method, Path                                    string
