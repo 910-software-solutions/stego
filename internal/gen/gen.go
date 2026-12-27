@@ -1259,6 +1259,11 @@ type Wiring struct {
 	// Each entry is a code fragment like "mux.Handle(\"/users\", userHandler)".
 	Routes []string
 
+	// OperationPatterns gives the router pattern of each operation of a collection that Routes registers, by
+	// <collection>.<operation>, for the parts of the service that need the pattern of one operation, such as its rate
+	// limit (ST-SUP-RP14-LC19).
+	OperationPatterns map[string]string
+
 	// MiddlewareConstructor, if non-nil, indicates which constructor index
 	// produces an auth middleware. The assembler uses this to wrap the mux
 	// with the middleware, replacing fragile string matching on constructor

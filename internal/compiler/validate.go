@@ -6,6 +6,7 @@ import (
 	"go/version"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -56,6 +57,9 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 		unproved := result.Warnings
 		result.Warnings = aliasNotices(source.Registry, source.Service, declaration.Warnings(source.Service))
 		result.Warnings = append(result.Warnings, scopedAccessWarnings(source.Service, input.ProjectDir)...)
+		if service := source.Service; runtimeDataPath(len(service.Entities) == 0 && len(service.Commands) == 0 && len(service.Queries) == 0, slices.Collect(maps.Keys(source.Active))) {
+			result.Warnings = append(result.Warnings, declaration.RateLimitWarnings(service)...)
+		}
 		result.Warnings = append(result.Warnings, unproved...)
 	}
 	return result, err
@@ -749,6 +753,7 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	}
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
+	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
 	for name := range components {
 		config, _ := svcDecl.Overrides[name].(map[string]any)
