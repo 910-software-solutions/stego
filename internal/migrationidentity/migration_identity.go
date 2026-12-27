@@ -244,6 +244,10 @@ var partsClassifiedFor = map[string]string{
 	// line authn.token.refused of a refused token too. Only the source of the package authn changes. Parts and
 	// WorkerParts are those of v0.266.0.
 	"v0.266.1": "h1:R0N2O9fqywgIp6UIL0YE580Qb2/ZzbiH3kcsa4fJJ/g=",
+	// v0.267.0 is v0.266.1 with a locked read of a child row that decides the given parent before it reads the row,
+	// and that answers a row under another parent as a missing one. Only the source of the package command changes,
+	// with no new exported name. Parts and WorkerParts are those of v0.266.1.
+	"v0.267.0": "h1:e+3+NBLwTxyE0Ib2l6PuMou1nPHpoJ55FMtxdm6TjZM=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

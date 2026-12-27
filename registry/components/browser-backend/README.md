@@ -270,11 +270,11 @@ in. It does not include OAuth tokens. Mutations require the exact Origin and
 `X-CSRF-Token` headers. The API prefix forwards the user's server-held access
 token to the configured API. It does not accept bearer tokens from the browser.
 
-A start of a login writes nothing to the database (version 4.25.0). The
+A start of a login writes nothing to the database (version 4.26.0). The
 backend keeps the pending login, for 5 minutes, only in the login cookie of
 the browser. AES-256-GCM seals it with a key that the backend derives from the
 session key for that one login. Thus no number of started logins stops the
-login of another person. Before 4.25.0 the backend kept at most 1,000 pending
+login of another person. Before 4.26.0 the backend kept at most 1,000 pending
 logins in the session table, and a program that started about 4 logins a
 second stopped each new login of the service. The callback uses a login one
 time: it writes a row to the session table before it sends the code to the

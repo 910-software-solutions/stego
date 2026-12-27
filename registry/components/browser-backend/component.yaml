@@ -26,7 +26,16 @@ name: browser-backend
 # Version 4.24.0: the client of an API refuses an answer whose declared length is above MaxResponseBytes before it reads
 # the body, and keeps the class of an answer that it read (a success, a refused response, a redirect) when the time
 # limit ends after the read, so a body above the limit is a response failure, not a deadline (ST-SUP-RC17-OC27).
-version: 4.24.0
+# Version 4.25.0: a client with no session that sends the sign-out form slowly, sends a slow body with a request for an
+# asset or never reads the asset takes no place of the other users. The form is at most 4 KB and must come in 5 seconds
+# (work item 01a2b875; ST-SUP-RC02-OC58).
+# Version 4.26.0: a start of a login writes nothing to the session store. The pending login waits, sealed with a key of
+# its own, in the login cookie of the browser for 5 minutes, and the callback records its use before it exchanges the
+# code, so no number of started logins stops the login of another person (ST-SUP-RC02-OC33, ST-SUP-RC02-OC24).
+# Version 4.27.0: a token renewal that the identity provider did not take keeps the session and answers 503 with
+# Retry-After: 1, also for a 429, 502 or 503, and the login callbacks take at most half of the places at the provider,
+# so an outage of the provider or made-up codes sign nobody out (ST-SUP-RC02-OC64, ST-SUP-RC02-OC65).
+version: 4.27.0
 stage: ga
 output_namespace: browser
 config:

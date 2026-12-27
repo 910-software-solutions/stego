@@ -76,6 +76,8 @@ A port is a number from 1 to 65535. The verbs are `get`, `list`, `watch`, `creat
   `STEGO_KAFKA_TOPIC` for the topic of `kafka-producer`. When the file gives that variable under `configuration`,
   its value must be equal to the value of the need entry, such as `topics.<name>.topic`. Another value is the wrong
   type. The `*_FILE` form of the variable is not compared, because the check reads no file.
+  The variable of an issuer is the one that the verifier of the service reads: `STEGO_AUTHN_ISSUER` for a service with
+  entities, commands or queries, whatever its auth provider is.
 - An identity issuer requirement holds the `value` that the declaration fixes, such as the `issuer` setting of
   `oidc-auth`. The `issuer` of its entry must be equal to that value. Another issuer is the wrong type.
 - An entry that no requirement and no listed variable names is listed as unused. It does not fail the check.
