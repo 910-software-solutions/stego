@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -134,14 +135,16 @@ func TestPrivateMessages(t *testing.T) {
 			"parked":                   inState("parked", ", parked_from = 'dispatching', parked_at = now(), park_cause = 'tenant_not_active'"),
 			"with an expired lease":    inState("dispatching", lease("-")),
 			"reconciling, lease ended": inState("reconciling", lease("-")),
+			// The last attempt of these failed before the delete, so no worker runs it.
+			"held after a failed attempt": inState("outcome_unknown", lease("+")),
+			"held for its status lookup":  inState("reconciling", lease("+")),
 		}
 		left := map[string]Message{
-			"claimed":               inState("dispatching", lease("+")),
-			"reconciled by a lease": inState("reconciling", lease("+")),
-			"done":                  inState("done", ", done_at = now()"),
-			"of another key":        privateMessage("customer:2"),
-			"of another entity":     privateMessage("charge:1"),
-			"not private":           message("after-slots", "customer:1"),
+			"claimed":           inState("dispatching", lease("+")),
+			"done":              inState("done", ", done_at = now()"),
+			"of another key":    privateMessage("customer:2"),
+			"of another entity": privateMessage("charge:1"),
+			"not private":       message("after-slots", "customer:1"),
 		}
 		foreign := privateMessage("customer:1")
 		enqueue(t, request, q, left["of another key"], left["of another entity"], left["not private"])
@@ -237,6 +240,125 @@ func TestPrivateMessages(t *testing.T) {
 			}
 		}
 		t.Logf("%d rounds claimed the message and %d emptied it", claims, empties)
+	})
+	t.Run("ST-SUP-RP01-LC41-T07 A private message whose row is deleted while its attempt runs goes at each end of the attempt and never runs again", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		request := requestPool(t, db)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		// Each end gets a delivery of the message under its live lease, after EmptyPrivate for its key.
+		move := func(to State, c change) func(*testing.T, Delivery) {
+			return func(t *testing.T, d Delivery) {
+				ok, m, err := q.move(ctx, nil, &d.Receipt, to, c)
+				if err != nil || !ok || m.discarded != (to != Done) {
+					t.Errorf("the move to %s gave %v %+v: %v", to, ok, m, err)
+				}
+			}
+		}
+		ended := func(end func() error) func(*testing.T, Delivery) {
+			return func(t *testing.T, d Delivery) {
+				clock.Advance(2 * time.Minute)
+				if err := end(); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := q.acknowledge(ctx, d.Receipt); ok {
+					t.Errorf("the late move of the holder counted: %v", err)
+				}
+			}
+		}
+		none := func(claimed []Delivery, err error) error {
+			if err == nil && len(claimed) != 0 {
+				err = errors.New("the message was claimed again")
+			}
+			return err
+		}
+		for name, end := range map[string]func(*testing.T, Delivery){
+			"done":      move(Done, change{}),
+			"not sent":  move(Pending, change{attempts: -1, failureCode: "worker-stopping"}),
+			"not known": move(OutcomeUnknown, change{failureCode: "delivery-failed"}),
+			"refused":   move(Parked, change{failureCode: "delivery-refused-permanent"}),
+			"older worker": func(t *testing.T, d Delivery) {
+				if r := olderMoveOn(t, db, clock, d, Parked, "delivery-refused"); r != "moved" {
+					t.Errorf("the move to parked gave %s", r)
+				}
+			},
+			"ended lease, claim":                ended(func() error { return none(q.Claim(ctx, 8, time.Minute)) }),
+			"ended lease, claim of destination": ended(func() error { return none(q.ClaimDestination(ctx, "after-slots", 8, time.Minute)) }),
+			"ended lease, no worker":            ended(func() error { _, err := q.expireLeases(ctx); return err }),
+		} {
+			m, other := privateMessage("customer:"+name), privateMessage("customer:other "+name)
+			enqueue(t, request, q, m, other)
+			claimed, err := q.Claim(ctx, 8, time.Minute)
+			if err != nil || len(claimed) != 2 {
+				t.Fatalf("%s: the claim gave %d messages: %v", name, len(claimed), err)
+			}
+			if n, err := emptyPrivate(t, request, q, "tenant-a", "customer:"+name); err != nil || n != 0 {
+				t.Fatalf("%s: the delete discarded %d messages: %v, want none while the attempt runs", name, n, err)
+			}
+			if got := payload(t, db, m.ID); got != string(m.Payload) || readRow(t, db, m.ID).State != Dispatching {
+				t.Errorf("%s: the message whose attempt runs is %+v with %s", name, readRow(t, db, m.ID), got)
+			}
+			d := claimed[slices.IndexFunc(claimed, func(d Delivery) bool { return d.ID == m.ID })]
+			end(t, d)
+			row := readRow(t, db, m.ID)
+			want, code := Discarded, "row-deleted"
+			if name == "done" {
+				want, code = Done, ""
+			}
+			if got := payload(t, db, m.ID); got != "{}" || row.State != want || row.FailureCode != code || row.Token.Valid || row.ParkedFrom.Valid {
+				t.Errorf("%s: the message is %+v with %s, want %s with {}", name, row, got, want)
+			}
+			// The message of another row that ran at the same time keeps its payload and runs again.
+			if got := payload(t, db, other.ID); got != string(other.Payload) || readRow(t, db, other.ID).State == Discarded {
+				t.Errorf("%s: the message of another row is %+v with %s", name, readRow(t, db, other.ID), got)
+			}
+			clock.Advance(time.Hour)
+			if again, err := q.Claim(ctx, 8, time.Minute); err != nil || slices.ContainsFunc(again, func(d Delivery) bool { return d.ID == m.ID }) {
+				t.Errorf("%s: the message ran again: %v", name, err)
+			}
+			if _, err := admin(t, db).Exec(`DELETE FROM stego_outbox.messages`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("ST-SUP-RP01-LC41-T08 A worker whose attempt fails after the delete of the row runs the message no more and raises no alert of a park", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		request := requestPool(t, db)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		for name, failure := range map[string]error{"not sent": NotSent(errors.New("down")), "not known": errors.New("broken"),
+			"refused": PermanentRefusal(errors.New("no")), "none": nil} {
+			m := privateMessage("customer:" + name)
+			enqueue(t, request, q, m)
+			w := newWorker(t, q, nil)
+			calls := 0
+			var states []State
+			register(t, w, Destination{Name: "after-slots", Idempotent: true, MustLand: true,
+				StateHook: func(_ context.Context, _ *sql.Tx, c StateChange) error { states = append(states, c.State); return nil },
+				Handler: func(_ context.Context, _ *sql.Tx, d Delivery) error {
+					calls++
+					if string(d.Payload) != string(m.Payload) {
+						t.Errorf("%s: the handler got %s", name, d.Payload)
+					}
+					if n, err := emptyPrivate(t, request, q, "tenant-a", "customer:"+name); err != nil || n != 0 {
+						t.Errorf("%s: the delete during the attempt discarded %d messages: %v", name, n, err)
+					}
+					return failure
+				}})
+			for range 3 {
+				cycle(t, w)
+				clock.Advance(time.Hour)
+			}
+			want := Discarded
+			if failure == nil {
+				want = Done
+			}
+			row := readRow(t, db, m.ID)
+			if stats := w.Stats(); calls != 1 || row.State != want || payload(t, db, m.ID) != "{}" || stats.Parked != 0 || stats.Retried != 0 ||
+				len(states) != 1 || states[0] != want {
+				t.Errorf("%s: %d calls, the states %v, %+v and the message %+v", name, calls, states, stats, row)
+			}
+		}
 	})
 	t.Run("ST-SUP-RP01-LC41-T05 A payload that fits its destination fits it sealed too", func(t *testing.T) {
 		db, _ := testDatabase(t)

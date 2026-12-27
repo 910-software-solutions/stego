@@ -545,6 +545,11 @@ func (w *Worker) apply(ctx context.Context, tx *sql.Tx, d Delivery, reg Destinat
 	if !w.counted(ok, err) {
 		return false
 	}
+	if m.discarded {
+		// The attempt failed after a delete of the row of the private message: it is discarded and raises no alert of a
+		// park (ST-SUP-RP01-LC41).
+		to = Discarded
+	}
 	if reg.StateHook != nil && hooked(from, to) {
 		if err := callHook(finish, reg.StateHook, tx, StateChange{ID: d.ID, Group: d.Group, Destination: d.Destination,
 			Tenant: d.Tenant, State: to}); err != nil {

@@ -234,8 +234,8 @@ func (s *state) closeAnswers(ctx context.Context, step string) error {
 }
 
 // emptyMessages empties the private messages, such as of after slots, of each row that the attempt deleted, in its
-// transaction: one that waits or is parked is discarded, and one that a worker has claimed goes when it is done
-// (ST-SUP-RP10-LC62, ST-SUP-RP01-LC41). A failure fails the attempt.
+// transaction: one that waits or is parked is discarded, and one whose attempt a worker runs goes when that attempt
+// ends (ST-SUP-RP10-LC62, ST-SUP-RP01-LC41). A failure fails the attempt.
 func (s *state) emptyMessages(ctx context.Context) error {
 	if len(s.deleted) == 0 {
 		return nil

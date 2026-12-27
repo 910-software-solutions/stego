@@ -1131,7 +1131,7 @@ fails and changes nothing. This is what is left:
 |---|---|---|
 | The row | Gone for each query | - |
 | The stored answers of the idempotency keys | Replaced with a 410 with no value | - |
-| The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One that a worker holds is emptied when it is done | Until the worker is done with it |
+| The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One whose attempt a worker runs is emptied when that attempt ends, and does not run again when it failed | Until that attempt ends |
 | The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
 | The change event of the delete | The ID, and `null` for each `pii` field | - |
 | Earlier change events with a `pii` field that `events` lists | STEGO cannot reach them | 7 days in the outbox after the delivery, the retention of the topic, and as long as each consumer keeps its copy |
