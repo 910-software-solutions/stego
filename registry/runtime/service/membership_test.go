@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,7 +15,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -25,8 +24,23 @@ import (
 const memberIssuer = "https://issuer.example"
 
 func memberSubject(sub string) string {
-	encode := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
-	return "user:" + encode(memberIssuer) + "|" + encode(sub)
+	return "user:" + accounttest.ID(memberIssuer, sub)
+}
+
+// fixAccounts makes each account that the service on db makes from now on that of accounttest.
+func fixAccounts(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(accounttest.Fixed("public")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newAccount makes the account of the person sub of the test issuer.
+func newAccount(t *testing.T, db *sql.DB, sub string) {
+	t.Helper()
+	if _, err := db.Exec("SELECT public.stego_ensure_account($1, $2)", memberIssuer, sub); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func memberProvisioning() *Provisioning {
@@ -36,8 +50,7 @@ func memberProvisioning() *Provisioning {
 		Open: "open_tenant", OpenRoute: "POST /api/v1/stego/my-tenants", OpenPerHour: 100, OpenPerPerson: 1}
 }
 
-// memberService is a service whose tenancy source is membership, on a database that its migration job made and a real
-// SpiceDB.
+// memberService is a service on a database that its migration job made and a real SpiceDB.
 type memberService struct {
 	*Service
 	db      *sql.DB
@@ -52,19 +65,15 @@ func newMemberService(t *testing.T) *memberService {
 	endpoint, key := startSpiceDB(t)
 	f := newFixture(t)
 	spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
-	job := f.migration(nil)
-	job.Parts.TenantClaim, job.Parts.Membership, job.Parts.Provisioning = "", &Membership{}, memberProvisioning()
-	if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, job); err != nil {
+	if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
 		t.Fatal(err)
 	}
 	s := &memberService{signing: authntest.NewKey(t, "k1"), router: http.NewServeMux()}
 	calls := 0
-	declared := parts(nil, &calls)
-	declared.TenantClaim, declared.Membership, declared.Provisioning, declared.Workers.TenantSchema = "", &Membership{}, memberProvisioning(), "public"
 	var err error
 	if s.Service, err = New(context.Background(), Settings{DatabaseURL: f.runtimeURL(), Issuer: memberIssuer, Audience: "todo",
 		KeysFile: writeFile(t, "keys.json", authntest.Document(s.signing.JWK())), SpiceDB: spice,
-		CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, declared); err != nil {
+		CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, parts(nil, &calls)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
@@ -72,6 +81,7 @@ func newMemberService(t *testing.T) *memberService {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.db.Close() })
+	fixAccounts(t, s.db)
 	provision, retire := s.TenantRoutes()
 	p := memberProvisioning()
 	s.router.Handle(p.ProvisionRoute, provision)
@@ -99,6 +109,7 @@ func (s *memberService) member(t *testing.T, id string, subs ...string) {
 		t.Fatal(err)
 	}
 	for _, sub := range subs {
+		newAccount(t, s.db, sub)
 		if _, err := s.db.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", memberSubject(sub), id); err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +118,10 @@ func (s *memberService) member(t *testing.T, id string, subs ...string) {
 
 func (s *memberService) token(t *testing.T, sub string) string {
 	t.Helper()
-	return "Bearer " + authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "todo", sub, time.Now()), s.signing)
+	// The claims that name a tenant change nothing: no tenant of a request comes from its token.
+	claims := authntest.Claims(memberIssuer, "todo", sub, time.Now())
+	claims["tenant"], claims["org_id"] = "t2", "t2"
+	return "Bearer " + authntest.Mint(t, authntest.Header("k1"), claims, s.signing)
 }
 
 func (s *memberService) get(t *testing.T, sub, route string, tenants ...string) *httptest.ResponseRecorder {
@@ -215,7 +229,7 @@ func TestMemberGate(t *testing.T) {
 			}
 		}
 		for _, ids := range [][]string{nil, {"t2"}, {"a", "b"}} {
-			if w := s.get(t, "ann", "GET /api/v1/stego/my-tenants", ids...); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"items":[{"tenant_id":"t1"}]}` {
+			if w := s.get(t, "ann", "GET /api/v1/stego/my-tenants", ids...); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"account":"`+accounttest.ID(memberIssuer, "ann")+`","items":[{"tenant_id":"t1"}]}` {
 				t.Errorf("the own tenants with the header %v are %d %s, want t1", ids, w.Code, w.Body)
 			}
 		}
@@ -233,6 +247,8 @@ func TestMemberGate(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC27-OC11-T13 A list of members that cannot be read refuses each request, over HTTP and over gRPC", func(t *testing.T) {
+		newAccount(t, s.db, "carl")
+		newAccount(t, s.db, "dan")
 		if _, err := s.db.Exec("ALTER FUNCTION stego_tenants_of(text) RENAME TO moved"); err != nil {
 			t.Fatal(err)
 		}
@@ -251,11 +267,11 @@ func TestMembershipStart(t *testing.T) {
 	endpoint, key := startSpiceDB(t)
 	spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
 	signing := authntest.NewKey(t, "k1")
-	start := func(t *testing.T, f *fixture, change func(*Parts)) error {
+	f := newFixture(t)
+	start := func(t *testing.T, change func(*Parts)) error {
 		t.Helper()
 		calls := 0
 		declared := parts(nil, &calls)
-		declared.TenantClaim, declared.Membership, declared.Provisioning, declared.Workers.TenantSchema = "", &Membership{}, memberProvisioning(), "public"
 		change(&declared)
 		svc, err := New(context.Background(), Settings{DatabaseURL: f.runtimeURL(), Issuer: memberIssuer, Audience: "todo",
 			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
@@ -265,211 +281,40 @@ func TestMembershipStart(t *testing.T) {
 		}
 		return err
 	}
-	migrate := func(t *testing.T, f *fixture, issuer string, change func(*Parts)) (error, string) {
-		t.Helper()
-		job := f.migration(nil)
-		change(job.Parts)
-		var err error
-		logs, _ := startCaptured(t, func() {
-			err = Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice, MembersIssuer: PersonIssuer{person: issuer}}, job)
-		})
-		return err, logs
+	if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+		t.Fatal(err)
 	}
-	membership := func(fromSubject bool) func(*Parts) {
-		return func(p *Parts) {
-			p.TenantClaim, p.Membership, p.Provisioning = "", &Membership{FromSubject: fromSubject}, memberProvisioning()
-		}
-	}
-	t.Run("ST-SUP-RP04-LC12-T11 A service with memberships does not start on a database without the list, and a service with a claim gets no such table", func(t *testing.T) {
-		f := newFixture(t)
-		if err, _ := migrate(t, f, "", func(*Parts) {}); err != nil {
-			t.Fatal(err)
-		}
-		db, err := sql.Open("pgx", f.database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		var made int
-		if err := db.QueryRow("SELECT (SELECT count(*) FROM pg_class WHERE relname IN ('stego_members', 'stego_openings')) + (SELECT count(*) FROM pg_proc WHERE proname IN" +
-			" ('stego_tenants_of', 'stego_open_tenant', 'stego_set_admins', 'stego_end_members', 'stego_add_member', 'stego_member_room', 'stego_adopt_own'))").Scan(&made); err != nil || made != 0 {
-			t.Errorf("the job of a service with a claim made %d objects of the list of members (%v)", made, err)
-		}
-		err = start(t, f, func(*Parts) {})
-		if !errors.Is(err, ErrMigrationPending) || !strings.Contains(err.Error(), "stego_members") || StartStage(err) != "service.start.migration" {
-			t.Fatalf("the start gave %v, want the refusal of a migration job that has not finished", err)
-		}
-		if err, _ := migrate(t, f, "", membership(false)); err != nil {
-			t.Fatal(err)
-		}
-		if err := start(t, f, func(*Parts) {}); err != nil {
-			t.Errorf("after the job the start gave %v", err)
-		}
-	})
-	t.Run("ST-SUP-RP04-LC12-T12 The migration job of a service that fills the list from the subject claim gives each tenant its own person, and needs the issuer", func(t *testing.T) {
-		f := newFixture(t)
-		if err, _ := migrate(t, f, "", func(*Parts) {}); err != nil {
-			t.Fatal(err)
-		}
-		db, err := sql.Open("pgx", f.database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		if _, err := db.Exec("INSERT INTO stego_tenants (tenant_id) VALUES ('ann'), ('no header')"); err != nil {
-			t.Fatal(err)
-		}
-		if err, _ := migrate(t, f, "", membership(true)); err == nil || !strings.Contains(err.Error(), "issuer") {
-			t.Fatalf("a fill with no issuer gave %v", err)
-		}
-		err, logs := migrate(t, f, memberIssuer, membership(true))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var person, id string
-		if err := db.QueryRow("SELECT person, tenant_id FROM stego_members").Scan(&person, &id); err != nil || person != memberSubject("ann") || id != "ann" {
-			t.Errorf("the one member is %q of %q (%v), want ann of ann", person, id, err)
-		}
-		if !strings.Contains(logs, MembersFilledEvent) || !strings.Contains(logs, `"filled":1`) || !strings.Contains(logs, `"left":1`) || strings.Contains(logs, "no header") {
-			t.Errorf("the log of the fill is\n%s", logs)
-		}
-		if err := start(t, f, func(p *Parts) { p.Membership = &Membership{FromSubject: true} }); err != nil {
-			t.Errorf("the start gave %v", err)
-		}
-		// The persons of the database have the IDs of another issuer, so the job writes no member (ST-SUP-RP14-LC18).
-		if _, err := db.Exec("INSERT INTO " + tenant.PersonIssuerTable + " (issuer) VALUES ('https://idm.example/before') ON CONFLICT (only_row) DO UPDATE SET issuer = EXCLUDED.issuer"); err != nil {
-			t.Fatal(err)
-		}
-		if err, _ := migrate(t, f, memberIssuer, membership(true)); err == nil || !strings.Contains(err.Error(), ReplacesSetting) {
-			t.Errorf("a fill with the persons of another issuer gave %v, want a refusal that names %s", err, ReplacesSetting)
-		}
-		// After a move of the provider the persons keep the IDs of the first issuer (ST-SUP-RP13-LC25).
-		moved := &Service{issuer: "https://idm.example/after", person: memberIssuer, parts: Parts{SubjectType: "user", Membership: &Membership{FromSubject: true}}}
-		if id, ok := moved.ownTenant()(memberSubject("ann")); !ok || id != "ann" {
-			t.Errorf("after a move of the provider the own tenant of ann is %q %t", id, ok)
-		}
-	})
-	t.Run("ST-SUP-RP04-LC15-T10 A service with roles does not start on a database without them, and a service without them gets no such table", func(t *testing.T) {
-		roles := func() *MemberRoles {
-			return &MemberRoles{Permission: "manage_members", View: "see_members", Admin: "admin", Roles: map[string]command.MemberRole{
-				"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "editor": {GivenBy: "manage_members", Givers: []string{"admin"}}},
-				SignInWithin: 15 * time.Minute, SignInProof: authn.SignInByAuthTime, Life: time.Hour, OpenInvitations: 10, MaxMembers: 10}
-		}
-		with := func(change func(*MemberRoles)) func(*Parts) {
-			return func(p *Parts) {
-				membership(false)(p)
-				p.Membership.Roles = roles()
-				change(p.Membership.Roles)
-			}
-		}
-		same := func(*MemberRoles) {}
-		f := newFixture(t)
-		if err, _ := migrate(t, f, "", membership(false)); err != nil {
-			t.Fatal(err)
-		}
-		db, err := sql.Open("pgx", f.database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		var made int
-		if err := db.QueryRow("SELECT count(*) FROM pg_class WHERE relname IN ('stego_member_roles', 'stego_invitations')").Scan(&made); err != nil || made != 0 {
-			t.Errorf("the job of a service with no roles made %d of their tables (%v)", made, err)
-		}
-		if err := start(t, f, with(same)); !errors.Is(err, ErrMigrationPending) || StartStage(err) != "service.start.migration" {
-			t.Fatalf("the start gave %v, want the refusal of a migration job that has not finished", err)
-		}
-		if _, err := db.Exec("INSERT INTO stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO stego_members (person, tenant_id) VALUES ('user:a', 't1')"); err != nil {
-			t.Fatal(err)
-		}
-		if err, _ := migrate(t, f, "", with(same)); err != nil {
-			t.Fatal(err)
-		}
-		var role string
-		if err := db.QueryRow("SELECT string_agg(role, ' ') FROM stego_member_roles WHERE tenant_id = 't1' AND person = 'user:a'").Scan(&role); err != nil || role != "admin" {
-			t.Errorf("the job gave the member of before the roles %q (%v), want admin", role, err)
-		}
-		// A pod of the release before, which has no roles, still starts on the new database.
-		for name, change := range map[string]func(*Parts){"the roles": with(same), "no roles": membership(false)} {
-			if err := start(t, f, change); err != nil {
-				t.Errorf("after the job the start with %s gave %v", name, err)
-			}
-		}
-		for name, change := range map[string]func(*MemberRoles){
-			"another admin role":     func(m *MemberRoles) { m.Admin = "owner" },
-			"no time of the sign-in": func(m *MemberRoles) { m.SignInWithin = 0 },
-			"another proof":          func(m *MemberRoles) { m.SignInProof = "iat" },
-			"no limit of the open":   func(m *MemberRoles) { m.OpenInvitations = 0 },
-		} {
-			if err := start(t, f, with(change)); err == nil {
-				t.Errorf("roles with %s were served", name)
-			}
-		}
-		if err := start(t, f, func(p *Parts) {
-			with(same)(p)
-			p.Provisioning.OpenerRelation = "editor"
-		}); err == nil {
-			t.Error("the relation that everyone may get was served as a role")
-		}
-	})
-	t.Run("ST-SUP-RP04-LC12-T13 Parts state one tenancy source, and only a membership has its routes", func(t *testing.T) {
-		f := newFixture(t)
+	t.Run("ST-SUP-RP04-LC12-T13 Parts with no complete provisioning do not start, because no person could belong to a tenant", func(t *testing.T) {
 		for name, change := range map[string]func(*Parts){
-			"no source":                      func(p *Parts) { p.Membership = nil },
-			"two sources":                    func(p *Parts) { p.TenantClaim = "org_id" },
 			"no provisioning":                func(p *Parts) { p.Provisioning = nil },
-			"a claim with the routes":        func(p *Parts) { p.Membership, p.TenantClaim = nil, "sub" },
+			"no schema of the tenant list":   func(p *Parts) { p.Workers.TenantSchema = "" },
 			"no route of the administrators": func(p *Parts) { p.Provisioning.AdminsRoute = "" },
 			"no route of the own tenants":    func(p *Parts) { p.Provisioning.MyTenantsRoute = "" },
 			"another base path":              func(p *Parts) { p.Provisioning.MyTenantsRoute = "GET /stego/my-tenants" },
 			"no admin relation":              func(p *Parts) { p.Provisioning.AdminRelation = "" },
 			"no limit for a person":          func(p *Parts) { p.Provisioning.OpenPerPerson = 0 },
 		} {
-			calls := 0
-			declared := parts(nil, &calls)
-			membership(false)(&declared)
-			change(&declared)
-			err := declared.check()
-			if err == nil && declared.Provisioning != nil {
-				err = declared.Provisioning.check(declared.Membership != nil)
+			if err := start(t, change); err == nil || errors.Is(err, ErrMigrationPending) {
+				t.Errorf("parts with %s gave %v, want a refusal of the parts", name, err)
 			}
-			if name == "no limit for a person" {
-				// The command runtime refuses it, once the service starts.
-				if err != nil {
-					t.Fatal(err)
-				}
-				if e, _ := migrate(t, f, "", membership(false)); e != nil {
-					t.Fatal(e)
-				}
-				err = start(t, f, change)
-			}
-			if err == nil {
-				t.Errorf("parts with %s were taken", name)
-			}
+		}
+		if err := start(t, func(*Parts) {}); err != nil {
+			t.Errorf("complete parts gave %v", err)
 		}
 	})
-	t.Run("ST-SUP-RP04-LC12-T07 The tenant of a person is their exact subject of the one issuer, and only when a header can carry it", func(t *testing.T) {
-		own, person := ownTenantOf("user", memberIssuer), personOfTenant("user", memberIssuer)
-		for _, id := range []string{"ann", "0b9d-1", "a|b"} {
-			subject, err := person(id)
-			if err != nil || subject != memberSubject(id) {
-				t.Errorf("the person of %q is %q, %v", id, subject, err)
-			}
-			if back, ok := own(subject); !ok || back != id {
-				t.Errorf("the tenant of %q is %q, %t", subject, back, ok)
-			}
+	t.Run("ST-SUP-RP04-LC12-T11 A service does not start on a database without the list of members, and starts after its migration job", func(t *testing.T) {
+		if _, err := f.admin.Exec("ALTER FUNCTION public.stego_tenants_of(text) RENAME TO moved"); err != nil {
+			t.Fatal(err)
 		}
-		for _, id := range []string{"", "no header", "é", strings.Repeat("x", 256)} {
-			if subject, err := person(id); err == nil {
-				t.Errorf("the tenant %q has the person %q", id, subject)
-			}
+		err := start(t, func(*Parts) {})
+		if !errors.Is(err, ErrMigrationPending) || !strings.Contains(err.Error(), "stego_members") || StartStage(err) != "service.start.migration" {
+			t.Fatalf("the start gave %v, want the refusal of a migration job that has not finished", err)
 		}
-		encode := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
-		for _, subject := range []string{"", "user:ann", "group:" + strings.TrimPrefix(memberSubject("ann"), "user:"), "user:" + encode("https://other.example") + "|" + encode("ann"),
-			memberSubject("ann") + "=", memberSubject("no header"), "user:" + encode(memberIssuer) + "|", strings.TrimSuffix(memberSubject("a"), "Q") + "R"} {
-			if id, ok := own(subject); ok {
-				t.Errorf("the subject %q has the tenant %q", subject, id)
-			}
+		if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if err := start(t, func(*Parts) {}); err != nil {
+			t.Errorf("after the job the start gave %v", err)
 		}
 	})
 }

@@ -12,26 +12,11 @@ import (
 const (
 	ProvisionPath = "/stego/tenants"
 	RetirePath    = ProvisionPath + "/{tenantId}/retire"
-	// OpenPath is the path of the opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+	// OpenPath is the path of the opening of a tenant by a signed-in person (ST-SUP-RC27-OC19), and of the list of the
+	// caller's own tenants (ST-SUP-RC27-OC20).
 	OpenPath = "/stego/my-tenants"
 	// AdminsPath is the path of the change of the administrators of a tenant (ST-SUP-RC27-OC21).
 	AdminsPath = ProvisionPath + "/{tenantId}/admins"
-	// The paths of the routes of the members of a tenant (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25). The path value id is the
-	// one that the command runtime reads.
-	InvitationsPath        = "/stego/invitations"
-	WithdrawInvitationPath = InvitationsPath + "/{id}/withdraw"
-	AcceptInvitationPath   = InvitationsPath + "/accept"
-	MembersPath            = "/stego/members"
-	SetMemberRolesPath     = MembersPath + "/roles"
-	RemoveMemberPath       = MembersPath + "/remove"
-	LeaveTenantPath        = MembersPath + "/leave"
-	// The paths of the domains of a tenant and of a join by one.
-	DomainsPath         = "/stego/domains"
-	CheckDomainPath     = DomainsPath + "/{id}/check"
-	SetDomainPath       = DomainsPath + "/{id}/set"
-	EndDomainPath       = DomainsPath + "/{id}/end"
-	JoinableTenantsPath = "/stego/joinable-tenants"
-	JoinPath            = "/stego/join"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -43,75 +28,14 @@ const (
 	// resource type that decides it, which the schema may declare (ST-SUP-RC27-OC16).
 	ListOperation  = "list-tenants"
 	ListPermission = "list_tenants"
-	// OpenOperation is the opening of a tenant by the person whose own token names it, which the declaration gives
-	// with self-service (ST-SUP-RC27-OC19).
+	// OpenOperation is the opening of a tenant by a signed-in person, which the declaration gives with self-service
+	// (ST-SUP-RC27-OC19).
 	OpenOperation = "open-tenant"
 	// MyTenantsOperation is the list of the caller's own tenants, and AdminsOperation the change of the administrators of
-	// a tenant, which only a service whose tenancy source is membership has (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+	// a tenant (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	MyTenantsOperation = "my-tenants"
 	AdminsOperation    = "set-admins"
-	// The operations of the members of a tenant, which only a service that declares tenancy.members has.
-	InviteOperation             = "invite-member"
-	ListInvitationsOperation    = "list-invitations"
-	WithdrawInvitationOperation = "withdraw-invitation"
-	AcceptInvitationOperation   = "accept-invitation"
-	ListMembersOperation        = "list-members"
-	SetMemberRolesOperation     = "set-member-roles"
-	RemoveMemberOperation       = "remove-member"
-	LeaveTenantOperation        = "leave-tenant"
-	// The operations of the domains and of a join, which only a service that declares tenancy.members.join.domain has.
-	ListDomainsOperation     = "list-domains"
-	AddDomainOperation       = "add-domain"
-	CheckDomainOperation     = "check-domain"
-	SetDomainOperation       = "set-domain"
-	EndDomainOperation       = "end-domain"
-	JoinableTenantsOperation = "joinable-tenants"
-	JoinTenantOperation      = "join-tenant"
 )
-
-// MemberOperation is one operation of the members of a tenant: its name in the operation-to-permission table, its route
-// and the permission of the service-level resource of the tenant that decides it, or "" for an operation that only the
-// caller's own membership or secret decides. A change of a role is decided on the permission that gives that role too
-// (ST-SUP-RC27-OC24).
-type MemberOperation struct {
-	Name, Method, Path, Permission string
-}
-
-// MemberOperations gives the operations of the members m of a tenant, or none when the declaration states no members
-// (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
-func MemberOperations(m *types.TenantMembers) []MemberOperation {
-	if m == nil {
-		return nil
-	}
-	operations := []MemberOperation{
-		{InviteOperation, "POST", InvitationsPath, m.Permission},
-		{ListInvitationsOperation, "GET", InvitationsPath, m.Permission},
-		{WithdrawInvitationOperation, "POST", WithdrawInvitationPath, m.Permission},
-		{AcceptInvitationOperation, "POST", AcceptInvitationPath, ""},
-		{ListMembersOperation, "GET", MembersPath, m.ViewPermission()},
-		{SetMemberRolesOperation, "POST", SetMemberRolesPath, m.Permission},
-		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
-		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
-	}
-	if len(m.DomainRoles()) > 0 {
-		// Only an administrator opens the tenant to a company; a join is decided by the proved domain of the caller alone.
-		operations = append(operations, []MemberOperation{
-			{ListDomainsOperation, "GET", DomainsPath, m.AdminGivenBy},
-			{AddDomainOperation, "POST", DomainsPath, m.AdminGivenBy},
-			{CheckDomainOperation, "POST", CheckDomainPath, m.AdminGivenBy},
-			{SetDomainOperation, "POST", SetDomainPath, m.AdminGivenBy},
-			{EndDomainOperation, "POST", EndDomainPath, m.AdminGivenBy},
-			{JoinableTenantsOperation, "GET", JoinableTenantsPath, ""},
-			{JoinTenantOperation, "POST", JoinPath, ""},
-		}...)
-	}
-	return operations
-}
-
-// Route gives the route of the operation in a service whose base path is basePath.
-func (o MemberOperation) Route(basePath string) string {
-	return o.Method + " " + strings.TrimSuffix(basePath, "/") + o.Path
-}
 
 // OpenRoute gives the route of the opening of a tenant of a service whose base path is basePath: POST <base
 // path>/stego/my-tenants (ST-SUP-RC27-OC19).
@@ -199,8 +123,7 @@ func GrantRelations(p *types.TenantProvisioning) (operator, opener string) {
 }
 
 // AdminRelation gives the relation that the generated Provision gives each first administrator of a new tenant: the
-// declared admin relation of the provisioning p, or "" when p is nil or declares none, so that Provision takes no
-// administrators (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).
+// admin relation of the provisioning p, or "" when p is nil (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).
 func AdminRelation(p *types.TenantProvisioning) string {
 	if p == nil {
 		return ""

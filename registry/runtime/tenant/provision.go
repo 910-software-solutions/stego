@@ -376,64 +376,18 @@ type Hook func(ctx context.Context, tx Querier, t Tenant) error
 // ErrProvisioned, with no hook run, when the list already holds t. The caller builds t from the Requested source,
 // after the permission of the request is decided.
 func Provision(ctx context.Context, db *sql.DB, schema string, t Tenant, hooks []Hook) error {
-	return change(ctx, db, schema, t, 0, hooks, "stego_provision_tenant", ErrProvisioned)
-}
-
-// ProvisionOwn is Provision for a person who opens the tenant of their own claim (ST-SUP-RC27-OC19): it sets lock_timeout to
-// lockTimeout before the first lock of the transaction, so the calls that one person sends at one time cannot hold the
-// connections of the pool while they wait for each other. A wait that ends so is an error with the SQLSTATE 55P03, and
-// changes nothing. It refuses a lockTimeout below one millisecond.
-func ProvisionOwn(ctx context.Context, db *sql.DB, schema string, t Tenant, lockTimeout time.Duration, hooks []Hook) error {
-	if lockTimeout < time.Millisecond {
-		return errors.New("tenant: the opening of a tenant needs a lock timeout of one millisecond or more")
-	}
-	return change(ctx, db, schema, t, lockTimeout, hooks, "stego_provision_tenant", ErrProvisioned)
-}
-
-// OpenWindow is the time in which OpenWait counts the new tenants of a service.
-const OpenWindow = time.Hour
-
-// OpenWait tells, through q, an open transaction, how long an opening of t must wait: zero when the tenant list of
-// schema holds t already, active or retired, or holds fewer than perWindow tenants that were provisioned in the last
-// OpenWindow; else the time until the oldest of the last perWindow tenants leaves the window. It counts each tenant
-// of the list, also one that an operator provisioned or that is retired since (ST-SUP-RC27-OC19). The openings that
-// run at the same time do not see each other, so their number can pass perWindow by the openings in progress.
-func OpenWait(ctx context.Context, q Querier, schema string, t Tenant, perWindow int) (time.Duration, error) {
-	if t.IsZero() {
-		return 0, ErrZero
-	}
-	if perWindow < 1 {
-		return 0, errors.New("tenant: the openings in one hour must be 1 or more")
-	}
-	quotedSchema, err := quoteName("schema", schema)
-	if err != nil {
-		return 0, err
-	}
-	table := quotedSchema + ".stego_tenants"
-	var seconds float64
-	err = q.QueryRowContext(ctx, "SELECT EXTRACT(EPOCH FROM provisioned_at + make_interval(secs => $2) - pg_catalog.now())::float8 FROM "+table+
-		" WHERE provisioned_at > pg_catalog.now() - make_interval(secs => $2)"+
-		" AND NOT EXISTS (SELECT 1 FROM "+table+" WHERE tenant_id = $1)"+
-		" ORDER BY provisioned_at DESC OFFSET $3 LIMIT 1", t.id, OpenWindow.Seconds(), perWindow-1).Scan(&seconds)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, nil
-	case err != nil:
-		return 0, fmt.Errorf("tenant: count the tenants of the last hour: %w", err)
-	}
-	return max(time.Duration(seconds*float64(time.Second)), time.Second), nil
+	return change(ctx, db, schema, t, hooks, "stego_provision_tenant", ErrProvisioned)
 }
 
 // Retire sets the retire time of t in the tenant list of schema and runs hooks in order, all in one transaction with t set,
 // and commits only when every hook succeeds (ST-SUP-RP04-LC07). It deletes no row. It refuses the zero tenant before
 // it sends a statement, and returns ErrNotProvisioned, with no hook run, when t is not an active tenant of the list.
 func Retire(ctx context.Context, db *sql.DB, schema string, t Tenant, hooks []Hook) error {
-	return change(ctx, db, schema, t, 0, hooks, "stego_retire_tenant", ErrNotProvisioned)
+	return change(ctx, db, schema, t, hooks, "stego_retire_tenant", ErrNotProvisioned)
 }
 
-// change runs function for t and then hooks, in one transaction, with lockTimeout as its lock_timeout when it is not
-// zero.
-func change(ctx context.Context, db *sql.DB, schema string, t Tenant, lockTimeout time.Duration, hooks []Hook, function string, unchanged error) error {
+// change runs function for t and then hooks, in one transaction.
+func change(ctx context.Context, db *sql.DB, schema string, t Tenant, hooks []Hook, function string, unchanged error) error {
 	if t.IsZero() {
 		return ErrZero
 	}
@@ -445,12 +399,6 @@ func change(ctx context.Context, db *sql.DB, schema string, t Tenant, lockTimeou
 	tx, err := Begin(ctx, db, t, nil)
 	if err != nil {
 		return err
-	}
-	if lockTimeout > 0 {
-		if err := setLockTimeout(ctx, tx, lockTimeout); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
 	}
 	// The lock that HoldList takes shared: a writer that holds it ends before the change, and one that comes later
 	// reads the tenant list after the commit.

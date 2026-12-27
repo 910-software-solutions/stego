@@ -271,7 +271,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	}
 	if runtimeData && svcDecl.Tenancy != nil {
 		wiring := runtimeWiringInput{Service: svcDecl, Components: components, Names: componentNames, Generators: input.Generators, Contexts: resolved.Contexts}
-		if err := declaredAuthentication(wiring, &runtimeWiringData{TenantClaim: svcDecl.Tenancy.Claim}); err != nil {
+		if err := declaredAuthentication(wiring, &runtimeWiringData{}); err != nil {
 			return nil, err
 		}
 	}
@@ -387,10 +387,6 @@ func pooledTenancy(service *types.ServiceDeclaration, componentNames []string) *
 		if p := tenancy.Provisioning; p != nil {
 			provisioning := *p
 			pooled.Provisioning = &provisioning
-		}
-		pooled.Membership = tenancy.FromMembership()
-		if pooled.Membership {
-			pooled.Members = tenancy.Members
 		}
 	}
 	return pooled

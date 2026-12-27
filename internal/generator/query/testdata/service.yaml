@@ -6,7 +6,6 @@ base_path: /api/shop/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

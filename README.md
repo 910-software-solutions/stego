@@ -56,9 +56,8 @@ authorities that verify a SpiceDB whose certificate a private authority signs, a
 the system roots), `STEGO_QUERY_CURSOR_KEY_FILE` for the key
 of the list cursors, and `STEGO_SERVICE_VERSION` for the release that each audit
 row names. It takes the issuer and the audience that the declaration states for
-jwt-auth or oidc-auth; when the declaration states none, it reads `STEGO_AUTHN_ISSUER` and
-`STEGO_AUTHN_AUDIENCE`. With oidc-auth it finds the key document through the discovery
-document of the issuer. With jwt-auth, when the declaration states no public key file, it reads
+jwt-auth; when the declaration states none, it reads `STEGO_AUTHN_ISSUER` and
+`STEGO_AUTHN_AUDIENCE`. When the declaration states no public key file, it reads
 the key document of the issuer from `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE`.
 With rh-sso-auth it finds the key document through the discovery document of the
 declared issuer, a Red Hat SSO realm, takes the tenant from the claim `org_id`, and

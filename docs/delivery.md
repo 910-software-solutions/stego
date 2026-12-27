@@ -353,7 +353,6 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | Stage | Fault | Object | When |
   |---|---|---|---|
   | `migrate.open` | `database.connection` | `database` | The job cannot open the database, such as with the cause `connection_refused`. |
-  | `migrate.person_issuer` | `setting` | `stego_authn_issuer` | The deployment names operators or openers, and its issuer is not the one of the database (ST-SUP-RP14-LC18, see [A start that is refused after a change of the issuer](operations.md#a-start-that-is-refused-after-a-change-of-the-issuer)). The job wrote nothing. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.connection` | `spicedb` | The job cannot reach SpiceDB, such as with the cause `unavailable`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_refused` | `spicedb` | SpiceDB refuses the schema, such as with the cause `invalid_argument.relationships_exist`. |
   | `migrate.authorization_schema_served` | `spicedb.schema_not_served` | `spicedb` | SpiceDB does not serve each definition before the time limit of the job. |

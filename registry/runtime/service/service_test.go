@@ -93,7 +93,7 @@ func orderEntity(t *testing.T) *command.Entity[order] {
 // parts are the declared parts of the test service.
 func parts(entities []command.Declared, calls *int) Parts {
 	return Parts{
-		Service: "todo-svc", DeclarationVersion: "d1", SubjectType: "user", TenantClaim: "tenant", ProblemCode: "TODO",
+		Service: "todo-svc", DeclarationVersion: "d1", SubjectType: "user", ProblemCode: "TODO", Provisioning: memberProvisioning(),
 		TenantConfig: tenantConfig(calls), OwnerRole: fixtureOwner, WorkerRole: fixtureWorker, OutboxRelayRole: fixtureOutboxRelay, RelayRole: fixtureRelay, AuthzSchema: "public", PurgeRole: fixturePurge,
 		NewQueue: func(db *sql.DB) (*outbox.Queue, error) {
 			return outbox.New(db, outbox.Options{PayloadLimits: auditoutbox.PayloadLimits()})
@@ -107,7 +107,7 @@ func parts(entities []command.Declared, calls *int) Parts {
 		Grants:   fixtureGrants,
 		Commands: entities,
 		// The anchor period of the audit DDL of the migration job of the fixture.
-		Workers: WorkerParts{AnchorPeriod: time.Hour, RetentionMonths: 12},
+		Workers: WorkerParts{AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public"},
 	}
 }
 
@@ -287,9 +287,6 @@ func TestNew(t *testing.T) {
 			issuer := provider.Issuer("/realms/todo")
 			oidc := settings
 			oidc.KeysFile, oidc.Issuer, oidc.Discovery, oidc.CAFile = "", issuer, true, provider.CAFile(t)
-			// The database holds the persons of the issuer of the starts before, whom this provider names too
-			// (ST-SUP-RP14-LC17).
-			oidc.KnownAs = authn.KnownAs{Issuer: settings.Issuer, For: issuer}
 			oidc.Algorithms, oidc.SubjectClaim = []string{authn.AlgorithmES256}, "oid"
 			svc, err := New(context.Background(), oidc, parts(nil, nil))
 			if err != nil {
@@ -297,7 +294,7 @@ func TestNew(t *testing.T) {
 			}
 			defer func() { _ = svc.Close() }()
 			claims := authntest.Claims(issuer, "todo", "user-1", time.Now())
-			claims["oid"], claims["tenant"] = "object-7", "t1"
+			claims["oid"] = "object-7"
 			id, err := svc.Verifier().Verify(context.Background(), authntest.Mint(t, authntest.HeaderOf("ES256", "e1"), claims, es))
 			if err != nil || id.UserID() != "object-7" || provider.Discoveries() != 1 {
 				t.Fatalf("the verifier gave %q, %v after %d discovery requests, want object-7 after one", id.UserID(), err, provider.Discoveries())

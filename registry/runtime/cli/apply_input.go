@@ -165,12 +165,31 @@ func loadApply(ctx context.Context, name string) ([]map[string]json.RawMessage, 
 		return appendData(value, ownedPrivate(info))
 	}
 	if name == "-" {
-		value, private, err := readStandardInput(ctx, maxApplyBytes+1)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
+		// Closing stdin makes pipe input interruptible without leaving a read worker.
+		input := os.Stdin
+		stop := make(chan struct{})
+		stopped := make(chan struct{})
+		defer func() { close(stop); <-stopped }()
+		go func() {
+			defer close(stopped)
+			select {
+			case <-ctx.Done():
+				_ = input.Close()
+			case <-stop:
 			}
+		}()
+		value, err := io.ReadAll(io.LimitReader(input, maxApplyBytes+1))
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		if err != nil {
 			return nil, nil, errApplyInput
+		}
+		// Standard input from a pipe or a terminal holds no file that another user can read; a regular file redirected to
+		// it, such as < shared.yaml, is private only when ownedPrivate (security review of PR #487, L2).
+		private := true
+		if info, err := input.Stat(); err == nil && info.Mode().IsRegular() {
+			private = ownedPrivate(info)
 		}
 		if err := appendData(value, private); err != nil {
 			return nil, nil, err
@@ -250,35 +269,4 @@ func loadApply(ctx context.Context, name string) ([]map[string]json.RawMessage, 
 		return nil, nil, errApplyInput
 	}
 	return result, private, nil
-}
-
-// readStandardInput reads at most limit bytes of the standard input, and tells whether it is private: a pipe or a
-// terminal holds no file that another user can read; a regular file redirected to it, such as < shared.yaml, is private
-// only when ownedPrivate (security review of PR #487, L2). Closing stdin when ctx ends makes pipe input interruptible
-// without leaving a read worker.
-func readStandardInput(ctx context.Context, limit int64) ([]byte, bool, error) {
-	input := os.Stdin
-	stop := make(chan struct{})
-	stopped := make(chan struct{})
-	defer func() { close(stop); <-stopped }()
-	go func() {
-		defer close(stopped)
-		select {
-		case <-ctx.Done():
-			_ = input.Close()
-		case <-stop:
-		}
-	}()
-	value, err := io.ReadAll(io.LimitReader(input, limit))
-	if ctx.Err() != nil {
-		return nil, false, ctx.Err()
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	private := true
-	if info, err := input.Stat(); err == nil && info.Mode().IsRegular() {
-		private = ownedPrivate(info)
-	}
-	return value, private, nil
 }

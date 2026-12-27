@@ -833,27 +833,6 @@ environment:
     required: false
     description: A PEM file of certificate authorities that the verifier adds to the system roots, unless the component states a CA file. When it has no value, the verifier uses the system roots.
     secret: false
-  - name: STEGO_AUTHN_FORMER_AUDIENCE
-    read_by:
-      - rh-sso-auth
-    type: string
-    required: false
-    description: The audience that each token of STEGO_AUTHN_FORMER_ISSUER must name. When it has no value, the verifier uses the audience of the service.
-    secret: false
-  - name: STEGO_AUTHN_FORMER_ISSUER
-    read_by:
-      - rh-sso-auth
-    type: url
-    required: false
-    description: The issuer before a move, whose tokens the service accepts until STEGO_AUTHN_FORMER_UNTIL. It needs STEGO_AUTHN_KNOWN_AS, and never name an issuer whose domain you give up.
-    secret: false
-  - name: STEGO_AUTHN_FORMER_UNTIL
-    read_by:
-      - rh-sso-auth
-    type: string
-    required: false
-    description: The time in RFC 3339 from which the tokens of STEGO_AUTHN_FORMER_ISSUER are refused, with no restart. It is at most 90 days after the start of the service.
-    secret: false
   - name: STEGO_AUTHN_ISSUER
     read_by:
       - rh-sso-auth
@@ -875,27 +854,6 @@ environment:
     type: url
     required: false
     description: The HTTPS URL of the key set of the issuer. Give it or STEGO_AUTHN_KEYS_FILE when the component states no key file and no discovery.
-    secret: false
-  - name: STEGO_AUTHN_KNOWN_AS
-    read_by:
-      - rh-sso-auth
-    type: url
-    required: false
-    description: The first issuer of the service, whose persons keep their IDs at the present issuer. Give it together with STEGO_AUTHN_KNOWN_AS_FOR, unless the declaration states the issuer.
-    secret: false
-  - name: STEGO_AUTHN_KNOWN_AS_FOR
-    read_by:
-      - rh-sso-auth
-    type: url
-    required: false
-    description: The present issuer, for which STEGO_AUTHN_KNOWN_AS is stated. It must be equal to the issuer, so state it again after each change of the issuer.
-    secret: false
-  - name: STEGO_AUTHN_REPLACES
-    read_by:
-      - rh-sso-auth
-    type: url
-    required: false
-    description: The issuer in the person issuer row of the database, which the present issuer replaces for one release. The persons before lose their access, and the persons of the present issuer are new.
     secret: false
   - name: STEGO_AUTH_AUDIENCE
     read_by:
@@ -1207,14 +1165,6 @@ environment:
     description: The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two.
     secret: false
     read_by_mode: migrate
-  - name: STEGO_PUBLIC_URL
-    read_by:
-      - rh-sso-auth
-    type: url
-    required: false
-    description: The HTTPS URL of the service as apps see it, with no slash at its end. With it, a public document tells apps where to sign in; when it has no value, there is no document.
-    secret: false
-    read_by_mode: api
   - name: STEGO_QUERY_CURSOR_EXTRA_KEY_FILE
     read_by:
       - query

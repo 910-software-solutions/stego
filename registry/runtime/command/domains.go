@@ -3,7 +3,6 @@ package command
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -120,12 +119,6 @@ func (j *DomainJoin) resolver() companydomain.Resolver {
 		return net.DefaultResolver
 	}
 	return j.Resolver
-}
-
-// signInDigest is the digest of the issuer and the subject of a verified sign-in, which a block keeps in place of both.
-func signInDigest(identity authn.Identity) [tenant.SignInDigestSize]byte {
-	principal := identity.Principal()
-	return sha256.Sum256([]byte(principal.Issuer + "\x00" + principal.Subject))
 }
 
 // domainRecord is the TXT record that an administrator of the DNS of the domain sets.
@@ -359,15 +352,19 @@ func (m *members) listDomains(ctx context.Context, q tenant.Querier, _ *http.Req
 	return query.EncodePage(items, "")
 }
 
-// caller gives the verified person of r and the company domain that their sign-in proves, which is zero for none.
-func (m *members) caller(r *http.Request) (tenant.Joiner, authz.Principal, error) {
+// joiner gives the verified person of the request and the company domain that their sign-in proves, which is zero for none.
+func (m *members) joiner(r *http.Request) (tenant.Joiner, Bound, authn.Identity, error) {
 	b, err := BindCaller(r.Context(), m.SubjectType)
 	if err != nil {
-		return tenant.Joiner{}, authz.Principal{}, err
+		return tenant.Joiner{}, Bound{}, authn.Identity{}, err
 	}
 	identity, _ := authn.FromContext(r.Context())
 	domain, _ := identity.CompanyDomain()
-	return tenant.Joiner{Domain: domain, Person: b.Principal.Subject().String(), SignIn: signInDigest(identity)}, b.Principal, nil
+	j := tenant.Joiner{Domain: domain, SignIn: signInDigest(identity)}
+	if !b.NoAccount {
+		j.Person = b.Principal.Subject().String()
+	}
+	return j, b, identity, nil
 }
 
 // joinableItem is one tenant that the caller may join.
@@ -387,7 +384,7 @@ func (m *members) joinable(w http.ResponseWriter, r *http.Request) {
 		m.rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 		return
 	}
-	joiner, _, err := m.caller(r)
+	joiner, _, _, err := m.joiner(r)
 	if err != nil {
 		m.rt.writeProblem(w, http.StatusUnauthorized, "", "")
 		return
@@ -428,7 +425,7 @@ func (m *members) joinTenant(w http.ResponseWriter, r *http.Request) {
 		m.rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 		return
 	}
-	joiner, principal, err := m.caller(r)
+	joiner, b, identity, err := m.joiner(r)
 	if err != nil {
 		m.rt.writeProblem(w, http.StatusUnauthorized, "", "")
 		return
@@ -441,20 +438,20 @@ func (m *members) joinTenant(w http.ResponseWriter, r *http.Request) {
 		m.rt.writeProblem(w, http.StatusBadRequest, "", "")
 		return
 	}
-	req := Request{Principal: principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
-	result, made, err := m.joinByDomain(r.Context(), req, joiner, asked.TenantID)
+	req := Request{Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
+	result, made, err := m.joinByDomain(r.Context(), req, identity, joiner, asked.TenantID)
 	if err != nil {
 		o := memberOutcome(err)
-		m.rt.unlistedOutcome(r.Context(), JoinTenantCommand, o, authz.Principal{})
+		m.rt.unlistedOutcome(r.Context(), JoinTenantCommand, o, Bound{})
 		m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
-	m.rt.answerChange(w, r, principal, result, made)
+	m.rt.answerChange(w, r, result, made)
 }
 
 // joinByDomain finds the tenant id among those that proved the domain of joiner, looks its record up again when the last
 // sight is old, and makes the person a member.
-func (m *members) joinByDomain(ctx context.Context, req Request, joiner tenant.Joiner, id string) (Result, tenantRevocation, error) {
+func (m *members) joinByDomain(ctx context.Context, req Request, caller authn.Identity, joiner tenant.Joiner, id string) (Result, tenantRevocation, error) {
 	open, err := tenant.JoinableTenants(ctx, m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles, m.Domains.Times.Sight)
 	if err != nil {
 		return Result{}, tenantRevocation{}, m.failed(err, "the tenants that a person may join were not read")
@@ -470,42 +467,22 @@ func (m *members) joinByDomain(ctx context.Context, req Request, joiner tenant.J
 			return Result{}, tenantRevocation{}, notOpen(err)
 		}
 	}
-	var result Result
-	var made tenantRevocation
-	hooked := false
-	err = tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, target.Tenant, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
-		tx, ok := txhold.Of(q)
-		if !ok {
-			return errors.New("command: the join has no transaction of the tenant runtime")
-		}
-		joined, err := tenant.JoinTenant(ctx, q, m.Schema, t, joiner, m.Domains.Roles, m.MaxMembers, m.Domains.Times.Sight)
+	result, made, err := m.admit(ctx, req, caller, target.Tenant, JoinTenantCommand, func(ctx context.Context, q tenant.Querier, t tenant.Tenant, who tenant.Newcomer) (admitted, error) {
+		source, role, err := tenant.DomainOpens(ctx, q, m.Schema, t, joiner.Domain, m.Domains.Roles, m.Domains.Times.Sight)
 		if err != nil {
-			return err
+			return admitted{}, err
 		}
-		if !joined.Again {
-			after := states([]string{joined.Role})
-			after["domain_id"] = joined.DomainID
-			if err := m.record(ctx, tx, req, t, JoinTenantCommand, MemberResourceType, joiner.Person, nil, after); err != nil {
-				return err
-			}
-			if made, err = m.relate(ctx, tx, req, t, memberWrite{person: joiner.Person, got: []string{joined.Role}}); err != nil {
-				return err
-			}
-		}
-		result.Response, err = memberAnswer(http.StatusOK, map[string]string{TenantIDField: t.ID()}, made.made)
-		hooked = err == nil
-		return err
-	}})
-	if err != nil {
-		return Result{}, tenantRevocation{}, notOpen(m.changeError(err, hooked))
-	}
-	m.Members.Forget(joiner.Person)
-	return result, made, nil
+		roles := []string{role}
+		already, err := tenant.Admit(ctx, q, m.Schema, t, tenant.Admission{Newcomer: who, Way: tenant.ByDomain, Source: source, Roles: roles, MaxMembers: m.MaxMembers})
+		return admitted{roles: roles, source: map[string]any{"domain_id": source}, already: already}, err
+	})
+	return result, made, notOpen(err)
 }
 
-// notOpen gives err, and ErrNotOpen for a tenant that was retired or a domain that ended since the read.
+// notOpen gives err, and ErrNotOpen for a tenant that was retired or a domain that ended since the read, and for a person
+// whom an administrator removed: the answer does not tell them why.
 func notOpen(err error) error {
-	if errors.Is(err, tenant.ErrNotProvisioned) || errors.Is(err, tenant.ErrNoDomain) {
+	if errors.Is(err, tenant.ErrNotProvisioned) || errors.Is(err, tenant.ErrNoDomain) || errors.Is(err, tenant.ErrBlocked) {
 		return tenant.ErrNotOpen
 	}
 	return err

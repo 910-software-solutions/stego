@@ -40,7 +40,7 @@ definition outbox_destination {
 }
 `
 
-// membershipService is the declaration of the service, whose tenancy source is membership: the collection documents, a
+// membershipService is the declaration of the service: the collection documents, a
 // command and a query, with the proto file and the fills of testdata/revocation_wiring.
 const membershipService = `kind: service
 name: notes
@@ -49,11 +49,10 @@ language: go
 base_path: /api/notes/v1
 error_type_base: https://errors.example.com/notes/
 # Several people share one tenant, and one person can belong to several: a request selects one with the header
-# Stego-Tenant, and the service proves that the person belongs to it (ST-DECL-INV120).
+# Stego-Tenant, and the service proves that the person belongs to it (ST-SUP-RC27-OC11).
 tenancy:
   kind: pooled
   key: tenant_id
-  source: membership
   provisioning:
     resource_type: service
     provision: provision
@@ -128,7 +127,7 @@ var membershipChecks = []string{
 	"ST-SUP-RC27-OC21-T06 The administrators are exactly those of the last call, with the relay and a real SpiceDB, while who stays is never refused",
 }
 
-// The proof of several people in one tenant through the stego binary (ST-DECL-INV120): stego apply generates the service
+// The proof of several people in one tenant through the stego binary (ST-SUP-RC27-OC20): stego apply generates the service
 // of membershipService, and the check of testdata/membership_wiring/check runs its migration job and two replicas against
 // a local PostgreSQL server and a local SpiceDB container without privilege (ST-STD-LOCAL), with the helpers of the check
 // of testdata/self_service.
@@ -137,72 +136,52 @@ func TestMembershipWiring(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	p, binary := membershipProject(t, membershipSchema, membershipService)
-	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
-	t.Run("ST-SUP-RC27-OC20-T05 The generated wiring states the membership and no claim, and the architecture shows its two routes", func(t *testing.T) {
-		for _, want := range []string{"Membership: &service.Membership{}", "p.OpenPerPerson = 2"} {
-			if !strings.Contains(wiring, want) {
-				t.Errorf("the generated wiring holds no %s", want)
-			}
-		}
-		if strings.Contains(wiring, "tenantClaim") || strings.Contains(wiring, "ReadMembersIssuer") {
-			t.Error("the generated wiring states a tenant claim or fills the list")
-		}
-		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{`"id": "command:tenant-admins"`, `"subject": "command:tenant-admins"`, `"id": "query:my-tenants"`, `"setting:tenancy.source"`} {
-			if !strings.Contains(architecture, want) {
-				t.Errorf("the architecture holds no %s", want)
-			}
-		}
-	})
-	checkMembership(t, p, binary, "TestMembers", membershipChecks)
-	t.Run("ST-SUP-RP04-LC12-T14 The migration job of a declaration with members_from fills the list, and it builds", func(t *testing.T) {
-		p.write("service.yaml", strings.Replace(membershipService, "  source: membership\n", "  source: membership\n  members_from: subject\n", 1))
-		if err := p.release(filepath.Join(p.dir, "bin", "adopting")); err != nil {
-			t.Fatal(err)
-		}
-		if text := p.read("out/" + RuntimeWiringNamespace + "/runtime.go"); !strings.Contains(text, "&service.Membership{FromSubject: true}") || !strings.Contains(text, "service.ReadMembersIssuer(declared)") {
-			t.Error("the generated wiring does not fill the list from the subject")
-		}
-	})
-}
-
-// membershipProject generates and builds the service of the declaration and gives its project and binary.
-func membershipProject(t *testing.T, schema, service string) (*wiringProject, string) {
-	t.Helper()
+	postgres := tlsPostgres(t)
 	p := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
 	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(revocationFixture, "project"))); err != nil {
 		t.Fatal(err)
 	}
-	p.write("authz/schema.zed", schema)
-	p.write("service.yaml", service)
+	p.write("authz/schema.zed", membershipSchema)
+	p.write("service.yaml", membershipService)
 	p.mustQualifyFills()
 	binary := filepath.Join(p.dir, "bin", "service")
 	if err := p.release(binary); err != nil {
 		t.Fatal(err)
 	}
-	return p, binary
-}
-
-// checkMembership runs the test function name of testdata/membership_wiring/check against the binary of p, and gives the
-// result of each of its subtests ids.
-func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []string) {
-	t.Helper()
-	postgres := tlsPostgres(t)
-	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go"} {
-		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
-		if err != nil {
-			t.Fatal(err)
+	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
+	t.Run("ST-SUP-RC27-OC20-T05 The generated wiring states the limit of one person and no claim, and the architecture shows its two routes", func(t *testing.T) {
+		for _, want := range []string{"p.OpenPerPerson = 2"} {
+			if !strings.Contains(wiring, want) {
+				t.Errorf("the generated wiring holds no %s", want)
+			}
 		}
-		p.write("out/opencheck/"+to, string(data))
+		if strings.Contains(strings.ToLower(wiring), "tenantclaim") {
+			t.Error("the generated wiring states a tenant claim")
+		}
+		architecture := p.read("architecture/architecture.json")
+		for _, want := range []string{`"id": "command:tenant-admins"`, `"subject": "command:tenant-admins"`, `"id": "query:my-tenants"`} {
+			if !strings.Contains(architecture, want) {
+				t.Errorf("the architecture holds no %s", want)
+			}
+		}
+	})
+	helpers, err := os.ReadFile(filepath.Join("testdata", "self_service", "check", "open_test.go"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	check, err := os.ReadFile(filepath.Join("testdata", "membership_wiring", "check", "member_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.write("out/opencheck/open_test.go", string(helpers))
+	p.write("out/opencheck/member_test.go", string(check))
 	p.goCommand("mod", "tidy")
 	endpoint, key := startWiringSpiceDB(t)
 	output, runErr := runTLSCheck(t, p.dir, "./out/opencheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_OPEN_BINARY="+binary),
-		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^"+name+"$")
-	for _, id := range ids {
+		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^TestMembers$")
+	for _, id := range membershipChecks {
 		t.Run(id, func(t *testing.T) {
-			if !strings.Contains(string(output), "--- PASS: "+name+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
+			if !strings.Contains(string(output), "--- PASS: TestMembers/"+strings.ReplaceAll(id, " ", "_")+" ") {
 				t.Fatalf("the check did not run and pass (%v):\n%s", runErr, output)
 			}
 		})
@@ -210,60 +189,4 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	if runErr != nil && !t.Failed() {
 		t.Fatalf("the checks of the generated service: %v\n%s", runErr, output)
 	}
-}
-
-// membersService and membersSchema are the service of the membership test with the roles manager and editor, which its
-// members give each other (ST-DECL-EN29).
-var (
-	membersService = strings.Replace(membershipService, "authorization:\n", `  members:
-    permission: manage_members
-    view: see_members
-    admin_given_by: manage_admins
-    roles:
-      manager: {given_by: manage_admins}
-      editor: {label: Can write}
-    open_invitations: 3
-    join: {domain: {roles: [editor]}}
-authorization:
-`, 1)
-	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
-	relation editor: user
-	permission manage_admins = admin
-	permission manage_members = admin + manager
-	permission see_members = admin + manager + editor
-	permission create_document = admin + manager + editor
-`, 1)
-)
-
-// rolesChecks are the checks of the generated service that TestMemberRolesWiring runs.
-var rolesChecks = []string{
-	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
-	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
-	"A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
-}
-
-// The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.
-func TestMemberRolesWiring(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds and runs a generated service")
-	}
-	t.Parallel()
-	p, binary := membershipProject(t, membersSchema, membersService)
-	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
-		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
-		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `SignInProof: "auth_time"`} {
-			if !strings.Contains(wiring, want) {
-				t.Errorf("the generated wiring holds no %s", want)
-			}
-		}
-		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant",
-			"query:list-domains", "command:add-domain", "command:check-domain", "command:set-domain", "command:end-domain", "query:joinable-tenants", "command:join-tenant"} {
-			if !strings.Contains(architecture, `"id": "`+want+`"`) {
-				t.Errorf("the architecture holds no %s", want)
-			}
-		}
-	})
-	checkMembership(t, p, binary, "TestRoles", rolesChecks)
 }

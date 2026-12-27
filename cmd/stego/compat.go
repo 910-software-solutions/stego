@@ -80,11 +80,6 @@ func runCompat(args []string, stdout io.Writer) error {
 	if err := relateFaults(&check, base, head); err != nil {
 		return err
 	}
-	if check.Released && base.Declaration != nil {
-		if err := warnLostRoles(base, head, os.Stderr); err != nil {
-			return err
-		}
-	}
 	// compat runs the declaration checks of stego validate on the head too, so a head that plan and apply refuse,
 	// such as a retype whose conversion is not total, is never "No fault" (walkthrough 26, P3-CMP).
 	validated, err := declarationFaults(&check, os.Stderr)
@@ -119,19 +114,6 @@ func runCompat(args []string, stdout io.Writer) error {
 	}
 	if check.HasFaults() {
 		return exitStatus{1, fmt.Sprintf("the head declaration has %d fault(s) against the base ref %s", len(check.Faults), check.BaseRef)}
-	}
-	return nil
-}
-
-// warnLostRoles writes a warning for each role of the members of a tenant that the head takes out of the declaration
-// (compiler.LostMemberRoles). It changes no fault and no exit status, because the app can have emptied the role.
-func warnLostRoles(base compiler.BaseSource, head *types.ServiceDeclaration, stderr io.Writer) error {
-	lost, err := compiler.LostMemberRoles(base, head)
-	if err != nil {
-		return err
-	}
-	for _, role := range lost {
-		fmt.Fprintf(stderr, "warning: the head takes the role %s out of the roles of the members of a tenant. Each person who has it keeps it, with each permission that the authorization schema gives it, and after this release only an administrator of the tenant can take it from them. Take it from each person before this release, or give the new role its own name and move the people to it first\n", role)
 	}
 	return nil
 }
@@ -250,7 +232,7 @@ func readBase(ref string) (compiler.BaseSource, error) {
 	// The schema that the base declaration binds, which the check of the relations reads (compiler.RelateFaults). A
 	// declaration that does not parse is left to the check, which refuses it; a path that is not clean is not read.
 	if base.Declaration != nil {
-		if declared, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+ref); err == nil && declared.Authorization != nil {
+		if declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+ref); err == nil && declared.Authorization != nil {
 			if schemaPath := declared.Authorization.SchemaPath; schemaPath != "" && fs.ValidPath(schemaPath) && path.Clean(schemaPath) == schemaPath {
 				data, found, err := readBaseFile(base.Commit, folder+schemaPath)
 				if err != nil {

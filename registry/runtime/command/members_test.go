@@ -43,7 +43,7 @@ type rolesFixture struct {
 
 func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	t.Helper()
-	f := &rolesFixture{memberFixture: newMemberFixture(t, 5, 100, "editor", "manager")}
+	f := &rolesFixture{memberFixture: newMemberFixture(t, 5, 100)}
 	roles, err := tenant.MemberRolesMigration("public", f.roles[0], "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	spec := MembersSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", Permission: "manage_members", View: "see_members",
 		Roles: map[string]MemberRole{"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},
 			"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Contributor"}},
-		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Cursors: cursors}
+		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors}
 	if change != nil {
 		change(&spec)
 	}
@@ -93,7 +93,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys,
+	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts,
 		CompanyDomain: authn.CompanyDomain{Email: "email", Verified: "email_verified"}})
 	if err != nil {
 		t.Fatal(err)
@@ -371,6 +371,44 @@ func TestAcceptance(t *testing.T) {
 		f.must(t, http.StatusConflict, ErrorCodeMemberExists, "ann", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
 		f.must(t, http.StatusOK, team, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
 	})
+	t.Run("ST-SUP-RP04-LC22-T05 The act that admits a person makes their account, one audit row and the tuples, and a refused act leaves nothing", func(t *testing.T) {
+		f := newRolesFixture(t, func(s *MembersSpec) { s.MaxMembers = 3 })
+		const accept = "POST /stego/invitations/accept"
+		secret := func(made madeInvitation) string { return `{"secret":"` + made.Secret + `"}` }
+		known := func(sub string) int {
+			return f.count(`SELECT count(*) FROM public.stego_sign_ins WHERE subject = $1`, sub)
+		}
+		rows := func(sub string) int {
+			return f.count(`SELECT count(*) FROM audit_event WHERE action = 'accept-invitation' AND actor_id = $1 AND resource_id = $1`, memberSubject(sub))
+		}
+		first := f.invited(t, "ann", "k-1", `"editor"`)
+		spare := f.invited(t, "ann", "k-2", `"manager"`)
+		f.must(t, http.StatusOK, team, "bob", accept, "", secret(first))
+		if known("bob") != 1 || rows("bob") != 1 || !f.holds(t, memberSubject("bob"), "editor") {
+			t.Fatalf("bob has %d accounts and %d audit rows", known("bob"), rows("bob"))
+		}
+		f.must(t, http.StatusOK, team, "bob", accept, "", secret(first))
+		if rows("bob") != 1 {
+			t.Error("the same request again wrote an audit row")
+		}
+		f.must(t, http.StatusNotFound, "", "cid", accept, "", secret(first))
+		if known("cid") != 0 {
+			t.Error("a refused acceptance made an account")
+		}
+		// An invitation that was open when ann removed bob does not bring bob back; it stays open for another person, and a
+		// later one does.
+		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/remove", "k-3", personBody("bob", ""))
+		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "bob", accept, "", secret(spare))
+		f.must(t, http.StatusOK, team, "cid", accept, "", secret(spare))
+		f.must(t, http.StatusOK, team, "bob", accept, "", secret(f.invited(t, "ann", "k-4", `"editor"`)))
+		if got := f.listed(t); got != "ann=admin bob=editor cid=manager" {
+			t.Errorf("the members are %q", got)
+		}
+		f.must(t, http.StatusConflict, ErrorCodeMemberLimit, "dan", accept, "", secret(f.invited(t, "ann", "k-5", `"editor"`)))
+		if known("dan") != 0 {
+			t.Error("a full tenant made an account")
+		}
+	})
 	t.Run("ST-SUP-RC27-OC23-T02 The secret is in no table, no log line and no stored answer", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		made := f.invited(t, "ann", "k-1", `"editor"`)
@@ -421,7 +459,7 @@ func TestMembers(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.join(t, "bob", `"editor"`)
 		f.must(t, http.StatusOK, "", "bob", "GET /stego/members", "", "")
-		other, err := tenant.NewMembers(f.pool, "public", 200*time.Millisecond, nil)
+		other, err := tenant.NewMembers(f.pool, "public", 200*time.Millisecond)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -598,7 +636,7 @@ func TestMemberRaces(t *testing.T) {
 			t.Error("bob was removed")
 		}
 	})
-	t.Run("ST-SUP-RC27-OC21-T08 The operator sets the administrators and keeps who has another role, and a Retire ends each role", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC21-T07 The operator sets the administrators and keeps who has another role, and a Retire ends each role", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.join(t, "bob", `"editor"`)
 		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "k-1", personBody("bob", `"admin","editor"`))
@@ -609,18 +647,6 @@ func TestMemberRaces(t *testing.T) {
 			t.Errorf("after the change of the operator the members are %q", got)
 		}
 		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+of.Secret+`"}`)
-		open := f.invited(t, "ann", "k-4", `"editor"`)
-		f.want(t, http.StatusOK, "retired", "op", "POST /stego/tenants/"+team+"/retire", "k-5", "")
-		f.provider.land(t)
-		for sub, role := range map[string]string{"ann": "admin", "bob": "editor", "dan": "admin"} {
-			if f.holds(t, memberSubject(sub), role) {
-				t.Errorf("after the Retire %s still holds %s", sub, role)
-			}
-		}
-		if n := f.count(`SELECT (SELECT count(*) FROM public.stego_member_roles) + (SELECT count(*) FROM public.stego_invitations WHERE accepted_by IS NULL)`); n != 0 {
-			t.Errorf("after the Retire %d roles and open invitations are left", n)
-		}
-		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
 	})
 	t.Run("ST-SUP-RP04-LC15-T09 A provider or a database that cannot answer gives 503 and changes nothing", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
@@ -631,26 +657,12 @@ func TestMemberRaces(t *testing.T) {
 			t.Errorf("%d invitations were made", n)
 		}
 	})
-	t.Run("ST-SUP-RC27-OC24-T08 After a removal whose COMMIT has an outcome that nobody knows, the replica reads the list again", func(t *testing.T) {
-		f := newRolesFixture(t, nil)
-		f.join(t, "eda", `"editor"`)
-		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); err != nil {
-			t.Fatal(err)
-		}
-		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`,
-			`CREATE CONSTRAINT TRIGGER fail_commit AFTER DELETE ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
-		f.must(t, http.StatusInternalServerError, "", "ann", "POST /stego/members/remove", "k-9", personBody("eda", ""))
-		// The delete stands for a server that kept the change.
-		f.exec(`DROP TRIGGER fail_commit ON public.stego_members`, `DELETE FROM public.stego_members WHERE person = '`+memberSubject("eda")+`'`)
-		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); !errors.Is(err, tenant.ErrNotMember) {
-			t.Errorf("after the failed COMMIT the removed person got %v", err)
-		}
-	})
 	t.Run("ST-SUP-RC27-OC24-T06 A spec that lacks a part serves nothing", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		var good MembersSpec
 		newRolesFixture(t, func(s *MembersSpec) { good = *s })
 		for name, change := range map[string]func(*MembersSpec){
+			"no accounts":        func(s *MembersSpec) { s.Accounts = nil },
 			"no resource type":   func(s *MembersSpec) { s.ResourceType = "" },
 			"no permission":      func(s *MembersSpec) { s.Permission = "" },
 			"no view":            func(s *MembersSpec) { s.View = "" },

@@ -142,11 +142,15 @@ func TestDomains(t *testing.T) {
 	t.Run("Only a sign-in that proves the same domain opens the tenant", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		f.proved(t, z, "k")
+		accounts := f.count("SELECT count(*) FROM stego_accounts")
 		for _, sub := range []string{"eve", "fay", "gus"} {
 			f.must(t, http.StatusOK, noTenants, sub, joinableRoute, "", "")
 			f.must(t, http.StatusNotFound, ErrorCodeNotOpen, sub, joinRoute, "", joinTeam)
 		}
 		f.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", `{"tenant_id":"other"}`)
+		if n := f.count("SELECT count(*) FROM stego_accounts"); n != accounts {
+			t.Errorf("a refused join made %d accounts", n-accounts)
+		}
 		f.must(t, http.StatusBadRequest, "", "bob", joinRoute, "", `{"tenant_id":"team","role":"admin"}`)
 	})
 	t.Run("Only an administrator with a recent sign-in opens the tenant to a company", func(t *testing.T) {

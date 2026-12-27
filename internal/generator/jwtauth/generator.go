@@ -124,11 +124,6 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if _, isDefault, _ := DeclaredAlgorithms(ctx.ComponentConfig); !isDefault {
 		return nil, nil, fmt.Errorf("the setting algorithms of jwt-auth other than [RS256] is served only on the runtime data path (a service with entities, commands or queries); the verifier that jwt-auth emits for this service accepts RS256 alone")
 	}
-	for _, name := range []string{"known_as", "known_as_for"} {
-		if setting(ctx, name, "") != "" {
-			return nil, nil, fmt.Errorf("the setting %s of jwt-auth is served only on the runtime data path (a service with entities, commands or queries), whose persons have an ID with the issuer", name)
-		}
-	}
 	mode := setting(ctx, "mode", "middleware")
 	rolesClaim, _ := ctx.ComponentConfig["roles_claim"].(string)
 	ns := ctx.OutputNamespace

@@ -71,12 +71,7 @@ func(p *oauthProvider)tokens(ctx context.Context,values url.Values)(oauthTokens,
  if result.StatusCode!=200||len(result.Body)>65536||!validJSON(result.Body)||json.Unmarshal(result.Body,&token)!=nil||!bearer(token.Access)||!strings.EqualFold(token.Type,"Bearer")||token.Expires<1||token.Expires>86400||!plainText(token.Refresh,16384){return oauthTokens{},errSession}
  return token,nil
 }
-// errSignInOld is the refusal of an identity token whose auth_time is before the sign-in that the login asked for.
-var errSignInOld=errors.New("browser sign-in is not recent")
-// accept checks the tokens of the provider. For a login that asks for an active sign-in, signInAfter is the earliest
-// auth_time that it takes; it is 0 for each other login and for a renewal. An absent auth_time passes: the API then
-// decides (ST-SUP-RC02-OC62).
-func(p *oauthProvider)accept(ctx context.Context,token oauthTokens,nonce,rolesClaim string,previous *session,signInAfter int64)(session,error){
+func(p *oauthProvider)accept(ctx context.Context,token oauthTokens,nonce,rolesClaim string,previous *session)(session,error){
  value:=session{Kind:"active",Expires:time.Now().Add(time.Hour).Unix(),User:map[string]string{},Roles:[]string{}}
  if previous!=nil{value=*previous}
  if previous==nil||token.ID!=""{
@@ -86,10 +81,9 @@ func(p *oauthProvider)accept(ctx context.Context,token oauthTokens,nonce,rolesCl
   if err!=nil||id.Issuer!=p.options.Issuer||id.Subject==""||len(id.Subject)>1024||len(id.Audience)!=1||id.IssuedAt.IsZero()||id.IssuedAt.After(time.Now().Add(30*time.Second))||id.IssuedAt.Before(time.Now().Add(-5*time.Minute)){return session{},errSession}
   var claims map[string]any;if id.Claims(&claims)!=nil{return session{},errSession}
   if azp,ok:=claims["azp"];ok&&azp!=p.options.ClientID{return session{},errSession}
-  authTime,signInOld:=int64(0),false;if raw,present:=claims["auth_time"];present{number,ok:=raw.(float64);if !ok||number<0||number>float64(time.Now().Add(30*time.Second).Unix())||number!=float64(int64(number)){return session{},errSession};authTime=int64(number);signInOld=authTime<signInAfter}
+  authTime:=int64(0);if raw,present:=claims["auth_time"];present{number,ok:=raw.(float64);if !ok||number<0||number>float64(time.Now().Add(30*time.Second).Unix())||number!=float64(int64(number)){return session{},errSession};authTime=int64(number)}
   if previous==nil{if nonce==""||subtle.ConstantTimeCompare([]byte(id.Nonce),[]byte(nonce))!=1{return session{},errSession};value.Subject,value.Nonce,value.AuthTime=id.Subject,nonce,authTime
   }else if id.Subject!=value.Subject||(id.Nonce!=""&&subtle.ConstantTimeCompare([]byte(id.Nonce),[]byte(value.Nonce))!=1)||(authTime!=0&&authTime!=value.AuthTime){return session{},errSession}
-  if signInOld{return session{},errSignInOld}
   if id.AccessTokenHash!=""&&id.VerifyAccessToken(token.Access)!=nil{return session{},errSession}
   value.User=map[string]string{"sub":id.Subject};for _,key:=range []string{"email","name","preferred_username"}{if raw,ok:=claims[key];ok{field,ok:=raw.(string);if !ok||len(field)>512||!utf8.ValidString(field){return session{},errSession};value.User[key]=field}}
   var raw any=claims;for _,key:=range strings.Split(rolesClaim,"."){object,ok:=raw.(map[string]any);if !ok{raw=nil;break};raw=object[key]}

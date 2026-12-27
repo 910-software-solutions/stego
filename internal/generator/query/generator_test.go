@@ -229,26 +229,19 @@ func TestGenerator(t *testing.T) {
 }
 
 func TestTenantOfWait(t *testing.T) {
-	t.Run("ST-SUP-RC33-OC10-T02 The wait of a query takes the tenant that the tenant check proved in a service with memberships, and the claim in each other", func(t *testing.T) {
-		ctx := shopContext(t)
-		claim := generated(t, ctx)
-		ctx.Tenancy = &gen.Tenancy{Key: "tenant_id", Membership: true}
-		member := generated(t, ctx)
-		changed := 0
-		for name, text := range claim {
-			if string(member[name]) == string(text) {
+	t.Run("ST-SUP-RC33-OC10-T02 The wait of a query takes the tenant that the tenant check proved", func(t *testing.T) {
+		waits := 0
+		for name, text := range generated(t, shopContext(t)) {
+			if !strings.Contains(string(text), "AwaitWrite") {
 				continue
 			}
-			changed++
-			if !strings.Contains(string(text), "tenant.New(tenant.Claim(id))") || strings.Contains(string(text), "OfRequest") {
-				t.Errorf("%s of a service with a claim does not take the tenant of the claim", name)
-			}
-			if strings.Contains(string(member[name]), "tenant.Claim") || !strings.Contains(string(member[name]), "tenant.OfRequest(r.Context(), id, p)") {
-				t.Errorf("%s of a service with memberships does not take the proved tenant", name)
+			waits++
+			if !strings.Contains(string(text), "tenant.OfRequest(r.Context(), p)") || strings.Contains(string(text), "tenant.New(") {
+				t.Errorf("%s does not take the proved tenant", name)
 			}
 		}
-		if changed != 1 || len(claim) != len(member) {
-			t.Errorf("the source membership changes %d files of %d and %d, want one", changed, len(claim), len(member))
+		if waits != 1 {
+			t.Errorf("%d files hold the wait of a query, want one", waits)
 		}
 	})
 }

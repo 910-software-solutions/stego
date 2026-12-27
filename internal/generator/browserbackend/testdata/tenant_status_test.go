@@ -2,16 +2,12 @@ package browser
 
 import (
 	"net/http"
-	"slices"
 	"testing"
 )
 
 // A read whose revocation is complete gets no wait slot, because its session has it for another revocation. The proxy then
 // reads the state of the revocation itself, from an API that refuses a request that names no tenant (ST-SUP-RC02-OC07).
 func TestTenantOfRevocationState(t *testing.T) {
-	if !slices.Contains(forwardedRequestHeaders[:], "Stego-Tenant") {
-		t.Skip("the backend has no tenant_header")
-	}
 	t.Run("ST-SUP-RC02-OC07-T09 The proxy names the tenant of the request when it reads the state of a revocation itself", tenantOfRevocationState)
 }
 

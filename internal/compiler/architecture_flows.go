@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
-	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -368,14 +367,7 @@ func (d *deriver) access() error {
 		if p.SelfService != nil {
 			add("command:tenant-open", p.ResourceType, p.SelfService.Permission, "tenancy.provisioning.self_service.permission")
 		}
-		if svc.Tenancy.FromMembership() {
-			add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
-			for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
-				if o.Permission != "" {
-					add(memberAction(o), p.ResourceType, o.Permission, "tenancy.members")
-				}
-			}
-		}
+		add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}
@@ -710,11 +702,9 @@ func (d *deriver) trust() {
 				scope.Contains = append(scope.Contains, e.ID)
 			}
 		}
-		if _, ok := settings["tenancy.claim"]; ok {
-			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.claim")
-		}
-		if source, ok := settings["tenancy.source"]; ok && source.Value == types.TenancySourceMembership {
-			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.source")
+		if tenantProvisioning(svc) != nil {
+			// A request crosses it only as a member of the tenant, whom these make (ST-SUP-RP04-LC12).
+			scope.CrossedBy = append(scope.CrossedBy, "command:tenant-provision", "command:tenant-admins")
 		}
 		m.Boundaries = append(m.Boundaries, scope)
 	}

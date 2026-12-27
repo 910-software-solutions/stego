@@ -561,7 +561,7 @@ type Handlers struct {
 	}
 	w.p("}\n")
 	if hasHTTP {
-		w.raw(awaitWriteOf(m.membership))
+		w.raw(awaitWriteSource)
 	}
 	for _, q := range m.queries {
 		switch q.kind {
@@ -868,18 +868,6 @@ func must[T any](v T, err error) T {
 	return source, nil
 }
 
-// awaitWriteOf gives awaitWriteSource, with the tenant that the tenant check proved in a service whose tenancy source is
-// membership, where no claim names it (ST-DECL-INV120).
-func awaitWriteOf(membership bool) string {
-	if !membership {
-		return awaitWriteSource
-	}
-	const claimed, person, failed = "\t\tt, err := tenant.New(tenant.Claim(id))\n", "\t\tp, err := authz.Person(h.cfg.SubjectType, id)\n",
-		"\t\tif err != nil {\n\t\t\tnext.ServeHTTP(w, r)\n\t\t\treturn\n\t\t}\n"
-	proved := "\t\tt, err := tenant.OfRequest(r.Context(), id, p)\n"
-	return strings.Replace(awaitWriteSource, claimed+failed+person+failed, person+failed+proved+failed, 1)
-}
-
 // awaitWriteSource is the wait of the HTTP handlers of the get and list queries (ST-SUP-RC33-OC10, ST-SUP-RP11-LC21):
 // the same call of AwaitWrite as the read and list handlers of the rest-api component (ST-SUP-RC20-OC41,
 // ST-SUP-RC20-OC42), before the handler binds the call and opens its read.
@@ -897,12 +885,12 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		t, err := tenant.New(tenant.Claim(id))
+		p, err := authz.Person(h.cfg.SubjectType, id)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, err := authz.Person(h.cfg.SubjectType, id)
+		t, err := tenant.OfRequest(r.Context(), p)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return

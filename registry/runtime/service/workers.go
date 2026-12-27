@@ -409,11 +409,9 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		config.Auditor = &resolveAuditor{writer: svc.writer, settings: svc.parts.AuditSettings, service: svc.parts.Service,
 			version: svc.version, declaration: svc.parts.DeclarationVersion}
 	}
-	if svc.tenants != nil {
-		// A destination registered with ActiveTenants, such as the after slots, gets no message of a tenant that is
-		// not active (ST-SUP-RC27-OC12).
-		config.Tenants = svc.tenants.gate
-	}
+	// A destination registered with ActiveTenants, such as the after slots, gets no message of a tenant that is not
+	// active (ST-SUP-RC27-OC12).
+	config.Tenants = svc.tenants.gate
 	cfg, err := svc.parts.TenantConfig(c.Workers.WorkerDatabaseURL)
 	if err != nil {
 		return nil, err
@@ -647,11 +645,7 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	var checkDomains func(context.Context) error
-	if svc.tenants != nil && svc.tenants.people != nil {
-		checkDomains = svc.tenants.people.CheckDomains
-	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && checkDomains == nil {
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -718,12 +712,6 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 		jobs = append(jobs, lease.Job{Name: RelateJobName, Interval: ResealInterval, Run: func(ctx context.Context, _ *lease.Held) error {
 			_, err := relate.Run(ctx)
 			return err
-		}})
-	}
-	if checkDomains != nil {
-		// The record that proves each domain of a tenant is looked up again, and a domain whose record is gone ends.
-		jobs = append(jobs, lease.Job{Name: command.DomainCheckJob, Interval: command.DomainCheckInterval, Run: func(ctx context.Context, _ *lease.Held) error {
-			return checkDomains(ctx)
 		}})
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {

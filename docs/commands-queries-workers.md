@@ -494,9 +494,7 @@ Provision, Retire, the tenant list and the opening of a person's own tenant
 are decided on `service:<service name>`.
 
 SpiceDB knows a person by the user ID
-`<base64url of the issuer>|<base64url of the sub claim>`. The issuer is that of
-the person's token, or the first issuer of a service whose provider moved (see
-[Move the sign-in provider to a new address](operations.md#move-the-sign-in-provider-to-a-new-address)).
+`<base64url of the issuer>|<base64url of the sub claim>`.
 
 The first grant in a new tenant comes from Provision. Declare the relation
 with `admin` in `tenancy.provisioning`, such as
@@ -727,8 +725,7 @@ runtime writes the tuple to SpiceDB after the commit.
 The runtime forms the SpiceDB ID of a user as the base64url form of the
 issuer, a `|`, and the base64url form of the `sub` claim. The contract has no
 helper that makes this ID for another user. The fill of the example makes it
-from the issuer part of the caller's own ID. Do the same, and do not use the
-`iss` of a token: after a move of the sign-in provider they differ.
+from the issuer part of the caller's own ID.
 
 ### The fill of a command
 

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -1634,9 +1635,9 @@ func TestTenantResources(t *testing.T) {
 			t.Fatal("a service account name with a / is not refused")
 		}
 		// Only the one canonical form reads back: no padding, no other alphabet, no second |, no extra bits.
-		// A person's subject ID, base64url(issuer)|base64url(subject), never has the shape of a resource ID, also when
-		// the issuer equals a tenant ID; the | form of before is not the shape either.
-		person := subjectID("t1", "o-1")
+		// A person's subject ID, which is an account ID, never has the shape of a resource ID; the | form of before is not
+		// the shape either.
+		person := accounttest.ID("t1", "o-1")
 		for _, id := range []string{"o-1", "dDE/", "/by0x", "dDE=/by0x", "dDE/by0x/x", "dD+/by0x", "dDF/by0x", "dDE|by0x", person} {
 			if tenantID, key, ok := splitResourceID(id); ok {
 				t.Errorf("the ID %q, not a canonical form, reads back as %q, %q", id, tenantID, key)
@@ -1662,13 +1663,13 @@ func TestTenantResources(t *testing.T) {
 		// holds: no tenant decision reaches it, so none is allowed.
 		fake := &recorder{allow: func(r EvaluationRequest) bool { return r.Resource == perTenant }}
 		rt := newUnitRuntime(t, fake)
-		handle := bindUnit(t, rt, nil, mustPerson(t, "alice"), rel("service#operator"))
+		caller := mustPerson(t, "alice")
 		for _, action := range []tenant.RequestAction{tenant.ProvisionAction, tenant.RetireAction} {
-			decision, ok, err := handle.DecideTenantPermission(ctx, action, string(action), "t2", service, nil)
+			decision, ok, err := rt.DecideTenantFor(ctx, caller, action, string(action), "t2", service)
 			if err != nil || ok || decision != nil {
 				t.Errorf("the %s of t2 with a grant on service:<t1>/orders gave %v, %t, %v; want a deny", action, decision, ok, err)
 			}
-			if _, _, err := handle.DecideTenantPermission(ctx, action, string(action), "t2", perTenant, nil); !errors.Is(err, ErrQualifiedService) {
+			if _, _, err := rt.DecideTenantFor(ctx, caller, action, string(action), "t2", perTenant); !errors.Is(err, ErrQualifiedService) {
 				t.Errorf("the %s decided on the tenant-qualified service:<t1>/orders gave %v, want ErrQualifiedService", action, err)
 			}
 		}
@@ -1681,6 +1682,7 @@ func TestTenantResources(t *testing.T) {
 			}
 		}
 		// Only the tenant decision names it: every other evaluation, and every write, refuses its ID.
+		handle := bindUnit(t, rt, nil, caller, rel("service#operator"))
 		before := fake.requests()
 		if _, err := handle.Evaluate(ctx, "provision", service, Token{}, nil); !errors.Is(err, ErrNotQualified) {
 			t.Errorf("Evaluate of service:orders gave %v, want ErrNotQualified", err)

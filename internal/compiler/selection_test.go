@@ -59,7 +59,7 @@ type setting struct {
 
 var settings = []setting{
 	{"tenancy", "tenancy", "0.2.0", func(s *types.ServiceDeclaration) {
-		s.Tenancy = &types.Tenancy{Kind: "pooled", Key: "tenant_id", Claim: "tenant_id"}
+		s.Tenancy = &types.Tenancy{Kind: "pooled", Key: "tenant_id"}
 	}},
 	{"audit", "audit-log", "0.1.1", func(s *types.ServiceDeclaration) { s.Audit = &types.Audit{Level: "change"} }},
 	{"authorization", "spicedb-authz", "0.2.2", func(s *types.ServiceDeclaration) {

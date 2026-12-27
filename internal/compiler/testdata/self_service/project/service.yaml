@@ -4,13 +4,11 @@ archetype: rest-crud
 language: go
 base_path: /api/notes/v1
 error_type_base: https://errors.example.com/notes/
-# Each person has one tenant, which the subject of their token names, and opens it at the first sign-in
-# (ST-SUP-RC27-OC19). jwt-auth takes the subject from sub with no setting. The declaration names no issuer, the
+# Each person opens one tenant of their own (ST-SUP-RC27-OC19), and names it in each request. jwt-auth takes the subject from sub with no setting. The declaration names no issuer, the
 # deployment gives it with the URL of its keys.
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: sub
   provisioning:
     resource_type: service
     provision: provision

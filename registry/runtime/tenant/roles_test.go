@@ -18,7 +18,7 @@ import (
 // newRolesPG is newMembersPG with the roles of the members and the invitations, whose admin role is admin.
 func newRolesPG(t *testing.T) *pgEnv {
 	t.Helper()
-	env := newMembersPG(t, true)
+	env := newMembersPG(t)
 	env.addRoles(t)
 	return env
 }
@@ -67,7 +67,7 @@ func (e *pgEnv) accept(t *testing.T, who, secret string, maxMembers int) (accept
 		return Acceptance{}, err
 	}
 	err = ChangeMembers(context.Background(), e.runtimeDB, "public", target, 5*time.Second, []Hook{func(ctx context.Context, q Querier, tenant Tenant) (err error) {
-		accepted, err = Accept(ctx, q, "public", tenant, digest, personOf(who), []string{"editor", "manager"}, maxMembers)
+		accepted, err = Accept(ctx, q, "public", tenant, digest, newcomer(who, "sign-in of "+who), []string{"editor", "manager"}, maxMembers)
 		return err
 	}})
 	return accepted, err
@@ -328,7 +328,7 @@ func TestMemberRoles(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC15-T03 The change of the administrators of a pod of the release before keeps who has another role", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a", "user:b")
 		// Each member of the release with no roles is an administrator.
 		env.addRoles(t)
@@ -346,7 +346,7 @@ func TestMemberRoles(t *testing.T) {
 			t.Errorf("after the change the roles are %q", got)
 		}
 		// A person who opens a tenant is its administrator.
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256([]byte("k")), limitsOf{perPerson: 1, perWindow: 10}, time.Second), opening(t, "new"), personOf("user:d"), nil); err != nil {
+		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256([]byte("k")), limitsOf{perPerson: 1, perWindow: 10}, time.Second), opening(t, "new"), given(personOf("user:d")), nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := env.listed(t, "new"); got != "user:d=admin" {
@@ -392,11 +392,11 @@ func TestMemberRoles(t *testing.T) {
 		// Byte order, whatever the collation of the database is: B comes before a.
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
 			first, more, err := MembersOf(ctx, q, "public", tenant, "", 1)
-			if err != nil || !more || len(first) != 1 || first[0].Person != "user:B" || !slices.Equal(first[0].Roles, []string{"editor", "manager"}) || first[0].Invitation != invitation {
+			if err != nil || !more || len(first) != 1 || first[0].Person != "user:B" || !slices.Equal(first[0].Roles, []string{"editor", "manager"}) || first[0].Way != ByInvitation || first[0].Source != invitation {
 				t.Errorf("the first page is %+v, %t, %v", first, more, err)
 			}
 			second, more, err := MembersOf(ctx, q, "public", tenant, "user:B", 1)
-			if err != nil || more || len(second) != 1 || second[0].Person != "user:a" || second[0].Invitation != "" || time.Since(second[0].AddedAt) > time.Hour {
+			if err != nil || more || len(second) != 1 || second[0].Person != "user:a" || second[0].Way != "" || time.Since(second[0].AddedAt) > time.Hour {
 				t.Errorf("the second page is %+v, %t, %v", second, more, err)
 			}
 			for _, limit := range []int{0, MaxMemberPage + 1} {
@@ -417,7 +417,7 @@ func TestMemberRoles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		members, err := MembersMigration(schema, env.runtime, true)
+		members, err := MembersMigration(schema, env.runtime)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -13,12 +13,9 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
-	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The fixed names of the settings of the process environment (ST-SUP-RP14-LC01).
@@ -34,30 +31,6 @@ const (
 	// IssuerSetting and AudienceSetting are the issuer and the audience that each bearer token must name.
 	IssuerSetting   = "STEGO_AUTHN_ISSUER"
 	AudienceSetting = "STEGO_AUTHN_AUDIENCE"
-	// KnownAsSetting is the first issuer of the service, whose persons keep their IDs at the present issuer, and
-	// KnownAsForSetting the present issuer, which the statement is made for: both or none (ST-SUP-RP13-LC25).
-	KnownAsSetting    = "STEGO_AUTHN_KNOWN_AS"
-	KnownAsForSetting = "STEGO_AUTHN_KNOWN_AS_FOR"
-	// FormerIssuerSetting is a former issuer, whose tokens the service accepts beside those of the issuer until the time
-	// of FormerUntilSetting, in RFC 3339 and at most 90 days after the start; FormerAudienceSetting is the audience of
-	// these tokens, the audience of the service when it has no value (ST-SUP-RP13-LC26).
-	FormerIssuerSetting   = "STEGO_AUTHN_FORMER_ISSUER"
-	FormerAudienceSetting = "STEGO_AUTHN_FORMER_AUDIENCE"
-	FormerUntilSetting    = "STEGO_AUTHN_FORMER_UNTIL"
-	// ReplacesSetting is the person issuer that the database holds, which the person issuer of this release replaces
-	// for new persons: the persons before lose their access (ST-SUP-RP14-LC17). It is optional.
-	ReplacesSetting = "STEGO_AUTHN_REPLACES"
-	// CompanyDomainSetting says what makes a sign-in of the issuer one of a company with a domain of its own, in one of
-	// three forms (authn.CompanyDomain): claim=<claim that holds the domain>, email=<claim>,verified=<claim that must be
-	// true>, or only=<the one domain of the issuer>. It is optional: with no value nobody joins a tenant by a domain.
-	CompanyDomainSetting = "STEGO_AUTHN_COMPANY_DOMAIN"
-	// DomainSightSetting and DomainLapseSetting are the two times of the TXT record of a domain (tenant.DomainTimes), such
-	// as 24h. Each is optional.
-	DomainSightSetting = "STEGO_JOIN_DOMAIN_SIGHT"
-	DomainLapseSetting = "STEGO_JOIN_DOMAIN_LAPSE"
-	// PublicURLSetting is the URL of the service as apps see it, which the public document of the sign-in provider names
-	// (ST-SUP-RP14-LC16). It is optional: with no value there is no document. Only the api mode reads it.
-	PublicURLSetting = "STEGO_PUBLIC_URL"
 	// KeysURLSetting and KeysFileSetting name the key document of the issuer: one of the two, and neither when the
 	// declaration states discovery or a public key file.
 	KeysURLSetting  = "STEGO_AUTHN_KEYS_URL"
@@ -93,13 +66,6 @@ const (
 // such as jwt-auth or oidc-auth; an empty one is not stated. A stated setting wins: the environment may only match it.
 type Auth struct {
 	Issuer, Audience, Header, KeyFile, RoleClaim string
-	// KnownAs is the stated known-as issuer, and KnownAsFor the issuer that it is stated for (known_as and known_as_for,
-	// ST-SUP-RP13-LC25). A declaration that states the issuer and no known-as issuer lets the environment state none.
-	KnownAs, KnownAsFor string
-	// FormerIssuer, FormerAudience and FormerUntil are the stated former issuer, its audience and its end time in RFC 3339
-	// (former_issuer, former_audience and former_until, ST-SUP-RP13-LC26). A declaration that states the issuer and no
-	// former issuer lets the environment state none.
-	FormerIssuer, FormerAudience, FormerUntil string
 	// KeyID is the key ID that the declaration states for the key of KeyFile (key_id of jwt-auth): a token must name
 	// it as its kid. Empty: the kid of a token is not compared (ST-SUP-RP13-LC19).
 	KeyID string
@@ -137,23 +103,6 @@ type Settings struct {
 	DatabaseURL string
 	// Issuer and Audience are the issuer and the audience of the bearer tokens.
 	Issuer, Audience string
-	// KnownAs is the known-as issuer that the declaration or the deployment states for Issuer, or zero
-	// (ST-SUP-RP13-LC25), and Replaces the person issuer in the database that this one replaces, or empty
-	// (ST-SUP-RP14-LC17).
-	KnownAs  authn.KnownAs
-	Replaces string
-	// Former is the former issuer, its audience and its end time, or zero; New loads its keys, unless FormerEnded: the
-	// end time was past when the settings were read (ST-SUP-RP13-LC26).
-	Former      authn.Former
-	FormerEnded bool
-	// CompanyDomain says what proves the company domain of a sign-in, or is zero.
-	CompanyDomain authn.CompanyDomain
-	// DomainTimes are the times of the record of a domain, with their defaults.
-	DomainTimes tenant.DomainTimes
-	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
-	PublicURL string
-	// AuthComponent is the auth provider of the declaration (Auth.Component), or empty for jwt-auth.
-	AuthComponent string
 	// KeysURL and KeysFile name the key document of the issuer, and KeyFile the public key file that the
 	// declaration states: one of the three, or none when Discovery holds.
 	KeysURL, KeysFile, KeyFile string
@@ -192,9 +141,6 @@ type MigrationSettings struct {
 	// Grants are the operators and the openers that the deployment names, which ReadProvisioningGrants reads for a
 	// service that declares a relation for them; nil writes nothing (ST-SUP-RP14-LC15).
 	Grants *ProvisioningGrants
-	// MembersIssuer is the person issuer of the persons whom the job writes in the list of members, which ReadMembersIssuer reads
-	// for a service that fills the list from the subject claim (Membership.FromSubject).
-	MembersIssuer PersonIssuer
 }
 
 // SettingError is a missing or malformed setting that ReadSettings or ReadMigrationSettings refused. It names the
@@ -241,8 +187,7 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, FormerIssuerSetting, FormerAudienceSetting, FormerUntilSetting,
-		ReplacesSetting, CompanyDomainSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -253,7 +198,7 @@ func settingComponent(variable, auth string) string {
 		return "query"
 	case KeyRingFileSetting:
 		return "command"
-	case DomainSightSetting, DomainLapseSetting, OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
+	case OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
 		return "tenancy"
 	}
 	return ""
@@ -293,7 +238,7 @@ func ReadModeSettings(stated Auth, api bool) (Settings, error) {
 // readSettings is ReadSettings before the auth provider of the declaration is set on a refused verifier setting.
 func readSettings(stated Auth) (Settings, error) { return readSettingsOf(stated, true) }
 
-// readSettingsOf is readSettings, which reads the key of the list cursors and the public URL only when api is true.
+// readSettingsOf is readSettings, which reads the key of the list cursors only when api is true.
 func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	var s Settings
 	var err error
@@ -306,19 +251,6 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	if s.Audience, err = declared(AudienceSetting, stated.Audience); err != nil {
 		return Settings{}, err
 	}
-	if s.KnownAs, err = readKnownAs(stated, s.Issuer); err != nil {
-		return Settings{}, err
-	}
-	if s.Former, s.FormerEnded, err = readFormer(stated, s.Issuer, s.Audience, s.KnownAs, time.Now()); err != nil {
-		return Settings{}, err
-	}
-	if s.CompanyDomain, err = readCompanyDomain(os.Getenv(CompanyDomainSetting)); err != nil {
-		return Settings{}, err
-	}
-	if s.DomainTimes, err = readDomainTimes(os.Getenv(DomainSightSetting), os.Getenv(DomainLapseSetting)); err != nil {
-		return Settings{}, err
-	}
-	s.Replaces, s.AuthComponent = os.Getenv(ReplacesSetting), stated.Component
 	s.Header, s.RoleClaim = stated.Header, stated.RoleClaim
 	s.Algorithms, s.SubjectClaim = slices.Clone(stated.Algorithms), stated.SubjectClaim
 	s.AcceptIDToken = stated.AcceptIDToken
@@ -357,8 +289,6 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 			return Settings{}, err
 		}
 	} else if s.CursorKey, err = cursorKey(); err != nil {
-		return Settings{}, err
-	} else if s.PublicURL, err = readPublicURL(); err != nil {
 		return Settings{}, err
 	} else if s.ExtraCursorKey, err = extraCursorKey(s.CursorKey); err != nil {
 		return Settings{}, err
@@ -518,84 +448,6 @@ func declared(name, stated string) (string, error) {
 	return stated, nil
 }
 
-// readKnownAs gives the known-as issuer of the persons of issuer, which the declaration or, when the declaration states
-// neither the issuer nor a known-as issuer, the environment states as a pair (ST-SUP-RP13-LC25). The environment can
-// then not give the persons of a declared issuer the IDs of others (ST-SUP-RP14-LC01). It refuses one part without the
-// other, a pair for another issuer than issuer and a known-as issuer that has not the form of an issuer.
-func readKnownAs(stated Auth, issuer string) (authn.KnownAs, error) {
-	known := authn.KnownAs{Issuer: os.Getenv(KnownAsSetting), For: os.Getenv(KnownAsForSetting)}
-	if declared := (authn.KnownAs{Issuer: stated.KnownAs, For: stated.KnownAsFor}); stated.Issuer != "" || declared != (authn.KnownAs{}) {
-		const other = "differs from the declaration, which states the issuer or the known-as issuer and wins: state known_as and known_as_for in the declaration"
-		if known.Issuer != "" && known.Issuer != declared.Issuer {
-			return authn.KnownAs{}, settingError(KnownAsSetting, other)
-		}
-		if known.For != "" && known.For != declared.For {
-			return authn.KnownAs{}, settingError(KnownAsForSetting, other)
-		}
-		known = declared
-	}
-	switch {
-	case known == authn.KnownAs{}:
-		return known, nil
-	case known.Issuer == "":
-		return authn.KnownAs{}, settingError(KnownAsSetting, "is not set, and "+KnownAsForSetting+" is: set both or none")
-	case known.For == "":
-		return authn.KnownAs{}, settingError(KnownAsForSetting, "is not set, and "+KnownAsSetting+" is: set both or none")
-	case known.For != issuer:
-		return authn.KnownAs{}, settingError(KnownAsForSetting, "is not the issuer of the service: state for each new issuer again that it names the same persons")
-	}
-	if _, err := authn.PersonIssuer(issuer, known); err != nil {
-		return authn.KnownAs{}, settingError(KnownAsSetting, "is not an HTTPS URL with no user, query or fragment")
-	}
-	return known, nil
-}
-
-// readFormer gives the former issuer that the declaration or, when the declaration states neither the issuer nor a former
-// issuer, the environment states, with no keys, and whether its end time is past at now (ST-SUP-RP13-LC26). It refuses a
-// former issuer with no end time, with no known-as issuer or with no discovery, one that is the issuer or not of the
-// form of an issuer, and an end time that is no time of RFC 3339 or more than authn.MaxFormer ahead.
-func readFormer(stated Auth, issuer, audience string, known authn.KnownAs, now time.Time) (authn.Former, bool, error) {
-	declared := [3]string{stated.FormerIssuer, stated.FormerAudience, stated.FormerUntil}
-	names := [3]string{FormerIssuerSetting, FormerAudienceSetting, FormerUntilSetting}
-	values := [3]string{os.Getenv(FormerIssuerSetting), os.Getenv(FormerAudienceSetting), os.Getenv(FormerUntilSetting)}
-	for i, name := range names {
-		if stated.Issuer == "" && declared == [3]string{} {
-			continue
-		}
-		if values[i] != "" && values[i] != declared[i] {
-			return authn.Former{}, false, settingError(name, "differs from the declaration, which states the issuer or the former issuer and wins: state former_issuer, former_audience and former_until in the declaration")
-		}
-		values[i] = declared[i]
-	}
-	if values == [3]string{} {
-		return authn.Former{}, false, nil
-	}
-	former := authn.Former{Issuer: values[0], Audience: values[1]}
-	if former.Audience == "" {
-		former.Audience = audience
-	}
-	switch {
-	case former.Issuer == "":
-		return authn.Former{}, false, settingError(FormerIssuerSetting, "is not set, and "+FormerAudienceSetting+" or "+FormerUntilSetting+" is")
-	case !stated.Discovery:
-		return authn.Former{}, false, settingError(FormerIssuerSetting, "is only for an auth provider that finds the keys through the discovery document of the issuer, such as oidc-auth")
-	case !authn.IsIssuer(former.Issuer):
-		return authn.Former{}, false, settingError(FormerIssuerSetting, "is not an HTTPS URL with no user, query or fragment")
-	case former.Issuer == issuer:
-		return authn.Former{}, false, settingError(FormerIssuerSetting, "is the issuer of the service: give the issuer before the move, or remove the setting")
-	case known == authn.KnownAs{}:
-		return authn.Former{}, false, settingError(FormerIssuerSetting, "needs "+KnownAsSetting+" and "+KnownAsForSetting+", so that a person has one ID at the two issuers")
-	}
-	var err error
-	switch former.Until, err = time.Parse(time.RFC3339, values[2]); {
-	case err != nil:
-		return authn.Former{}, false, settingError(FormerUntilSetting, "is not a time of RFC 3339, such as 2027-03-01T00:00:00Z")
-	case former.Until.After(now.Add(authn.MaxFormer)):
-		return authn.Former{}, false, settingError(FormerUntilSetting, "is more than 90 days ahead: give an earlier time")
-	}
-	return former, !now.Before(former.Until), nil
-}
-
 // required gives the value of the setting name, or an error that names it when it is empty.
 func required(name string) (string, error) {
 	value := os.Getenv(name)
@@ -658,50 +510,4 @@ func connectionString(name, fileName string) (string, error) {
 		return "", invalid
 	}
 	return value, nil
-}
-
-// readCompanyDomain reads the value of CompanyDomainSetting; the verifier checks the names and the domain in it.
-func readCompanyDomain(value string) (authn.CompanyDomain, error) {
-	var d authn.CompanyDomain
-	if value == "" {
-		return d, nil
-	}
-	refused := func() (authn.CompanyDomain, error) {
-		return authn.CompanyDomain{}, settingError(CompanyDomainSetting, "must be claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>")
-	}
-	for _, part := range strings.Split(value, ",") {
-		key, text, _ := strings.Cut(part, "=")
-		field := map[string]*string{"claim": &d.Claim, "email": &d.Email, "verified": &d.Verified, "only": &d.Only}[key]
-		if field == nil || *field != "" || text == "" {
-			return refused()
-		}
-		*field = text
-	}
-	if one := d.Claim != "" || d.Only != ""; one && strings.Contains(value, ",") || !one && (d.Email == "" || d.Verified == "") {
-		return refused()
-	}
-	return d, nil
-}
-
-// readDomainTimes reads the values of DomainSightSetting and DomainLapseSetting.
-func readDomainTimes(sight, lapse string) (tenant.DomainTimes, error) {
-	var times tenant.DomainTimes
-	for _, field := range []struct {
-		name, value string
-		into        *time.Duration
-	}{{DomainSightSetting, sight, &times.Sight}, {DomainLapseSetting, lapse, &times.Lapse}} {
-		if field.value == "" {
-			continue
-		}
-		d, err := time.ParseDuration(field.value)
-		if err != nil || d <= 0 {
-			return tenant.DomainTimes{}, settingError(field.name, "must be a time such as 24h")
-		}
-		*field.into = d
-	}
-	times, err := times.Check()
-	if err != nil {
-		return tenant.DomainTimes{}, settingError(DomainSightSetting+" or "+DomainLapseSetting, "is out of its range: the sight is from 4h, and the end from the sight to 720h")
-	}
-	return times, nil
 }

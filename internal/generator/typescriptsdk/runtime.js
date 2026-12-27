@@ -5,7 +5,7 @@ const maxRequest = 1 << 20;
 const maxResponse = 4 << 20;
 let activeRequests = 0;
 export class SDKError extends Error {
-  constructor(code, status = 0, apiCode, retryAfter, loginUrl) {
+  constructor(code, status = 0, apiCode, retryAfter) {
     super("SDK request failed: " + code);
     this.name = "SDKError";
     this.code = code;
@@ -13,12 +13,8 @@ export class SDKError extends Error {
     this.apiCode = contract.errorCodes.includes(apiCode) ? apiCode : undefined;
     // At most one hour, so a service cannot make a client wait for days (security review of PR #485, I2).
     this.retryAfter = typeof retryAfter === "string" && /^[0-9]{1,9}$/.test(retryAfter) ? Math.min(Number(retryAfter), 3600) : undefined;
-    this.loginUrl = recentLogin(loginUrl) ? loginUrl : undefined;
   }
 }
-// The one address that the browser backend gives with sign_in_not_recent: its own login with max_age, and no other text
-// of an answer (ST-SUP-RP13-LC27).
-function recentLogin(value) { return typeof value === "string" && /^\/auth\/login\?max_age=(?:0|[1-9][0-9]{0,8})$/.test(value); }
 // The documented response headers that a client needs (walkthrough 21, P-D): each value has 1 to 1024 visible ASCII
 // characters or spaces, or the result gives null.
 function responseHeader(response, name) {
@@ -189,17 +185,12 @@ export function createBrowserClient() {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     if (reader) { try { while (true) { const chunk = await reader.read(); if (chunk.done) break; length += chunk.value.byteLength; if (length > maxResponse) fail("response_limit"); data += decoder.decode(chunk.value, { stream: true }); } data += decoder.decode(); } finally { try { await reader.cancel(); } finally { reader.releaseLock(); } } }
     if (!response.ok) {
-      let apiCode, loginUrl;
+      let apiCode;
       const media = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
       if (response.status !== 401 && (media === "application/json" || media === "application/problem+json")) {
         try { const value = parseJSON(data); if (value && typeof value === "object" && own(value, "code") && contract.errorCodes.includes(value.code)) apiCode = value.code; } catch {}
       }
-      // The session is good and the sign-in too old: the person must sign in again at this address. Each other 401 is a
-      // session that ended.
-      if (response.status === 401 && media === "application/json") {
-        try { const value = parseJSON(data); if (value && typeof value === "object" && own(value, "error") && value.error === "sign_in_not_recent" && own(value, "login_url") && recentLogin(value.login_url)) loginUrl = value.login_url; } catch {}
-      }
-      throw new SDKError(loginUrl !== undefined ? "sign_in_not_recent" : response.status === 401 ? "reauth_required" : "http_error", response.status, apiCode, response.headers.get("Retry-After") ?? undefined, loginUrl);
+      throw new SDKError(response.status === 401 ? "reauth_required" : "http_error", response.status, apiCode, response.headers.get("Retry-After") ?? undefined);
     }
     let result;
     if (data !== "") { if ((response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() !== "application/json") fail("invalid_response"); try { result = parseJSON(data); } catch { fail("invalid_response"); } }
@@ -220,15 +211,14 @@ export function createBrowserClient() {
     return value;
   };
   const client = Object.create(null);
-  client.login = loginUrl => {
-    if (loginUrl !== undefined && !recentLogin(loginUrl)) fail("invalid_input");
+  client.login = () => {
     let returnTo = "/";
     try {
       const location = globalThis.location;
       const candidate = String(location.pathname ?? "/") + String(location.search ?? "");
       const target = new URL(candidate, origin);
       if (candidate.startsWith("/") && !candidate.startsWith("//") && !/[\\\r\n\x00]/.test(candidate) && candidate.length <= 2048 && target.origin === origin) returnTo = candidate;
-      const login = new URL(loginUrl ?? "/auth/login", origin);
+      const login = new URL("/auth/login", origin);
       login.searchParams.set("return_to", returnTo);
       location.assign(login.href);
     } catch { fail("navigation_failed"); }

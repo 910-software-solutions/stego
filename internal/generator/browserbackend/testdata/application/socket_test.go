@@ -128,25 +128,6 @@ func TestApplicationSocketDenied(t *testing.T) {
 	})
 }
 
-func TestApplicationSocketOldSignIn(t *testing.T) {
-	t.Run("ST-SUP-RC02-OC62-T04 A socket that the application refuses for an old sign-in keeps the session", func(t *testing.T) {
-		f := applicationFixture(t)
-		c := applicationLogin(t, f)
-		b, server, _ := socketServer(t, f)
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		conn, response, err := websocket.Dial(ctx, server.URL+apiPrefix+"/socket?denied=old", &websocket.DialOptions{HTTPClient: server.Client(), HTTPHeader: http.Header{"Origin": {server.URL}, "Cookie": {c.String()}}})
-		if conn != nil {
-			conn.CloseNow()
-		}
-		require(t, err != nil && response != nil && response.StatusCode == 401, "the refused socket did not answer 401")
-		require(t, response.Header.Get("WWW-Authenticate") == `Bearer error="insufficient_user_authentication", max_age="900"`, "the refused socket lost its challenge")
-		require(t, len(response.Cookies()) == 0, "the refused socket changed the session cookie")
-		value, state, _, err := b.store.read(ctx, c.Value)
-		require(t, err == nil && state == "active" && value.Kind == "active", "the refused socket ended the session")
-	})
-}
-
 func TestApplicationSocketSessionEnd(t *testing.T) {
 	if os.Getenv("STEGO_TEST_POSTGRES_DSN") == "" && os.Getenv("STEGO_REQUIRE_POSTGRES") != "1" {
 		t.Skip("database fixture is not configured")

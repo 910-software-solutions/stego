@@ -7,7 +7,6 @@ error_type_base: https://errors.example.com/shop/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
   # Provision gives each first administrator that its body names the relation admin in the new tenant (ST-SUP-RC27-OC13).
   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +24,6 @@ const (
 	MaxDomainTitle = 100
 	// domainEndShown is how long an ended domain stays in the list.
 	domainEndShown = 30 * 24 * time.Hour
-	// SignInDigestSize is the size of the digest of a sign-in: one SHA-256.
-	SignInDigestSize = 32
 )
 
 // DomainTimes are the two times of the record of a domain, which the deployment may set.
@@ -248,50 +245,24 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	ORDER BY d.title COLLATE "C", d.tenant_id COLLATE "C" LIMIT {{max_domain_tenants}}
 $$;
 
-CREATE OR REPLACE FUNCTION {{schema}}.stego_join(p_tenant text, p_domain text, p_person text, p_sign_in bytea, p_declared text[], p_max_members integer, p_fresh double precision)
-RETURNS TABLE (o_outcome text, o_id uuid, o_role text)
+-- The live domain of the tenant that admits people now, with its role. The caller then calls stego_admit.
+CREATE OR REPLACE FUNCTION {{schema}}.stego_domain_opens(p_tenant text, p_domain text, p_declared text[], p_fresh double precision)
+RETURNS TABLE (o_id uuid, o_role text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-	v_id uuid;
-	v_role text;
-	v_member boolean;
 BEGIN
-	IF p_domain IS NULL OR p_person IS NULL OR p_sign_in IS NULL OR p_declared IS NULL OR p_max_members IS NULL OR p_max_members < 1 THEN
-		RAISE EXCEPTION 'stego_join: no domain, no person, no roles or no limit';
-	END IF;
 	IF {{schema}}.stego_lock_members(p_tenant) THEN
-		SELECT j.o_id, j.o_role, j.o_member INTO v_id, v_role, v_member
-			FROM {{schema}}.stego_joinable(p_domain, p_person, p_sign_in, p_declared, p_fresh) AS j WHERE j.o_tenant = p_tenant AND j.o_fresh;
+		RETURN QUERY SELECT d.domain_id, d.role FROM {{schema}}.stego_domains AS d WHERE d.tenant_id = p_tenant AND d.domain = p_domain AND d.ended_at IS NULL
+			AND d.proved_at IS NOT NULL AND NOT d.missing AND d.seen_at > pg_catalog.now() - pg_catalog.make_interval(secs => p_fresh)
+			AND d.role = ANY (p_declared) AND d.role <> {{admin_role}};
 	END IF;
-	IF v_id IS NULL THEN
-		RETURN QUERY SELECT 'closed'::text, NULL::uuid, NULL::text;
-		RETURN;
-	END IF;
-	IF v_member THEN
-		RETURN QUERY SELECT 'again'::text, v_id, v_role;
-		RETURN;
-	END IF;
-	IF (SELECT count(*) FROM {{schema}}.stego_members WHERE tenant_id = p_tenant) >= p_max_members THEN
-		RETURN QUERY SELECT 'tenant_full'::text, NULL::uuid, NULL::text;
-		RETURN;
-	END IF;
-	IF NOT {{schema}}.stego_member_room(p_person) THEN
-		RETURN QUERY SELECT 'member_limit'::text, NULL::uuid, NULL::text;
-		RETURN;
-	END IF;
-	INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
-	INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) VALUES (p_tenant, p_person, v_role);
-	INSERT INTO {{schema}}.stego_joins (tenant_id, person, domain_id, sign_in) VALUES (p_tenant, p_person, v_id, p_sign_in);
-	RETURN QUERY SELECT 'joined'::text, v_id, v_role;
 END
 $$;
-
 `
 
 // domainFunctions are the functions of domainsText that the runtime role calls, with their argument types.
 var domainFunctions = []string{"stego_domain_add(text, uuid, text, text, text, text, text, text)", "stego_domains_of(text)", "stego_domain_set(text, uuid, text, text)",
 	"stego_domain_end(text, uuid)", "stego_domain_checked(text, uuid, text, text, double precision)", "stego_domains_due(double precision, integer)",
-	"stego_joinable(text, text, bytea, text[], double precision)", "stego_join(text, text, text, bytea, text[], integer, double precision)"}
+	"stego_joinable(text, text, bytea, text[], double precision)", "stego_domain_opens(text, text, text[], double precision)"}
 
 // DomainsMigration gives the statements that create the domains of the tenants in schema, for the migration job, which runs
 // them as the owner role after MemberRolesMigration of the same adminRole.
@@ -307,8 +278,8 @@ func DomainsMigration(schema, runtimeRole, adminRole string) (string, error) {
 	if !roleName(adminRole) {
 		return "", fmt.Errorf("tenant: the admin role %q is no name of a relation", adminRole)
 	}
-	text := joinsText + domainsText
-	for _, function := range slices.Concat(joinFunctions, domainFunctions) {
+	text := domainsText
+	for _, function := range domainFunctions {
 		text += "REVOKE ALL ON FUNCTION {{schema}}." + function + " FROM PUBLIC;\nGRANT EXECUTE ON FUNCTION {{schema}}." + function + " TO {{runtime_role}};\n"
 	}
 	seconds := func(d time.Duration) string { return strconv.Itoa(int(d / time.Second)) }
@@ -319,7 +290,7 @@ func DomainsMigration(schema, runtimeRole, adminRole string) (string, error) {
 
 // DomainsReady is MembersReady for the domains of the tenants.
 func DomainsReady(ctx context.Context, db *sql.DB, schema string) (bool, error) {
-	return functionsReady(ctx, db, schema, slices.Concat(joinFunctions, domainFunctions))
+	return functionsReady(ctx, db, schema, domainFunctions)
 }
 
 // GoodDomainTitle tells whether title can be the title of a domain: at most MaxDomainTitle bytes, with no control or
@@ -564,8 +535,8 @@ func DueDomains(ctx context.Context, db *sql.DB, schema string, every time.Durat
 	return due, nil
 }
 
-// Joiner is the person who may join: the company domain that their verified sign-in proves, their subject type:id, and the
-// digest of the sign-in. The domain opens tenants to them and says nothing of who they are.
+// Joiner is the person who may join: the company domain that their verified sign-in proves, their subject type:id,
+// or "" for one with no account yet, and the digest of the sign-in. The domain opens tenants to them and says nothing of who they are.
 type Joiner struct {
 	Domain companydomain.Domain
 	Person string
@@ -589,7 +560,7 @@ func JoinableTenants(ctx context.Context, db *sql.DB, schema string, j Joiner, d
 	if err != nil {
 		return nil, err
 	}
-	if j.Domain.Ownable() != nil || j.Person == "" {
+	if j.Domain.Ownable() != nil {
 		return nil, nil
 	}
 	rows, err := db.QueryContext(ctx, "SELECT o_tenant, o_id::text, o_record, o_token, o_role, o_title, o_member, o_fresh, o_age FROM "+quotedSchema+".stego_joinable($1, $2, $3, $4, $5)",
@@ -614,39 +585,23 @@ func JoinableTenants(ctx context.Context, db *sql.DB, schema string, j Joiner, d
 	return open, nil
 }
 
-// Joined is what JoinTenant did: the domain and the role, and whether the person was a member already, so this call
-// changed nothing.
-type Joined struct {
-	DomainID, Role string
-	Again          bool
-}
-
-// JoinTenant makes j a member of t with the role of the domain, through q, the transaction of a hook of ChangeMembers
-// (ST-SUP-RP04-LC17). It reads the domain, its last sight and the block again under the locks. It gives ErrNotOpen,
-// ErrTenantFull for maxMembers or ErrMemberLimit, and has then changed nothing. It finds and links no other person.
-func JoinTenant(ctx context.Context, q Querier, schema string, t Tenant, j Joiner, declared []string, maxMembers int, sight time.Duration) (Joined, error) {
+// DomainOpens gives the ID and the role of the domain of t that is domain and that admits people now, through q, the
+// transaction of a hook of ChangeMembers, or ErrNotOpen (ST-SUP-RP04-LC17). It reads the domain and its last sight again
+// under the locks. The caller then calls Admit, which asks for the block and the limits.
+func DomainOpens(ctx context.Context, q Querier, schema string, t Tenant, domain companydomain.Domain, declared []string, sight time.Duration) (id, role string, err error) {
 	quotedSchema, err := memberSchema(schema, t)
 	if err != nil {
-		return Joined{}, err
+		return "", "", err
 	}
-	if j.Domain.Ownable() != nil || j.Person == "" {
-		return Joined{}, ErrNotOpen
+	if domain.Ownable() != nil {
+		return "", "", ErrNotOpen
 	}
-	var outcome string
-	var id, role sql.NullString
-	if err := q.QueryRowContext(ctx, "SELECT o_outcome, o_id::text, o_role FROM "+quotedSchema+".stego_join($1, $2, $3, $4, $5, $6, $7)",
-		t.id, j.Domain.String(), j.Person, j.SignIn[:], declared, maxMembers, sight.Seconds()).Scan(&outcome, &id, &role); err != nil {
-		return Joined{}, fmt.Errorf("tenant: join %s: %w", t.id, err)
+	err = q.QueryRowContext(ctx, "SELECT o_id::text, o_role FROM "+quotedSchema+".stego_domain_opens($1, $2, $3, $4)", t.id, domain.String(), declared, sight.Seconds()).Scan(&id, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotOpen
 	}
-	switch outcome {
-	case "joined", "again":
-		return Joined{DomainID: id.String, Role: role.String, Again: outcome == "again"}, nil
-	case "closed":
-		return Joined{}, ErrNotOpen
-	case "tenant_full":
-		return Joined{}, ErrTenantFull
-	case "member_limit":
-		return Joined{}, ErrMemberLimit
+	if err != nil {
+		return "", "", fmt.Errorf("tenant: read the domain of %s that admits a person: %w", t.id, err)
 	}
-	return Joined{}, fmt.Errorf("tenant: the join ended with the outcome %q", outcome)
+	return id, role, nil
 }

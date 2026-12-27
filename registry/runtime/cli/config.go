@@ -376,14 +376,7 @@ func readToken(name string) (string, error) {
 
 // readBody reads a request body file and tells whether it is private
 // (ownedPrivate).
-func readBody(ctx context.Context, name string) ([]byte, bool, error) {
-	if name == "-" {
-		data, private, err := readStandardInput(ctx, maxBodyFile+1)
-		if err != nil || len(data) > maxBodyFile {
-			return nil, false, errors.New("cannot read the request body from standard input")
-		}
-		return data, private, nil
-	}
+func readBody(name string) ([]byte, bool, error) {
 	// O_NOFOLLOW refuses a leaf symbolic link. readRegular refuses a FIFO and
 	// a device.
 	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
@@ -395,12 +388,9 @@ func readBody(ctx context.Context, name string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, errors.New("invalid CLI input file")
 	}
-	data, err := readRegular(file, maxBodyFile, false)
+	data, err := readRegular(file, 65536, false)
 	return data, ownedPrivate(info), err
 }
-
-// maxBodyFile is the most bytes of a --body FILE.
-const maxBodyFile = 65536
 
 // ownedPrivate tells whether a file is private: the effective user owns it, as ssh checks for its keys, and it permits
 // no group or other access. Another user who owns the file could change it, or its mode, between two runs. The token

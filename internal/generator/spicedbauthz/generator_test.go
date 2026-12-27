@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -58,6 +57,7 @@ definition project {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	relation creator: user
 	permission provision = operator
 	permission retire = operator
@@ -322,25 +322,23 @@ func TestOpenTenantOperation(t *testing.T) {
 }
 
 func TestMembershipOperations(t *testing.T) {
-	t.Run("ST-SUP-RC27-OC20-T03 The own tenants and the change of the administrators are operations of the table only with the source membership", func(t *testing.T) {
-		entries := func(membership bool) (all []map[string]string) {
-			ctx := documentContext(t)
-			ctx.BasePath, ctx.Tenancy.Membership = "/api/v1", membership
-			return operationEntries(t, emitted(t, generate(t, ctx), "authz.go"))
-		}
-		without, with := entries(false), entries(true)
-		want := []map[string]string{
+	t.Run("ST-SUP-RC27-OC20-T03 The own tenants and the change of the administrators are operations of the table of each service", func(t *testing.T) {
+		ctx := documentContext(t)
+		ctx.BasePath = "/api/v1"
+		all := operationEntries(t, emitted(t, generate(t, ctx), "authz.go"))
+		for _, want := range []map[string]string{
 			{"Operation": "set-admins", "ResourceType": "service", "Permission": "provision", "Route": "POST /api/v1/stego/tenants/{tenantId}/admins", "Tenant": "admins"},
 			{"Operation": "my-tenants", "ResourceType": "", "Permission": "", "Route": "GET /api/v1/stego/my-tenants", "Tenant": "mine"},
-		}
-		var added []map[string]string
-		for _, e := range with {
-			if !slices.ContainsFunc(without, func(o map[string]string) bool { return maps.Equal(o, e) }) {
-				added = append(added, e)
+		} {
+			held := 0
+			for _, e := range all {
+				if maps.Equal(e, want) {
+					held++
+				}
 			}
-		}
-		if len(with) != len(without)+2 || len(added) != 2 || !maps.Equal(added[0], want[0]) || !maps.Equal(added[1], want[1]) {
-			t.Errorf("the source membership adds the entries %v, want %v", added, want)
+			if held != 1 {
+				t.Errorf("the table holds the operation %v %d times, want once: %v", want, held, all)
+			}
 		}
 	})
 }
@@ -474,6 +472,7 @@ definition audit_event {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 	permission manage = operator

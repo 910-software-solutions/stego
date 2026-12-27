@@ -189,9 +189,6 @@ const (
 	LoadKeyDocument = "key_document"
 )
 
-// sourceDiscovery is the source of a key set whose source is an issuer.
-const sourceDiscovery = "discovery"
-
 // timed gives the duration since began to the Timed function of the source, when it has one.
 func (k KeySource) timed(load string, began time.Time) {
 	if k.Timed != nil {
@@ -317,7 +314,7 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 		s.source = "https"
 		if source.Issuer != "" {
 			// The discovery document names the key document once, at start (ST-SUP-RP13-LC21).
-			s.source = sourceDiscovery
+			s.source = "discovery"
 			began := time.Now()
 			if target, err = s.discover(ctx, client, source.Issuer); err != nil {
 				s.Stop()

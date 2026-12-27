@@ -2,7 +2,6 @@ package restapi
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -17,8 +16,9 @@ func TestTenantDocument(t *testing.T) {
 	document := func(t *testing.T, tenancy *gen.Tenancy) *openapi3.T {
 		t.Helper()
 		ctx := todoIdempotencyContext(types.OpCreate)
+		ctx = onRuntime(ctx)
 		ctx.Tenancy = tenancy
-		data, err := new(Generator).OpenAPIDocument(onRuntime(ctx))
+		data, err := new(Generator).OpenAPIDocument(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -32,14 +32,9 @@ func TestTenantDocument(t *testing.T) {
 		return doc
 	}
 	pooled := func(self *types.SelfService) *gen.Tenancy {
-		return &gen.Tenancy{Key: "tenant_id", Membership: true, Provisioning: &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "admin", SelfService: self}}
+		return &gen.Tenancy{Key: "tenant_id", Provisioning: &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "admin", SelfService: self}}
 	}
-	t.Run("ST-SUP-RC20-OC35-T05 In a service with memberships each operation requires Stego-Tenant and gives its two refusals, and the document of a service with a claim has none of it", func(t *testing.T) {
-		claim := pooled(&types.SelfService{Permission: "open_tenant"})
-		claim.Membership = false
-		if text, err := json.Marshal(document(t, claim)); err != nil || strings.Contains(string(text), "Stego-Tenant") || strings.Contains(string(text), "tenants") {
-			t.Errorf("the document of a service with a claim names the header or the own tenants (%v)", err)
-		}
+	t.Run("ST-SUP-RC20-OC35-T05 Each operation requires Stego-Tenant and gives its two refusals", func(t *testing.T) {
 		doc, operations := document(t, pooled(nil)), 0
 		for path, item := range doc.Paths.Map() {
 			for method, op := range item.Operations() {
@@ -63,7 +58,7 @@ func TestTenantDocument(t *testing.T) {
 			t.Errorf("%d operations were checked, want 7", operations)
 		}
 	})
-	t.Run("ST-SUP-RC20-OC35-T06 The document of a service with memberships gives the list of the own tenants, and the opening of one only with self-service, with no Stego-Tenant", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC35-T06 The document gives the list of the own tenants, and the opening of one only with self-service, with no Stego-Tenant", func(t *testing.T) {
 		const path = "/api/todo/v1/stego/my-tenants"
 		if item := document(t, pooled(nil)).Paths.Value(path); item == nil || item.Get == nil || item.Get.OperationID != "listMyTenants" || item.Post != nil {
 			t.Fatalf("with no self-service the document gives %+v, want the list alone", item)
@@ -71,6 +66,9 @@ func TestTenantDocument(t *testing.T) {
 		item := document(t, pooled(&types.SelfService{Permission: "open_tenant"})).Paths.Value(path)
 		if item == nil || item.Get == nil || item.Post == nil || item.Post.OperationID != "openMyTenant" {
 			t.Fatalf("with self-service the document gives %+v, want the list and the opening", item)
+		}
+		if account := item.Get.Responses.Value("200").Value.Content.Get("application/json").Schema.Value.Properties["account"]; account == nil || !account.Value.Nullable {
+			t.Errorf("the list describes the account of the caller as %+v, want a member that can be null", account)
 		}
 		for _, op := range item.Operations() {
 			for _, p := range op.Parameters {
@@ -85,11 +83,11 @@ func TestTenantDocument(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-SUP-RC20-OC35-T07 The CORS default lets a page of a listed origin name the tenant only in a service with memberships", func(t *testing.T) {
-		for membership, want := range map[bool]string{false: `allowedHeaders = "Content-Type,Authorization"`, true: `allowedHeaders = "Content-Type,Authorization,Stego-Tenant"`} {
-			file, err := generateCORS("internal/api", membership)
+	t.Run("ST-SUP-RC20-OC35-T07 The CORS default lets a page of a listed origin name the tenant, and not in a service with one tenant", func(t *testing.T) {
+		for pooled, want := range map[bool]string{false: `allowedHeaders = "Content-Type,Authorization"`, true: `allowedHeaders = "Content-Type,Authorization,Stego-Tenant"`} {
+			file, err := generateCORS("internal/api", pooled)
 			if err != nil || !strings.Contains(string(file.Bytes()), want) {
-				t.Errorf("with the membership %t the default is not %s (%v)", membership, want, err)
+				t.Errorf("with pooled tenancy %t the default is not %s (%v)", pooled, want, err)
 			}
 		}
 	})

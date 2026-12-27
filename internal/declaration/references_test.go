@@ -10,6 +10,14 @@ import (
 
 // referencesSchema is the schema of the reference test: an order refers to its customer and its product.
 const referencesSchema = `definition user {}
+definition service {
+	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+	permission open_tenant = opener
+}
 definition customer {
 	relation owner: user
 	permission place_order = owner
@@ -36,7 +44,6 @@ base_path: /api/shop/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -247,8 +254,7 @@ base_path: /api/tracker/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

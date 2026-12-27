@@ -20,8 +20,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// This file holds what the tenant provisioning does more in a service whose tenancy source is membership
-// (ST-DECL-INV120): the opening of a new tenant, the tenants of the caller, and the change of the administrators.
+// This file holds what the tenant provisioning does with the list of members (ST-SUP-RP04-LC12): the opening of a new tenant, the tenants of the caller, and the change of the administrators.
 
 // SetAdminsCommand is the action of the audit row of a change of the administrators of a tenant (ST-SUP-RC27-OC21).
 const SetAdminsCommand = "set-admins"
@@ -58,53 +57,17 @@ type adminHolders struct {
 	whole    bool
 }
 
-// bind binds the caller of a provisioning route: with no tenant in a service whose tenancy source is membership, also
-// when the request names one, and else with the tenant of the verified claim.
-func (s TenantSpec) bind(ctx context.Context) (Bound, error) {
-	if s.Members != nil {
-		return BindCaller(ctx, s.SubjectType)
-	}
-	return BindIdentity(ctx, s.SubjectType)
-}
-
-// logged gives the principal that the counted log line of a refused call names: the caller in a service whose tenancy
-// source is membership, and else none.
-func (s TenantSpec) logged(caller authz.Principal) authz.Principal {
-	if s.Members != nil {
-		return caller
-	}
-	return authz.Principal{}
-}
-
 // openingOf gives the limits and the key of the opening of req.
 func (s TenantSpec) openingOf(req Request) tenant.Opening {
 	return tenant.Opening{Schema: s.Schema, Key: sha256.Sum256([]byte(req.Key)), PerPerson: s.perPerson, PerWindow: s.perHour, LockTimeout: DefaultLockTimeout}
 }
 
-func (s TenantListSpec) bind(ctx context.Context) (Bound, error) {
-	if s.ServiceCursors != nil {
-		return BindCaller(ctx, s.SubjectType)
-	}
-	return BindIdentity(ctx, s.SubjectType)
-}
-
-func (s TenantListSpec) parse(q *query.Query, b Bound, text string) (query.Cursor, error) {
-	if s.ServiceCursors != nil {
-		return s.ServiceCursors.ParseServiceCursor(q, b.Principal, text)
-	}
-	return s.Cursors.ParseCursor(q, b.Tenant, b.Principal, text)
-}
-
-func (s TenantListSpec) text(q *query.Query, b Bound, c query.Cursor) (string, error) {
-	if s.ServiceCursors != nil {
-		return s.ServiceCursors.ServiceCursorText(q, b.Principal, c)
-	}
-	return s.Cursors.CursorText(q, b.Tenant, b.Principal, c)
-}
-
-// decideWithNoTenant is decideTenant for a caller who has no tenant: it opens no transaction, and reads no table of a
-// tenant (ST-SUP-RP06-LC17). The Decision of an opening is for the action open, so it can neither provision nor retire.
-func decideWithNoTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request) (tenant.Decision, error) {
+// decideTenant decides the declared permission of the request on the service-level resource <resource type>:<service
+// name>, which is of the whole service and not of a tenant, so its ID is not tenant-qualified (authz.ServiceResource,
+// ST-SUP-RP06-LC22). The caller has no tenant, so it opens no transaction and reads no table of a tenant. It gives the
+// decision that tenant.Requested takes, or ErrDenied (ST-SUP-RC27-OC09, ST-SUP-RP06-LC17). A grant on a resource of one
+// tenant, such as service:<tenant>/<service name>, decides nothing. The Decision of an opening is for the action open, so it can neither provision nor retire.
+func decideTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request) (tenant.Decision, error) {
 	resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
 	if err != nil {
 		return nil, internalf("the service-level resource was not built")
@@ -148,7 +111,7 @@ func personsOf(subjects []authz.Subject) []string {
 // opening wrote its one membership already (tenant.OpenTenant).
 func writeMembers(ctx context.Context, spec TenantSpec, q tenant.Querier, t tenant.Tenant, admins []authz.Subject) (removed []string, err error) {
 	switch {
-	case spec.Members == nil || spec.opening:
+	case spec.opening:
 		return nil, nil
 	case spec.Action == tenant.RetireAction:
 		return nil, tenant.EndMembers(ctx, q, spec.Schema, t)
@@ -206,9 +169,9 @@ func unrelateOthers(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.T
 	return nil
 }
 
-// openMembership decides the opening of a new tenant for the caller, whose ID is a new random UUID, and makes the tenant
+// openTenant decides the opening of a new tenant for the caller, whose ID is a new random UUID, and makes the tenant
 // with the caller as its one member and administrator (ST-SUP-RP04-LC13, ST-SUP-RC27-OC19).
-func openMembership(ctx context.Context, rt *Runtime, spec OpenSpec, req Request) (Result, tenantRevocation, error) {
+func openTenant(ctx context.Context, rt *Runtime, spec OpenSpec, req Request) (Result, tenantRevocation, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return Result{}, tenantRevocation{}, internalf("the ID of a new tenant was not made")
@@ -222,15 +185,7 @@ func openMembership(ctx context.Context, rt *Runtime, spec OpenSpec, req Request
 	if err != nil {
 		return Result{}, tenantRevocation{}, internalf("the decided tenant was not built")
 	}
-	// The read gives the person the tenant that an earlier release opened for them, when the service fills the list of
-	// members from its subject claim, so the opening counts it (ST-SUP-RP04-LC12).
-	if _, err := spec.Members.Of(ctx, req.Principal); err != nil {
-		if unavailableDB(err) {
-			return Result{}, tenantRevocation{}, unavailablef("the tenants of the person were not read")
-		}
-		return Result{}, tenantRevocation{}, internalf("the tenants of the person were not read")
-	}
-	return changeTenant(ctx, rt, spec.TenantSpec, req, target, []authz.Subject{req.Principal.Subject()})
+	return changeTenant(ctx, rt, spec.TenantSpec, req, target, nil)
 }
 
 // MyTenantsSpec is what the list of the caller's own tenants needs.
@@ -247,7 +202,8 @@ type myTenant struct {
 // ServeMyTenants gives the HTTP handler of GET <base path>/stego/my-tenants, which lists the active tenants that the
 // verified caller belongs to, at most tenant.MaxMemberships, in tenant ID order (ST-SUP-RC27-OC20). It takes no tenant,
 // no person and no cursor from the request, and it reads the list of members and not its cache, so a client that opened
-// a tenant or was added to one finds it at once.
+// a tenant or was added to one finds it at once. The member account is the ID of the caller's account, or null for a sign-in that
+// has none: that caller belongs to no tenant, and an application can ask whether they have an account with another sign-in.
 func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 	if rt == nil || spec.Members == nil || spec.SubjectType == "" {
 		return nil, errors.New("command: the list of the caller's tenants needs the command runtime, the list of members and the subject type")
@@ -264,7 +220,13 @@ func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
 		}
-		tenants, err := spec.Members.Of(r.Context(), b.Principal)
+		var tenants []tenant.Tenant
+		var own *string
+		if !b.NoAccount {
+			id := b.Principal.Subject().ID
+			own = &id
+			tenants, err = spec.Members.Of(r.Context(), b.Principal)
+		}
 		if err != nil {
 			o := tenantOutcome(internalf("the tenants of the person were not read"))
 			if unavailableDB(err) {
@@ -280,8 +242,9 @@ func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 			items[i] = myTenant{TenantID: t.ID()}
 		}
 		body, err := json.Marshal(struct {
-			Items []myTenant `json:"items"`
-		}{items})
+			Account *string    `json:"account"`
+			Items   []myTenant `json:"items"`
+		}{own, items})
 		if err != nil {
 			rt.writeProblem(w, http.StatusInternalServerError, "", ErrorCodeInternal)
 			return

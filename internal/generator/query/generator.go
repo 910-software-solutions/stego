@@ -154,7 +154,6 @@ type model struct {
 	queries        []*queryModel
 	decided        bool // a get query decides a permission that is not the read permission of its resource
 	basePath       string
-	membership     bool // the tenant of a request comes from the list of members (ST-DECL-INV120)
 }
 
 var (
@@ -189,7 +188,7 @@ func plan(ctx gen.Context) (*model, error) {
 		return nil, fmt.Errorf("query: a query handle gives its fill the query's typed probe, which the %s component emits; add it to the service", probeComponent)
 	}
 	m := &model{namespace: strings.TrimSuffix(ctx.OutputNamespace, "/"), pkg: path.Base(ctx.OutputNamespace),
-		basePath: strings.TrimSuffix(ctx.BasePath, "/"), membership: ctx.Tenancy != nil && ctx.Tenancy.Membership}
+		basePath: strings.TrimSuffix(ctx.BasePath, "/")}
 	m.contractImport = generatedImport(ctx, m.namespace)
 	m.probeImport = generatedImport(ctx, probes)
 	declared := map[string]types.Entity{}
