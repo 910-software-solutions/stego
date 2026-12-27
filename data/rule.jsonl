@@ -46,6 +46,7 @@
 {"id":"ST-DECL-INV110-RL","title":"declaration.validateFillModules","invariant_id":"ST-DECL-INV110","file":"internal/declaration/fill_modules.go"}
 {"id":"ST-DECL-INV111-RL","title":"declaration.validateKeyLength","invariant_id":"ST-DECL-INV111","file":"internal/declaration/key_length.go"}
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
+{"id":"ST-DECL-INV113-RL","title":"declaration.validateSelfService","invariant_id":"ST-DECL-INV113","file":"internal/declaration/self_service.go"}
 {"id":"ST-DECL-INV116-RL","title":"declaration.validateFileFields","invariant_id":"ST-DECL-INV116","file":"internal/declaration/file.go"}
 {"id":"ST-DECL-INV123-RL","title":"declaration.validateActivity","invariant_id":"ST-DECL-INV123","file":"internal/declaration/activity.go"}
 {"id":"ST-DECL-INV124-RL","title":"declaration.validateRateLimits","invariant_id":"ST-DECL-INV124","file":"internal/declaration/rate_limits.go"}
@@ -58,7 +59,6 @@
 {"id":"ST-DECL-INV16-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV16","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV17-RL","title":"gen.ValidateGoImportNamespace","invariant_id":"ST-DECL-INV17","file":"internal/gen/go_namespace.go"}
 {"id":"ST-DECL-INV18-RL","title":"declaration.validateDefaultsLeft","invariant_id":"ST-DECL-INV18","file":"internal/declaration/reach.go"}
-{"id":"ST-DECL-INV19-RL","title":"declaration.validateTenancyClaim","invariant_id":"ST-DECL-INV19","file":"internal/declaration/tenancy.go"}
 {"id":"ST-DECL-INV20-RL","title":"declaration.validateTenantlessPaths","invariant_id":"ST-DECL-INV20","file":"internal/declaration/tenancy.go"}
 {"id":"ST-DECL-INV21-RL","title":"declaration.validateAuditValues","invariant_id":"ST-DECL-INV21","file":"internal/declaration/audit.go"}
 {"id":"ST-DECL-INV22-RL","title":"declaration.validateSchemaNames","invariant_id":"ST-DECL-INV22","file":"internal/declaration/authz.go"}

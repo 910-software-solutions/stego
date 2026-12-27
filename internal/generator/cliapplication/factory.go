@@ -46,6 +46,9 @@ type factoryCommand struct {
 	// Sensitive tells that a success answer holds a secret, so the CLI writes it only to --output-file
 	// (ST-SUP-RC04-OC33).
 	Sensitive bool
+	// Tenant tells that the operation takes the header Stego-Tenant, so the CLI sends the tenant of --tenant or of the
+	// login (ST-SUP-RC04-OC41).
+	Tenant bool
 }
 
 // factoryField is one request member of a command, in the form of command.Field.
@@ -61,6 +64,8 @@ type factoryResource struct {
 	Kind, APIVersion, Path    string
 	CreateFields, PatchFields []factoryField
 	IdempotentWrites          bool
+	// Tenant states that the create takes the header Stego-Tenant (ST-SUP-RC04-OC41).
+	Tenant bool
 	// ConditionalPatch states that the patch operation takes the header If-Match (ST-SUP-RC04-OC38).
 	ConditionalPatch bool
 }
@@ -99,6 +104,7 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 			op := item.GetOperation(method)
 			c, ok := operationCommand(p, method, op)
 			c.IdempotentWrites = (method == "POST" || method == "PATCH") && keyed(item, op)
+			c.Tenant = headerParameter(item, op, "Stego-Tenant")
 			if ok && len(commands) < maxCommands {
 				commands = append(commands, c)
 			}
@@ -127,6 +133,9 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 		if c.Sensitive {
 			b.WriteString(" Sensitive: true,")
 		}
+		if c.Tenant {
+			b.WriteString(" Tenant: true,")
+		}
 		if len(c.PathParameters) > 0 {
 			b.WriteString(" PathParameters: []command.PathParameter{")
 			for _, p := range c.PathParameters {
@@ -149,6 +158,9 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 			fmt.Fprintf(&b, "\t\t\t{Kind: %q, APIVersion: %q, Path: %q, IdempotentWrites: %t,", r.Kind, r.APIVersion, r.Path, r.IdempotentWrites)
 			if r.ConditionalPatch {
 				b.WriteString(" ConditionalPatch: true,")
+			}
+			if r.Tenant {
+				b.WriteString(" Tenant: true,")
 			}
 			writeFields(&b, "CreateFields", r.CreateFields)
 			writeFields(&b, "PatchFields", r.PatchFields)
@@ -206,7 +218,8 @@ func operationCommand(p, method string, op *openapi3.Operation) (factoryCommand,
 	default:
 		return c, false
 	}
-	flags := map[string]bool{}
+	// --tenant gives the tenant of a request, so no member of the operation takes the flag.
+	flags := map[string]bool{"tenant": headerParameter(&openapi3.PathItem{}, op, "Stego-Tenant")}
 	for _, ref := range op.Parameters {
 		param := ref.Value
 		if param == nil {
@@ -442,6 +455,7 @@ func applyResource(doc *openapi3.T, p string, item *openapi3.PathItem, service s
 		}
 	}
 	r.IdempotentWrites = keyed(item, item.Post) && one != nil && one.Patch != nil && keyed(one, one.Patch)
+	r.Tenant = headerParameter(item, item.Post, "Stego-Tenant")
 	r.ConditionalPatch = one != nil && one.Patch != nil && headerParameter(one, one.Patch, "If-Match")
 	// The runtime needs the name among the fields of the create and of the patch, so a collection with no patch
 	// that takes the name is no apply resource: apply cannot change a resource that it finds.

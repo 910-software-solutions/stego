@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -382,6 +383,9 @@ type fixture struct {
 	revocationID string
 	// limitCode, when set, is the problem code of a 429 that the API answers with Retry-After: 7, as its rate limit does.
 	limitCode string
+	// requireTenant, when it is not empty, is the one tenant whose requests the status route of the API takes, as the tenant
+	// check of a service whose tenancy source is membership does on each route.
+	requireTenant string
 	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
 	// line, and not with a timeout of the package.
 	done chan struct{}
@@ -399,6 +403,7 @@ func setup(t *testing.T) *fixture {
 		status, limitCode := f.status, f.limitCode
 		slow, slowGot := f.slow, f.slowGot
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
+		requireTenant := f.requireTenant
 		f.mu.Unlock()
 		if limitCode != "" {
 			w.Header().Set("Content-Type", "application/problem+json")
@@ -415,6 +420,10 @@ func setup(t *testing.T) *fixture {
 			}
 		}
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
+			if requireTenant != "" && !slices.Equal(r.Header.Values("Stego-Tenant"), []string{requireTenant}) {
+				http.Error(w, "tenant.required", 400)
+				return
+			}
 			if revocationState == "" {
 				http.Error(w, "not found", 404)
 				return

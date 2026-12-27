@@ -21,7 +21,7 @@ const routeDeclaration = `kind: service
 name: documents
 archetype: rest-crud
 language: go
-tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 overrides:
@@ -55,6 +55,7 @@ definition document {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 ` + listTenants + `}
@@ -70,7 +71,13 @@ definition outbox_destination {
 // folder of the generated code.
 func routeService(t *testing.T, schema string) string {
 	t.Helper()
-	generatingProject(t, routeDeclaration)
+	return routeServiceOf(t, routeDeclaration, schema)
+}
+
+// routeServiceOf is routeService with the declaration given.
+func routeServiceOf(t *testing.T, declaration, schema string) string {
+	t.Helper()
+	generatingProject(t, declaration)
 	writeProjectFile(t, "authz/schema.zed", schema)
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOTOOLCHAIN", "local")
@@ -247,6 +254,17 @@ func TestEmittedRouterRoutes(t *testing.T) {
 		t.Run("list_tenants", func(t *testing.T) {
 			if routes := checkRouter(t, routeService(t, routeSchema("\tpermission list_tenants = operator\n"))); !slices.Contains(routes, tenants) {
 				t.Errorf("the table lacks %s with list_tenants in the schema: %q", tenants, routes)
+			}
+		})
+		t.Run("self-service", func(t *testing.T) {
+			const open = "POST /stego/my-tenants"
+			schema := routeSchema("\trelation opener: user:*\n\trelation admin: user\n\tpermission open_tenant = opener\n")
+			if routes := checkRouter(t, routeService(t, schema)); slices.Contains(routes, open) {
+				t.Errorf("the table holds %s with no self-service in the declaration", open)
+			}
+			declared := strings.Replace(routeDeclaration, "retire: retire, admin: admin}", "retire: retire, admin: admin, self_service: {permission: open_tenant}}", 1)
+			if routes := checkRouter(t, routeServiceOf(t, declared, schema)); !slices.Contains(routes, open) {
+				t.Errorf("the table lacks %s with self-service in the declaration: %q", open, routes)
 			}
 		})
 	})

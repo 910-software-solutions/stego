@@ -389,25 +389,47 @@ func (o Outcome) AnswerCode() string {
 type Bound struct {
 	Tenant    tenant.Tenant
 	Principal authz.Principal
+	// NoAccount is true for a caller whose sign-in has no account (BindCaller): the principal is then of nobody
+	// (authz.Newcomer), and only the opening of a first tenant may allow it.
+	NoAccount bool
 }
 
-// BindIdentity takes the tenant from the verified claim of ctx and maps the verified identity to its principal of
-// subjectType (ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A context with no verified identity, or one with no tenant
-// claim, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
+// BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
+// check of the service proved as a membership of that principal (tenant.OfRequest; ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A
+// context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
 func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return Bound{}, errors.New("command: no verified identity")
 	}
-	t, err := tenant.New(tenant.Claim(identity))
-	if err != nil {
-		return Bound{}, err
-	}
 	p, err := authz.Person(subjectType, identity)
 	if err != nil {
 		return Bound{}, err
 	}
+	t, err := tenant.OfRequest(ctx, p)
+	if err != nil {
+		return Bound{}, err
+	}
 	return Bound{Tenant: t, Principal: p}, nil
+}
+
+// BindCaller maps the verified identity of ctx to its principal of subjectType, and gives no tenant: for a route that
+// the tenant check lets through, whose caller may belong to no tenant, such as an operator, or a person who opens their first one (ST-SUP-RC27-OC11). A header that names a tenant changes
+// nothing there. A caller whose sign-in has no account yet is bound as nobody, with NoAccount. A context with no verified identity is not bound.
+func BindCaller(ctx context.Context, subjectType string) (Bound, error) {
+	identity, ok := authn.FromContext(ctx)
+	if !ok {
+		return Bound{}, errors.New("command: no verified identity")
+	}
+	p, err := authz.Person(subjectType, identity)
+	if errors.Is(err, authz.ErrNoAccount) {
+		p, err = authz.Newcomer(subjectType)
+		return Bound{Principal: p, NoAccount: true}, err
+	}
+	if err != nil {
+		return Bound{}, err
+	}
+	return Bound{Principal: p}, nil
 }
 
 // RecordFailure writes the outcome audit row of a request whose Run ended in an error, with the action, the resource
@@ -924,6 +946,8 @@ func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, pro
 		// The revocation that the command waits for was still pending: the client sends it again after a second
 		// (decision ST-SUP-Q238 (b)).
 		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeOpenBusy:
+		// The handler states when the hour has room again (ST-SUP-RC27-OC19).
 	case httpStatus == http.StatusServiceUnavailable:
 		// A 503 is a decision that the provider could not make now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", authz.RetryAfter())

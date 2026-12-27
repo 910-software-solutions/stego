@@ -180,10 +180,11 @@ func(b *Backend)applicationSession(w http.ResponseWriter,r *http.Request)(sessio
 }
 {{end}}// forwardedRequestHeaders is the allow list of the browser request headers that the API proxy sends to the API,
 // each at most one time; it sends no other browser header (ST-SUP-RC02-OC07). It holds the headers of content and
-// cache, and the request headers of the STEGO API contract: Idempotency-Key of a command (ST-SUP-RC32), and
-// Authz-Revocation-After and Prefer of a read after a write (ST-SUP-RP11-LC21). The proxy sends Prefer only as the
-// one preference wait=N that preferWait gives, and drops each other preference.
-var forwardedRequestHeaders=[...]string{"Accept","Content-Type","If-Match","If-None-Match","Idempotency-Key","Authz-Revocation-After","Prefer"}
+// cache, and the request headers of the STEGO API contract: Idempotency-Key of a command (ST-SUP-RC32),
+// Authz-Revocation-After and Prefer of a read after a write (ST-SUP-RP11-LC21), and Stego-Tenant, the selection of a
+// tenant that the API proves (ST-SUP-RC27-OC11). The proxy sends Prefer only as the one preference wait=N that
+// preferWait gives, and drops each other preference.
+var forwardedRequestHeaders=[...]string{"Accept","Content-Type","If-Match","If-None-Match","Idempotency-Key","Authz-Revocation-After","Prefer","Stego-Tenant"}
 // maxWait is the longest wait for a revocation, in seconds, that a read through the proxy asks for: one second less
 // than the request timeout of the proxy client, so the API answers before the proxy stops the request.
 const maxWait=int((client.RequestTimeout-time.Second)/time.Second)
@@ -226,8 +227,9 @@ func revocationID(value string)(string,bool){
 // revocationState reads the state of the revocation once, with no wait, from the status route of the API, as the
 // session: pending, complete or expired for its maker, and unknown for any other answer, such as the 404 of a
 // revocation that another user made (decision ST-SUP-Q206 (a)).
-func revocationState(ctx context.Context,api *client.Client,authorization,revocation string)string{
- status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"}},nil)
+// It names the tenant of the request, because the status route is behind the tenant check of the API too.
+func revocationState(ctx context.Context,api *client.Client,authorization,revocation string,tenant []string)string{
+ status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"},"Stego-Tenant":tenant},nil)
  if err!=nil||status.StatusCode!=200{return "unknown"}
  var body struct{ID string `json:"id"`;State string `json:"state"`}
  if json.Unmarshal(status.Body,&body)!=nil||body.ID!=revocation{return "unknown"}
@@ -297,7 +299,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *f
    if file!=nil{ended:=time.AfterFunc((time.Duration(maxWait)+1)*time.Second,give);defer ended.Stop()}
    {{else}}defer route.sessions.give(route.waits,id,revocation)
    {{end}}  default:
-   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation)
+   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation,headers["Stego-Tenant"])
    if state!="complete"&&state!="expired"{revocationPending(w,state);return}
    headers.Set("Prefer","wait=0")
   }

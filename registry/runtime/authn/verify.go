@@ -20,8 +20,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
 // The bounds of a token (ST-SUP-RP13-LC05, ST-SUP-RP13-LC06).
@@ -118,7 +116,6 @@ const (
 	errExpiry        = refusal("expiry")
 	errNotBefore     = refusal("not before")
 	errRoles         = refusal("role claim")
-	errTenant        = refusal("tenant claim")
 	errContext       = refusal("context")
 )
 
@@ -138,8 +135,6 @@ type Settings struct {
 	Skew time.Duration
 	// RoleClaim is the dotted path of the role claim, such as realm_access.roles. Empty: the identity has no roles.
 	RoleClaim string
-	// TenantClaim is the dotted path of the tenant claim. Empty: the identity has no tenant claim.
-	TenantClaim string
 	// AttributeClaims are the names of the top-level claims that the Identity carries as attributes, at most
 	// MaxAttributes (ST-SUP-RP13-LC18).
 	AttributeClaims []string
@@ -163,7 +158,20 @@ type Settings struct {
 	AcceptIDToken bool
 	// Keys is the key set that holds the verification keys.
 	Keys *KeySet
+	// Accounts gives the Identity of Middleware and Authenticate the account of its sign-in (ST-SUP-RP33-LC03). Nil: no
+	// Identity has an account, so the authorization runtime takes none of them as a person.
+	Accounts Accounts
 }
+
+// Accounts gives a verified identity the account of its sign-in, and the identity as it is when it has none. The account
+// runtime implements it.
+type Accounts interface {
+	With(ctx context.Context, identity Identity) (Identity, error)
+}
+
+// ErrAccounts is the error of Authenticate when the token is good and the account of its sign-in could not be read. It is
+// no refusal of the token: the caller may try again.
+var ErrAccounts = errors.New("authn: the account of the sign-in could not be read")
 
 // Verifier verifies JWT bearer tokens against one issuer, one audience and one key set. It is safe for concurrent
 // use (ST-SUP-RP13-LC15). A zero Verifier denies every token.
@@ -174,17 +182,20 @@ type Verifier struct {
 	subject    string
 	skew       time.Duration
 	rolePath   []string
-	tenantPath []string
 	attributes []string
 	header     string
 	bare       bool
 	idToken    bool
 	problem    string
+	base       string
 	code       string
 	keys       *KeySet
+	accounts   Accounts
 	now        func() time.Time
 	// refused holds back the lines of the refused tokens of Middleware and Authenticate, one limit for both.
 	refused refusalLog
+	// unread holds back the lines of the accounts that could not be read.
+	unread refusalLog
 }
 
 // New checks the settings and gives a verifier (ST-SUP-RP13-LC05). It refuses an issuer that is not an HTTPS URL, an
@@ -220,10 +231,6 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 		return nil, setting("the subject claim is not sub or oid")
 	}
 	rolePath, err := claimPath(s.RoleClaim)
-	if err != nil {
-		return nil, err
-	}
-	tenantPath, err := claimPath(s.TenantClaim)
 	if err != nil {
 		return nil, err
 	}
@@ -267,8 +274,8 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 		return nil, setting("the key set is missing")
 	}
 	return &Verifier{issuer: s.Issuer, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
-		rolePath: rolePath, tenantPath: tenantPath, attributes: slices.Clone(s.AttributeClaims), header: header,
-		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, now: now}, nil
+		rolePath: rolePath, attributes: slices.Clone(s.AttributeClaims), header: header,
+		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, accounts: s.Accounts, base: s.ProblemType, now: now}, nil
 }
 
 // problemPrefix reports whether the prefix is 1 to 32 upper-case letters and digits (ST-SUP-RC20-OC03).
@@ -361,10 +368,6 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	tenant, hasTenant, err := readTenant(claims, v.tenantPath)
-	if err != nil {
-		return Identity{}, err
-	}
 	p, err := readProfile(claims, v.attributes)
 	if err != nil {
 		return Identity{}, err
@@ -372,7 +375,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
-	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, subject: subject, roles: roles,
+	return Identity{issuer: issuer, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
 		familyName: p.familyName, expires: expires}, nil
 }
@@ -522,7 +525,7 @@ func (v *Verifier) registered(claims map[string]json.RawMessage) (string, string
 		return "", "", time.Time{}, errAudience
 	}
 	subject, ok := stringMember(claims, v.subject)
-	if !ok || subject == "" || len(subject) > maxClaimBytes || !clean(subject) {
+	if !ok || !ValidSubject(subject) {
 		return "", "", time.Time{}, errSubject
 	}
 	now := v.now()

@@ -22,7 +22,7 @@ func TestSystemPrincipalStandard(t *testing.T) {
 	t.Run("ST-STD-TXN-R09-T01 A worker decides as its own service account, which holds only the relations its tenant was given, and is refused without them", func(t *testing.T) {
 		// The schema grants relations to the service account: a Provision of a tenant stages the worker's own tuple.
 		f := newProvisioningFixture(t, nil, TenantSpec{Workers: []string{"sync-partner-orders"}})
-		if status, body := f.send("/stego/tenants", "k-r09", `{"tenant_id":"org-r09"}`); status != http.StatusCreated {
+		if status, body := f.send("/stego/tenants", "k-r09", `{"tenant_id":"org-r09","admins":[{"subject":"ann"}]}`); status != http.StatusCreated {
 			t.Fatalf("the Provision answered %d %s", status, body)
 		}
 		tenantResource, err := authz.TenantResource(mustTenant(t, "org-r09"))

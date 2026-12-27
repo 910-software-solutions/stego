@@ -180,7 +180,7 @@ func wantSealedOnly(t *testing.T, rt *Runtime, q *Query, tn, subject, text strin
 		t.Fatalf("the cursor %q has %d bytes, want version %d and %d bytes", text, len(raw), cursorVersion, size)
 	}
 	nonce := raw[1 : 1+nonceSize]
-	want := rt.cursorAEAD.Seal(nil, nonce, position, rt.cursorData(q, mustTenant(t, tn), mustPrincipal(t, subject)))
+	want := rt.cursorAEAD.Seal(nil, nonce, position, rt.cursorData(q, tn, mustPrincipal(t, subject)))
 	if !bytes.Equal(raw[1+nonceSize:], want) {
 		t.Fatalf("the cursor %q is not the seal of its position %q", text, position)
 	}

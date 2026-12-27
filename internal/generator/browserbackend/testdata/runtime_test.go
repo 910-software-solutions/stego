@@ -44,6 +44,8 @@ func TestLoginProxyRestartLogout(t *testing.T) {
 		allowed := map[string]string{
 			"Accept": "application/json", "Content-Type": "application/json", "If-Match": `"record-version"`, "If-None-Match": `"other-version"`,
 			"Idempotency-Key": "place-order-1", "Authz-Revocation-After": "/authz/revocations/0b8a9f1e-3c55-4c1e-9d55-6c3a0f6f7a10", "Prefer": "wait=4",
+			// The API proves the tenant that the browser selects.
+			"Stego-Tenant": "t1",
 		}
 		for name, value := range allowed {
 			headers.Set(name, value)
@@ -73,6 +75,10 @@ func TestLoginProxyRestartLogout(t *testing.T) {
 		twice := mutationHeaders(csrf)
 		twice["Idempotency-Key"] = []string{"one", "two"}
 		require(t, send(f.backend, "POST", apiPrefix+"/records", `{"name":"one"}`, []*http.Cookie{active}, twice).Code == 400, "an allowed header given two times was forwarded")
+		twice = mutationHeaders(csrf)
+		twice["Stego-Tenant"] = []string{"t1", "t2"}
+		require(t, send(f.backend, "POST", apiPrefix+"/records", `{"name":"one"}`, []*http.Cookie{active}, twice).Code == 400, "two tenants were forwarded")
+		t.Run("ST-SUP-RC02-OC07-T07 The backend sends the one tenant that the browser gives, and refuses two", func(*testing.T) {})
 		f.backend.Close()
 		f.backend = f.start(t)
 		w = send(f.backend, "GET", apiPrefix+"/records/record-1", "", []*http.Cookie{active}, nil)

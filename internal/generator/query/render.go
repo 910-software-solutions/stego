@@ -902,12 +902,12 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		t, err := tenant.New(tenant.Claim(id))
+		p, err := authz.Person(h.cfg.SubjectType, id)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, err := authz.Person(h.cfg.SubjectType, id)
+		t, err := tenant.OfRequest(r.Context(), p)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return

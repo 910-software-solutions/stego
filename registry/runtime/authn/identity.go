@@ -2,7 +2,9 @@ package authn
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -14,33 +16,31 @@ import (
 
 // The bounds of the mapped claims (ST-SUP-RP13-LC13, LC18).
 const (
+	// MaxSubjectBytes is the longest subject of a token.
+	MaxSubjectBytes = 1024
 	// MaxRoles is the most roles that the role claim may hold.
 	MaxRoles = 128
 	// MaxRoleBytes is the longest role.
 	MaxRoleBytes = 256
-	// MaxTenantBytes is the longest tenant claim.
-	MaxTenantBytes = 255
 	// MaxProfileBytes is the longest profile claim or attribute.
 	MaxProfileBytes = 256
 	// MaxAttributes is the most attribute claims that the settings may name.
 	MaxAttributes = 32
 
-	maxClaimBytes   = 1024
 	maxPathBytes    = 128
 	maxPathSegments = 8
 	maxKeyIDBytes   = 255
 )
 
-// mark is the seal mark of the module, embedded by an alias so that Identity has no exported field. It holds the
-// verified tenant claim (ST-SUP-RP04-LC01).
-type mark = seal.IdentityMark
-
-// Identity is a verified identity. Only Verify makes one that holds a claim. Its tenant claim lives in the seal mark
-// of the runtime module, made by the mark's internal constructor, so tenant.Claim reads it through seal.TenantOf: a
-// type outside the runtime module that embeds an Identity and declares TenantClaim again cannot change the tenant
-// (ST-SUP-RP13-LC01). It has no setter. The zero Identity holds no claim and no tenant.
+// Identity is a verified identity. Only Verify makes one that holds a claim: it has no exported field and no setter
+// (ST-SUP-RP13-LC01). It says who the caller is, and holds no tenant: the request names its tenant, and the list of
+// members proves it (ST-SUP-RP04-LC12). The zero Identity holds no claim.
+//
+// The issuer and the subject are the sign-in of the caller. The caller is the account of that sign-in, which Account
+// gives (ST-SUP-RP33-LC03).
 type Identity struct {
-	mark
+	account    string
+	signIn     string
 	issuer     string
 	subject    string
 	roles      []string
@@ -58,6 +58,36 @@ type Principal struct {
 	Subject string
 }
 
+// Account is the ID of the account of the sign-in, and false for a sign-in that has none.
+func (id Identity) Account() (string, bool) { return id.account, id.account != "" }
+
+// SignIn is the permanent ID of the sign-in in the list of accounts, and false for a sign-in that has no account. An
+// account may have more than one sign-in. It tells which one this request came in by, for a rule that lets only some of
+// them in.
+func (id Identity) SignIn() (string, bool) { return id.signIn, id.signIn != "" }
+
+// WithAccount gives id with the account of its sign-in, for the account runtime only: no other package can make an
+// Account that is not zero. It refuses the account of another sign-in.
+func (id Identity) WithAccount(account seal.Account) (Identity, error) {
+	of, signIn, ok := account.Of(id.issuer, id.subject)
+	if !ok || !ValidAccount(of) {
+		return Identity{}, errors.New("authn: the account is not one of the sign-in of the identity")
+	}
+	id.account, id.signIn = of, signIn
+	return id, nil
+}
+
+// accountForm is the one form of an account ID: a UUID as PostgreSQL gives it.
+var accountForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidAccount reports whether text has the form of an account ID. It does not tell whether the account exists.
+func ValidAccount(text string) bool { return accountForm.MatchString(text) }
+
+// ValidSubject reports whether a verified token can hold subject: 1 to MaxSubjectBytes bytes of clean text.
+func ValidSubject(subject string) bool {
+	return subject != "" && len(subject) <= MaxSubjectBytes && clean(subject)
+}
+
 // Issuer is the verified issuer.
 func (id Identity) Issuer() string { return id.issuer }
 
@@ -69,10 +99,6 @@ func (id Identity) Principal() Principal { return Principal{Issuer: id.issuer, S
 
 // Roles is a copy of the roles of the configured role claim; nil when the claim is absent.
 func (id Identity) Roles() []string { return slices.Clone(id.roles) }
-
-// TenantClaim is the tenant of the configured tenant claim, read from the seal mark, and false when the verifier has
-// no tenant claim path.
-func (id Identity) TenantClaim() (string, bool) { return seal.TenantOf(id) }
 
 // Attributes is a copy of the configured attribute claims that the token holds.
 func (id Identity) Attributes() map[string]string { return maps.Clone(id.attributes) }
@@ -162,23 +188,6 @@ func readRoles(claims map[string]json.RawMessage, path []string) ([]string, erro
 		roles = append(roles, role)
 	}
 	return roles, nil
-}
-
-// readTenant reads the tenant only at the configured path, with no fallback: the claim must be one clean string of
-// 1 to MaxTenantBytes bytes. With no path, the identity has no tenant claim.
-func readTenant(claims map[string]json.RawMessage, path []string) (string, bool, error) {
-	if len(path) == 0 {
-		return "", false, nil
-	}
-	raw, ok := at(claims, path)
-	if !ok || len(raw) == 0 || raw[0] != '"' {
-		return "", false, errTenant
-	}
-	var tenant string
-	if json.Unmarshal(raw, &tenant) != nil || tenant == "" || len(tenant) > MaxTenantBytes || !clean(tenant) {
-		return "", false, errTenant
-	}
-	return tenant, true, nil
 }
 
 // profile is the profile claims of an Identity (ST-SUP-RP13-LC18).

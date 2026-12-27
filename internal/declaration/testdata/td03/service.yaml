@@ -6,8 +6,7 @@ base_path: /api/todo/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 experimental_acceptances:
   - {component: spicedb-authz, accepted_until: 2027-04-30, reason: the authorization tests take the alpha component}
   - {component: tenancy, accepted_until: 2027-04-30, reason: authorization needs pooled tenancy}

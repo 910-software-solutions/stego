@@ -108,25 +108,43 @@ func (d *door) caller(ctx context.Context, p passage) *refusal {
 	return d.take(ctx, p, probe.LimitCaller, d.callers, principal.Issuer+"\x00"+principal.Subject, r, false)
 }
 
-// tenant takes one token of the tenant of the request, which the tenant check proved, or, for a service with no tenant
-// list, which the verified claim names. A request with no valid tenant takes none, because each handler refuses it.
+// provenTenant gives the ID of the tenant whose membership the tenant check proved for the verified person of ctx, or ""
+// for a request with none, such as one before that check: a header alone names no tenant.
+func provenTenant(ctx context.Context, subjectType string) string {
+	identity, ok := authn.FromContext(ctx)
+	if !ok {
+		return ""
+	}
+	person, err := authz.Person(subjectType, identity)
+	if err != nil {
+		return ""
+	}
+	t, err := tenant.OfRequest(ctx, person)
+	if err != nil {
+		return ""
+	}
+	return t.ID()
+}
+
+// tenant takes one token of the tenant of the request, which the tenant check proved. A request with no proven tenant
+// takes none, because each handler refuses it.
 func (d *door) tenant(ctx context.Context, p passage) *refusal {
 	route := d.limits.routes[p.route]
 	if d.limits.mode == LimitNone || p.callerOnly || route != nil && route.unlimited {
 		return nil
 	}
-	t, err := tenant.New(tenant.Claim(p.identity))
-	if err != nil {
+	t := provenTenant(ctx, d.subjectType)
+	if t == "" {
 		return nil
 	}
 	if route != nil && !route.tenant.IsZero() {
-		return d.take(ctx, p, probe.LimitTenant, d.routeTenants, route.name+"\x00"+t.ID(), route.tenant, false)
+		return d.take(ctx, p, probe.LimitTenant, d.routeTenants, route.name+"\x00"+t, route.tenant, false)
 	}
-	r, own := d.limits.tenants[t.ID()]
+	r, own := d.limits.tenants[t]
 	if !own {
 		r = d.limits.tenant
 	}
-	return d.take(ctx, p, probe.LimitTenant, d.tenants, t.ID(), r, false)
+	return d.take(ctx, p, probe.LimitTenant, d.tenants, t, r, false)
 }
 
 // take takes one token of the bucket of key, and counts and reports a request that gets none.
@@ -148,9 +166,8 @@ func (d *door) take(ctx context.Context, p passage, which string, table *limit.R
 	if over.Route == "" {
 		over.Route = probe.NoRoute
 	}
-	if t, err := tenant.New(tenant.Claim(p.identity)); err == nil {
-		over.Tenant = t.ID()
-	}
+	// The limit of a caller stands before the tenant check, so its report names no tenant.
+	over.Tenant = provenTenant(ctx, d.subjectType)
 	if principal, err := authz.Person(d.subjectType, p.identity); err == nil {
 		over.Principal = principal.Subject().String()
 	}

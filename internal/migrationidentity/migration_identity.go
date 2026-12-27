@@ -266,11 +266,16 @@ var partsClassifiedFor = map[string]string{
 // until it is classified.
 var partsNotRead = []string{
 	"Service", "DeclarationVersion", "Instance", "SchemaSteps", "Migrations", "EarlierMigrations",
-	"SubjectType", "TenantClaim", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
+	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
 	"Limits", "SingleTenant",
 }
+
+// partsReadForGrants are the fields of partsNotRead that the job reads after all when the wiring calls
+// service.ReadProvisioningGrants: the resource, the relations and the subject type of the operators and the openers
+// that the deployment names (ST-SUP-RP14-LC15). They are then part of the identity.
+var partsReadForGrants = []string{"Service", "SubjectType", "Provisioning"}
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
@@ -339,6 +344,9 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 	}
 	if wiring.decls["Migrate"] == nil {
 		return MigrationIdentity{}, fmt.Errorf("the runtime wiring %s has no func Migrate, so it has no migration job", identityWiring)
+	}
+	if wiring.selects("ReadProvisioningGrants") {
+		b.readsToo = append(b.readsToo, partsReadForGrants...)
 	}
 	for _, pkg := range []*goPackage{mainPkg, wiring} {
 		if err := pkg.refuseHidden(); err != nil {
@@ -539,6 +547,9 @@ type identityBuilder struct {
 	modFile *modfile.File
 	// classified holds when the runtime library is one whose Parts fields partsNotRead was checked against.
 	classified bool
+	// readsToo are the fields of partsNotRead that the job of this wiring reads: partsReadForGrants when it calls
+	// service.ReadProvisioningGrants.
+	readsToo []string
 }
 
 // goPackage is one generated package, parsed with no comment: its top-level declarations by name, and the file of
@@ -569,6 +580,22 @@ type declaration struct {
 	tok     token.Token
 	imports map[string]string
 	name    string
+}
+
+// selects tells whether a declaration of the package names name by a selector, such as service.ReadProvisioningGrants.
+func (p *goPackage) selects(name string) bool {
+	found := false
+	for _, specs := range p.decls {
+		for _, d := range specs {
+			ast.Inspect(d.node, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
+					found = true
+				}
+				return !found
+			})
+		}
+	}
+	return found
 }
 
 // parse parses the Go files of the folder dir of the project (no test file).
@@ -1087,6 +1114,9 @@ func (b *identityBuilder) filterParts(node ast.Node, imports map[string]string) 
 		switch sel.Sel.Name {
 		case "Parts":
 			drop = partsNotRead
+			if len(b.readsToo) > 0 {
+				drop = slices.DeleteFunc(slices.Clone(drop), func(field string) bool { return slices.Contains(b.readsToo, field) })
+			}
 		case "WorkerParts":
 			drop = workerPartsNotRead
 		default:

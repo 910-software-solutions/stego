@@ -37,7 +37,7 @@ func TestGenerator(t *testing.T) {
 			t.Fatal(err)
 		}
 		if auth.Issuer != "https://sso.example.com/realms/shop" || auth.Audience != "orders-api" || strings.Join(auth.Algorithms, ",") != "RS256,ES256" ||
-			auth.SubjectClaim != "sub" || auth.TenantClaim != "" {
+			auth.SubjectClaim != "sub" {
 			t.Fatalf("the settings are %+v", auth)
 		}
 		if auth, err := g.RuntimeAuth(context(with("algorithms", nil))); err != nil || strings.Join(auth.Algorithms, ",") != "RS256" {

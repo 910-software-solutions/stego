@@ -1,38 +1,38 @@
-{"domain_event_id":"ST-ASR-EV01","position":1,"name":"Commit","meaning":"The commit.","type_value_object_id":"ST-VO43","required":true}
-{"domain_event_id":"ST-ASR-EV01","position":2,"name":"Attestation","meaning":"Where it is kept.","type_value_object_id":"ST-VO56","required":true}
-{"domain_event_id":"ST-ASR-EV01","position":3,"name":"Passed","meaning":"Whether every automated test passed.","type":"yes/no","required":true,"example":"yes"}
-{"domain_event_id":"ST-ASR-EV02","position":1,"name":"Commit","meaning":"The change's commit.","type_value_object_id":"ST-VO43","required":true}
-{"domain_event_id":"ST-ASR-EV02","position":2,"name":"Passed","meaning":"The decision.","type":"yes/no","required":true,"example":"no"}
-{"domain_event_id":"ST-ASR-EV03","position":1,"name":"Commit","meaning":"The release commit.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-DIS-EV08","position":1,"name":"Commit","meaning":"The full commit the release is built from and tagged at.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-ASR-EV03","position":3,"name":"Attestation","meaning":"Where the decision is kept, when passed.","type_value_object_id":"ST-VO56","required":false}
+{"domain_event_id":"ST-ASR-EV03","position":2,"name":"Passed","meaning":"The decision.","type":"yes/no","required":true,"example":"yes"}
+{"domain_event_id":"ST-DIS-EV08","position":1,"name":"Commit","meaning":"The full commit the release is built from and tagged at.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-ASR-EV03","position":2,"name":"Passed","meaning":"The decision.","type":"yes/no","required":true,"example":"yes"}
+{"domain_event_id":"ST-DIS-EV08","position":1,"name":"Commit","meaning":"The full commit the release is built from and tagged at.","type_value_object_id":"ST-VO43","required":true}
 {"domain_event_id":"ST-ASR-EV03","position":2,"name":"Passed","meaning":"The decision.","type":"yes/no","required":true,"example":"yes"}
 {"domain_event_id":"ST-ASR-EV03","position":3,"name":"Attestation","meaning":"Where the decision is kept, when passed.","type_value_object_id":"ST-VO56","required":false}
 {"domain_event_id":"ST-BLD-EV01","position":1,"name":"Module file digest","meaning":"go.mod's new digest.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-BLD-EV01","position":2,"name":"Sum file digest","meaning":"go.sum's new digest.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-BLD-EV02","position":1,"name":"Source revision","meaning":"The commit it serves.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-DIS-EV07","position":1,"name":"Source revision","meaning":"The commit of the installed release.","type_value_object_id":"ST-VO43","required":true}
 {"domain_event_id":"ST-BLD-EV02","position":2,"name":"Inventory digest","meaning":"The cache record's digest.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-BLD-EV03","position":1,"name":"Source revision","meaning":"The commit built.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-DIS-EV07","position":1,"name":"Source revision","meaning":"The commit of the installed release.","type_value_object_id":"ST-VO43","required":true}
 {"domain_event_id":"ST-BLD-EV03","position":2,"name":"Record digest","meaning":"The build record's digest.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-BLD-EV03","position":3,"name":"Executable digest","meaning":"The executable's digest.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-BLD-EV04","position":1,"name":"Image digest","meaning":"The image's digest.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-BLD-EV04","position":2,"name":"Build record digest","meaning":"The build it came from.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-BLD-EV05","position":1,"name":"Image digest","meaning":"The signed image.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-BLD-EV05","position":2,"name":"Signer","meaning":"Who signed.","type_value_object_id":"ST-VO50","required":true}
-{"domain_event_id":"ST-BLD-EV06","position":1,"name":"Image digest","meaning":"The published image.","type_value_object_id":"ST-VO41","required":true}
+{"domain_event_id":"ST-DLV-EV05","position":1,"name":"Image digest","meaning":"The image.","type_value_object_id":"ST-VO41","required":true}
+{"domain_event_id":"ST-DLV-EV05","position":2,"name":"Build record digest","meaning":"The build it matches.","type_value_object_id":"ST-VO41","required":true}
+{"domain_event_id":"ST-DLV-EV05","position":1,"name":"Image digest","meaning":"The image.","type_value_object_id":"ST-VO41","required":true}
+{"domain_event_id":"ST-EXT-EV03","position":2,"name":"Signer","meaning":"Who signed, as the SIGNERS file names them.","type":"text","required":true,"example":"jsell@example.com"}
+{"domain_event_id":"ST-DLV-EV05","position":1,"name":"Image digest","meaning":"The image.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-BLD-EV06","position":2,"name":"Repository","meaning":"Where it was published.","type":"text","required":true,"example":"quay.io/example/service"}
-{"domain_event_id":"ST-DIS-EV03","position":1,"name":"Component","meaning":"The component's name.","type":"text","required":true}
-{"domain_event_id":"ST-DIS-EV03","position":2,"name":"Digest","meaning":"The superseded digest.","type_value_object_id":"ST-VO41","required":true}
+{"domain_event_id":"ST-DIS-EV04","position":1,"name":"Component","meaning":"The component's name.","type":"text","required":true}
+{"domain_event_id":"ST-DIS-EV04","position":2,"name":"Digest","meaning":"The withdrawn digest.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-DIS-EV03","position":3,"name":"Successor digest","meaning":"The digest that replaces it.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-DIS-EV03","position":4,"name":"Fails after","meaning":"The date after which a pin to the superseded digest fails.","type":"date","required":true}
+{"domain_event_id":"ST-DIS-EV04","position":3,"name":"Fails after","meaning":"The date after which a pin to the withdrawn digest fails.","type":"date","required":true}
 {"domain_event_id":"ST-DIS-EV03","position":5,"name":"Needs declaration change","meaning":"Whether taking the successor needs a declaration change.","type":"yes/no","required":true}
 {"domain_event_id":"ST-DIS-EV03","position":6,"name":"Needs fill change","meaning":"Whether taking the successor needs a fill change.","type":"yes/no","required":true}
 {"domain_event_id":"ST-DIS-EV04","position":1,"name":"Component","meaning":"The component's name.","type":"text","required":true}
 {"domain_event_id":"ST-DIS-EV04","position":2,"name":"Digest","meaning":"The withdrawn digest.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-DIS-EV04","position":3,"name":"Fails after","meaning":"The date after which a pin to the withdrawn digest fails.","type":"date","required":true}
-{"domain_event_id":"ST-DIS-EV05","position":1,"name":"Source revision","meaning":"The qualified commit.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-DIS-EV07","position":1,"name":"Source revision","meaning":"The commit of the installed release.","type_value_object_id":"ST-VO43","required":true}
 {"domain_event_id":"ST-DIS-EV05","position":2,"name":"Checks run","meaning":"The CI run of the compiler checks.","type":"whole number","required":true}
 {"domain_event_id":"ST-DIS-EV05","position":3,"name":"Signed artifact run","meaning":"The CI run that built and signed the compiler.","type":"whole number","required":true}
-{"domain_event_id":"ST-DIS-EV06","position":1,"name":"Source revision","meaning":"The qualified commit.","type_value_object_id":"ST-VO43","required":true}
-{"domain_event_id":"ST-DIS-EV06","position":2,"name":"Release tag","meaning":"The tag of the published release.","type":"text","required":true}
+{"domain_event_id":"ST-DIS-EV07","position":1,"name":"Source revision","meaning":"The commit of the installed release.","type_value_object_id":"ST-VO43","required":true}
+{"domain_event_id":"ST-DIS-EV08","position":2,"name":"Release tag","meaning":"compiler-<full commit>.","type":"text","required":true,"example":"compiler-e691a9deff304a5158ede787fa5dd91504819c28"}
 {"domain_event_id":"ST-DIS-EV06","position":3,"name":"Compiler digest","meaning":"The digest of the published compiler binary.","type":"text","required":true}
 {"domain_event_id":"ST-DIS-EV07","position":1,"name":"Source revision","meaning":"The commit of the installed release.","type_value_object_id":"ST-VO43","required":true}
 {"domain_event_id":"ST-DIS-EV07","position":2,"name":"Result folder","meaning":"The folder that holds the installed compiler.","type":"text","required":true}
@@ -40,59 +40,59 @@
 {"domain_event_id":"ST-DIS-EV08","position":1,"name":"Commit","meaning":"The full commit the release is built from and tagged at.","type_value_object_id":"ST-VO43","required":true}
 {"domain_event_id":"ST-DIS-EV08","position":2,"name":"Release tag","meaning":"compiler-<full commit>.","type":"text","required":true,"example":"compiler-e691a9deff304a5158ede787fa5dd91504819c28"}
 {"domain_event_id":"ST-DIS-EV08","position":3,"name":"Asset digests","meaning":"The SHA-256 digest of each of the four assets as uploaded, by asset name.","type":"text","required":true}
-{"domain_event_id":"ST-DLV-EV01","position":1,"name":"Service name","meaning":"The service.","type":"text","required":true,"example":"orders"}
+{"domain_event_id":"ST-GEN-EV03","position":1,"name":"Service name","meaning":"The service the plan is for.","type":"text","required":true}
 {"domain_event_id":"ST-DLV-EV01","position":2,"name":"Requirements digest","meaning":"The digest of the new file.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-DLV-EV02","position":1,"name":"Provider","meaning":"The CI system.","type_value_object_id":"ST-VO51","required":true}
+{"domain_event_id":"ST-DLV-EV05","position":3,"name":"Provider","meaning":"Who built it.","type_value_object_id":"ST-VO51","required":true}
 {"domain_event_id":"ST-DLV-EV02","position":2,"name":"Pipeline","meaning":"The pinned pipeline.","type_value_object_id":"ST-VO52","required":true}
-{"domain_event_id":"ST-DLV-EV03","position":1,"name":"Service name","meaning":"The service.","type":"text","required":true,"example":"orders"}
-{"domain_event_id":"ST-DLV-EV04","position":1,"name":"Service name","meaning":"The service.","type":"text","required":true,"example":"orders"}
+{"domain_event_id":"ST-GEN-EV03","position":1,"name":"Service name","meaning":"The service the plan is for.","type":"text","required":true}
+{"domain_event_id":"ST-GEN-EV03","position":1,"name":"Service name","meaning":"The service the plan is for.","type":"text","required":true}
 {"domain_event_id":"ST-DLV-EV05","position":1,"name":"Image digest","meaning":"The image.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-DLV-EV05","position":2,"name":"Build record digest","meaning":"The build it matches.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-DLV-EV05","position":3,"name":"Provider","meaning":"Who built it.","type_value_object_id":"ST-VO51","required":true}
-{"domain_event_id":"ST-EXT-EV01","position":1,"name":"Fill name","meaning":"The new fill.","type":"text","required":true,"example":"admin-creation-policy"}
+{"domain_event_id":"ST-EXT-EV03","position":1,"name":"Fill name","meaning":"The fill that was signed.","type":"text","required":true,"example":"admin-creation-policy"}
 {"domain_event_id":"ST-EXT-EV01","position":2,"name":"Implements","meaning":"The slot it implements.","type_value_object_id":"ST-VO46","required":true}
-{"domain_event_id":"ST-EXT-EV02","position":1,"name":"Fill name","meaning":"The fill whose tests passed.","type":"text","required":true,"example":"admin-creation-policy"}
+{"domain_event_id":"ST-EXT-EV03","position":1,"name":"Fill name","meaning":"The fill that was signed.","type":"text","required":true,"example":"admin-creation-policy"}
 {"domain_event_id":"ST-EXT-EV02","position":2,"name":"Fill digest","meaning":"The fill's content digest.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-EXT-EV02","position":3,"name":"Contract digest","meaning":"The slot contract's digest.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-EXT-EV03","position":1,"name":"Fill name","meaning":"The fill that was signed.","type":"text","required":true,"example":"admin-creation-policy"}
 {"domain_event_id":"ST-EXT-EV03","position":2,"name":"Signer","meaning":"Who signed, as the SIGNERS file names them.","type":"text","required":true,"example":"jsell@example.com"}
 {"domain_event_id":"ST-EXT-EV03","position":3,"name":"Evidence digest","meaning":"The evidence the signature covers.","type_value_object_id":"ST-VO41","required":true}
-{"domain_event_id":"ST-GEN-EV01","position":1,"name":"Service name","meaning":"The service that was built.","type":"text","required":true}
+{"domain_event_id":"ST-GEN-EV03","position":1,"name":"Service name","meaning":"The service the plan is for.","type":"text","required":true}
 {"domain_event_id":"ST-GEN-EV01","position":2,"name":"Component pins","meaning":"Each component the build used, with its version and digest.","type":"text","required":true}
 {"domain_event_id":"ST-GEN-EV01","position":3,"name":"Registry content digest","meaning":"The registry content the build read.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-GEN-EV01","position":4,"name":"Compiler build","meaning":"The compiler that ran the apply.","type_value_object_id":"ST-VO42","required":true}
 {"domain_event_id":"ST-GEN-EV01","position":5,"name":"Changed files","meaning":"How many generated files the apply wrote or deleted.","type":"whole number","required":true}
-{"domain_event_id":"ST-GEN-EV02","position":1,"name":"Service name","meaning":"The service whose apply was recovered.","type":"text","required":true}
+{"domain_event_id":"ST-GEN-EV03","position":1,"name":"Service name","meaning":"The service the plan is for.","type":"text","required":true}
 {"domain_event_id":"ST-GEN-EV02","position":2,"name":"Output folder","meaning":"The output folder the apply wrote to.","type":"text","required":true}
 {"domain_event_id":"ST-GEN-EV03","position":1,"name":"Service name","meaning":"The service the plan is for.","type":"text","required":true}
 {"domain_event_id":"ST-GEN-EV03","position":2,"name":"Base record digest","meaning":"The digest of the record the plan starts from; apply carries out the plan only on that record. A plan for a service with no record leaves it out.","type_value_object_id":"ST-VO41","required":false}
 {"domain_event_id":"ST-GEN-EV03","position":3,"name":"Planned changes","meaning":"How many generated files the plan creates, updates or deletes.","type":"whole number","required":true}
-{"domain_event_id":"ST-SUP-EV01","position":1,"name":"Component name","meaning":"The component, by its name in the active registry.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV01","position":2,"name":"Version","meaning":"The version the component declares.","type":"text","required":true}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV07","position":2,"name":"Version","meaning":"The version the archetype declares.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV01","position":3,"name":"Namespace","meaning":"The output path the component writes into.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV02","position":1,"name":"Component name","meaning":"The component, by its name in the active registry.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV02","position":2,"name":"Version","meaning":"The version the component declares.","type":"text","required":true}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV07","position":2,"name":"Version","meaning":"The version the archetype declares.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV02","position":3,"name":"Previous version","meaning":"The version the new one supersedes.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV03","position":1,"name":"Content digest","meaning":"The digest of the composed content.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV03","position":2,"name":"References","meaning":"The reference of each source, in order.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV04","position":1,"name":"Component name","meaning":"The component, by its name in the active registry.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV04","position":2,"name":"Version","meaning":"The version the component declares.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV04","position":3,"name":"Stage","meaning":"The component's maturity stage after the change.","type_value_object_id":"ST-VO02","required":true}
-{"domain_event_id":"ST-SUP-EV04","position":4,"name":"Sunset","meaning":"The date the component stops working.","type":"date","required":true}
-{"domain_event_id":"ST-SUP-EV05","position":1,"name":"Component name","meaning":"The component, by its name in the active registry.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV05","position":2,"name":"Version","meaning":"The version the component declares.","type":"text","required":true}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV07","position":2,"name":"Version","meaning":"The version the archetype declares.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV05","position":3,"name":"Stage","meaning":"The component's maturity stage after the change.","type_value_object_id":"ST-VO02","required":true}
-{"domain_event_id":"ST-SUP-EV06","position":1,"name":"Component name","meaning":"The component, by its name in the active registry.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV06","position":2,"name":"Version","meaning":"The version the component declares.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV07","position":1,"name":"Archetype name","meaning":"The archetype.","type":"text","required":true}
+{"domain_event_id":"ST-SUP-EV04","position":4,"name":"Sunset","meaning":"The date the component stops working.","type":"date","required":true}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV07","position":2,"name":"Version","meaning":"The version the archetype declares.","type":"text","required":true}
+{"domain_event_id":"ST-SUP-EV05","position":3,"name":"Stage","meaning":"The component's maturity stage after the change.","type_value_object_id":"ST-VO02","required":true}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV07","position":2,"name":"Version","meaning":"The version the archetype declares.","type":"text","required":true}
+{"domain_event_id":"ST-SUP-EV08","position":1,"name":"Archetype name","meaning":"The archetype the mixin extends.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV07","position":2,"name":"Version","meaning":"The version the archetype declares.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV08","position":1,"name":"Archetype name","meaning":"The archetype the mixin extends.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV08","position":2,"name":"Mixin name","meaning":"The mixin.","type":"text","required":true}
 {"domain_event_id":"ST-SUP-EV09","position":1,"name":"Port name","meaning":"The port.","type_aggregate_id":"ST-SUP-A3","required":true}
 {"domain_event_id":"ST-SUP-EV10","position":1,"name":"Slot name","meaning":"The slot.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV10","position":2,"name":"Component name","meaning":"The component, by its name in the active registry.","type":"text","required":true}
-{"domain_event_id":"ST-SUP-EV11","position":1,"name":"Component name","meaning":"The component.","type":"text","required":true,"example":"rest-api"}
-{"domain_event_id":"ST-SUP-EV11","position":2,"name":"Component digest","meaning":"The digest the evidence covers.","type_value_object_id":"ST-VO41","required":true}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
+{"domain_event_id":"ST-SUP-EV12","position":2,"name":"Component digest","meaning":"Its digest, the same in both registries.","type_value_object_id":"ST-VO41","required":true}
 {"domain_event_id":"ST-SUP-EV11","position":3,"name":"Kind","meaning":"Which part of the bar.","type_value_object_id":"ST-VO47","required":true}
 {"domain_event_id":"ST-SUP-EV12","position":1,"name":"Component name","meaning":"The promoted component.","type":"text","required":true,"example":"rate-limiter"}
 {"domain_event_id":"ST-SUP-EV12","position":2,"name":"Component digest","meaning":"Its digest, the same in both registries.","type_value_object_id":"ST-VO41","required":true}

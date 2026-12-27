@@ -627,14 +627,13 @@ func TestBaseCompat(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-INV33-T A head that adds pooled tenancy to a base with no tenancy, which adds the tenant column to 001_initial, is refused", func(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A head that adds pooled tenancy to a base with one tenant, which adds the tenant column to 001_initial, is refused", func(t *testing.T) {
 		t.Parallel()
 		td01 := string(userManagementBase(t))
-		single := strings.Replace(td01, "tenancy:\n  kind: pooled\n  key: tenant_id\n  claim: tenant\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n", "", 1)
-		if single == td01 {
-			t.Fatal("the base still has its tenancy")
+		if strings.Contains(td01, "tenancy:") {
+			t.Fatal("the head states its tenancy; the default, pooled tenancy, is what the base with one tenant changes to")
 		}
-		base := []byte(single)
+		base := []byte(td01 + "tenancy: {kind: single, reason: one customer for each deployment}\n")
 		adapterOnly := completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(base)+"\n  components:\n    postgres-adapter: {version: 6.2.0}\n"))
 		for name, record := range map[string][]byte{"a record that names postgres-adapter and no tenancy": adapterOnly, "a record that names no component": recordFor(base)} {
 			check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: record}, parseHead(t, td01))
@@ -1479,6 +1478,17 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 			if faults := syncRuntimeFaults(c.state, c.base, c.head); len(faults) != 0 {
 				t.Errorf("%s: %+v, want no fault", name, faults)
 			}
+		}
+	})
+}
+
+func TestBaseOfAnEarlierRelease(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A base whose declaration holds a setting that this release has no more is compared with the head", func(t *testing.T) {
+		td01 := string(userManagementBase(t))
+		base := []byte(td01 + "tenancy: {kind: pooled, key: tenant_id, claim: org_id}\n")
+		check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)}, parseHead(t, td01))
+		if err != nil || check.HasFaults() {
+			t.Fatalf("the base of an earlier release gave %+v, %v, want no fault", check.Faults, err)
 		}
 	})
 }

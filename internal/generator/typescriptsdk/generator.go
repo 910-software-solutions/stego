@@ -81,6 +81,7 @@ var forwardedHeaders = map[string]string{
 	"If-None-Match":          "ifNoneMatch",
 	"Authz-Revocation-After": "authzRevocationAfter",
 	"Prefer":                 "prefer",
+	"Stego-Tenant":           "stegoTenant",
 }
 
 type operation struct {
@@ -247,10 +248,10 @@ func compile(ctx gen.Context) (compiled, error) {
 					var forwarded bool
 					header = http.CanonicalHeaderKey(p.Name)
 					if _, forwarded = forwardedHeaders[header]; !forwarded {
-						return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer)")
+						return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer, Stego-Tenant)")
 					}
 				} else if p.In != "path" && p.In != "query" {
-					return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer)")
+					return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer, Stego-Tenant)")
 				}
 				if p.AllowReserved || p.AllowEmptyValue || len(p.Content) > 0 || (p.Style != "" && p.Style != "simple" && (p.In == "path" || p.In == "header")) || (p.Style != "" && p.Style != "form" && p.In == "query") {
 					return c, fmt.Errorf("unsupported SDK parameter encoding")

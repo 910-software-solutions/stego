@@ -377,6 +377,10 @@ func (d *deriver) access() error {
 	if p := tenantProvisioning(svc); p != nil {
 		add("command:tenant-provision", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 		add("command:tenant-retire", p.ResourceType, p.Retire, "tenancy.provisioning.retire")
+		if p.SelfService != nil {
+			add("command:tenant-open", p.ResourceType, p.SelfService.Permission, "tenancy.provisioning.self_service.permission")
+		}
+		add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}
@@ -712,8 +716,9 @@ func (d *deriver) trust() {
 				scope.Contains = append(scope.Contains, e.ID)
 			}
 		}
-		if _, ok := settings["tenancy.claim"]; ok {
-			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.claim")
+		if tenantProvisioning(svc) != nil {
+			// A request crosses it only as a member of the tenant, whom these make (ST-SUP-RP04-LC12).
+			scope.CrossedBy = append(scope.CrossedBy, "command:tenant-provision", "command:tenant-admins")
 		}
 		m.Boundaries = append(m.Boundaries, scope)
 	}

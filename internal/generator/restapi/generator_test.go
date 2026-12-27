@@ -3926,7 +3926,7 @@ func TestGenerate_CORSMiddleware_Generated(t *testing.T) {
 				if !strings.Contains(content, `CORS_ALLOWED_HEADERS`) {
 					t.Error("cors.go missing CORS_ALLOWED_HEADERS env var")
 				}
-				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization"`) {
+				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,Stego-Tenant"`) {
 					t.Error("cors.go missing default headers")
 				}
 
