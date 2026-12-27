@@ -19,6 +19,12 @@ import (
 // cannot list the people of a service. Each function runs as the owner, with a fixed search_path. Row-level security with
 // no policy denies each row to every role but the owner, so a later grant by mistake shows nothing.
 //
+// stego_attach_sign_in and stego_detach_sign_in take the ID of the sign-in that the caller used, and check under the lock
+// of the account that it still opens the account: another replica may hold a sign-in that was taken off for MaxAge. Each
+// writes one row of stego_sign_in_changes with the change, so no code of the service changes a sign-in without a trace.
+// The locks come in one order: the sign-in, the accounts by ID, and the person of the list of members (tenant.Migration,
+// which makes stego_members in the same run of the job).
+//
 // stego_ensure_account reads before it locks, so a person who has an account waits for nobody. Each statement of READ
 // COMMITTED sees what committed before it, so the read after the lock finds the account that the holder before made.
 const migrationText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_accounts (
@@ -33,7 +39,17 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_sign_ins (
 	attached_at timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (issuer, subject)
 );
-{{row_security}}REVOKE ALL ON {{schema}}.stego_accounts, {{schema}}.stego_sign_ins FROM PUBLIC, {{runtime_role}};
+CREATE TABLE IF NOT EXISTS {{schema}}.stego_sign_in_changes (
+	change_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	changed_at timestamptz NOT NULL DEFAULT now(),
+	change text NOT NULL,
+	account_id uuid NOT NULL REFERENCES {{schema}}.stego_accounts (account_id),
+	sign_in_id uuid NOT NULL,
+	issuer text NOT NULL,
+	from_account uuid REFERENCES {{schema}}.stego_accounts (account_id),
+	by_sign_in uuid
+);
+{{row_security}}REVOKE ALL ON {{schema}}.stego_accounts, {{schema}}.stego_sign_ins, {{schema}}.stego_sign_in_changes FROM PUBLIC, {{runtime_role}};
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -66,6 +82,83 @@ BEGIN
 END
 $$;
 
+CREATE OR REPLACE FUNCTION {{schema}}.stego_sign_ins_of(p_account uuid) RETURNS TABLE (o_sign_in uuid, o_issuer text, o_attached_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+	SELECT s.sign_in_id, s.issuer, s.attached_at FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = p_account
+		ORDER BY s.attached_at, s.sign_in_id LIMIT {{max_sign_ins}}
+$$;
+
+CREATE OR REPLACE FUNCTION {{schema}}.stego_attach_sign_in(p_account uuid, p_via uuid, p_issuer text, p_subject text, p_type text, p_checked uuid)
+RETURNS TABLE (o_outcome text, o_sign_in uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	v_other uuid;
+	v_sign_in uuid;
+	v_person text;
+BEGIN
+	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+		'stego.sign-in:' || pg_catalog.octet_length(p_issuer) || ':' || p_issuer || p_subject, 0));
+	SELECT s.account_id INTO v_other FROM {{schema}}.stego_sign_ins AS s WHERE s.issuer = p_issuer AND s.subject = p_subject;
+	PERFORM 1 FROM {{schema}}.stego_accounts AS a WHERE a.account_id IN (p_account, v_other) ORDER BY a.account_id FOR UPDATE;
+	-- A detach may have ended while this one waited for the accounts.
+	SELECT s.account_id, s.sign_in_id INTO v_other, v_sign_in FROM {{schema}}.stego_sign_ins AS s WHERE s.issuer = p_issuer AND s.subject = p_subject;
+	IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_sign_ins AS s WHERE s.sign_in_id = p_via AND s.account_id = p_account) THEN
+		RETURN QUERY SELECT 'gone'::text, NULL::uuid;
+	ELSIF v_other = p_account THEN
+		RETURN QUERY SELECT 'again'::text, v_sign_in;
+	ELSIF (SELECT count(*) FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = p_account) >= {{max_sign_ins}} THEN
+		RETURN QUERY SELECT 'full'::text, NULL::uuid;
+	ELSIF v_other IS NULL THEN
+		INSERT INTO {{schema}}.stego_sign_ins (issuer, subject, account_id) VALUES (p_issuer, p_subject, p_account) RETURNING sign_in_id INTO v_sign_in;
+		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, by_sign_in) VALUES ('attached', p_account, v_sign_in, p_issuer, p_via);
+		RETURN QUERY SELECT 'attached'::text, v_sign_in;
+	ELSE
+		-- The lock of the person that stego_member_room takes, so no membership comes while the sign-in moves.
+		v_person := p_type || ':' || v_other;
+		PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.member:' || v_person, 0));
+		IF v_other IS DISTINCT FROM p_checked OR EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.person = v_person) THEN
+			RETURN QUERY SELECT 'taken'::text, NULL::uuid;
+			RETURN;
+		END IF;
+		UPDATE {{schema}}.stego_sign_ins AS s SET account_id = p_account, attached_at = pg_catalog.now() WHERE s.sign_in_id = v_sign_in;
+		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, from_account, by_sign_in)
+			VALUES ('moved', p_account, v_sign_in, p_issuer, v_other, p_via);
+		RETURN QUERY SELECT 'moved'::text, v_sign_in;
+	END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION {{schema}}.stego_detach_sign_in(p_account uuid, p_via uuid, p_sign_in uuid, p_trusted text[])
+RETURNS TABLE (o_outcome text, o_issuer text, o_subject text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	v_issuer text;
+	v_subject text;
+BEGIN
+	PERFORM 1 FROM {{schema}}.stego_accounts AS a WHERE a.account_id = p_account FOR UPDATE;
+	IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_sign_ins AS s WHERE s.sign_in_id = p_via AND s.account_id = p_account) THEN
+		RETURN QUERY SELECT 'gone'::text, NULL::text, NULL::text;
+		RETURN;
+	END IF;
+	SELECT s.issuer, s.subject INTO v_issuer, v_subject FROM {{schema}}.stego_sign_ins AS s WHERE s.sign_in_id = p_sign_in AND s.account_id = p_account;
+	IF NOT FOUND THEN
+		RETURN QUERY SELECT 'unknown'::text, NULL::text, NULL::text;
+	ELSIF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = p_account AND s.sign_in_id <> p_sign_in AND s.issuer = ANY (p_trusted)) THEN
+		RETURN QUERY SELECT 'last'::text, NULL::text, NULL::text;
+	ELSE
+		DELETE FROM {{schema}}.stego_sign_ins AS s WHERE s.sign_in_id = p_sign_in;
+		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, by_sign_in) VALUES ('detached', p_account, p_sign_in, v_issuer, p_via);
+		RETURN QUERY SELECT 'detached'::text, v_issuer, v_subject;
+	END IF;
+END
+$$;
+
+REVOKE ALL ON FUNCTION {{schema}}.stego_sign_ins_of(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION {{schema}}.stego_attach_sign_in(uuid, uuid, text, text, text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION {{schema}}.stego_detach_sign_in(uuid, uuid, uuid, text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {{schema}}.stego_sign_ins_of(uuid) TO {{runtime_role}};
+GRANT EXECUTE ON FUNCTION {{schema}}.stego_attach_sign_in(uuid, uuid, text, text, text, uuid) TO {{runtime_role}};
+GRANT EXECUTE ON FUNCTION {{schema}}.stego_detach_sign_in(uuid, uuid, uuid, text[]) TO {{runtime_role}};
 REVOKE ALL ON FUNCTION {{schema}}.stego_account_of(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION {{schema}}.stego_account_exists(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION {{schema}}.stego_ensure_account(text, text) FROM PUBLIC;
@@ -75,7 +168,8 @@ GRANT EXECUTE ON FUNCTION {{schema}}.stego_ensure_account(text, text) TO {{runti
 `
 
 // functions are the functions of migrationText that the runtime role calls, with their argument types.
-var functions = []string{"stego_account_of(text, text)", "stego_account_exists(uuid)", "stego_ensure_account(text, text)"}
+var functions = []string{"stego_account_of(text, text)", "stego_account_exists(uuid)", "stego_ensure_account(text, text)",
+	"stego_sign_ins_of(uuid)", "stego_attach_sign_in(uuid, uuid, text, text, text, uuid)", "stego_detach_sign_in(uuid, uuid, uuid, text[])"}
 
 // quoteName quotes one SQL name, such as a schema or a role, and refuses an empty name or one with a NUL.
 func quoteName(kind, name string) (string, error) {
@@ -92,7 +186,7 @@ func rowSecurity(quotedTable string) string {
 }
 
 // Migration returns the SQL text that creates the accounts in schema, for the migration job to run as the owner role. It
-// needs no other table. The text runs again with no error on a database that it made.
+// needs no other table to run; the attach of a sign-in reads the list of members. The text runs again with no error on a database that it made.
 func Migration(schema, runtimeRole string) (string, error) {
 	quotedSchema, err := quoteName("schema", schema)
 	if err != nil {
@@ -103,8 +197,9 @@ func Migration(schema, runtimeRole string) (string, error) {
 		return "", err
 	}
 	return strings.NewReplacer("{{schema}}", quotedSchema, "{{runtime_role}}", quotedRole,
-		"{{max_bytes}}", strconv.Itoa(authn.MaxSubjectBytes),
-		"{{row_security}}", rowSecurity(quotedSchema+".stego_accounts")+rowSecurity(quotedSchema+".stego_sign_ins")).Replace(migrationText), nil
+		"{{max_bytes}}", strconv.Itoa(authn.MaxSubjectBytes), "{{max_sign_ins}}", strconv.Itoa(MaxPerAccount),
+		"{{row_security}}", rowSecurity(quotedSchema+".stego_accounts")+rowSecurity(quotedSchema+".stego_sign_ins")+
+			rowSecurity(quotedSchema+".stego_sign_in_changes")).Replace(migrationText), nil
 }
 
 // Ready reports whether schema holds the accounts that this release reads: each function of them, which the role of db

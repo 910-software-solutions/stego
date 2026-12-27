@@ -82,6 +82,7 @@ the keys under `attributes`:
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
+| `account.sign_in.changed` | A person added a sign-in to their account or took one off. The row in `stego_sign_in_changes` is the record; the line is its copy outside of the database | `change` (`attached` or `detached`), `account` and `sign_in`, which are opaque IDs | INFO |
 | `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
 | `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
@@ -610,6 +611,12 @@ The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
 - No other user may read or write the file: mount it with the mode `0440`.
 - When a list of operators or openers leaves out the issuer, the migration job
   needs the file too.
+
+**To move people from one provider to another,** put both in the list. Each person
+then [adds their new sign-in](tenant-members.md#let-a-person-change-how-they-sign-in)
+to the account that they have. Take the old provider out of the list when they
+have done so. A person who did not add a new sign-in in time has an account that
+they cannot open; put the provider back to let them in.
 
 **To go from one provider to a list,** write the issuer and the audience that the
 service has now, character for character, as the first entry. Each person then

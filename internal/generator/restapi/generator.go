@@ -1762,7 +1762,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	if tenants != nil {
 		requireTenant(&spec)
 		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
-		if err := mergeRoutes(&spec, map[string]map[string]openAPIOperation{strings.TrimSuffix(basePath, "/") + tenancy.OpenPath: own}); err != nil {
+		if err := mergeRoutes(&spec, ownAccountOperations(strings.TrimSuffix(basePath, "/"), own)); err != nil {
 			return gen.File{}, err
 		}
 	}
@@ -1854,6 +1854,70 @@ func ownTenantOperations(opens bool) map[string]openAPIOperation {
 		},
 	}
 	return operations
+}
+
+// ownAccountOperations gives the operations that are the caller's own: tenants, those of ownTenantOperations, and with
+// them the read of the caller's account, the addition of a sign-in to it and the end of one (ST-SUP-RC27-OC34). The tenant
+// check exempts each, so they take no Stego-Tenant.
+func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[string]map[string]openAPIOperation {
+	signIn := openAPISchema{Type: "object", Required: []string{"id", "issuer", "attached_at", "works", "this_one"}, Properties: map[string]openAPISchema{
+		"id":          {Type: "string", Format: "uuid"},
+		"issuer":      {Type: "string", Description: "The issuer of the provider of the sign-in"},
+		"name":        {Type: "string", Description: "The name of the provider in the list of the service, when the service has a list"},
+		"attached_at": {Type: "string", Format: "date-time"},
+		"works":       {Type: "boolean", Description: "False for a provider that the service does not trust now"},
+		"this_one":    {Type: "boolean", Description: "True for the sign-in of the request"},
+	}}
+	account := jsonContent(openAPISchema{Type: "object", Required: []string{"account", "sign_ins"}, Properties: map[string]openAPISchema{
+		"account":  {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
+		"sign_ins": {Type: "array", Items: &signIn}}})
+	const recent = "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
+	unavailable := openAPIResponse{Description: "Service unavailable: send the request again after Retry-After",
+		Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}
+	return map[string]map[string]openAPIOperation{
+		base + tenancy.OpenPath: tenants,
+		base + tenancy.MyAccountPath: {"get": {
+			Summary:     "Give the account of the caller and its sign-ins",
+			OperationID: "getMyAccount",
+			Tags:        []string{"account"},
+			Responses: map[string]openAPIResponse{
+				"200": {Description: "The account of the caller", Content: account},
+				"401": {Description: "Unauthorized"},
+				"500": {Description: "Internal error"},
+				"503": unavailable,
+			},
+		}},
+		base + tenancy.AddSignInPath: {"post": {
+			Summary:     "Add one more sign-in to the account of the caller",
+			OperationID: "addMySignIn",
+			Tags:        []string{"account"},
+			RequestBody: &openAPIRequestBody{Required: true, Content: jsonContent(openAPISchema{Type: "object", Required: []string{"token"},
+				Properties: map[string]openAPISchema{"token": {Type: "string", WriteOnly: true, Description: "A token of the sign-in to add, from a sign-in that the person made just now"}}})},
+			Responses: map[string]openAPIResponse{
+				"200": {Description: "The account, which had the sign-in already", Content: account},
+				"201": {Description: "The account with the new sign-in", Content: account},
+				"400": {Description: "Bad request: problem code account.sign_in_refused, the token of the body is not one of a sign-in of the service; account.sign_in_not_recent, that sign-in is too old; or invalid, the body is not valid"},
+				"401": {Description: recent},
+				"409": {Description: "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use; account.none, the caller has no account; or account.sign_in_limit, the account has as many sign-ins as an account may"},
+				"500": {Description: "Internal error"},
+				"503": unavailable,
+			},
+		}},
+		base + tenancy.DetachSignInPath: {"post": {
+			Summary:     "Take a sign-in off the account of the caller",
+			OperationID: "detachMySignIn",
+			Tags:        []string{"account"},
+			Parameters:  pathParamsToOpenAPI([]string{"signInId"}),
+			Responses: map[string]openAPIResponse{
+				"200": {Description: "The account without the sign-in", Content: account},
+				"401": {Description: recent},
+				"404": {Description: "Not found: the account has no such sign-in"},
+				"409": {Description: "Conflict: problem code account.last_sign_in, no other sign-in of the account works; or account.none, the caller has no account"},
+				"500": {Description: "Internal error"},
+				"503": unavailable,
+			},
+		}},
+	}
 }
 
 // extractPathParams returns the list of {param} placeholders in a URL template,

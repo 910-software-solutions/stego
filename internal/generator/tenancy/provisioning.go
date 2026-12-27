@@ -17,6 +17,11 @@ const (
 	OpenPath = "/stego/my-tenants"
 	// AdminsPath is the path of the change of the administrators of a tenant (ST-SUP-RC27-OC21).
 	AdminsPath = ProvisionPath + "/{tenantId}/admins"
+	// MyAccountPath is the path of the caller's own account, AddSignInPath of the addition of a sign-in to it, and
+	// DetachSignInPath of the end of one (ST-SUP-RC27-OC34). The path value signInId is the one that the service runtime reads.
+	MyAccountPath    = "/stego/my-account"
+	AddSignInPath    = MyAccountPath + "/sign-ins"
+	DetachSignInPath = AddSignInPath + "/{signInId}/detach"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -35,6 +40,10 @@ const (
 	// a tenant (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	MyTenantsOperation = "my-tenants"
 	AdminsOperation    = "set-admins"
+	// MyAccountOperation is the caller's own account, and the two others the changes of its sign-ins (ST-SUP-RC27-OC34).
+	MyAccountOperation    = "my-account"
+	AddSignInOperation    = "add-sign-in"
+	DetachSignInOperation = "detach-sign-in"
 )
 
 // OpenRoute gives the route of the opening of a tenant of a service whose base path is basePath: POST <base
@@ -47,6 +56,13 @@ func OpenRoute(basePath string) string {
 // (ST-SUP-RC27-OC20).
 func MyTenantsRoute(basePath string) string {
 	return "GET " + strings.TrimSuffix(basePath, "/") + OpenPath
+}
+
+// AccountRoutes gives the routes of the caller's own account: GET <base path>/stego/my-account, POST <base
+// path>/stego/my-account/sign-ins and POST <base path>/stego/my-account/sign-ins/{signInId}/detach (ST-SUP-RC27-OC34).
+func AccountRoutes(basePath string) (read, add, detach string) {
+	base := strings.TrimSuffix(basePath, "/")
+	return "GET " + base + MyAccountPath, "POST " + base + AddSignInPath, "POST " + base + DetachSignInPath
 }
 
 // AdminsRoute gives the route of the change of the administrators of a tenant: POST <base
