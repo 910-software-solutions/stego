@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,8 +192,8 @@ func TestCompat(t *testing.T) {
 	})
 	t.Run("ST-GEN-INV38-T A seal expand step whose base body holds the seal checkpoints passes compat, plan and apply, and no other body does", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
-		s.write(t, "service.yaml", noteFields("[{name: title, type: string}, {name: body, type: string, optional: true, sensitivity: pii}]"))
+		s := newHiddenNotes(t)
+		s.write(t, "service.yaml", hiddenNotes(noteFields("[{name: title, type: string}, {name: body, type: string, optional: true, sensitivity: pii}]")))
 		s.must(t, "apply", "--base", "HEAD")
 		git(t, s.service, "add", "-A")
 		git(t, s.service, "commit", "-q", "-m", "body in clear")
@@ -346,9 +347,16 @@ func TestCompat(t *testing.T) {
 		for _, head := range heads {
 			s.write(t, "service.yaml", head.declaration)
 			result, code := s.compatJSON(t)
-			if code != 1 || len(result.Faults) != 1 {
-				t.Errorf("%s: exit %d with %d fault(s), want 1 and one fault: %+v", head.name, code, len(result.Faults), result.Faults)
+			if code != 1 || len(result.Faults) == 0 {
+				t.Errorf("%s: exit %d with %d fault(s), want 1 and a fault: %+v", head.name, code, len(result.Faults), result.Faults)
 				continue
+			}
+			// Each other fault tells that the same change breaks a client of the API, so one run names both
+			// (ST-GEN-INV46).
+			for _, other := range result.Faults[1:] {
+				if other.Rule != "ST-GEN-INV46" || other.Entity != "Note" || len(other.Declare) != 0 {
+					t.Errorf("%s: want no second fault but those of the API, got %+v", head.name, other)
+				}
 			}
 			fault := result.Faults[0]
 			if fault.Entity != "Note" || fault.Field != head.field || fault.Rule != "ST-GEN-INV33" {
@@ -386,9 +394,9 @@ func TestCompat(t *testing.T) {
 	})
 	t.Run("ST-GEN-UC13-R07-T01 A fill value that a later release adds to a retype at expand is refused", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
+		s := newHiddenNotes(t)
 		retype := func(fill string) string {
-			return noteFields("[{name: title, type: int64}]") + "schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text" +
+			return hiddenNotes(noteFields("[{name: title, type: int64}]")) + "schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text" +
 				fill + "}\nschema_history:\n  - {change: note-title-retype, phase: expand}\n"
 		}
 		// The release of the retype, with its fill value, is the base (decision on ST-GEN-Q24 (c)).
@@ -410,11 +418,11 @@ func TestCompat(t *testing.T) {
 	})
 	t.Run("ST-GEN-UC14-R03-T03 compat refuses a head that the declaration checks of validate refuse, which the base check alone accepts", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
+		s := newHiddenNotes(t)
 		// Walkthrough 26, P3-CMP: a retype whose conversion is not total over the field before the change, with no
 		// fill value. The base check accepts it (it is a declared schema change), and validate, plan and apply refuse
 		// it (ST-DECL-INV63).
-		s.write(t, "service.yaml", noteFields("[{name: title, type: int64}]")+"schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text}\nschema_history:\n  - {change: note-title-retype, phase: expand}\n")
+		s.write(t, "service.yaml", hiddenNotes(noteFields("[{name: title, type: int64}]"))+"schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text}\nschema_history:\n  - {change: note-title-retype, phase: expand}\n")
 		output, code := s.compat(t, "--base", "HEAD")
 		if code != 1 || strings.Contains(output, "No fault") || !strings.Contains(output, "fault ST-DECL-UC01 declaration: stego validate refuses the head: [schema-change-total]") ||
 			!strings.Contains(output, "text_to_int64 is not total") {
@@ -424,7 +432,7 @@ func TestCompat(t *testing.T) {
 			t.Fatalf("compat --json gave exit %d and the faults %+v, want 1 and one fault of the rule ST-DECL-UC01", code, result.Faults)
 		}
 		// With a fill value, validate accepts it, and so does compat.
-		s.write(t, "service.yaml", noteFields("[{name: title, type: int64}]")+"schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text, fill_value: 0}\nschema_history:\n  - {change: note-title-retype, phase: expand}\n")
+		s.write(t, "service.yaml", hiddenNotes(noteFields("[{name: title, type: int64}]"))+"schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text, fill_value: 0}\nschema_history:\n  - {change: note-title-retype, phase: expand}\n")
 		if output, code := s.compat(t, "--base", "HEAD"); code != 0 || !strings.Contains(output, "No fault") {
 			t.Fatalf("compat of the head with a fill value gave exit %d, want 0:\n%s", code, output)
 		}
@@ -461,9 +469,9 @@ func TestCompat(t *testing.T) {
 	})
 	t.Run("ST-GEN-UC14-FL-T An undeclared rename is refused against the base, and the same rename as a schema change is accepted", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
+		s := newHiddenNotes(t)
 		commit := git(t, s.service, "rev-parse", "HEAD")
-		s.write(t, "service.yaml", noteFields(renamedTitle))
+		s.write(t, "service.yaml", hiddenNotes(noteFields(renamedTitle)))
 		output, code := s.compat(t, "--base", "HEAD")
 		if code != 1 {
 			t.Fatalf("undeclared rename: exit %d, want 1:\n%s", code, output)
@@ -473,7 +481,7 @@ func TestCompat(t *testing.T) {
 				t.Errorf("undeclared rename: the output does not name %q:\n%s", want, output)
 			}
 		}
-		s.write(t, "service.yaml", noteFields(renamedTitle)+titleRename)
+		s.write(t, "service.yaml", hiddenNotes(noteFields(renamedTitle))+titleRename)
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 0 || !strings.Contains(output, commit) {
 			t.Errorf("declared rename: exit %d, want 0 and the commit %s:\n%s", code, commit, output)
@@ -482,12 +490,12 @@ func TestCompat(t *testing.T) {
 		if err := os.MkdirAll(fresh, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, fresh, "service.yaml", smallServiceDeclaration, 0o644)
+		writeFile(t, fresh, "service.yaml", hiddenNotes(smallServiceDeclaration), 0o644)
 		git(t, fresh, "init", "-q")
 		git(t, fresh, "add", "-A")
 		git(t, fresh, "commit", "-q", "-m", "first release, no record")
 		freshCommit := git(t, fresh, "rev-parse", "HEAD")
-		writeFile(t, fresh, "service.yaml", noteFields(renamedTitle), 0o644)
+		writeFile(t, fresh, "service.yaml", hiddenNotes(noteFields(renamedTitle)), 0o644)
 		s.service = fresh
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 0 || !strings.Contains(output, freshCommit) {
@@ -539,14 +547,12 @@ func TestCompatRelax(t *testing.T) {
 		optional := field("{name: size, type: string, max_length: 8}", "{name: size, type: string, max_length: 8, optional: true, default: m}")
 		text := field("{name: shade, type: enum, optional: true, values: [a, b]}", "{name: shade, type: string, optional: true}")
 		all := strings.NewReplacer("max_length: 40", "max_length: 80", "values: [calm, busy]", "values: [calm, busy, sleepy]",
-			"{name: size, type: string, max_length: 8}", "{name: size, type: string, max_length: 8, optional: true, default: m}",
 			"{name: shade, type: enum, optional: true, values: [a, b]}", "{name: shade, type: string, optional: true}").Replace(relaxBaseFields)
 		for _, c := range []struct{ name, declaration string }{
 			{"a longer max_length", relaxed(longer, title)},
 			{"a new enum value", relaxed(more, mood)},
-			{"a required field made optional with a new default", relaxed(optional, size)},
 			{"an enum made a string in place", relaxed(text, kind)},
-			{"all four", relaxed(all, title, mood, size, kind)},
+			{"all three", relaxed(all, title, mood, kind)},
 		} {
 			s.write(t, "service.yaml", c.declaration)
 			if output, code := s.compat(t, "--base", "HEAD"); code != 0 {
@@ -554,6 +560,8 @@ func TestCompatRelax(t *testing.T) {
 			}
 		}
 		for _, c := range []struct{ name, declaration, says string }{
+			// The stored shape takes this relax, but a client of the API counts on the field in each answer (ST-GEN-INV46).
+			{"a required field made optional with a new default", relaxed(optional, size), "an answer no longer always gives the member Note.size"},
 			{"a shorter max_length", relaxed(field("max_length: 40", "max_length: 20"), title), "only makes a max_length longer"},
 			{"an enum value taken away", relaxed(field("values: [calm, busy]", "values: [calm]"), mood), "only adds enum values"},
 			{"an optional field made required", relaxed(field("{name: shade, type: enum, optional: true, values: [a, b]}", "{name: shade, type: enum, values: [a, b]}"),
@@ -572,6 +580,92 @@ func TestCompatRelax(t *testing.T) {
 		result, code := s.compatJSON(t)
 		if code != 1 || len(result.Faults) != 1 || len(result.Faults[0].Declare) != 1 || result.Faults[0].Declare[0].Kind != "relax" || result.Faults[0].Declare[0].Needs != "the definition max_length 40" {
 			t.Errorf("an undeclared longer max_length: exit %d, faults %+v; want one that declares a relax with the definition max_length 40", code, result.Faults)
+		}
+	})
+}
+
+func TestCompatAPI(t *testing.T) {
+	t.Parallel()
+	// withColor is ST-GEN-TD03 with the optional field color of Note, which the release that runs has in its API.
+	const color = "[{name: title, type: string}, {name: color, type: string, optional: true, max_length: 20}]"
+	const drop = "schema_changes:\n  - {id: note-color-drop, kind: drop, entity: Note, field: color, definition: \"string, optional, max_length 20, after title\"}\nschema_history:\n  - {change: note-color-drop, phase: expand}\n"
+	released := func(t *testing.T) *smallService {
+		t.Helper()
+		s := newSmallService(t)
+		if err := os.RemoveAll(filepath.Join(s.service, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		s.write(t, "service.yaml", noteFields(color))
+		s.must(t, "apply")
+		git(t, s.service, "init", "-q")
+		git(t, s.service, "add", "-A")
+		git(t, s.service, "commit", "-q", "-m", "notes with a color")
+		return s
+	}
+	t.Run("ST-GEN-INV46-T03 compat, plan and apply refuse a declared drop of a field that the API shows, and write nothing", func(t *testing.T) {
+		t.Parallel()
+		s := released(t)
+		s.write(t, "service.yaml", smallServiceDeclaration+drop)
+		result, code := s.compatJSON(t)
+		if code != 1 || len(result.Faults) != 2 {
+			t.Fatalf("compat gave exit %d and %+v, want 1 and the fault of the answers and that of the requests", code, result.Faults)
+		}
+		for i, want := range []string{"a request no longer takes the member NoteCreateRequest.color: POST /notes", "an answer no longer gives the member Note.color: GET /notes, GET /notes/{id}, POST /notes"} {
+			if fault := result.Faults[i]; fault.Rule != "ST-GEN-INV46" || fault.Entity != "Note" || fault.Field != "color" || !strings.HasPrefix(fault.Message, want) {
+				t.Errorf("fault %d is %+v, want Note.color and %q", i, fault, want)
+			}
+		}
+		before := tree(t, s.service)
+		for _, verb := range []string{"plan", "apply"} {
+			stdout, stderr, err := s.stego(t, verb, "--base", "HEAD")
+			if err == nil || !strings.Contains(stdout, "fault ST-GEN-INV46 Note.color: an answer no longer gives the member Note.color") || !strings.Contains(stderr, "refuses 2 change(s) of the API, so nothing is written") {
+				t.Errorf("%s of the drop: %v, want the two faults and a refusal:\n%s%s", verb, err, stdout, stderr)
+			}
+		}
+		if !maps.Equal(before, tree(t, s.service)) {
+			t.Error("a refused plan or apply changed a file")
+		}
+	})
+	t.Run("ST-GEN-INV46-T04 An entry of api_breaks with its reason lets the one field go in one release, and each check prints it", func(t *testing.T) {
+		t.Parallel()
+		s := released(t)
+		broken := smallServiceDeclaration + drop + "api_breaks:\n  - {field: Note.color, reason: it shows a private value}\n"
+		s.write(t, "service.yaml", broken)
+		const note = "WARNING: api_breaks takes Note.color out of the API at once, and an app that uses it stops working. Reason: it shows a private value"
+		if output, code := s.compat(t, "--base", "HEAD"); code != 0 || !strings.Contains(output, note) {
+			t.Fatalf("compat gave exit %d, want 0 and the warning with the reason:\n%s", code, output)
+		}
+		if result, code := s.compatJSON(t); code != 0 || len(result.Faults) != 0 {
+			t.Fatalf("compat --json gave exit %d and %+v, want 0 and no fault", code, result.Faults)
+		}
+		for _, verb := range []string{"plan", "apply"} {
+			if output := s.must(t, verb, "--base", "HEAD"); !strings.Contains(output, note) {
+				t.Errorf("%s does not print the warning with the reason:\n%s", verb, output)
+			}
+		}
+		git(t, s.service, "add", "-A")
+		git(t, s.service, "commit", "-q", "-m", "the color is gone")
+		// The next release holds the same entry, which now lets nothing go and is no fault.
+		if output, code := s.compat(t, "--base", "HEAD"); code != 0 || strings.Contains(output, "WARNING: api_breaks") {
+			t.Fatalf("compat over the release of the break gave exit %d or the warning again:\n%s", code, output)
+		}
+		// An entry that names no change of the release is refused.
+		s.write(t, "service.yaml", strings.Replace(broken, "Note.color, reason", "Note.title, reason", 1))
+		if output, code := s.compat(t, "--base", "HEAD"); code != 1 || !strings.Contains(output, "the entry of api_breaks for Note.title names no change of the API in this release") {
+			t.Fatalf("compat with an entry that names no change gave exit %d, want 1 and its fault:\n%s", code, output)
+		}
+	})
+	t.Run("ST-GEN-INV46-T05 A base whose OpenAPI document is not the one that its record names is refused", func(t *testing.T) {
+		t.Parallel()
+		s := released(t)
+		const document = "out/internal/api/openapi.json"
+		original := s.read(t, document)
+		s.write(t, document, strings.Replace(original, "\"color\"", "\"colour\"", 1))
+		git(t, s.service, "commit", "-q", "-am", "the document of the base, changed by hand")
+		s.write(t, document, original)
+		output, code := s.compat(t, "--base", "HEAD")
+		if code != 1 || !strings.Contains(output, "fault ST-GEN-UC14-R01") || !strings.Contains(output, document) || !strings.Contains(output, "has other bytes than the record there names") {
+			t.Fatalf("compat over a document changed by hand gave exit %d, want 1 and the fault that names it:\n%s", code, output)
 		}
 	})
 }

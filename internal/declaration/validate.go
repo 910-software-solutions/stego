@@ -144,6 +144,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 		faults.Service = append(faults.Service, ValidationError{Category: "service", Rule: "base-path", Path: "base_path", Found: service.BasePath, Message: err.Error()})
 	}
 	faults.Service = append(faults.Service, validateConventionOverrides(service.Overrides)...)
+	faults.Service = append(faults.Service, validateAPIBreaks(service)...)
 
 	faults.Service = append(faults.Service, validateArchetype(service.Archetype)...)
 	faults.Service = append(faults.Service, validateNameForms(service)...)
