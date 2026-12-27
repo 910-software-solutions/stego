@@ -58,8 +58,9 @@ type Locked func(run func(tx *sql.Tx) error) error
 
 // BuildActivityIndex builds ActivityIndex on conn, for a service that serves the activity of a row, so that no
 // command waits for the build (ST-SUP-RC28-OC10): it makes the index of the partitioned table alone, a change of the
-// catalog that reads no row and that PostgreSQL cannot do CONCURRENTLY, so locked bounds its wait for a lock; then the index of each partition with CREATE INDEX CONCURRENTLY, and attaches each to it; the index is valid
-// when each partition has its own. A partition that the maintenance makes meanwhile, or later, gets its index from the
+// catalog that reads no row and that PostgreSQL cannot do CONCURRENTLY, so locked bounds its wait for a lock; then the
+// index of each partition with CREATE INDEX CONCURRENTLY, and attaches each to it; the index is valid when each
+// partition has its own. A partition that the maintenance makes meanwhile, or later, gets its index from the
 // index of the table. conn must hold no open transaction and act as the owner of the table, and locked runs the
 // statements that need a short lock.
 //

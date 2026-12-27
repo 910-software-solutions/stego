@@ -134,19 +134,21 @@ var viewDue = `SELECT NOT EXISTS (SELECT 1 FROM ` + viewersTable + ` WHERE tenan
 
 var quietInterval = "interval '" + strconv.Itoa(int(ViewQuiet/time.Second)) + " seconds'"
 
-// viewWrite writes the entry of a view of the row of the entity table that %[1]s names and whose key column is %[2]s.
+// viewWrite gives the statement that writes the entry of a view of the row $5 of the table of the entity.
 // It locks the row FOR KEY SHARE and passes over one that another transaction holds: a delete of the row, or a command
 // that will delete it, holds the row until it commits, and then the row is gone, so no entry is written after the
 // delete; and a delete that comes later waits for this transaction and removes its entry (ForgetViews). An update of
 // the row does not conflict with the lock. The entry that is there is updated only when no other transaction holds
 // it, such as the clean-up job, which then removes it.
-const viewWrite = `WITH row_there AS MATERIALIZED (SELECT 1 FROM %[1]s WHERE ` + TenantColumn + ` = $1 AND %[2]s = $5 FOR KEY SHARE SKIP LOCKED),
+func viewWrite(e *entity) string {
+	return `WITH row_there AS MATERIALIZED (SELECT 1 FROM ` + e.table + ` WHERE ` + TenantColumn + ` = $1 AND ` + e.spec.Key + ` = $5 FOR KEY SHARE SKIP LOCKED),
  entry AS MATERIALIZED (SELECT 1 FROM ` + viewersTable + ` WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4),
  free AS MATERIALIZED (SELECT 1 FROM ` + viewersTable + ` WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4 FOR UPDATE SKIP LOCKED),
  renewed AS (UPDATE ` + viewersTable + ` SET last_viewed_at = pg_catalog.now() WHERE tenant_id = $1 AND resource_type = $2 AND resource_id = $3 AND actor_id = $4
   AND EXISTS (SELECT 1 FROM row_there) AND EXISTS (SELECT 1 FROM free))
 INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_id, first_viewed_at, last_viewed_at)
  SELECT $1, $2, $3, $4, pg_catalog.now(), pg_catalog.now() FROM row_there WHERE NOT EXISTS (SELECT 1 FROM entry)`
+}
 
 // RecordView writes that the principal viewed the row of the entity r with the ID id, for the generated read handler
 // of a collection, after the read answered that row to them (ST-SUP-RP11-LC28). It counts a person only: a service
@@ -187,7 +189,7 @@ func (rt *Runtime) recordView(ctx context.Context, t tenant.Tenant, actor string
 	if err := tx.QueryRowContext(ctx, viewDue, t.ID(), e.spec.ResourceType, id, actor).Scan(&due); err != nil || !due {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(viewWrite, e.table, e.spec.Key), t.ID(), e.spec.ResourceType, id, actor, id); err != nil {
+	if _, err := tx.ExecContext(ctx, viewWrite(e), t.ID(), e.spec.ResourceType, id, actor, id); err != nil {
 		return err
 	}
 	return tenant.Commit(ctx, tx, t)
