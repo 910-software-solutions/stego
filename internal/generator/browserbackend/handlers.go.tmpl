@@ -210,6 +210,14 @@ func revocationPending(w http.ResponseWriter,state string){
  w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation",state);w.Header().Set("Content-Type","application/problem+json")
  w.WriteHeader(503);_ = json.NewEncoder(w).Encode(map[string]any{"type":"about:blank","title":"Service Unavailable","status":503,"code":"revocation_pending"})
 }
+// tenantNotForwarded refuses a request that names a tenant, which this proxy does not pass on: 400 with the problem code
+// tenant.not_forwarded. When the proxy dropped the header, the API would take the request as one that names no tenant
+// and serve it in the tenant of the token, so a write could land in another tenant than the one that the page named
+// (security review of the shared tenants, N1).
+func tenantNotForwarded(w http.ResponseWriter){
+ w.Header().Set("Content-Type","application/problem+json");w.WriteHeader(400)
+ _ = json.NewEncoder(w).Encode(map[string]any{"type":"about:blank","title":"Bad Request","status":400,"code":"tenant.not_forwarded","detail":"This browser backend does not send Stego-Tenant to its API."})
+}
 // forwardedResponseHeaders is the allow list of the API response headers that the proxy returns to the browser,
 // beside a checked Location: the headers of content and cache, and the response headers of the STEGO API contract.
 // Authz-Revocation-Location is returned only in the form of revocationLocation.
@@ -228,6 +236,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
  body,err:=io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}
  if (r.Method=="GET"||r.Method=="HEAD")&&len(body)!=0{failure(w,400);return}
+ if len(r.Header.Values("Stego-Tenant"))!=0{tenantNotForwarded(w);return}
  headers:=http.Header{"Authorization":{"Bearer "+value.Access}}
  for _,name:=range forwardedRequestHeaders{values:=r.Header.Values(name);if len(values)>1{failure(w,400);return};if len(values)==1&&name!="Prefer"{headers.Set(name,values[0])}}
  waiting:=headers.Get("Authz-Revocation-After")!=""

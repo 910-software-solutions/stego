@@ -275,6 +275,12 @@ list. It sends each one only when the browser gives it one time, and refuses
 a request with two values of one with 400. It sends no other browser header,
 such as `Cookie`, `Origin`, `X-CSRF-Token` or `traceparent`.
 
+It refuses a request with the header `Stego-Tenant` with 400 and the problem
+code `tenant.not_forwarded`. The header names the tenant of the request. If the
+API prefix dropped it, the API would serve the request in the tenant of the
+token, and a write could land in another tenant than the one that the page
+named.
+
 | Request header | Why the API needs it |
 |---|---|
 | `Accept`, `Content-Type` | The media type of the request and of the answer. |

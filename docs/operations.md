@@ -741,7 +741,10 @@ The claim alone selects the tenant. A client need not name it, but it can,
 with the header `Stego-Tenant` or the gRPC metadata key `stego-tenant`. A
 request that names another tenant than the one of its token, more than one
 tenant or an empty value gets the same 403 `tenant.not_provisioned`, so a
-client never writes in another tenant than the one it named.
+client never writes in another tenant than the one it named. The browser
+backend does not send the header to the API, and refuses a request that has it
+with 400 `tenant.not_forwarded`. A proxy of your own must do one of the two:
+send the header, or refuse the request. It must never drop the header.
 
 These claims of Dex are not safe as the tenant, or cannot be one:
 
