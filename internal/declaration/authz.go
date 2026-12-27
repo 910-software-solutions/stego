@@ -1318,6 +1318,56 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 	return warnings
 }
 
+// MoveAccessWarnings gives one warning for each reference of an entity with a resource type of its own that an update or
+// an upsert of a collection can change, when the permission of that operation does not need the permission of the
+// reference on the referenced row through the relation of the reference (ST-DECL-INV85). A move decides the permission
+// of the reference on the row that it leaves too (ST-SUP-RP10-LC05), and an earlier STEGO did not, so a caller that
+// holds the permission on the row alone can no longer move it. A permission that needs the one of the reference held it
+// already. A field with writable create or never, a scope field, an implicit field and a field of the upsert key do not
+// change, and a patch names no reference. The caller gives these warnings only while the upgrade is pending. A schema
+// that does not compile gives none.
+func MoveAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
+	if service == nil || schema == nil {
+		return nil
+	}
+	var warnings []ValidationError
+	seen := map[string]bool{}
+	for _, c := range service.Collections {
+		ei, e := entityIndex(service.Entities, c.Entity)
+		if e == nil || e.ResourceType == "" {
+			continue
+		}
+		for _, op := range []types.Operation{types.OpUpdate, types.OpUpsert} {
+			permission := e.Permissions[op]
+			if !slices.Contains(c.Operations, op) || permission == "" {
+				continue
+			}
+			rewrite, isPermission := schema.PermissionRewrite(e.ResourceType, permission)
+			for _, f := range e.Fields {
+				reference := e.References[f.Name]
+				_, p := entityIndex(service.Entities, f.To)
+				_, scoped := c.Scope[f.Name]
+				_, implicit := c.Implicit[f.Name]
+				if f.Type != types.FieldTypeRef || p == nil || p.ResourceType == "" || reference.Relation == "" || reference.Permission == "" ||
+					f.Kept() || f.Computed || scoped || implicit || (op == types.OpUpsert && slices.Contains(c.UpsertKey, f.Name)) {
+					continue
+				}
+				key := strings.Join([]string{e.Name, f.Name, permission}, "#")
+				g := scopeGuard{schema: schema, resourceType: e.ResourceType, relation: reference.Relation, parentType: p.ResourceType, read: reference.Permission}
+				if seen[key] || (isPermission && g.guarded(rewrite, 0)) {
+					continue
+				}
+				seen[key] = true
+				warnings = append(warnings, ValidationError{Category: "authorization", Rule: "move-access", Path: fmt.Sprintf("entities[%d].references.%s", ei, f.Name), Found: e.ResourceType + "#" + permission,
+					Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the permission %s of %s through the relation %s. After this upgrade, a write that changes %s decides %s on the %s that the row leaves too, not only on the new one (ST-SUP-RP10-LC05). So a caller who may write the %s but does not hold %s on its old %s can no longer move it, and gets 404. If that is right for this service, change nothing: this warning ends with stego apply. If no write of a collection should change %s, give the field writable: create. If such callers must still move the row, give references.%s a permission of %s that they hold; a create decides the same permission",
+						permission, e.ResourceType, op, c.Name, reference.Permission, p.Name, reference.Relation, f.Name, reference.Permission, p.Name,
+						e.Name, reference.Permission, p.Name, f.Name, f.Name, p.ResourceType)})
+			}
+		}
+	}
+	return warnings
+}
+
 // scopeGuard decides whether a permission of resourceType needs the permission read of its parent of parentType
 // through the relation relation.
 type scopeGuard struct {
