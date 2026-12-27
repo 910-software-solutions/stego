@@ -87,7 +87,7 @@ func TestTenantDocument(t *testing.T) {
 		doc := document(t, pooled(nil))
 		for route, want := range map[string]struct{ id, codes string }{
 			"GET /my-account":                             {"getMyAccount", "200 401 500 503"},
-			"POST /my-account/sign-ins":                   {"addMySignIn", "200 201 400 401 409 500 503"},
+			"POST /my-account/sign-ins":                   {"addMySignIn", "200 201 400 401 409 429 500 503"},
 			"POST /my-account/sign-ins/{signInId}/detach": {"detachMySignIn", "200 401 404 409 500 503"},
 		} {
 			method, path, _ := strings.Cut(route, " ")

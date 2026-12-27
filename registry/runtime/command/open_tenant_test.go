@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -18,6 +19,27 @@ import (
 )
 
 const openPermission = "open_tenant"
+
+func TestOpenByMovedAccount(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC19-T16 An opening by a person whose sign-in moved at that moment is 503, and makes no tenant", func(t *testing.T) {
+		f := newMemberFixture(t, 1, 100)
+		// The account of the token is read before the sign-in moves away from it.
+		id := accounttest.ID(memberIssuer, "ann")
+		f.exec(`INSERT INTO public.stego_accounts (account_id) VALUES ('` + id + `') ON CONFLICT DO NOTHING`)
+		f.exec(`INSERT INTO public.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, from_account)
+			VALUES ('moved', '` + id + `', gen_random_uuid(), 'x', sha256(''), '` + id + `')`)
+		f.exec(`CREATE OR REPLACE FUNCTION public.stego_ensure_account(p_issuer text, p_subject text) RETURNS uuid LANGUAGE sql AS $$ SELECT '` + id + `'::uuid $$`)
+		f.exec(`CREATE OR REPLACE FUNCTION public.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid) LANGUAGE sql AS $$
+			SELECT '` + id + `'::uuid, '` + id + `'::uuid $$`)
+		w := f.open(t, "ann", "k-1")
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Errorf("the opening gave %d %s", w.Code, w.Body)
+		}
+		if n := f.count(`SELECT (SELECT count(*) FROM public.stego_members) + (SELECT count(*) FROM public.stego_tenants)`); n != 0 {
+			t.Errorf("%d rows are left", n)
+		}
+	})
+}
 
 // open makes an opening as the person sub, whose token also holds claims that name a tenant, and gives the whole answer.
 func (f *memberFixture) open(t *testing.T, sub, key string) *httptest.ResponseRecorder {

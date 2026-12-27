@@ -1907,6 +1907,8 @@ func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[
 				"400": {Description: "Bad request: problem code account.sign_in_refused, the token of the body is not one of a sign-in of the service; account.sign_in_not_recent, that sign-in is too old; or invalid, the body is not valid"},
 				"401": {Description: recent},
 				"409": {Description: "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use; account.none, the caller has no account; or account.sign_in_limit, the account has as many sign-ins as an account may"},
+				"429": {Description: "Too many requests: problem code account.sign_in_changes_limit, the account added as many sign-ins in a day as it may",
+					Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}},
 				"500": {Description: "Internal error"},
 				"503": unavailable,
 			},

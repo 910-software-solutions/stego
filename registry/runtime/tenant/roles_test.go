@@ -29,8 +29,6 @@ func (e *pgEnv) addRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// stego_admit reads the changes of the sign-ins, which account.Migration makes in the same run of the job.
-	adminExec(t, e.ownerDB, `CREATE TABLE IF NOT EXISTS public.stego_sign_in_changes (account_id uuid, from_account uuid, sign_in bytea)`)
 	adminExec(t, e.ownerDB, text)
 }
 
