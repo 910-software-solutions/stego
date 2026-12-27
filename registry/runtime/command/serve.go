@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"regexp"
@@ -452,6 +453,30 @@ func serveRun[Req, Res proto.Message, P any](ctx context.Context, rt *Runtime, s
 	return result, &o
 }
 
+// errDecided ends the run of decideFirst, which writes nothing, once the permission is decided.
+var errDecided = errors.New("command: the permission is decided")
+
+// decideFirst decides the permission of a command with files before a byte of a file is read, in a transaction of its
+// own that rolls back, and gives the outcome of a refusal, with its audit row, or nil. The run of the command decides
+// again. A command that declares no permission has nothing to decide.
+func decideFirst[Req, Res proto.Message, P any](ctx context.Context, rt *Runtime, s ServeSpec[Req, Res, P], req Request) *Outcome {
+	if s.Command.spec.Resource == nil {
+		return nil
+	}
+	first := req
+	first.Key, first.Body = "", nil
+	_, err := Run(ctx, rt, s.Command, first, func([]byte) (struct{}, error) { return struct{}{}, nil },
+		func(context.Context, struct{}, *Handle[P]) (idempotency.Response, error) {
+			return idempotency.Response{}, errDecided
+		})
+	if errors.Is(err, errDecided) {
+		return nil
+	}
+	o := OutcomeOf(err, s.Refusals...)
+	_ = rt.RecordFailure(ctx, req, s.Command.spec.Name, s.ResourceType, o)
+	return &o
+}
+
 // Serve gives the HTTP handler of one command (ST-SUP-RP10-LC33). It binds the verified tenant and principal before
 // any transaction (401 when it cannot), reads the Idempotency-Key header (400 when it is required and missing or
 // malformed) and marks each later answer to a request with a key Idempotency-Kept: 1 (ST-SUP-RC32-OC27), decodes the
@@ -506,7 +531,8 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 		}
 		var body, covered []byte
 		var request Req
-		var stored map[string]files.File
+		var waits map[string]bool
+		var parts *multipart.Reader
 		if s.Files == nil {
 			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody)); err != nil {
 				rt.writeProblem(w, http.StatusBadRequest, "", "")
@@ -515,39 +541,17 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			covered = body
 			request, err = decode(body)
 		} else {
-			// The files stay in memory until the end of the request, so it takes the places of a transfer
-			// (ST-SUP-RC20-OC65).
-			most := s.Files.most()
-			if r.ContentLength > most {
-				rt.writeOutcome(w, OutcomeOf(s.Files.tooMuch()))
-				return
-			}
-			if r.ContentLength >= 0 {
-				most = r.ContentLength
-			}
-			release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), most)
-			if release == nil {
-				rt.writeOutcome(w, errFileBusy.outcome())
-				return
-			}
-			defer release()
-			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
-			defer cancel()
-			r = r.WithContext(ctx)
-			body, request, stored, covered, err = s.Files.readParts(rt, w, r, b.Tenant.ID(), decode)
+			// The JSON part comes in the time of an ordinary request and names the resource, so the permission is
+			// decided before the files, below.
+			body, request, waits, parts, err = s.Files.readRequest(w, r, decode)
 			var refused *FileError
-			if errors.As(err, &refused) || errors.Is(err, ErrInternal) {
+			if errors.As(err, &refused) {
 				rt.writeOutcome(w, OutcomeOf(err))
 				return
 			}
 		}
 		if err != nil {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", "", member)
-			return
-		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, covered)
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
 		// A command after the caller's own write waits for its revocation before its decision (ST-SUP-RP10-LC47).
@@ -565,9 +569,40 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return
 		}
-		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
+		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Body: body,
 			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
-			UserAgent: r.UserAgent(), Retention: s.Retention, Files: stored}
+			UserAgent: r.UserAgent(), Retention: s.Retention}
+		if s.Files != nil {
+			if refused := decideFirst(r.Context(), rt, s, req); refused != nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, *refused)
+				return
+			}
+			// The files stay in memory until the end of the request, so it takes the places of a transfer
+			// (ST-SUP-RC20-OC65), and only after the decision, so a caller with no permission takes none.
+			most := s.Files.most()
+			if r.ContentLength >= 0 {
+				most = r.ContentLength
+			}
+			release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), most)
+			if release == nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, errFileBusy.outcome())
+				return
+			}
+			defer release()
+			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
+			defer cancel()
+			r = r.WithContext(ctx)
+			if req.Files, covered, err = s.Files.readFiles(rt, parts, b.Tenant.ID(), body, waits); err != nil {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
+		if req.Fingerprint, err = idempotency.Fingerprint(r.Method, r.URL.Path, covered); err != nil {
+			rt.writeProblem(w, http.StatusBadRequest, "", "")
+			return
+		}
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
 		case failed != nil:

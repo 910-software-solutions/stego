@@ -55,11 +55,25 @@ func FileOf(content openapi3.Content) (*File, error) {
 	return out, nil
 }
 
+// CommandBody gives the JSON body of an operation whose request body is content, and whether the operation takes that JSON
+// only in the part request of multipart/form-data, as a command with files of a STEGO service does. It gives nil for a
+// body with no JSON.
+func CommandBody(content openapi3.Content) (body *openapi3.MediaType, formOnly bool) {
+	if body = content["application/json"]; body != nil {
+		return body, false
+	}
+	form := content["multipart/form-data"]
+	if form == nil || form.Schema == nil || form.Schema.Value == nil || form.Schema.Value.Properties["request"] == nil {
+		return nil, false
+	}
+	return &openapi3.MediaType{Schema: form.Schema.Value.Properties["request"]}, true
+}
+
 // FileRoute is one route of an API whose request body or answer is larger than JSON: an upload, a download, or a
-// command that takes files beside its JSON.
+// command that takes files with its JSON.
 type FileRoute struct {
 	Method, Path string
-	// Parts tells that the route is a command with files, which takes multipart/form-data beside application/json.
+	// Parts tells that the route is a command with files, which takes multipart/form-data.
 	Parts bool
 	// Types and Bytes are the media types and the most bytes of the body of a PUT, or of the answer of a GET.
 	Types []string

@@ -458,3 +458,6 @@
 {"source_id":"ST-SUP-RP31-LF04","target_id":"ST-SUP-RP31-LC03"}
 {"source_id":"ST-SUP-RP31-LF05","target_id":"ST-SUP-RP31-LC02"}
 {"source_id":"ST-SUP-RP31-LF06","target_id":"ST-SUP-RP31-LC02"}
+{"source_id":"ST-SUP-RP32-LF02","target_id":"ST-SUP-RP32-LC01"}
+{"source_id":"ST-SUP-RP32-LF02","target_id":"ST-SUP-RP32-LC02"}
+{"source_id":"ST-SUP-RP32-LF03","target_id":"ST-SUP-RP32-LC03"}

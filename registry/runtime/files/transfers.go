@@ -9,6 +9,8 @@ import (
 	"runtime/metrics"
 	"sync"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 )
 
 // The bounds of the transfers of one pod (ST-SUP-RC20-OC65).
@@ -30,12 +32,23 @@ const (
 	answerTime   = 10 * time.Second
 )
 
-// Transfers holds the places for the transfers of one pod, which its command runtime and its query runtime share.
+// Transfers holds the places for the transfers of one pod, which its command runtime and its query runtime share. The
+// tenants share the places, and the principals of a tenant share those of the tenant, each as limit.Share does: one
+// tenant holds at most three quarters of them and one principal at most its number, and the last free place goes only
+// to a tenant that holds none, or in a tenant to a principal that holds none. So no tenant, and no few principals, can
+// hold every place.
 type Transfers struct {
-	all, each int
+	// each is the most places of a principal, and per those of a tenant.
+	each, per int
+	tenants   *limit.Share
 	mu        sync.Mutex
-	taken     int
-	by        map[string]int
+	by        map[string]*sharers
+}
+
+// sharers are the places of one tenant with a transfer.
+type sharers struct {
+	principals *limit.Share
+	transfers  int
 }
 
 // NewTransfers gives all places for the transfers of a pod, at most each of them for one principal. Zero is the
@@ -57,13 +70,11 @@ func newTransfers(all, each int, memory int64) (*Transfers, error) {
 		return nil, fmt.Errorf("files: %d transfers at one time can take %d MiB, and half of the memory limit of the process, %d MiB, holds only %d of them",
 			all, all*TransferMemory>>20, memory>>20, most)
 	}
-	return &Transfers{all: all, each: each, by: map[string]int{}}, nil
-}
-
-// NewPlaces gives all places, at most each of them for one caller, to a process that passes files on and holds no more
-// than a buffer of one, such as the browser backend, so it does not check its memory.
-func NewPlaces(all, each int) *Transfers {
-	return &Transfers{all: max(all, 1), each: min(max(each, 1), max(all, 1)), by: map[string]int{}}
+	per := max(all-(all+3)/4, 1)
+	t := &Transfers{each: min(each, per), per: per, by: map[string]*sharers{}}
+	// A pod with one place has a share too, so that it never serves two.
+	t.tenants = limit.NewShare(all, min(per, all-1))
+	return t, nil
 }
 
 // memoryLimit gives the soft memory limit of the process, such as of GOMEMLIMIT, or math.MaxInt64 for none.
@@ -76,29 +87,38 @@ func memoryLimit() int64 {
 	return int64(min(sample[0].Value.Uint64(), math.MaxInt64))
 }
 
-// Take takes a place for a transfer of the principal who, or one for each PlaceBytes of bytes that stay in memory at
-// one time, but at most all the places of one principal. It never waits. The caller calls release at the end; it is nil
-// when no place is free, and the caller then answers 503 with Retry-After.
-func (t *Transfers) Take(who string, bytes int64) (release func()) {
+// Take takes a place for a transfer of the principal in the tenant, or one for each PlaceBytes of bytes that stay in
+// memory at one time, but at most all the places of one principal. It never waits. The caller calls release at the end;
+// it is nil when no place is free, and the caller then answers 503 with Retry-After. The caller has decided the
+// permission of the principal before, so that nobody without it takes a place of the others.
+func (t *Transfers) Take(tenant, principal string, bytes int64) (release func()) {
 	places := max(1, int(min((bytes+PlaceBytes-1)/PlaceBytes, int64(t.each))))
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.taken+places > t.all || t.by[who]+places > t.each {
+	s := t.by[tenant]
+	if s == nil {
+		s = &sharers{principals: limit.NewShare(t.per, t.each)}
+	}
+	own := s.principals.Try(principal, places)
+	if own == nil {
 		return nil
 	}
-	t.taken += places
-	t.by[who] += places
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			t.mu.Lock()
-			defer t.mu.Unlock()
-			t.taken -= places
-			if t.by[who] -= places; t.by[who] == 0 {
-				delete(t.by, who)
-			}
-		})
+	pod := t.tenants.Try(tenant, places)
+	if pod == nil {
+		own()
+		return nil
 	}
+	s.transfers++
+	t.by[tenant] = s
+	return sync.OnceFunc(func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		own()
+		pod()
+		if s.transfers--; s.transfers == 0 {
+			delete(t.by, tenant)
+		}
+	})
 }
 
 // TransferTime is the most time of a transfer of bytes.

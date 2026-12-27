@@ -259,7 +259,7 @@ test('ST-SUP-RC24-OC18-T02 A download of the emitted client gives the bytes with
   await assert.rejects(answer('<script>', {'Content-Type': 'text/html'}).downloadScan({id: 'r1'}), error('invalid_response'));
   await assert.rejects(client(async () => json({code: 'file.busy'}, 503, {'Retry-After': '1'})).downloadScan({id: 'r1'}), e => e.status === 503 && e.apiCode === 'file.busy' && e.retryAfter === 1);
 });
-test('ST-SUP-RC24-OC18-T03 A command of the emitted client sends its JSON first and each file under its name, and only JSON when it has none', async () => {
+test('ST-SUP-RC24-OC18-T03 A command of the emitted client sends its JSON first and each file under its name, and only JSON when it has none and the document takes it alone', async () => {
   const requests = [];
   const sdk = client(async (url, options) => { requests.push([url, options]); return url.endsWith('/auth/session') ? session() : json({state: 'ready'}); });
   await sdk.addScans({body: {names: ['a', 'b']}, files: {a: new Blob(['1'], {type: 'image/png'}), b: new Blob(['22'], {type: 'image/png'})}});
@@ -270,6 +270,10 @@ test('ST-SUP-RC24-OC18-T03 A command of the emitted client sends its JSON first 
   assert.deepEqual([form.get('b').type, await form.get('b').text()], ['image/png', '22']);
   await sdk.addScans({body: {names: []}});
   assert.deepEqual([requests[3][1].body, requests[3][1].headers['Content-Type']], ['{"names":[]}', 'application/json']);
+  // A command whose document has only the form gets its JSON in the form too.
+  await sdk.importScans({body: {names: []}});
+  assert.deepEqual([...requests[5][1].body.keys()], ['request']); assert.equal(requests[5][1].headers['Content-Type'], undefined);
+  assert.deepEqual(JSON.parse(await requests[5][1].body.get('request').text()), {names: []});
   const before = requests.length;
   const small = new Blob(['x']);
   for (const files of [{a: 'text'}, {request: small}, {'a"': small}, {'': small}, [small], null, {a: new Blob([new Uint8Array((1 << 20) + 1)])},

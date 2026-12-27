@@ -15,7 +15,8 @@ import (
  "path"
  "regexp"
  "strconv"
- "strings"
+ "strings"{{if .Files}}
+ "sync"{{end}}
  "time"
  "unicode/utf8"
  client {{printf "%q" .Client}}
@@ -227,15 +228,16 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *f
  id:=cookieID(r,SessionCookie)
  if r.Method!="GET"&&r.Method!="HEAD"{value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return};if value.Kind!="active"||{{if .LocalApplication}}!b.applicationCSRF(r){{else}}!b.csrf(r,value){{end}}{failure(w,403);return}}
  {{if .LocalApplication}}value,ok:=b.applicationSession(w,r);if !ok{return}{{else}}value,err:=b.active(r.Context(),id);if err!=nil{sessionError(w,err);return}{{end}}
- {{if .Files}}var body []byte
- if file!=nil{if !file.sized(w,r){return}}else{
+ {{if .Files}}var body []byte;var stream io.Reader
+ if file!=nil{if !file.sized(w,r){return};var goes bool;if stream,goes=file.begin(w,r);!goes{return}}else{
  {{end}}if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
  {{if .Files}}var err error;body,err={{else}}body,err:={{end}}io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}{{if .Files}}
  }{{end}}
  if (r.Method=="GET"||r.Method=="HEAD")&&len(body)!=0{failure(w,400);return}
  headers:=http.Header{"Authorization":{"Bearer "+value.Access}}
  for _,name:=range forwardedRequestHeaders{values:=r.Header.Values(name);if len(values)>1{failure(w,400);return};if len(values)==1&&name!="Prefer"{headers.Set(name,values[0])}}
- waiting:=headers.Get("Authz-Revocation-After")!=""
+ {{if .Files}}if file!=nil&&stream!=nil{if digest:=r.Header.Values("Repr-Digest");len(digest)!=0{headers["Repr-Digest"]=digest}}
+ {{end}}waiting:=headers.Get("Authz-Revocation-After")!=""
  if wait:=preferWait(r.Header.Get("Prefer"),waiting);wait!=""{headers.Set("Prefer",wait)}
  // The request goes to the one fixed origin of the API whose prefix its path is under, and nothing in the request
  // chooses the host (ST-SUP-RC02-OC58). A path under no API prefix, such as an asset of a local application, goes
@@ -259,14 +261,18 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *f
    // The API refuses the header at once (400), and does not wait.
    headers.Set("Prefer","wait=0")
   case route.sessions.take(route.waits,id,revocation):
-   defer route.sessions.give(route.waits,id,revocation)
-  default:
+   {{if .Files}}give:=sync.OnceFunc(func(){route.sessions.give(route.waits,id,revocation)});defer give()
+   // The API waits before the first byte of a file, and for maxWait seconds at most, so a transfer gives the slot back
+   // then, and a slow one holds up no other request that waits.
+   if file!=nil{ended:=time.AfterFunc((time.Duration(maxWait)+1)*time.Second,give);defer ended.Stop()}
+   {{else}}defer route.sessions.give(route.waits,id,revocation)
+   {{end}}  default:
    state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation)
    if state!="complete"&&state!="expired"{revocationPending(w,state);return}
    headers.Set("Prefer","wait=0")
   }
  }
- {{if .Files}}if file!=nil{free();b.transfer(w,r,route,file,headers,id);return}
+ {{if .Files}}if file!=nil{free();b.transfer(w,r,stream,route,file,headers,id);return}
  {{end}}upstream,err:=api.Do(r.Context(),r.Method,r.URL.RequestURI(),headers,body);if err!=nil{failure(w,502);return}
  b.answer(w,r,route,id,upstream.StatusCode,upstream.Header,upstream.Body)
 }

@@ -17,10 +17,11 @@ import (
 var filesSource string
 
 // fileOperation is what one operation of the document does with files: the one that its body is, the one that its
-// answer is, or parts beside its JSON body (ST-SUP-RC06-OC13).
+// answer is, or parts with its JSON body (ST-SUP-RC06-OC13).
 type fileOperation struct {
 	upload, download *openapicontract.File
-	parts            bool
+	// parts tells that the operation is a command with files, and formOnly that it takes its JSON in no other form.
+	parts, formOnly bool
 }
 
 // fileOperations gives the operations of doc with files, by the key of their operation ID, and takes the form with
@@ -36,9 +37,10 @@ func fileOperations(doc *openapi3.T) (map[string]fileOperation, error) {
 				if file.upload, err = openapicontract.FileOf(op.RequestBody.Value.Content); err != nil {
 					return nil, err
 				}
-				if op.RequestBody.Value.Content["multipart/form-data"] != nil {
+				if content := op.RequestBody.Value.Content; content["multipart/form-data"] != nil {
 					file.parts = true
-					delete(op.RequestBody.Value.Content, "multipart/form-data")
+					content["application/json"], file.formOnly = openapicontract.CommandBody(content)
+					delete(content, "multipart/form-data")
 				}
 			}
 			if ok := op.Responses.Value("200"); method == "GET" && ok != nil {
@@ -89,7 +91,7 @@ func(c *Client)%[1]sWithResponse(%[2]s,to io.Writer)(%[4]s,error){
 `, name, params, args, result, file.Bytes)
 }
 
-// partsMethod gives the method of a command that sends files beside its JSON body.
+// partsMethod gives the method of a command that sends files with its JSON body.
 func partsMethod(name, params, args, body, result string) string {
 	return fmt.Sprintf(`// %[1]sWithFiles sends the command with the files that its body names, each by the text of the member that holds it.
 func(c *Client)%[1]sWithFiles(%[2]s,files ...CommandFile)(%[4]s,error){

@@ -13,6 +13,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -110,7 +111,7 @@ func TestTree(t *testing.T) {
 		consuming.Parts.Workers.ConsumerTables = []string{"orders"}
 		personal, withFiles, noTree := f.branches(), f.branches(), f.branches()
 		personal.Parts.Workers.TreeValues = true
-		withFiles.Parts.Workers.TreeValues, withFiles.Parts.Files = true, &FileParts{Tables: []string{"orders"}}
+		withFiles.Parts.Workers.TreeValues, withFiles.Parts.Files = true, &FileParts{Entities: []files.Entity{{ID: "ST-ORDER", Table: "orders"}}}
 		noTree.Parts.Workers.TreeTables, noTree.Parts.Files = nil, withFiles.Parts.Files
 		none := map[string]string{"public.orders": "", "public.audit_event": "", "public.audit_chain_heads": "", "public.idempotency_keys": "", "public.idempotency_rows": "",
 			"public.attempt_counts": "", "public.authz_floor": "", "public.stego_tenants": ""}

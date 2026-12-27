@@ -173,9 +173,10 @@ func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
 	return value, out, nil
 }
 
-// storeFiles stores the new files of the written rows in the bound transaction, and counts their bytes for the space
+// storeFiles stores the new files of the written rows of the entity in the bound transaction, and counts their bytes for the space
 // of the tenant, which settleSpace takes at the end of the attempt.
-func (s *state) storeFiles(ctx context.Context, all []files.New) error {
+func (r *Repository[T]) storeFiles(ctx context.Context, all []files.New) error {
+	s := r.st
 	if len(all) == 0 {
 		return nil
 	}
@@ -186,7 +187,9 @@ func (s *state) storeFiles(ctx context.Context, all []files.New) error {
 	s.rt.stepped("store files", s.tx)
 	added, err := s.rt.files.Put(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), all)
 	if errors.Is(err, files.ErrGone) {
-		return s.breakWith(&FileError{Status: http.StatusConflict, Code: CodeFileCut, Field: all[0].Owner.FieldID,
+		// The record holds the permanent ID of the field, and the client knows its name.
+		i := slices.IndexFunc(r.entity.spec.Files, func(f FileField[T]) bool { return f.ID == all[0].Owner.FieldID })
+		return s.breakWith(&FileError{Status: http.StatusConflict, Code: CodeFileCut, Field: r.entity.spec.Files[i].Name,
 			Reason: "the upload is not there any more: it stopped for too long, or its row went"})
 	}
 	if err != nil {

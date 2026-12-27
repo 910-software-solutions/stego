@@ -371,6 +371,9 @@ func publicAPI(source string, expected int, pkg, wireImport string, withFiles ma
 			case operation.parts:
 				imports["http"], imports["bytes"] = "net/http", "bytes"
 				out.WriteString(partsMethod(name, strings.Join(params, ","), given(args[:last]), args[last], result))
+				if operation.formOnly {
+					continue
+				}
 			}
 			fmt.Fprintf(&out, `func(c *Client)%s(%s)(%s,error){
  if err:=c.acquire(ctx);err!=nil{return nil,err};defer c.release()

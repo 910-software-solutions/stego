@@ -25,6 +25,9 @@ import (
 {{- if or .API .Commands .Trees}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
+{{- if .Files}}
+	"github.com/910-software-solutions/stego/registry/runtime/files"
+{{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -321,8 +324,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		KeyRing: true,
 {{- end}}
 {{- if .Files}}
-		// The files of the service: the declared most bytes of a tenant, or zero, and the tables with a file field.
-		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Tables: []string{ {{- range $i, $t := .Files.Tables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} }},
+		// The files of the service: the declared most bytes of a tenant, or zero, and the entities with a file field, whose
+		// files the controller removes when their row is gone.
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Entities: []files.Entity{ {{- range $i, $e := .Files.Entities}}{{if $i}}, {{end}}{ID: {{printf "%q" $e.ID}}, Table: {{printf "%q" $e.Table}}}{{end -}} }},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).

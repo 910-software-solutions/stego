@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/openapicontract"
 )
@@ -88,10 +90,11 @@ type operation struct {
 	Required   bool              `json:"required"`
 	Responses  map[string]schema `json:"responses"`
 	// Upload is the file that the body of the operation is, and Download the one of its answer, or nil. Files tells that
-	// a command takes files beside its JSON body (ST-SUP-RC24-OC18).
+	// a command takes files with its JSON body (ST-SUP-RC24-OC18), and Form that it takes the JSON only in the form.
 	Upload   *openapicontract.File `json:"upload,omitempty"`
 	Download *openapicontract.File `json:"download,omitempty"`
 	Files    bool                  `json:"files,omitempty"`
+	Form     bool                  `json:"form,omitempty"`
 }
 
 // fileInputs are the names that the input of an operation with a file has beside its parameters.
@@ -268,17 +271,21 @@ func compile(ctx gen.Context) (compiled, error) {
 			}
 			if op.RequestBody != nil {
 				b := op.RequestBody.Value
-				if b != nil && b.Content["application/json"] == nil {
+				var body *openapi3.MediaType
+				if b != nil {
+					body, o.Form = openapicontract.CommandBody(b.Content)
+				}
+				if b != nil && body == nil {
 					if o.Upload, err = openapicontract.FileOf(b.Content); err != nil {
 						return c, err
 					}
 				}
 				if o.Upload != nil {
 					o.Required = true
-				} else if b == nil || b.Content["application/json"] == nil || b.Content["application/json"].Schema == nil {
+				} else if body == nil || body.Schema == nil {
 					return c, fmt.Errorf("SDK body requires a JSON schema")
 				} else {
-					o.Body, err = raw(b.Content["application/json"].Schema)
+					o.Body, err = raw(body.Schema)
 					if err != nil {
 						return c, err
 					}

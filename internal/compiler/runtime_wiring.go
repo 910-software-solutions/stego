@@ -445,21 +445,24 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 // or zero, and the tables of the entities with a file field.
 type fileWiring struct {
 	TenantBytes int64
-	Tables      []string
+	Entities    []fileEntity
 }
+
+// fileEntity is an entity with a file field: its permanent ID and its table.
+type fileEntity struct{ ID, Table string }
 
 // fileParts gives the parts of the files of a service, or nil for a service with no file field.
 func fileParts(svc *types.ServiceDeclaration) *fileWiring {
-	var tables []string
+	var entities []fileEntity
 	for _, e := range svc.Entities {
 		if slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.IsFile() }) {
-			tables = append(tables, command.TableName(e.Name))
+			entities = append(entities, fileEntity{e.Name, command.TableName(e.Name)})
 		}
 	}
-	if tables == nil {
+	if entities == nil {
 		return nil
 	}
-	w := &fileWiring{Tables: tables}
+	w := &fileWiring{Entities: entities}
 	if svc.Files != nil && svc.Files.TenantBytes != nil {
 		w.TenantBytes = svc.Files.TenantBytes.Bytes
 	}

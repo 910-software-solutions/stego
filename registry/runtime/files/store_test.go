@@ -123,6 +123,14 @@ func (e *env) count(t *testing.T, query string, args ...any) (n int64) {
 	return n
 }
 
+func (e *env) scalar(t *testing.T, query string) (text string) {
+	t.Helper()
+	if err := e.admin.QueryRowContext(context.Background(), query).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
 func owner(row string) Owner {
 	return Owner{EntityID: "Photo", Row: row, FieldID: "content", Version: 1}
 }
@@ -376,6 +384,80 @@ func TestStore(t *testing.T) {
 		}
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return dayOld.Append(ctx, tx, bytesOf(PieceBytes)) }); !errors.Is(err, ErrGone) {
 			t.Errorf("a piece of a resumable upload after 25 hours gave %v", err)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC02-T15 The cleaning removes the files whose row is gone with their pieces and their space, in steps, for each tenant, and no file whose row is there", func(t *testing.T) {
+		e := newEnv(t)
+		if _, err := e.admin.ExecContext(ctx, `CREATE TABLE public.photos (tenant_id text NOT NULL, id uuid NOT NULL, PRIMARY KEY (tenant_id, id));
+			ALTER TABLE public.photos ENABLE ROW LEVEL SECURITY; ALTER TABLE public.photos FORCE ROW LEVEL SECURITY;
+			CREATE POLICY wall ON public.photos USING (tenant_id = current_setting('app.tenant', true));
+			GRANT SELECT ON public.photos TO `+e.role); err != nil {
+			t.Fatal(err)
+		}
+		row := func(n int) string { return fmt.Sprintf("0190b6f0-0000-7000-8000-%012d", n) }
+		var kept []string
+		// put stores a small file of the row n of the tenant, and its row when it is not gone.
+		put := func(of string, n int, o Owner, gone bool) {
+			f, err := e.store.Prepare(of, "image/png", bytesOf(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Row = row(n)
+			if err := e.in(t, of, func(ctx context.Context, tx Tx) error {
+				if _, err := e.store.Put(ctx, tx, of, []New{{Owner: o, File: f}}); err != nil {
+					return err
+				}
+				return Reserve(ctx, tx, of, 10, DefaultTenantBytes)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if gone {
+				return
+			}
+			kept = append(kept, f.ID())
+			if _, err := e.admin.ExecContext(ctx, `INSERT INTO public.photos VALUES ($1, $2) ON CONFLICT DO NOTHING`, of, row(n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		photo, back := owner(""), owner("")
+		back.FieldID = "back"
+		// More rows than one step looks for, with files that must go at both ends of a step and more than one batch.
+		for n := range cleanRows + 60 {
+			put("a", n, photo, n < 45 || n >= cleanRows-3)
+		}
+		put("a", 1, back, true)
+		put("a", 50, back, false)
+		// The row of the tenant b has the ID of a row that only the tenant a holds.
+		put("b", 50, photo, true)
+		put("b", 51, photo, false)
+		other := owner("")
+		other.EntityID = "Scan"
+		put("a", 2000, other, true)
+		kept = append(kept, e.scalar(t, `SELECT id::text FROM stego_files.files WHERE entity_id = 'Scan'`))
+		put("a", 2001, photo, true)
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET store = 'bucket', object = 'x' WHERE row_id = $1`, row(2001)); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, e.scalar(t, `SELECT id::text FROM stego_files.files WHERE store = 'bucket'`))
+		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
+			t.Fatal(err)
+		}
+		const gone = 45 + 63 + 1 + 1
+		if n, err := Clean(ctx, e.db, "public", Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
+			t.Fatalf("Clean = %d, %v; want %d", n, err, gone)
+		}
+		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id::text = ANY($1)`, kept); int(n) != len(kept) || e.count(t, `SELECT count(*) FROM stego_files.files`) != n {
+			t.Errorf("%d of %d files that must stay are there", n, len(kept))
+		}
+		if n := e.count(t, `SELECT count(*) FROM stego_files.chunks WHERE file_id::text <> ALL($1)`, kept); n != 0 {
+			t.Errorf("%d pieces of the removed files are left", n)
+		}
+		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 10*int64(len(kept)-1) || b != 10 {
+			t.Errorf("the space after the cleaning is %d and %d", a, b)
+		}
+		if n, err := Clean(ctx, e.db, "public", Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
+			t.Errorf("a second Clean = %d, %v", n, err)
 		}
 	})
 
