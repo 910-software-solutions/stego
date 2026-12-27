@@ -1093,6 +1093,9 @@ func renderFiles(w *writer, e *entity) {
 			if f.decl.Scan != nil {
 				scan = " Scan: true,"
 			}
+			if f.decl.LargeVideo() {
+				scan += " LargeVideo: true,"
+			}
 			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
 				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), scan, e.goName, f.goName, e.goName, f.goName)
 		}

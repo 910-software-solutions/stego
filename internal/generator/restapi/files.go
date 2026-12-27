@@ -294,9 +294,9 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 		return append(append([]openAPIParam{}, parents...), openAPIParam{Name: "id", In: "path", Required: true, Schema: openAPISchema{Type: "string"}})
 	}
 	etag := map[string]openAPIHeader{"ETag": {Description: "The SHA-256 of the bytes, in hexadecimal and double quotes", Schema: openAPISchema{Type: "string"}}}
-	types := "a type of the list of the field"
+	taken := "a type of the list of the field"
 	if f.MediaTypes.Any() {
-		types = "any type; the service stores the type that the first bytes show, else application/octet-stream"
+		taken = "any type; the service stores the type that the first bytes show, else application/octet-stream"
 	}
 	file := jsonContent(fileSchema(f))
 	operations := map[string]openAPIOperation{
@@ -329,7 +329,7 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 				"409": {Description: "Conflict. With the problem code file.exists: the row has another file already, and a file is written once"},
 				"411": {Description: "Length required: the request states no Content-Length"},
 				"413": {Description: fmt.Sprintf("Content too large. With the problem code file.too_large: the file has more than %d bytes; with file.space: the files of the tenant have no space for it", f.FileBytes())},
-				"415": {Description: "Unsupported media type: the field takes " + types + ", and the first bytes of the file must fit the type that the request states"},
+				"415": {Description: "Unsupported media type: the field takes " + taken + ", and the first bytes of the file must fit the type that the request states"},
 				"503": {Description: "Service unavailable. With the problem code file.busy: too many files are on their way now; try again after Retry-After"},
 			},
 		}),
@@ -362,10 +362,24 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 		bad := put.Responses["400"]
 		bad.Description += "; with file.upload: the headers do not say what an upload in parts needs"
 		put.Responses["400"] = bad
-		put.Responses["503"] = openAPIResponse{Description: "Service unavailable; try again after Retry-After. With the problem code file.busy: too many files are on their way now; with file.waiting: too many files wait for the object storage"}
+		put.Responses["503"] = openAPIResponse{Description: "Service unavailable; try again after Retry-After. With the problem code file.busy: too many files are on their way now; with file.waiting: too many files wait for the object storage" + unavailable(f)}
+		if f.LargeVideo() {
+			large := put.Responses["413"]
+			large.Description += fmt.Sprintf("; with file.not_scannable: the file has more than %d bytes, the most that the scanner checks, and is not of the type %s. A video of such a type may be larger, and has the mark too_large, because nobody scanned it", int64(types.ScanFileBytes), strings.Join(f.LargeTypes(), " or "))
+			put.Responses["413"] = large
+		}
 		operations["get"], operations["put"] = get, put
 	}
 	return operations
+}
+
+// unavailable is the rest of the description of a 503 for a field whose largest files go straight to object storage
+// (ST-SUP-RP31-LC07).
+func unavailable(f types.Field) string {
+	if f.FileBytes() <= types.LargeFileBytes {
+		return ""
+	}
+	return "; with file.unavailable: the object storage does not take the file now, and an upload in parts goes on later from the bytes that are stored"
 }
 
 // uploadHeaders gives the named response headers of an upload that its client can continue.
@@ -433,7 +447,7 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 				"409": {Description: "Conflict. With the problem code file.offset: the bytes do not begin where the stored ones end, which Upload-Offset tells; with file.exists: the row has another file already", Headers: uploadHeaders("Upload-Offset")},
 				"411": {Description: "Length required: the request states no Content-Length"},
 				"415": {Description: "Unsupported media type: the request is not " + partialUpload + ", or the first bytes of the file do not fit its type, which ends the upload"},
-				"503": {Description: "Service unavailable. With the problem code file.busy: too many files are on their way now; try again after Retry-After"},
+				"503": {Description: "Service unavailable. With the problem code file.busy: too many files are on their way now; try again after Retry-After" + unavailable(f)},
 			},
 		}),
 		"delete": revocationHeaders("delete", openAPIOperation{

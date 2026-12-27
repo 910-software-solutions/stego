@@ -397,7 +397,9 @@ type fileWiring struct {
 	TenantBytes int64
 	Entities    []fileEntity
 	// OneTenant tells that the tenancy kind of the service is single.
-	OneTenant     bool
+	OneTenant bool
+	// Large tells that a field takes files of more than 100 MiB, which have places of their own.
+	Large         bool
 	ObjectStorage bool
 	Scans         []string
 	ScanEvents    string
@@ -435,7 +437,7 @@ func fileParts(ctx gen.Context, svc *types.ServiceDeclaration) (*fileWiring, err
 	if entities == nil {
 		return nil, nil
 	}
-	w := &fileWiring{Entities: entities, OneTenant: svc.Tenancy != nil && svc.Tenancy.Kind == "single", Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
+	w := &fileWiring{Entities: entities, Large: types.LargeFiles(svc.Entities), OneTenant: svc.Tenancy != nil && svc.Tenancy.Kind == "single", Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
 	if svc.Files != nil {
 		w.ObjectStorage = svc.Files.ObjectStorage
 	}

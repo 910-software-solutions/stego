@@ -464,6 +464,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	if settings.Files, err = service.ReadFileSettings({{.Files.OneTenant}}); err != nil {
 		return nil, err
 	}
+{{- if .Files.Large}}
+	if err = service.ReadLargeFileSettings(settings.Files); err != nil {
+		return nil, err
+	}
+{{- end}}
 {{- if .Files.ObjectStorage}}
 	if settings.Files.Outside, err = service.ReadFileStoreSettings(objectstore.Open); err != nil {
 		return nil, err

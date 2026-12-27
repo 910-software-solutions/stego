@@ -40,7 +40,7 @@ collections:
 
 | Setting | Value |
 |---|---|
-| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 100 MiB with [object storage](object-storage.md). With no value, 10 MiB |
+| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 5 GiB with [object storage](object-storage.md). With no value, 10 MiB |
 | `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `video/mp4`, `video/quicktime`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
 | `sensitivity` | `pii` with no value, because a file can show a person. `public` says that the file is no personal data. It does not open the file to all: the permission decides each download in both cases |

@@ -19,7 +19,7 @@ type File struct {
 }
 
 // maxFileBytes is the most bytes of a file that a client sends or takes.
-const maxFileBytes = 1 << 30
+const maxFileBytes = 5 << 30
 
 // AnyMediaType is the one range that a file may have in place of its media types.
 const AnyMediaType = "*/*"

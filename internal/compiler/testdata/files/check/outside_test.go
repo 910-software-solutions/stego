@@ -165,7 +165,7 @@ func TestFilesOutside(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, up to 100 MiB, and only for a person who may upload", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, and only for a person who may upload", func(t *testing.T) {
 		big := flac(30<<20 + 5)
 		path := create(t, album+"/clips", `{"name":"big.flac"}`)
 		began := s.send(t, owner, http.MethodPut, path+"/sound", bytes.NewReader(big[:7<<20]), "Content-Type", "audio/flac", "Upload-Complete", "?0",
@@ -192,9 +192,43 @@ func TestFilesOutside(t *testing.T) {
 			t.Error("the download gave other bytes than the parts of the upload")
 		}
 		tooBig := create(t, album+"/clips", `{"name":"huge.flac"}`)
-		s.send(t, owner, http.MethodPut, tooBig+"/sound", http.NoBody, "Content-Type", "audio/flac", "Upload-Complete", "?0", "Upload-Length", fmt.Sprint(100<<20+1)).
+		s.send(t, owner, http.MethodPut, tooBig+"/sound", http.NoBody, "Content-Type", "audio/flac", "Upload-Complete", "?0", "Upload-Length", fmt.Sprint(int64(5<<30+1))).
 			want(t, "an upload over the most", http.StatusRequestEntityTooLarge)
 		s.send(t, owner, http.MethodDelete, path, nil).want(t, "the delete of the clip", http.StatusNoContent)
+	})
+
+	t.Run("ST-SUP-RP31-LC07-T07 In a generated service a file of more than 100 MiB goes straight to the bucket, is scanned and read there, and goes with its row", func(t *testing.T) {
+		eventually(t, "the bucket holds a file of a deleted row", func() bool { return objects() == 1 })
+		large := flac(100<<20 + 77)
+		path := create(t, album+"/clips", `{"name":"large.flac"}`)
+		if got := s.put(t, owner, path+"/sound", "audio/flac", large).want(t, "the upload", http.StatusCreated).json(t); got["state"] != "checking" {
+			t.Errorf("the upload answered %v", got)
+		}
+		if n, pieces := objects(), s.count(t, "SELECT count(*) FROM stego_files.chunks"); n != 14 || pieces != 0 {
+			t.Errorf("after the upload %d objects are in the bucket and %d pieces in the database, want 14 and none", n, pieces)
+		}
+		eventually(t, "the file is not ready", func() bool { return state(path) == "ready" })
+		if got := mark(path); got != "passed" {
+			t.Errorf("a large file that was scanned has the mark %v", got)
+		}
+		if got := s.get(t, owner, path+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, large) {
+			t.Error("the download gave other bytes")
+		}
+		part := s.get(t, owner, path+"/sound", "Range", "bytes=8388600-8388699").want(t, "a part over two objects", http.StatusPartialContent)
+		if !bytes.Equal(part.body, large[8388600:8388700]) {
+			t.Error("the part is of another place")
+		}
+		// No byte of these two comes: the service refuses the first for its scanner, and the second for the space of the tenant.
+		other := create(t, album+"/clips", `{"name":"other.mp4"}`)
+		for kind, code := range map[string]string{"audio/flac": "file.not_scannable", "video/mp4": "file.space"} {
+			got := s.send(t, owner, http.MethodPut, other+"/sound", http.NoBody, "Content-Type", kind, "Upload-Complete", "?0", "Upload-Length", fmt.Sprint(2001<<20)).
+				want(t, "an upload over the scanner", http.StatusRequestEntityTooLarge).json(t)
+			if got["code"] != code {
+				t.Errorf("2001 MiB of %s gave %v, want %s", kind, got, code)
+			}
+		}
+		s.send(t, owner, http.MethodDelete, path, nil).want(t, "the delete of the clip", http.StatusNoContent)
+		eventually(t, "an object of the large file is left", func() bool { return objects() == 1 })
 	})
 
 	t.Run("ST-SUP-RP31-LC04-T20 In a generated service the operator brings the files back to the database", func(t *testing.T) {
@@ -262,17 +296,20 @@ func TestFilesOutside(t *testing.T) {
 		s.restart(t)
 		eventually(t, "the sound is not in the bucket", func() bool { return objects() == 1 && names() == 1 })
 
-		// A pod of the release before stored two files of documents while the expand ran, and the new release deleted
-		// their rows: one of them is in the bucket, and one on its way.
+		// A pod of the release before stored three files of documents while the expand ran, and the new release deleted
+		// their rows: one of them is in the bucket, one on its way, and one is a large file.
 		passes("the expand of the documents", "STEGO_FILES_DROP_BINARY")
 		s.stop()
 		used := s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'")
-		for i, columns := range []string{"store, object", "next_store, next_object, store"} {
+		for i, columns := range []string{"store, object", "next_store, next_object, store", "store, parts"} {
 			name := fmt.Sprintf("files/%032x", i+1)
 			bucket.Put(name, objecttest.Object{Data: []byte("sealed")})
 			values := "store, '" + name + "'"
 			if i == 1 {
 				values += ", 'database'"
+			}
+			if i == 2 {
+				values = "store, ARRAY['" + name + "']"
 			}
 			_, err := s.admin.Exec(`INSERT INTO stego_files.files (tenant_id, id, entity_id, row_id, field_id, version, state, bytes, media_type, sha256, file_key, piece_bytes, ` + columns + `)
 				SELECT 't1', gen_random_uuid(), 'Document', gen_random_uuid()::text, 'content', 1, 'ready', 100, 'application/pdf', '00', '\x00', 262144, ` + values + ` FROM stego_files.files WHERE object IS NOT NULL LIMIT 1`)
@@ -280,11 +317,11 @@ func TestFilesOutside(t *testing.T) {
 			_, err = s.admin.Exec(`INSERT INTO stego_files.objects (name, store) SELECT $1, store FROM stego_files.objects LIMIT 1`, name)
 			must(t, err)
 		}
-		_, err := s.admin.Exec(`UPDATE stego_files.usage SET bytes = bytes + 200 WHERE tenant_id = 't1'`)
+		_, err := s.admin.Exec(`UPDATE stego_files.usage SET bytes = bytes + 300 WHERE tenant_id = 't1'`)
 		must(t, err)
 		passes("the contract of the documents", "STEGO_FILES_DROPPED_BINARY")
-		if n, now := s.count(t, "SELECT count(*) FROM stego_files.files WHERE entity_id = 'Document'"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 0 || now != used || names() != 3 {
-			t.Fatalf("after the contract %d files of the documents, %d used bytes and %d names are there, want none, %d and 3", n, now, names(), used)
+		if n, now := s.count(t, "SELECT count(*) FROM stego_files.files WHERE entity_id = 'Document'"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 0 || now != used || names() != 4 {
+			t.Fatalf("after the contract %d files of the documents, %d used bytes and %d names are there, want none, %d and 4", n, now, names(), used)
 		}
 		s.binary = os.Getenv("STEGO_FILES_DROPPED_BINARY")
 		s.restart(t)
