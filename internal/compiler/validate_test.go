@@ -1794,8 +1794,9 @@ collections:
 	if err != nil {
 		t.Fatalf("Validate returned error: %v", err)
 	}
-	// Each change of a stored row names its version now, with no line in the declaration (ST-SUP-RC20-OC76).
-	assertHasError(t, result, "collection", "has the key concurrency, which is removed: remove the line")
+	t.Run("ST-SUP-RC20-OC14-T02 The removed key concurrency of a collection is refused with the reason", func(t *testing.T) {
+		assertHasError(t, result, "collection", "has the key concurrency, which is removed: remove the line")
+	})
 }
 
 func TestValidate_CollectionScopeNonexistentEntity(t *testing.T) {
