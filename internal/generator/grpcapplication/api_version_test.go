@@ -11,7 +11,7 @@ func TestDeprecatedMethods(t *testing.T) {
 	ctx := gen.Context{EarlierVersions: []types.EarlierVersion{{Version: 1, Deprecated: "2027-01-10", Until: "2027-06-30"}},
 		Commands: []gen.Command{{Command: types.Command{Name: "close", Method: "shop.v2.Orders/Close"}}},
 		Queries:  []types.Query{{Name: "totals", Method: "shop.v2.Orders/Totals"}, {Name: "no-method", LastVersion: 1}}}
-	t.Run("ST-SUP-RP34-T05 the server gets each method of an earlier version with its two days", func(t *testing.T) {
+	t.Run("ST-SUP-RP34-LC02-T02 the server gets each method of an earlier version with its two days", func(t *testing.T) {
 		if got, err := deprecatedMethods(ctx); got != "" || err != nil {
 			t.Errorf("a service with no old method got %q and %v", got, err)
 		}

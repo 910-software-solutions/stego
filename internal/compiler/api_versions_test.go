@@ -130,7 +130,7 @@ func TestAPIVersionsOfRoutes(t *testing.T) {
 	wirings := []ComponentWiring{{Name: "rest-api", Wiring: &gen.Wiring{
 		Routes:          []string{`mux.HandleFunc("GET /api/shop/v2/orders", ordersHandler.List)`, `mux.HandleFunc("DELETE /api/shop/v1/orders/{id}", ordersHandler.Delete)`},
 		DiscoveryRoutes: []string{`topMux.HandleFunc("GET /api/shop/v2/openapi", discoveryHandler.ServeOpenAPI)`, `topMux.HandleFunc("GET /api/shop/v1/openapi", discoveryHandler.ServeOpenAPIV1)`, `topMux.HandleFunc("GET /livez", monitor.Live)`}}}, {Name: "none"}}
-	t.Run("ST-SUP-RP34-T04 The door keeps the address of each route that only an earlier version has", func(t *testing.T) {
+	t.Run("ST-SUP-RP34-LC01-T03 The door keeps the address of each route that only an earlier version has", func(t *testing.T) {
 		data, err := apiVersions(service, wirings)
 		if err != nil {
 			t.Fatal(err)
