@@ -268,6 +268,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		// may not read give the same answer (ST-SUP-RP10-LC13, ST-SUP-RP10-LC51).
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotFound, Audit: audit.OutcomeFailed}
 	}
+	var refusedFile *FileError
+	if errors.As(err, &refusedFile) {
+		return refusedFile.outcome()
+	}
 	var large *tooLargeError
 	if errors.As(err, &large) {
 		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,

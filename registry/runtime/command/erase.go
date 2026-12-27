@@ -21,7 +21,7 @@ import (
 // for each row of the entity in the tenant, so the writes of a command have a limit (ST-SUP-RP07-LC14).
 const maxAnswerRows = 100
 
-// heldRow is one row of an entity with a pii field that a command read or wrote: its version, and whether the
+// heldRow is one row of an entity with a pii or a file field that a command read or wrote: its version, and whether the
 // command holds a lock on it.
 type heldRow struct {
 	version int64
@@ -39,12 +39,16 @@ type heldRows struct {
 // stored answer of a consumed message is empty.
 func (s *state) keepsAnswer() bool { return s.mode == modeCommand && s.request.Key != "" }
 
+// keepsValues tells whether the entity has a field whose value an erasure must reach: a pii field, or a file, whose
+// hash, size and type a stored answer holds (ST-SUP-RP07-LC14, ST-SUP-RP10-LC62).
+func (e *Entity[T]) keepsValues() bool { return e.spec.PII || len(e.spec.Files) > 0 }
+
 // hold keeps, for the entries of the stored answer, that the attempt read or wrote the row id of e at version. An
-// entity with no pii field keeps nothing, and a command whose answer holds the rows of one entity alone keeps no
+// entity with no pii and no file field keeps nothing, and a command whose answer holds the rows of one entity alone keeps no
 // other row (CommandSpec.AnswerHolds). A row that the attempt read with no lock and that has another version now was
 // changed in between, so the answer can hold a value that an update has emptied since: it is stored closed.
 func (e *Entity[T]) hold(s *state, id string, version int64, locked bool) {
-	if !e.spec.PII || !s.keepsAnswer() || (s.answerHolds != "" && s.answerHolds != e.auditType()) {
+	if !e.keepsValues() || !s.keepsAnswer() || (s.answerHolds != "" && s.answerHolds != e.auditType()) {
 		return
 	}
 	held := s.held[e.auditType()]
@@ -65,7 +69,7 @@ func (e *Entity[T]) hold(s *state, id string, version int64, locked bool) {
 // erase keeps that the attempt erased personal values of the row id of e: a delete of the row, or an update that
 // emptied a pii field of it.
 func (e *Entity[T]) erase(s *state, id string) {
-	if e.spec.PII {
+	if e.keepsValues() {
 		s.erased = append(s.erased, idempotency.RowEntry{ResourceType: e.auditType(), RowID: id})
 	}
 }
@@ -313,16 +317,16 @@ func holdsContent(body []byte) bool {
 	return len(body) > 0 && !bytes.Equal(body, []byte("{}"))
 }
 
-// checkUnchanged refuses an entity with a pii field whose statement Unchanged is missing or does not check the
+// checkUnchanged refuses an entity with a pii or a file field whose statement Unchanged is missing or does not check the
 // tenant, the IDs and the versions: without it, an answer could keep the value of a row that a delete removed at the
 // same time.
-func checkUnchanged(entity string, pii bool, statement string) error {
-	if !pii {
+func checkUnchanged(entity string, keeps bool, statement string) error {
+	if !keeps {
 		return nil
 	}
 	for _, param := range []string{"$1", "$2", "$3"} {
 		if !strings.Contains(statement, param) {
-			return fmt.Errorf("command: the entity %s has a pii field, so it needs the statement Unchanged, which takes the tenant as $1, the IDs as $2 and the versions as $3", entity)
+			return fmt.Errorf("command: the entity %s has a pii or a file field, so it needs the statement Unchanged, which takes the tenant as $1, the IDs as $2 and the versions as $3", entity)
 		}
 	}
 	return nil
