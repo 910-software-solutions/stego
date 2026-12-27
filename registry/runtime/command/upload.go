@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -408,6 +409,10 @@ func (u *upload[T]) abandon(ctx context.Context, t tenant.Tenant, staged interfa
 
 // inTenant runs do in a short transaction of its own in the tenant t.
 func (rt *Runtime) inTenant(ctx context.Context, t tenant.Tenant, do func(tx files.Tx) error) error {
+	return rt.inTenantTx(ctx, t, func(tx *sql.Tx) error { return do(tx) })
+}
+
+func (rt *Runtime) inTenantTx(ctx context.Context, t tenant.Tenant, do func(tx *sql.Tx) error) error {
 	tx, err := tenant.Begin(ctx, rt.cfg.DB, t, nil)
 	if err != nil {
 		return err

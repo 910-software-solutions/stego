@@ -32,6 +32,9 @@ type FileField[T any] struct {
 	Name       string
 	MediaTypes []string
 	MaxBytes   int64
+	// Scan is true for a field that declares a scan: each new file of it waits for the answer before anyone reads it
+	// (ST-SUP-RP31-LC06).
+	Scan bool
 	// Get and Set read and write the field of a value.
 	Get func(value T) files.File
 	Set func(value *T, file files.File)
@@ -229,6 +232,10 @@ func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
 			s.usedFiles = map[string]bool{}
 		}
 		s.usedFiles[after.ID()] = true
+		if field.Scan {
+			after = after.ToCheck()
+			field.Set(&value, after)
+		}
 		out = append(out, files.New{Owner: files.Owner{Entity: e.spec.Name, Field: field.Name, Version: 1}, File: after})
 	}
 	return value, out, nil

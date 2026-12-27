@@ -407,7 +407,12 @@ type Reader struct {
 
 // Open reads the record of the ready file id of the tenant. Its caller decided the read of the row before.
 func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, error) {
-	r := &Reader{file: File{id: id, state: Ready}, key: &fileKey{tenant: tenant, id: id}, store: s}
+	return s.openIn(ctx, tx, tenant, id, Ready)
+}
+
+// openIn reads the record of the file id while it is in the state.
+func (s *Store) openIn(ctx context.Context, tx Tx, tenant, id, state string) (*Reader, error) {
+	r := &Reader{file: File{id: id, state: state}, key: &fileKey{tenant: tenant, id: id}, store: s}
 	if err := r.locate(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -422,7 +427,7 @@ func (r *Reader) locate(ctx context.Context, tx Tx) error {
 	var where string
 	var object sql.NullString
 	var size int
-	err := tx.QueryRowContext(ctx, `SELECT store, object, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, r.key.tenant, r.key.id).
+	err := tx.QueryRowContext(ctx, `SELECT store, object, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = $3`, r.key.tenant, r.key.id, r.file.state).
 		Scan(&where, &object, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
