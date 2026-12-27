@@ -30,6 +30,8 @@ type File struct {
 	bytes     int64
 	mediaType string
 	sha256    string
+	// version is the number of the version of a field that keeps its versions, from 1, and zero for any other field.
+	version int
 
 	// content is what a new file still has to store: a file of Prepare, or an upload that ended.
 	content *content
@@ -41,6 +43,8 @@ type View struct {
 	Bytes     *int64 `json:"bytes,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
+	// Version is the number of the version, for a field that keeps its versions alone (ST-SUP-RC20-OC74).
+	Version int `json:"version,omitempty"`
 }
 
 // stored is the JSON form of the column.
@@ -50,6 +54,7 @@ type stored struct {
 	Bytes     int64  `json:"bytes"`
 	MediaType string `json:"media_type"`
 	SHA256    string `json:"sha256"`
+	Version   int    `json:"version,omitempty"`
 }
 
 // ID gives the ID of the file in the store, State its state, Bytes its size, MediaType its media type and SHA256 the
@@ -66,6 +71,18 @@ func (f File) Bytes() int64      { return f.bytes }
 func (f File) MediaType() string { return f.mediaType }
 func (f File) SHA256() string    { return f.sha256 }
 
+// Version gives the number of the version of a file in a field that keeps its versions, and zero for any other file.
+func (f File) Version() int { return f.version }
+
+// OfVersion gives the new file with the number of its version, which the command runtime sets for a field that keeps its
+// versions. A file that a row holds keeps its number.
+func (f File) OfVersion(number int) File {
+	if f.IsNew() {
+		f.version = number
+	}
+	return f
+}
+
 // IsZero tells whether the row has no file.
 func (f File) IsZero() bool { return f.id == "" }
 
@@ -74,7 +91,7 @@ func (f File) View() View {
 	if f.state == "" {
 		return View{State: Empty}
 	}
-	return View{State: f.state, Bytes: &f.bytes, MediaType: f.mediaType, SHA256: f.sha256}
+	return View{State: f.state, Bytes: &f.bytes, MediaType: f.mediaType, SHA256: f.sha256, Version: f.version}
 }
 
 // Audited gives the file for the audit state of its row: its state and, for a row with a file, its size, its media type
@@ -83,7 +100,11 @@ func (f File) Audited() map[string]any {
 	if f.state == "" {
 		return map[string]any{"state": Empty}
 	}
-	return map[string]any{"state": f.state, "bytes": f.bytes, "media_type": f.mediaType, "sha256": f.sha256}
+	state := map[string]any{"state": f.state, "bytes": f.bytes, "media_type": f.mediaType, "sha256": f.sha256}
+	if f.version > 0 {
+		state["version"] = f.version
+	}
+	return state
 }
 
 // IsNew tells whether the file is a new one that no row holds yet.
@@ -112,7 +133,7 @@ func (f *File) UnmarshalJSON(text []byte) error {
 	}
 	*f = File{}
 	if v.State != Empty {
-		*f = File{state: v.State, mediaType: v.MediaType, sha256: v.SHA256}
+		*f = File{state: v.State, mediaType: v.MediaType, sha256: v.SHA256, version: v.Version}
 		if v.Bytes != nil {
 			f.bytes = *v.Bytes
 		}
@@ -123,7 +144,10 @@ func (f *File) UnmarshalJSON(text []byte) error {
 // column is the value of a file column in a statement, and into its scan target.
 type (
 	column File
-	into   struct{ file *File }
+	into   struct {
+		file *File
+		kept bool
+	}
 )
 
 // Column gives the statement value of the column of the file f: its JSON, or NULL for a row with no file.
@@ -132,11 +156,15 @@ func Column(f File) driver.Valuer { return column(f) }
 // Into gives the scan target of the column of a file, which it reads into f.
 func Into(f *File) sql.Scanner { return into{file: f} }
 
+// IntoKept is Into for a field that keeps its versions: a file with no number is from before the field kept them, and is
+// the version 1.
+func IntoKept(f *File) sql.Scanner { return into{file: f, kept: true} }
+
 func (c column) Value() (driver.Value, error) {
 	if c.id == "" {
 		return nil, nil
 	}
-	text, err := json.Marshal(stored{ID: c.id, State: c.state, Bytes: c.bytes, MediaType: c.mediaType, SHA256: c.sha256})
+	text, err := json.Marshal(stored{ID: c.id, State: c.state, Bytes: c.bytes, MediaType: c.mediaType, SHA256: c.sha256, Version: c.version})
 	return string(text), err
 }
 
@@ -157,7 +185,10 @@ func (i into) Scan(value any) error {
 	if err := json.Unmarshal(text, &s); err != nil || s.ID == "" || s.State == "" {
 		return errors.New("files: a file column does not hold a file")
 	}
-	*i.file = File{id: s.ID, state: s.State, bytes: s.Bytes, mediaType: s.MediaType, sha256: s.SHA256}
+	*i.file = File{id: s.ID, state: s.State, bytes: s.Bytes, mediaType: s.MediaType, sha256: s.SHA256, version: s.Version}
+	if i.kept && s.Version == 0 {
+		i.file.version = 1
+	}
 	return nil
 }
 

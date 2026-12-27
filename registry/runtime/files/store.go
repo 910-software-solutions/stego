@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -222,6 +223,59 @@ func (o Owner) check() error {
 	return nil
 }
 
+// Next gives the number of the next version of the file of a row and field, 1 for a row with none. The store knows each
+// version, also when the row was last written by a release that does not know the numbers. The caller holds the row, or
+// writes it at the version that it read, so of two writers of one number one fails.
+func Next(ctx context.Context, tx Tx, tenant string, of Owner) (int, error) {
+	var last int
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(pg_catalog.max(version), 0) FROM stego_files.files
+WHERE tenant_id = $1 AND entity_id = $2 AND row_id = $3 AND field_id = $4 AND state <> 'staged'`, tenant, of.EntityID, of.Row, of.FieldID).Scan(&last)
+	return last + 1, err
+}
+
+// Kept is one version of the file of a field that keeps its versions, with the time at which it came.
+type Kept struct {
+	File
+	Created time.Time
+}
+
+const keptSQL = `SELECT id::text, state, bytes, media_type, sha256, version, created_at FROM stego_files.files
+WHERE tenant_id = $1 AND entity_id = $2 AND row_id = $3 AND field_id = $4 AND state <> 'staged' AND `
+
+func (k *Kept) scan(row interface{ Scan(...any) error }) error {
+	return row.Scan(&k.id, &k.state, &k.bytes, &k.mediaType, &k.sha256, &k.version, &k.Created)
+}
+
+// Version gives the version that of names, also one that is checked or refused, or ErrNotFound. Its caller decided the
+// read of the row before.
+func Version(ctx context.Context, tx Tx, tenant string, of Owner) (File, error) {
+	var k Kept
+	err := k.scan(tx.QueryRowContext(ctx, keptSQL+`version = $5`, tenant, of.EntityID, of.Row, of.FieldID, of.Version))
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, ErrNotFound
+	}
+	return k.File, err
+}
+
+// Versions gives at most most versions of the file of a row and field, the last one first: those with a number below
+// of.Version, or all of them when it is zero. Its caller decided the read of the row before.
+func Versions(ctx context.Context, tx Tx, tenant string, of Owner, most int) ([]Kept, error) {
+	rows, err := tx.QueryContext(ctx, keptSQL+`($5::integer = 0 OR version < $5) ORDER BY version DESC LIMIT $6`, tenant, of.EntityID, of.Row, of.FieldID, of.Version, most)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Kept
+	for rows.Next() {
+		var k Kept
+		if err := k.scan(rows); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
 const reserveSQL = `INSERT INTO stego_files.usage AS u (tenant_id, bytes) VALUES ($1, $2)
 ON CONFLICT (tenant_id) DO UPDATE SET bytes = u.bytes + excluded.bytes
 WHERE u.bytes + excluded.bytes <= coalesce(u.limit_bytes, $3)
@@ -363,11 +417,12 @@ SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
 }
 
 // finish gives the staged file the state of its File, ready or checking, in the transaction that sets it on its row. It fails with ErrGone when the
-// record, or a piece of it, is not there, or when the record names another row or field than the one that takes it.
+// record, or a piece of it, is not there, or when the record names another row or field than the one that takes it. The number of
+// the version is the one that the row gives it now.
 func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 	f := n.File
-	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, touched_at = pg_catalog.clock_timestamp()
-WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_id = $5 AND f.row_id = $6 AND f.field_id = $7 AND f.version = $8
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, version = $8, touched_at = pg_catalog.clock_timestamp()
+WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_id = $5 AND f.row_id = $6 AND f.field_id = $7
 	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state)
 	if err != nil {
 		return err
@@ -467,16 +522,30 @@ type Removed struct {
 // Delete removes the files ids of the tenant with their sealed keys and their pieces, and gives what it removed. The
 // caller gives the bytes back with Release in the same transaction. An ID with no file is no error.
 func Delete(ctx context.Context, tx Tx, tenant string, ids []string) (Removed, error) {
-	var out Removed
 	if len(ids) == 0 {
-		return out, nil
+		return Removed{}, nil
 	}
+	return remove(ctx, tx, `id = ANY($2::uuid[])`, tenant, ids)
+}
+
+// DeleteOf is Delete for each version of each file of the rows of the entity with the permanent ID entityID: a version
+// that the row does not name any more goes with the row too (ST-SUP-RP31-LC03). An upload that did not end stays for its
+// client or for the cleaning.
+func DeleteOf(ctx context.Context, tx Tx, tenant, entityID string, rows []string) (Removed, error) {
+	if len(rows) == 0 {
+		return Removed{}, nil
+	}
+	return remove(ctx, tx, `entity_id = $3 AND row_id = ANY($2::text[]) AND state <> 'staged'`, tenant, rows, entityID)
+}
+
+func remove(ctx context.Context, tx Tx, which string, args ...any) (Removed, error) {
+	var out Removed
 	var outside []byte
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = ANY($2::uuid[]) RETURNING bytes, emptied, store, object, next_store, next_object),
-pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id = ANY($2::uuid[]))
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object),
+pieces AS (DELETE FROM stego_files.chunks AS c USING gone WHERE c.tenant_id = $1 AND c.file_id = gone.id)
 SELECT (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint FROM gone),
 	(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', coalesce(o.object, ''))) FROM (
-		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, tenant, ids).Scan(&out.Bytes, &outside)
+		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, args...).Scan(&out.Bytes, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &out.Outside)
 	}

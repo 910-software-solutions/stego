@@ -40,6 +40,12 @@ type filer struct {
 // newFiler makes the env; before, when given, runs before the runtime is made and may add tables and entities.
 func newFiler(t *testing.T, atMost int, change func(*Config), before ...func(*filer)) *filer {
 	t.Helper()
+	return newFilerOf(t, atMost, change, nil, before...)
+}
+
+// newFilerOf is newFiler with a change of the declaration of the entity picture.
+func newFilerOf(t *testing.T, atMost int, change func(*Config), shape func(*EntitySpec[picture]), before ...func(*filer)) *filer {
+	t.Helper()
 	base := &eraser{env: newEnv(t), ring: vaultRing(t, "1 "+throwawayKey(t))}
 	f := &filer{eraser: base}
 	ddl, err := files.Migration(f.roles[0])
@@ -71,6 +77,9 @@ func newFiler(t *testing.T, atMost int, change func(*Config), before ...func(*fi
 	s.Relations = []string{"order", "viewer"}
 	s.LockAtMost = atMost
 	s.DeleteRows = "DELETE FROM pictures WHERE tenant_id = $1 AND id = ANY($2)"
+	if shape != nil {
+		shape(&s)
+	}
 	if f.pictures, err = NewEntity(s); err != nil {
 		t.Fatal(err)
 	}

@@ -42,11 +42,21 @@ type uploads struct {
 
 func newUploads(t *testing.T, change func(*Config)) *uploads {
 	t.Helper()
-	u := &uploads{filer: newFiler(t, 10, change)}
+	return newUploadsOf(t, change, nil)
+}
+
+// newUploadsOf is newUploads with a change of the declaration of the entity picture.
+func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[picture])) *uploads {
+	t.Helper()
+	u := &uploads{filer: newFilerOf(t, 10, change, shape)}
 	for i := 1; i < 10; i++ {
 		u.exec(fmt.Sprintf(`INSERT INTO pictures (tenant_id, id, order_id) VALUES ('t1', 'p%d', 'o1')`, i))
 	}
-	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
+	reruns := 0
+	if u.pictures.spec.Files[0].Keep {
+		reruns = UploadReruns
+	}
+	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: reruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
 		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}})
 	if err != nil {
 		t.Fatal(err)

@@ -510,7 +510,7 @@ func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, err
 		return false, err
 	}
 	// The files of the marked row go now, so their bytes do not wait for the worker.
-	if err := r.deleteFiles(ctx, from.value); err != nil {
+	if err := r.deleteFiles(ctx, from); err != nil {
 		return false, err
 	}
 	if err := r.deleted(ctx, from.value, from.meta); err != nil {
@@ -756,7 +756,7 @@ func (r *Repository[T]) removeRow(ctx context.Context, id string) error {
 	if err := r.changeOne(ctx, step, e.spec.Delete, meta); err != nil {
 		return err
 	}
-	if err := r.deleteFiles(ctx, value); err != nil {
+	if err := r.deleteFiles(ctx, view[T]{value: value, meta: meta}); err != nil {
 		return err
 	}
 	return r.deleted(ctx, value, meta)

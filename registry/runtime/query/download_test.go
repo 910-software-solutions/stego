@@ -106,6 +106,19 @@ func newDownloads(t *testing.T, places int) *downloads {
 			t.Fatal(err)
 		}
 		mux.Handle("/photos/{id}/"+path, h)
+		// The field also keeps its versions: the same routes serve them below it.
+		spec.Query = mustQuery(t, "download-"+path+"-version", d.photos)
+		spec.Of, spec.Number = files.Owner{EntityID: "Doc", FieldID: "content"}, func(r *http.Request) string { return r.PathValue("version") }
+		if h, err = ServeDownload(d.rt, spec); err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle("/photos/{id}/"+path+"/versions/{version}", h)
+		spec.Query = mustQuery(t, "list-"+path+"-versions", d.photos)
+		kind := map[string]string{"content": "FileVersionList"}[path]
+		if h, err = ServeVersions(d.rt, spec, kind); err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle("/photos/{id}/"+path+"/versions", h)
 	}
 	key := authntest.NewKey(t, "k1")
 	set, err := authn.ParseKeys(authntest.Document(key.JWK()))
@@ -130,13 +143,19 @@ func newDownloads(t *testing.T, places int) *downloads {
 // put stores the photo id of t1 with a file of data, as an upload does.
 func (d *downloads) put(t *testing.T, id, name string, data []byte) files.File {
 	t.Helper()
+	return d.putVersion(t, id, name, 1, data)
+}
+
+// putVersion is put for the version number of the file of the photo; a number above 1 is of a photo that is there.
+func (d *downloads) putVersion(t *testing.T, id, name string, number int, data []byte) files.File {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := tenant.Begin(ctx, d.db, mustTenant(t, "t1"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	u, err := d.store.Stage(ctx, tx, "t1", files.Owner{EntityID: "Doc", Row: id, FieldID: "content", Version: 1}, files.Type(data[:min(len(data), files.SniffBytes)]), int64(len(data)), files.DefaultTenantBytes)
+	u, err := d.store.Stage(ctx, tx, "t1", files.Owner{EntityID: "Doc", Row: id, FieldID: "content", Version: number}, files.Type(data[:min(len(data), files.SniffBytes)]), int64(len(data)), files.DefaultTenantBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,14 +172,23 @@ func (d *downloads) put(t *testing.T, id, name string, data []byte) files.File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.store.Put(ctx, tx, "t1", []files.New{{Owner: files.Owner{EntityID: "Doc", Row: id, FieldID: "content", Version: 1}, File: f}}); err != nil {
+	if _, err := d.store.Put(ctx, tx, "t1", []files.New{{Owner: files.Owner{EntityID: "Doc", Row: id, FieldID: "content", Version: number}, File: f}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO app.photos (tenant_id, id, name, content) VALUES ('t1', $1, $2, $3)`, id, name, files.Column(f)); err != nil {
-		t.Fatal(err)
+	if number == 1 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app.photos (tenant_id, id, name, content) VALUES ('t1', $1, $2, $3)`, id, name, files.Column(f)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tenant.Commit(ctx, tx, mustTenant(t, "t1")); err != nil {
 		t.Fatal(err)
+	}
+	if number > 1 {
+		column, err := files.Column(f.OfVersion(number)).Value()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.insert(t, `UPDATE app.photos SET content = $1 WHERE tenant_id = 't1' AND id = $2`, column, id)
 	}
 	return f
 }

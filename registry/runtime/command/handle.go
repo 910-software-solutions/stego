@@ -2949,7 +2949,7 @@ type createDecision struct {
 // call made before, so each referenced row is decided once.
 func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, rows []rowRef, decided map[createDecision][]decisionAllow) (Loaded[T], []files.New, error) {
 	s, e := r.st, r.entity
-	value, stored, err := r.newFiles(nil, value)
+	value, stored, err := r.newFiles(ctx, nil, "", value)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3092,7 +3092,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}
-	value, stores, err := r.newFiles(&from2.value, value)
+	value, stores, err := r.newFiles(ctx, &from2.value, from2.meta.ID, value)
 	if err != nil {
 		return nil, err
 	}
@@ -3224,7 +3224,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := r.changeOne(ctx, "delete "+e.spec.Name, e.spec.Delete, from2.meta); err != nil {
 		return err
 	}
-	if err := r.deleteFiles(ctx, from2.value); err != nil {
+	if err := r.deleteFiles(ctx, from2); err != nil {
 		return err
 	}
 	return r.deleted(ctx, from2.value, from2.meta)

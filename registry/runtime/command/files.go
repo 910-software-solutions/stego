@@ -31,6 +31,9 @@ type FileField[T any] struct {
 	EntityID, ID, Name string
 	MediaTypes         []string
 	MaxBytes           int64
+	// Keep is true for a field that keeps its versions: a new file with other bytes becomes the next version, and each
+	// version before it stays as it is until the row goes (ST-SUP-RC20-OC74).
+	Keep bool
 	// Get and Set read and write the field of a value.
 	Get func(value T) files.File
 	Set func(value *T, file files.File)
@@ -60,11 +63,25 @@ const (
 	CodeFileDigest   = "file.digest"
 	CodeFileParts    = "file.parts"
 	CodeFileBusy     = "file.busy"
+	// CodeFileChanged and CodeFileUnnamed are of an upload to a field that keeps its versions: another version is there
+	// than the one that If-Match names, and If-Match names none.
+	CodeFileChanged = "file.version_changed"
+	CodeFileUnnamed = "file.version_required"
 )
 
 func fileExists(field string) *FileError {
 	return &FileError{Status: http.StatusConflict, Code: CodeFileExists, Field: field,
 		Reason: "the row has a file with other bytes in this field, and a file is written once"}
+}
+
+func fileChanged(field string) *FileError {
+	return &FileError{Status: http.StatusPreconditionFailed, Code: CodeFileChanged, Field: field,
+		Reason: "If-Match does not name the version of the file that is there now; read the row again"}
+}
+
+func fileUnnamed(field string) *FileError {
+	return &FileError{Status: http.StatusPreconditionRequired, Code: CodeFileUnnamed, Field: field,
+		Reason: "the row has a file with other bytes; name the version that the upload replaces, by its hash, in If-Match"}
 }
 
 func fileTooLarge(field string, most int64) *FileError {
@@ -134,9 +151,10 @@ func checkFileFields[T any](entity string, fields []FileField[T]) error {
 
 // newFiles gives the new files that a write of value over from stores, from nil for a create, by their field, and
 // the value to write. A file is written once (ST-SUP-RC20-OC63): a new file with the bytes of the one that is there
-// changes nothing, and one with other bytes is refused with CodeFileExists. A fill cannot take a file off its row,
+// changes nothing, and one with other bytes is refused with CodeFileExists, or becomes the next version of a field that
+// keeps its versions: the fill holds the row at the version that it read, so it replaces the file that it saw. A fill cannot take a file off its row,
 // give the file of one row to another one, or change what a value says of its file: each is an internal error.
-func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
+func (r *Repository[T]) newFiles(ctx context.Context, from *T, row string, value T) (T, []files.New, error) {
 	s, e := r.st, r.entity
 	var out []files.New
 	for _, field := range e.spec.Files {
@@ -159,7 +177,7 @@ func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
 		case !before.IsZero() && before.Same(after):
 			field.Set(&value, before)
 			continue
-		case !before.IsZero():
+		case !before.IsZero() && !field.Keep:
 			return value, nil, s.breakWith(fileExists(field.Name))
 		case s.usedFiles[after.ID()]:
 			return value, nil, s.breakWith(internalf("a write of %s takes a file that the call gave to a row before; a file belongs to one row", e.spec.Name))
@@ -168,7 +186,18 @@ func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
 			s.usedFiles = map[string]bool{}
 		}
 		s.usedFiles[after.ID()] = true
-		out = append(out, files.New{Owner: files.Owner{EntityID: field.EntityID, FieldID: field.ID, Version: 1}, File: after})
+		of := files.Owner{EntityID: field.EntityID, Row: row, FieldID: field.ID, Version: 1}
+		if field.Keep {
+			if !before.IsZero() {
+				var err error
+				if of.Version, err = files.Next(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), of); err != nil {
+					return value, nil, s.fail(ctx, "number a version of a file", err)
+				}
+			}
+			after = after.OfVersion(of.Version)
+			field.Set(&value, after)
+		}
+		out = append(out, files.New{Owner: of, File: after})
 	}
 	return value, out, nil
 }
@@ -207,16 +236,18 @@ func ownFiles(all []files.New, id string) []files.New {
 	return all
 }
 
-// deleteFiles deletes the files of deleted rows with their keys and their pieces in the transaction of the delete
+// deleteFiles deletes the files of deleted rows, each version of them, with their keys and their pieces in the transaction of the delete
 // (ST-SUP-RP31-LC03, ST-SUP-RP10-LC62), and counts the bytes that they free.
-func (r *Repository[T]) deleteFiles(ctx context.Context, values ...T) error {
+func (r *Repository[T]) deleteFiles(ctx context.Context, rows ...view[T]) error {
 	s := r.st
+	all := r.entity.spec.Files
+	if len(all) == 0 {
+		return nil
+	}
 	var ids []string
-	for _, field := range r.entity.spec.Files {
-		for _, value := range values {
-			if f := field.Get(value); !f.IsZero() {
-				ids = append(ids, f.ID())
-			}
+	for _, row := range rows {
+		if slices.ContainsFunc(all, func(field FileField[T]) bool { return !field.Get(row.value).IsZero() }) {
+			ids = append(ids, row.meta.ID)
 		}
 	}
 	if len(ids) == 0 {
@@ -227,7 +258,7 @@ func (r *Repository[T]) deleteFiles(ctx context.Context, values ...T) error {
 		return s.fail(ctx, step, err)
 	}
 	s.rt.stepped("delete files", s.tx)
-	gone, err := files.Delete(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), ids)
+	gone, err := files.DeleteOf(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), all[0].EntityID, ids)
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}

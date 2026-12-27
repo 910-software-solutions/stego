@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/files"
@@ -27,6 +28,9 @@ const ReprDigestHeader = "Repr-Digest"
 
 // abandonTime bounds the removal of an upload that did not become a file.
 const abandonTime = 5 * time.Second
+
+// UploadReruns is how often the generated upload command of a field that keeps its versions runs again after a conflict.
+const UploadReruns = 5
 
 // fileRefusals are the refusals of an upload that is not complete.
 var (
@@ -62,6 +66,49 @@ type upload[T any] struct {
 	rt    *Runtime
 	spec  UploadSpec[T]
 	field FileField[T]
+	rows  turns
+}
+
+// turns gives the uploads of one row in this pod their turn, one at a time, for their last transaction. Each such
+// transaction holds the row FOR SHARE from its decision on and then writes it, so two of them at one time would stop each
+// other until the database ends one. The uploads of two pods can still meet: UploadReruns is for these.
+type turns struct {
+	mu   sync.Mutex
+	rows map[string]*turn
+}
+
+type turn struct {
+	free  chan struct{}
+	users int
+}
+
+// take waits for the turn of row and gives the function that ends it, or nil when ctx ends first.
+func (t *turns) take(ctx context.Context, row string) func() {
+	t.mu.Lock()
+	if t.rows == nil {
+		t.rows = map[string]*turn{}
+	}
+	one := t.rows[row]
+	if one == nil {
+		one = &turn{free: make(chan struct{}, 1)}
+		t.rows[row] = one
+	}
+	one.users++
+	t.mu.Unlock()
+	leave := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if one.users--; one.users == 0 {
+			delete(t.rows, row)
+		}
+	}
+	select {
+	case one.free <- struct{}{}:
+		return func() { <-one.free; leave() }
+	case <-ctx.Done():
+		leave()
+		return nil
+	}
 }
 
 // ServeUpload gives the handler of PUT <collection path>/{id}/<field> (ST-SUP-RC20-OC63). It proves the identity,
@@ -69,8 +116,11 @@ type upload[T any] struct {
 // transaction decides the permission before a byte is read. Only then the transfer takes its place, or the answer is
 // 503, so a caller with no permission takes no place from the others. A file of at most files.SmallBytes stays in
 // memory. Each piece of a larger one is sealed and stored in a short transaction of its own, so a slow client holds no
-// transaction and no pooled connection. The last transaction locks the row, decides again and makes the file visible. A file is written once: the same bytes again give 200 and other bytes 409. An upload that ends in an error
-// leaves nothing; the cleaning removes what a stopped pod leaves.
+// transaction and no pooled connection. The last transaction locks the row, decides again and makes the file visible. A file is written once: the same
+// bytes again give 200 and other bytes 409. In a field that keeps its versions other bytes are the next version, and the
+// request names in If-Match the version that it replaces, by its hash: 428 when it names none, and 412 when another one
+// is there (ST-SUP-RC20-OC74). An upload that ends in an error leaves nothing; the cleaning removes what a stopped pod
+// leaves.
 func ServeUpload[T any](rt *Runtime, spec UploadSpec[T]) (http.Handler, error) {
 	if rt == nil || rt.files == nil || spec.Command == nil || spec.Entity == nil || spec.ID == nil || spec.SubjectType == "" ||
 		spec.Command.spec.Permission == "" || !spec.Command.writes[spec.Entity] {
@@ -79,6 +129,10 @@ func ServeUpload[T any](rt *Runtime, spec UploadSpec[T]) (http.Handler, error) {
 	i := slices.IndexFunc(spec.Entity.spec.Files, func(f FileField[T]) bool { return f.Name == spec.Field })
 	if i < 0 {
 		return nil, fmt.Errorf("command: %s has no file field %s", spec.Entity.spec.Name, spec.Field)
+	}
+	if spec.Entity.spec.Files[i].Keep && spec.Command.spec.RetryOnConflict == 0 {
+		// Of two uploads at one time the database can stop one, which then finds the version of the other one.
+		return nil, fmt.Errorf("command: the upload of %s.%s keeps the versions of the file, so its command must run again after a conflict", spec.Entity.spec.Name, spec.Field)
 	}
 	u := &upload[T]{rt: rt, spec: spec, field: spec.Entity.spec.Files[i]}
 	return http.HandlerFunc(u.serve), nil
@@ -113,6 +167,7 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	replaces := named(r.Header)
 	req := Request{Tenant: b.Tenant, Principal: b.Principal, Resource: u.spec.ID(r), RequestID: NewID(),
 		ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
 	there, err := u.decide(r.Context(), r, req)
@@ -128,12 +183,12 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, r.ContentLength))
 		defer cancel()
 		switch {
-		case !there.IsZero():
-			result, err = u.compare(r, there, digest)
+		case u.takes(replaces, there) != nil:
+			result, err = u.compare(r, there, digest, u.takes(replaces, there))
 		case r.ContentLength <= files.SmallBytes:
-			result, err = u.small(ctx, r, req, digest)
+			result, err = u.small(ctx, r, req, digest, replaces)
 		default:
-			result, err = u.large(ctx, r, req, digest)
+			result, err = u.large(ctx, r, req, digest, replaces)
 		}
 	} else {
 		refuseUnread(w)
@@ -242,7 +297,7 @@ func (u *upload[T]) decide(ctx context.Context, r *http.Request, req Request) (t
 }
 
 // small receives a file that stays in memory: one transaction decides again, stores and shows it.
-func (u *upload[T]) small(ctx context.Context, r *http.Request, req Request, digest []byte) (Result, error) {
+func (u *upload[T]) small(ctx context.Context, r *http.Request, req Request, digest []byte, replaces version) (Result, error) {
 	data, err := files.ReadPiece(r.Body, make([]byte, r.ContentLength), r.ContentLength)
 	if err != nil {
 		return Result{}, u.cut()
@@ -254,7 +309,7 @@ func (u *upload[T]) small(ctx context.Context, r *http.Request, req Request, dig
 	if err := u.fits(f, digest); err != nil {
 		return Result{}, err
 	}
-	return u.show(ctx, r, req, f)
+	return u.show(ctx, r, req, f, replaces)
 }
 
 // check runs the check of the spec on the decided row.
@@ -266,7 +321,7 @@ func (u *upload[T]) check(ctx context.Context, r *http.Request, h *Handle[struct
 }
 
 // large receives a file piece by piece.
-func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, digest []byte) (Result, error) {
+func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, digest []byte, replaces version) (Result, error) {
 	buffer := make([]byte, files.PieceBytes)
 	size := r.ContentLength
 	piece, err := files.ReadPiece(r.Body, buffer, size)
@@ -284,6 +339,7 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 			u.abandon(ctx, req.Tenant, staged)
 		}
 	}()
+	// The write of the row gives the file the number of its version.
 	at := files.Owner{EntityID: u.field.EntityID, Row: req.Resource, FieldID: u.field.ID, Version: 1}
 	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
 		if staged, err = u.rt.files.Stage(ctx, tx, req.Tenant.ID(), at, mediaType, size, u.rt.fileSpace()); err != nil {
@@ -308,16 +364,54 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 	if err := u.fits(f, digest); err != nil {
 		return Result{}, err
 	}
-	result, err := u.show(ctx, r, req, f)
+	result, err := u.show(ctx, r, req, f, replaces)
 	shown = err == nil && result.Response.Status == http.StatusCreated
 	return result, err
 }
 
-// compare reads the bytes for a row that has its file already: the same ones are no change, so a client that lost the
-// answer sends the file again with no key.
-func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (Result, error) {
-	if there.Bytes() != r.ContentLength {
-		return Result{}, fileExists(u.field.Name)
+// version is the version that If-Match names, by the hash of its bytes: one strong entity tag, as an upload and a
+// download give it. stated is true for a request with the header, and tag is empty for one that names no version.
+type version struct {
+	stated bool
+	tag    string
+}
+
+func named(header http.Header) version {
+	values := header.Values("If-Match")
+	v := version{stated: len(values) > 0}
+	if len(values) != 1 {
+		return v
+	}
+	inner, fits := strings.CutPrefix(strings.TrimSpace(values[0]), `"`)
+	if inner, end := strings.CutSuffix(inner, `"`); fits && end {
+		v.tag = inner
+	}
+	return v
+}
+
+// takes gives nil when the row, whose file is there, takes other bytes from a request that names the version replaces, and
+// the refusal of the other bytes otherwise.
+func (u *upload[T]) takes(replaces version, there files.File) error {
+	switch {
+	case !u.field.Keep && there.IsZero():
+		return nil
+	case !u.field.Keep:
+		return fileExists(u.field.Name)
+	case !replaces.stated && there.IsZero():
+		return nil
+	case !replaces.stated:
+		return fileUnnamed(u.field.Name)
+	case there.IsZero(), replaces.tag != there.SHA256():
+		return fileChanged(u.field.Name)
+	}
+	return nil
+}
+
+// compare reads the bytes for a row that does not take other ones, and gives refused for them: the same ones are no
+// change, so a client that lost the answer sends the file again with no key.
+func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte, refused error) (Result, error) {
+	if there.IsZero() || there.Bytes() != r.ContentLength {
+		return Result{}, refused
 	}
 	sum, buffer := sha256.New(), make([]byte, files.PieceBytes)
 	for left := r.ContentLength; left > 0; {
@@ -335,7 +429,7 @@ func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (R
 		return Result{}, &c
 	}
 	if hex.EncodeToString(got) != there.SHA256() {
-		return Result{}, fileExists(u.field.Name)
+		return Result{}, refused
 	}
 	response, err := fileResponse(http.StatusOK, there)
 	return Result{Response: response}, err
@@ -343,7 +437,12 @@ func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (R
 
 // show sets the file on its row in one command, which locks the row, decides the permission again, and writes the
 // audit record and the change event.
-func (u *upload[T]) show(ctx context.Context, r *http.Request, req Request, f files.File) (Result, error) {
+func (u *upload[T]) show(ctx context.Context, r *http.Request, req Request, f files.File, replaces version) (Result, error) {
+	done := u.rows.take(ctx, req.Tenant.ID()+"\x00"+req.Resource)
+	if done == nil {
+		return Result{}, u.cut()
+	}
+	defer done()
 	return u.run(ctx, req, func(ctx context.Context, h *Handle[struct{}], repo *Repository[T]) (idempotency.Response, error) {
 		row, err := repo.GetForUpdate(ctx, req.Resource)
 		if err != nil {
@@ -353,11 +452,12 @@ func (u *upload[T]) show(ctx context.Context, r *http.Request, req Request, f fi
 			return idempotency.Response{}, err
 		}
 		value := row.Value()
-		if there := u.field.Get(value); !there.IsZero() {
-			if !there.Same(f) {
-				return idempotency.Response{}, fileExists(u.field.Name)
-			}
+		there := u.field.Get(value)
+		if !there.IsZero() && there.Same(f) {
 			return fileResponse(http.StatusOK, there)
+		}
+		if err := u.takes(replaces, there); err != nil {
+			return idempotency.Response{}, err
 		}
 		u.field.Set(&value, f)
 		after, err := repo.Update(ctx, row, value)

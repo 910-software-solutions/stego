@@ -381,6 +381,19 @@ func (r Row) File(column string) (files.File, error) {
 	return f, nil
 }
 
+// KeptFile is File for a field that keeps its versions: its file always has the number of its version.
+func (r Row) KeptFile(column string) (files.File, error) {
+	v, ok := r.Value(column)
+	if !ok {
+		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
+	}
+	var f files.File
+	if err := files.IntoKept(&f).Scan(v); err != nil {
+		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
+	}
+	return f, nil
+}
+
 // fileOf reads the value of a file column as the driver gives it.
 func fileOf(v any) (files.File, error) {
 	var f files.File
