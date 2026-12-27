@@ -250,6 +250,7 @@ var reservedTypeNames = map[string]bool{
 	"SchemaRelease": true, "SchemaSteps": true, "BackfillCopies": true,
 	"BackfillDuplicates": true, "DuplicateCount": true, "duplicateQuote": true, "duplicateTenantList": true, "checkUnique": true, "tenantCount": true, "duplicatesWait": true,
 	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
+	"TreeCheck": true, "RegisterTreeStep": true, "checkTree": true, "treeWait": true,
 	"CollationIndex": true, "BoundKey": true, "qualified": true, "validateBoundKeys": true, "boundKeysKnown": true, "boundKeysIn": true, "indexIs": true, "errSwapChanged": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
@@ -2524,7 +2525,12 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 		case step.Index != "":
 			fmt.Fprintf(&buf, "\tRegisterIndexStep(%q, %q, %q, %q)\n", step.Name, step.Index, step.Body, step.Definition)
 		case step.Validate:
-			fmt.Fprintf(&buf, "\tRegisterValidateStep(%q, %q", step.Name, step.Body)
+			if t := step.Tree; t != nil {
+				fmt.Fprintf(&buf, "\tRegisterTreeStep(%q, %q, TreeCheck{Schema: \"public\", Table: %q, Parent: %q, TenantColumn: %q, TenantSchema: %q, MaxDepth: %d}",
+					step.Name, step.Body, t.table, t.parent, t.tenant, t.tenantSchema, t.maxDepth)
+			} else {
+				fmt.Fprintf(&buf, "\tRegisterValidateStep(%q, %q", step.Name, step.Body)
+			}
 			for _, v := range step.Validations {
 				fmt.Fprintf(&buf, ", ValidateConstraint{Schema: %q, Table: %q, Name: %q, Foreign: %t}", v.schema, v.tableName, v.name, v.foreign)
 			}

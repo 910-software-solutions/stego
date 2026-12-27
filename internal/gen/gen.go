@@ -392,6 +392,8 @@ type Context struct {
 // A seal is undone by giving the field its sensitivity From in its clear column, and for From secret the mark of a
 // secret that an older generator stored in clear (types.Field.ClearStored, ST-SUP-RC01-OC49).
 // An index is undone by taking the change off SchemaChanges, so its field has no prefix index (PrefixIndexed).
+// A tree is undone by taking the tree off its entity, and with it the within of the parent: only the parent of a tree
+// has the composite key of a reference to its own table (ST-SUP-RC01-OC59).
 // A unique change of a declared invariant (types.SchemaChange.UniqueOfInvariant) builds its unique index at its
 // contract step, so its invariant is in the shape only after that step: until then it is undone by taking the
 // invariant off Invariants, also in the context of the whole history while the change is at expand
@@ -414,7 +416,7 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
-		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) && !invariant {
+		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
 		if invariant {
@@ -480,6 +482,19 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 				return Context{}, fmt.Errorf("schema change %q makes the field %s.%s unique, which the declaration does not declare unique or in a unique_composite", change.ID, change.Entity, change.Field)
 			}
 			shaped.Entities[at].Fields = types.WithoutUnique(fields, change.Field)
+			continue
+		}
+		if change.Kind == "tree" {
+			if tree := shaped.Entities[at].Tree; tree == nil || tree.Parent != change.Field {
+				return Context{}, fmt.Errorf("schema change %q makes %s a tree by %s, and the declaration declares no such tree", change.ID, change.Entity, change.Field)
+			}
+			shaped.Entities[at].Tree = nil
+			if ref, ok := shaped.Entities[at].References[change.Field]; ok {
+				references := maps.Clone(shaped.Entities[at].References)
+				ref.Within = ""
+				references[change.Field] = ref
+				shaped.Entities[at].References = references
+			}
 			continue
 		}
 		if change.Kind == "within" {

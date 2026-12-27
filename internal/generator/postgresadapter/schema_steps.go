@@ -53,6 +53,8 @@ type schemaStep struct {
 	// Validations are the constraints that the migration of a step that validates, Validate, validates in the order
 	// of its body: a foreign key through the helper of the tenant runtime, past row-level security (ST-SUP-RP04-LC10).
 	Validations []validation
+	// Tree is the check that the validate migration of a tree step runs first (ST-SUP-RC01-OC59).
+	Tree *treeCheck
 	// Contract is the contract step of a rename, which runs each statement in its own short transaction after its
 	// check (ST-SUP-RC01-OC24, ST-SUP-RC01-OC39); Expand is the migration of the expand step of its change.
 	Contract *contractStep
@@ -298,9 +300,9 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		invariantUnique := change.UniqueOfInvariant(ctx.Entities, ctx.Invariants)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || fieldUnique) && step.Phase == "expand")
+		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {
@@ -473,8 +475,8 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 			steps = append(steps, schemaStep{Name: SyncMigrationName(name), Change: change, Phase: step.Phase, Body: body, Earlier: earlier})
 		}
-		if len(added.validates) > 0 {
-			steps = append(steps, schemaStep{Name: ValidateMigrationName(name), Change: change, Phase: step.Phase, Body: validateBody(added.validates), Validate: true, Validations: added.validates})
+		if tree := treeCheckOf(ctx, change); tree != nil || len(added.validates) > 0 {
+			steps = append(steps, schemaStep{Name: ValidateMigrationName(name), Change: change, Phase: step.Phase, Body: validateBody(added.validates), Validate: true, Validations: added.validates, Tree: tree})
 		}
 		before = after
 	}
@@ -483,7 +485,8 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 
 // addedSQL gives the SQL that takes the tables before to the tables after, which may only add: a new table with its
 // indexes and, when rowSecurity, the row-level security of an owned table; and on a table that is there, a column
-// that is nullable or has a default, a CHECK, a foreign key and an index. It refuses every other difference.
+// that is nullable or has a default, a CHECK, a foreign key and an index. A tree adds a column and an index in the
+// same way (ST-SUP-RC01-OC59). It refuses every other difference.
 func addedSQL(before, after []tableModel, key string, rowSecurity bool) (*stepAddition, error) {
 	present := map[string]tableModel{}
 	for _, table := range before {
@@ -610,6 +613,13 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(prefixName(next.name, column)), statement: concurrently(prefixIndexSQL(next, column)),
 				definition: prefixIndexDefinition(next, column)})
 		}
+	}
+	if next.tree != old.tree {
+		if old.tree != "" {
+			return fmt.Errorf("the step changes or removes the tree of the table %s, and an add step only adds", old.name)
+		}
+		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(treeName(next.name, next.tree)), statement: concurrently(treeIndexSQL(next)),
+			definition: treeIndexDefinition(next)})
 	}
 	for _, columns := range next.unique {
 		if !slices.ContainsFunc(old.unique, func(u []string) bool { return slices.Equal(u, columns) }) {

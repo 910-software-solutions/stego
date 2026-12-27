@@ -247,6 +247,8 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		{notesFresh("notesfresh", "notesfreshtenancy"), "notesfresh_access.json"},
 		{prefixBase("prefixbase", "prefixbasetenancy"), "prefixbase_access.json"}, {prefixHead("prefixhead", "prefixheadtenancy"), "prefixhead_access.json"},
 		{uniqueCollation("uniquecp", "uniquecptenancy"), "uniquecp_access.json"},
+		{treeFresh("treefresh", "treefreshtenancy"), "treefresh_access.json"}, {treeBase("treebase", "treebasetenancy"), "treebase_access.json"},
+		{treeHead("treestep", "treesteptenancy"), "treestep_access.json"},
 		{relateService("relate", "relatetenancy", types.SchemaChange{ID: "payout-tenant-relate", Kind: "relate", Entity: "Payout", Relation: "tenant"},
 			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}} {
 		// The adapter names the roles of the tenancy component in the migration of a step.
@@ -282,7 +284,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests,
 		"collation_steps_test.go": collationStepsTests, "boards_steps_before_code_point.sql": boardsBeforeCodePoint,
 		"unique_collation_test.go": uniqueCollationTests, "uniquecp_before_code_point.sql": uniqueBeforeCodePoint, "uniquecp_lists.json": uniqueCollationLists(t),
-		"boards_steps_3.353.0.sql": boards353} {
+		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -730,6 +732,15 @@ func TestTables(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC55-T02 The index steps add the lower-case copy and build the prefix index of a character varying and of a text column, which the migration job and the schema check take, on a new database and on one with rows", func(t *testing.T) {
 		passedIn(t, passed, log, "TestPrefixSteps", "ST-SUP-RC01-OC55-T02")
 	})
+	// The cases of testdata/tree_steps_test.go run in the same generated module, under TestTreeSteps.
+	for _, c := range []struct{ id, title string }{
+		{"ST-SUP-RC01-OC59-T04", "The start check takes the table of a tree, and the key refuses a parent of another space or tenant"},
+		{"ST-SUP-RC01-OC59-T05", "On 40,000 rows under row-level security each statement of a tree reads an index, and each one below a row the tree index"},
+		{"ST-SUP-RC01-OC59-T06", "A tree step on a table with rows gives the schema of a new database, and the release before goes on writing it"},
+		{"ST-SUP-RC01-OC59-T07", "A tree step refuses rows in a circle and rows past the limit with their counts and no value, and goes on when they are repaired"},
+	} {
+		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestTreeSteps", c.id) })
+	}
 	// The cases of testdata/drop_steps_test.go run in the same generated module, under TestDropSteps.
 	onDrop := func(t *testing.T, id string) {
 		t.Helper()
