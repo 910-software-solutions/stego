@@ -922,7 +922,7 @@ func TestOneRowTwice(t *testing.T) {
 			return out
 		}
 		all := []string{"place service:orders", "place order:p-own", "view order:p-own", "view customer:c1", "view customer:c2", "view customer:c3",
-			"place_order customer:c1", "bill customer:c1", "place_order customer:c2", "bill customer:c2"}
+			"place_order customer:c1", "bill customer:c1", "place_order customer:c2", "bill customer:c2", "place_order customer:c3", "bill customer:c3"}
 		allow := func(without string) {
 			var relations []string
 			for _, g := range all {
