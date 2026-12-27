@@ -70,7 +70,12 @@ func TestMembershipRoutes(t *testing.T) {
 			if got := AdminsRoute(base); got != "POST /api/shop/v1/stego/tenants/{tenantId}/admins" {
 				t.Errorf("the base path %q gives the route %q", base, got)
 			}
-			for _, route := range []string{MyTenantsRoute(base), AdminsRoute(base)} {
+			read, add, detach := AccountRoutes(base)
+			if read != "GET /api/shop/v1/stego/my-account" || add != "POST /api/shop/v1/stego/my-account/sign-ins" ||
+				detach != "POST /api/shop/v1/stego/my-account/sign-ins/{signInId}/detach" {
+				t.Errorf("the base path %q gives the routes %q, %q and %q of the account", base, read, add, detach)
+			}
+			for _, route := range []string{MyTenantsRoute(base), AdminsRoute(base), read, add, detach} {
 				if CheckOwnPattern(base, route) == nil {
 					t.Errorf("a component may take the route %q", route)
 				}
