@@ -12,7 +12,10 @@ name: tenancy
 # an IsolationConfig that it refuses with no runtime role, no owner role or no tenant column. isolation.go emits only
 # IsolationTables, IsolationTenantColumn and Isolation over the runtime. Every check and refusal stays;
 # IsolationReport, ErrIsolation and ErrIsolationRole are the runtime's (docs/upgrade.md).
-version: 2.0.0
+# Version 2.1.0 takes self_service in the tenant provisioning, through which a signed-in person opens the tenant of their
+# own token (ST-SUP-RC27-OC19), and operator and opener, the relations whose holders the migration job sets from the four
+# variables below (ST-SUP-RP14-LC15). A declaration that states none of the three gets the same code as before.
+version: 2.1.0
 stage: ga
 output_namespace: internal/tenancy
 
