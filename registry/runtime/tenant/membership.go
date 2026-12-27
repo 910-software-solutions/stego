@@ -167,8 +167,8 @@ func NewMembers(db *sql.DB, schema string, maxAge time.Duration) (*Members, erro
 		return nil, err
 	}
 	return &Members{db: db, maxAge: maxAge, now: time.Now, people: map[string]*personEntry{}, flights: map[string]*personRead{},
-		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)",
-		placesOf:  strings.ReplaceAll(placesOf, schemaPlaceholder, quotedSchema)}, nil
+		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)"}, nil
+
 }
 
 // NewMembersAndGuests is NewMembers for a service with guests, whose Select also gives the tenants of the live shares of a
