@@ -193,6 +193,7 @@ tenancy:
 | `invitation_life` | The life of an invitation, 1 hour to 168 hours. The default is 168 hours, 7 days. |
 | `open_invitations` | The most open invitations of one tenant, 1 to 1000. The default is 100. |
 | `max_members` | The most members of one tenant, 1 to 10,000. The default is 1000. |
+| `join.domain.roles` | The roles that a domain of a company may give, of those in `roles`. With none, the default, nobody joins by a domain. See [Let the people of a company join by its domain](#let-the-people-of-a-company-join-by-its-domain). |
 
 **The name of a role is its permanent ID.** The rows and the tuples of the people
 hold it, so never give it another meaning, and never use a name again. To change
@@ -297,6 +298,92 @@ backend answers 401 with `error: sign_in_not_recent` and a `login_url`:
 A service that is already live can add `members` later. Each member has the
 admin role then, as before.
 
+## Let the people of a company join by its domain
+
+An invitation admits one person. A company of 200 people wants to say one time:
+who signs in as one of us may come in. Declare which roles that may give:
+
+```yaml
+tenancy:
+  members:
+    # permission, admin_given_by and roles as above
+    join:
+      domain: {roles: [editor]}
+```
+
+And say in the deployment what proves the company of a sign-in. You know your
+sign-in provider, and the administrator of a tenant does not, so a tenant
+cannot change this:
+
+| `STEGO_AUTHN_COMPANY_DOMAIN` | Take it when |
+|---|---|
+| `claim=hd` | The provider itself states the domain of the company in a claim. Google Workspace does so in `hd`. |
+| `email=email,verified=email_verified` | The provider checks each address before it says that it is verified. The claim after `verified=` must be `true` in the same token. |
+| `only=example.com` | The provider signs in the people of one company and nobody else, guests too. |
+
+With no value nobody joins by a domain. **Never name a claim that a user, or the
+administrator of any other company, can write.** Microsoft says of its claim
+`email` that it is not proved: with a sign-in for many Entra directories, `email`
+alone lets a stranger in. Take it only with a claim that proves the address, or
+let the company connect its directory. A broker, such as Keycloak or Dex, is as
+good as the weakest provider behind it.
+
+The claims must be in the token that your API gets. When they are not, the list
+of the tenants to join is empty.
+
+### What the administrator does
+
+1. `POST <base path>/stego/domains` with `{"domain": "example.com", "role":
+   "editor", "title": "Example, Charlotte"}`. The answer gives a TXT record, such
+   as `_docs-challenge.example.com` with `token=... expiry=never`.
+2. They set the record where the company keeps its DNS. It is no secret, and
+   **it must stay there**.
+3. `POST <base path>/stego/domains/{id}/check` looks it up now. The answer says
+   `"state": "proved"`, or in `sight` what the check saw: `missing`, or `unknown`
+   when DNS gave no answer.
+
+The person does this: after sign-in, your app reads `GET <base
+path>/stego/joinable-tenants`, shows the `title` of each tenant, and calls `POST
+<base path>/stego/join` with the `tenant_id` that the person picks. Nobody is
+made a member by a sign-in or by a read.
+
+| Route | Who | Recent sign-in |
+|---|---|---|
+| `GET <base path>/stego/domains` | An administrator | no |
+| `POST <base path>/stego/domains` | An administrator | yes |
+| `POST <base path>/stego/domains/{id}/check` | An administrator | no |
+| `POST <base path>/stego/domains/{id}/set` | An administrator: another `role` or `title`, for who joins from then on | yes |
+| `POST <base path>/stego/domains/{id}/end` | An administrator. The members who came by it stay | no |
+| `GET <base path>/stego/joinable-tenants` | Each signed-in person, with no `Stego-Tenant` | no |
+| `POST <base path>/stego/join` | The same | no |
+
+| Answer | Meaning |
+|---|---|
+| 404 `join.not_open` | The tenant does not admit the caller. The answer does not tell why. |
+| 409 `domain.exists` | The tenant has this domain already. |
+| 409 `domain.limit` | The tenant has 20 domains, or the domain is proved for 10 tenants. |
+| 409 `member.limit` | The tenant or the person has as many members or tenants as it may. |
+
+### What you can count on
+
+- **The domain finds no account.** It says that a new person may come in, and
+  never who they are. STEGO does not store the address.
+- **It never gives the admin role.** An administrator raises a person by hand.
+- **`example.com` does not cover `eu.example.com`.** Add each one. A public
+  suffix, such as `co.uk` or `github.io`, is refused.
+- **The record is looked up again,** twice a day by the controller, and at a join
+  when the last sight is older than one hour. When DNS says that it is gone,
+  nobody joins until it is back. After 7 days with no sight the domain ends, and
+  its token is dead for good. A later owner of the domain must add it again in
+  their own tenant.
+- **Members stay** when a domain ends. Remove whom you do not want.
+- **A person whom an administrator removed cannot join again** by the domain, and
+  no older invitation admits them. A new invitation does.
+- **A domain that is sold directly to somebody else** can keep its old record. End
+  it in each tenant before you give a domain away.
+
+The service asks the DNS of its host. Use a resolver that checks DNSSEC.
+
 ## Move a service from the claim `sub`
 
 A service in which each person has their own tenant (`claim: sub`) can move
@@ -356,7 +443,10 @@ which is the issuer and the subject of their token, with the ID of a tenant.
 They hold no name and no email address. With `members`, two more tables,
 `stego_member_roles` and `stego_invitations`, hold the roles of each member and
 the invitations: the digest of the secret, the roles, the times, and the IDs of
-who made it and who accepted it. The runtime role cannot read them: it
+who made it and who accepted it. With `join.domain`, `stego_domains` holds each
+domain with its record, `stego_joins` which domain a member came by, and
+`stego_join_blocks` whom an administrator removed. The last two hold a digest of
+the sign-in, and none holds an address. The runtime role cannot read them: it
 calls functions that each answer for one person. A service does not start on a
 database without them, and says so: run the migration job first.
 

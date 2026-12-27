@@ -145,7 +145,7 @@ environment:
   - name: STEGO_AUTHN_COMPANY_DOMAIN
     type: string
     required: false
-    description: "What proves the company domain of a sign-in, for a service whose people join a tenant by the domain of their company: claim=<the claim that holds the domain>, email=<the claim of the address>,verified=<the claim that must be true>, or only=<the one domain of the issuer>. With no value nobody joins by a domain. Never name a claim that a user can write."
+    description: "What proves the company domain of a sign-in, for a join by domain: claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>. Never name a claim that a user can write."
     secret: false
     example: "claim=hd"
   - name: STEGO_PUBLIC_URL
