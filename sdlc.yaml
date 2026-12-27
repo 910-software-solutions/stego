@@ -498,9 +498,6 @@ e2e:
   - id: application-build
     workflow: .github/workflows/application-build.yml
     job: application
-  - id: hypershell-api-build
-    workflow: .github/workflows/application-build.yml
-    job: hypershell-api
   - id: image-trust-store
     workflow: .github/workflows/application-image.yml
     job: trust-store

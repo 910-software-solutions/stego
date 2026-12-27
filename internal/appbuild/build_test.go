@@ -16,6 +16,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/buildidentity"
 	"github.com/910-software-solutions/stego/internal/compiler"
+	"gopkg.in/yaml.v3"
 )
 
 func put(t *testing.T, root, name, value string) {
@@ -354,7 +355,7 @@ func TestRecordVerificationRequiresTrustedCanonicalBytes(t *testing.T) {
 
 // sdkSource commits the generation state of the user-management example, which records the Go SDK pin of its
 // archetype, into a new Git repository, after change edits it, and gives the repository and the commit.
-func sdkSource(t *testing.T, change func(*compiler.ArchetypeState)) (string, string) {
+func sdkSource(t *testing.T, change func(*compiler.State)) (string, string) {
 	t.Helper()
 	state, err := compiler.LoadState(filepath.Join("..", "..", "examples", "user-management", ".stego", "state.yaml"))
 	if err != nil {
@@ -363,12 +364,22 @@ func sdkSource(t *testing.T, change func(*compiler.ArchetypeState)) (string, str
 	if state.LastApplied == nil || state.LastApplied.Archetype == nil || state.LastApplied.Archetype.GoSDK == nil {
 		t.Fatal("the example state records no Go SDK pin of its archetype")
 	}
-	change(state.LastApplied.Archetype)
+	change(state)
 	repo := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repo, ".stego"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := compiler.SaveState(filepath.Join(repo, ".stego", "state.yaml"), state); err != nil {
+	path := filepath.Join(repo, ".stego", "state.yaml")
+	if state.FormatVersion == compiler.StateFormatVersion {
+		err = compiler.SaveState(path, state)
+	} else {
+		// SaveState writes only the current format version, so a record of an earlier compiler is written as it is.
+		var data []byte
+		if data, err = yaml.Marshal(state); err == nil {
+			err = os.WriteFile(path, data, 0o600)
+		}
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -402,7 +413,7 @@ func TestBuildPathValidationProtectsExistingDirectories(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(root, "cache"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		source, revision := sdkSource(t, func(*compiler.ArchetypeState) {})
+		source, revision := sdkSource(t, func(*compiler.State) {})
 		base := Options{Source: source, Revision: revision, Module: ".", Target: "out", Go: filepath.Join(root, "sdk/bin/go"), Work: filepath.Join(root, "work"), Output: filepath.Join(root, "output"), ModuleCache: filepath.Join(root, "cache")}
 		if _, err := prepare(base); err != nil {
 			t.Fatal(err)
@@ -431,15 +442,20 @@ func TestBuildPathValidationProtectsExistingDirectories(t *testing.T) {
 		if _, err := os.Stat(base.Work); !os.IsNotExist(err) {
 			t.Fatal("unverified SDK caused a work directory write", err)
 		}
-		// The pin comes from the archetype in the generation state: a state without one, a pin of another release
-		// and a pin whose digest is not the official release's are each refused before the SDK is read.
+		// The pin comes from the archetype in the generation state: a state that names no archetype, an archetype
+		// without a pin, a pin of another release and a pin whose digest is not the official release's are each
+		// refused before the SDK is read.
 		for name, testCase := range map[string]struct {
-			change func(*compiler.ArchetypeState)
+			change func(*compiler.State)
 			words  []string
 		}{
-			"no pin":          {func(a *compiler.ArchetypeState) { a.GoSDK = nil }, []string{"records no Go SDK pin", "rest-crud"}},
-			"another release": {func(a *compiler.ArchetypeState) { a.GoSDK.Version = "go1.26.11" }, []string{"go1.26.11", "builds only with the official release " + GoVersion}},
-			"another digest": {func(a *compiler.ArchetypeState) { a.GoSDK.SHA256 = strings.Repeat("0", 64) },
+			"no archetype": {func(s *compiler.State) { s.LastApplied.Archetype = nil }, []string{"names no archetype"}},
+			// Format version 2 is the last one before the record of the archetype.
+			"no archetype, from an earlier compiler": {func(s *compiler.State) { s.FormatVersion, s.LastApplied.Archetype = 2, nil },
+				[]string{".stego/state.yaml", "names no archetype", "no Go SDK pin"}},
+			"no pin":          {func(s *compiler.State) { s.LastApplied.Archetype.GoSDK = nil }, []string{"records no Go SDK pin", "rest-crud"}},
+			"another release": {func(s *compiler.State) { s.LastApplied.Archetype.GoSDK.Version = "go1.26.11" }, []string{"go1.26.11", "builds only with the official release " + GoVersion}},
+			"another digest": {func(s *compiler.State) { s.LastApplied.Archetype.GoSDK.SHA256 = strings.Repeat("0", 64) },
 				[]string{strings.Repeat("0", 64), sdkIdentity.SHA256, "not the official release"}},
 		} {
 			t.Run(name, func(t *testing.T) {
