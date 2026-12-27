@@ -254,7 +254,7 @@ func newEnv(t *testing.T, options ...envOption) *env {
 	}
 	t.Cleanup(func() { _ = e.workerDB.Close() })
 	e.maintainAudit()
-	if e.queue, err = outbox.New(e.pool, outbox.Options{Clock: cfg.queueClock}); err != nil {
+	if e.queue, err = outbox.New(e.pool, outbox.Options{Clock: cfg.queueClock, PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}}); err != nil {
 		t.Fatal(err)
 	}
 	if e.wqueue, err = outbox.New(e.workerDB, outbox.Options{Clock: cfg.queueClock}); err != nil {

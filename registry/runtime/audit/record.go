@@ -256,6 +256,34 @@ const (
 	moveHead = `UPDATE ` + RecordSchema + "." + HeadsTable + ` SET seq = $2, head = $3, last_recorded_at = $4 WHERE tenant_id = $1`
 )
 
+// CheckSize gives ErrTooLarge for an event that Record would refuse for its size, so a caller can refuse a change
+// before it writes the row. It sends no statement. Record checks each event again.
+func CheckSize(e Event, now time.Time) error {
+	e.RecordedAt = time.Time{}
+	p, err := New(e, now)
+	if err != nil {
+		return err
+	}
+	return fits(p, now)
+}
+
+// fits gives ErrTooLarge for an event of New whose sink message is larger than MaxSinkMessage.
+func fits(sized Event, now time.Time) error {
+	sized.RecordedAt = now
+	sized, err := Link(sized, ZeroHash())
+	if err != nil {
+		return err
+	}
+	payload, err := eventMessage(sized)
+	if err != nil {
+		return err
+	}
+	if len(payload)+sinkMessageMargin > MaxSinkMessage {
+		return ErrTooLarge
+	}
+	return nil
+}
+
 // write links the events to the head of their tenant's chain and stores them. The head row lock orders the
 // writers of one chain: the next writer waits until this transaction ends.
 func (w *Writer) write(ctx context.Context, tx Tx, t tenant.Tenant, events []Event) ([]Event, error) {
@@ -283,18 +311,8 @@ func (w *Writer) write(ctx context.Context, tx Tx, t tenant.Tenant, events []Eve
 	// is sent, with the hash, the previous hash and the recorded time at their full size, so a command whose event
 	// is too large fails before its first write and never half-way (ST-SUP-RP05-LC14).
 	for _, p := range prepared {
-		sized := p
-		sized.RecordedAt = now
-		sized, err := Link(sized, ZeroHash())
-		if err != nil {
+		if err := fits(p, now); err != nil {
 			return nil, err
-		}
-		payload, err := eventMessage(sized)
-		if err != nil {
-			return nil, err
-		}
-		if len(payload)+sinkMessageMargin > MaxSinkMessage {
-			return nil, ErrTooLarge
 		}
 	}
 	tid := t.ID()

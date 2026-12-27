@@ -686,6 +686,7 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | An `authz-revocation-after` value that is not a revocation, or more than one `authz-revocation-after` value | 400 | `InvalidArgument` | `bad_request` |
 | A call that its client cancelled, or whose deadline passed, during the wait for a revocation | none | `Canceled` or `DeadlineExceeded`, the status of the context | the text of the context error |
 | A value that the checks of the command refuse | 400 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the field | `invalid` |
+| A change that its audit record cannot hold (see [How large a value can be](#how-large-a-value-can-be)) | 413 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the largest field and the limit | `too_large` |
 | The caller does not have the permission on the row, or the row is not there | 404 | `NotFound` | `denied` |
 | The fill returns `command.ErrNotFound` | 404 | `NotFound` | `not_found` |
 | A declared refusal of status 400 or 422 | 400, 422 | `InvalidArgument` | the code of the refusal |
@@ -1814,6 +1815,26 @@ runs: the prepared statement of a connection is then stale. The runtime makes
 each connection of the pool prepare its statements again, and runs the
 command once more with no wait. A query answers 500 one time, and the next
 call passes (ST-SUP-RP04-LC11).
+
+### How large a value can be
+
+Two limits hold for a value, and each is 1 MiB (1,048,576 bytes):
+
+- **The body of a request.** A collection write over it is answered 413, and
+  a command 400. JSON makes some values longer: a line break takes 2 bytes,
+  and a control character 6.
+- **The audit record of a change.** It holds each `public` value: the new one
+  two times, in the state and in the patch, and the old one one time. Thus a
+  create can hold about 520,000 bytes of public values, and a replacement of
+  one value by another of the same length about 345,000 bytes. A write over
+  the limit is answered 413 `too_large`, or `InvalidArgument` over gRPC, before
+  the statement of the row. The answer names the limit and the field that takes
+  the most, and no value. The fill does not run again, and the idempotency key
+  can be used again.
+
+The audit record does not hold a `pii` or `secret` value, so only the first
+limit holds for it. Give a field that can be large a `max_length` under these
+limits, so that the caller sees the bound in the OpenAPI contract.
 
 ### A value that breaks a declared constraint
 

@@ -491,7 +491,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	auditDB, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	maintainAudit(t, e.ctx, pool)
-	queue, err := outbox.New(pool, outbox.Options{})
+	queue, err := outbox.New(pool, outbox.Options{PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}})
 	must(t, err)
 	writer, err := audit.NewWriter(auditOutbox{q: queue}, nil)
 	must(t, err)
@@ -546,7 +546,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	u.User = url.UserPassword(roles[1], password)
 	workerPool, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: u.String(), Claims: true})
 	must(t, err)
-	workerQueue, err := outbox.New(workerPool, outbox.Options{})
+	workerQueue, err := outbox.New(workerPool, outbox.Options{PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}})
 	must(t, err)
 	config := outbox.DefaultWorkerConfig()
 	config.PollInterval, config.RetryMin, config.RetryMax = 20*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond
@@ -1992,6 +1992,41 @@ func TestCrud(t *testing.T) {
 			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = $3`, a.tenant.ID(), id, action); n != 1 {
 				t.Errorf("%d audit rows with the action %s, want 1", n, action)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RP05-LC14-T05 A create, an update and a patch that the audit record cannot hold answer 413 with the limit and the field, and store nothing", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		meta := func(n int) string { return `{"text":"` + strings.Repeat("a", n) + `"}` }
+		created := e.send(a, http.MethodPost, "/api/v1/todos", "k-"+uuid.NewString(), `{"title":"photo","meta":`+meta(340_000)+`}`)
+		if created.status != http.StatusCreated {
+			t.Fatalf("the create that fits answered %d %.200s, want 201", created.status, created.body)
+		}
+		id := created.member(t, "id")
+		e.own(a, "todo", id)
+		key := "k-" + uuid.NewString()
+		for name, r := range map[string]reply{
+			"the create": e.send(a, http.MethodPost, "/api/v1/todos", key, `{"title":"large","meta":`+meta(530_000)+`}`),
+			"the update": e.send(a, http.MethodPut, "/api/v1/todos/"+id, "", `{"title":"large","meta":`+meta(400_000)+`}`),
+			"the patch":  e.send(a, http.MethodPatch, "/api/v1/todos/"+id, "k-"+uuid.NewString(), `{"meta":`+meta(400_000)+`}`),
+		} {
+			if r.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(r.body), "at most 1048576 bytes; the largest field is meta") || len(r.body) > 1000 {
+				t.Errorf("%s answered %d %.300s, want 413 with the limit and the field", name, r.status, r.body)
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
+			t.Errorf("%d rows, want the one that fits", n)
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'photo' AND length(meta->>'text') = 340000`, id); n != 1 {
+			t.Errorf("%d rows as created, want 1", n)
+		}
+		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'failed' AND error_code = 'too_large'`, a.tenant.ID()); n != 3 {
+			t.Errorf("%d failed audit rows with the code too_large, want 3", n)
+		}
+		// The key is not used up: a smaller body with the same key makes the row.
+		if r := e.send(a, http.MethodPost, "/api/v1/todos", key, `{"title":"smaller"}`); r.status != http.StatusCreated {
+			t.Errorf("the create with the key and a smaller value answered %d %.200s, want 201", r.status, r.body)
 		}
 	})
 

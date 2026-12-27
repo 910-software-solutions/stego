@@ -3,8 +3,11 @@ package command
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
@@ -50,6 +53,71 @@ func (s *state) buffer(resourceType string, fields audit.Fields, id string, befo
 	return nil
 }
 
+// auditSizeFrom is the size of the text of a new value from which checkAuditSize measures the audit record of the
+// change. Under it a record fits: the text takes at most 6 bytes for each byte in JSON, and is there at most twice,
+// in the state and in the patch, and the state before fits half of a record, since the write of that state had it
+// twice. audit.Record checks the size of each record again.
+const auditSizeFrom = 32 << 10
+
+// checkAuditSize refuses the write of value when the audit record of the change is larger than audit.MaxSinkMessage,
+// before the statement of the row. args are the column values of value, with its ID first, and from is the row that
+// an update writes over, or nil for a create.
+func (r *Repository[T]) checkAuditSize(args []any, from *view[T], value T) error {
+	size := 0
+	for _, a := range args {
+		size += textSize(a)
+	}
+	if size < auditSizeFrom || len(args) == 0 {
+		return nil
+	}
+	s, e := r.st, r.entity
+	id, _ := args[0].(string)
+	var before map[string]any
+	if from != nil {
+		id, before = from.meta.ID, e.spec.State(from.value)
+	}
+	event := s.event(e.auditType(), id)
+	if err := event.SetStates(s.rt.cfg.AuditSettings, e.spec.Fields, before, e.spec.State(value)); err != nil {
+		return s.breakWith(internalf("the audit state of a row of %s cannot be encoded", e.auditType()))
+	}
+	if errors.Is(audit.CheckSize(event, time.Now()), audit.ErrTooLarge) {
+		return s.breakWith(&tooLargeError{field: largestField(event.After)})
+	}
+	return nil
+}
+
+// textSize is the length of a column value of a string or bytes type, or of a pointer to one, and 0 for another one.
+func textSize(a any) int {
+	v := reflect.ValueOf(a)
+	if v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return v.Len()
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return v.Len()
+		}
+	}
+	return 0
+}
+
+// largestField is the field that takes the most bytes of the redacted state of an event.
+func largestField(state audit.State) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(state.JSON(), &fields) != nil {
+		return ""
+	}
+	largest := ""
+	for name, v := range fields {
+		if largest == "" || len(v) > len(fields[largest]) || (len(v) == len(fields[largest]) && name < largest) {
+			largest = name
+		}
+	}
+	return largest
+}
+
 // auditRead writes the audit row of a read of one resource of an entity with a pii field, in its own short
 // transaction on the audit connections, before the read returns (ST-SUP-RP10-LC13, ST-SUP-RP11-LC08,
 // ST-SUP-RP10-LC29). When the write fails, the read returns no result.
@@ -75,6 +143,10 @@ func (s *state) recordEvents(ctx context.Context) error {
 	}
 	s.rt.stepped("record", s.tx)
 	if _, err := s.rt.cfg.Audit.Record(ctx, s.tx, s.tenant, s.events); err != nil {
+		if errors.Is(err, audit.ErrTooLarge) {
+			// Record sent no statement. The attempt rolls back.
+			return s.breakWith(&tooLargeError{})
+		}
 		return s.fail(ctx, "audit record", err)
 	}
 	return nil

@@ -68,6 +68,16 @@ func (e *invalidError) Error() string {
 }
 func (e *invalidError) Is(target error) bool { return target == ErrInvalid }
 
+// tooLargeError is a refusal of a value that makes the audit record of its change larger than audit.MaxSinkMessage.
+// It matches ErrInvalid, so no attempt and no worker runs the fill again, and OutcomeOf answers it 413 with the limit.
+// field is the declared field that takes the most of the record, or "" when only audit.Record found the size.
+type tooLargeError struct{ field string }
+
+func (e *tooLargeError) Error() string {
+	return "command: invalid value of " + e.field + ": " + ReasonTooLarge
+}
+func (e *tooLargeError) Is(target error) bool { return target == ErrInvalid }
+
 // The fixed reasons of an invalidError.
 const (
 	reasonCreateOnly = "the field holds the subject of a relationship, which only a create sets"
@@ -2786,7 +2796,11 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 		return nil, err
 	}
 	st := e.statements()
-	values, err := s.sealArgs(ctx, st.values(value))
+	args := st.values(value)
+	if err := r.checkAuditSize(args, nil, value); err != nil {
+		return nil, err
+	}
+	values, err := s.sealArgs(ctx, args)
 	if err != nil {
 		return nil, s.breakWith(err)
 	}
@@ -2864,7 +2878,11 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	step := "update " + e.spec.Name
 	st := e.statements()
-	values, err := s.sealArgs(ctx, st.values(value))
+	args := st.values(value)
+	if err := r.checkAuditSize(args, &from2, value); err != nil {
+		return nil, err
+	}
+	values, err := s.sealArgs(ctx, args)
 	if err != nil {
 		return nil, s.breakWith(err)
 	}
