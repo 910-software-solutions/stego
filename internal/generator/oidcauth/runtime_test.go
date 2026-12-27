@@ -439,7 +439,8 @@ func TestOIDCService(t *testing.T) {
 	dep.t = t
 	binary = dep.build()
 	dep.checkRuns(binary, formDeployment, "/realms/shop", endpoint, key,
-		"ST-SUP-RC37-OC01-T03 The service finds the provider that the deployment names, and refuses to start without the setting")
+		"ST-SUP-RC37-OC01-T03 The service finds the provider that the deployment names, and refuses to start without the setting",
+		"ST-SUP-RP14-LC16-T06 An app with no token finds the provider of the service, and the 401 stays as it is")
 
 	move := newProject(t, stego, formMove)
 	if output, err := move.run("apply"); err != nil {

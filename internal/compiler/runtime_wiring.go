@@ -302,7 +302,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// Run starts the workers of the selected modes and stops them when the process stops (ST-SUP-RP14-LC04).
 		BackgroundTasks: []int{0},
 		// The readiness of the modes, outside the request wrappers (ST-SUP-RP09-LC05).
-		DiscoveryRoutes:       []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`},
+		// The public document that names the sign-in provider: its path holds the path of the public URL of the
+		// deployment, so the runtime answers each path under the name, and 404 at all but one (ST-SUP-RP14-LC16).
+		DiscoveryRoutes: []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource", service.SignIn())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource/", service.SignIn())`},
 		MiddlewareConstructor: new(int),
 		// The tenant check reads the pattern that the main router, mux, matches (ST-SUP-RC27-OC11).
 		MiddlewareWrapExpr: "%s.Middleware(mux, %s)",

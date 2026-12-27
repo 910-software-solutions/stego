@@ -109,6 +109,13 @@ environment:
     description: "The issuer in the person issuer row of the database, which the present issuer replaces for one release. The persons before lose their access, and the persons of the present issuer are new."
     secret: false
     example: "https://sso.example.com/realms/first"
+  - name: STEGO_PUBLIC_URL
+    type: url
+    required: false
+    read_by_mode: api
+    description: "The HTTPS URL of the service as apps see it, with no slash at its end. With it, a public document tells apps where to sign in; when it has no value, there is no document."
+    secret: false
+    example: "https://api.example.com/api/orders/v1"
   - name: STEGO_AUTHN_KEYS_URL
     type: url
     required: false

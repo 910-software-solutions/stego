@@ -512,6 +512,46 @@ func (s *service) move() {
 	}
 }
 
+// signIn reads the public document that names the provider with no token: 404 with no public URL, and the document at
+// its one path with one; the 401 of a request with no token is the same in both cases.
+func (s *service) signIn() {
+	t := s.t
+	t.Helper()
+	const public = "https://api.example.com/api/shop/v1"
+	get := func(path string) (int, http.Header, string) {
+		request, err := http.NewRequest(http.MethodGet, s.base+path, nil)
+		must(t, err)
+		request.Host = "evil.example"
+		response, err := http.DefaultClient.Do(request)
+		must(t, err)
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		must(t, err)
+		return response.StatusCode, response.Header, string(body)
+	}
+	const well = "/.well-known/oauth-protected-resource"
+	if status, _, body := get(well + "/api/shop/v1"); status != http.StatusNotFound || strings.Contains(body, s.issuer) {
+		t.Errorf("the document with no public URL gave %d %s, want 404", status, body)
+	}
+	before, header, problem := get("/api/shop/v1/orders")
+	s.settingFails("a public URL with a slash at its end", "STEGO_PUBLIC_URL", "STEGO_PUBLIC_URL="+public+"/")
+	s.stop()
+
+	s.serve("STEGO_PUBLIC_URL=" + public)
+	status, headers, body := get(well + "/api/shop/v1")
+	if want := `{"resource":"` + public + `","authorization_servers":["` + s.issuer + `"],"bearer_methods_supported":["header"]}`; status != http.StatusOK || body != want ||
+		headers.Get("Access-Control-Allow-Origin") != "*" || headers.Get("Cache-Control") != "public, max-age=300" {
+		t.Errorf("the document gave %d %v %s, want %s", status, headers, body, want)
+	}
+	if status, _, body := get(well); status != http.StatusNotFound {
+		t.Errorf("the name with no path gave %d %s, want 404", status, body)
+	}
+	after, now, text := get("/api/shop/v1/orders")
+	if before != http.StatusUnauthorized || after != before || now.Get("WWW-Authenticate") != header.Get("WWW-Authenticate") || text != problem {
+		t.Errorf("a request with no token gave %d %q %s, want %d %q %s", after, now.Get("WWW-Authenticate"), text, before, header.Get("WWW-Authenticate"), problem)
+	}
+}
+
 func TestOIDC(t *testing.T) {
 	s := start(t)
 	form := os.Getenv("STEGO_OIDC_FORM")
@@ -577,6 +617,10 @@ func TestOIDC(t *testing.T) {
 			s.settingFails("no issuer", "STEGO_AUTHN_ISSUER", "STEGO_AUTHN_ISSUER=")
 			s.settingFails("no audience", "STEGO_AUTHN_AUDIENCE", "STEGO_AUTHN_AUDIENCE=")
 			s.refusals(good)
+		})
+		t.Run("ST-SUP-RP14-LC16-T06 An app with no token finds the provider of the service, and the 401 stays as it is", func(t *testing.T) {
+			s.t = t
+			s.signIn()
 		})
 	case moveForm:
 		t.Run("ST-SUP-RP13-LC25-T06 A person whose provider moved reads and changes their own rows as before, and a stranger does not", func(t *testing.T) {

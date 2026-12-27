@@ -204,6 +204,8 @@ type Service struct {
 	issuer string
 	// person is the person issuer in the ID of each person of the service (ST-SUP-RP13-LC25).
 	person string
+	// signIn is the public document that names the sign-in provider (ST-SUP-RP14-LC16).
+	signIn signInDocument
 	// subjectClaim is the claim that the verifier takes the subject from; empty is sub.
 	subjectClaim string
 	spice        *grpc.ClientConn
@@ -257,6 +259,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	svc := &Service{parts: p, issuer: s.Issuer}
 	if svc.person, err = authn.PersonIssuer(s.Issuer, s.KnownAs); err != nil {
+		return nil, err
+	}
+	if svc.signIn, err = newSignInDocument(s.PublicURL, s.Issuer, s.Header); err != nil {
 		return nil, err
 	}
 	identifyLog(p.Service, "")

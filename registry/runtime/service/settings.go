@@ -39,6 +39,9 @@ const (
 	// ReplacesSetting is the person issuer that the database holds, which the person issuer of this release replaces
 	// for new persons: the persons before lose their access (ST-SUP-RP14-LC17). It is optional.
 	ReplacesSetting = "STEGO_AUTHN_REPLACES"
+	// PublicURLSetting is the URL of the service as apps see it, which the public document of the sign-in provider names
+	// (ST-SUP-RP14-LC16). It is optional: with no value there is no document. Only the api mode reads it.
+	PublicURLSetting = "STEGO_PUBLIC_URL"
 	// KeysURLSetting and KeysFileSetting name the key document of the issuer: one of the two, and neither when the
 	// declaration states discovery or a public key file.
 	KeysURLSetting  = "STEGO_AUTHN_KEYS_URL"
@@ -119,6 +122,8 @@ type Settings struct {
 	// (ST-SUP-RP14-LC17).
 	KnownAs  authn.KnownAs
 	Replaces string
+	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
+	PublicURL string
 	// AuthComponent is the auth provider of the declaration (Auth.Component), or empty for jwt-auth.
 	AuthComponent string
 	// KeysURL and KeysFile name the key document of the issuer, and KeyFile the public key file that the
@@ -205,7 +210,7 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, ReplacesSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, ReplacesSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -256,7 +261,7 @@ func ReadModeSettings(stated Auth, api bool) (Settings, error) {
 // readSettings is ReadSettings before the auth provider of the declaration is set on a refused verifier setting.
 func readSettings(stated Auth) (Settings, error) { return readSettingsOf(stated, true) }
 
-// readSettingsOf is readSettings, which reads the key of the list cursors only when api is true.
+// readSettingsOf is readSettings, which reads the key of the list cursors and the public URL only when api is true.
 func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	var s Settings
 	var err error
@@ -311,6 +316,8 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 			return Settings{}, err
 		}
 	} else if s.CursorKey, err = cursorKey(); err != nil {
+		return Settings{}, err
+	} else if s.PublicURL, err = readPublicURL(); err != nil {
 		return Settings{}, err
 	} else if s.ExtraCursorKey, err = extraCursorKey(s.CursorKey); err != nil {
 		return Settings{}, err

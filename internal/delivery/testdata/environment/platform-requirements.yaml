@@ -1186,6 +1186,14 @@ environment:
     description: The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two.
     secret: false
     read_by_mode: migrate
+  - name: STEGO_PUBLIC_URL
+    read_by:
+      - rh-sso-auth
+    type: url
+    required: false
+    description: The HTTPS URL of the service as apps see it, with no slash at its end. With it, a public document tells apps where to sign in; when it has no value, there is no document.
+    secret: false
+    read_by_mode: api
   - name: STEGO_QUERY_CURSOR_EXTRA_KEY_FILE
     read_by:
       - query
