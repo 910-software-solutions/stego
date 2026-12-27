@@ -40,7 +40,7 @@ func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
 		}
 		for _, entity := range ctx.Entities {
 			if entity.Name == collection.Entity {
-				for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+base) {
+				for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+base, apiVersion(ctx.BasePath)) {
 					routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
 				}
 			}
@@ -75,6 +75,10 @@ func collectionHTTPRoutes(operation types.Operation, base string) ([]httpRoute, 
 		return route("PUT", base, "Upsert")
 	case types.OpPatch:
 		return route("PATCH", base+"/{id}", "Patch")
+	case types.OpActivity:
+		return route("GET", base+"/{id}/activity", "Activity")
+	case types.OpViewers:
+		return route("GET", base+"/{id}/viewers", "Viewers")
 	case types.OpChildren:
 		return []httpRoute{{"GET", base + "/children", "Children"}, {"GET", base + "/{id}/children", "Children"}}, nil
 	case types.OpPath:
@@ -166,7 +170,7 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			if entity.Name != collection.Entity {
 				continue
 			}
-			for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+path) {
+			for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+path, apiVersion(ctx.BasePath)) {
 				if err := registerHTTPRoute(mux, route); err != nil {
 					return fmt.Errorf("collection %q: %w", collection.Name, err)
 				}

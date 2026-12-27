@@ -10,14 +10,13 @@ import (
 )
 
 // The Red Hat SSO configuration of oidc-auth on the runtime data path (ST-SUP-RC21-OC15): the issuer form of Red
-// Hat SSO, https://<host>/auth/realms/<realm>, the subject claim sub, the tenant claim org_id and the algorithm
-// RS256, which Red Hat SSO signs with.
+// Hat SSO, https://<host>/auth/realms/<realm>, the subject claim sub and the algorithm RS256, which Red Hat SSO signs
+// with. The claim org_id is not read: no claim of a token names a tenant (ST-SUP-RP13-LC13).
 const (
 	// component is the name of the component in its settings and refusals.
 	component = "rh-sso-auth"
-	// SubjectClaim and TenantClaim are the claims of Red Hat SSO that name the caller and the caller's organization.
+	// SubjectClaim is the claim of Red Hat SSO that names the caller.
 	SubjectClaim = "sub"
-	TenantClaim  = "org_id"
 	// Algorithm is the signing algorithm of Red Hat SSO.
 	Algorithm = "RS256"
 	// defaultKeysURL is the default of jwk_cert_url, the key document of the JWT handler that Generate emits.
@@ -70,11 +69,6 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	if err != nil {
 		return gen.RuntimeAuth{}, err
 	}
-	auth, err := oidcauth.Configure(component, oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile,
+	return oidcauth.Configure(component, oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile,
 		SubjectClaim: SubjectClaim, Algorithms: []string{Algorithm}})
-	if err != nil {
-		return gen.RuntimeAuth{}, err
-	}
-	auth.TenantClaim = TenantClaim
-	return auth, nil
 }

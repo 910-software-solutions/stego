@@ -367,6 +367,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, validateSystemPrincipal(service, schema)...)
 	faults = append(faults, checkProvisioningSchema(service, schema)...)
 	faults = append(faults, checkTenantServiceRelation(service, schema)...)
+	faults = append(faults, checkServiceFeeds(service, schema)...)
 	faults = append(faults, checkOutboxDestination(schema)...)
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
@@ -541,19 +542,12 @@ func readAuthzSchema(schemaPath string, project fs.FS) (*AuthzSchema, *Validatio
 	return schema, nil
 }
 
-// validateAuthorizationTenancy checks that a declaration that binds authorization declares pooled tenancy
-// (ST-DECL-INV84): every resource ID at the provider is tenant-qualified (ST-SUP-RP06-LC22), and only a stated
-// pooled tenancy selects the tenancy component that gives each table its tenant column (ST-GEN-INV37), so an
-// omitted tenancy, which relies on the default, is refused as well as kind single.
+// validateAuthorizationTenancy checks that a declaration that binds authorization has pooled tenancy, stated or the
+// default (ST-DECL-INV84): every resource ID at the provider is tenant-qualified (ST-SUP-RP06-LC22).
 func validateAuthorizationTenancy(service *types.ServiceDeclaration) []ValidationError {
-	tenancy := service.Tenancy
-	switch {
-	case tenancy == nil:
-		return []ValidationError{{Category: "authorization", Rule: "authorization-tenancy", Path: "tenancy",
-			Message: "the declaration binds authorization but does not declare tenancy; every resource ID at the provider is tenant-qualified, so declare tenancy with kind pooled, its key and its claim"}}
-	case tenancy.Kind != "" && tenancy.Kind != "pooled":
+	if tenancy := service.Tenancy; tenancy != nil && tenancy.Kind != "" && tenancy.Kind != tenancyPooled {
 		return []ValidationError{{Category: "authorization", Rule: "authorization-tenancy", Path: "tenancy.kind", Found: tenancy.Kind,
-			Allowed: []string{"pooled"}, Message: fmt.Sprintf("the declaration binds authorization with tenancy kind %q; every resource ID at the provider is tenant-qualified, so declare tenancy with kind pooled", tenancy.Kind)}}
+			Allowed: []string{tenancyPooled}, Message: fmt.Sprintf("the declaration binds authorization with tenancy kind %q; every resource ID at the provider is tenant-qualified, so declare tenancy with kind pooled", tenancy.Kind)}}
 	}
 	return nil
 }
@@ -1061,7 +1055,7 @@ func (s *AuthzSchema) wildcardReachWork() (map[string]bool, int) {
 			for _, subject := range subjects {
 				switch {
 				case subject.wildcard:
-					g.wildcard(node)
+					g.start(node)
 				case subject.relation != "" && subject.relation != "...":
 					g.input(node, g.name(subject.namespace+"#"+subject.relation))
 				}
@@ -1104,14 +1098,21 @@ func (s *AuthzSchema) rewriteGate(g *reachGraph, typeName string, rewrite *core.
 		case c.GetUsersetRewrite() != nil:
 			g.input(gate, s.rewriteGate(g, typeName, c.GetUsersetRewrite()))
 		default:
-			g.input(gate, g.gate(false)) // a part that never reaches a wildcard, such as nil
+			// A part that never reaches a wildcard, such as nil. In the graph of tuples, only nil is never true.
+			part := g.gate(false)
+			if _, never := c.GetChildType().(*core.SetOperation_Child_XNil); g.tuples && !never {
+				g.start(part)
+			}
+			g.input(gate, part)
 		}
 	}
 	return gate
 }
 
 // arrowGate gives the OR gate of the arrow tupleset->computed of the type, one for each arrow: it is set when a
-// subject type of the tupleset is a wildcard, or when the computed relation of a subject type reaches one.
+// subject type of the tupleset is a wildcard, or when the computed relation of a subject type reaches one. In the
+// graph of tuples, the arrow also needs a tuple of the tupleset, so its gate is an AND gate of the tupleset and that
+// OR gate.
 func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed string) int {
 	key := typeName + "#" + tupleset + "->" + computed
 	if gate, ok := g.arrows[key]; ok {
@@ -1121,21 +1122,29 @@ func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed stri
 	g.arrows[key] = gate
 	for _, subject := range s.definitions[typeName].subjects[tupleset] {
 		if subject.wildcard {
-			g.wildcard(gate)
+			g.start(gate)
 		} else {
 			g.input(gate, g.name(subject.namespace+"#"+computed))
 		}
 	}
+	if g.tuples {
+		both := g.gate(true)
+		g.input(both, gate)
+		g.input(both, g.name(typeName+"#"+tupleset))
+		g.arrows[key] = both
+		return both
+	}
 	return gate
 }
 
-// reachGraph is the AND/OR graph of wildcardReach.
+// reachGraph is the AND/OR graph of wildcardReach and of grantable.
 type reachGraph struct {
+	tuples  bool           // whether an arrow also needs a tuple of its tupleset (grantable)
 	and     []bool         // whether each gate is an AND gate
 	unset   []int          // the inputs of each gate that are not set yet
 	outputs [][]int        // the gates that read each gate
 	set     []bool         // whether each gate is set
-	wild    []int          // the gates that a wildcard sets at the start
+	starts  []int          // the gates that are set at the start, such as by a wildcard
 	named   map[string]int // the gate of each relation and permission, by type#name
 	arrows  map[string]int // the gate of each arrow, by type#tupleset->computed
 	edges   map[[2]int]bool
@@ -1169,9 +1178,9 @@ func (g *reachGraph) input(gate, from int) {
 	g.outputs[from] = append(g.outputs[from], gate)
 }
 
-func (g *reachGraph) wildcard(gate int) { g.wild = append(g.wild, gate) }
+func (g *reachGraph) start(gate int) { g.starts = append(g.starts, gate) }
 
-// run sets the gates that a wildcard sets, and then each gate whose rule holds, following each edge once. An OR
+// run sets the gates of start, and then each gate whose rule holds, following each edge once. An OR
 // gate is set by one set input, and an AND gate when it has inputs and all of them are set. It gives the relations
 // and permissions that are set.
 func (g *reachGraph) run() map[string]bool {
@@ -1182,7 +1191,7 @@ func (g *reachGraph) run() map[string]bool {
 			work = append(work, gate)
 		}
 	}
-	for _, gate := range g.wild {
+	for _, gate := range g.starts {
 		if !g.and[gate] {
 			mark(gate)
 		}
@@ -1207,17 +1216,18 @@ func (g *reachGraph) run() map[string]bool {
 	return reach
 }
 
-// scopedOperations are the operations of a scoped collection that decide a permission on the row and only check that
-// its ancestors exist. The operation shared is not among them: it lists the rows that the caller holds itself, whatever
-// the caller may read above them (ST-DECL-INV118).
-var scopedOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpChildren, types.OpPath, types.OpSize}
+// rowOperations are the operations of a collection that decide a permission on the row; in a scoped collection they only
+// check that its ancestors exist. The operation shared is not among them: it lists the rows that the caller holds itself,
+// whatever the caller may read above them (ST-DECL-INV118).
+var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers,
+	types.OpChildren, types.OpPath, types.OpSize}
 
-// ScopedAccessWarnings gives one warning for each permission that a read, an update, a patch or a delete of a scoped
+// ScopedAccessWarnings gives one warning for each permission that an operation of rowOperations of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the
 // relation of the scope reference: an arrow such as organization->view, or an intersection with one. The handler of
 // a scoped collection decides only on the deepest resource of the path (ST-SUP-RC20-OC24, ST-SUP-Q156), so such a
 // permission opens the row through the scoped routes to a grant on the row alone; an earlier STEGO also decided the
-// read of each ancestor. The warning names the entity, the permission and the parent, and gives the intersection
+// read of each ancestor, except for activity and viewers, which it did not have. The warning names the entity, the permission and the parent, and gives the intersection
 // that keeps the earlier access (security review of PR #409, M1). A schema that does not compile gives none: the
 // checks of the schema refuse it.
 func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
@@ -1244,7 +1254,7 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 		if e.ResourceType == "" || p.ResourceType == "" || relation == "" || read == "" || read == types.PermissionPublic {
 			continue
 		}
-		for _, op := range scopedOperations {
+		for _, op := range rowOperations {
 			permission := e.Permissions[op.DecidedBy()]
 			// A permission is checked once for each scope: another scoped collection of the entity may reach it
 			// through another relation, from another parent.
@@ -1258,9 +1268,15 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			if isPermission && g.holds(permission) {
 				continue
 			}
+			// The operations of the activity feed are newer than the STEGO that also decided the read of the parent.
+			earlier := op != types.OpActivity && op != types.OpViewers
+			was := fmt.Sprintf("; an earlier STEGO also decided the read of the %s", p.Name)
+			if !earlier {
+				was = ""
+			}
 			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op.DecidedBy()), Found: e.ResourceType + "#" + permission,
-				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s; an earlier STEGO also decided the read of the %s. %s",
-					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, p.Name, g.advice(permission, rewrite))})
+				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s%s. %s",
+					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, was, g.advice(permission, rewrite, earlier))})
 		}
 		warnings = append(warnings, ancestorWarnings(service, schema, c, index, first, seen)...)
 	}
@@ -1277,7 +1293,7 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 	first map[string]types.Collection, seen map[string]bool) []ValidationError {
 	decides := false
 	if ei, ok := index[c.Entity]; ok && service.Entities[ei].ResourceType != "" {
-		for _, op := range scopedOperations {
+		for _, op := range rowOperations {
 			permission := service.Entities[ei].Permissions[op.DecidedBy()]
 			decides = decides || (slices.Contains(c.Operations, op) && permission != "" && permission != types.PermissionPublic)
 		}
@@ -1311,7 +1327,7 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 		}
 		warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ai, types.OpRead), Found: a.ResourceType + "#" + read,
 			Message: fmt.Sprintf("the read %s of %s, an ancestor in the path of collections.%s, does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens the %s there, also to a caller that may not read the %s; an earlier STEGO also decided the read of each ancestor. %s",
-				read, a.ResourceType, c.Name, above, g.Name, relation, c.Name, c.Entity, a.ResourceType, c.Entity, g.Name, guard.advice(read, rewrite))})
+				read, a.ResourceType, c.Name, above, g.Name, relation, c.Name, c.Entity, a.ResourceType, c.Entity, g.Name, guard.advice(read, rewrite, true))})
 	}
 	return warnings
 }
@@ -1422,15 +1438,19 @@ func (g scopeGuard) needs(permission string, depth int) bool {
 // to that read. In a tree, only the terms that do not need the read go into the intersection, and the term
 // parent->permission stays in the union, because the schema proves only by that term that a permission of a row holds
 // for each row below it (treeUnproved): without the proof, STEGO refuses the operation size and count_by, and a delete
-// of a row does not delete the rows below it.
-func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite) string {
+// of a row does not delete the rows below it. earlier tells that an earlier STEGO also decided the read of the parent.
+func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite, earlier bool) string {
+	keeps := ", which keeps the access of an earlier STEGO"
+	if !earlier {
+		keeps = ""
+	}
 	arrow := g.relation + "->" + g.read
 	if g.above == "" || rewrite == nil || !g.schema.proves(g.resourceType, permission, g.schema.arrowTo(g.above, g.resourceType, permission)) {
 		expression := permission
 		if rewrite != nil {
 			expression = rewriteText(rewrite)
 		}
-		return fmt.Sprintf("Write it as an intersection, which keeps the access of an earlier STEGO: permission %s = (%s) & %s", permission, expression, arrow)
+		return fmt.Sprintf("Write it as an intersection%s: permission %s = (%s) & %s", keeps, permission, expression, arrow)
 	}
 	within := ""
 	if g.crosses {
@@ -1459,7 +1479,7 @@ func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite) stri
 	if !below {
 		text += " + " + g.above + "->" + permission
 	}
-	return fmt.Sprintf("%sWrite it as this union, which keeps the access of an earlier STEGO, and still proves that the permission holds for each row below a row: permission %s = %s", within, permission, text)
+	return fmt.Sprintf("%sWrite it as this union%s, and still proves that the permission holds for each row below a row: permission %s = %s", within, keeps, permission, text)
 }
 
 // unionTerms gives the terms of a union, with those of each union nested in it.

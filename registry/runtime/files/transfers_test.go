@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 )
 
@@ -185,6 +187,82 @@ func TestTransfers(t *testing.T) {
 		})
 	})
 
+	t.Run("ST-SUP-RC20-OC65-T16 The reads of a store outside have at most half of the places of the pod, shared among the tenants and the principals, and no principal has all of its places there", func(t *testing.T) {
+		for _, c := range []struct {
+			all  int
+			one  bool
+			want []int
+		}{{0, false, []int{3, 3, 1, 1}}, {0, true, []int{3, 3, 1, 1}}, {2, false, []int{1, 0, 0, 0}}, {1, true, []int{1, 0, 0, 0}}} {
+			p, err := newTransfers(c.all, 0, math.MaxInt64, c.one)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int
+			var releases []func()
+			for _, who := range []string{"t1 a", "t1 b", "t2 a", "t3 a"} {
+				n := 0
+				for release := p.TakeOutside(who[:2], who); release != nil; release = p.TakeOutside(who[:2], who) {
+					releases = append(releases, release)
+					n++
+				}
+				got = append(got, n)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("%d places, one tenant %v: the principals got %v places, want %v", c.all, c.one, got, c.want)
+			}
+			for _, release := range releases {
+				release()
+			}
+			if p.TakeOutside("t4", "a") == nil {
+				t.Error("no place is free after each one was given back")
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T24 The large files have places of their own, two for one principal, and the memory limit must hold both kinds", func(t *testing.T) {
+		p, err := newTransfers(0, 0, math.MaxInt64, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.TakeLarge(t.Context(), "t1", "a") != nil {
+			t.Error("a service with no large files gave a place for one")
+		}
+		if err := p.AddLarge(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if p.TakeLarge(t.Context(), "t1", "a") == nil || p.TakeLarge(t.Context(), "t1", "a") == nil || p.TakeLarge(t.Context(), "t1", "a") != nil || p.TakeLarge(t.Context(), "t2", "b") == nil {
+			t.Error("one principal does not get two places, or takes the one of another tenant")
+		}
+		if p.Take(t.Context(), "t1", "a", 0) == nil {
+			t.Error("the large files took a place of the others")
+		}
+		for _, c := range []struct {
+			all, each int
+			memory    int64
+			ok        bool
+		}{{0, 0, 384 << 20, true}, {5, 0, 384 << 20, false}, {257, 1, math.MaxInt64, false}, {2, 3, math.MaxInt64, false}, {-1, 0, math.MaxInt64, false}} {
+			if err := p.addLarge(c.all, c.each, c.memory); (err == nil) != c.ok {
+				t.Errorf("%d large places, %d for each, in %d bytes gave %v", c.all, c.each, c.memory, err)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T21 A long transfer gets the time of the next 8 MiB each time, and the client of a store or a service takes the time of the largest file", func(t *testing.T) {
+		w := &clock{ResponseRecorder: httptest.NewRecorder()}
+		n, err := io.Copy(io.Discard, Steady(w, io.LimitReader(endless{}, 2*GroupBytes+1)))
+		if err != nil || n != 2*GroupBytes+1 || len(w.ends) != 3 {
+			t.Errorf("%d bytes came with %d times of the connection, %v", n, len(w.ends), err)
+		}
+		for _, end := range w.ends {
+			if left := time.Until(end); left <= 0 || left > TransferTime(GroupBytes) {
+				t.Errorf("the connection has %v for the next 8 MiB", left)
+			}
+		}
+		if need := TransferTime(MaxLargeBytes) + time.Minute; need > httpclient.MaxTransferTime {
+			t.Errorf("the largest file takes up to %v, and a transfer ends after %v", need, httpclient.MaxTransferTime)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T06 A start with a number of transfers that is out of range, or that the memory limit cannot hold, is refused", func(t *testing.T) {
 		const pod = 384 << 20
 		for _, c := range []struct {
@@ -217,3 +295,15 @@ func TestTransfers(t *testing.T) {
 		}
 	})
 }
+
+// clock is an answer that keeps each time that its connection gets for reads.
+type clock struct {
+	*httptest.ResponseRecorder
+	ends []time.Time
+}
+
+func (c *clock) SetReadDeadline(end time.Time) error { c.ends = append(c.ends, end); return nil }
+
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) { return len(p), nil }

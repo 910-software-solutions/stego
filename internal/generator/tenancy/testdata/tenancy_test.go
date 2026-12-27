@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -918,6 +919,54 @@ func TestForeignRoles(t *testing.T) {
 		if err := run(login); err == nil || !strings.Contains(err.Error(), login+" with ADMIN") {
 			t.Errorf("the role migration with a named migration login that holds ADMIN gave %v, want a refusal", err)
 		}
+		for _, role := range []string{tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole, tenancy.OwnerRole} {
+			exec("DROP ROLE IF EXISTS " + q(role))
+		}
+		// A service that runs has a login for each of its four roles. The administrator runs the role migration again.
+		t.Run("ST-SUP-RC27-OC04-T15 A second role migration keeps the logins of the service and resets each other attribute", func(t *testing.T) {
+			name := "tenancy_again_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+			exec("CREATE DATABASE " + name)
+			defer exec("DROP DATABASE " + name + " WITH (FORCE)")
+			ac := cfg.Copy()
+			ac.Database = name
+			admin := stdlib.OpenDB(*ac)
+			defer admin.Close()
+			if _, err := admin.ExecContext(ctx, tenancy.Roles); err != nil {
+				t.Fatal(err)
+			}
+			password := strings.ReplaceAll(uuid.NewString(), "-", "")
+			logins := []string{tenancy.OwnerRole, tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole}
+			for _, role := range logins {
+				exec("ALTER ROLE " + q(role) + " LOGIN PASSWORD '" + password + "' SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS")
+			}
+			for _, role := range []string{tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole} {
+				exec("ALTER ROLE " + q(role) + " INHERIT")
+			}
+			if _, err := admin.ExecContext(ctx, tenancy.Roles); err != nil {
+				t.Fatalf("the second role migration: %v", err)
+			}
+			for _, role := range append(slices.Clone(logins), tenancy.PurgeRole, tenancy.OutboxRelayRole) {
+				var login, raised, inherit bool
+				if err := server.QueryRowContext(ctx, "SELECT rolcanlogin, rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls, rolinherit FROM pg_roles WHERE rolname = $1", role).Scan(&login, &raised, &inherit); err != nil {
+					t.Fatal(role, err)
+				}
+				if want := slices.Contains(logins, role); login != want {
+					t.Errorf("after the second role migration, the role %s has LOGIN %v, want %v", role, login, want)
+				}
+				if raised || (inherit && role != tenancy.OwnerRole) {
+					t.Errorf("after the second role migration, the role %s keeps a raised attribute (%v) or INHERIT (%v)", role, raised, inherit)
+				}
+			}
+			for _, role := range logins {
+				rc := cfg.Copy()
+				rc.Database, rc.User, rc.Password = name, role, password
+				db := stdlib.OpenDB(*rc)
+				if err := db.PingContext(ctx); err != nil {
+					t.Errorf("after the second role migration, %s cannot connect with its password: %v", role, err)
+				}
+				db.Close()
+			}
+		})
 		for _, role := range []string{tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole, tenancy.OwnerRole} {
 			exec("DROP ROLE IF EXISTS " + q(role))
 		}

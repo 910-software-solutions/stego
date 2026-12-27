@@ -116,7 +116,7 @@ func TestBaseCompat(t *testing.T) {
 			refused          bool
 			entity, says     string
 		}{
-			{"undeclared rename", td01, renameEmail(td01), true, "User", "renames User.email to contact_email"},
+			{"undeclared new name", td01, renameEmail(td01), true, "User", "write id: email on the line of its new name"},
 			{"declared rename at expand", td01, withChanges(renameEmail(td01), emailRename, emailRenameExpand), false, "", ""},
 			{"undeclared new entity", td01, addTeam(td01), true, "Team", "adds the entity Team"},
 			{"declared add of the new entity", td01, withChanges(addTeam(td01), teamAdd, teamAddExpand), false, "", ""},
@@ -197,6 +197,66 @@ func TestBaseCompat(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("%s: no fault on User.setting_id says %q: %+v", c.name, c.says, check.Faults)
+			}
+		}
+	})
+	t.Run("ST-GEN-INV33-T An invariant that the schema manifest of the base does not hold counts as not in the database", func(t *testing.T) {
+		t.Parallel()
+		td01 := string(userManagementBase(t))
+		seated := strings.Replace(td01, "entities:\n", "entities:\n  - name: Pool\n    fields:\n      - { name: seats, type: int64 }\n"+
+			"  - name: Draw\n    fields:\n      - { name: pool_id, type: ref, to: Pool }\n      - { name: amount, type: int64 }\n", 1)
+		const unique = "  - {name: one_email, kind: unique, on: User, by: [email]}\n"
+		const limit = "  - {name: within_seats, kind: sum_limit, on: Draw.amount, parent: Pool.seats}\n"
+		with := func(invariants string) string {
+			return strings.TrimRight(seated, "\n") + "\ninvariants:\n" + invariants
+		}
+		stepped := func(service string) string {
+			return withChanges(service, "  - {id: one-email-unique, kind: unique, entity: User, field: one_email}\n", "  - {change: one-email-unique, phase: expand}\n")
+		}
+		const none = `{Name: "one_email", Type: "text"}, {Name: "within_seats", Type: "text"}`
+		const both = `{Name: "one_email", Columns: []string{"email"}}, {Name: "within_seats", Timing: "AFTER"}`
+		const left = "its release left it out of the database"
+		for _, c := range []struct{ name, manifest, listed, base, head, says, not string }{
+			{"unique kept with no step", none, none, with(unique), with(unique), "The base declares one_email too, but " + left, "within_seats"},
+			{"unique kept with its unique change", none, none, with(unique), stepped(with(unique)), "", ""},
+			{"unique removed", none, none, with(unique), seated, "", ""},
+			{"unique of a unique change kept", none, none, stepped(with(unique)), stepped(with(unique)), "", ""},
+			{"sum_limit kept", none, none, with(limit), with(limit), "The base declares within_seats too, but " + left, "one_email"},
+			{"sum_limit removed", none, none, with(limit), seated, "", ""},
+			{"both kept", none, none, with(unique + limit), with(unique + limit), "The base declares one_email too, but " + left, ""},
+			{"both in the manifest and kept", both, both, with(unique + limit), with(unique + limit), "", ""},
+			{"in the manifest and removed", both, both, with(unique), seated, "removes or changes the invariant one_email", left},
+			{"a manifest that the record does not list", none, both, with(unique), seated, "removes or changes the invariant one_email", left},
+			{"no manifest", "", none, with(unique), seated, "removes or changes the invariant one_email", left},
+		} {
+			base := []byte(c.base)
+			var state State
+			if err := yaml.Unmarshal(recordFor(base), &state); err != nil {
+				t.Fatal(err)
+			}
+			if state.LastApplied.Files == nil {
+				state.LastApplied.Files = map[string]string{}
+			}
+			state.LastApplied.Files[BaseManifestFile] = HashBytes([]byte(c.listed))
+			record, err := yaml.Marshal(&state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: record}
+			if c.manifest != "" {
+				source.Manifest = []byte(c.manifest)
+			}
+			check, err := CheckBase(source, parseHead(t, c.head))
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			var messages []string
+			for _, fault := range check.Faults {
+				messages = append(messages, fault.Message)
+			}
+			said := strings.Join(messages, "\n")
+			if c.says == "" && said != "" || !strings.Contains(said, c.says) || c.not != "" && strings.Contains(said, c.not) {
+				t.Errorf("%s: want a fault that says %q and not %q, have:\n%s", c.name, c.says, c.not, said)
 			}
 		}
 	})
@@ -567,14 +627,13 @@ func TestBaseCompat(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-INV33-T A head that adds pooled tenancy to a base with no tenancy, which adds the tenant column to 001_initial, is refused", func(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A head that adds pooled tenancy to a base with one tenant, which adds the tenant column to 001_initial, is refused", func(t *testing.T) {
 		t.Parallel()
 		td01 := string(userManagementBase(t))
-		single := strings.Replace(td01, "tenancy:\n  kind: pooled\n  key: tenant_id\n  claim: tenant\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n", "", 1)
-		if single == td01 {
-			t.Fatal("the base still has its tenancy")
+		if strings.Contains(td01, "tenancy:") {
+			t.Fatal("the head states its tenancy; the default, pooled tenancy, is what the base with one tenant changes to")
 		}
-		base := []byte(single)
+		base := []byte(td01 + "tenancy: {kind: single, reason: one customer for each deployment}\n")
 		adapterOnly := completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(base)+"\n  components:\n    postgres-adapter: {version: 6.2.0}\n"))
 		for name, record := range map[string][]byte{"a record that names postgres-adapter and no tenancy": adapterOnly, "a record that names no component": recordFor(base)} {
 			check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: record}, parseHead(t, td01))
@@ -1419,6 +1478,17 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 			if faults := syncRuntimeFaults(c.state, c.base, c.head); len(faults) != 0 {
 				t.Errorf("%s: %+v, want no fault", name, faults)
 			}
+		}
+	})
+}
+
+func TestBaseOfAnEarlierRelease(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A base whose declaration holds a setting that this release has no more is compared with the head", func(t *testing.T) {
+		td01 := string(userManagementBase(t))
+		base := []byte(td01 + "tenancy: {kind: pooled, key: tenant_id, claim: org_id}\n")
+		check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)}, parseHead(t, td01))
+		if err != nil || check.HasFaults() {
+			t.Fatalf("the base of an earlier release gave %+v, %v, want no fault", check.Faults, err)
 		}
 	})
 }

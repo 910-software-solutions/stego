@@ -69,7 +69,7 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, nil, nil, nil, limited, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
+	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,
@@ -126,6 +126,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			return nil, err
 		}
 	}
+	referred := referredEntities(ctx.Entities)
 	for _, c := range ctx.Commands {
 		verb, routePath, ok := strings.Cut(c.Route, " ")
 		if !ok || verb != "POST" {
@@ -179,6 +180,9 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		}
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
+		if slices.ContainsFunc(c.Writes, func(entity string) bool { return referred[entity] }) {
+			op.Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription}
+		}
 		refusals(op.Responses, c.Refusals)
 		commandFileResponses(c.Command, op.Responses)
 		op = erasable(withKeptHeader(op), ctx.Entities, slices.Concat(c.Writes, c.Reads), ctx.ErrorTypeBase)
@@ -529,6 +533,10 @@ func validationDocument(spec []byte) ([]byte, error) {
 		}
 	}
 	visit(doc["paths"])
+	schemas, _ := components["schemas"].(map[string]any)
+	for _, schema := range schemas {
+		oneNameIsEnough(schema)
+	}
 	for kind, value := range components {
 		group, ok := value.(map[string]any)
 		// The security schemes stay: the security requirements of the document name them, not by $ref.
@@ -552,6 +560,24 @@ func validationDocument(spec []byte) ([]byte, error) {
 		return nil, err
 	}
 	return document, nil
+}
+
+// oneNameIsEnough takes out of the required members of a schema each one that has an old name: a request may give the
+// value under the old name only. The handler checks that a request gives one of the names (ST-SUP-RC20-OC73).
+func oneNameIsEnough(value any) {
+	schema, _ := value.(map[string]any)
+	properties, _ := schema["properties"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	for _, property := range properties {
+		if property, ok := property.(map[string]any); ok && property["x-stego-old-name-of"] != nil {
+			required = slices.DeleteFunc(required, func(name any) bool { return name == property["x-stego-old-name-of"] })
+		}
+	}
+	if len(required) == 0 {
+		delete(schema, "required")
+	} else {
+		schema["required"] = required
+	}
 }
 
 // checkValidationDocument loads, validates and routes the document of the validation middleware as the middleware
@@ -591,4 +617,35 @@ func validationParameters(value any) []any {
 		}
 	}
 	return kept
+}
+
+// referenceFullCode is the problem code of a write over the at_most of a reference (command.CodeReferenceFull).
+const referenceFullCode = "reference.full"
+
+// limitReferences tells, in the 409 response of the named writes of an entity with a limited reference, the code of a
+// row that the referenced row has no place for (ST-DECL-INV127).
+func limitReferences(ops map[string]openAPIOperation, entity types.Entity, methods ...string) {
+	var limits []string
+	for _, f := range entity.Fields {
+		if most := entity.References[f.Name].Most(); most > 0 {
+			limits = append(limits, fmt.Sprintf("%s names a row that has %d rows of %s, which is the most", f.Name, most, entity.Name))
+		}
+	}
+	if len(limits) == 0 {
+		return
+	}
+	text := "With the problem code " + referenceFullCode + ": " + strings.Join(limits, "; or ")
+	for _, method := range methods {
+		op, ok := ops[method]
+		if !ok {
+			continue
+		}
+		conflict := op.Responses["409"]
+		if conflict.Description == "" {
+			conflict.Description = "Conflict. " + text
+		} else {
+			conflict.Description += ". " + text
+		}
+		op.Responses["409"] = conflict
+	}
 }

@@ -178,6 +178,32 @@ func compileSources(items []source, inputs map[string][]byte) (map[string]string
 // command's and query's gRPC method to its kind (ST-DECL-INV73), and the compiler marks each query on a server stream
 // as a stream query from it (ST-SUP-RC33-OC08).
 func Methods(config map[string]any, inputs map[string][]byte) (map[string]declaration.MethodKind, error) {
+	services, err := Services(config, inputs)
+	if err != nil {
+		return nil, err
+	}
+	methods := map[string]declaration.MethodKind{}
+	for _, service := range services {
+		for j := 0; j < service.Methods().Len(); j++ {
+			m := service.Methods().Get(j)
+			kind := declaration.MethodUnary
+			switch {
+			case m.IsStreamingClient() && m.IsStreamingServer():
+				kind = declaration.MethodBidiStream
+			case m.IsStreamingClient():
+				kind = declaration.MethodClientStream
+			case m.IsStreamingServer():
+				kind = declaration.MethodServerStream
+			}
+			methods[string(service.FullName())+"/"+string(m.Name())] = kind
+		}
+	}
+	return methods, nil
+}
+
+// Services gives the services of the proto files that the setting proto_files of config names, whose text inputs holds
+// by project path, in the order of their import paths. The check against the base compares them (ST-GEN-INV46).
+func Services(config map[string]any, inputs map[string][]byte) ([]protoreflect.ServiceDescriptor, error) {
 	items, err := sources(config)
 	if err != nil {
 		return nil, err
@@ -186,26 +212,13 @@ func Methods(config map[string]any, inputs map[string][]byte) (map[string]declar
 	if err != nil {
 		return nil, fmt.Errorf("the proto files of grpc-application do not compile: %w", err)
 	}
-	methods := map[string]declaration.MethodKind{}
+	var services []protoreflect.ServiceDescriptor
 	for _, file := range linked {
 		for i := 0; i < file.Services().Len(); i++ {
-			service := file.Services().Get(i)
-			for j := 0; j < service.Methods().Len(); j++ {
-				m := service.Methods().Get(j)
-				kind := declaration.MethodUnary
-				switch {
-				case m.IsStreamingClient() && m.IsStreamingServer():
-					kind = declaration.MethodBidiStream
-				case m.IsStreamingClient():
-					kind = declaration.MethodClientStream
-				case m.IsStreamingServer():
-					kind = declaration.MethodServerStream
-				}
-				methods[string(service.FullName())+"/"+string(m.Name())] = kind
-			}
+			services = append(services, file.Services().Get(i))
 		}
 	}
-	return methods, nil
+	return services, nil
 }
 
 func generateProto(ctx gen.Context) ([]gen.File, []string, error) {

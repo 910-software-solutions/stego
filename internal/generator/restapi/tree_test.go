@@ -427,15 +427,15 @@ func TestTreeOpenAPI(t *testing.T) {
 			}
 			ref := `{"$ref":"#/components/schemas/` + c.name + `TreeItem"}`
 			for path, want := range map[string]struct{ id, parameters, answer, statuses string }{
-				"/children":      {"listTop", c.parent + list, page(ref, next), "200 400 404 429 503"},
-				"/{id}/children": {"listChildren", c.parent + "path id, " + list, page(ref, next), "200 400 404 429 503"},
-				"/{id}/path":     {"readPath", c.parent + "path id", page(envelope+"]}", ""), "200 400 404 429 503"},
+				"/children":      {"listTop", c.parent + list, page(ref, next), "200 400 403 404 429 503"},
+				"/{id}/children": {"listChildren", c.parent + "path id, " + list, page(ref, next), "200 400 403 404 429 503"},
+				"/{id}/path":     {"readPath", c.parent + "path id", page(envelope+"]}", ""), "200 400 403 404 429 503"},
 				"/{id}/size": {"readSize", c.parent + "path id", `{"description":"At most 500 rows are counted; more tells that there are more","properties":{"count":{"type":"integer"},"more":{"type":"boolean"}},"required":["count","more"],"type":"object"}`,
-					"200 400 404 429 503"},
-				"/shared": {"listShared", c.parent + list, page(ref, next), "200 400 422 429 503"},
+					"200 400 403 404 429 503"},
+				"/shared": {"listShared", c.parent + list, page(ref, next), "200 400 403 422 429 503"},
 			} {
 				if path == "/children" && c.parent == "" {
-					want.statuses = "200 400 429 503" // The top level of a collection with no scope names no row that could be missing.
+					want.statuses = "200 400 403 429 503" // The top level of a collection with no scope names no row that could be missing.
 				}
 				operations := document.Paths[c.base+path]
 				got, only := operations["get"], len(operations) == 1

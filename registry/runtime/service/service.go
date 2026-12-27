@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
@@ -71,9 +72,8 @@ type Parts struct {
 	// digests of the bodies that earlier versions of the adapter wrote for the migration, before a part of the body
 	// moved out of it and out of its digest (EarlierMigrationDigests of the adapter, ST-SUP-RC01-OC51).
 	EarlierMigrations map[string][]string
-	// SubjectType is the subject type of the schema that a verified identity maps to, and TenantClaim the dotted path
-	// of the claim that names the caller's tenant.
-	SubjectType, TenantClaim string
+	// SubjectType is the subject type of the schema that a verified identity maps to.
+	SubjectType string
 	// SingleTenant tells that the tenancy kind of the service is single: one tenant holds the whole service, so there is
 	// no connection to share and no limit of a tenant (ST-SUP-RP10-LC68).
 	SingleTenant bool
@@ -136,6 +136,11 @@ type Parts struct {
 	// stricter of these rules and the rules of the row of a parked message, and refuses a message of a destination
 	// that they do not name (ST-SUP-RP14-LC10, security review of PR #421, L3).
 	Destinations []outbox.Rules
+	// Senders are the destinations of the release but authz, each with its worker and with the commands, the workers
+	// and the subscriptions that send to it. The migration job writes them as the record of the environment, and
+	// refuses a release that takes out a destination while the last release still sends to it or while a message of it
+	// is open. Nil, the generated code is of an earlier runtime: the job checks and records nothing.
+	Senders []outbox.Declared
 	// Reseal are the readable secret fields of the entities of the service, which the controller mode moves to the
 	// first key of the key ring of Settings (ST-SUP-RP10-LC46, ST-SUP-RP14-LC12). A service with one needs the key ring.
 	Reseal []command.ResealColumn
@@ -154,28 +159,52 @@ type Parts struct {
 	// Files are the parts of a service with a file field, or nil for a service with none, which gets no table, no job and
 	// no setting of the files (ST-SUP-RP31-LC02).
 	Files *FileParts
-	// Provisioning is the declared tenant provisioning of a pooled service, or nil for a service that declares none
-	// (ST-DECL-EN27). With it, New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse
-	// a request of a tenant that the tenant list in Workers.TenantSchema does not hold as active (ST-SUP-RC27-OC09,
-	// ST-SUP-RC27-OC11).
+	// Provisioning is the declared tenant provisioning, which each service needs: nobody could have a tenant without it
+	// (ST-DECL-EN27). New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse a request that
+	// does not name a tenant to which the verified person belongs, by the list of members in Workers.TenantSchema
+	// (ST-SUP-RC27-OC09, ST-SUP-RC27-OC11).
 	Provisioning *Provisioning
 	// SchemaText is the authorization schema text of the release, the text that its migration job writes
 	// (Migration.Schema). New computes its canonical digest once, and the command runtimes decide a reference to a row
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
 	// digest (authz.SchemaGate, ST-SUP-RP10-LC59). Empty never proves, so every reference is decided at the provider.
 	SchemaText string
+	// Activity tells that a collection of the service serves the activity of its rows: the migration job then builds
+	// the index of the audit table that it reads, the schema manifest names that index, and each process says in its
+	// release report that it serves it (ST-SUP-RC28-OC10).
+	Activity bool
+	// ViewersKept is how long the entry of a person who viewed a row is kept after the latest view, for a service with
+	// a collection that serves the viewers of its rows, and zero for one with none (ST-SUP-RP11-LC28). With it, the
+	// migration job makes the table of the viewers, the schema manifest names it, a delete of a row removes its
+	// entries, the controller mode removes the entries that are older, and each process says in its release report
+	// that it serves viewers.
+	ViewersKept time.Duration
+}
+
+// serves gives the features that a process of the parts names in its release report (lease.ServingLabel).
+func (p Parts) serves() []string {
+	var features []string
+	if p.Activity {
+		features = append(features, servesActivity)
+	}
+	if p.ViewersKept > 0 {
+		features = append(features, servesViewers)
+	}
+	return features
 }
 
 func (p Parts) check() error {
 	switch {
 	case p.Service == "" || p.DeclarationVersion == "":
 		return errors.New("service: the parts need the service name and the declaration version")
-	case p.SubjectType == "" || p.TenantClaim == "" || p.ProblemCode == "":
-		return errors.New("service: the parts need the subject type, the tenant claim and the problem code")
+	case p.SubjectType == "" || p.ProblemCode == "":
+		return errors.New("service: the parts need the subject type and the problem code")
 	case p.OwnerRole == "":
 		return errors.New("service: the parts need the owner role, which owns the tables of the schema manifest")
 	case p.WorkerRole == "" || p.OutboxRelayRole == "" || p.RelayRole == "" || p.AuthzSchema == "" || p.PurgeRole == "":
 		return errors.New("service: the parts need the worker, outbox relay, relay and purge roles and the authorization schema, which the manifests of the outbox, the authorization runtime and the key table name")
+	case p.Provisioning == nil:
+		return errors.New("service: the parts need the tenant provisioning, or nobody could have a tenant")
 	case len(p.Grants) == 0:
 		return errors.New("service: the parts give no GRANT statement of the runtime role (Parts.Grants), so the schema manifest cannot check the grants of the entity tables; generate the service again, which gives the statements that its migration job grants")
 	case len(p.Workers.Trees) != len(p.Workers.TreeTables):
@@ -188,7 +217,7 @@ func (p Parts) check() error {
 		return fmt.Errorf("service: the parts name the schema steps %s but no release, the last migration of the release (Parts.Release), "+
 			"so the start check of the migration ledger %s cannot run; generate the service again with its PostgreSQL adapter", strings.Join(p.SchemaSteps, ", "), LedgerTable)
 	}
-	return nil
+	return p.Provisioning.check()
 }
 
 // declaresTenant tells whether the authorization schema of the parts declares the definition tenant.
@@ -205,16 +234,27 @@ func (p Parts) Identity() tenant.ReleaseIdentity {
 type Service struct {
 	parts Parts
 	// ring is the key ring of the secret fields, or nil (ST-SUP-RP14-LC12).
-	ring          *sealed.Ring
+	ring *sealed.Ring
+	// files is the file store of a service with a file field, fileStores the settings of its object storage, and
+	// scanners its scan providers, or nil.
+	files      *files.Store
+	fileStores *FileStoreSettings
+	// fileRowGone is how long a file stays whose row is gone.
+	fileRowGone   time.Duration
+	scanners      []files.Scanner
 	provider      *authz.SpiceDB
 	pool, auditDB *sql.DB
 	// chargeDB is the small pool of the charges of checks of counted values (ST-SUP-RP10-LC54).
 	chargeDB *sql.DB
-	keys     *authn.KeySet
+	keys     *keySets
 	verifier *authn.Verifier
+	accounts *account.Accounts
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
-	issuer      string
+	// signIn is the public document that names the sign-in providers (ST-SUP-RP14-LC16).
+	signIn signInDocument
+	// issuers are the issuers of the sign-in providers that the service trusts.
+	issuers     []string
 	spice       *grpc.ClientConn
 	telemetry   *otel.Runtime
 	probes      *probe.Runtime
@@ -238,13 +278,20 @@ type Service struct {
 	blocked string
 }
 
-// verifierSettings are the settings of the verifier of the service: the issuer, the audience, the algorithms, the
-// subject claim, the header, the role claim and the opt-in to an ID token of the settings, the tenant claim and the
-// problem type and code of the parts, and the key set (ST-SUP-RP14-LC02, ST-SUP-Q218).
-func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
+// verifierSettings are the settings of the verifier of the service: the list of the providers, or the issuer, the audience, the algorithms, the
+// subject claim, the header, the role claim and the opt-in to an ID token of the settings, the
+// problem type and code of the parts, and the key set of each provider (ST-SUP-RP14-LC02, ST-SUP-RP14-LC24, ST-SUP-Q218).
+func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings {
+	if len(s.Providers) > 0 {
+		trusted := authn.Settings{Header: s.Header, ProblemType: p.ProblemType, ProblemCode: p.ProblemCode}
+		for i, provider := range s.Providers {
+			trusted.Providers = append(trusted.Providers, provider.trust(keys[i]))
+		}
+		return trusted
+	}
 	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
-		TenantClaim: p.TenantClaim, Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
-		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys}
+		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
+		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys[0]}
 }
 
 // New wires the runtimes of one service from its settings and its declared parts (ST-SUP-RP14-LC02): it opens the
@@ -276,7 +323,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := limits.forIssuers(s.issuers()); err != nil {
+		return nil, err
+	}
 	svc := &Service{parts: p}
+	if svc.signIn, err = newSignInDocument(s.PublicURL, s.issuers(), s.Header); err != nil {
+		return nil, err
+	}
 	identifyLog(p.Service, "")
 	stages := newStartStages()
 	var running []abandoner
@@ -296,10 +349,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	// The key set loads at the same time as the steps of the database, as a key URL or a discovery document is a
 	// fetch over the network that does not depend on them; New takes it at its place below.
-	keys := keySource(s)
-	keys.Timed = stages.timed(ctx)
-	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*authn.KeySet, error) { return authn.NewKeySet(ctx, keys) },
-		func(keys *authn.KeySet) { keys.Stop() })
+	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*keySets, error) { return loadKeys(ctx, s, stages.timed(ctx)) }, (*keySets).stop)
 	running = append(running, keysLoad)
 	stage := stages.begin(StageMainPool)
 	if svc.pool, err = pgconn.Open(ctx, pools); err != nil {
@@ -316,11 +366,20 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		}
 		stages.end(ctx, stage)
 	}
+	if p.Workers.TenantSchema == "" {
+		return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
+	}
+	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+		return nil, err
+	}
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+		return nil, err
+	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
 	// alerts (decision on finding F8, owner, 2026-11-13).
 	if p.Release != "" {
 		stage := stages.begin(StageReleaseReport)
-		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, s.ServiceVersion); err != nil {
+		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, lease.ServingLabel(s.ServiceVersion, p.serves()...)); err != nil {
 			return nil, err
 		}
 		stages.end(ctx, stage)
@@ -407,8 +466,15 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	limits.log(ctx, declaredLimits)
 	svc.door, svc.single = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType), p.SingleTenant
-	svc.issuer = s.Issuer
-	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
+	svc.issuers = s.issuers()
+	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
+	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
+	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {
+		return nil, err
+	}
+	trust := verifierSettings(s, p, svc.keys.of)
+	trust.Accounts = svc.accounts
+	if svc.verifier, err = authn.New(trust); err != nil {
 		return nil, err
 	}
 	config := command.Config{DB: svc.pool, AuditDB: svc.auditDB, ChargeDB: svc.chargeDB, Authz: svc.authz, Audit: svc.writer, SchemaSteps: p.SchemaSteps,
@@ -417,7 +483,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		// Each command runtime logs through the log provider of the service, so the lines command.attempts.failed and
 		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
 		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
-		Logger: svc.telemetry.LoggerProvider()}
+		Logger: svc.telemetry.LoggerProvider(),
+		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
+		Viewers: p.ViewersKept > 0}
 	// The requests of the tenants share the main pool, so that one tenant cannot hold each connection of it. Each
 	// command and query runtime of the requests takes from this one share (ST-SUP-RP10-LC68, ST-SUP-RP11-LC29).
 	var share limit.Places
@@ -452,19 +520,21 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		if config.FileSpace = s.Files.TenantBytes; config.FileSpace == 0 {
 			config.FileSpace = p.Files.TenantBytes
 		}
-		config.Transfers = s.Files.Transfers
-	}
-	var gate *tenant.Gate
-	if p.Provisioning != nil {
-		if p.Workers.TenantSchema == "" {
-			return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
+		config.Transfers, svc.fileRowGone = s.Files.Transfers, s.Files.RowGone
+		if p.Files.ObjectStorage {
+			if fileStore, err = svc.openFileStore(ctx, fileStore, s.Files.Outside); err != nil {
+				return nil, err
+			}
+			config.FilesLeave, config.FilesWaiting = s.Files.Outside.to() != "", s.Files.Outside.waiting
 		}
-		if gate, err = tenant.NewGate(svc.pool, p.Workers.TenantSchema, tenant.MaxGateAge); err != nil {
-			return nil, err
-		}
-		// A consumer of the service runs no fill for a message of a tenant that is not active (ST-SUP-RC27-OC12).
-		config.Tenants = gate
+		config.Files, svc.files, svc.scanners = fileStore, fileStore, s.Files.Scanners
 	}
+	gate, err := tenant.NewGate(svc.pool, p.Workers.TenantSchema, tenant.MaxGateAge)
+	if err != nil {
+		return nil, err
+	}
+	// A consumer of the service runs no fill for a message of a tenant that is not active (ST-SUP-RC27-OC12).
+	config.Tenants = gate
 	if len(p.Commands) > 0 {
 		config.Entities = p.Commands
 		if svc.commands, err = command.New(ctx, config); err != nil {
@@ -486,7 +556,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		// The runs of the workers and the consumers have a fixed number of slots already, and take no place of the
 		// share of the requests (ST-SUP-RP10-LC68).
 		workers.Share = nil
-		if p.Provisioning != nil && p.declaresTenant() && svc.provider != nil {
+		if p.declaresTenant() && svc.provider != nil {
 			// A consumer runs no fill before the tuple of its worker is in SpiceDB, which Provision and the reconcile
 			// of the controller write (ST-SUP-RC35-OC18).
 			workers.WorkerTuples = svc.provider
@@ -495,19 +565,21 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
-	if p.Provisioning != nil {
-		// Provision and Retire are commands of their own, on a command runtime with no entity (ST-SUP-RC27-OC09),
-		// which logs the outcomes that write no audit row (ST-SUP-RC27-OC10).
-		config.Entities = nil
-		provisioning, err := command.New(ctx, config)
-		if err != nil {
-			return nil, err
-		}
-		if svc.tenants, err = newProvisioning(svc, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
-			return nil, err
-		}
+	// Provision and Retire are commands of their own, on a command runtime with no entity (ST-SUP-RC27-OC09), which logs
+	// the outcomes that write no audit row (ST-SUP-RC27-OC10).
+	config.Entities = nil
+	provisioning, err := command.New(ctx, config)
+	if err != nil {
+		return nil, err
 	}
-	if svc.queries, err = query.New(query.Config{DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
+	if svc.tenants, err = newProvisioning(svc, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
+		return nil, err
+	}
+	activityMonths := 0
+	if p.Activity {
+		activityMonths = p.Workers.RetentionMonths
+	}
+	if svc.queries, err = query.New(query.Config{ActivityMonths: activityMonths, ViewersKept: p.ViewersKept, DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
 		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
 		DeclarationVersion: p.DeclarationVersion, CursorKey: s.CursorKey,
 		ExtraCursorKeys: extraKeys(s.ExtraCursorKey), ProblemBase: p.ProblemType,
@@ -516,10 +588,10 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	// The tenant list of the operator, when the schema declares list_tenants (ST-SUP-RC27-OC16); its cursor is sealed
 	// as the query cursors are.
-	if svc.tenants != nil && p.Provisioning.List != "" {
-		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, command.TenantListSpec{
-			ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
-			Active: svc.tenants.gate.Active, Cursors: svc.queries}); err != nil {
+	if p.Provisioning.List != "" {
+		list := command.TenantListSpec{ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
+			Cursors: svc.queries}
+		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, list); err != nil {
 			return nil, err
 		}
 	}
@@ -528,6 +600,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	svc.version = s.ServiceVersion
 	if svc.parked, err = newParked(svc); err != nil {
 		return nil, err
+	}
+	if p.Provisioning.RetiringRoute != "" {
+		if svc.tenants.retiring, err = newRetiring(svc, p.Provisioning, p.Workers.TenantSchema); err != nil {
+			return nil, err
+		}
 	}
 	stages.total(ctx)
 	return svc, nil
@@ -906,7 +983,8 @@ func (svc *Service) Ping(ctx context.Context) error {
 // manifest of the declared parts (Parts.Schema) joined with the manifests of the audit record, the outbox, the
 // authorization runtime and the key table for the runtime role runtimeRole, owned by the owner role of the parts.
 func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
-	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole})
+	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole,
+		Activity: p.Activity})
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit record: %w", err)
 	}
@@ -929,11 +1007,17 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
+	var viewers manifest.Manifest
+	if p.ViewersKept > 0 {
+		if viewers, err = query.ViewersManifest(runtimeRole); err != nil {
+			return manifest.Manifest{}, fmt.Errorf("service: the manifest of the viewers: %w", err)
+		}
+	}
 	stored, err := fileManifest(&p, runtimeRole)
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the files: %w", err)
 	}
-	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, stored, identityManifest(p, runtimeRole))
+	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, viewers, stored, identityManifest(p, runtimeRole))
 	want.Owner = p.OwnerRole
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err
@@ -1249,31 +1333,32 @@ func StartStage(err error) string {
 // Verifier is the verifier of the bearer tokens; Middleware verifies the token of each request before next.
 func (svc *Service) Verifier() *authn.Verifier { return svc.verifier }
 
+// Accounts are the accounts of the people of the service. Its Ensure makes the account of a sign-in in the transaction of
+// the act that first gives the person something (ST-SUP-RP33-LC02).
+func (svc *Service) Accounts() *account.Accounts { return svc.accounts }
+
 // Middleware verifies the bearer token of each request before next; a request whose token the verifier refuses is
-// answered 401 and reaches no handler. For a service that declares its provisioning, a request whose verified tenant
-// is not an active tenant of the tenant list is answered 403 with the code tenant.not_provisioned and reaches no
-// handler (ST-SUP-RC27-OC11). Middleware knows no router, so it exempts no route: a service that serves the two
-// provisioning routes wraps its main router with RoutedMiddleware.
+// answered 401 and reaches no handler. A request that names no tenant is answered 400 with the code tenant.required, and
+// one that names a tenant to which the verified person does not belong 403 with the code tenant.not_provisioned
+// (ST-SUP-RC27-OC11). Middleware knows no router, so it exempts no route: a service that serves the routes of the
+// provisioning wraps its main router with RoutedMiddleware.
 func (svc *Service) Middleware(next http.Handler) http.Handler {
 	return svc.RoutedMiddleware(nil, next)
 }
 
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
-// lets a request of a tenant that is not active through only when router matches it to the pattern of Provision or
-// of Retire, so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no
-// router, no request is exempt. A request over a rate limit is answered 429: the caller counts after the verification
-// and before the tenant check, and the tenant after the tenant check (ST-SUP-RP14-LC19). Only router tells the limit of
-// a route, so with no router each request takes from the service budget.
+// lets a request that names no tenant through only when router matches it to the pattern of a route of the provisioning,
+// so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no router, no request
+// is exempt. A request over a rate limit is answered 429: the caller counts after the verification and before the tenant
+// check, and the tenant after the tenant check (ST-SUP-RP14-LC19). Only router tells the limit of a route, so with no
+// router each request takes from the service budget.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
 	if svc.door != nil {
 		next = svc.door.tenantLimited(next)
 	}
-	var exempted func(*http.ServeMux, *http.Request) bool
-	if svc.tenants != nil {
-		next, exempted = svc.tenants.gated(router, next), svc.tenants.exempted
-	}
+	next = svc.tenants.gated(router, next)
 	if svc.door != nil {
-		next = svc.door.callerLimited(router, exempted, next)
+		next = svc.door.callerLimited(router, svc.tenants.exempted, next)
 	}
 	return svc.verifier.Middleware(next)
 }
@@ -1302,6 +1387,7 @@ func (svc *Service) Telemetry() *otel.Runtime { return svc.telemetry }
 // Close releases what New opened, and deletes the report of the process.
 func (svc *Service) Close() error {
 	var errs []error
+	svc.fileStores.close()
 	if svc.probes != nil {
 		errs = append(errs, svc.probes.Close(context.Background()))
 	} else if svc.telemetry != nil {
@@ -1310,9 +1396,7 @@ func (svc *Service) Close() error {
 	if svc.verifier != nil {
 		svc.verifier.Stop()
 	}
-	if svc.keys != nil {
-		svc.keys.Stop()
-	}
+	svc.keys.stop()
 	if svc.spice != nil {
 		errs = append(errs, svc.spice.Close())
 	}

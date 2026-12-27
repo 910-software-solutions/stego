@@ -121,9 +121,9 @@ func newFileAPI(t *testing.T) *fileAPI {
 }
 
 // unread is a body that no refused request may read.
-type unread struct{ t *testing.T }
+type unreadBody struct{ t *testing.T }
 
-func (u unread) Read([]byte) (int, error) {
+func (u unreadBody) Read([]byte) (int, error) {
 	u.t.Error("the body of a refused request was read")
 	return 0, io.EOF
 }
@@ -219,16 +219,16 @@ func TestFiles(t *testing.T) {
 			status int
 			r      *http.Request
 		}{
-			{"no CSRF value", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del(CSRFHeader) })},
-			{"another CSRF value", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set(CSRFHeader, "x") })},
-			{"no origin", 403, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del("Origin") })},
-			{"no session", 401, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Del("Cookie") })},
-			{"a token of its own", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Authorization", "Bearer x") })},
-			{"a part of a file", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Content-Range", "bytes 0-99/200") })},
-			{"a coding", 400, request("PUT", "one", unread{t}, 100, func(h http.Header) { h.Set("Content-Encoding", "gzip") })},
-			{"no length", 411, request("PUT", "one", unread{t}, -1, nil)},
-			{"over the largest size", 413, request("PUT", "one", unread{t}, 8<<20+1, nil)},
-			{"a download with a body", 400, request("GET", "one", unread{t}, 5, nil)},
+			{"no CSRF value", 403, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Del(CSRFHeader) })},
+			{"another CSRF value", 403, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set(CSRFHeader, "x") })},
+			{"no origin", 403, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Del("Origin") })},
+			{"no session", 401, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Del("Cookie") })},
+			{"a token of its own", 400, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set("Authorization", "Bearer x") })},
+			{"a part of a file", 400, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set("Content-Range", "bytes 0-99/200") })},
+			{"a coding", 400, request("PUT", "one", unreadBody{t}, 100, func(h http.Header) { h.Set("Content-Encoding", "gzip") })},
+			{"no length", 411, request("PUT", "one", unreadBody{t}, -1, nil)},
+			{"over the largest size", 413, request("PUT", "one", unreadBody{t}, 8<<20+1, nil)},
+			{"a download with a body", 400, request("GET", "one", unreadBody{t}, 5, nil)},
 		} {
 			if w := serve(c.r); w.Code != c.status {
 				t.Errorf("%s answers %d, want %d", c.name, w.Code, c.status)
@@ -318,7 +318,7 @@ func TestFiles(t *testing.T) {
 			h.Set("Idempotency-Key", "key-1")
 		}))
 		require(t, w.Code == 201 && api.received.Load() == size && (*api.headers.Load()).Get("Idempotency-Key") == "key-1", "the command with files did not pass")
-		w = serve(request("POST", "addScans", unread{t}, partsBytes+1, func(h http.Header) { h.Set("Content-Type", parts.FormDataContentType()) }))
+		w = serve(request("POST", "addScans", unreadBody{t}, partsBytes+1, func(h http.Header) { h.Set("Content-Type", parts.FormDataContentType()) }))
 		require(t, w.Code == 413, "a command over the largest size is taken")
 		w = serve(request("POST", "addScans", &zeros{left: 1<<20 + 1}, 1<<20+1, func(h http.Header) { h.Set("Content-Type", "application/json") }))
 		require(t, w.Code == 413, "the JSON form of a command takes more than 1 MiB")
@@ -404,7 +404,7 @@ func TestFiles(t *testing.T) {
 		for range 4 {
 			<-api.started
 		}
-		w := serve(request("PUT", "held", unread{t}, 10, nil))
+		w := serve(request("PUT", "held", unreadBody{t}, 10, nil))
 		require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1", "a fifth transfer of one session is taken")
 		// The last free place goes only to a session that holds none.
 		for _, c := range []struct {
@@ -429,5 +429,152 @@ func TestFiles(t *testing.T) {
 		require(t, w.Code == 401 && strings.Contains(w.Body.String(), "reauth_required"), "the answer 401 is lost")
 		w = send(f.backend, "GET", "/auth/session", "", []*http.Cookie{active}, nil)
 		require(t, strings.Contains(w.Body.String(), `"authenticated":false`), "the session stays after an answer 401")
+	})
+}
+
+// clipAPI is an API whose uploads continue: it keeps what each request sent and gives the answer that a test sets.
+type clipAPI struct {
+	server  *httptest.Server
+	method  string
+	path    string
+	headers http.Header
+	size    int64
+	answer  func(http.ResponseWriter)
+}
+
+func TestUploads(t *testing.T) {
+	const upload = "sound/uploads/01a2b796-e221-4824-8a7e-8796270eb8d1"
+	f := setup(t)
+	api := &clipAPI{}
+	api.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		api.method, api.path, api.headers, api.size = r.Method, r.URL.Path, r.Header.Clone(), n
+		api.answer(w)
+	}))
+	t.Cleanup(api.server.Close)
+	f.options.Upstream, f.options.UpstreamCA = api.server.URL, trust(t, api.server)
+	f.backend = f.start(t)
+	active, csrf := login(t, f)
+	serve := func(method, target string, size int64, headers map[string]string, answer func(http.ResponseWriter)) *httptest.ResponseRecorder {
+		*api = clipAPI{server: api.server, answer: answer}
+		var body io.Reader
+		if size > 0 {
+			body = &zeros{left: int(size)}
+		}
+		r := httptest.NewRequest(method, origin+apiPrefix+"/clips/one/"+target, body)
+		r.ContentLength = size
+		r.AddCookie(active)
+		if method != "GET" && method != "HEAD" {
+			r.Header.Set("Origin", origin)
+			r.Header.Set(CSRFHeader, csrf)
+		}
+		for name, value := range headers {
+			if value == "" {
+				r.Header.Del(name)
+				continue
+			}
+			r.Header.Set(name, value)
+		}
+		w := httptest.NewRecorder()
+		f.backend.ServeHTTP(w, r)
+		return w
+	}
+	with := func(status int, headers ...string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			for i := 0; i < len(headers); i += 2 {
+				w.Header().Set(headers[i], headers[i+1])
+			}
+			w.WriteHeader(status)
+		}
+	}
+	want := func(t *testing.T, w *httptest.ResponseRecorder, status int, headers ...string) {
+		t.Helper()
+		if w.Code != status {
+			t.Errorf("%s %s answers %d %s, want %d", api.method, api.path, w.Code, w.Body, status)
+		}
+		for i := 0; i < len(headers); i += 2 {
+			if got := w.Header().Get(headers[i]); got != headers[i+1] {
+				t.Errorf("%s %s answers %s %q, want %q", api.method, api.path, headers[i], got, headers[i+1])
+			}
+		}
+	}
+
+	t.Run("ST-SUP-RC02-OC66-T01 The backend passes the start of an upload, its parts, its state and its end on", func(t *testing.T) {
+		w := serve("PUT", "sound", 5<<20, map[string]string{"Content-Type": "audio/mpeg", "Upload-Complete": "?0", "Upload-Length": "8388608", "Upload-Offset": "1", "Range": "bytes=0-1"},
+			with(201, "Location", upload, "Upload-Offset", "5242880", "Upload-Limit", "max-size=8388608", "X-Private", "private"))
+		want(t, w, 201, "Location", upload, "Upload-Offset", "5242880", "Upload-Limit", "max-size=8388608", "X-Private", "")
+		require(t, api.size == 5<<20 && api.headers.Get("Upload-Complete") == "?0" && api.headers.Get("Upload-Length") == "8388608" && api.headers.Get("Upload-Offset") == "" && api.headers.Get("Range") == "", "the start of the upload is not as the browser sent it")
+
+		w = serve("HEAD", upload, 0, nil, with(204, "Upload-Offset", "5242880", "Upload-Length", "8388608", "Upload-Complete", "?0"))
+		want(t, w, 204, "Upload-Offset", "5242880", "Upload-Length", "8388608", "Upload-Complete", "?0")
+
+		part := map[string]string{"Content-Type": "application/partial-upload", "Upload-Complete": "?1", "Upload-Offset": "5242880", "Upload-Length": "9"}
+		w = serve("PATCH", upload, 3<<20, part, func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(201)
+			io.WriteString(w, `{"state":"ready"}`)
+		})
+		want(t, w, 201)
+		require(t, w.Body.String() == `{"state":"ready"}` && api.size == 3<<20 && api.headers.Get("Content-Type") == "application/partial-upload" && api.headers.Get("Upload-Complete") == "?1" && api.headers.Get("Upload-Offset") == "5242880" && api.headers.Get("Upload-Length") == "", "the last part of the upload is not as the browser sent it")
+		require(t, strings.HasPrefix(api.headers.Get("Authorization"), "Bearer ") && api.headers.Get("Cookie") == "", "a part has not the credential of the session")
+		// The last part can come again with no byte, when its answer was lost.
+		want(t, serve("PATCH", upload, 0, part, with(200)), 200)
+		w = serve("PATCH", upload, 10, part, func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.Header().Set("Upload-Offset", "7")
+			w.WriteHeader(409)
+			io.WriteString(w, `{"code":"file.offset"}`)
+		})
+		want(t, w, 409, "Upload-Offset", "7")
+		require(t, strings.Contains(w.Body.String(), "file.offset"), "the code of the refusal is lost")
+		want(t, serve("DELETE", upload, 0, nil, with(204)), 204)
+		require(t, api.method == "DELETE" && api.path == apiPrefix+"/clips/one/"+upload, "the end of the upload did not reach the API")
+	})
+
+	t.Run("ST-SUP-RC02-OC66-T02 The backend refuses a part with no CSRF value, with no length or over the largest size, and an address of an upload in another form", func(t *testing.T) {
+		part := map[string]string{"Content-Type": "application/partial-upload", "Upload-Complete": "?1", "Upload-Offset": "0"}
+		bare := map[string]string{"Content-Type": "application/partial-upload", CSRFHeader: ""}
+		none := with(204)
+		want(t, serve("PATCH", upload, 10, bare, none), 403)
+		want(t, serve("DELETE", upload, 0, map[string]string{CSRFHeader: ""}, none), 403)
+		want(t, serve("PATCH", upload, -1, part, none), 411)
+		want(t, serve("PATCH", upload, 8<<20+1, part, none), 413)
+		require(t, api.method == "", "a refused part reached the API")
+		r := httptest.NewRequest("PATCH", origin+apiPrefix+"/clips/one/"+upload, strings.NewReader("x"))
+		r.AddCookie(active)
+		r.Header.Set("Origin", origin)
+		r.Header.Set(CSRFHeader, csrf)
+		r.Header["Upload-Offset"] = []string{"0", "1"}
+		w := httptest.NewRecorder()
+		f.backend.ServeHTTP(w, r)
+		require(t, w.Code == 400 && api.method == "", "a header that is there two times reached the API")
+		for _, location := range []string{"https://other.example/x", "//other.example/x", "other/uploads/01a2b796-e221-4824-8a7e-8796270eb8d1", "sound/uploads/../../x", upload + "?a=b", upload + "/x"} {
+			if w := serve("PUT", "sound", 10, map[string]string{"Content-Type": "audio/mpeg"}, with(201, "Location", location)); w.Code != 502 || w.Header().Get("Location") != "" {
+				t.Errorf("the address %s gives %d and %q, want 502 and none", location, w.Code, w.Header().Get("Location"))
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC02-OC66-T03 The backend passes a part of a download on with its place, and never a part with no place or as a page", func(t *testing.T) {
+		file := func(status int, more ...string) func(http.ResponseWriter) {
+			return func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "audio/mpeg")
+				w.Header().Set("Content-Disposition", `attachment; filename="a.mp3"`)
+				w.Header().Set("Content-Length", "4")
+				with(status, more...)(w)
+				io.WriteString(w, "abcd")
+			}
+		}
+		ask := map[string]string{"Range": "bytes=4-7", "If-Range": `"sha"`, "Upload-Offset": "3"}
+		w := serve("GET", "sound", 0, ask, file(206, "Content-Range", "bytes 4-7/100", "ETag", `"sha"`))
+		want(t, w, 206, "Content-Range", "bytes 4-7/100", "Content-Length", "4", "Accept-Ranges", "bytes", "Content-Security-Policy", "sandbox; default-src 'none'", "Content-Disposition", `attachment; filename="a.mp3"`)
+		require(t, w.Body.String() == "abcd" && api.headers.Get("Range") == "bytes=4-7" && api.headers.Get("If-Range") == `"sha"` && api.headers.Get("Upload-Offset") == "", "the part is not the one that the browser asked for")
+		want(t, serve("GET", "sound", 0, nil, file(200)), 200, "Accept-Ranges", "bytes", "Content-Range", "")
+		want(t, serve("GET", "sound", 0, ask, with(416, "Content-Range", "bytes */100")), 416, "Content-Range", "bytes */100")
+		for name, answer := range map[string]func(http.ResponseWriter){"no place": file(206), "another unit": file(206, "Content-Range", "rows 1-2/3"), "a page": file(206, "Content-Range", "bytes 4-7/100", "Content-Type", "text/html"), "inline": file(206, "Content-Range", "bytes 4-7/100", "Content-Disposition", "inline")} {
+			if w := serve("GET", "sound", 0, ask, answer); w.Code != 502 {
+				t.Errorf("a part with %s gives %d, want 502", name, w.Code)
+			}
+		}
 	})
 }

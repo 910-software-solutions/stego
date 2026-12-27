@@ -1242,7 +1242,7 @@ func TestReadArchitecture(t *testing.T) {
 		// Each version pins the digest of its schema, so a change of the schema that keeps the version fails here.
 		// When this fails, raise ArchitectureSchemaVersion and the $id and schema_version of the schema, and add
 		// the digest of the new version.
-		schemaDigests := map[int]string{2: "22b8267f9bb511066c6f9d3c1edd5f1d3c4631427f0d874acb27ad80c214da21", 3: "eb65201ec9975228eddec84dff9e22ad26ba1f0756840bfbd822777fac1988a4", 4: "b8a30df7ca787c7ff53a78a8591ff0e14199a884f8766c618a859df0c64e4350"}
+		schemaDigests := map[int]string{2: "22b8267f9bb511066c6f9d3c1edd5f1d3c4631427f0d874acb27ad80c214da21", 3: "eb65201ec9975228eddec84dff9e22ad26ba1f0756840bfbd822777fac1988a4", 4: "f915c7544996457469f766c11a0101bb40e2282beb774fb3be6dbf5f3e780f3f", 5: "8d08a60dedf748423a25e53ea2e6e2603ed9b21b094aef277bffd239b206fad8"}
 		if got := HashBytes(ArchitectureSchema); got != schemaDigests[ArchitectureSchemaVersion] {
 			t.Fatalf("the architecture schema has the digest %s, not the digest of version %d: a change of the schema must raise its version", got, ArchitectureSchemaVersion)
 		}
@@ -1477,13 +1477,13 @@ func TestArchitectureComplianceFacts(t *testing.T) {
 			t.Fatalf("with audit off, the reads of Doc are %+v", f)
 		}
 		in = archFixture(t)
-		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id", Claim: "org"}
+		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id"}
 		model, _ = deriveFixture(t, in)
 		if f, _ := complianceFact(model, "fact:tenant-isolation/entity:Doc/row-level-security-policy"); f.State != "unstated" {
 			t.Fatalf("with no tenancy component, the row-level security of Doc is %+v", f)
 		}
 		in = archFixture(t)
-		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id", Claim: "org"}
+		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id"}
 		in.Components["tenancy"] = archComponent("tenancy", "authentication", nil, []string{"tenant-isolation"})
 		in.Names = append(in.Names, "tenancy")
 		model, _ = deriveFixture(t, in)

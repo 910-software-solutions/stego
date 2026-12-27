@@ -62,14 +62,14 @@ func (u *uploads) addSpec(count int, bytes int64) ServeSpec[*structpb.Struct, *s
 }
 
 // addRoute serves the command of addSpec and gives a function that sends it a request with the parts and the key.
-func (u *uploads) addRoute(count int, size int64) func(key string, change func(*http.Request), parts ...part) answer {
+func (u *uploads) addRoute(count int, size int64) func(key string, change func(*http.Request), parts ...part) fileAnswer {
 	u.t.Helper()
 	h, err := Serve(u.rt, u.addSpec(count, size))
 	if err != nil {
 		u.t.Fatal(err)
 	}
 	server := u.serve(h)
-	return func(key string, change func(*http.Request), parts ...part) answer {
+	return func(key string, change func(*http.Request), parts ...part) fileAnswer {
 		u.t.Helper()
 		var body bytes.Buffer
 		w := multipart.NewWriter(&body)
@@ -96,7 +96,7 @@ func (u *uploads) addRoute(count int, size int64) func(key string, change func(*
 		response, err := http.DefaultClient.Do(r)
 		if err != nil {
 			u.t.Error(err)
-			return answer{}
+			return fileAnswer{}
 		}
 		return read(u.t, response)
 	}

@@ -25,10 +25,11 @@ The browser supplies cookies. Application code does not supply OAuth tokens.
 Methods use the contract's `operationId`. Each method accepts an input object
 with path and query fields and, where declared, `body`. A header parameter
 of the operation is a field too, in lower camel case: `idempotencyKey`,
-`ifMatch`, `ifNoneMatch`, `authzRevocationAfter` and `prefer`. These are the
-headers that the API proxy of the browser backend forwards; a document with
-another header parameter is refused. Each value is at most 1024 visible ASCII
-characters. A command requires `idempotencyKey`, such as
+`ifMatch`, `ifNoneMatch`, `authzRevocationAfter`, `prefer` and `stegoTenant`.
+These are the headers that the API proxy of the browser backend forwards; a
+document with another header parameter is refused. Each value is at most 1024
+visible ASCII characters. Each operation requires `stegoTenant`,
+except `listMyTenants` and `openMyTenant`. A command requires `idempotencyKey`, such as
 `{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. The client never makes
 a key and never sends a request again: to send a write again after an unknown
 outcome, send it with the same key. The optional second
@@ -93,9 +94,10 @@ overrides:
 ```
 
 `SDKError.apiCode` contains only a declared code, or a code that each service
-can give: `revocation_pending`, `rate.caller_limited` and `rate.tenant_limited`.
-For the last two, the status is 429, and `SDKError.retryAfter` gives the seconds
-after which to send the same request again. The client reads the member
+can give: `revocation_pending`, `reference.in_use`, `rate.caller_limited` and
+`rate.tenant_limited`. For the last two, the status is 429, and
+`SDKError.retryAfter` gives the seconds after which to send the same request
+again. The client reads the member
 `code` of an error answer of the media type `application/json` or
 `application/problem+json`, as a command refusal gives it. Error bodies and
 private diagnostic fields stay hidden.

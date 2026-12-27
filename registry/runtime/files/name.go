@@ -38,6 +38,41 @@ func SafeName(name string) (string, bool) {
 	return "", true
 }
 
+// DownloadName gives the name of a download of the file f, whose row gives the name, or empty text for none. A file that no
+// provider checked is named by its type alone (ST-SUP-RC20-OC64): a computer opens a file by the ending of its name, so
+// holiday.mp4.exe becomes holiday.mp4, and plan.zip becomes plan.mp4.
+func DownloadName(f File, name string) string {
+	ending := endings[f.mediaType]
+	if f.Scan() != ScanTooLarge || ending == "" {
+		return name
+	}
+	fits := func(name string) bool {
+		return len(name) > len(ending) && strings.EqualFold(name[len(name)-len(ending):], ending)
+	}
+	if at := strings.LastIndexByte(name, '.'); !fits(name) && at >= 0 && isEnding(name[at+1:]) {
+		name = name[:at]
+	}
+	switch {
+	case fits(name):
+		return name
+	case strings.Trim(name, ". ") == "":
+		return "video" + ending
+	}
+	return strings.TrimRight(name, ". ") + ending
+}
+
+// isEnding tells whether the text behind the last dot of a name is an ending: letters and digits, with a letter.
+func isEnding(text string) bool {
+	letter := false
+	for _, r := range text {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+		letter = letter || unicode.IsLetter(r)
+	}
+	return letter
+}
+
 // Disposition gives the Content-Disposition of a download: attachment, and the name of the file when it is not empty
 // (RFC 6266). mime.FormatMediaType quotes a name of plain characters and encodes each other one (RFC 2231), so no
 // character of it can end the header. A name that it cannot write gives no name.

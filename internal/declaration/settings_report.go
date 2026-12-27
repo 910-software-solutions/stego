@@ -1,6 +1,8 @@
 package declaration
 
 import (
+	"fmt"
+
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -29,22 +31,28 @@ func stated(path, value string) []Setting {
 	return []Setting{{Path: path, Value: value}}
 }
 
-// tenancySettings resolves the tenancy setting (ST-DECL-INV18): an omitted tenancy is pooled, with the key and the
-// claim path tenant_id. A default left, such as tenancy kind single, is a setting that is not a default, and its
-// reason is the setting tenancy.reason.
+// tenancySettings resolves the tenancy setting (ST-DECL-INV18): an omitted tenancy is pooled with the key tenant_id, and
+// a declaration that binds authorization and states no tenant provisioning has the default one (types.FillTenancy). A
+// default left, such as tenancy kind single, is a setting that is not a default, and its reason is the setting
+// tenancy.reason.
 func tenancySettings(service *types.ServiceDeclaration) []Setting {
 	tenancy := service.Tenancy
 	if tenancy == nil {
-		return []Setting{
-			{Path: "tenancy.kind", Value: tenancyPooled, Default: true},
-			{Path: "tenancy.key", Value: tenantKey, Default: true},
-			{Path: "tenancy.claim", Value: tenantClaim, Default: true},
-		}
+		tenancy = &types.Tenancy{Key: tenantKey, Omitted: true}
 	}
 	settings := []Setting{resolved("tenancy.kind", tenancy.Kind, tenancyPooled)}
-	settings = append(settings, stated("tenancy.key", tenancy.Key)...)
-	settings = append(settings, stated("tenancy.claim", tenancy.Claim)...)
-	return append(settings, stated("tenancy.reason", tenancy.Reason)...)
+	for _, key := range stated("tenancy.key", tenancy.Key) {
+		key.Default = tenancy.Omitted
+		settings = append(settings, key)
+	}
+	settings = append(settings, stated("tenancy.reason", tenancy.Reason)...)
+	if p := tenancy.Provisioning; p != nil && p.Omitted {
+		for _, part := range [][2]string{{"resource_type", p.ResourceType}, {"provision", p.Provision}, {"retire", p.Retire}, {"admin", p.Admin},
+			{"opener", p.Opener}, {"self_service.permission", p.SelfService.Permission}} {
+			settings = append(settings, Setting{Path: "tenancy.provisioning." + part[0], Value: part[1], Default: true})
+		}
+	}
+	return settings
 }
 
 // auditSettings resolves the audit setting (ST-DECL-INV18): omitted audit is on at level change, with a SHA-256
@@ -69,6 +77,12 @@ func auditSettings(service *types.ServiceDeclaration) []Setting {
 			resolved("audit.pii", audit.PII, auditRedact),
 		)
 		settings = append(settings, stated("audit.retention", audit.Retention)...)
+		// How long the entries of the viewers stay is a setting of a service that serves them (ST-DECL-EN10).
+		if service.Serves(types.OpViewers) {
+			settings = append(settings, resolved("audit.viewers_kept", audit.ViewersKept, fmt.Sprintf("%d days", types.DefaultViewersKeptDays)))
+		} else {
+			settings = append(settings, stated("audit.viewers_kept", audit.ViewersKept)...)
+		}
 	}
 	return append(settings, stated("audit.reason", audit.Reason)...)
 }

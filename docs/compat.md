@@ -54,6 +54,16 @@ When the base ref has a record, the check refuses:
 - A new schema step when the base runs postgres-adapter before 6.1.0. Deploy
   a release with postgres-adapter 6.1.0 or later first.
 
+The check also holds the permanent ID of the service, each entity and each
+field (ST-GEN-INV44). It refuses an ID of the base that the head does not have
+or changed, an `id` that the base does not have, and a new thing with an ID
+that a drop or a schema change used up.
+
+A new name with no `id` looks like a removal. So a fault that names a `drop`
+first gives the `id` line to write. Declare the `drop` only when the values can
+go, because its contract step deletes them for good. See
+[Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name).
+
 Each fault names the entity, the field, the rule and the schema change and
 phase to declare. See [schema changes](schema-changes.md).
 

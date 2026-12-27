@@ -4,18 +4,25 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -24,6 +31,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // photo is an entity whose only pii field is its file.
@@ -42,6 +50,8 @@ type downloads struct {
 	server *httptest.Server
 	tokens map[string]string
 	denied atomic.Pointer[string]
+	// busy counts the requests that are served.
+	busy atomic.Int64
 }
 
 func newDownloads(t *testing.T, places int) *downloads {
@@ -99,7 +109,9 @@ func newDownloads(t *testing.T, places int) *downloads {
 	}
 	mux := http.NewServeMux()
 	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {},
-		"preview": {Preview: true}, "personal-preview": {Personal: true, Preview: true}} {
+		"ranged":  {Personal: true, Ranges: true},
+		"preview": {Preview: true}, "personal-preview": {Personal: true, Preview: true},
+		"viewed": {Personal: true, Viewed: true}, "viewed-open": {Viewed: true}, "viewed-preview": {Personal: true, Preview: true, Viewed: true}} {
 		spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, d.photos), d.photos, func(p photo) files.File { return p.Content }
 		spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }
 		h, err := ServeDownload(d.rt, spec)
@@ -126,7 +138,7 @@ func newDownloads(t *testing.T, places int) *downloads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP", Keys: set, TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP", Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +148,14 @@ func newDownloads(t *testing.T, places int) *downloads {
 		claims["tenant"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}
-	d.server = httptest.NewServer(verifier.Middleware(mux))
+	served := verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenanttest.Handler(t, "user", tenantOf(t, r), mux).ServeHTTP(w, r)
+	}))
+	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.busy.Add(1)
+		defer d.busy.Add(-1)
+		served.ServeHTTP(w, r)
+	}))
 	t.Cleanup(d.server.Close)
 	return d
 }
@@ -217,6 +236,24 @@ func (d *downloads) ask(t *testing.T, method, tenantID, id, path string, header 
 func (d *downloads) reads(t *testing.T, operation string) int {
 	t.Helper()
 	return d.count(t, `SELECT count(*) FROM audit_event WHERE action = 'read' AND operation = $1`, operation)
+}
+
+// person is the principal of the tokens of the test.
+func (d *downloads) person(t *testing.T) authz.Principal {
+	t.Helper()
+	return mustPrincipal(t, "user:"+accounttest.ID("https://issuer.example", "u-7"))
+}
+
+// idle waits until no request is served: each connection of the server is idle or closed.
+func (d *downloads) idle(t *testing.T) {
+	t.Helper()
+	for range 500 {
+		if d.busy.Load() == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("a request is still served")
 }
 
 // closed fails the test when a reader of a file, or a connection of the pool, is still in use.
@@ -461,6 +498,136 @@ func TestDownload(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP11-LC28-T16 A download that sends a file counts as a view and is kept as a download, also shortly after a view or beside one, and a preview, a HEAD, a 304 and a refused request do not", func(t *testing.T) {
+		d := newDownloads(t, 1)
+		text, err := ViewersMigration(d.runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.insert(t, text)
+		d.insert(t, "GRANT UPDATE ON app.photos TO "+d.runtime)
+		t.Cleanup(func() { _, _ = d.admin.Exec("DROP SCHEMA IF EXISTS stego_viewers CASCADE") })
+		data := append(jpeg(100), make([]byte, 2*files.PieceBytes)...)
+		d.put(t, "p1", "a.jpg", data)
+		tag := `"` + fmt.Sprintf("%x", sha256.Sum256(data)) + `"`
+		tn := mustTenant(t, "t1")
+		// viewers gives the entries of p1 in the list, or among the erased persons.
+		viewers := func(erased bool) []Viewer {
+			t.Helper()
+			tx, err := tenant.Begin(context.Background(), d.db, tn, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			read := Viewers
+			if erased {
+				read = ErasedViewers
+			}
+			got, _, err := read(context.Background(), tx, tn, "photo", "p1", time.Now().Add(-24*time.Hour), ViewerPosition{}, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		get := func(path string, status int, header ...string) {
+			t.Helper()
+			if response, body, err := d.ask(t, http.MethodGet, "t1", "p1", path, header...); err != nil || response.StatusCode != status || status == http.StatusOK && !bytes.Equal(body, data) {
+				t.Fatalf("%s gave %v, %v and %d bytes", path, response, err, len(body))
+			}
+			// The view is written after the client has the file, so wait until the handler gave its connection back.
+			d.server.Client().CloseIdleConnections()
+			d.closed(t, path)
+			d.idle(t)
+		}
+		for path, header := range map[string][]string{"viewed": {"If-None-Match", tag}, "viewed-open": {"If-None-Match", tag}} {
+			get(path, http.StatusNotModified, header...)
+		}
+		if response, _, err := d.ask(t, http.MethodHead, "t1", "p1", "viewed"); err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("HEAD gave %v, %v", response, err)
+		}
+		no := "p1"
+		d.denied.Store(&no)
+		get("viewed", http.StatusNotFound)
+		d.denied.Store(nil)
+		for _, path := range []string{"viewed-preview", "content"} {
+			get(path, http.StatusOK)
+		}
+		if got := viewers(false); len(got) != 0 {
+			t.Fatalf("the requests that are no download of a counted field gave the viewers %+v", got)
+		}
+		// A person views the row, and downloads its file inside the 15 minutes.
+		person := d.person(t)
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); len(got) != 1 || !got[0].LastDownloaded.IsZero() {
+			t.Fatalf("after a view the viewers are %+v, want one with no download", got)
+		}
+		get("viewed-open", http.StatusOK)
+		first := viewers(false)
+		if len(first) != 1 || first[0].LastDownloaded.IsZero() || !first[0].LastDownloaded.Equal(first[0].LastViewed) || !first[0].FirstViewed.Before(first[0].LastViewed) {
+			t.Fatalf("after the download the viewers are %+v, want the download as the last view", first)
+		}
+		get("viewed", http.StatusOK)
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); !slices.Equal(got, first) {
+			t.Errorf("a second download and a view inside the 15 minutes changed %+v to %+v", first, got)
+		}
+		// A view later moves the last view only.
+		d.insert(t, "UPDATE stego_viewers.entries SET first_viewed_at = first_viewed_at - interval '1 hour', last_viewed_at = last_viewed_at - interval '1 hour', last_downloaded_at = last_downloaded_at - interval '1 hour'")
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); len(got) != 1 || !got[0].LastDownloaded.Equal(first[0].LastDownloaded.Add(-time.Hour)) || !got[0].LastViewed.After(first[0].LastViewed) {
+			t.Errorf("a later view gave %+v, want the download of before", got)
+		}
+		// The person is erased. The audit rows of the downloads stay, and bring nobody back.
+		forget := func() {
+			t.Helper()
+			tx, err := tenant.Begin(context.Background(), d.db, tn, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := ForgetViewer(context.Background(), tx, tn, person.Subject()); err != nil {
+				t.Fatal(err)
+			}
+			if err := tenant.Commit(context.Background(), tx, tn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		forget()
+		rows := d.reads(t, OperationDownload)
+		if got, kept := viewers(false), viewers(true); len(got) != 0 || len(kept) != 1 || kept[0].LastDownloaded.IsZero() || rows == 0 {
+			t.Errorf("after the erasure the viewers are %+v, the erased ones %+v, and there are %d audit rows of a download", got, kept, rows)
+		}
+		get("viewed-preview", http.StatusOK)
+		if got := viewers(false); len(got) != 0 || d.reads(t, OperationDownload) != rows+1 {
+			t.Errorf("the audit row of a personal preview brought %+v back, or was not written", got)
+		}
+		// A view after the erasure shows no download from before it, and a download after it is written at once.
+		d.rt.RecordView(context.Background(), tn, person, d.photos, "p1")
+		if got := viewers(false); len(got) != 1 || !got[0].LastDownloaded.IsZero() {
+			t.Errorf("a view after the erasure gave %+v, want no download from before it", got)
+		}
+		d.insert(t, "UPDATE stego_viewers.entries SET last_downloaded_at = f.forgotten_at - interval '1 second' FROM stego_viewers.forgotten f")
+		get("viewed", http.StatusOK)
+		if got := viewers(false); len(got) != 1 || got[0].LastDownloaded.IsZero() {
+			t.Errorf("a download after the erasure gave %+v, want its time", got)
+		}
+		// A download beside a view of the same person waits for it, since the view does not tell of the download.
+		d.insert(t, "DELETE FROM stego_viewers.entries")
+		tx, err := d.admin.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec("SELECT " + strings.NewReplacer("$1", "'t1'", "$2", "'photo'", "$3", "'p1'", "$4", "'"+person.Subject().String()+"'").Replace("pg_advisory_xact_lock("+viewLock+")")); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(20*time.Millisecond, func() { _ = tx.Rollback() })
+		get("viewed", http.StatusOK)
+		if got := viewers(false); len(got) != 1 || got[0].LastDownloaded.IsZero() {
+			t.Errorf("a download beside a view gave %+v, want its time", got)
+		}
+	})
+
 	t.Run("ST-SUP-RP11-LC08-T07 A read of rows whose only personal field is a file writes no read audit row, and gives what the row holds of the file", func(t *testing.T) {
 		d := newDownloads(t, 4)
 		f := d.put(t, "p1", "a.jpg", jpeg(100))
@@ -527,4 +694,317 @@ func TestReadAuditPage(t *testing.T) {
 			t.Errorf("%d audit rows after a page that failed, want the 250 of the first one", n)
 		}
 	})
+}
+
+// bucket is a store outside the database in memory. A test sets its objects, and down makes it not answer.
+type bucket struct {
+	files.Outside
+	mu      sync.Mutex
+	objects map[string][]byte
+	down    bool
+	asked   []int64
+}
+
+func (b *bucket) Name() string { return "bucket" }
+
+// bucketID is the ID in the mark of the bucket, which the records name.
+const bucketID = "55555555-5555-5555-5555-555555555555"
+
+func (b *bucket) ReadMark(context.Context, string) ([]byte, string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.down {
+		return nil, "", errors.New("no answer")
+	}
+	return []byte(`{"store":"` + bucketID + `","installation":"66666666-6666-6666-6666-666666666666","beat":"77777777-7777-7777-7777-777777777777"}`), "t", nil
+}
+
+func (b *bucket) Get(_ context.Context, name string, offset, size int64) (io.ReadCloser, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	data, ok := b.objects[name]
+	switch {
+	case b.down:
+		return nil, errors.New("no answer")
+	case !ok:
+		return nil, files.ErrNoObject
+	case int64(len(data)) != size:
+		return nil, files.ErrObject
+	}
+	b.asked = append(b.asked, offset)
+	return io.NopCloser(bytes.NewReader(data[offset:])), nil
+}
+
+// move puts the sealed pieces of the file into the bucket, as the job of the controller does.
+func (d *downloads) move(t *testing.T, to *bucket, f files.File) {
+	t.Helper()
+	var object []byte
+	if err := d.admin.QueryRow(`SELECT string_agg(sealed, ''::bytea ORDER BY number) FROM stego_files.chunks WHERE file_id = $1`, f.ID()).Scan(&object); err != nil {
+		t.Fatal(err)
+	}
+	to.mu.Lock()
+	to.objects["files/"+f.ID()] = object
+	to.mu.Unlock()
+	for _, text := range []string{`UPDATE stego_files.files SET store = '` + bucketID + `', object = 'files/' || id::text WHERE id = $1`, `DELETE FROM stego_files.chunks WHERE file_id = $1`} {
+		if _, err := d.admin.Exec(text, f.ID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDownloadRange(t *testing.T) {
+	d := newDownloads(t, 4)
+	data := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 3*files.PieceBytes+100)...)
+	_, _ = rand.Read(data[8:])
+	f := d.put(t, "p1", "a.png", data)
+	size := len(data)
+	tag := `"` + f.SHA256() + `"`
+
+	t.Run("ST-SUP-RC20-OC67-T08 A request gets one range of the file, across its pieces and in each store, and each such request is decided and writes its read audit row", func(t *testing.T) {
+		outside := &bucket{objects: map[string][]byte{}}
+		store, err := d.store.WithOutside(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.rt.files = store
+		defer func() { d.rt.files = d.store }()
+		for _, where := range []string{"database", "bucket"} {
+			if where == "bucket" {
+				d.move(t, outside, f)
+			}
+			before := d.reads(t, OperationDownload)
+			cases := []struct {
+				value      string
+				start, end int
+			}{
+				{"bytes=0-0", 0, 1}, {"bytes=10-99", 10, 100}, {fmt.Sprintf("bytes=%d-%d", files.PieceBytes-1, 2*files.PieceBytes), files.PieceBytes - 1, 2*files.PieceBytes + 1},
+				{fmt.Sprintf("bytes=%d-", 3*files.PieceBytes+7), 3*files.PieceBytes + 7, size}, {"bytes=-5", size - 5, size}, {"Bytes=5-99999999999999999999", 5, size},
+				{"bytes=-99999999999", 0, size}, {fmt.Sprintf("bytes=%d-%d", files.PieceBytes, 2*files.PieceBytes-1), files.PieceBytes, 2 * files.PieceBytes},
+			}
+			for _, c := range cases {
+				a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", c.value, "If-Range", tag)
+				if err != nil || a.StatusCode != http.StatusPartialContent || !bytes.Equal(body, data[c.start:c.end]) || a.Header.Get("Etag") != tag || a.Header.Get("Accept-Ranges") != "bytes" ||
+					a.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", c.start, c.end-1, size) || a.Header.Get("Content-Security-Policy") != "sandbox" {
+					t.Errorf("%s: %s gave %d, %d bytes, %v, %v", where, c.value, a.StatusCode, len(body), a.Header, err)
+				}
+			}
+			if n := d.reads(t, OperationDownload) - before; n != len(cases) {
+				t.Errorf("%s: %d read audit rows of %d requests", where, n, len(cases))
+			}
+			for name, header := range map[string][]string{"another file": {"Range", "bytes=1-2", "If-Range", `"other"`}, "a weak tag": {"Range", "bytes=1-2", "If-Range", "W/" + tag},
+				"a date": {"Range", "bytes=1-2", "If-Range", "Sun, 27 Dec 2026 10:00:00 GMT"}, "two ranges": {"Range", "bytes=1-2,5-6"}, "another unit": {"Range", "pieces=1-2"},
+				"no order": {"Range", "bytes=5-2"}, "no number": {"Range", "bytes=a-2"}, "nothing": {"Range", "bytes=-"}} {
+				if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", header...); err != nil || a.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
+					t.Errorf("%s: %s gave %d and %d bytes, %v", where, name, a.StatusCode, len(body), err)
+				}
+			}
+			for _, value := range []string{fmt.Sprintf("bytes=%d-", size), "bytes=-0"} {
+				if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", value); err != nil || a.StatusCode != http.StatusRequestedRangeNotSatisfiable ||
+					a.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", size) || !bytes.Contains(body, []byte(ErrorCodeFileRange)) {
+					t.Errorf("%s: %s gave %d %s, %v", where, value, a.StatusCode, body, err)
+				}
+			}
+			if a, body, err := d.ask(t, http.MethodHead, "t1", "p1", "ranged", "Range", "bytes=1-2"); err != nil || a.StatusCode != http.StatusOK || len(body) != 0 || a.Header.Get("Accept-Ranges") != "bytes" {
+				t.Errorf("%s: HEAD gave %d %v, %v", where, a.StatusCode, a.Header, err)
+			}
+			if a, _, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", "bytes=1-2", "If-None-Match", tag); err != nil || a.StatusCode != http.StatusNotModified {
+				t.Errorf("%s: a file that the client has gave %d, %v", where, a.StatusCode, err)
+			}
+			id := "p1"
+			d.denied.Store(&id)
+			if a, _, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", "bytes=1-2", "If-Range", tag); err != nil || a.StatusCode != http.StatusNotFound || a.Header.Get("Content-Range") != "" {
+				t.Errorf("%s: a denied range gave %d, %v", where, a.StatusCode, err)
+			}
+			d.denied.Store(nil)
+		}
+		outside.mu.Lock()
+		if slices.Contains(outside.asked, int64(0)) == false || !slices.ContainsFunc(outside.asked, func(at int64) bool { return at > 3*files.PieceBytes }) {
+			t.Errorf("the store was asked for the places %v", outside.asked)
+		}
+		outside.mu.Unlock()
+		if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "content", "Range", "bytes=1-2"); err != nil || a.StatusCode != http.StatusOK || a.Header.Get("Accept-Ranges") != "" || !bytes.Equal(body, data) {
+			t.Errorf("a route with no ranges gave %d %v, %v", a.StatusCode, a.Header, err)
+		}
+		d.closed(t, "the ranges")
+
+		// The errors of a store outside the database.
+		for name, c := range map[string]struct {
+			change func()
+			status int
+			code   string
+		}{
+			"a store that is down":         {func() { outside.down = true }, http.StatusServiceUnavailable, ErrorCodeFileUnavailable},
+			"an object that is gone":       {func() { outside.down = false; delete(outside.objects, "files/"+f.ID()) }, http.StatusGone, ErrorCodeFileGone},
+			"a store that no one knows of": {func() { d.rt.files = d.store }, http.StatusServiceUnavailable, ErrorCodeFileUnavailable},
+		} {
+			outside.mu.Lock()
+			kept := maps.Clone(outside.objects)
+			c.change()
+			outside.mu.Unlock()
+			a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged")
+			if err != nil || a.StatusCode != c.status || !bytes.Contains(body, []byte(c.code)) || a.Header.Get("Etag") != "" || a.Header.Get("Cache-Control") != "no-store" || (c.status == 503) != (a.Header.Get("Retry-After") != "") {
+				t.Errorf("%s gave %d %s %v, %v", name, a.StatusCode, body, a.Header, err)
+			}
+			outside.mu.Lock()
+			outside.objects, outside.down, d.rt.files = kept, false, store
+			outside.mu.Unlock()
+		}
+		d.closed(t, "the errors")
+		if n := store.Readers(); n != 0 {
+			t.Errorf("%d readers are open", n)
+		}
+	})
+}
+
+// hanging is a bucket that takes a request for an object and gives no answer, until the caller goes away.
+type hanging struct {
+	*bucket
+	reads chan struct{}
+}
+
+func (h hanging) Get(ctx context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
+	h.reads <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHangingStore(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC64-T11 While a store outside gives no answer, one more download from it gets 503 at once, and one from the database its bytes", func(t *testing.T) {
+		d := newDownloads(t, 4)
+		b := hanging{&bucket{objects: map[string][]byte{}}, make(chan struct{}, 4)}
+		store, err := d.store.WithOutside(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.rt.files = store
+		d.move(t, b.bucket, d.put(t, "p1", "a", bytes.Repeat([]byte("x"), files.PieceBytes+1)))
+		d.put(t, "p2", "b", []byte("small"))
+		ctx, cancel := context.WithCancel(context.Background())
+		// A person asks again and again for the file that does not come. One request waits for the bucket, and the others
+		// must not take the places of the person.
+		answers := make(chan int, 3)
+		for range 3 {
+			go func() {
+				r, _ := http.NewRequestWithContext(ctx, http.MethodGet, d.server.URL+"/photos/p1/open", nil)
+				r.Header.Set("Authorization", "Bearer "+d.tokens["t1"])
+				response, err := http.DefaultClient.Do(r)
+				if err != nil {
+					answers <- 0
+					return
+				}
+				response.Body.Close()
+				answers <- response.StatusCode
+			}()
+		}
+		<-b.reads
+		for range 2 {
+			if status := <-answers; status != http.StatusServiceUnavailable {
+				t.Errorf("one more download from the bucket gave %d", status)
+			}
+		}
+		if r, body, err := d.ask(t, http.MethodGet, "t1", "p2", "open"); err != nil || r.StatusCode != http.StatusOK || string(body) != "small" {
+			t.Errorf("the file in the database gave %v, %v, %s", r, err, body)
+		}
+		if r, _, err := d.ask(t, http.MethodHead, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusOK {
+			t.Errorf("HEAD, which reads no byte of the bucket, gave %v, %v", r, err)
+		}
+		cancel()
+		<-answers
+		d.closed(t, "after the client went away")
+	})
+}
+
+func TestLargeDownload(t *testing.T) {
+	large, every := largeBytes, decideEvery
+	largeBytes, decideEvery = files.PieceBytes, 50*time.Millisecond
+	t.Cleanup(func() { largeBytes, decideEvery = large, every })
+	d := newDownloads(t, 4)
+	outside := &bucket{objects: map[string][]byte{}}
+	store, err := d.store.WithOutside(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.rt.files = store
+	data := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 40*files.PieceBytes)...)
+	_, _ = rand.Read(data[8:])
+	d.move(t, outside, d.put(t, "p1", "holiday.mp4.exe", data))
+	d.put(t, "p2", "b", []byte("small"))
+
+	t.Run("ST-SUP-RC20-OC65-T23 A large download takes a place of the large files alone, and a service with none answers 503", func(t *testing.T) {
+		if r, body, err := d.ask(t, http.MethodGet, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(body, []byte(ErrorCodeFileBusy)) {
+			t.Fatalf("a service with no place for a large file gave %v %s, %v", r, body, err)
+		}
+		if err := d.rt.transfers.AddLarge(1, 1); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; d.rt.transfers.Take(t.Context(), fmt.Sprint("other-", i), "a", 0) != nil; i++ {
+		}
+		if r, body, err := d.ask(t, http.MethodGet, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
+			t.Errorf("a large download beside the others gave %v, %d bytes, %v", r, len(body), err)
+		}
+		if r, _, err := d.ask(t, http.MethodGet, "t1", "p2", "open"); err != nil || r.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("a small one with no free place gave %v, %v", r, err)
+		}
+		d.closed(t, "the large download")
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T15 The name of a file that no provider checked ends in the ending of its type", func(t *testing.T) {
+		d.insert(t, `UPDATE app.photos SET content = content || '{"media_type": "video/mp4", "scan": "too_large"}' WHERE id = 'p1'`)
+		if r, _, err := d.ask(t, http.MethodHead, "t1", "p1", "content"); err != nil || r.Header.Get("Content-Disposition") != "attachment; filename=holiday.mp4" || r.Header.Get("Content-Type") != "video/mp4" {
+			t.Errorf("the name of the download is wrong: %v, %v", r, err)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC67-T12 A download that lasts decides its permission again, and its connection ends when it is gone", func(t *testing.T) {
+		conn, err := net.Dial("tcp", d.server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		// The file must not fit in the buffers of the connection.
+		_ = conn.(*net.TCPConn).SetReadBuffer(files.PieceBytes)
+		fmt.Fprintf(conn, "GET /photos/p1/open HTTP/1.1\r\nHost: files\r\nAuthorization: Bearer %s\r\n\r\n", d.tokens["t1"])
+		if _, err := io.ReadFull(conn, make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+		// The client stands still while its permission holds: the download stays.
+		time.Sleep(4 * decideEvery)
+		if d.store.Readers()+store.Readers() == 0 {
+			t.Fatal("the download ended while its permission holds")
+		}
+		id := "p1"
+		d.denied.Store(&id)
+		time.Sleep(4 * decideEvery)
+		if n, _ := io.Copy(io.Discard, conn); n >= int64(len(data))-1000 {
+			t.Errorf("a client with no permission any more got %d bytes more", n)
+		}
+		d.denied.Store(nil)
+		d.closed(t, "the download that was stopped")
+		if release := d.rt.transfers.TakeLarge(t.Context(), "t1", "a"); release == nil {
+			t.Error("the stopped download keeps its place")
+		}
+	})
+}
+
+// tenantOf gives the tenant that the token of the request names, which the tenant check of a test takes (its middleware
+// has verified the token).
+func tenantOf(t *testing.T, r *http.Request) string {
+	t.Helper()
+	var claims struct {
+		Tenant string `json:"tenant"`
+	}
+	parts := strings.Split(r.Header.Get("Authorization"), ".")
+	if len(parts) != 3 {
+		t.Error("the request has no token of three parts")
+		return ""
+	}
+	text, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err == nil {
+		err = json.Unmarshal(text, &claims)
+	}
+	if err != nil || claims.Tenant == "" {
+		t.Errorf("the token names no tenant: %v", err)
+	}
+	return claims.Tenant
 }

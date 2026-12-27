@@ -94,7 +94,12 @@ func (d *deriver) flows() {
 				text = fmt.Sprintf("Keeps only the rows on whose %s the caller holds the permission %s.", check.ResourceType, check.Permission)
 			}
 			n := step("authorize", check.ID, "", text, "sync", check.Source)
-			if op.Verb != "list" && op.Verb != "shared" {
+			switch op.Verb {
+			case "list", "shared":
+			case "activity", "viewers":
+				// A deny is the same answer as a row that is not there (ST-SUP-RC20-OC70).
+				exit(n, "the caller does not hold the permission "+check.Permission, "404 Not Found", check.Source)
+			default:
 				exit(n, "the caller does not hold the permission "+check.Permission, "403 Forbidden", check.Source)
 			}
 		}
@@ -326,6 +331,9 @@ func (d *deriver) access() error {
 		entities[e.Name] = i
 	}
 	first := types.FirstCollections(svc.Collections)
+	// afterDelete names, by the check of an operation activity or viewers, the permission of the activity of a deleted
+	// row or of the erased viewers (ST-SUP-RC20-OC70).
+	afterDelete := map[string]string{}
 	for _, c := range svc.Collections {
 		i, ok := entities[c.Entity]
 		if !ok {
@@ -355,6 +363,11 @@ func (d *deriver) access() error {
 				return err
 			}
 			check.Ancestors = ancestors
+			if p := tenantProvisioning(svc); p != nil && op == types.OpActivity && e.ActivityAfterDelete != "" {
+				afterDelete[check.ID] = fmt.Sprintf(" When the row does not exist, it decides the permission %s on the %s of the service in the tenant of the caller.", e.ActivityAfterDelete, p.ResourceType)
+			} else if p != nil && op == types.OpViewers && e.ViewersAfterErasure != "" {
+				afterDelete[check.ID] = fmt.Sprintf(" For the erased persons, it decides the permission %s on the %s of the service in the tenant of the caller instead.", e.ViewersAfterErasure, p.ResourceType)
+			}
 			d.checks[subject] = check
 			m.Access.Checks[len(m.Access.Checks)-1] = check
 		}
@@ -371,6 +384,10 @@ func (d *deriver) access() error {
 	if p := tenantProvisioning(svc); p != nil {
 		add("command:tenant-provision", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 		add("command:tenant-retire", p.ResourceType, p.Retire, "tenancy.provisioning.retire")
+		if p.SelfService != nil {
+			add("command:tenant-open", p.ResourceType, p.SelfService.Permission, "tenancy.provisioning.self_service.permission")
+		}
+		add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}
@@ -420,6 +437,7 @@ func (d *deriver) access() error {
 		if len(check.Ancestors) > 0 {
 			text += " " + ancestorRule
 		}
+		text += afterDelete[check.ID]
 		m.AuthzPoints = append(m.AuthzPoints, ArchPoint{ID: "authz:" + check.Subject, Element: check.Subject, Text: text, Source: check.Source})
 	}
 	return nil
@@ -705,8 +723,9 @@ func (d *deriver) trust() {
 				scope.Contains = append(scope.Contains, e.ID)
 			}
 		}
-		if _, ok := settings["tenancy.claim"]; ok {
-			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.claim")
+		if tenantProvisioning(svc) != nil {
+			// A request crosses it only as a member of the tenant, whom these make (ST-SUP-RP04-LC12).
+			scope.CrossedBy = append(scope.CrossedBy, "command:tenant-provision", "command:tenant-admins")
 		}
 		m.Boundaries = append(m.Boundaries, scope)
 	}

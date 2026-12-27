@@ -10,6 +10,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 
+	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -70,8 +71,8 @@ func filesRelease(t *testing.T, i int) *wiringProject {
 	}
 	if filesReleases[i].change == "document-content-drop" {
 		replace(field, "")
-		replace("permissions: {create: public, read: view, list: view, upload: edit, delete: edit}\n    public_reasons: {create: a new document",
-			"permissions: {create: public, read: view, list: view, delete: edit}\n    public_reasons: {create: a new document")
+		replace("permissions: {create: public, read: view, list: view, upload: edit, delete: edit, viewers: edit}\n    public_reasons: {create: a new document",
+			"permissions: {create: public, read: view, list: view, delete: edit, viewers: edit}\n    public_reasons: {create: a new document")
 	}
 	p.write("service.yaml", text+"\n"+changes+history)
 	p.useLocalRuntime()
@@ -88,6 +89,7 @@ var filesChecks = []string{
 	"ST-SUP-RC20-OC66-T05 A generated command takes 1,000 files in one request, and a replay gives the same answer",
 	"ST-SUP-RC20-OC66-T06 A generated command whose files do not fit its request adds nothing",
 	"ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row that names the field and the version",
+	"ST-SUP-RC20-OC70-T22 A download of a file shows the person among the viewers of its row with the time of the download, and one of a preview does not",
 	"ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays",
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
@@ -176,6 +178,33 @@ func TestFilesService(t *testing.T) {
 	}
 }
 
+// filesHeld applies the project and gives each of the words that its generated code, API document, deployment files and
+// architecture hold, with one file that holds it.
+func filesHeld(t *testing.T, p *wiringProject, words []string) map[string]string {
+	t.Helper()
+	p.useLocalRuntime()
+	p.stego("apply")
+	found := map[string]string{}
+	for _, folder := range []string{"out", "deploy", "architecture"} {
+		err := filepath.WalkDir(filepath.Join(p.dir, folder), func(name string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(name)
+			for _, word := range words {
+				if strings.Contains(string(data), word) {
+					found[word] = strings.TrimPrefix(name, p.dir)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return found
+}
+
 func TestFileParts(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T15 The generated code tells the runtime whether the service has one tenant, and names each entity with a file field with its table", func(t *testing.T) {
 		for kind, want := range map[string]string{"": "false", "shared": "false", "single": "true"} {
@@ -183,7 +212,11 @@ func TestFileParts(t *testing.T) {
 			if kind != "" {
 				svc.Tenancy = &types.Tenancy{Kind: kind}
 			}
-			source, err := renderRuntimeWiring(runtimeWiringData{Service: "s", ProblemCode: "s", Ring: true, Files: fileParts(svc)})
+			parts, err := fileParts(gen.Context{}, svc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err := renderRuntimeWiring(runtimeWiringData{Service: "s", ProblemCode: "s", Ring: true, Files: parts})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -205,34 +238,11 @@ func TestNoFiles(t *testing.T) {
 		// The words of the generated code, the API document, the deployment and the clients that only files bring.
 		words := []string{"registry/runtime/files", "STEGO_FILES_", "FileParts", "ReadFileSettings", "ServeUpload", "ServeDownload",
 			"multipart/form-data", "RequestFiles", "DeleteRows", "x-stego-upload", "files.File"}
-		held := func(p *wiringProject) map[string]string {
-			p.useLocalRuntime()
-			p.stego("apply")
-			found := map[string]string{}
-			for _, folder := range []string{"out", "deploy", "architecture"} {
-				err := filepath.WalkDir(filepath.Join(p.dir, folder), func(name string, entry os.DirEntry, err error) error {
-					if err != nil || entry.IsDir() {
-						return err
-					}
-					data, err := os.ReadFile(name)
-					for _, word := range words {
-						if strings.Contains(string(data), word) {
-							found[word] = strings.TrimPrefix(name, p.dir)
-						}
-					}
-					return err
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			return found
-		}
-		if found := held(newWiringProject(t, stegoBinary(t), runtimeArchetype)); len(found) != 0 {
+		if found := filesHeld(t, newWiringProject(t, stegoBinary(t), runtimeArchetype), words); len(found) != 0 {
 			t.Errorf("a service with no file field holds %v", found)
 		}
 		// The same search finds each word in the example with files, so it proves something.
-		with := held(newFilesProject(t))
+		with := filesHeld(t, newFilesProject(t), words)
 		for _, word := range words {
 			if with[word] == "" {
 				t.Errorf("the example with files does not hold %s", word)

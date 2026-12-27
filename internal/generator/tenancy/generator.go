@@ -232,8 +232,8 @@ func purgeRole(runtime string) string {
 }
 
 // roleMigration gives the migration that creates the roles of the service: the owner, runtime, worker, relay,
-// idempotency purge and outbox relay roles (ST-SUP-RC27-OC04). None can log in until a deployment gives it a login,
-// is a superuser, creates roles or databases, replicates or bypasses row-level security; the runtime, worker, relay,
+// idempotency purge and outbox relay roles (ST-SUP-RC27-OC04). It makes each with no login. A deployment gives a login
+// to the owner, runtime, worker and relay roles, and a later run keeps it. None is a superuser, creates roles or databases, replicates or bypasses row-level security; the runtime, worker, relay,
 // purge and outbox relay roles inherit nothing. CONNECT, CREATE and TEMPORARY on the database are revoked from PUBLIC, and CONNECT goes only to
 // the owner, runtime, worker and relay roles of this service, so a role of another service in the same cluster
 // cannot connect to its database. PostgreSQL checks CONNECT only when a session starts, so the text commits the
@@ -259,6 +259,7 @@ func purgeRole(runtime string) string {
 // It sets the search path of the runtime, worker and relay roles to public, pg_temp, after the implicit pg_catalog, so a name with no schema never resolves in a schema named after the role.
 func roleMigration(runtime, owner, worker, relay, purge, outboxRelay string) string {
 	flags := "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+	attributes := strings.TrimPrefix(flags, "NOLOGIN ")
 	var text strings.Builder
 	// A role of these names that exists already must be this service's alone: one that holds a privilege on another
 	// database that is not a database of this service (one where this text gave the owner CREATE), can log in where
@@ -323,8 +324,13 @@ func roleMigration(runtime, owner, worker, relay, purge, outboxRelay string) str
 		"\t\t\tAND a.backend_type = 'client backend' AND NOT COALESCE(r.rolsuper, false)\n"+
 		"\t\t\tAND COALESCE(r.rolname, '') NOT IN ('%s', '%s', '%s', '%s');\n", owner, runtime, worker, relay)
 	text.WriteString("\tIF v_open > 0 THEN\n\t\tRAISE EXCEPTION 'tenancy: % sessions of roles that are not roles of this service are open in this database; close them, then run the role migration again', v_open;\n\tEND IF;\nEND\n$$;\n")
-	fmt.Fprintf(&text, "ALTER ROLE %s %s;\n", quote(owner), flags)
-	for _, role := range []string{runtime, worker, relay, purge, outboxRelay} {
+	// A login that the operator gave to the owner, runtime, worker or relay role stays: a second run on a service that
+	// runs must not stop its next connection. The two internal roles never log in.
+	fmt.Fprintf(&text, "ALTER ROLE %s %s;\n", quote(owner), attributes)
+	for _, role := range []string{runtime, worker, relay} {
+		fmt.Fprintf(&text, "ALTER ROLE %s %s NOINHERIT;\n", quote(role), attributes)
+	}
+	for _, role := range []string{purge, outboxRelay} {
 		fmt.Fprintf(&text, "ALTER ROLE %s %s NOINHERIT;\n", quote(role), flags)
 	}
 	text.WriteString("REVOKE CREATE ON SCHEMA public FROM PUBLIC;\n")

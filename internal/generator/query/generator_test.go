@@ -228,6 +228,24 @@ func TestGenerator(t *testing.T) {
 	})
 }
 
+func TestTenantOfWait(t *testing.T) {
+	t.Run("ST-SUP-RC33-OC10-T02 The wait of a query takes the tenant that the tenant check proved", func(t *testing.T) {
+		waits := 0
+		for name, text := range generated(t, shopContext(t)) {
+			if !strings.Contains(string(text), "AwaitWrite") {
+				continue
+			}
+			waits++
+			if !strings.Contains(string(text), "tenant.OfRequest(r.Context(), p)") || strings.Contains(string(text), "tenant.New(") {
+				t.Errorf("%s does not take the proved tenant", name)
+			}
+		}
+		if waits != 1 {
+			t.Errorf("%d files hold the wait of a query, want one", waits)
+		}
+	})
+}
+
 func TestExpectedCardinality(t *testing.T) {
 	t.Run("ST-SUP-RC33-OC09-T01 An entity of small expected cardinality is declared with Search, and another cardinality is refused", func(t *testing.T) {
 		spec := func(t *testing.T, cardinality string) (string, error) {

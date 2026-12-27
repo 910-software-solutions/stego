@@ -6,7 +6,8 @@ import (
  "io"
  "mime"
  "mime/multipart"
- "net/http"
+ "net/http"{{if .Uploads}}
+ "path"{{end}}
  "regexp"
  "slices"
  "strconv"
@@ -27,7 +28,7 @@ const partsBytes=16<<20+jsonBytes+1001<<10
 // jsonBytes is the most bytes of the JSON part of a command with files.
 const jsonBytes=1<<20
 
-type fileRoute struct{Method,Path string;Parts bool;Types []string;Bytes int64;pattern *regexp.Regexp}
+type fileRoute struct{Method,Path string;Parts bool;Types []string;Bytes int64;{{if .Uploads}}Uploads string;{{end}}pattern *regexp.Regexp}
 
 const generatedFileRoutes={{printf "%q" .FileRoutes}}
 
@@ -101,13 +102,17 @@ func(f *fileRoute)begin(w http.ResponseWriter,r *http.Request)(io.Reader,bool){
 
 // transfer sends the request with the body, which begin gave, to the API and its answer to the browser, piece by piece.
 // The checks of the session, the CSRF value, the length and the wait of the request are done before.
-func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,route *apiRoute,file *fileRoute,headers http.Header,session string){
- release:=b.transfers.Try(session,1)
+func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,route *apiRoute,file *fileRoute,headers http.Header,session,person string){
+ {{if .Uploads}}if !file.uploads(r,headers){failure(w,400);return}
+ {{end}}release:=b.transfers.Try(person,1)
  if release==nil{w.Header().Set("Retry-After","1");failure(w,503);return}
  defer release()
  size:=max(r.ContentLength,0);limit:=size
  if file.Method==http.MethodGet{limit=file.Bytes}
- files.Extend(w,limit)
+ files.Extend(w,limit){{if .Uploads}}
+ // A file of more than 100 MiB can take hours, so its time counts for each 8 MiB.
+ long:=limit>files.LargeBytes
+ if long&&body!=nil{body=files.Steady(w,body)}{{end}}
  // With Expect the API answers a request that it refuses before a byte of the body, and does not wait for the rest of a
  // small one, so a refused transfer keeps no place. The client sends the body at once.
  if body!=nil{headers.Set("Expect","100-continue")}
@@ -115,18 +120,26 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  answer,err:=route.files.Transfer(r.Context(),httpclient.Transfer{Method:r.Method,Path:r.URL.RequestURI(),Header:headers,Body:body,Size:size,Limit:files.TransferTime(limit)+30*time.Second})
  if err!=nil{failure(w,502);return}
  defer answer.Body.Close()
- bytes:=file.Method==http.MethodGet&&answer.StatusCode==http.StatusOK
+ bytes:=file.Method==http.MethodGet&&answer.StatusCode==http.StatusOK{{if .Uploads}}
+ part:=file.Method==http.MethodGet&&file.Uploads!=""&&answer.StatusCode==http.StatusPartialContent
+ bytes=bytes||part{{end}}
  if !bytes{
   // Each other answer is JSON or empty, as of each request of the proxy.
   data,err:=io.ReadAll(io.LimitReader(answer.Body,httpclient.MaxResponseBytes+1))
-  if err!=nil||len(data)>httpclient.MaxResponseBytes{failure(w,502);return}
+  if err!=nil||len(data)>httpclient.MaxResponseBytes{failure(w,502);return}{{if .Uploads}}
+  file.location(w,answer){{end}}
   b.answer(w,r,route,session,answer.StatusCode,answer.Header,data);return
  }
  // The bytes of a file are never a page of this origin: an answer that is no attachment of a declared type, or that
  // does not state its length within the route, is refused.
  kind,_,err:=mime.ParseMediaType(answer.Header.Get("Content-Type"))
  disposition,_,errDisposition:=mime.ParseMediaType(answer.Header.Get("Content-Disposition"))
- if err!=nil||errDisposition!=nil||disposition!="attachment"||!(slices.Contains(file.Types,kind)||file.Types[0]=="*/*")||answer.Length<0||answer.Length>file.Bytes{failure(w,502);return}
+ if err!=nil||errDisposition!=nil||disposition!="attachment"||!(slices.Contains(file.Types,kind)||file.Types[0]=="*/*")||answer.Length<0||answer.Length>file.Bytes{failure(w,502);return}{{if .Uploads}}
+ if part{
+  if !contentRange.MatchString(answer.Header.Get("Content-Range")){failure(w,502);return}
+  w.Header().Set("Content-Range",answer.Header.Get("Content-Range"))
+ }
+ if file.Uploads!=""{w.Header().Set("Accept-Ranges","bytes")}{{end}}
  forwardAnswer(w,answer.Header)
  w.Header().Set("Content-Disposition",answer.Header.Get("Content-Disposition"))
  w.Header().Set("Content-Length",strconv.FormatInt(answer.Length,10))
@@ -134,8 +147,43 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  // Only an answer that may stay in the browser and in no other cache, and that the API decides again each time,
  // gets another rule than no-store.
  if strings.TrimSpace(answer.Header.Get("Cache-Control"))=="private, no-cache"{w.Header().Set("Cache-Control","private, no-cache")}
- w.WriteHeader(http.StatusOK)
+ w.WriteHeader({{if .Uploads}}answer.StatusCode{{else}}http.StatusOK{{end}})
  // A copy that ends early leaves the answer shorter than its Content-Length, so the server ends the connection and the
  // browser does not take a part for the file.
- _,_=io.CopyN(w,answer.Body,answer.Length)
+ {{if .Uploads}}if long{_,_=io.CopyN(w,files.Steady(w,answer.Body),answer.Length);return}
+ {{end}}_,_=io.CopyN(w,answer.Body,answer.Length)
+}{{if .Uploads}}
+
+// uploadLocation is the only form of the address of an upload that the backend gives to the browser: a path relative to
+// that of the file, with the name of the field before it.
+var uploadLocation=regexp.MustCompile(`^/uploads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+// contentRange is the form of the Content-Range of a part of a file.
+var contentRange=regexp.MustCompile(`^bytes [0-9]{1,19}-[0-9]{1,19}/[0-9]{1,19}$`)
+
+// uploads adds the headers of an upload that can continue, and those of a download of a part, to the request to the API
+// (ST-SUP-RC02-OC66). It tells false when the browser sends one of them two times.
+func(f *fileRoute)uploads(r *http.Request,headers http.Header)bool{
+ var names []string
+ switch{
+ case f.Method==http.MethodPatch:names=[]string{"Upload-Complete","Upload-Offset"}
+ case f.Uploads=="":
+ case f.Method==http.MethodPut:names=[]string{"Upload-Complete","Upload-Length"}
+ case f.Method==http.MethodGet:names=[]string{"Range","If-Range"}
+ }
+ for _,name:=range names{
+  switch values:=r.Header.Values(name);len(values){case 0:;case 1:headers.Set(name,values[0]);default:return false}
+ }
+ return true
 }
+
+// location gives the browser the address of an upload that has begun, and the size of the file for a part that it does
+// not have. Each other Location goes through the check of each answer.
+func(f *fileRoute)location(w http.ResponseWriter,answer *httpclient.Incoming){
+ if f.Uploads==""{return}
+ if value:=answer.Header.Get("Location");f.Method==http.MethodPut&&answer.StatusCode==http.StatusCreated{
+  if rest,ok:=strings.CutPrefix(value,path.Base(f.Path));ok&&uploadLocation.MatchString(rest){answer.Header.Del("Location");w.Header().Set("Location",value)}
+ }
+ if value:=answer.Header.Get("Content-Range");answer.StatusCode==http.StatusRequestedRangeNotSatisfiable&&unmetRange.MatchString(value){w.Header().Set("Content-Range",value)}
+}
+// unmetRange is the form of the Content-Range of an answer 416.
+var unmetRange=regexp.MustCompile(`^bytes \*/[0-9]{1,19}$`){{end}}

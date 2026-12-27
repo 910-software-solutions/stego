@@ -26,7 +26,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
-	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
 const (
@@ -54,7 +53,7 @@ func (c *clock) add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// staticVerifier gives a verifier of a fixed key set that holds the keys, with the role and tenant paths of
+// staticVerifier gives a verifier of a fixed key set that holds the keys, with the role path of
 // ST-SUP-RP13-LC13-T01 and a skew of 60 s. The change function, when given, changes the settings first.
 func staticVerifier(t *testing.T, change func(*Settings), keys ...*authntest.Key) *Verifier {
 	t.Helper()
@@ -67,7 +66,7 @@ func staticVerifier(t *testing.T, change func(*Settings), keys ...*authntest.Key
 		t.Fatalf("ParseKeys: %v", err)
 	}
 	settings := Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Skew: MaxSkew,
-		RoleClaim: "realm_access.roles", TenantClaim: "tenant", Keys: set}
+		RoleClaim: "realm_access.roles", Keys: set}
 	if change != nil {
 		change(&settings)
 	}
@@ -78,18 +77,16 @@ func staticVerifier(t *testing.T, change func(*Settings), keys ...*authntest.Key
 	return v
 }
 
-// goodClaims are valid claims with roles and a tenant at the configured paths.
+// goodClaims are valid claims with roles at the configured path.
 func goodClaims() map[string]any {
 	claims := authntest.Claims(testIssuer, testAudience, "user-1", time.Now())
 	claims["realm_access"] = map[string]any{"roles": []string{"reader", "writer"}}
-	claims["tenant"] = "t1"
 	return claims
 }
 
 func isZero(id Identity) bool {
-	_, hasTenant := seal.TenantOf(id)
-	return id.issuer == "" && id.subject == "" && id.roles == nil && !hasTenant && id.attributes == nil &&
-		id.username == "" && id.email == "" && id.givenName == "" && id.familyName == "" && id.expires.IsZero()
+	return id.issuer == "" && id.subject == "" && id.roles == nil && id.attributes == nil &&
+		id.username == "" && id.email == "" && id.givenName == "" && id.familyName == "" && id.expires.IsZero() && id.issued.IsZero() && id.authTime.IsZero() && !id.hasAuthTime
 }
 
 // expectRefused fails unless the error is the refusal want and the identity is zero.
@@ -429,7 +426,7 @@ func TestVerifyShape(t *testing.T) {
 	header := `{"alg":"RS256","typ":"JWT","kid":"k1"}`
 	payload := func(extra string) []byte {
 		now := time.Now()
-		return fmt.Appendf(nil, `{"iss":%q,"aud":%q,"sub":"user-1","iat":%d,"exp":%d,"realm_access":{"roles":["reader"]},"tenant":"t1"%s}`,
+		return fmt.Appendf(nil, `{"iss":%q,"aud":%q,"sub":"user-1","iat":%d,"exp":%d,"realm_access":{"roles":["reader"]}%s}`,
 			testIssuer, testAudience, now.Unix(), now.Add(5*time.Minute).Unix(), extra)
 	}
 	mint := func(head string, body []byte) string { return authntest.Mint(t, []byte(head), body, key) }
@@ -530,7 +527,7 @@ func TestVerifySecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := newVerifier(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", RoleClaim: "realm_access.roles",
-			TenantClaim: "tenant", Keys: set}, time.Now)
+			Keys: set}, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -570,7 +567,6 @@ func TestVerifySecrets(t *testing.T) {
 			func(c map[string]any) { c["sub"] = secretSubject + "\x00" },
 			func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() },
 			func(c map[string]any) { c["realm_access"] = map[string]any{"roles": secretRole} },
-			func(c map[string]any) { c["tenant"] = []string{secretTenant} },
 		} {
 			token := authntest.Mint(t, header, claims(change), key)
 			secrets = append(secrets, token)
@@ -685,7 +681,7 @@ func TestVerifyConcurrent(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := newVerifier(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", RoleClaim: "realm_access.roles",
-			TenantClaim: "tenant", Keys: set}, time.Now)
+			Keys: set}, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -718,26 +714,20 @@ func TestVerifyConcurrent(t *testing.T) {
 			}
 			a, b := ids[0], ids[i]
 			if a.issuer != b.issuer || a.subject != b.subject || !slices.Equal(a.roles, b.roles) ||
-				!sameTenant(a, b) || !a.expires.Equal(b.expires) {
+				!a.expires.Equal(b.expires) {
 				t.Errorf("caller %d got %+v, caller 0 got %+v", i, b, a)
 			}
 		}
-		if tenantID, _ := ids[0].TenantClaim(); ids[0].subject != "user-1" || tenantID != "t1" {
+		if ids[0].subject != "user-1" {
 			t.Errorf("the identity is %+v", ids[0])
 		}
 	})
 }
 
-func sameTenant(a, b Identity) bool {
-	at, aok := a.TenantClaim()
-	bt, bok := b.TenantClaim()
-	return at == bt && aok == bok
-}
-
 func TestVerifyExpiry(t *testing.T) {
 	t.Run("ST-SUP-RP13-LC05-T03 A token is refused at exactly exp, and every aud member must be a string", func(t *testing.T) {
 		key := authntest.NewKey(t, "k1")
-		v := staticVerifier(t, func(s *Settings) { s.Skew, s.TenantClaim = 0, "" }, key)
+		v := staticVerifier(t, func(s *Settings) { s.Skew = 0 }, key)
 		at := time.Unix(time.Now().Unix(), 0)
 		claims := authntest.Claims(testIssuer, testAudience, "user-1", at.Add(-time.Minute))
 		claims["exp"] = at.Unix()
@@ -870,7 +860,6 @@ func tsidpClaims() map[string]any {
 	claims["aud"] = []string{testAudience}
 	claims["nonce"] = "n-0S6_WzA2Mj"
 	claims["tailnet"] = "sawfish-balance.ts.net"
-	claims["tenant"] = "t1"
 	return claims
 }
 
@@ -886,8 +875,8 @@ func TestIDTokenBearer(t *testing.T) {
 		expectRefused(t, id, err, errIDToken)
 
 		id = expectAccepted(t, on, token)
-		if tenant, ok := seal.TenantOf(id); id.UserID() != "userid:7" || !ok || tenant != "t1" {
-			t.Errorf("the ID token gave the subject %q and the tenant %q (%v), want userid:7 and t1", id.UserID(), tenant, ok)
+		if id.UserID() != "userid:7" {
+			t.Errorf("the ID token gave the subject %q, want userid:7", id.UserID())
 		}
 		// A Keycloak ID token: the payload typ ID, aud as one string, azp the audience, at_hash and no nonce.
 		keycloak := goodClaims()
@@ -946,7 +935,6 @@ func TestIDTokenBearer(t *testing.T) {
 			}, nil, key, errExpiry},
 			{"another issuer", func(c map[string]any) { c["iss"] = "https://homelab-idp.other.ts.net" }, nil, key, errIssuer},
 			{"no subject", func(c map[string]any) { delete(c, "sub") }, nil, key, errSubject},
-			{"no tenant", func(c map[string]any) { delete(c, "tenant") }, nil, key, errTenant},
 			{"not yet valid", func(c map[string]any) { c["nbf"] = time.Now().Add(10 * time.Minute).Unix() }, nil, key, errNotBefore},
 			{"alg none", nil, withHeader("alg", "none"), nil, errFormat},
 			{"alg none over a valid signature", nil, withHeader("alg", "none"), "rs256", errAlgorithm},
@@ -1030,7 +1018,6 @@ func dexClaims() map[string]any {
 	claims := authntest.Claims(testIssuer, testAudience, "CgR1c2VyEgVsb2NhbA", time.Now())
 	claims["at_hash"], claims["nonce"] = "77QmUPtjPfzWtF2AnpK9RQ", "n-0S6_WzA2Mj"
 	claims["email"], claims["email_verified"] = "user@authn.test", true
-	claims["tenant"] = "t1"
 	return claims
 }
 

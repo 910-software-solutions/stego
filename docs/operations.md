@@ -81,6 +81,9 @@ the keys under `attributes`:
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
+| `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
+| `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
+| `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
@@ -135,11 +138,12 @@ reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
-| `issuer` | The `iss` of the token is not the declared issuer, character for character. |
-| `audience` | The `aud` of the token does not hold the declared audience; or, for an ID token, it holds another one too, or `azp` is not the audience. |
+| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, `STEGO_AUTHN_ISSUER`, or an entry of [the list of providers](#let-one-service-trust-several-sign-in-providers-oidc-auth)), character for character. From the next stego release this is the first check after the form of the token. |
+| `audience` | The `aud` of the token does not hold the audience of the service; or, for an ID token, it holds another one too, or `azp` is not the audience. |
 | `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
 | `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
+| `the key set has no keys yet`, `the key set is out of date` | The service cannot load the keys of the provider, for the whole time since the start or for 15 minutes. From the next stego release the answer is 503 with `Retry-After`, or `UNAVAILABLE` over gRPC, and not 401, so nobody is signed out. |
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
 | `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
@@ -331,6 +335,89 @@ migration Job is `<service>-migrate-<release>`.
 
 A browser service has one Deployment, `<service>`, which reads the key `url`
 of `<service>-database`. Its migration Job reads `<service>-database-owner`.
+
+## Give the database logins their passwords
+
+The role migration (`out/internal/tenancy/migrations/roles.sql`) makes the
+roles of a rest-crud or an rpc-service service with no login and no password.
+No STEGO command sets a password. The database administrator gives a login to
+four of the roles, one time, after the role migration and before the first
+migration Job. For a browser service, use the SQL of the
+[browser backend](../registry/components/browser-backend/README.md) in place
+of this section.
+
+| Role | Connection setting | What connects with it |
+|---|---|---|
+| `<service>_owner` | `STEGO_MIGRATION_DATABASE_URL` | the migration Job only |
+| `<service>_runtime` | `DATABASE_URL` | each mode of the service |
+| `<service>_worker` | `STEGO_WORKER_DATABASE_URL` | the worker mode |
+| `<service>_relay` | `STEGO_RELAY_DATABASE_URL` | the worker mode, for the relationships that go to SpiceDB |
+
+Each setting has a `_FILE` form, such as `DATABASE_URL_FILE`, which names a
+file that holds the connection string. The table in [Where each secret
+is](#where-each-secret-is) gives the Secret and the key of each one. Do not
+give a login to `<service>_idempotency_purge` or `<service>_outbox_relay`:
+they own functions, and the role migration refuses one that can log in.
+
+In a role name, each `-` of the service name is a `_`. Do these steps on a
+host that only the administrator uses:
+
+1. Make a password for each role, in a file that only you can read. The
+   password has only hexadecimal digits, so it needs no encoding in a
+   connection string:
+
+   ```sh
+   (umask 077; for role in owner runtime worker relay; do openssl rand -hex 32 > "$role.password"; done)
+   ```
+
+2. Connect with `psql` as the database administrator. Make sure that the
+   server keeps passwords as SCRAM: `SHOW password_encryption` must give
+   `scram-sha-256`. If it gives `md5`, run `SET password_encryption =
+   'scram-sha-256';` in the session first. Then set each password.
+   `\password` asks for the password and sends only its SCRAM verifier. Thus
+   the password is not in the SQL, the shell history or the list of
+   processes, and the server log can hold only the verifier:
+
+   ```psql
+   SHOW password_encryption;
+   \password <service>_owner
+   \password <service>_runtime
+   \password <service>_worker
+   \password <service>_relay
+   ```
+
+3. In the same session, let the four roles log in:
+
+   ```sql
+   ALTER ROLE <service>_owner LOGIN;
+   ALTER ROLE <service>_runtime LOGIN;
+   ALTER ROLE <service>_worker LOGIN;
+   ALTER ROLE <service>_relay LOGIN;
+   ```
+
+4. Write each connection string into a file. `printf` and `$(...)` with `cat`
+   keep the password out of the list of processes, because `printf` is a part
+   of the shell:
+
+   ```sh
+   (umask 077; for role in owner runtime worker relay; do
+     printf 'postgres://%s:%s@%s/%s?sslmode=verify-full' "<service>_$role" "$(cat "$role.password")" '<host>:5432' '<database>' > "$role.url"
+   done)
+   ```
+
+5. Put each connection string into the key of its Secret, with your secret
+   operator. When you make a Secret with `kubectl`, use `--from-file`, such as
+   `--from-file=url=runtime.url`. Do not use `--from-literal`, which puts the
+   password on the command line.
+6. Remove the files: `shred -u *.password *.url`.
+
+You can run the role migration again at a later time, such as after an
+upgrade. From tenancy 2.0.1, it keeps the logins and the passwords of these
+four roles, and it resets each other attribute, such as `SUPERUSER`,
+`CREATEDB` and `BYPASSRLS`. Before that version, it set `NOLOGIN` on the four
+roles. The open connections stayed, and each new connection failed with
+SQLSTATE 28000. After such a run, do step 3 again. The passwords are still
+there.
 
 ## Rotate a database password
 
@@ -542,6 +629,178 @@ revocation. When a key leaked:
 
 When the service reads the key set from the file `STEGO_AUTHN_KEYS_FILE`, it
 reads the file only at start. Restart the pods after step 1 and after step 5.
+
+## Name the sign-in provider in the deployment (oidc-auth)
+
+From the next stego release, `oidc-auth` does not need the issuer and the
+audience in `service.yaml`. State neither when the repository is public, or
+when one release runs in more than one environment:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    algorithms: [ES256]
+```
+
+Then the deployment gives both, for example in the ConfigMap of the service:
+
+```
+STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_AUDIENCE=tasks
+```
+
+- The service finds the key set through the discovery document of the issuer,
+  as with an issuer in the declaration.
+- Without one of the two settings the service refuses to start. The failure
+  record names the setting, such as
+  `service.start.setting.oidc-auth.STEGO_AUTHN_ISSUER`.
+- A value that the declaration states wins. A setting that differs from it
+  refuses the start.
+- The algorithms, the subject claim, the role claim and `accept_id_token` stay
+  in the declaration.
+
+**Who can change the ConfigMap can then name the provider whose people the
+service lets in.** Give that right only to those who may deploy the service.
+To close it, state the issuer in the declaration.
+
+### Go from jwt-auth to oidc-auth
+
+A service that uses `jwt-auth` only because its declaration names no provider
+can go to `oidc-auth` in one release:
+
+1. In `service.yaml`, change `auth-provider: jwt-auth` to
+   `auth-provider: oidc-auth`, and move `algorithms`, `header` and
+   `roles_claim` under `oidc-auth`. `oidc-auth` has no `public_key_file` and
+   no `key_id`.
+2. Remove `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE` from the
+   deployment. The service refuses to start while one of them is set. Remove
+   it in the same rollout, because the release before needs it.
+3. Keep `STEGO_AUTHN_ISSUER` and `STEGO_AUTHN_AUDIENCE` as they are.
+
+The issuer does not change, so each person keeps their grants. The pods must
+reach the discovery document at `<issuer>/.well-known/openid-configuration`.
+
+## Let one service trust several sign-in providers (oidc-auth)
+
+From the next stego release, one service can let in the people of 1 to 10
+OpenID Connect providers, such as a company's directory and a public one. Say in
+`service.yaml` that the deployment gives the list:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    provider_list: true
+```
+
+The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
+
+```yaml
+- name: directory
+  issuer: https://login.example.com/6d1f/v2.0
+  audience: api://tasks
+  subject_claim: oid
+- name: public
+  issuer: https://accounts.example.net
+  audience: 1234.apps.example.net
+  accept_id_token: true
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | A label for the logs: 1 to 32 lower-case letters, digits and hyphens. You can change it. |
+| `issuer`, `audience` | What each token of the provider must name. The issuer is the identity of the provider: another issuer is another provider. |
+| `algorithms`, `subject_claim`, `roles_claim`, `accept_id_token`, `ca_file` | As the settings of oidc-auth with these names, for this provider only. An entry with no `roles_claim` gives nobody a role. |
+| `keys_url` or `keys_file` | Only for a provider with no discovery document. |
+
+- **Each provider speaks only for its own people.** The service reads the
+  issuer of a token to choose the entry, and then checks the token with the
+  keys, the audience and the algorithms of that entry only.
+- **The same `sub` at two providers is two people.** Name an operator or a
+  first administrator with the subject and the issuer. With more than one
+  provider, a subject alone is refused.
+- **Choose `subject_claim` on the first day.** Another claim makes each person
+  a new one. Use only a claim that the provider never gives to a second person.
+  `sub` and `oid` are such claims; an e-mail address is not, and is refused.
+- **A provider that is away stops nobody else.** Its people get 503 until it is
+  back, and the start writes the line `authn.provider.away`. The service refuses
+  to start only when no provider in the list works.
+- **Do not roll out while a provider is down.** A pod that runs has the keys of
+  the provider for 15 minutes more, but a pod that starts has none. The people of
+  that provider then get 503 from the new pod until the provider is back.
+- **`everyone` as the openers means everyone of every provider.** When anybody can
+  make an account at one of them, any stranger can then open a tenant. Name the
+  openers when you do not want that. The migration job writes the line
+  `migrate.provisioning.open_to_everyone`.
+- To add or remove a provider, change the file and restart the pods. The people
+  of a provider that you remove cannot come in. Their accounts stay, so they have
+  what they had when you put it back.
+- `STEGO_AUTHN_ISSUER`, `STEGO_AUTHN_AUDIENCE`, `STEGO_AUTHN_KEYS_URL`,
+  `STEGO_AUTHN_KEYS_FILE` and `STEGO_AUTHN_CA_FILE` must have no value beside the
+  list, and the declaration states none of the settings of one provider.
+- No other user may read or write the file: mount it with the mode `0440`.
+- When a list of operators or openers leaves out the issuer, the migration job
+  needs the file too.
+
+**To go from one provider to a list,** write the issuer and the audience that the
+service has now, character for character, as the first entry. Each person then
+keeps their account. Who can change the file decides whose people the service
+lets in, so give that right only to those who may deploy the service.
+
+## Tell apps where to sign in
+
+An installed app needs the address of the sign-in provider before it has a
+token. From the next stego release, a service can give it in a public
+document, the protected resource metadata of
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html). So the app needs only
+the address of the service.
+
+Set `STEGO_PUBLIC_URL` to the URL of the service as apps see it: the host that
+apps call and the base path, with no slash at its end.
+
+```
+STEGO_PUBLIC_URL=https://api.example.com/api/tasks/v1
+```
+
+The service then answers, with no token:
+
+```
+$ curl https://api.example.com/.well-known/oauth-protected-resource/api/tasks/v1
+{"resource":"https://api.example.com/api/tasks/v1",
+ "authorization_servers":["https://idm.example.com/oauth2/openid/tasks"],
+ "bearer_methods_supported":["header"]}
+```
+
+- **The path starts with `/.well-known/`, before the base path.** An ingress
+  that passes on only `/api/...` must also pass on
+  `/.well-known/oauth-protected-resource`.
+- The document names the issuer, or each issuer of a list of providers in its
+  order, and no other setting. Each token and
+  each sign-in page shows that address too. To keep the service silent, do not
+  set `STEGO_PUBLIC_URL`: the path then answers 404.
+- The service takes the URL only from the setting, never from the `Host` of a
+  request. Each page may read the document, and a cache keeps it for up to
+  5 minutes.
+- A value that is not an HTTPS URL, or that has a user, a query, a fragment or
+  a slash at its end, refuses the start at
+  `service.start.setting.<auth provider>.STEGO_PUBLIC_URL`.
+- A gRPC API has no such document.
+
+What an app does:
+
+1. It gets the document from the address of the service that it has, over
+   HTTPS and with no redirect to another host.
+2. It checks that `resource` is that address, character for character, and
+   stops when it is not.
+3. It gives `authorization_servers[0]`, or the one that the person chooses when
+   there are more, to its OpenID Connect library as the issuer. It signs the
+   person in through the browser of the system, where the person sees the address
+   of the provider.
+
+An app that a person points at a false service signs in at a false provider.
+The document does not change that, so show the person which service the app
+uses.
 
 ## Accept an ID token as the bearer (oidc-auth)
 
@@ -785,6 +1044,15 @@ code `tenant.not_provisioned`. See
 [A command with no resource member](commands-queries-workers.md#a-command-with-no-resource-member).
 Choose the claim before you provision the first tenant: when you change it
 later, the rows stay with the old tenants.
+
+The claim alone selects the tenant. A client need not name it, but it can,
+with the header `Stego-Tenant` or the gRPC metadata key `stego-tenant`. A
+request that names another tenant than the one of its token, more than one
+tenant or an empty value gets the same 403 `tenant.not_provisioned`, so a
+client never writes in another tenant than the one it named. The browser
+backend sends the header to the API with its setting `tenant_header: true`, and
+without it refuses a request that has it with 400 `tenant.not_forwarded`. A proxy of your own must do one of the two:
+send the header, or refuse the request. It must never drop the header.
 
 These claims of Dex are not safe as the tenant, or cannot be one:
 
@@ -1234,6 +1502,10 @@ before a client reaches the service:
    stored answers of the dump that can hold it, empties its slot messages and
    writes its audit row.
 5. Read each row again. The answer is 404.
+6. For an entity with `viewers`, the backup also brings back who viewed a row.
+   Send the command that erased a person again for each person that you erased
+   after `T0`, or remove their entries again (see [When a person asks you to erase
+   their data](#when-a-person-asks-you-to-erase-their-data)).
 
 ### Drill a restore beside the live database
 
@@ -1375,6 +1647,8 @@ If one of them fails, the delete fails and changes nothing. This is what is left
 | The events of another service that a subscription consumed | The delete does not change them. They hold the fields that the other service sends | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
 | The row of an emptied message in the outbox | The tenant, the type and the ID of the deleted row, the name of the slot, times, counts and a hash. It holds no value | No fixed end, so longer than the audit keeps the ID |
 | The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
+| Who viewed the row, for an entity with `viewers` | Gone | - |
+| Who changed the row, for an entity with `activity` | A read of the audit rows. After the delete only a holder of the permission `activity_after_delete` sees it | As the audit rows |
 | The change event of the delete | The ID, and `null` for each `pii` field | - |
 | Earlier change events with a `pii` field that `events` lists, delivered | The payload in the outbox is emptied when the event is delivered. STEGO cannot reach the topic and its consumers | The retention of the topic, and as long as each consumer keeps its copy |
 | Such change events that wait or are parked | The delete does not change them. They hold the value in clear in the outbox, and it goes to the topic | No fixed end: until the broker takes the event. A parked one waits for a person (see [The outbox](#the-outbox)) |
@@ -1417,6 +1691,54 @@ deleted](#delete-again-what-was-deleted).
 
 These rules hold for a delete through a collection, a command or a worker. A
 delete in SQL by a person closes no copy.
+
+### When a person asks you to erase their data
+
+The deletes above remove the rows that are about the person. Their ID also stays
+as the one who did something with the rows of others, in two places:
+
+| Where | What to do | Why |
+|---|---|---|
+| Who viewed the rows, for an entity with `viewers` | Let the command that erases the person call `ForgetViewer` (see [When a person is erased](activity.md#when-a-person-is-erased)). The person is then off each list at once. Their entries stay for the auditors alone, until `audit.viewers_kept` after the last view, 90 days by default. To remove them at once, use the statement below | The list is a help for the users, and it does not need a person who is gone. The auditors can need to know who saw a row, for a limited time |
+| The audit rows and the audit sink, and so who changed the rows | Nothing. They stay until `audit.retention` ends, 13 months by default | They are the record of who changed what, and of who read personal data. Each row holds the hash of the row before it, so nobody can take one out and keep the proof that no other row was changed |
+
+Do these steps when the person can no longer sign in. A read that they make later
+makes an entry again.
+
+To remove the entries too, and not only to hide them:
+
+1. Take the ID of the person in SpiceDB, such as `aHR0cHM6...`, before you
+   delete the row that holds it. It is the `id` of the `actor` in the answers of
+   `viewers` and `activity`. When the `type` of the `actor` there is not `user`,
+   write that type in place of `user` in the statement.
+2. Run the statement for each tenant that the person was in, with `psql` and not
+   in a transaction of your own. It removes at most 1,000 entries at a time, so
+   no read of the service waits, and a delete of a row waits for a moment at most:
+
+   ```sql
+   -- Connected to the database <service>, as a database administrator:
+   DO $$DECLARE n bigint; BEGIN
+     LOOP
+       PERFORM set_config('app.tenant', '<tenant ID>', true);
+       DELETE FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND ctid = ANY (ARRAY(
+         SELECT ctid FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND actor_id = 'user:<ID>' LIMIT 1000 FOR UPDATE SKIP LOCKED));
+       GET DIAGNOSTICS n = ROW_COUNT;
+       COMMIT;
+       EXIT WHEN n = 0;
+     END LOOP;
+     PERFORM set_config('app.tenant', '<tenant ID>', true);
+     SELECT count(*) INTO n FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND actor_id = 'user:<ID>';
+     RAISE NOTICE '% entries left', n;
+   END$$;
+   ```
+3. Read the last line, `NOTICE:  0 entries left`. When it gives more, a request
+   held an entry at that moment. Do step 2 again.
+
+You can run the statement again at any time. The ID in the audit rows names
+nobody once your own list of people does not hold it, unless it holds an address
+(see [Show who changed and who viewed a row](activity.md)).
+
+### The audit sink, and the pods of the release before
 
 An entry of the default audit sink goes when the retention of the audit rows
 ends. The table `stego_audit_sink.entries` has one partition for each month, and
@@ -1464,11 +1786,96 @@ What to do:
 - In a client or a setup script that sends its first requests just after a
   Provision, retry a 403 `tenant.not_provisioned` for up to 5 seconds, with a
   short pause, such as 500 ms, between the attempts. Do not retry it after
-  that time: then the tenant is not provisioned.
+  that time: then the tenant is not provisioned. A service whose people open
+  their own tenants does not need this: its replicas keep no answer of a
+  tenant that is not in the list, so a new tenant works on each replica at
+  once (ST-SUP-RC27-OC11).
 - Before you tell a customer that a retire is done, wait 5 seconds plus the
   longest request time after the Retire answered: 15 seconds for a service
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`
   (security review of PR #14, L4).
+
+## Name the operators of a service in its deployment
+
+An operator provisions, retires and lists the tenants of a service. The
+migration job can give the operators their grant, so nobody needs the SpiceDB
+preshared key on their own machine (ST-SUP-RP14-LC15).
+
+1. Name the relation in the declaration, and release:
+
+   ```yaml
+   provisioning: {resource_type: service, provision: provision, retire: retire, operator: operator}
+   ```
+
+2. Set the list in the ConfigMap `<service>-config`. `subject` is the `sub`
+   claim of the person:
+
+   ```yaml
+   STEGO_PROVISIONING_OPERATORS: '[{"subject": "dora"}, {"subject": "sam"}]'
+   ```
+
+3. Run the migration job. Argo CD runs it at each sync. With plain
+   `kubectl`, delete the finished Job and apply the base again. If your deploy
+   tool skips the job when the [migration identity](migration-identity.md) is
+   the same, make it run the job after each change of a list: the list is a
+   setting, and the identity does not have it.
+
+What to know:
+
+- **The list is exact.** The job adds each person of the list and removes
+  each other holder of the relation. The first run also removes the grants
+  that somebody wrote with `zed`, so name them all.
+- **No value changes nothing.** With no setting, the job reads and writes no
+  such grant. To remove the last operator, use `zed`: a list of operators has
+  at least one person.
+- **The issuer.** A person gets the issuer of the service, from the
+  declaration or `STEGO_AUTHN_ISSUER`. Before you move to a new issuer, add
+  `{"subject": "dora", "issuer": "https://new.example"}` beside the entry of
+  today. With no issuer from any of the three, the job stops and names the
+  setting.
+- **A file.** `STEGO_PROVISIONING_OPERATORS_FILE` names a file that holds the
+  list, for a list that a mounted ConfigMap gives. Mount it with the mode
+  0440.
+- **A wrong list stops the job** before it changes the database or SpiceDB,
+  and the release does not start. The failure record names the setting, and no
+  person.
+- **Who can set the list can manage each tenant.** Review a change of it as a
+  change of the code. The job writes one line
+  `migrate.provisioning.grants_set` for each relation, with the counts and no
+  person: the history of the deployment is the record of who was named.
+- **To remove a relation from the schema**, first remove its grants: set the
+  openers to `none` and run the job, or delete the operators with `zed`.
+  SpiceDB refuses a schema that drops a relation which somebody holds.
+- A new or a removed grant can take up to 5 seconds to work (see
+  [Write a grant in SpiceDB yourself](#write-a-grant-in-spicedb-yourself)).
+
+A service needs no operator to start, or to let people open their own tenants.
+
+## Let people open their own tenant, or stop it
+
+A service that declares `self_service` in its tenant provisioning lets a
+signed-in person open the tenant that their token names. You decide who. Name
+the relation with `opener: opener` in the provisioning, then set
+`STEGO_PROVISIONING_OPENERS` as the list of the operators above. It takes a
+list of persons, or one of two words:
+
+| Value | Who may open a tenant |
+|---|---|
+| `everyone` | Each person that the identity provider signs in for the service. The relation must admit the wildcard: `relation opener: user \| user:*`. |
+| `none` | Nobody. The tenants that are open stay open. |
+| no value | The grants stay as they are. |
+
+To stop new tenants at once, delete the tuple. Then set the value `none`, or
+the next run of the migration job writes the tuple again:
+
+```bash
+zed relationship delete service:<service name> opener "user:*"
+```
+
+The WARN line `command.provisioning.open_busy` tells that the service has as
+many new tenants in the last hour as `per_hour` allows: look for an abuse of
+sign-up, or raise `per_hour` in the declaration and release. See
+[Let people open their own tenant](sign-up.md).
 
 ## Write a grant in SpiceDB yourself
 
