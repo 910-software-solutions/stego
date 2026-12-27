@@ -929,6 +929,14 @@ environment:
     description: The largest number of open connections in the database pool. When it has no value, the pool opens at most 16 connections.
     secret: false
     allowed: 1 to 1024
+  - name: STEGO_DATABASE_TENANT_CONNECTIONS
+    read_by:
+      - postgres-adapter
+    type: integer
+    required: false
+    description: The most connections of the main pool that one tenant holds while another tenant is active; the size of the pool shares nothing. When it has no value, it is three quarters of the pool.
+    secret: false
+    allowed: 1 to 1024
   - name: STEGO_HTTP_REQUIRE_TLS
     read_by:
       - health-check
@@ -1149,6 +1157,13 @@ environment:
     description: The file of the key of the list cursors, at least 32 bytes, the same in each replica. Only the api mode reads it, and the api mode does not start when it has no value.
     secret: false
     read_by_mode: api
+  - name: STEGO_RATE_LIMITS
+    read_by:
+      - command
+    type: string
+    required: false
+    description: One JSON object that changes the mode (enforce or report) and the numbers of the declared rate limits, and that can remove none. With no value, the declared limits hold.
+    secret: false
   - name: STEGO_RELAY_DATABASE_URL
     read_by:
       - postgres-adapter

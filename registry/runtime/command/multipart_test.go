@@ -193,7 +193,7 @@ func TestCommandWithFiles(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC66-T03 The most that a declaration may state, 1,000 files and 16 MiB in one request, commits within the time of a request", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(16, 16); err != nil {
+			if c.Transfers, err = files.NewTransfers(16, 16, false); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -216,12 +216,12 @@ func TestCommandWithFiles(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC66-T04 A command with files takes the places of its bytes, and a declaration over the bounds or a gRPC form of it is refused", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(1, 1); err != nil {
+			if c.Transfers, err = files.NewTransfers(1, 1, false); err != nil {
 				t.Fatal(err)
 			}
 		})
 		send := u.addRoute(3, 2<<20)
-		release := u.rt.transfers.Take("t1", "someone", 1)
+		release := u.rt.transfers.Take(t.Context(), "t1", "someone", 1)
 		if a := send("", nil, pictureParts(1, 60)...); a.status != http.StatusServiceUnavailable || a.code() != CodeFileBusy || a.header.Get("Retry-After") == "" {
 			t.Errorf("no free place gave %d %v", a.status, a.body)
 		}

@@ -155,7 +155,7 @@ func TestVersions(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC74-T03 Of 20 uploads at one time that name one version one becomes the next, and the others get 412 and leave nothing", func(t *testing.T) {
 		u := newUploadsOf(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(28, 20); err != nil {
+			if c.Transfers, err = files.NewTransfers(28, 20, false); err != nil {
 				t.Fatal(err)
 			}
 		}, keepsVersions)

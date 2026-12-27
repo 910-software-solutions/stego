@@ -102,9 +102,7 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 		w.f("\tAnswerHolds: %s,\n", writes[0])
 	}
 	token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", commandTableName(e.Name))
-	if c.keepsVersions() {
-		w.f("\tRetryOnConflict: command.UploadReruns,\n")
-	}
+	w.f("\tRetryOnConflict: command.UploadReruns,\n")
 	w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token)
 }
 
@@ -138,6 +136,9 @@ func (w *runtimeHandlerWriter) fileHandlers() {
 			w.f("\t\tName: func(v data.%sView) string { return %s },\n", e.Name, w.viewText(f.NameFrom))
 		}
 		w.f("\t\tPersonal: %t,\n\t\tProbes: rt.Probes,\n\t\tSubjectType: subjectType,\n", e.PersonalFile(f))
+		if f.Preview() {
+			w.f("\t\tPreview: true,\n")
+		}
 		w.f("\t\tID: rowID,\n")
 		if w.checksPath() {
 			w.f("\t\tCheck: %sDownloadPath,\n", c.camel)

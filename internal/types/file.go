@@ -142,6 +142,9 @@ func (f Field) IsFile() bool { return f.Type == FieldTypeFile }
 // KeepsVersions tells whether the field holds a file whose versions before the last one stay (ST-SUP-RC20-OC74).
 func (f Field) KeepsVersions() bool { return f.IsFile() && f.Versions == VersionsKeep }
 
+// Preview tells whether the field is a file field that states counts_as_view: false.
+func (f Field) Preview() bool { return f.IsFile() && f.CountsAsView != nil && !*f.CountsAsView }
+
 // FileBytes gives the most bytes of the file of the field.
 func (f Field) FileBytes() int64 {
 	if f.MaxBytes == nil {

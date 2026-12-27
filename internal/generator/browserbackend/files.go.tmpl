@@ -108,6 +108,9 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  size:=max(r.ContentLength,0);limit:=size
  if file.Method==http.MethodGet{limit=file.Bytes}
  files.Extend(w,limit)
+ // With Expect the API answers a request that it refuses before a byte of the body, and does not wait for the rest of a
+ // small one, so a refused transfer keeps no place. The client sends the body at once.
+ if body!=nil{headers.Set("Expect","100-continue")}
  // The answer header can come 30 seconds after the last byte of the request (newFileClient).
  answer,err:=route.files.Transfer(r.Context(),httpclient.Transfer{Method:r.Method,Path:r.URL.RequestURI(),Header:headers,Body:body,Size:size,Limit:files.TransferTime(limit)+30*time.Second})
  if err!=nil{failure(w,502);return}

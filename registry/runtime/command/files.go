@@ -236,8 +236,8 @@ func ownFiles(all []files.New, id string) []files.New {
 	return all
 }
 
-// deleteFiles deletes the files of deleted rows, each version of them, with their keys and their pieces in the transaction of the delete
-// (ST-SUP-RP31-LC03, ST-SUP-RP10-LC62), and counts the bytes that they free.
+// deleteFiles deletes the files of deleted rows, each version of them, with their keys and their pieces in the
+// transaction of the delete (ST-SUP-RP31-LC03, ST-SUP-RP10-LC62), and counts the bytes that they free.
 func (r *Repository[T]) deleteFiles(ctx context.Context, rows ...view[T]) error {
 	s := r.st
 	all := r.entity.spec.Files

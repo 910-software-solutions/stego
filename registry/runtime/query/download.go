@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -22,16 +23,28 @@ import (
 // ErrorCodeFileBusy is the fixed code of a download that found no free place among the transfers of the pod.
 const ErrorCodeFileBusy = "file.busy"
 
+// The operations of the read audit rows of a download route (ST-SUP-RC20-OC64). OperationDownload is of a request that
+// sends the file, and OperationDownloadCheck of one that asks for a personal file and gets no byte of it, such as a HEAD
+// and one that ends in 304.
+const (
+	OperationDownload      = "download"
+	OperationDownloadCheck = "download-check"
+)
+
 // DownloadSpec is what varies with the declaration of the download route of one file field.
 type DownloadSpec[T any] struct {
-	// Query is the declaration of the download, which reads Entity; its name is the operation of the read audit row.
+	// Query is the declaration of the download, which reads Entity; its name is the one of its probe.
 	Query  *Query
 	Entity *Entity[T]
 	// File gives the file of the field of a row, and Name the file name of its row (name_from), or nil for none.
 	File func(value T) files.File
 	Name func(value T) string
-	// Personal is true for a field that is pii: each download then writes a read audit row, and no cache keeps the file.
+	// Personal is true for a file that is personal data: a request that gets no byte of it writes a read audit row too, and
+	// no cache keeps the file.
 	Personal bool
+	// Preview is true for a field that states counts_as_view: false. A download of it is no view of the row, and only one
+	// of a personal file writes an audit row.
+	Preview bool
 	// Probes binds the probe call, and SubjectType is the subject type that a verified identity maps to.
 	Probes      Probes
 	SubjectType string
@@ -52,9 +65,9 @@ type DownloadSpec[T any] struct {
 }
 
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
-// decided as a read of the row at the floor, also one that ends in 304, and one of a personal file writes its read
-// audit row before the first byte. A deny, a missing row, a row with no file, and a file that is checked or refused
-// give the same 404. The answer is never a page that a browser runs. Each piece is read in a short transaction of its
+// decided as a read of the row at the floor, also one that ends in 304. One that sends the file writes its read audit
+// row before the first byte, which names the field and the version; no row, no byte. Only a preview that is no personal
+// data writes none. A deny, a missing row, a row with no file, and a file that is checked or refused give the same 404. The answer is never a page that a browser runs. Each piece is read in a short transaction of its
 // own and opened before it is sent, so a slow client holds no transaction and no pooled connection. A piece that does
 // not open ends the connection, so that no client takes a part for the whole file.
 func ServeDownload[T any](rt *Runtime, s DownloadSpec[T]) (http.Handler, error) {
@@ -65,8 +78,8 @@ func ServeDownload[T any](rt *Runtime, s DownloadSpec[T]) (http.Handler, error) 
 		return nil, errors.New("query: a download route needs its query, its entity, its file, the probes, the subject type and the ID of the row")
 	case s.Number != nil && (s.Of.EntityID == "" || s.Of.FieldID == ""):
 		return nil, errors.New("query: a download of a version needs the permanent IDs of the entity and of the field")
-	case s.Personal && rt.audit == nil:
-		return nil, fmt.Errorf("query: the download %s gives personal data, and the runtime has no audit", s.Query.name)
+	case rt.audit == nil:
+		return nil, fmt.Errorf("query: the download %s needs the audit, which records who got the file", s.Query.name)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveDownload(rt, s, w, r) }), nil
 }
@@ -82,13 +95,14 @@ func version(text string) int {
 
 // found is what the fill of a download reads.
 type found struct {
-	file files.File
-	name string
+	file     files.File
+	name, id string
+	entity   *entity
 }
 
 func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request) {
-	b, at, refuse, ok := readRowOf(rt, s, w, r, "GET, HEAD", s.Personal, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
-		at := found{file: s.File(row.Value())}
+	b, at, refuse, ok := readRowOf(rt, s, w, r, "GET, HEAD", true, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
+		at := found{file: s.File(row.Value()), id: row.ID(), entity: s.Entity.info()}
 		if s.Number != nil {
 			of := s.Of
 			of.Row, of.Version = row.ID(), version(s.Number(r))
@@ -110,8 +124,27 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	if !ok {
 		return
 	}
-	tag := `"` + at.file.SHA256() + `"`
 	header := w.Header()
+	// record writes the audit row of the request, before its answer. With no row the answer is the error.
+	record := func(operation string, state map[string]any) bool {
+		event := rt.readEvent(b.Principal, b.RequestID, operation, at.entity, at.id)
+		err := event.SetStates(rt.settings, nil, state, state)
+		if err == nil {
+			_, err = rt.audit.RecordReads(r.Context(), rt.auditDB, b.Tenant, []audit.Event{event})
+		}
+		if err == nil {
+			return true
+		}
+		header.Del("Etag")
+		header.Set("Cache-Control", "no-store")
+		err = timedOutNow(r.Context(), fmt.Errorf("%w: the row of %s: %w", errAudit, at.entity.spec.Name, err))
+		logFillFailure(r.Context(), s.Query.name, err)
+		refuse(err)
+		return false
+	}
+	// checked is record for a request that gets no byte of the file.
+	checked := func() bool { return !s.Personal || record(OperationDownloadCheck, nil) }
+	tag := `"` + at.file.SHA256() + `"`
 	header.Set("Etag", tag)
 	header.Set("X-Content-Type-Options", "nosniff")
 	if !s.Personal {
@@ -119,12 +152,18 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		header.Set("Cache-Control", "private, no-cache")
 	}
 	if holdsTag(r.Header.Values("If-None-Match"), tag) {
+		if !checked() {
+			return
+		}
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	// The place comes after the decision, so a caller with no permission takes none from the others.
-	release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
+	release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
 	if release == nil {
+		if !checked() {
+			return
+		}
 		header.Del("Etag")
 		header.Set("Cache-Control", "no-store")
 		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
@@ -147,6 +186,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		defer reader.Close()
 	}
 	if err != nil {
+		if !checked() {
+			return
+		}
 		header.Del("Etag")
 		header.Set("Cache-Control", "no-store")
 		if errors.Is(err, files.ErrNotFound) {
@@ -156,6 +198,13 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 			logFile(ctx, s.Query.name, err)
 		}
 		refuse(timedOutNow(ctx, err))
+		return
+	}
+	if r.Method == http.MethodHead {
+		if !checked() {
+			return
+		}
+	} else if of := reader.Of(); (s.Personal || !s.Preview) && !record(OperationDownload, map[string]any{"field_id": of.FieldID, "version": of.Version}) {
 		return
 	}
 	header.Set("Content-Type", at.file.MediaType())
@@ -189,9 +238,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 
 // readRowOf answers the parts of a request on the file of a row that come before its answer: the methods in methods, the
 // identity, the wait for the caller's own writes, and the read of the row, which it decides at the floor and checks
-// against the path. personal tells that the call gives the bytes of a personal file. read then gives the result from the
+// against the path. bytes tells that the call gives the bytes of the file; a call that gives none is a read of the row in the audit. read then gives the result from the
 // decided row in the same transaction. ok is false when the request has its answer, and refuse answers a later error.
-func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string, personal bool,
+func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string, bytes bool,
 	read func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (R, error)) (b Bound[struct{}], result R, refuse func(error), ok bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && (r.Method != http.MethodHead || !strings.Contains(methods, http.MethodHead)) {
@@ -224,13 +273,18 @@ func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, 
 		return b, result, nil, false
 	}
 	ran = true
+	if b.RequestID == "" {
+		b.RequestID = NewRequestID()
+	}
 	result, err = Run(r.Context(), rt, s.Query, b, s.ID(r), func(ctx context.Context, id string, h *Handle[struct{}]) (R, error) {
 		var none R
 		repo, err := Repo(h, s.Entity)
 		if err != nil {
 			return none, err
 		}
-		repo.core.givesFile = personal
+		if bytes {
+			repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
+		}
 		row, err := repo.With(s.View).Get(ctx, id)
 		if err != nil {
 			return none, err

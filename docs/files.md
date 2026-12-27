@@ -39,6 +39,8 @@ collections:
 | `max_bytes` | The most bytes of one file: 1 byte to 25 MiB. With no value, 10 MiB |
 | `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
+| `versions` | `keep`: an upload to a row that has a file adds a version, and each earlier one stays readable. With no value, a row takes one file, one time. See [Keep the versions of a file](#keep-the-versions-of-a-file) |
+| `counts_as_view` | `false` for a preview, such as a small picture that a list shows: its download is no view of the row (see [Download](#download)). With no value, `true` |
 | `sensitivity` | `pii` with no value, because a file can show a person. `public` says that the file is no personal data. It does not open the file to all: the permission decides each download in both cases |
 
 The entity needs a resource type, a collection with `read`, and `upload` in its
@@ -89,7 +91,7 @@ curl -X PUT --data-binary @plan.pdf -H 'Content-Type: application/pdf' \
 |---|---|
 | 201 | The file is stored |
 | 200 | The row has the same bytes already. A client can send an upload again after a broken connection |
-| 409 `file.exists` | The row has another file. A row takes one file, one time: create a new row for a new version |
+| 409 `file.exists` | The row has another file, and the field does not keep versions: create a new row for a new file |
 | 411, 413, 415 | No length; larger than `max_bytes`, or no space for the tenant (`file.space`); a type that the field does not take |
 | 404 | The caller has no permission, or the row is not there |
 | 503 with `Retry-After` | Each place for a transfer is in use |
@@ -106,14 +108,73 @@ read on each request, also for one that ends in 304. The answer always has
 `Content-Security-Policy: sandbox`, so a browser saves a file and does not open
 it as a page of the service. No route gives a link that works with no token.
 
+Before the first byte, the service writes one audit row for each download, also
+of a file that is no personal data. So an audit can tell who downloaded a file
+from who only saw its row. The row has the action `read` and the operation
+`download`, and its state holds the permanent `field_id` and the `version` of
+the file (with `audit.level: metadata` an audit row holds no state). With no
+audit row, the service sends no byte.
+
 A download is a read of personal data when the field is `pii`, or when the field
-of `name_from` is `pii`. Then the service writes one audit row before the first
-byte, and the answer has `Cache-Control: no-store`. For each other file, the
-browser can keep the bytes and asks the service again each time. A page with 30
-photos costs 30 downloads and 30 decisions, and for a `pii` field 30 audit rows.
+of `name_from` is `pii`. Then the answer has `Cache-Control: no-store`, and a
+request that gets no byte, such as a `HEAD`, writes an audit row with the
+operation `download-check`. For each other file, the browser can keep the bytes
+and asks the service again each time. An answer 304 is no download.
+
+A page that shows 30 photos costs 30 downloads, 30 decisions and 30 audit rows,
+and nobody opened a photo. So give the entity a second file field for the
+preview, with `counts_as_view: false`, and let the page show that one. Its
+download is no view of the row. It writes no audit row when the field and its
+`name_from` are `public`. A preview that is personal data still writes one,
+because each read of personal data is recorded. The person who saw only the
+previews is then not in the record of a public file.
+
+A service with a file field cannot have a query with the name `download` or
+`download-check`, because the audit gives these names to the reads of files.
 
 A photo of a telephone can hold the place where it was made. STEGO stores the
 bytes as they are and removes nothing.
+
+### Keep the versions of a file
+
+With `versions: keep`, a person can upload a changed file to the same row. The
+earlier files stay, with the numbers 1, 2, 3 and so on.
+
+The client must name the version that it replaces, so that two people who change
+one file cannot lose the work of one of them. It gives the `ETag` of the upload or
+of the download in `If-Match`. This is the `sha256` of the row, in quotation
+marks:
+
+```sh
+curl -X PUT --data-binary @plan-2.pdf -H 'Content-Type: application/pdf' \
+  -H "Authorization: Bearer $TOKEN" -H 'If-Match: "<sha256>"' \
+  https://shop.example.com/api/files/v1/documents/<id>/content
+```
+
+| Answer | Meaning |
+|---|---|
+| 201 | The file is the new version. The answer holds its number in `version` |
+| 200 | The last version has the same bytes already. No version is made |
+| 412 `file.version_changed` | Another version is there. Read the row again, and show the person what changed |
+| 428 `file.version_required` | The row has a file, and the request has no `If-Match` |
+
+The first upload of a row needs no `If-Match`.
+
+| Request | Answer |
+|---|---|
+| `GET <collection path>/<id>/<field>` | The last version |
+| `GET <collection path>/<id>/<field>/versions` | A page of the versions, the last one first, each with its number, size, type, hash and time. It takes `pageSize` and `cursor` |
+| `GET <collection path>/<id>/<field>/versions/<version>` | The bytes of one version |
+
+The permission of `read` decides each of these requests, as a download. A
+download of an old version has the name that the row has now.
+
+- **Who made a version:** the audit row of its upload tells it. The list does not.
+- **Space:** each version counts in the space of the tenant.
+- **Delete:** a delete of the row deletes each version. No request deletes one
+  version alone. To take the content of one version away, delete the row.
+- **A fill:** a command or a worker that gives the row another file adds a version
+  too. It holds the row with `lock: true`, so it needs no `If-Match`.
 
 ## Commands and workers
 
@@ -174,6 +235,11 @@ create with `Prefer: wait=5`.
 - **TypeScript:** `client.uploadDocumentsContent({id, file})` takes a `Blob`, and
   `client.downloadDocumentsContent({id})` gives a `Blob` and the name of the
   file. A command with files takes `files: {<name>: blob}` beside `body`.
+- **Versions in TypeScript:** give `ifMatch: <the etag of the upload or the download>` to the
+  upload. `client.listDocumentsContentVersions` and
+  `client.downloadDocumentsContentVersion` read the versions. The error has the
+  codes `file.version_changed` and `file.version_required` in `apiCode` with no
+  setting.
 - **Go:** `UploadDocumentsContentWithResponse` takes a `FileUpload` with a reader,
   its size and its type, and holds no more than a piece of it in memory.
   `DownloadDocumentsContentWithResponse` writes to a writer. `DownloadName` gives
@@ -199,13 +265,22 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 
 - **Places:** each upload and download takes one place of the pod, and a command
   takes one for each 4 MiB of its request. The service decides the permission
-  first, so a person with no permission takes no place. One tenant takes at most
-  three quarters of the places, 12 of 16. The last free place of the pod goes only
-  to a tenant with none, and the last one of a tenant only to a person with none.
-  A transfer with no place gets 503 `file.busy` with `Retry-After`. A service with
-  one tenant has the same three quarters: give `STEGO_FILES_TRANSFERS` a larger
-  number when it needs more. An account that may write can hold its places with a
-  slow connection, so limit the connections of one address before the service.
+  first, so a person with no permission takes no place.
+  - A tenant that is alone can take 14 of the 16 places. An eighth of the places
+    always stays free for a tenant that comes, because a slow transfer can last
+    minutes.
+  - While another tenant is active, a tenant takes at most three quarters, 12 of
+    16. A tenant is active while it has a transfer, and for 5 minutes after its
+    last one. No transfer that runs is ended.
+  - The last place of a tenant goes only to a person with none.
+  - A person with no transfer waits at most 5 seconds for a place. A person who
+    has one gets no more than what is free at that moment.
+  - In a service with `tenancy: {kind: single}`, the one tenant has all places, 16
+    of 16, and its persons share them in the same way.
+
+  A transfer with no place gets 503 `file.busy` with `Retry-After`. An account
+  that may write can hold its places with a slow connection, so limit the
+  connections of one address before the service.
 - **Memory:** one transfer takes at most 8 MiB, also for a file of 25 MiB. All
   places together take at most half of `GOMEMLIMIT`, or the pod does not start.
   The 16 transfers need a `GOMEMLIMIT` of 256 MiB. The generated Deployments set
@@ -250,6 +325,13 @@ Two things go later than the row:
   with the release before, and run the Job again. The contract step removes the
   uploads that did not end and the files of deleted rows, and gives their space
   back.
+- **Keep versions from now on:** add `versions: keep` to a field with files. The
+  files that are there are the version 1, and no schema change is needed. Do it in
+  a release after the one that brings the STEGO release with versions: a pod of an
+  older STEGO release that writes the row takes the number out of the answers until
+  the next upload.
+- **Keep no versions any more:** take `versions` away. The earlier versions stay
+  until their row is deleted, count in the space, and no request reads them.
 - **Rename, retype and seal:** a file field takes none of these schema changes. Each
   of them makes a new column, and the value of a file field only points to bytes that
   are sealed already. Add another field and drop the old one.

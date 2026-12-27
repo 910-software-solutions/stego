@@ -107,6 +107,20 @@ func TestTreeSpec(t *testing.T) {
 			t.Errorf("a tree whose schema proves no read of the rows below a row is %s, want no counts", got)
 		}
 	})
+	t.Run("ST-SUP-RP11-LC30-T03 The view of a tree names the columns of its files, and one with no file names none", func(t *testing.T) {
+		ctx := treeContext()
+		if got := spec(treeView(t, ctx, "Node")); strings.Contains(got, "Files:") {
+			t.Errorf("a tree with no file is %s", got)
+		}
+		for _, name := range []string{"content", "preview"} {
+			ctx.Entities[1].Fields = append(ctx.Entities[1].Fields, types.Field{Name: name, Type: types.FieldTypeFile, Sensitivity: "pii"})
+		}
+		source := treeView(t, ctx, "Node")
+		if got := spec(source); !strings.Contains(got, `Files: []string{"content", "preview"},`) {
+			t.Errorf("a tree with two files is %s", got)
+		}
+		buildView(t, source)
+	})
 	t.Run("ST-SUP-RP11-LC26-T17 A tree counts by the column of a renamed and of a retyped field", func(t *testing.T) {
 		for _, c := range []struct {
 			change         types.SchemaChange

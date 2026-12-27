@@ -103,6 +103,8 @@ func TestFileFields(t *testing.T) {
 			"a name from an int":          {"entities[0].fields[2].name_from", []string{"name_from: name", "name_from: count"}},
 			"a name from nowhere":         {"entities[0].fields[2].name_from", []string{"name_from: name", "name_from: title"}},
 			"a name from a secret":        {"entities[0].fields[2].name_from", []string{"format: file_name", "sensitivity: secret"}},
+			"one version of three":        {"entities[0].fields[2].versions", []string{"name_from: name", "versions: 3"}},
+			"versions of a string":        {"entities[0].fields[0].versions", []string{"format: file_name", "versions: keep"}},
 			"a unique file":               {"entities[0].fields[2].unique", []string{"name_from: name", "unique: true"}},
 			"a file with a composite key": {"entities[0].fields[2].unique_composite", []string{"name_from: name", "unique_composite: [name]"}},
 			"a file in a composite key":   {"entities[0].fields[2]", []string{"type: int32", "type: int32, unique_composite: [content]"}},
@@ -120,6 +122,9 @@ func TestFileFields(t *testing.T) {
 			"a seal":                      {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: seal, entity: Photo, field: content}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
 			"a limit of a string":         {"entities[0].fields[0].max_bytes", []string{"format: file_name", "max_bytes: 5"}},
 			"media types of a string":     {"entities[0].fields[0].media_types", []string{"format: file_name", "media_types: any"}},
+			"a preview that is a string":  {"entities[0].fields[0].counts_as_view", []string{"format: file_name", "counts_as_view: false"}},
+			"a query named download":      {"queries[0].name", []string{"commands:\n", "queries:\n  - {name: download, reads: [Photo], fill: x}\ncommands:\n"}},
+			"a query named as a check":    {"queries[0].name", []string{"commands:\n", "queries:\n  - {name: download-check, reads: [Photo], fill: x}\ncommands:\n"}},
 			"a format that is not known":  {"entities[0].fields[0].format", []string{"format: file_name", "format: email"}},
 			"a format of an int":          {"entities[0].fields[1].format", []string{"type: int32", "type: int32, format: file_name"}},
 			"no space of a tenant":        {"files.tenant_bytes", []string{"2GiB", "0"}},
@@ -146,6 +151,30 @@ func TestFileFields(t *testing.T) {
 		faults := Validate(photoWith(t, "operations: [read]", "operations: [read, upload]")).All()
 		if !slices.ContainsFunc(faults, func(f ValidationError) bool { return f.Path == "collections.photos.operations[1]" }) {
 			t.Errorf("a collection with the operation upload is not refused: %v", faults)
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A file field that keeps its versions is accepted", func(t *testing.T) {
+		service := photoWith(t, "name_from: name", "name_from: name, versions: keep")
+		if faults := fileFaults(service); len(faults) != 0 || !service.Entities[0].Fields[2].KeepsVersions() || photoWith(t).Entities[0].Fields[2].KeepsVersions() {
+			t.Errorf("a field that keeps its versions gives %v", faults)
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A file field counts as a view until it states counts_as_view: false, and a service with no file field may name a query download", func(t *testing.T) {
+		if f := photoWith(t).Entities[0].Fields[2]; f.Preview() {
+			t.Error("a field that states nothing is a preview")
+		}
+		for value, preview := range map[string]bool{"false": true, "true": false} {
+			service := photoWith(t, "name_from: name", "counts_as_view: "+value)
+			if faults := fileFaults(service); len(faults) != 0 || service.Entities[0].Fields[2].Preview() != preview {
+				t.Errorf("counts_as_view: %s gives %v and the faults %v", value, service.Entities[0].Fields[2].Preview(), faults)
+			}
+		}
+		service := photoWith(t, field, "- { name: x, type: string }", "    files: {members: [photos.file], max_count: 200, max_bytes: 8MiB}\n", "", "files: {tenant_bytes: 2GiB}\n", "",
+			"commands:\n", "queries:\n  - {name: download, reads: [Photo], fill: x}\ncommands:\n")
+		if faults := fileFaults(service); len(faults) != 0 {
+			t.Errorf("a query named download of a service with no file is refused: %v", faults)
 		}
 	})
 

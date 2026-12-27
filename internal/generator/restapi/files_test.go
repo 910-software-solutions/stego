@@ -92,6 +92,59 @@ func TestFileDocument(t *testing.T) {
 			t.Errorf("an upload of any type states %v", content)
 		}
 	})
+	t.Run("ST-SUP-RC20-OC74-T13 The OpenAPI document states the routes of the versions, the header that names one and its two refusals, and a field that keeps none adds no word of them", func(t *testing.T) {
+		kept := photo
+		kept.Versions = types.VersionsKeep
+		files, document := fileDocument(t, kept)
+		const base = "/api/todo/v1/todos/{id}/photo"
+		list, one, put := document.Paths.Value(base+"/versions"), document.Paths.Value(base+"/versions/{version}"), document.Paths.Value(base).Put
+		if list == nil || one == nil || len(list.Operations()) != 1 || len(one.Operations()) != 1 || list.Get == nil || one.Get == nil {
+			t.Fatalf("the paths of the versions are %+v and %+v", list, one)
+		}
+		if list.Get.OperationID != "listTodosPhotoVersions" || one.Get.OperationID != "downloadTodosPhotoVersion" {
+			t.Errorf("the operations are %s and %s", list.Get.OperationID, one.Get.OperationID)
+		}
+		if h := put.Parameters.GetByInAndName("header", "If-Match"); h == nil || h.Required {
+			t.Errorf("the upload states the header %+v, want an optional If-Match", h)
+		}
+		for status, op := range map[int]*openapi3.Operation{412: put, 428: put, 304: one.Get, 404: one.Get, 503: one.Get, 400: list.Get} {
+			if op.Responses.Status(status) == nil {
+				t.Errorf("%s states no answer %d", op.OperationID, status)
+			}
+		}
+		row := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		if row.Properties["photo"].Value.Properties["version"] == nil {
+			t.Error("the row does not show the number of its version")
+		}
+		handler := strings.Join(strings.Fields(files["internal/api/todos_handler.go"]), " ")
+		if n := strings.Count(handler, "query.ServeVersions("); n != 1 {
+			t.Errorf("the handler serves %d lists of versions", n)
+		}
+		files, document = fileDocument(t, photo)
+		if h := document.Paths.Value(base).Put.Parameters.GetByInAndName("header", "If-Match"); h != nil {
+			t.Errorf("an upload to a field that keeps no versions takes %+v", h)
+		}
+		for path, text := range files {
+			for _, word := range []string{"/versions", "ServeVersions", "KeptFile", "file.version_", "IntoKept"} {
+				if strings.Contains(text, word) {
+					t.Errorf("%s holds %q for a field that keeps no versions", path, word)
+				}
+			}
+		}
+	})
+	t.Run("ST-SUP-RC20-OC64-T14 The download of a field with counts_as_view: false is the one of a preview, and no other one is", func(t *testing.T) {
+		no, yes := false, true
+		for _, counts := range []*bool{nil, &yes, &no} {
+			field := photo
+			field.CountsAsView = counts
+			ctx := todoIdempotencyContext()
+			ctx.Entities[0].Fields = append(slices.Clone(ctx.Entities[0].Fields), field)
+			ctx.Entities[0].Permissions = map[types.Operation]string{types.OpUpload: "attach"}
+			if got := strings.Contains(handlerSource(t, ctx), "Preview: true,"); got != (counts == &no) {
+				t.Errorf("counts_as_view %v makes a preview: %v", counts, got)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC20-OC63-T17 The handler decides an upload on the permission upload and a download on the permission read, and a personal file or a personal name makes the download personal", func(t *testing.T) {
 		public := photo
 		public.Sensitivity = "public"

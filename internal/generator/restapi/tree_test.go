@@ -342,6 +342,58 @@ func TestTreeHandlers(t *testing.T) {
 	})
 }
 
+// treeFileContext is treeContext whose Node has the file field content.
+func treeFileContext() gen.Context {
+	ctx := treeContext(false)
+	node := &ctx.Entities[1]
+	node.Fields = append(slices.Clone(node.Fields), types.Field{Name: "content", Type: types.FieldTypeFile, MediaTypes: types.MediaTypes{types.MediaTypeAny}, Sensitivity: "pii"})
+	node.Permissions[types.OpUpload] = "edit"
+	return ctx
+}
+
+func TestTreeFileRoutes(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC68-T28 The levels of a tree with a file take the order by its size and its type, the counts and the size state bytes, and a tree with no file has no word of them", func(t *testing.T) {
+		files, plain := crudFiles(t, treeFileContext()), crudFiles(t, treeContext(false))
+		for _, method := range []string{"Children", "Shared"} {
+			body := handlerMethod(t, files, "space-nodes", method)
+			start := strings.Index(body, "listOrder(")
+			if start < 0 {
+				t.Fatalf("%s reads no order:\n%s", method, body)
+			}
+			order, _, _ := strings.Cut(body[start:], "})")
+			if !strings.Contains(order, `"content.bytes": true`) || !strings.Contains(order, `"content.media_type": true`) || strings.Contains(order, `"content": true`) {
+				t.Errorf("%s orders by other parts of the file than the size and the type: %s", method, order)
+			}
+			if rest := strings.Replace(body, order, "", 1); strings.Contains(rest, "content.bytes") || !strings.Contains(rest, "fileOrder(order)") {
+				t.Errorf("%s takes a part of a file outside of the order, or does not read the order by one:\n%s", method, body)
+			}
+		}
+		if list := handlerMethod(t, files, "space-nodes", "List"); strings.Contains(list, "content.bytes") || strings.Contains(list, "fileOrder") {
+			t.Errorf("the flat list takes the order by a file:\n%s", list)
+		}
+		document := treeDocumentOf(t, treeFileContext())
+		const bytes = `"bytes":{"description":`
+		if item := document.treeItem(t, "SpaceNodes"); !strings.Contains(item, bytes) {
+			t.Errorf("the count of an item states no bytes: %s", item)
+		}
+		if answer := document.Paths["/api/v1/spaces/{space_id}/nodes/{id}/size"]["get"].answer(t); !strings.Contains(answer, bytes) || !strings.Contains(answer, `"required":["bytes","count","more"]`) {
+			t.Errorf("the size states no bytes: %s", answer)
+		}
+		for _, p := range document.Paths["/api/v1/spaces/{space_id}/nodes/children"]["get"].Parameters {
+			if p.Name == "orderBy" && !strings.Contains(p.Description, "content.bytes") {
+				t.Errorf("orderBy says %q", p.Description)
+			}
+		}
+		for path, text := range plain {
+			for _, word := range []string{"fileOrder", "media_type", "FileBytes", bytes} {
+				if strings.Contains(string(text), word) {
+					t.Errorf("%s holds %q for a tree with no file", path, word)
+				}
+			}
+		}
+	})
+}
+
 func TestTreeOpenAPI(t *testing.T) {
 	const (
 		envelope = `{"allOf":[{"$ref":"#/components/schemas/Node"},{"properties":{"href":{"type":"string"},"id":{"type":"string"},"kind":{"type":"string"}},"type":"object"}`
@@ -375,15 +427,15 @@ func TestTreeOpenAPI(t *testing.T) {
 			}
 			ref := `{"$ref":"#/components/schemas/` + c.name + `TreeItem"}`
 			for path, want := range map[string]struct{ id, parameters, answer, statuses string }{
-				"/children":      {"listTop", c.parent + list, page(ref, next), "200 400 404 503"},
-				"/{id}/children": {"listChildren", c.parent + "path id, " + list, page(ref, next), "200 400 404 503"},
-				"/{id}/path":     {"readPath", c.parent + "path id", page(envelope+"]}", ""), "200 400 404 503"},
+				"/children":      {"listTop", c.parent + list, page(ref, next), "200 400 404 429 503"},
+				"/{id}/children": {"listChildren", c.parent + "path id, " + list, page(ref, next), "200 400 404 429 503"},
+				"/{id}/path":     {"readPath", c.parent + "path id", page(envelope+"]}", ""), "200 400 404 429 503"},
 				"/{id}/size": {"readSize", c.parent + "path id", `{"description":"At most 500 rows are counted; more tells that there are more","properties":{"count":{"type":"integer"},"more":{"type":"boolean"}},"required":["count","more"],"type":"object"}`,
-					"200 400 404 503"},
-				"/shared": {"listShared", c.parent + list, page(ref, next), "200 400 422 503"},
+					"200 400 404 429 503"},
+				"/shared": {"listShared", c.parent + list, page(ref, next), "200 400 422 429 503"},
 			} {
 				if path == "/children" && c.parent == "" {
-					want.statuses = "200 400 503" // The top level of a collection with no scope names no row that could be missing.
+					want.statuses = "200 400 429 503" // The top level of a collection with no scope names no row that could be missing.
 				}
 				operations := document.Paths[c.base+path]
 				got, only := operations["get"], len(operations) == 1

@@ -132,7 +132,7 @@ func Initialize(opts InitOptions) (result *InitResult, err error) {
 	} else if err != nil {
 		return nil, err
 	}
-	document, err := declaration.Scaffold(name, opts.Archetype, arch.Language, exampleDeclaration, module, registry.ExampleService, registry.ExampleModule)
+	document, err := declaration.Scaffold(name, opts.Archetype, arch.Language, exampleDeclaration, module, registry.ExampleService, registry.ExampleModule, countsRequests(arch.Components))
 	if err != nil {
 		return nil, err
 	}

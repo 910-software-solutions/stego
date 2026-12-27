@@ -44,6 +44,7 @@ type cabinet struct {
 	cmd     *Command[testProbe]
 }
 
+// newCabinet makes the cabinet; its papers keep the versions of their files.
 func newCabinet(t *testing.T) *cabinet {
 	t.Helper()
 	c := &cabinet{}
@@ -55,7 +56,7 @@ func newCabinet(t *testing.T) *cabinet {
 				var v paper
 				var m Meta
 				var parent sql.NullString
-				err := s.Scan(&v.ID, &v.OrderID, &parent, &v.By, files.Into(&v.Content), &m.Version, &m.Token)
+				err := s.Scan(&v.ID, &v.OrderID, &parent, &v.By, files.IntoKept(&v.Content), &m.Version, &m.Token)
 				v.ParentID, m.ID = parent.String, v.ID
 				return v, m, err
 			},
@@ -66,7 +67,7 @@ func newCabinet(t *testing.T) *cabinet {
 				return map[string]any{"id": v.ID, "order_id": v.OrderID, "parent_id": v.ParentID, "made_by": v.By, "content": v.Content.Audited()}
 			})
 		s.Fields = audit.Fields{"content": audit.PII}
-		s.Files = []FileField[paper]{{EntityID: "Paper", ID: "content", Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100,
+		s.Files = []FileField[paper]{{EntityID: "Paper", ID: "content", Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Keep: true,
 			Get: func(v paper) files.File { return v.Content }, Set: func(v *paper, f files.File) { v.Content = f }}}
 		s.Parent = []Reference[paper]{
 			{Entity: "Order", ResourceType: "order", ID: func(v paper) string { return v.OrderID }, Permission: "add", Relation: "order", Field: "order_id", Required: true},
@@ -158,32 +159,61 @@ func (c *cabinet) rows() string {
 func (c *cabinet) finish() {
 	c.t.Helper()
 	for range 20 {
-		var d outbox.Delivery
-		var payload []byte
-		err := c.admin.QueryRowContext(c.ctx, `SELECT id, destination, resource_key, kind, payload, principal, origin FROM stego_outbox.messages
- WHERE destination = $1 AND state = 'pending' ORDER BY sequence LIMIT 1`, TreeRemovalDestination).
-			Scan(&d.ID, &d.Destination, &d.ResourceKey, &d.Kind, &payload, &d.Principal, &d.Origin)
-		if errors.Is(err, sql.ErrNoRows) {
+		if waits, err := c.step(true); err != nil {
+			c.t.Fatal(err)
+		} else if !waits {
 			return
 		}
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		d.Payload, d.Tenant = payload, mustTenant(c.t, "t1")
-		tx, err := tenant.Begin(c.ctx, c.workerDB, d.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		if err := RemoveBelow(c.ctx, c.rt, map[string]TreeEntity{"Paper": c.papers}, tx, d); err != nil {
-			_ = tx.Rollback()
-			c.t.Fatal(err)
-		}
-		if err := tenant.Commit(c.ctx, tx, d.Tenant); err != nil {
-			c.t.Fatal(err)
-		}
-		c.exec(fmt.Sprintf(`UPDATE stego_outbox.messages SET state = 'done', done_at = now() WHERE id = '%s'`, d.ID))
 	}
 	c.t.Fatal("the removal does not end")
+}
+
+// step runs one step of the worker, and tells whether a removal waited. commit is false for a worker that stops before
+// its commit. An error leaves the message as it is.
+func (c *cabinet) step(commit bool) (bool, error) {
+	c.t.Helper()
+	var d outbox.Delivery
+	var payload []byte
+	err := c.admin.QueryRowContext(c.ctx, `SELECT id, destination, resource_key, kind, payload, principal, origin FROM stego_outbox.messages
+ WHERE destination = $1 AND state = 'pending' ORDER BY sequence LIMIT 1`, TreeRemovalDestination).
+		Scan(&d.ID, &d.Destination, &d.ResourceKey, &d.Kind, &payload, &d.Principal, &d.Origin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	d.Payload, d.Tenant = payload, mustTenant(c.t, "t1")
+	tx, err := tenant.Begin(c.ctx, c.workerDB, d.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := RemoveBelow(c.ctx, c.rt, map[string]TreeEntity{"Paper": c.papers}, tx, d); err != nil || !commit {
+		return true, err
+	}
+	if err := tenant.Commit(c.ctx, tx, d.Tenant); err != nil {
+		c.t.Fatal(err)
+	}
+	c.exec(fmt.Sprintf(`UPDATE stego_outbox.messages SET state = 'done', done_at = now() WHERE id = '%s'`, d.ID))
+	return true, nil
+}
+
+// revise gives the paper id a new file with the mark, the next version of its file.
+func (c *cabinet) revise(id, mark string) error {
+	_, err := c.write("", func(ctx context.Context, h *Handle[testProbe], r *Repository[paper], _ Loaded[order]) error {
+		from, err := r.GetForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		v := from.Value()
+		if v.Content, err = h.NewFile("image/png", pictureOf(50, mark)); err != nil {
+			return err
+		}
+		_, err = r.Update(ctx, from, v)
+		return err
+	})
+	return err
 }
 
 func (c *cabinet) removeOne(id string) error {
@@ -285,6 +315,85 @@ func TestTreeWithFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC67-T17 A file that a paper gets while the paper above it is deleted goes with the removal, and a step that meets the write runs again", func(t *testing.T) {
+		c := newCabinet(t)
+		c.addAll([]string{"a", "keep"}, []string{"b<a"})
+		// The delete commits while the write of b holds its row and has decided its place.
+		met := 0
+		c.rt.step = func(name string, _ *sql.Tx) {
+			if name != "store files" || met > 0 {
+				return
+			}
+			met++
+			if err := c.removeOne("a"); err != nil {
+				t.Errorf("the delete of a during the write of b gave %v", err)
+			}
+			if waits, err := c.step(true); !waits || !outbox.IsConflict(err) {
+				t.Errorf("a step of the worker during the write of b gave %v, %v; want a conflict", waits, err)
+			}
+			if got := c.rows(); got != "a! b keep" {
+				t.Errorf("after the step the papers are %q", got)
+			}
+		}
+		if err := c.revise("b", "second"); err != nil || met != 1 {
+			t.Fatalf("the write of b gave %v after %d deletes", err, met)
+		}
+		if got := c.stored(); got != [3]int{3, 3, 150} {
+			t.Errorf("after the write the store holds %v, want keep and two versions of b", got)
+		}
+		if err := c.revise("b", "third"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a write of b after the delete gave %v", err)
+		}
+		c.finish()
+		if got := c.rows(); got != "keep" || c.stored() != [3]int{1, 1, 50} {
+			t.Errorf("after the removal the papers are %q and the store holds %v", got, c.stored())
+		}
+	})
+	t.Run("ST-SUP-RP10-LC67-T18 A worker that stops before the commit of a step leaves the rows and the files as they were, and the next one ends the removal with each version", func(t *testing.T) {
+		c := newCabinet(t)
+		c.addAll([]string{"a", "keep"}, []string{"b<a"})
+		var leaves []string
+		for i := range treeStepRows + 30 {
+			leaves = append(leaves, fmt.Sprintf("c%03d<b", i))
+		}
+		c.addAll(leaves)
+		for _, id := range []string{"b", "c000", "c229"} {
+			if err := c.revise(id, "second"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.removeOne("a"); err != nil {
+			t.Fatal(err)
+		}
+		audits := func() int {
+			return c.count(`SELECT count(*) FROM audit_event WHERE action = 'delete' OR operation = 'file-papers' AND after IS NULL`)
+		}
+		for step := 1; ; step++ {
+			rows, stored, written := c.rows(), c.stored(), audits()
+			waits, err := c.step(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.rows(); got != rows || c.stored() != stored || audits() != written {
+				t.Fatalf("a step that did not commit left %d bytes of papers and %v in the store, want %d and %v", len(got), c.stored(), len(rows), stored)
+			}
+			if !waits {
+				if step != 3 {
+					t.Errorf("the removal took %d steps, want 2", step-1)
+				}
+				break
+			}
+			if _, err := c.step(true); err != nil {
+				t.Fatal(err)
+			}
+			if left := len(strings.Fields(c.rows())); step == 1 && left != 3+30 {
+				t.Errorf("after the first step %d papers are left, want a, b, keep and 30", left)
+			}
+		}
+		if got := c.rows(); got != "keep" || c.stored() != [3]int{1, 1, 50} {
+			t.Errorf("after the removal the papers are %q and the store holds %v", got, c.stored())
+		}
+	})
 	t.Run("ST-SUP-RP10-LC67-T16 A removal takes the files of the rows below with their bytes, closes their stored answers and empties their private messages", func(t *testing.T) {
 		c := newCabinet(t)
 		c.addAll([]string{"a", "keep"})

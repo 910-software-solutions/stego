@@ -432,7 +432,12 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 			if err != nil {
 				return err
 			}
+			if wiring.OperationPatterns == nil {
+				wiring.OperationPatterns = map[string][]string{}
+			}
+			name := c.decl.Name + "." + string(op)
 			for _, route := range routes {
+				wiring.OperationPatterns[name] = append(wiring.OperationPatterns[name], route.pattern())
 				wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 			}
 		}

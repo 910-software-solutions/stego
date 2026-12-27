@@ -668,8 +668,10 @@ type core struct {
 	authz     *authz.Handle
 	audit     *auditor
 	requestID string
-	// givesFile is true for the call of a download route of a file field that is pii.
-	givesFile bool
+	// download is the entity whose file a download route gives, or nil for each other call, and personalFile tells that
+	// the file is personal data.
+	download     *entity
+	personalFile bool
 	// overBound is the counter of lists over MaxSearchKeys of the runtime, or nil.
 	overBound metric.Int64Counter
 }

@@ -436,6 +436,7 @@ WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_i
 // Reader reads the pieces of one ready file. It holds the key of the file and no connection.
 type Reader struct {
 	file File
+	of   Owner
 	key  *fileKey
 	size int
 	from *Store
@@ -447,8 +448,8 @@ func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, er
 	r := &Reader{file: File{id: id, state: Ready}}
 	var stored []byte
 	var where string
-	err := tx.QueryRowContext(ctx, `SELECT store, bytes, media_type, sha256, file_key, piece_bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, tenant, id).
-		Scan(&where, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &r.size)
+	err := tx.QueryRowContext(ctx, `SELECT store, bytes, media_type, sha256, file_key, piece_bytes, entity_id, row_id, field_id, version FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, tenant, id).
+		Scan(&where, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &r.size, &r.of.EntityID, &r.of.Row, &r.of.FieldID, &r.of.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -468,6 +469,9 @@ func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, er
 
 // File gives the file that the reader reads.
 func (r *Reader) File() File { return r.file }
+
+// Of gives the row, the field and the version that the record of the file names.
+func (r *Reader) Of() Owner { return r.of }
 
 // Close ends the reading. The caller defers it from Open on, so that a store that holds a connection for a reader gets
 // it back on each way out. The store in the database holds nothing open.

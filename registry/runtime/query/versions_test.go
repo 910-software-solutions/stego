@@ -58,8 +58,11 @@ func TestFileVersions(t *testing.T) {
 		if _, body, err := d.ask(t, http.MethodGet, "t1", "p1", "content"); err != nil || string(body) != string(jpeg("version 3")) {
 			t.Errorf("the route of the file gave %q, %v", body, err)
 		}
-		if n := d.reads(t, "download-content-version"); n != 3 {
-			t.Errorf("%d read audit rows of 3 downloads of a version", n)
+		if n := d.reads(t, OperationDownload); n != 4 {
+			t.Errorf("%d read audit rows of 4 downloads", n)
+		}
+		if n := d.count(t, `SELECT count(DISTINCT after::text::jsonb->>'version') FROM audit_event WHERE operation = 'download'`); n != 3 {
+			t.Errorf("the audit rows name %d versions of 3", n)
 		}
 		tag := `"` + stored[0].SHA256() + `"`
 		if response, _, err := d.ask(t, http.MethodGet, "t1", "p1", "open/versions/1", "If-None-Match", tag); err != nil || response.StatusCode != http.StatusNotModified {

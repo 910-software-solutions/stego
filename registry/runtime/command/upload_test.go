@@ -52,15 +52,11 @@ func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[pic
 	for i := 1; i < 10; i++ {
 		u.exec(fmt.Sprintf(`INSERT INTO pictures (tenant_id, id, order_id) VALUES ('t1', 'p%d', 'o1')`, i))
 	}
-	reruns := 0
-	if u.pictures.spec.Files[0].Keep {
-		reruns = UploadReruns
-	}
 	marks := ""
 	if m := u.pictures.spec.Marks; m != nil {
 		marks = m.Of
 	}
-	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: reruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
+	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: UploadReruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
 		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }, Marks: marks}})
 	if err != nil {
 		t.Fatal(err)
@@ -348,7 +344,7 @@ func TestUpload(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC63-T11 Of 20 uploads at one time one makes the file, the same bytes give 200, other bytes 409, and nothing else is left", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(28, 20); err != nil {
+			if c.Transfers, err = files.NewTransfers(28, 20, false); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -374,10 +370,36 @@ func TestUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC63-T19 Uploads to the two file fields of one row at one time both make their file, and none is stopped by the other", func(t *testing.T) {
+		u := newUploads(t, func(c *Config) {
+			var err error
+			if c.Transfers, err = files.NewTransfers(28, 20, false); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var wg sync.WaitGroup
+		for i := 1; i < 10; i++ {
+			for _, field := range []string{"content", "extra"} {
+				wg.Go(func() {
+					if a := u.put(fmt.Sprintf("p%d", i), field, "image/png", pictureOf(50, field), nil); a.status != http.StatusCreated {
+						t.Errorf("the upload to %s of p%d gave %d, %v", field, i, a.status, a.code())
+					}
+				})
+			}
+		}
+		wg.Wait()
+		if stored := u.stored(); stored != [3]int{18, 18, 18 * 50} {
+			t.Errorf("the store holds %v", stored)
+		}
+		if n := len(u.rt.uploads.rows); n != 0 {
+			t.Errorf("%d rows have a turn after the uploads", n)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T08 A pod with no free place answers 503 with Retry-After, and a tenant with no space 413 with the used bytes and the limit", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(2, 1); err != nil {
+			if c.Transfers, err = files.NewTransfers(2, 1, false); err != nil {
 				t.Fatal(err)
 			}
 			c.FileSpace = int64(len(large)) + 50
@@ -525,13 +547,14 @@ func TestFairPlaces(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T13 Persons of one tenant whose uploads are slow leave a place for another person of the tenant and for another tenant", func(t *testing.T) {
 		u := start(t)
 		var held []net.Conn
-		for i := range 3 {
+		for i := range 4 {
 			u.token = u.as("t1", fmt.Sprintf("slow-%d", i))
 			for range files.DefaultTransfersEach {
 				held = append(held, u.open("p1", "extra", len(large)))
 			}
 		}
-		// Eleven of the twelve hold a place and wait for their first byte; the last place of the tenant stays free.
+		// The tenant is alone, so it may take 14 of the 16 places. 13 uploads hold one and wait for their first byte; the last
+		// one of the tenant stays free, because each of the four persons holds a place.
 		var busy atomic.Int32
 		var wg sync.WaitGroup
 		for _, conn := range held {
@@ -546,12 +569,14 @@ func TestFairPlaces(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if n := busy.Load(); n != 1 {
-			t.Errorf("%d of 12 slow uploads found no place, want 1", n)
+		if n := busy.Load(); n != 3 {
+			t.Errorf("%d of 16 slow uploads found no place, want 3", n)
 		}
-		for tenant, row := range map[string]string{"t1": "p1", "t2": "q1"} {
+		// In this order: once the other tenant is active, the first one holds more than its part and gets no place more.
+		for _, c := range [][2]string{{"t1", "p1"}, {"t2", "q1"}} {
+			tenant := c[0]
 			u.token = u.as(tenant, "quick")
-			if a := u.put(row, "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
+			if a := u.put(c[1], "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
 				t.Errorf("another person of %s got %d %v", tenant, a.status, a.body)
 			}
 		}
