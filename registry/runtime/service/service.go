@@ -235,7 +235,7 @@ func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
 // New wires the runtimes of one service from its settings and its declared parts (ST-SUP-RP14-LC02): it opens the
 // main pool of the runtime role through pgconn.Open with the adapter's connection configuration, reports the
 // process under its release (Parts.Release) until Close, refuses a database whose migration ledger does not hold
-// that release (ST-SUP-RP14-LC07), alerts a database that does not hold the schema manifest (ST-SUP-RP14-LC06),
+// that release (ST-SUP-RP14-LC07) or that holds the persons of another issuer (ST-SUP-RP14-LC17), alerts a database that does not hold the schema manifest (ST-SUP-RP14-LC06),
 // opens the audit pool and the small pool of the charges of counted checks,
 // connects to SpiceDB with the preshared key and checks that it answers, starts the telemetry and the probes, and
 // gives the verifier, the authorization runtime, the audit writer, the outbox queue and the command and query
@@ -296,6 +296,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		}
 		stages.end(ctx, stage)
 	}
+	// A database whose persons have the IDs of another issuer refuses the start until the deployment states what the
+	// change means (ST-SUP-RP14-LC17). The check runs before the release report too.
+	stage = stages.begin(StagePersonIssuer)
+	if err := holdPersonIssuer(ctx, svc.pool, s, p, svc.person); err != nil {
+		return nil, err
+	}
+	stages.end(ctx, stage)
 	// The process reports its release before the schema check, so a contract step sees it even while the check
 	// alerts (decision on finding F8, owner, 2026-11-13).
 	if p.Release != "" {
@@ -529,6 +536,38 @@ WHERE n.nspname = 'stego_schema' AND c.relname = 'migrations' AND c.relkind = 'r
 		LedgerTable, state, service)
 	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", release, "ledger", LedgerTable, "stage", "service.start.migration")
 	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: cause}
+}
+
+// tenantSchema is the schema of the tenant list of the parts, where the migration job makes the tables of the tenant
+// runtime.
+func (p Parts) tenantSchema() string {
+	if p.Workers.TenantSchema == "" {
+		return "public"
+	}
+	return p.Workers.TenantSchema
+}
+
+// holdPersonIssuer gives the person issuer of the start to the row of the database and refuses the start when the row
+// holds another one (ST-SUP-RP14-LC17). The refusal is of the setting of the issuer, whose stage and remedy name the two
+// ways out and no value. A database without the row's table has not had the migration job of this release, so the
+// process stops as with a pending migration (ST-SUP-RP14-LC07).
+func holdPersonIssuer(ctx context.Context, db *sql.DB, s Settings, p Parts, person string) error {
+	err := tenant.HoldPersonIssuer(ctx, db, p.tenantSchema(), person, s.Replaces)
+	switch {
+	case errors.Is(err, tenant.ErrPersonIssuer):
+		return ofComponent(settingError(IssuerSetting, "names another issuer than the one in the IDs of the persons of the database: "+
+			"when it names the same persons, state the issuer before as "+KnownAsSetting+" and this one as "+KnownAsForSetting+
+			", or as known_as and known_as_for in the declaration when it states the issuer; when its persons are new and the persons before lose their access, "+
+			"set "+ReplacesSetting+" to the issuer before, which the table "+tenant.PersonIssuerTable+" holds"), Auth{Component: s.AuthComponent})
+	case errors.Is(err, tenant.ErrNoPersonIssuer):
+		text := fmt.Sprintf("the database has no table %s, which the migration Job of this release makes. Run the migration Job of this release and wait until it completes; "+
+			"this process stops, and it starts again until then", tenant.PersonIssuerTable)
+		slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", p.Release, "ledger", LedgerTable, "stage", "service.start.migration")
+		return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
+	case err != nil:
+		return fmt.Errorf("service: %w", err)
+	}
+	return nil
 }
 
 // ErrMigrationChanged is the refusal of a start on a database whose migration ledger holds another body of a
@@ -872,7 +911,7 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
-	want := manifest.Join(p.Schema, record, queue, revocations, keys, identityManifest(p, runtimeRole))
+	want := manifest.Join(p.Schema, record, queue, revocations, keys, identityManifest(p, runtimeRole), personIssuerManifest(p, runtimeRole))
 	want.Owner = p.OwnerRole
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err
@@ -1263,12 +1302,8 @@ const chargeConnections = 4
 // identityManifest is the manifest of the table of the release identity row in the schema of the tenant list: one
 // row, read by the runtime role only (ST-SUP-RP14-LC06).
 func identityManifest(p Parts, runtimeRole string) manifest.Manifest {
-	schema := p.Workers.TenantSchema
-	if schema == "" {
-		schema = "public"
-	}
 	return manifest.Manifest{Tables: []manifest.Table{{
-		Schema: schema, Name: tenant.IdentityTable,
+		Schema: p.tenantSchema(), Name: tenant.IdentityTable,
 		Columns: []manifest.Column{
 			{Name: "only_row", Type: "boolean", NotNull: true, Default: "true"},
 			{Name: "release", Type: "text", NotNull: true},
@@ -1280,6 +1315,27 @@ func identityManifest(p Parts, runtimeRole string) manifest.Manifest {
 			{Name: tenant.IdentityTable + "_only_row_check", Kind: manifest.KindCheck, Definition: "CHECK (only_row)"},
 		},
 		Indexes:     []manifest.Index{{Name: tenant.IdentityTable + "_pkey", Columns: []string{"only_row"}}},
+		CheckGrants: true,
+		Grants:      []manifest.Grant{{Role: runtimeRole, Privileges: []string{"SELECT"}}},
+	}}}
+}
+
+// personIssuerManifest is the manifest of the table of the person issuer row in the schema of the tenant list: at most
+// one row, which the runtime role reads and writes only through the function of the tenant runtime (ST-SUP-RP14-LC17).
+func personIssuerManifest(p Parts, runtimeRole string) manifest.Manifest {
+	return manifest.Manifest{Tables: []manifest.Table{{
+		Schema: p.tenantSchema(), Name: tenant.PersonIssuerTable,
+		Columns: []manifest.Column{
+			{Name: "only_row", Type: "boolean", NotNull: true, Default: "true"},
+			{Name: "issuer", Type: "text", NotNull: true},
+			{Name: "written_at", Type: "timestamp with time zone", NotNull: true, Default: "now()"},
+		},
+		Constraints: []manifest.Constraint{
+			{Name: tenant.PersonIssuerTable + "_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (only_row)"},
+			{Name: tenant.PersonIssuerTable + "_only_row_check", Kind: manifest.KindCheck, Definition: "CHECK (only_row)"},
+			{Name: tenant.PersonIssuerTable + "_issuer_check", Kind: manifest.KindCheck, Definition: "CHECK ((issuer <> ''::text))"},
+		},
+		Indexes:     []manifest.Index{{Name: tenant.PersonIssuerTable + "_pkey", Columns: []string{"only_row"}}},
 		CheckGrants: true,
 		Grants:      []manifest.Grant{{Role: runtimeRole, Privileges: []string{"SELECT"}}},
 	}}}

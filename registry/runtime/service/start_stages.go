@@ -24,6 +24,7 @@ const (
 const (
 	StageMainPool        = "runtime.database.main"
 	StageMigrationLedger = "runtime.migration_ledger"
+	StagePersonIssuer    = "runtime.person_issuer"
 	StageReleaseReport   = "runtime.release_report"
 	StageSchemaManifest  = "runtime.schema_manifest"
 	StageAuditPool       = "runtime.database.audit"

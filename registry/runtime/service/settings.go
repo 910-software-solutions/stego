@@ -36,6 +36,9 @@ const (
 	// KnownAsForSetting the present issuer, which the statement is made for: both or none (ST-SUP-RP13-LC25).
 	KnownAsSetting    = "STEGO_AUTHN_KNOWN_AS"
 	KnownAsForSetting = "STEGO_AUTHN_KNOWN_AS_FOR"
+	// ReplacesSetting is the person issuer that the database holds, which the person issuer of this release replaces
+	// for new persons: the persons before lose their access (ST-SUP-RP14-LC17). It is optional.
+	ReplacesSetting = "STEGO_AUTHN_REPLACES"
 	// KeysURLSetting and KeysFileSetting name the key document of the issuer: one of the two, and neither when the
 	// declaration states discovery or a public key file.
 	KeysURLSetting  = "STEGO_AUTHN_KEYS_URL"
@@ -112,8 +115,12 @@ type Settings struct {
 	// Issuer and Audience are the issuer and the audience of the bearer tokens.
 	Issuer, Audience string
 	// KnownAs is the known-as issuer that the declaration or the deployment states for Issuer, or zero
-	// (ST-SUP-RP13-LC25).
-	KnownAs authn.KnownAs
+	// (ST-SUP-RP13-LC25), and Replaces the person issuer in the database that this one replaces, or empty
+	// (ST-SUP-RP14-LC17).
+	KnownAs  authn.KnownAs
+	Replaces string
+	// AuthComponent is the auth provider of the declaration (Auth.Component), or empty for jwt-auth.
+	AuthComponent string
 	// KeysURL and KeysFile name the key document of the issuer, and KeyFile the public key file that the
 	// declaration states: one of the three, or none when Discovery holds.
 	KeysURL, KeysFile, KeyFile string
@@ -195,7 +202,7 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, ReplacesSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -260,6 +267,7 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	if s.KnownAs, err = readKnownAs(stated, s.Issuer); err != nil {
 		return Settings{}, err
 	}
+	s.Replaces, s.AuthComponent = os.Getenv(ReplacesSetting), stated.Component
 	s.Header, s.RoleClaim = stated.Header, stated.RoleClaim
 	s.Algorithms, s.SubjectClaim = slices.Clone(stated.Algorithms), stated.SubjectClaim
 	s.AcceptIDToken = stated.AcceptIDToken

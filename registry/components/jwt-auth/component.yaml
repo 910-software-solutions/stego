@@ -129,6 +129,12 @@ environment:
     description: "The present issuer, for which STEGO_AUTHN_KNOWN_AS is stated. It must be equal to the issuer, so state it again after each change of the issuer."
     secret: false
     example: "https://sso.example.com/realms/main"
+  - name: STEGO_AUTHN_REPLACES
+    type: url
+    required: false
+    description: "The issuer in the person issuer row of the database, which the present issuer replaces for one release. The persons before lose their access, and the persons of the present issuer are new."
+    secret: false
+    example: "https://sso.example.com/realms/first"
   - name: STEGO_AUTHN_KEYS_URL
     type: url
     required: false

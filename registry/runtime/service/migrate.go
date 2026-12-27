@@ -490,7 +490,12 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
-	tenantList += identityTable
+	// The table of the person issuer row and its function, which each start of the service calls (ST-SUP-RP14-LC17).
+	personIssuer, err := tenant.PersonIssuerMigration(tenants, m.RuntimeRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	tenantList += identityTable + personIssuer
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
 		return failed(StepSettings, err)
