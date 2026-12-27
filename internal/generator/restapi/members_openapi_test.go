@@ -23,7 +23,7 @@ func TestMemberDocument(t *testing.T) {
 	document := func(t *testing.T, members *types.TenantMembers) []byte {
 		t.Helper()
 		ctx := todoIdempotencyContext(types.OpCreate)
-		ctx.Tenancy = &gen.Tenancy{Key: "tenant_id", Membership: true, Members: members,
+		ctx.Tenancy = &gen.Tenancy{Key: "tenant_id", Members: members,
 			Provisioning: &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "owner"}}
 		data, err := new(Generator).OpenAPIDocument(onRuntime(ctx))
 		if err != nil {

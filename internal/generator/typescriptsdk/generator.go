@@ -143,8 +143,8 @@ func errorCodes(config map[string]any) ([]string, error) {
 const revocationPendingCode = "revocation_pending"
 
 // operationCodes are the problem codes that the runtime library gives on the routes of the tenants and the members of a
-// service whose tenancy source is membership, by the operation whose presence in the document tells that the service has
-// them (ST-SUP-RC27-OC19 to ST-SUP-RC27-OC25). SDKError.apiCode names them with no setting error_codes.
+// service, by the operation whose presence in the document tells that the service has them (ST-SUP-RC27-OC19 to
+// ST-SUP-RC27-OC25). SDKError.apiCode names them with no setting error_codes.
 var operationCodes = map[string][]string{
 	"listMyTenants":          {"tenant.required", "tenant.not_provisioned"},
 	"openMyTenant":           {"tenant.limit", "tenant.open_busy", "tenant.retired", "member.limit"},
