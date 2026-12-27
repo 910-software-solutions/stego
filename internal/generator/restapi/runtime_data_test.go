@@ -180,6 +180,17 @@ func crudContext() gen.Context {
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "invoice", Permissions: permissions(types.OpDelete), PublicReasons: reasons,
 				References: map[string]types.Reference{"folder_id": {Relation: "folder", Permission: "edit"}}}},
 	)
+	// Customer, Book, Event and Mark serve who changed and who viewed a row, each on a permission of its own
+	// (ST-SUP-RC20-OC70). Customer has pii and secret fields.
+	// Book has a second collection with a read and no feed. Event has an implicit field, and Mark three ancestors.
+	for i := range entities {
+		switch e := &entities[i]; e.Name {
+		case "Customer":
+			e.Permissions[types.OpActivity] = "see_history"
+		case "Book", "Event", "Mark":
+			e.Permissions[types.OpActivity], e.Permissions[types.OpViewers] = "see_history", "see_viewers"
+		}
+	}
 	return withSchema(gen.Context{
 		ModuleName:      crudModule,
 		OutDirName:      "out",
@@ -190,12 +201,12 @@ func crudContext() gen.Context {
 		Entities:        entities,
 		Collections: []types.Collection{
 			{Name: "orders", Entity: "Order", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpPatch, types.OpDelete}, Patchable: []string{"qty"}},
-			{Name: "customers", Entity: "Customer", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpDelete}},
+			{Name: "customers", Entity: "Customer", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpDelete, types.OpActivity}},
 			{Name: "todos", Entity: "Todo", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpPatch, types.OpUpdate, types.OpDelete}, Patchable: []string{"title", "done", "meta", "note", "tally"}},
 			{Name: "folders", Entity: "Folder", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpDelete}},
-			{Name: "folder-books", Entity: "Book", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete}, Patchable: []string{"title"}},
+			{Name: "folder-books", Entity: "Book", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers}, Patchable: []string{"title"}},
 			{Name: "folder-settings", Entity: "Setting", Scope: map[string]string{"folder_id": "Folder"}, Implicit: map[string]string{"source": "setting"}, Operations: []types.Operation{types.OpList, types.OpUpsert}, UpsertKey: []string{"name"}},
-			{Name: "red-events", Entity: "Event", PathPrefix: "/red-events", Implicit: map[string]string{"source": "red"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete}, Patchable: []string{"note"}},
+			{Name: "red-events", Entity: "Event", PathPrefix: "/red-events", Implicit: map[string]string{"source": "red"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers}, Patchable: []string{"note"}},
 			{Name: "blue-events", Entity: "Event", PathPrefix: "/blue-events", Implicit: map[string]string{"source": "blue"}, Operations: []types.Operation{types.OpCreate, types.OpList}},
 			{Name: "books", Entity: "Book", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate}},
 			{Name: "folder-flags", Entity: "Setting", Scope: map[string]string{"folder_id": "Folder"}, Implicit: map[string]string{"source": "flag"}, PathPrefix: "/folders/{folder_id}/flags", Operations: []types.Operation{types.OpUpsert}, UpsertKey: []string{"name"}},
@@ -209,7 +220,7 @@ func crudContext() gen.Context {
 			{Name: "rack-cards", Entity: "Card", Scope: map[string]string{"rack_id": "Rack"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
 			{Name: "memos", Entity: "Memo", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpDelete}},
 			{Name: "invoices", Entity: "Invoice", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
-			{Name: "card-marks", Entity: "Mark", Scope: map[string]string{"card_id": "Card"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpUpsert}, Patchable: []string{"note"}, UpsertKey: []string{"label"}},
+			{Name: "card-marks", Entity: "Mark", Scope: map[string]string{"card_id": "Card"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpUpsert, types.OpActivity, types.OpViewers}, Patchable: []string{"note"}, UpsertKey: []string{"label"}},
 		},
 		SlotBindings: []types.SlotDeclaration{
 			{Slot: "before_create", Collection: "orders", Chain: []string{"order-gate"}, ShortCircuit: true},
@@ -391,6 +402,20 @@ func crudPinnedGo() string {
 	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
+// afterDelete gives the service a tenant provisioning, and names the permission on its service-level resource that
+// gives the activity of a deleted Customer, and the one that gives the erased viewers of a Mark (ST-SUP-RC20-OC70).
+func afterDelete(c *gen.Context) {
+	c.Tenancy.Provisioning = &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire"}
+	for i := range c.Entities {
+		switch c.Entities[i].Name {
+		case "Customer":
+			c.Entities[i].ActivityAfterDelete = "see_deleted"
+		case "Mark":
+			c.Entities[i].ViewersAfterErasure = "see_erased"
+		}
+	}
+}
+
 // withNotes adds the entity Note, with one reference to Folder, and the collection notes with upsert and no
 // create: optional tells whether the reference is optional.
 func withNotes(optional bool) func(*gen.Context) {
@@ -541,12 +566,13 @@ func handlerCalls(t *testing.T, source []byte) map[string][]string {
 // handlers over HTTP against PostgreSQL and a local SpiceDB container.
 func TestCrudService(t *testing.T) {
 	ctx := crudContext()
+	afterDelete(&ctx)
 	files := crudFiles(t, ctx)
 	t.Run("ST-SUP-RC20-OC37-T01 The handlers call Run and hold no store", func(t *testing.T) {
 		want := map[string]string{"Create": "command.Run", "Update": "command.Run", "Patch": "command.Run", "Delete": "command.Run",
-			"Upsert": "command.Run", "Read": "query.Run", "List": "query.Run"}
+			"Upsert": "command.Run", "Read": "query.Run", "List": "query.Run", "Activity": "query.Run", "Viewers": "query.Run"}
 		methods := map[types.Operation]string{types.OpCreate: "Create", types.OpUpdate: "Update", types.OpPatch: "Patch",
-			types.OpDelete: "Delete", types.OpUpsert: "Upsert", types.OpRead: "Read", types.OpList: "List"}
+			types.OpDelete: "Delete", types.OpUpsert: "Upsert", types.OpRead: "Read", types.OpList: "List", types.OpActivity: "Activity", types.OpViewers: "Viewers"}
 		for _, c := range ctx.Collections {
 			name := "api/" + collectionToSnakeCase(c.Name) + "_handler.go"
 			source, ok := files[name]
@@ -853,6 +879,11 @@ func TestFieldRelationship(t *testing.T) {
 // crudCheckIDs are the checks of the generated service that this test runs, each with the ID of the test record it
 // proves.
 var crudCheckIDs = []string{
+	"ST-SUP-RC20-OC70-T08 The generated routes give who changed and who viewed a row under its ancestors, each on its own permission, and a caller who may only read the row gets 404",
+	"ST-SUP-RC20-OC70-T09 The activity of a deleted row is given on the tenant-wide permission alone, and no answer holds a value of a field",
+	"ST-SUP-RC20-OC70-T21 An erased viewer is off the list of the generated route at once, and only the tenant-wide permission gives the entry, with erased=true",
+	"ST-SUP-RC20-OC70-T10 A read in each collection of the entity counts as a view, and a list, a write, a refused read and a read of a feed do not",
+	"ST-SUP-RC20-OC70-T11 The generated routes page with a cursor of their own, and refuse another parameter, another cursor and a wrong page size with 400",
 	"ST-SUP-RC20-OC44-T01 An update refuses a changed create or never field, names each, changes nothing, and keeps a field that the body leaves out or repeats",
 	"ST-SUP-RC20-OC44-T03 A kept jsonb field compares its numbers exactly, so a value that differs only above 2^53 is refused",
 	"ST-SUP-RC20-OC45-T01 A create and an upsert that inserts store the default of a never field and refuse another value, and an upsert of a stored row keeps each kept field",
@@ -1665,6 +1696,16 @@ func TestCORSUnset(t *testing.T) {
 	}
 }
 
+func TestCORSExposed(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example")
+	for origin, want := range map[string]string{"https://app.example": "Retry-After", "https://evil.example": "", "": ""} {
+		w, _ := serve(t, http.MethodGet, origin)
+		if got := w.Header().Get("Access-Control-Expose-Headers"); got != want {
+			t.Errorf("the origin %q may read the headers %q, want %q", origin, got, want)
+		}
+	}
+}
+
 func TestCORSSet(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example, https://admin.example")
 	w, called := serve(t, http.MethodGet, "https://admin.example")
@@ -1690,7 +1731,7 @@ func TestCORSSet(t *testing.T) {
 `
 
 func TestCORSOrigins(t *testing.T) {
-	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
+	corsRun := func(t *testing.T, run string) {
 		ctx := basicContext()
 		ctx.Conventions.CORS = "enabled"
 		files, _, err := new(Generator).Generate(onRuntime(ctx))
@@ -1705,9 +1746,15 @@ func TestCORSOrigins(t *testing.T) {
 		}
 		p.write("api/cors_test.go", []byte(corsCheck))
 		p.write("go.mod", []byte("module example.com/cors\n\ngo 1.26.12\n"))
-		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "./api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", run, "-v", "./api"); err != nil || !strings.Contains(string(output), "--- PASS") {
 			t.Fatalf("the CORS check failed: %v\n%s", err, output)
 		}
+	}
+	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
+		corsRun(t, "TestCORSUnset|TestCORSSet")
+	})
+	t.Run("ST-SUP-RC20-OC27-T03 A script of a listed origin may read Retry-After, and one of another origin nothing", func(t *testing.T) {
+		corsRun(t, "TestCORSExposed")
 	})
 }
 

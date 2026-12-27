@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -116,6 +117,9 @@ type Config struct {
 	// sync trigger of each copies the new column into the old one (ST-SUP-RC01-OC23, decision on finding F3,
 	// orchestrator under the owner's delegation, 2026-11-13).
 	SchemaSteps []string
+	// Viewers tells that a collection of the service serves the viewers of a row: a delete of a row then removes the
+	// entries of the row from the table of the viewers in its transaction (ST-SUP-RP11-LC28).
+	Viewers bool
 	// Tenants, when it is not nil, tells whether a tenant is an active tenant of the tenant list, such as the tenant
 	// gate of a service that declares its provisioning. RunConsumer refuses a message of a tenant that it does not
 	// hold as active with a permanent refusal before the fill, so the outbox parks it (ST-SUP-RC27-OC12). Nil checks
@@ -146,6 +150,10 @@ type Config struct {
 	// the same attempt wrote is decided by the record of that create only while it holds (ST-SUP-RP10-LC59). Nil
 	// never holds, so every reference is decided at the provider.
 	SchemaGate *authz.SchemaGate
+	// Share holds the places of DB that the tenants share: Run takes one for the tenant of the request before the
+	// transaction of each attempt, and gives it back after that transaction (ST-SUP-RP10-LC68). Every command and query
+	// runtime on DB gets the same one. Nil shares nothing. The runs of workers and consumers take none.
+	Share limit.Places
 }
 
 // TenantList tells whether a tenant is an active tenant of the tenant list, as tenant.Gate does.
@@ -170,6 +178,9 @@ type Runtime struct {
 	// FromRequest refuses (ST-SUP-RP10-LC32).
 	slots           *slotSeal
 	outcomeFailures atomic.Int64
+	// former are the senders of each destination that an earlier release declared (AddFormerStagers).
+	formerMu sync.RWMutex
+	former   map[string]map[string]string
 	// unlistedOutcomes counts the provisioning outcomes of callers whose tenant is not active, which write no row.
 	unlistedOutcomes atomic.Int64
 	// provisionWaitMu and provisionWaits count the Provision waits of each principal, over all the tenants that it
@@ -739,6 +750,20 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	// An entity that took its statements after a seal contract takes those of the spec again when the clear column
 	// and its checkpoint are back (security review of PR #452, L1), before the transaction begins.
 	recheckSeals(ctx, rt, cmd.writes)
+	if rt.cfg.Share != nil {
+		// The place comes before the connection, so a busy tenant waits in a line of its own and not in the line of
+		// the pool, where each other tenant waits too (ST-SUP-RP10-LC68). This defer runs after the one that ends the
+		// transaction.
+		give, err := rt.cfg.Share.Take(ctx, req.Tenant.ID())
+		switch {
+		case errors.Is(err, limit.ErrBusy):
+			// No conflict: a rerun would only wait in the same line again.
+			return Result{}, unavailablef("the tenant holds its share of the connections"), false
+		case err != nil:
+			return Result{}, &conflictError{text: "the tenant got no place for the transaction before the deadline"}, true
+		}
+		defer give()
+	}
 	tx, err := tenant.Begin(ctx, rt.cfg.DB, req.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		if isConflict(ctx, err) {

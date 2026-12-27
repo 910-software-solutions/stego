@@ -26,12 +26,14 @@ files: {tenant_bytes: 2GiB}
 entities:
   - name: Album
     resource_type: album
-    permissions: {create: public, read: view, list: view, delete: edit}
+    permissions: {create: public, read: view, list: view, upload: edit, delete: edit, viewers: edit}
     public_reasons: {create: a new album has no resource to decide on before it exists}
     relationships:
       - {relation: owner, subject_source: caller, subject_type: user}
     fields:
       - { name: title, type: string, min_length: 1, max_length: 200 }
+      # A list of albums shows the preview of each one, and nobody opened the album.
+      - { name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false }
 
   - name: Clip
     resource_type: clip
@@ -55,7 +57,7 @@ entities:
 
   - name: Document
     resource_type: document
-    permissions: {create: public, read: view, list: view, upload: edit, delete: edit}
+    permissions: {create: public, read: view, list: view, upload: edit, delete: edit, viewers: edit}
     public_reasons: {create: a new document is decided on edit of its album through the reference album_id}
     references:
       album_id: {relation: album, permission: edit}
@@ -66,9 +68,10 @@ entities:
       - { name: content, type: file, media_types: [application/pdf, image/jpeg, image/png], name_from: name }
 
 collections:
+  # Who viewed an album or a document is for its owner. A download of a document shows there, one of a preview does not.
   albums:
     entity: Album
-    operations: [create, read, delete, list]
+    operations: [create, read, delete, list, viewers]
   clips:
     entity: Clip
     scope: { album_id: Album }
@@ -76,7 +79,7 @@ collections:
     patchable: [name, seconds]
   documents:
     entity: Document
-    operations: [create, read, delete, list]
+    operations: [create, read, delete, list, viewers]
 
 commands:
   - name: add-clips

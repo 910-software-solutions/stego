@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/format"
 	"go/token"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -99,10 +100,16 @@ type runtimeWiringData struct {
 	// Tickers and Consumers tell whether a worker has an every trigger or a consumes trigger.
 	Workers            string
 	Tickers, Consumers bool
+	// Jobs are the destinations that the workers consume, and Effects those of the components that a command or a
+	// worker has an effect for, each with its senders. RuntimeSends is the Go expression that tells whether the runtime
+	// itself sends to the destination name of a component: the audit trail and, while an entity feeds them, the change
+	// events.
+	Jobs, Effects []sentDestination
+	RuntimeSends  string
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
-	Inbox                                                                           string
-	Service, DeclarationVersion, SubjectType, TenantClaim, ProblemType, ProblemCode string
+	Inbox                                                              string
+	Service, DeclarationVersion, SubjectType, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
 	// follow-up).
@@ -123,16 +130,28 @@ type runtimeWiringData struct {
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads
 	// the schema back (ST-SUP-RP10-LC59). A service with no opt-in keeps its generated wiring.
 	CreatesWithChildren bool
+	// Activity is true when a collection serves the activity of its rows: the parts then tell the runtime and the
+	// migration job, which gives the audit table its index (ST-SUP-RC28-OC10). A service with no such collection keeps
+	// its generated wiring.
+	Activity bool
+	// ViewersKeptDays are the days for which the entry of a person who viewed a row is kept, when a collection serves
+	// the viewers of its rows, and else zero (ST-SUP-RP11-LC28).
+	ViewersKeptDays int
 	// AuthComponent is the auth provider of the declaration, such as jwt-auth or oidc-auth, which the start stage of
 	// a refused verifier setting names (ST-SUP-RP14-LC05).
 	AuthComponent string
 	Grants        []string
-	// Provisioning is true for a service that declares its tenant provisioning, whose two routes the service serves
-	// itself (ST-SUP-RC27-OC09).
-	Provisioning bool
 	// AdminRelation is the declared relation that Provision gives each first administrator of a new tenant, or ""
 	// (ST-SUP-RC27-OC13).
 	AdminRelation string
+	// SelfService is the declared self-service of the tenant provisioning, or nil: the service then serves the opening
+	// of a tenant by a signed-in person (ST-SUP-RC27-OC19).
+	SelfService *types.SelfService
+	// OperatorRelation and OpenerRelation are the declared relations that the migration job gives the operators and the
+	// people who may open a tenant, that the deployment names, or "" (ST-SUP-RP14-LC15); EveryoneMayOpen is true when
+	// the schema admits the wildcard of the persons on OpenerRelation.
+	OperatorRelation, OpenerRelation string
+	EveryoneMayOpen                  bool
 	// Modes are the modes that the declaration states, in the order api, worker, controller; all three when it
 	// states none (ST-GEN-INV26, ST-DECL-EN01).
 	Modes []string
@@ -165,6 +184,10 @@ type runtimeWiringData struct {
 	// Duplicates are the IDs of the unique changes of a declared invariant whose last step is expand: the migration
 	// job runs the backfill of each, which counts the duplicate groups of its key (ST-SUP-RC01-OC35).
 	Duplicates []string
+	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
+	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
+	Limits       rateLimitData
+	SingleTenant bool
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
@@ -187,8 +210,8 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	if svc.Authorization == nil || svc.Authorization.SubjectFromIdentity == "" {
 		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs authorization with subject_from_identity, which maps a verified identity to its subject")
 	}
-	if svc.Tenancy == nil || svc.Tenancy.Claim == "" {
-		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs tenancy with a claim, which names the caller's tenant in the bearer token")
+	if tenantProvisioning(svc) == nil {
+		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs pooled tenancy with its tenant provisioning, or nobody could have a tenant in the service")
 	}
 	pkg := func(component string, sub ...string) string {
 		c := in.Components[component]
@@ -201,10 +224,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	data := runtimeWiringData{
 		Audit: pkg(auditComponent), Authz: pkg(authorizationComponent), Outbox: pkg("outbox"), Storage: pkg(adapterComponent),
 		Tenancy: pkg(gen.TenancyComponent), Service: svc.Name, DeclarationVersion: hex.EncodeToString(digest[:]),
-		SubjectType: svc.Authorization.SubjectFromIdentity, TenantClaim: svc.Tenancy.Claim, ProblemType: svc.ErrorTypeBase,
+		SubjectType: svc.Authorization.SubjectFromIdentity, ProblemType: svc.ErrorTypeBase,
 		ProblemCode: problemCode(svc.Name),
 	}
 	data.KafkaTopic = slices.Contains(in.Names, kafkaProducerComponent)
+	data.senders(svc)
 	data.Telemetry = slices.Contains(in.Names, tracingComponent)
 	for _, e := range svc.Entities {
 		for _, f := range e.Fields {
@@ -227,6 +251,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	if slices.Contains(in.Names, restAPIComponent) && len(svc.Collections) > 0 {
 		data.API = pkg(restAPIComponent)
+		data.Activity = svc.Serves(types.OpActivity)
+		if svc.Serves(types.OpViewers) {
+			data.ViewersKeptDays, _ = svc.Audit.ViewersKeptDays()
+		}
 	}
 	for _, c := range svc.Commands {
 		data.CreatesWithChildren = data.CreatesWithChildren || c.CreatesWithChildren
@@ -262,10 +290,27 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		return nil, ComponentWiring{}, err
 	}
 	data.Grants = runtimeGrants(in.Wirings)
-	data.Provisioning = svc.Tenancy.Provisioning != nil
 	data.AdminRelation = tenancy.AdminRelation(svc.Tenancy.Provisioning)
+	data.SelfService = tenancy.SelfService(svc.Tenancy.Provisioning)
+	if data.OperatorRelation, data.OpenerRelation = tenancy.GrantRelations(svc.Tenancy.Provisioning); data.OpenerRelation != "" {
+		everyone, err := spicedbauthz.EveryoneMayOpen(in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.EveryoneMayOpen = everyone
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
+	data.SingleTenant = svc.SingleTenant()
+	operations := map[string]string{}
+	for _, w := range in.Wirings {
+		if w.Wiring != nil {
+			maps.Copy(operations, w.Wiring.OperationPatterns)
+		}
+	}
+	if data.Limits, err = rateLimits(svc, operations, in.QueryStreams); err != nil {
+		return nil, ComponentWiring{}, err
+	}
 	source, err := renderRuntimeWiring(data)
 	if err != nil {
 		return nil, ComponentWiring{}, err
@@ -320,24 +365,28 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", method+" "+base+target))
 	}
-	if data.Provisioning {
-		// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
-		// operation-to-permission table, to Routes, which registers their handlers from those entries.
-		provisionRoute, retireRoute := tenancy.ProvisioningRoutes(svc.BasePath)
-		tenantRoutes := []string{provisionRoute, retireRoute}
-		// The tenant list of the operator: main.go forwards its pattern only when the table holds its entry, which it
-		// holds when the schema declares list_tenants; else the router holds no such route and answers 404
-		// (ST-SUP-RC27-OC16, ST-SUP-RC29-OC15, decision ST-SUP-Q234 (a)).
-		listed, err := spicedbauthz.ListsTenants(in.Contexts[authorizationComponent])
-		if err != nil {
-			return nil, ComponentWiring{}, err
-		}
-		if listed {
-			tenantRoutes = append(tenantRoutes, tenancy.ListRoute(svc.BasePath))
-		}
-		for _, route := range tenantRoutes {
-			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
-		}
+	// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
+	// operation-to-permission table, to Routes, which registers their handlers from those entries.
+	provisionRoute, retireRoute := tenancy.ProvisioningRoutes(svc.BasePath)
+	tenantRoutes := []string{provisionRoute, retireRoute}
+	// The tenant list of the operator: main.go forwards its pattern only when the table holds its entry, which it
+	// holds when the schema declares list_tenants; else the router holds no such route and answers 404
+	// (ST-SUP-RC27-OC16, ST-SUP-RC29-OC15, decision ST-SUP-Q234 (a)).
+	listed, err := spicedbauthz.ListsTenants(in.Contexts[authorizationComponent])
+	if err != nil {
+		return nil, ComponentWiring{}, err
+	}
+	if listed {
+		tenantRoutes = append(tenantRoutes, tenancy.ListRoute(svc.BasePath))
+	}
+	// The opening of a tenant by its own person, only when the declaration gives self-service (ST-SUP-RC27-OC19).
+	if data.SelfService != nil {
+		tenantRoutes = append(tenantRoutes, tenancy.OpenRoute(svc.BasePath))
+	}
+	// The caller's own tenants and the change of the administrators (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+	tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
+	for _, route := range tenantRoutes {
+		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
 	}
 	// The parked-message list and resolve of an operator: main.go forwards their patterns to Routes, where the
 	// service runtime registers them in the api mode only (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
@@ -651,7 +700,7 @@ func settingFault(component, key, format string, args ...any) error {
 // (ST-SUP-RC37, ST-SUP-RC21-OC15). On the runtime data path the verifier of the runtime library authenticates each
 // request and binds the identity that the command and query runtimes read (ST-SUP-RP13), so the compiler does not
 // generate the auth provider's own package; it refuses another auth provider, whose settings the verifier cannot
-// take, and a provider whose tenant claim is not the declared tenancy claim.
+// take.
 func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) error {
 	for _, name := range authProviders(in.Names, in.Components) {
 		data.AuthComponent = name
@@ -659,9 +708,6 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			auth, err := provider.RuntimeAuth(in.Contexts[name])
 			if err != nil {
 				return fmt.Errorf("component %q: %w", name, err)
-			}
-			if auth.TenantClaim != "" && auth.TenantClaim != data.TenantClaim {
-				return fmt.Errorf("the auth provider %s gives the tenant in the claim %s, so the tenancy claim of the declaration must be %s", name, auth.TenantClaim, auth.TenantClaim)
 			}
 			data.Issuer, data.Audience, data.Header, data.RoleClaim = auth.Issuer, auth.Audience, auth.Header, auth.RoleClaim
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms

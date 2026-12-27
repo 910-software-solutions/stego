@@ -18,11 +18,13 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 func TestFillOutcome(t *testing.T) {
@@ -69,15 +71,14 @@ func TestFillOutcome(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
-		identity, err := verifier.Verify(context.Background(), token)
+		identity, err := accounttest.Verified(t, verifier, token)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,7 +98,7 @@ func TestFillOutcome(t *testing.T) {
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set("Idempotency-Key", `"k-lc51-`+NewID()+`"`)
 			w := httptest.NewRecorder()
-			verifier.Middleware(serve).ServeHTTP(w, r)
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", serve)).ServeHTTP(w, r)
 			answer, _ := io.ReadAll(w.Result().Body)
 			return w.Code, answer
 		}
@@ -140,6 +141,7 @@ func TestFillOutcome(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ctx = tenanttest.Verified(t, ctx, "user", "t1")
 		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(RPCKeyMetadata, `"k-lc51-rpc"`))
 		current = readOther("o6")
 		request, _ := structpb.NewStruct(map[string]any{"order_id": "o5"})

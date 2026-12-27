@@ -57,6 +57,7 @@ definition project {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	relation creator: user
 	permission provision = operator
 	permission retire = operator
@@ -282,6 +283,66 @@ func TestTenantListOperation(t *testing.T) {
 	})
 }
 
+func TestOpenTenantOperation(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC19-T11 The opening of a tenant is an operation of the table only when the declaration gives self-service", func(t *testing.T) {
+		opening := func(provisioning types.TenantProvisioning) gen.Context {
+			ctx := documentContext(t)
+			ctx.BasePath, ctx.Tenancy.Provisioning = "/api/v1", &provisioning
+			ctx.Inputs["authz/schema.zed"] = []byte(strings.Replace(documentSchema, "\tpermission retire = operator\n",
+				"\tpermission retire = operator\n\trelation admin: user\n\trelation opener: user | user:*\n\tpermission open_tenant = opener\n", 1))
+			return ctx
+		}
+		declared := *provisioning()
+		declared.Admin = "admin"
+		entries := func(ctx gen.Context) (all, open []map[string]string) {
+			for _, e := range operationEntries(t, emitted(t, generate(t, ctx), "authz.go")) {
+				all = append(all, e)
+				if e["Tenant"] == "open" {
+					open = append(open, e)
+				}
+			}
+			return all, open
+		}
+		without, none := entries(opening(declared))
+		if len(none) != 0 {
+			t.Fatalf("a declaration with no self-service gave the entries %v, want none, though the schema declares open_tenant", none)
+		}
+		declared.SelfService = &types.SelfService{Permission: "open_tenant"}
+		all, got := entries(opening(declared))
+		want := map[string]string{"Operation": "open-tenant", "ResourceType": "service", "Permission": "open_tenant",
+			"Route": "POST /api/v1/stego/my-tenants", "Tenant": "open"}
+		if len(got) != 1 || !maps.Equal(got[0], want) || len(all) != len(without)+1 {
+			t.Fatalf("a declaration with self-service gave the entries %v of %d, want %v and the %d before", got, len(all), want, len(without))
+		}
+		for _, permission := range []string{"", "public", "provision", "retire", "list_tenants"} {
+			declared.SelfService = &types.SelfService{Permission: permission}
+			refused(t, opening(declared), "self-service")
+		}
+	})
+}
+
+func TestMembershipOperations(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC20-T03 The own tenants and the change of the administrators are operations of the table of each service", func(t *testing.T) {
+		ctx := documentContext(t)
+		ctx.BasePath = "/api/v1"
+		all := operationEntries(t, emitted(t, generate(t, ctx), "authz.go"))
+		for _, want := range []map[string]string{
+			{"Operation": "set-admins", "ResourceType": "service", "Permission": "provision", "Route": "POST /api/v1/stego/tenants/{tenantId}/admins", "Tenant": "admins"},
+			{"Operation": "my-tenants", "ResourceType": "", "Permission": "", "Route": "GET /api/v1/stego/my-tenants", "Tenant": "mine"},
+		} {
+			held := 0
+			for _, e := range all {
+				if maps.Equal(e, want) {
+					held++
+				}
+			}
+			if held != 1 {
+				t.Errorf("the table holds the operation %v %d times, want once: %v", want, held, all)
+			}
+		}
+	})
+}
+
 func TestTopLevelCreate(t *testing.T) {
 	t.Run("ST-SUP-RC29-OC01-T03 The create of an entity with no parent is decided on the service-level resource", func(t *testing.T) {
 		// create: create, a permission that only the service-level resource type declares, is accepted.
@@ -411,6 +472,7 @@ definition audit_event {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 	permission manage = operator

@@ -80,11 +80,10 @@ type SlotConsumer interface {
 // RuntimeAuth is what an auth provider states for the verifier of the
 // runtime data path (ST-SUP-RP13): the verifier takes the key set of the
 // issuer from its discovery document (ST-SUP-RP13-LC21). An empty field is
-// not stated. TenantClaim, when set, is the one tenant claim that the
-// provider gives, and the declared tenancy claim must be the same.
+// not stated.
 type RuntimeAuth struct {
-	Issuer, Audience, Header, RoleClaim, SubjectClaim, TenantClaim, CAFile string
-	Algorithms                                                             []string
+	Issuer, Audience, Header, RoleClaim, SubjectClaim, CAFile string
+	Algorithms                                                []string
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
 }
@@ -358,6 +357,10 @@ type Context struct {
 	// is a server stream of the proto files of the grpc-application component, which the compiler reads for the check
 	// of ST-DECL-INV73 (ST-SUP-RC33-OC08). Generators must not change it.
 	QueryStreams map[string]bool
+
+	// NoRateLimits is true for a service whose rate limits have the mode none (ST-DECL-EN30): no request is refused for
+	// its rate, but on a route of the runtime itself that fixes one.
+	NoRateLimits bool
 
 	// ServiceOpenAPI is the OpenAPI document that the rest-api component emits for the service, or with no rest-api
 	// the document of the command and query routes that the command component writes (ST-SUP-RC32-OC29). The
@@ -691,10 +694,10 @@ func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, 
 			if !ok {
 				continue
 			}
-			from = firstName(renamed, entity.Name, from)
 			if reason := namedElsewhere(entity, field.Name, invariants, collections, false); reason != "" {
-				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet", entity.Name, field.Name, reason)
+				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet. If no release has this rename yet, keep the name %s for now. Do not drop the field instead: a drop deletes its values for good", entity.Name, field.Name, reason, from)
 			}
+			from = firstName(renamed, entity.Name, from)
 			if slices.ContainsFunc(entities[i].Fields, func(f types.Field) bool { return f.Name == from }) {
 				return nil, fmt.Errorf("the entity %s declares a field %s, which is the API name of the renamed field %s; give the new field another name", entity.Name, from, field.Name)
 			}
@@ -1198,7 +1201,7 @@ type Emitter struct {
 type Tenancy struct {
 	// Key is the name of the tenant column of each owned table: tenancy.key, or tenant_id when it is omitted.
 	Key string
-	// Provisioning is the declared tenant provisioning (ST-DECL-EN27), or nil when the declaration states none.
+	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
 }
 
@@ -1266,6 +1269,11 @@ type Wiring struct {
 	// Routes lists route registration expressions for main.go assembly.
 	// Each entry is a code fragment like "mux.Handle(\"/users\", userHandler)".
 	Routes []string
+
+	// OperationPatterns gives the router pattern of each operation of a collection that Routes registers, by
+	// <collection>.<operation>, for the parts of the service that need the pattern of one operation, such as its rate
+	// limit (ST-SUP-RP14-LC19).
+	OperationPatterns map[string]string
 
 	// MiddlewareConstructor, if non-nil, indicates which constructor index
 	// produces an auth middleware. The assembler uses this to wrap the mux

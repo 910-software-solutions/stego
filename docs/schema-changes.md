@@ -49,9 +49,87 @@ rest-crud 3.264.0, `patchable` does not stop a retype: the patch request
 takes the field by its name, as the create and the update do. `stego validate` and `stego plan` refuse such a change. The fault
 names the entity, the field and the part that names it, such as `the entity
 Cart: generation does not rename the field customer_ref yet, because the
-collection carts names it by its declared name`. To change the name of such
-a field in the store, add a field with the new name and drop the old one.
-This changes the API, so it is a breaking change for each client.
+collection carts names it by its declared name`. Keep the name of such a
+field for now.
+
+### Give a field or an entity a new name
+
+Change the name, and write the first name as `id` on the same line. This is
+not a schema change. No table, no column and no value changes, and both
+releases can run at one time (ST-DECL-INV125):
+
+```yaml
+name: store
+id: shop
+entities:
+  - name: Client
+    id: Customer
+    fields:
+      - name: surname
+        id: last_name
+        old_names: [{name: last_name, last_version: 1}]
+        type: string
+```
+
+The `id` is the permanent ID. Everything that STEGO stores goes by it: the
+table, the column, the seal of a `secret` field, the permissions in SpiceDB,
+the audit and the change events. A thing with no `id` has its name as the ID,
+so add the line only when you give it a new name. This works for the service,
+an entity and a field, also for a `secret` field.
+
+- **Write the name** in each reference of the declaration: `to`, `writes`,
+  `patchable`, `scope`, an invariant and the other keys.
+- **Write the ID** in `schema_changes`, in `schema_history` and in the settings
+  of a component.
+- **Never change or remove an `id`.** STEGO never writes one.
+
+Each run of `stego compat`, `stego plan` and `stego apply` names what the new
+name shows, such as `renamed: Client.surname has the id last_name, and shows
+the values stored for it`. Read these lines: when two things get a new name in
+one release, only you can see that two IDs are crossed.
+
+When you forget the `id`, STEGO sees a thing that is gone, and refuses the
+change. The fault gives the line to write. Do not declare a `drop` for the old
+name: the contract step of a drop deletes the stored values for good.
+
+| What you want | What to do |
+|---|---|
+| Another new name later | Change the `name` again. The `id` stays. |
+| The first name back | Write it as the `name`, remove the `id`, and put the other name in `old_names`. |
+| A new field with the name of a dropped field | Give it an `id` that is not used, such as `email_2`. The fault gives a free one. |
+| Two things that change names with each other | This is not possible while both exist, because a schema change could then mean either one. Use another name. |
+
+#### Both names in the API
+
+A client that knows only the old name must not break, so the API serves a
+renamed field under both names until its next major version (ST-SUP-RC20-OC73).
+`old_names` holds each old name, and `last_version` the last major version of
+the API that serves it: the number at the end of `base_path`, or 1 when the
+`base_path` has none. When you forget the line, `stego compat` refuses the
+change and gives the line to write.
+
+- **Answers** give the same value under both names.
+- **Requests** take either name, also in `fields`, `orderBy` and `search`. Two
+  names with one value are one value.
+- **Two different values** happen when a client reads a row, changes the name
+  that it knows and sends the whole row back. The name whose value is not the
+  stored one is the change. When both differ from the stored value, and on each
+  create, the answer is 400 with an entry for each name. A `secret` field is
+  never compared, so two different values for it are always 400.
+- **The OpenAPI document** marks the old name `deprecated` and names the new one.
+- **The CLI** takes the old flag and the old member of a file, sends the new
+  name, and says so on standard error.
+
+To take the old name away, raise the major version, such as `/api/shop/v2`, and
+leave `old_names` as it is or remove it: a version after `last_version` neither
+takes the old name nor gives it.
+
+The API keeps the ID of an entity as its `kind`. Fills, events and the audit
+name a field by its ID. The names of the Kubernetes objects, the image, the database
+roles, the Kafka groups and the telemetry keep the ID of the service.
+
+### The checks of a schema change
+
 `stego validate` and `stego plan` also warn when the sign-off of a fill counts only
 because of a key that the change adds to `SIGNERS`; with `--strict` this is a fault.
 `stego plan --strict` also refuses a plan that would change a generated file; see
@@ -107,6 +185,61 @@ checkout by commit, such as `git fetch <url> <ref>` and
 other repository with commits but no such branch, or one that git cannot read,
 stops plan and apply: name the base with `--base`.
 
+One repository can hold more than one service, each in a folder of its own.
+Add a service in a branch: run `stego init` and `stego apply` in its folder,
+and commit the folder with its record. When the base holds no `service.yaml`
+at the path of the service folder, plan, apply and `stego compat` take the
+service as new, with no released version to check against, when all of these
+hold:
+
+- No release in the base, in the commit where the branch began, or in the
+  default branch has the name of this service.
+- Each folder with a release that the branch held when it began still holds
+  the same service, with its `service.yaml` and its record. A service that
+  `main` gained later does not count.
+- The history of the base and of the default branch removed no release that had
+  the name or the folder of this service.
+- The record of the service folder, if there is one, names this service.
+
+Else the service can be a released one whose folder moved, or the base is from
+before its first release. Then the command refuses, and names the folder, the
+service and the correction. The check finds the released version by its path
+and cannot follow a folder that moves. Thus move the folder of a released
+service in a change of its own, with no change of its declaration. The
+commands refuse that change, and work again when the base holds the new path.
+When you remove or rename one service and add another, merge the first change
+before the second one. When you copy a folder to start a new service, give the
+copy a name of its own and remove its `.stego/state.yaml`.
+
+The same rules hold for a service whose `service.yaml` is in the base with no
+record: for example, when `main` got the declaration before the first
+`stego apply`. While no release is in the base, the command refuses only what
+it finds, such as a release of this service in the default branch. Then the
+base is from before that release: name a base that holds it.
+
+A release can run on after its folder is gone from `main`. Thus, when a service
+that `main` removed comes back, name the last commit that held it with
+`--base`, and put the service back at the path that it had there.
+
+This check reads the commit where the branch began, the default branch and
+their history. It takes the default branch from `origin`, else the local `main`
+or `master`. If the default branch of `origin` has another name, run
+`git remote set-head origin --auto` one time in the clone. The check of a new
+service refuses a clone whose history is cut: run `git fetch --unshallow`, or
+set `fetch-depth: 0` for `actions/checkout`. A service with a release in the
+base needs only the commit of the base, and so does the first service of a
+repository when the base holds its `service.yaml`. Keep `.stego` a folder: the
+check cannot read a record behind a symbolic link, and refuses it.
+
+Two changes in one step can still pass as a new service, because no record
+shows them: a folder that moved and got another name while a copy of the old
+folder stays, and the same with a base that you name from after the old folder
+was removed. Do not move and rename a released service in one change.
+
+A new service that has a record gets a warning, because STEGO cannot see a
+release that was made from another branch than the default one. If a release of
+the service runs already, name its commit with `--base`.
+
 ## Relax steps
 
 A relax changes one field in place, in one release, with no new column and no
@@ -138,7 +271,8 @@ value that the new release writes, so both releases run on the same schema.
 The check against the base refuses a narrowing: a shorter `max_length`, an
 enum value taken away, a field made required, and a type change that
 PostgreSQL cannot make without a rewrite, such as an enum made a string with a
-`max_length`. Those still need a new field, a copy and a drop. `stego compat`
+`max_length`. Those still need a new field, a copy and a drop, in that order:
+the contract step of the drop deletes the old values for good. `stego compat`
 names the relax to declare when you relax a field with no schema change.
 
 `stego compat` exits 2 with a cause class, and never says `No fault`, when it cannot run the checks of `stego validate` for a cause other than the registry (see [stego compat](compat.md)).
@@ -392,6 +526,46 @@ the schema check accepts it, but each write of the table also writes it. To
 remove it, drop it by hand, outside a transaction:
 `DROP INDEX CONCURRENTLY IF EXISTS public."<invariant>_dups";`
 
+### An invariant that an earlier release left out
+
+The archetypes rest-crud 3.306.0 to 3.362.0 (rpc-service and browser-service
+1.306.0 to 1.362.0) left each declared invariant out of the generated service
+and gave no message. The database of such a release has no index and no trigger
+for the invariant, no write was checked against it, and the table can hold rows
+that break it. `stego plan --base` reads the schema manifest of the base to
+find this, and names the invariant and the change to make.
+
+For an invariant of kind `unique`:
+
+1. Find the rows that break it. Use the `by` columns and the `where` of the
+   invariant, and the tenant column of a pooled service. Run the query as a
+   role that row-level security does not hide rows from:
+
+   ```sql
+   SELECT tenant_id, name, count(*) FROM public.sites
+   WHERE region = 'eu' GROUP BY tenant_id, name HAVING count(*) > 1;
+   ```
+
+2. Correct or remove those rows. Only you know which row of a group is the
+   right one.
+3. Keep the invariant in the declaration, and add its unique change at expand.
+   Release it. The backfill of that release counts the groups that are left.
+4. Add the contract step in the next release. It builds the unique index, and
+   from then on the service refuses a second row.
+
+For an invariant of kind `sum_limit`, no schema change builds the trigger on a
+table with rows. Remove the invariant, and state the rule as a slot binding at
+`before_create` and `before_update`. To find the rows that break it now,
+compare the sum of the children of each parent with its limit:
+
+```sql
+SELECT p.id, p."limit", sum(c.amount) FROM public.budgets p
+JOIN public.allocations c ON c.budget_id = p.id
+GROUP BY p.id, p."limit" HAVING sum(c.amount) > p."limit";
+```
+
+A service with no released database needs only `stego apply`.
+
 ## Index steps
 
 A list searches a public string field in its search by a case-insensitive
@@ -457,6 +631,10 @@ A drop removes a field or an entity in two releases (ST-GEN-Q47). The release
 with the expand step stops reading and writing the old column or table, and
 the release before it keeps running on the same database. A later release,
 with the contract step, drops the old column or table.
+
+A drop is only for values that can go: the contract step deletes them for good.
+If the field or the entity only has a new name, do not declare a drop. See
+[Give a field or an entity a new name](#give-a-field-or-an-entity-a-new-name).
 
 A drop of a file field, or of an entity with one, waits until no file of it is
 left (see [Change a file field](files.md#change-a-file-field)).
@@ -1025,7 +1203,9 @@ relate when:
 - the relation is not `tenant`, the relation of a relationship whose subject
   is a field, or the relation of a reference. A relationship whose subject is
   the caller of the create cannot be given to the rows that are there, because
-  no row holds the caller;
+  no row holds the caller. Declare such a relationship in the first release of
+  the entity (see [Who writes the relations of a new
+  row](fills.md#who-writes-the-relations-of-a-new-row));
 - the declaration does not run the controller mode.
 
 Generation refuses the relation `tenant` when `authz/schema.zed` does not give

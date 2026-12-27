@@ -100,6 +100,51 @@ func (s *SpiceDB) Exists(ctx context.Context, filter Filter) (bool, error) {
 	return true, nil
 }
 
+// MaxSubjects is the largest limit of SubjectsOf: with the one more that tells whether there are more, it is the 1000
+// relationships that SpiceDB answers to one read by default (--max-read-relationships-limit).
+const MaxSubjects = 999
+
+// SubjectsOf reads, at full consistency, the subjects that hold relation on resource, at most limit of them, from 1 to MaxSubjects, through one
+// ReadRelationships call that names the one resource and the one relation. whole is false when there are more, or when a
+// subject is one that no single Tuple of a principal names: a wildcard, or the relation of an object, such as the members
+// of a group. A caller that must reach each holder then uses UnrelateAll.
+func (s *SpiceDB) SubjectsOf(ctx context.Context, resource Resource, relation string, limit int) (subjects []Subject, whole bool, err error) {
+	filter, err := RelationFilter(resource, relation)
+	if err != nil {
+		return nil, false, Refused(err)
+	}
+	if limit < 1 || limit > MaxSubjects {
+		return nil, false, Refused(fmt.Errorf("authz: a read of subjects needs a limit from 1 to %d", MaxSubjects))
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.permissions.ReadRelationships(ctx, &v1.ReadRelationshipsRequest{
+		Consistency:        &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
+		RelationshipFilter: spiceFilter(filter),
+		OptionalLimit:      uint32(limit) + 1,
+	})
+	if err != nil {
+		return nil, false, spiceError("read the relationships", err)
+	}
+	whole = true
+	for {
+		response, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return subjects, whole, nil
+		}
+		if err != nil {
+			return nil, false, spiceError("read the relationships", err)
+		}
+		holder := response.GetRelationship().GetSubject()
+		subject := Subject{Type: holder.GetObject().GetObjectType(), ID: holder.GetObject().GetObjectId()}
+		if len(subjects) == limit || holder.GetOptionalRelation() != "" || subject.valid() != nil {
+			whole = false
+			continue
+		}
+		subjects = append(subjects, subject)
+	}
+}
+
 // Searches reports that SpiceDB offers a resource search, through LookupResources.
 func (s *SpiceDB) Searches() bool { return true }
 
@@ -187,11 +232,19 @@ func (s *SpiceDB) EvaluateBatch(ctx context.Context, request BatchRequest) ([]Ev
 	return results, nil
 }
 
-// Search returns one page of a resource search with LookupResources. The page token carries the
-// after_result_cursor of the last resource of the page and the consistency of the first page, which each later page
-// sends again unchanged, because SpiceDB binds the consistency into the cursor. The results of a later page are
-// then filtered with one CheckBulkPermissions call at the request's consistency, which the handle sets at the
-// floor of that page, so a later page is in force at the current floor (ST-SUP-RP06-LC05).
+// searchLimit is the optional_limit of every LookupResources call of Search. SpiceDB binds the limit of a call into the
+// cursors that it gives, as it does the consistency, and refuses a cursor with another limit. The limit of a page can
+// change during one search: Handle.Search asks for the results that its page still needs, and a client can ask for
+// another page size. So Search always sends this limit and ends the stream when it has the results of its page. 1000 is
+// the largest limit that SpiceDB takes by default (--max-lookup-resources-limit).
+const searchLimit = 1000
+
+// Search returns one page of a resource search with LookupResources: at most request.Page.Limit results, and at most
+// searchLimit. The page token carries the after_result_cursor of the last resource of the page and the consistency of
+// the first page, which each later page sends again unchanged, because SpiceDB binds the consistency into the cursor.
+// Each result has its own cursor, so the next page starts at the first result that this page did not take. The
+// results of a later page are then filtered with one CheckBulkPermissions call at the request's consistency, which the
+// handle sets at the floor of that page, so a later page is in force at the current floor (ST-SUP-RP06-LC05).
 func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResult, error) {
 	lookupConsistency := request.Consistency
 	cursor, first, later := request.Page.Token.CursorFor(spiceDBName)
@@ -214,9 +267,11 @@ func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResu
 		Permission:         request.Action.Name,
 		Subject:            spiceSubject(request.Subject, ""),
 		Context:            caveat,
+		OptionalLimit:      searchLimit,
 	}
-	if request.Page.Limit > 0 {
-		lookup.OptionalLimit = uint32(request.Page.Limit)
+	wanted := searchLimit
+	if request.Page.Limit > 0 && request.Page.Limit < searchLimit {
+		wanted = request.Page.Limit
 	}
 	if later {
 		lookup.OptionalCursor = &v1.Cursor{Token: cursor}
@@ -230,7 +285,7 @@ func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResu
 	var result SearchResult
 	var last string
 	found := 0
-	for {
+	for found < wanted {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			break
@@ -254,7 +309,7 @@ func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResu
 		}
 	}
 	// A full page may have more after it; a short page is the end.
-	if request.Page.Limit > 0 && found == request.Page.Limit && last != "" {
+	if found == wanted && last != "" {
 		result.Next = NewPageToken(spiceDBName, last, lookupConsistency)
 	}
 	if later && len(result.Resources) > 0 {

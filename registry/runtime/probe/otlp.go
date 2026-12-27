@@ -166,7 +166,7 @@ func fieldAttributes(r *record, outcome bool) []attribute.KeyValue {
 // trace ID and the span ID are the record's own, from its context.
 func logAttributes(r *record) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 0, len(r.values)+4)
-	if r.obs.class == declared {
+	if r.obs.class.correlated() {
 		attrs = append(attrs, attribute.String("tenant", r.tenant), attribute.String("principal", r.principal), attribute.String("operation", r.operation))
 	}
 	return append(attrs, fieldAttributes(r, true)...)

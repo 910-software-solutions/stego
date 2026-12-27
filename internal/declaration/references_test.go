@@ -11,6 +11,14 @@ import (
 
 // referencesSchema is the schema of the reference test: an order refers to its customer and its product.
 const referencesSchema = `definition user {}
+definition service {
+	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+	permission open_tenant = opener
+}
 definition customer {
 	relation owner: user
 	permission place_order = owner
@@ -37,7 +45,6 @@ base_path: /api/shop/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -102,6 +109,59 @@ func TestReferences(t *testing.T) {
 		expectOneFault(t, check(change(t, referencesService, "      product_id: {relation: product, permission: view}\n",
 			"      product_id: {relation: product, permission: view}\n      note: {relation: product, permission: view}\n")),
 			"entity-references", "note")
+	})
+}
+
+// TestOneWriterOfRelation proves that no two parts of an entity write one relation of its rows. The runtime refuses such
+// an entity when the service starts, so a declaration with one must not pass.
+func TestOneWriterOfRelation(t *testing.T) {
+	t.Run("ST-DECL-INV85-T Two parts of an entity that write one relation are refused, naming both", func(t *testing.T) {
+		const second = "      product_id: {relation: product, permission: view}\n"
+		gift := change(t, change(t, referencesService, second, second+"      payer_id: {relation: customer, permission: view}\n"),
+			"      - name: product_id\n", "      - name: payer_id\n        type: ref\n        to: Customer\n      - name: product_id\n")
+		owned := func(service, relationships string) string {
+			return change(t, service, "    references:\n      customer_id", "    relationships:\n"+relationships+"    references:\n      customer_id")
+		}
+		const owner = "      - {relation: owner, subject_source: caller, subject_type: user}\n"
+		tenanted := change(t, change(t, referencesSchema, "definition order {\n", "definition order {\n\trelation tenant: tenant | user\n"), "definition user {}\n", "definition user {}\ndefinition tenant {}\n")
+		shared := change(t, referencesSchema, "\trelation customer: customer\n", "\trelation customer: customer | user\n\trelation payer: customer\n")
+		for _, c := range []struct {
+			name, service, schema string
+			// path and texts are of the one fault; an empty path is an accepted declaration.
+			path  string
+			texts []string
+		}{
+			{"two references with a relation each", change(t, gift, "payer_id: {relation: customer,", "payer_id: {relation: payer,"), shared, "", nil},
+			{"two references with one relation", gift, referencesSchema, "entities[2].references.payer_id.relation", []string{"payer_id", "customer_id", "customer"}},
+			{"a relationship and references", owned(referencesService, owner), referencesSchema, "", nil},
+			{"a relationship given twice", owned(referencesService, owner+owner), referencesSchema, "entities[2].relationships[1].relation", []string{"order#owner"}},
+			{"a relationship with the relation of a reference", owned(referencesService, "      - {relation: customer, subject_source: caller, subject_type: user}\n"), shared,
+				"entities[2].references.customer_id.relation", []string{"customer_id", "order#customer"}},
+			{"a relationship with the relation of the row to its tenant", owned(referencesService, "      - {relation: tenant, subject_source: caller, subject_type: user}\n"), tenanted,
+				"entities[2].relationships[0].relation", []string{"order#tenant", "tenant"}},
+		} {
+			var got []ValidationError
+			for _, fault := range CheckAuthorization(readTD03(t, c.service), fstest.MapFS{"authz/schema.zed": {Data: []byte(c.schema)}}) {
+				if fault.Rule == "relation-writer" {
+					got = append(got, fault)
+				}
+				if fault.Rule == "entity-references" || fault.Rule == "schema-parse" {
+					t.Fatalf("%s: the fixture has another fault: %+v", c.name, fault)
+				}
+			}
+			if c.path == "" {
+				expectAccepted(t, got)
+				continue
+			}
+			if len(got) != 1 || got[0].Path != c.path {
+				t.Fatalf("%s gave %+v, want one fault at %s", c.name, got, c.path)
+			}
+			for _, text := range c.texts {
+				if !strings.Contains(got[0].Message, text) {
+					t.Errorf("%s: the fault does not name %s: %s", c.name, text, got[0].Message)
+				}
+			}
+		}
 	})
 }
 
@@ -231,6 +291,20 @@ collections:
 			expectOneFault(t, check(t, c.service), "child-entity", c.want...)
 		})
 	}
+	// A command loads the row of a parent only through an entity of its writes or its reads.
+	addLine := func(writes, reads string) string {
+		return childService + "commands:\n  - {name: add-line, writes: [" + writes + "], reads: [" + reads + "], resource_type: order, permission: view, resource_member: order_id, fill: add-line, route: \"POST /orders/{order_id}/lines\"}\n"
+	}
+	t.Run("ST-DECL-INV38-T A command that writes a child entity and names its required parent is accepted", func(t *testing.T) {
+		expectAccepted(t, check(t, addLine("OrderLine", "Order")))
+		expectAccepted(t, check(t, addLine("OrderLine, Order", "")))
+		// A command that only reads the child loads no parent, because the read decides on the ID of the parent.
+		expectAccepted(t, check(t, addLine("Product", "OrderLine")))
+	})
+	t.Run("ST-DECL-INV38-T A command that writes a child entity and does not name its required parent is refused", func(t *testing.T) {
+		expectOneFault(t, check(t, addLine("OrderLine", "")), "child-entity", "commands[0].writes[0]", "add-line", "OrderLine", "Order", "order_id", "add Order to reads")
+		expectOneFault(t, check(t, addLine("Product, OrderLine", "")), "child-entity", "commands[0].writes[1]", "add-line", "OrderLine", "Order", "order_id")
+	})
 	t.Run("ST-DECL-INV31-T A collection over a child entity is refused, naming the entity and the collection", func(t *testing.T) {
 		service := readTD03(t, childService+"collections:\n  lines: {entity: OrderLine, operations: [read]}\n")
 		expectOneFault(t, validateAuthorizationCoverage(service), "authorization-coverage", "OrderLine", "lines")
@@ -248,8 +322,7 @@ base_path: /api/tracker/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

@@ -69,13 +69,13 @@ func TestFileSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.Transfers.TakeLarge("", "a") != nil {
+			if s.Transfers.TakeLarge(t.Context(), "", "a") != nil {
 				t.Error("a service that takes no large file has a place for one")
 			}
 			if err := ReadLargeFileSettings(s); err != nil {
 				return err
 			}
-			if s.Transfers.TakeLarge("", "a") == nil {
+			if s.Transfers.TakeLarge(t.Context(), "", "a") == nil {
 				t.Error("a service that takes large files has no place for one")
 			}
 			return nil

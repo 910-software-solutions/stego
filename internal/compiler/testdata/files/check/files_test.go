@@ -594,6 +594,48 @@ func TestFiles(t *testing.T) {
 		if after := reads(); after != before+1 {
 			t.Errorf("the download wrote %d audit rows of a download, want 1", after-before)
 		}
+		// The preview of an album counts as no view, and is no personal data.
+		shown := album(t, "An album with a preview")
+		picture := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
+		s.put(t, owner, "/albums/"+shown+"/preview", "image/png", picture).want(t, "the upload of the preview", http.StatusCreated)
+		all := func() int64 { return s.count(t, "SELECT count(*) FROM audit_event") }
+		before = all()
+		if got := s.get(t, owner, "/albums/"+shown+"/preview").want(t, "the download of the preview", http.StatusOK); !bytes.Equal(got.body, picture) {
+			t.Error("the preview came with other bytes")
+		}
+		if after := all(); after != before {
+			t.Errorf("the download of the preview wrote %d audit rows, want none", after-before)
+		}
+		s.send(t, owner, http.MethodDelete, "/albums/"+shown, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of the album with the preview", http.StatusNoContent)
+	})
+
+	t.Run("ST-SUP-RC20-OC70-T22 A download of a file shows the person among the viewers of its row with the time of the download, and one of a preview does not", func(t *testing.T) {
+		shown := album(t, "An album with viewers")
+		s.put(t, owner, "/albums/"+shown+"/preview", "image/png", append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)).want(t, "the upload of the preview", http.StatusCreated)
+		id := s.post(t, owner, "/albums/"+shown+"/documents:cover-sheet", `{}`).want(t, "add-cover-sheet", http.StatusOK).text(t, "documentId")
+		eventually(t, "the owner cannot see the cover sheet", func() bool {
+			return s.send(t, owner, http.MethodHead, "/documents/"+id+"/content", nil).status == http.StatusOK
+		})
+		viewers := func(path string) []any {
+			return s.get(t, owner, path+"/viewers").want(t, "the viewers of "+path, http.StatusOK).json(t)["items"].([]any)
+		}
+		if got := viewers("/documents/" + id); len(got) != 0 {
+			t.Errorf("before the download the viewers are %v, want none", got)
+		}
+		// The preview comes first, so its request is over when the download after it shows.
+		s.get(t, owner, "/albums/"+shown+"/preview").want(t, "the download of the preview", http.StatusOK)
+		s.get(t, owner, "/documents/"+id+"/content").want(t, "the download of the cover sheet", http.StatusOK)
+		eventually(t, "the download does not show among the viewers", func() bool { return len(viewers("/documents/"+id)) == 1 })
+		if entry := viewers("/documents/" + id)[0].(map[string]any); entry["last_downloaded"] == nil || entry["last_downloaded"] != entry["last_viewed"] {
+			t.Errorf("the entry of the download is %v, want the time of the download as the last view", entry)
+		}
+		// The owner read the album when it was made, and downloaded only its preview.
+		if got := viewers("/albums/" + shown); len(got) != 1 || got[0].(map[string]any)["last_downloaded"] != nil {
+			t.Errorf("the viewers of the album are %v, want one with no download", got)
+		}
+		for _, path := range []string{"/documents/" + id, "/albums/" + shown} {
+			s.send(t, owner, http.MethodDelete, path, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of "+path, http.StatusNoContent)
+		}
 	})
 
 	t.Run("ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays", func(t *testing.T) {

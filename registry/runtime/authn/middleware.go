@@ -3,13 +3,16 @@ package authn
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
@@ -47,11 +50,31 @@ func (v *Verifier) Authenticate(ctx context.Context, credential string) (context
 		v.logRefusal(ctx, err)
 		return nil, err
 	}
+	if id, err = v.withAccount(ctx, id); err != nil {
+		return nil, err
+	}
 	return context.WithValue(ctx, contextKey{}, id), nil
 }
 
+// withAccount gives id with the account of its sign-in. Each error wraps ErrAccounts and its cause.
+func (v *Verifier) withAccount(ctx context.Context, id Identity) (Identity, error) {
+	if v.accounts == nil {
+		return id, nil
+	}
+	of, err := v.accounts.With(ctx, id)
+	if err != nil {
+		if ok, held := v.unread.allow(reasonAccounts, v.now()); ok && ctx.Err() == nil {
+			slog.WarnContext(ctx, "authn: the account of a sign-in could not be read", otel.SlogEventKey, AccountsEvent,
+				"unavailable", unavailable.Is(err), "held_back", held)
+		}
+		return Identity{}, fmt.Errorf("%w: %w", ErrAccounts, err)
+	}
+	return of, nil
+}
+
 // Middleware verifies the one credential of the configured header and serves the request with the verified Identity
-// in its context. It answers every other request with 401, Cache-Control no-store, a WWW-Authenticate header and the
+// in its context, which has the account of its sign-in. It answers a request whose account the database cannot give now
+// with 503 and Retry-After, and never with 401 (ST-SUP-RP33-LC03). It answers every other request with 401, Cache-Control no-store, a WWW-Authenticate header and the
 // problem document of ST-SUP-RP13-LC17, which holds no token (ST-SUP-RP13-LC14). A nil or zero Verifier denies
 // every request.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
@@ -88,6 +111,10 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			v.deny(w, r, challengeToken)
 			return
 		}
+		if id, err = v.withAccount(r.Context(), id); err != nil {
+			v.unreadable(w, r, err)
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, id)))
 	})
 }
@@ -106,6 +133,13 @@ const (
 // RefusedEvent is the event name of the line of a token that Middleware or Authenticate refused. docs/operations.md
 // describes it.
 const RefusedEvent = "authn.token.refused"
+
+// AccountsEvent is the event name of the line of a good token whose account could not be read, at most one in each
+// RefusedLogEvery. docs/operations.md describes it.
+const AccountsEvent = "authn.account.unreadable"
+
+// reasonAccounts is the one key of the lines of AccountsEvent.
+const reasonAccounts = refusal("account")
 
 // RefusedLogEvery is the shortest time between two lines of RefusedEvent of one reason. A caller with no valid token
 // can cause such a line, so it is longer than the 10 s of the lines that only a service can cause: a flood of bad
@@ -216,6 +250,7 @@ var statusNames = map[int]string{
 	http.StatusMethodNotAllowed:      "method-not-allowed",
 	http.StatusConflict:              "conflict",
 	http.StatusPreconditionFailed:    "precondition-failed",
+	http.StatusPreconditionRequired:  "precondition-required",
 	http.StatusUnprocessableEntity:   "unprocessable-content",
 	http.StatusRequestEntityTooLarge: "content-too-large",
 	http.StatusInternalServerError:   "internal",
@@ -261,5 +296,28 @@ func (v *Verifier) denyWith(w http.ResponseWriter, r *http.Request, challenge, d
 	header.Set("Content-Type", "application/problem+json")
 	header.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write(append(data, '\n'))
+}
+
+// unreadable writes the answer to a good token whose account could not be read: 503 with Retry-After and the code
+// unavailable when the database cannot serve now, and else 500 with the code internal. It holds no value of the request.
+func (v *Verifier) unreadable(w http.ResponseWriter, r *http.Request, err error) {
+	body := problem{Status: http.StatusInternalServerError, Code: "internal", Detail: "The request failed.",
+		Instance: r.URL.Path, Timestamp: time.Now().UTC().Format(time.RFC3339)}
+	header := w.Header()
+	if unavailable.Is(err) {
+		body.Status, body.Code, body.Detail = http.StatusServiceUnavailable, "unavailable", "The service cannot serve the request now."
+		header.Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
+	}
+	body.Type, body.Title = ProblemTypeOf(v.base, body.Status, body.Code), http.StatusText(body.Status)
+	otel.SetErrorCode(r.Context(), body.Code)
+	data, err := json.Marshal(body)
+	if err != nil {
+		data = []byte(`{"type":"about:blank"}`)
+	}
+	header.Set("Cache-Control", "no-store")
+	header.Set("Content-Type", "application/problem+json")
+	header.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(body.Status)
 	_, _ = w.Write(append(data, '\n'))
 }

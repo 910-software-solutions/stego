@@ -259,7 +259,7 @@ func TestAuthenticate(t *testing.T) {
 		}
 		id, ok := FromContext(ctx)
 		if !ok || id.Principal() != viaMiddleware.Principal() || !slices.Equal(id.Roles(), viaMiddleware.Roles()) ||
-			!sameTenant(id, *viaMiddleware) || !id.ExpiresAt().Equal(viaMiddleware.ExpiresAt()) {
+			!id.ExpiresAt().Equal(viaMiddleware.ExpiresAt()) {
 			t.Errorf("Authenticate gave %+v, the middleware %+v", id, *viaMiddleware)
 		}
 		if ctx, err := opted.Authenticate(context.Background(), good); err != nil {
@@ -569,7 +569,7 @@ func TestAuthenticateRefusalLog(t *testing.T) {
 	verifier := func(t *testing.T, now func() time.Time) *Verifier {
 		t.Helper()
 		v, err := newVerifier(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC",
-			RoleClaim: "roles", TenantClaim: "tenant", Keys: set}, now)
+			RoleClaim: "roles", Keys: set}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -650,7 +650,6 @@ func TestAuthenticateRefusalLog(t *testing.T) {
 			})},
 			{reason: errNotBefore, token: claim("nbf", time.Now().Add(time.Hour).Unix())},
 			{reason: errRoles, token: claim("roles", "role-"+marked)},
-			{reason: errTenant, token: claim("tenant", []string{"tenant-" + marked})},
 			{reason: errProfile, token: claim("email", []string{marked + "@authn.test"})},
 			{reason: errStopped, token: good, v: stopped},
 			{reason: errContext, token: good, ctx: ended},

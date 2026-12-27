@@ -121,6 +121,9 @@ func TestFileFields(t *testing.T) {
 			"a seal":                      {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: seal, entity: Photo, field: content}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
 			"a limit of a string":         {"entities[0].fields[0].max_bytes", []string{"format: file_name", "max_bytes: 5"}},
 			"media types of a string":     {"entities[0].fields[0].media_types", []string{"format: file_name", "media_types: any"}},
+			"a preview that is a string":  {"entities[0].fields[0].counts_as_view", []string{"format: file_name", "counts_as_view: false"}},
+			"a query named download":      {"queries[0].name", []string{"commands:\n", "queries:\n  - {name: download, reads: [Photo], fill: x}\ncommands:\n"}},
+			"a query named as a check":    {"queries[0].name", []string{"commands:\n", "queries:\n  - {name: download-check, reads: [Photo], fill: x}\ncommands:\n"}},
 			"a format that is not known":  {"entities[0].fields[0].format", []string{"format: file_name", "format: email"}},
 			"a format of an int":          {"entities[0].fields[1].format", []string{"type: int32", "type: int32, format: file_name"}},
 			"no space of a tenant":        {"files.tenant_bytes", []string{"2GiB", "0"}},
@@ -216,6 +219,23 @@ func TestFileFields(t *testing.T) {
 					t.Errorf("%s gives %q, which does not say %s", name, faults[0].Message, word)
 				}
 			}
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A file field counts as a view until it states counts_as_view: false, and a service with no file field may name a query download", func(t *testing.T) {
+		if f := photoWith(t).Entities[0].Fields[2]; f.Preview() {
+			t.Error("a field that states nothing is a preview")
+		}
+		for value, preview := range map[string]bool{"false": true, "true": false} {
+			service := photoWith(t, "name_from: name", "counts_as_view: "+value)
+			if faults := fileFaults(service); len(faults) != 0 || service.Entities[0].Fields[2].Preview() != preview {
+				t.Errorf("counts_as_view: %s gives %v and the faults %v", value, service.Entities[0].Fields[2].Preview(), faults)
+			}
+		}
+		service := photoWith(t, field, "- { name: x, type: string }", "    files: {members: [photos.file], max_count: 200, max_bytes: 8MiB}\n", "", "files: {tenant_bytes: 2GiB}\n", "",
+			"commands:\n", "queries:\n  - {name: download, reads: [Photo], fill: x}\ncommands:\n")
+		if faults := fileFaults(service); len(faults) != 0 {
+			t.Errorf("a query named download of a service with no file is refused: %v", faults)
 		}
 	})
 

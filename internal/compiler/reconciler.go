@@ -481,6 +481,11 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 		if err := unmountedLedgers(source.Service); err != nil {
 			return nil, err
 		}
+		// The contexts of a run that only checks leave out parts of the declaration, so a plan that is written is never
+		// made from them: a part that is left out would be missing in the service with no message (ST-STD-TXN-R17).
+		if source.Resolved.CheckOnly {
+			return nil, errors.New("the plan was prepared as a check, which leaves out parts of the declaration; this is a fault of stego, and nothing is written")
+		}
 	}
 	serviceData, svcDecl, reg := source.ServiceData, source.Service, source.Registry
 	existingState, inputSnapshots, moduleData, err := captureProjectInputs(input.ProjectDir, serviceData)
@@ -647,7 +652,7 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 	}
 	var requirements []byte
 	if input.WriteRequirements != nil {
-		files, err := requirementsFiles(input.WriteRequirements, svcDecl, componentNames, components, input.Generators, resolved.Contexts, runtimePackages(allFiles, pin))
+		files, err := requirementsFiles(input.WriteRequirements, svcDecl, componentNames, components, input.Generators, resolved.Contexts, runtimePackages(allFiles, pin), resolved.RuntimeData)
 		if err != nil {
 			return nil, err
 		}
@@ -1045,7 +1050,7 @@ type ComponentNeeds struct {
 // generated code or a fill. A component whose generator gives variables from its declaration entries, such as
 // runtime-configuration, gives them through gen.VariableDeclarer.
 func requirementsFiles(write RequirementsWriter, svcDecl *types.ServiceDeclaration, names []string, components map[string]*registry.Component,
-	generators map[string]gen.Generator, contexts map[string]gen.Context, imported map[string]bool) ([]gen.File, error) {
+	generators map[string]gen.Generator, contexts map[string]gen.Context, imported map[string]bool, runtimeData bool) ([]gen.File, error) {
 	needs := make([]ComponentNeeds, 0, len(names))
 	for _, name := range names {
 		component := components[name]
@@ -1056,6 +1061,9 @@ func requirementsFiles(write RequirementsWriter, svcDecl *types.ServiceDeclarati
 		variables := readVariables(declaredModeVariables(component.Variables(), svcDecl.Modes), imported)
 		componentNeeds := readNeeds(component.Needs, component.Variables(), variables, imported)
 		variables, componentNeeds = perSubscription(variables, componentNeeds, svcDecl.Subscriptions)
+		if runtimeData && slices.Contains(authProviders([]string{name}, components), name) {
+			componentNeeds = runtimeIssuerNeeds(componentNeeds, variables)
+		}
 		stated := ComponentNeeds{Component: name, Needs: componentNeeds, Variables: variables, Settings: settings}
 		if declarer, ok := generators[name].(gen.VariableDeclarer); ok {
 			declared, err := declarer.DeclaredVariables(contexts[name])
@@ -1071,6 +1079,29 @@ func requirementsFiles(write RequirementsWriter, svcDecl *types.ServiceDeclarati
 		return nil, fmt.Errorf("writing the platform requirements %s: %w", RequirementsFile, err)
 	}
 	return []gen.File{{Path: RequirementsFile, Content: data.Requirements}, {Path: ReferenceFile, Content: data.Reference}}, nil
+}
+
+// runtimeIssuerSetting is the setting from which the verifier of the runtime library reads the issuer when the
+// declaration states none (ST-SUP-RP14-LC01).
+const runtimeIssuerSetting = "STEGO_AUTHN_ISSUER"
+
+// runtimeIssuerNeeds gives the needs of an auth provider on the runtime data path, where the verifier of the runtime
+// library takes the place of the verifier that the component emits (ST-SUP-RC11-OC31): an identity issuer need that
+// names a variable names runtimeIssuerSetting, the variable that this verifier reads. So stego env check compares the
+// issuer with the value that the service uses, and not with the variable of the emitted verifier, such as
+// STEGO_AUTH_ISSUER of jwt-auth, which nothing reads on this path (ST-DLV-Q26 (A)). The needs stay as they are when
+// the component does not list the setting. The needs of the registry do not change.
+func runtimeIssuerNeeds(needs []registry.Need, variables []registry.EnvironmentVariable) []registry.Need {
+	if !slices.ContainsFunc(variables, func(v registry.EnvironmentVariable) bool { return v.Name == runtimeIssuerSetting }) {
+		return needs
+	}
+	out := slices.Clone(needs)
+	for i := range out {
+		if out[i].Kind == "identity issuer" && out[i].Variable != "" {
+			out[i].Variable = runtimeIssuerSetting
+		}
+	}
+	return out
 }
 
 // publicSettings gives the settings of a component as the declaration and the registry give them, without each setting

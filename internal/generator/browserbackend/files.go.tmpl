@@ -104,7 +104,7 @@ func(f *fileRoute)begin(w http.ResponseWriter,r *http.Request)(io.Reader,bool){
 
 // transfer sends the request with the body, which begin gave, to the API and its answer to the browser, piece by piece.
 // The checks of the session, the CSRF value, the length and the wait of the request are done before.
-func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,route *apiRoute,file *fileRoute,headers http.Header,session string){
+func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,route *apiRoute,file *fileRoute,headers http.Header,session,person string){
  {{if .Uploads}}if !file.uploads(r,headers){failure(w,400);return}
  {{end}}size:=max(r.ContentLength,0);limit:=size
  if file.Method==http.MethodGet{limit=file.Bytes}
@@ -112,7 +112,7 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  // download is known with its answer, so it takes an ordinary place first.
  places:=b.transfers;long:=size>longBytes
  if long{places=b.longTransfers}
- release:=places.Try(session,1){{else}}release:=b.transfers.Try(session,1){{end}}
+ release:=places.Try(person,1){{else}}release:=b.transfers.Try(person,1){{end}}
  if release==nil{w.Header().Set("Retry-After","1");failure(w,503);return}
  defer {{if .Uploads}}func(){release()}(){{else}}release(){{end}}
  files.Extend(w,limit){{if .Uploads}}
@@ -156,7 +156,7 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
   w.Header().Set("Content-Range",answer.Header.Get("Content-Range"))
  }
  if long=answer.Length>longBytes;long{
-  other:=b.longTransfers.Try(session,1)
+  other:=b.longTransfers.Try(person,1)
   if other==nil{w.Header().Del("Content-Range");w.Header().Set("Retry-After","1");failure(w,503);return}
   release();release=other
   defer watch()()

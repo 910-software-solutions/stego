@@ -21,6 +21,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -47,6 +48,11 @@ var (
 	// hold (ST-SUP-RP10-LC05, ST-SUP-Q118). Once a handle meets one, every later method returns it, Run commits
 	// nothing and runs the fill no more, and OutcomeOf answers it with 400 and the code invalid, naming the field.
 	ErrInvalid = errors.New("command: invalid value")
+	// ErrInUse is the error of a delete of a row that other rows refer to, which a foreign key of the database refuses
+	// (ST-SUP-RP10-LC69). Once a handle meets it, every later method returns it, Run commits nothing and runs the fill
+	// no more, and OutcomeOf answers it with 409 and the code ErrorCodeInUse. It names no row and no entity that
+	// refers to the row, since the caller may not see them.
+	ErrInUse = errors.New("command: other rows refer to the row")
 	// ErrNoParent is the error of a worker's create of a row whose value sets a reference to an entity with a
 	// resource type while the call gives no loaded parent to decide on (ST-SUP-RP10-LC17): the run log names its
 	// cause create_without_parent and the entity. A create that sets no such reference is decided on the tenant
@@ -1345,7 +1351,90 @@ func (s *state) decideReference(ctx context.Context, ref reference, p rowRef) er
 	return s.decideWrite(ctx, p.resourceType, p.entity, p.id, p.token)
 }
 
-// decideParents decides, for a locked read, a list, an update or a delete of a child, on each row that each of
+// checkParents refuses, before a locked read of a child reads its row, parents that fit no row at all: none, one of
+// another transaction, one of an entity that no reference names, and one given twice. The refusal is an internal error
+// and depends only on what the fill gave, so it is the same whether the row exists or not. Each row of a child refers
+// to at least one parent (ST-DECL-INV85), so a call with none fits no row.
+func (r *Repository[T]) checkParents(parents []Ref) error {
+	s, e := r.st, r.entity
+	parents = nonNil(parents)
+	if len(parents) == 0 {
+		return s.breakWith(internalf("the locked read of %s needs the loaded value of each row that the row refers to", e.spec.Name))
+	}
+	for i, p := range parents {
+		pr := refOf(p)
+		if pr.st != s {
+			return s.breakWith(internalf("a parent of the locked read of %s is a loaded value of another transaction", e.spec.Name))
+		}
+		if !slices.ContainsFunc(e.spec.Parent, func(ref Reference[T]) bool { return ref.Entity == pr.entity && ref.ResourceType == pr.resourceType }) {
+			return s.breakWith(internalf("the locked read of %s takes a parent of %s, which no reference of it names", e.spec.Name, pr.entity))
+		}
+		if slices.ContainsFunc(parents[:i], func(q Ref) bool { o := refOf(q); return o.entity == pr.entity && o.id == pr.id }) {
+			return s.breakWith(internalf("the locked read of %s takes the same parent twice", e.spec.Name))
+		}
+	}
+	return nil
+}
+
+// parentDecision names one decision on a parent of a locked read: the referenced row and the permission of the
+// reference.
+type parentDecision struct{ entity, resourceType, id, permission string }
+
+// decideGiven decides, before a locked read of a child reads its row, each of parents with the permission of each
+// reference that names its entity, once for each permission (decideReference), and gives the answers. It reads nothing
+// of the row, so a row under these parents, a row under another parent and a missing row take the same decisions, and
+// a deny or a provider that fails gives the same error for each (ST-SUP-RP10-LC05). A parent on which every decision
+// is a deny ends the read, because it fits no row that the caller may act on.
+func (r *Repository[T]) decideGiven(ctx context.Context, parents []Ref) (map[parentDecision]bool, error) {
+	decided := map[parentDecision]bool{}
+	for _, p := range nonNil(parents) {
+		pr := refOf(p)
+		allowed := false
+		var denied error
+		for _, ref := range r.entity.spec.Parent {
+			key := parentDecision{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}
+			if _, done := decided[key]; done || ref.Entity != pr.entity || ref.ResourceType != pr.resourceType {
+				continue
+			}
+			err := r.st.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}, pr)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+			decided[key] = err == nil
+			if err == nil {
+				allowed = true
+			} else {
+				denied = err
+			}
+		}
+		if !allowed {
+			return nil, denied
+		}
+	}
+	return decided, nil
+}
+
+// under tells whether parents are exactly the rows that value, a row of a child, refers to, each allowed in decided
+// with the permission of its reference.
+func (r *Repository[T]) under(value T, parents []Ref, decided map[parentDecision]bool) bool {
+	refs := r.entity.references(value)
+	for _, ref := range refs {
+		if !decided[parentDecision{entity: ref.entity, resourceType: ref.resourceType, id: ref.id, permission: ref.permission}] {
+			return false
+		}
+	}
+	for _, p := range nonNil(parents) {
+		pr := refOf(p)
+		if !slices.ContainsFunc(refs, func(ref reference) bool {
+			return pr.entity == ref.entity && pr.id == ref.id && pr.resourceType == ref.resourceType
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// decideParents decides, for a locked list, an update or a delete of a child, on each row that each of
 // values refers to, as a create does (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17): parents must hold the loaded value of each
 // such row, and nothing else. Each row and permission is decided once. An entity that is not a child takes no
 // parent. A deny is not found.
@@ -1528,6 +1617,16 @@ func (r *Repository[T]) checkWithin(value T, ref reference, p rowRef) error {
 		return s.breakWith(&invalidError{field: ref.field, reason: reasonWithin(ref.within)})
 	}
 	return nil
+}
+
+// failDelete is fail for the statement that deletes rows of the entity: a foreign key of another row, or of a row of the
+// same table, that holds one of them (foreign_key_violation, or restrict_violation for a key with ON DELETE RESTRICT) is
+// ErrInUse, also one that another transaction wrote while the delete waited for its lock (ST-SUP-RP10-LC69).
+func (r *Repository[T]) failDelete(ctx context.Context, step string, err error) error {
+	if state := sqlState(err); state == "23503" || state == "23001" {
+		return r.st.breakWith(fmt.Errorf("%w: %s", ErrInUse, r.entity.spec.Name))
+	}
+	return r.st.fail(ctx, step, err)
 }
 
 // failWrite is fail for the row statement of a create or an update of the entity: a foreign key violation (SQLSTATE
@@ -2147,6 +2246,13 @@ func (s *state) exec(ctx context.Context, query string, args ...any) (sql.Result
 	return s.tx.ExecContext(ctx, query, args...)
 }
 
+// stepExec runs a statement of another package of the runtime in the transaction of the attempt.
+type stepExec struct{ s *state }
+
+func (e stepExec) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return e.s.exec(ctx, query, args...)
+}
+
 func (s *state) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
 	s.rt.record(query, args)
 	return s.tx.QueryRowContext(ctx, query, args...)
@@ -2298,6 +2404,16 @@ func (r *Repository[T]) GetForDelete(ctx context.Context, id string, parent ...R
 
 func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, parents []Ref) (Loaded[T], error) {
 	s, e := r.st, r.entity
+	var decided map[parentDecision]bool
+	if lock != lockNone && r.isChild() {
+		if err := r.checkParents(parents); err != nil {
+			return nil, err
+		}
+		var err error
+		if decided, err = r.decideGiven(ctx, parents); err != nil {
+			return nil, err
+		}
+	}
 	var value T
 	var meta Meta
 	err := sql.ErrNoRows
@@ -2327,7 +2443,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		return nil, err
 	}
 	if lock == lockNone {
-		// A locked read of a child decides on its loaded parents (decideParents below).
+		// A locked read of a child decided on its loaded parents (decideGiven above).
 		if err := r.decideChildRead(ctx, &value, id); err != nil {
 			return nil, err
 		}
@@ -2336,14 +2452,20 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		if err := s.checkCommandOn(ctx, e.spec.ResourceType, e.spec.Name, meta.ID, meta.Token); err != nil {
 			return nil, err
 		}
-		if err := r.decideParents(ctx, "locked read", parents, value); err != nil {
-			return nil, err
+		// A child row under another parent than the fill gave is a row that no decision covers. Any other answer than
+		// that of a missing row would tell a caller of the given parent that the ID exists (ST-SUP-RP10-LC05,
+		// ST-SUP-RP10-LC23).
+		if r.isChild() && !r.under(value, parents, decided) {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, e.spec.Name)
+		}
+		if !r.isChild() && len(nonNil(parents)) > 0 {
+			return nil, s.breakWith(internalf("the locked read of %s takes no parent: it is not a child entity", e.spec.Name))
 		}
 		statement := e.statements().forUpdate
 		if lock == lockDelete {
 			statement = e.statements().forDelete
 		}
-		decided := value
+		before := value
 		value, meta, err = lockOne(ctx, s, e, statement, id, meta)
 		if err != nil {
 			return nil, err
@@ -2351,7 +2473,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		// A child has no authorization token that tells of a change, and its decision is on the rows that it referred to
 		// before the lock. A row that another transaction moved in between has a parent that no one decided on, so
 		// the fill gets no row but a conflict (ST-SUP-RP10-LC05); a run again reads the row as it is now.
-		if r.isChild() && !slices.Equal(e.references(decided), e.references(value)) {
+		if r.isChild() && !slices.Equal(e.references(before), e.references(value)) {
 			if s.conflict == nil {
 				s.conflict = &conflictError{text: "a row of " + e.spec.Name + " moved to another parent before its lock"}
 			}
@@ -3145,7 +3267,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	}
 	result, err := s.exec(ctx, e.spec.Delete, s.tenant.ID(), from2.meta.ID, from2.meta.Version)
 	if err != nil {
-		return s.fail(ctx, step, err)
+		return r.failDelete(ctx, step, err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
@@ -3171,6 +3293,13 @@ func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta) error {
 			return s.fail(ctx, "delete the attempts of "+e.spec.Name, err)
 		}
 		s.markPurged(e.spec.Name, meta.ID)
+	}
+	// Who viewed the row goes with the row, in its transaction: this one holds the row, so no view is written now, and
+	// a view that committed before is in the snapshot of this statement (ST-SUP-RP11-LC28).
+	if s.rt.cfg.Viewers && e.spec.ResourceType != "" {
+		if err := query.ForgetViews(ctx, stepExec{s}, s.tenant, e.spec.ResourceType, meta.ID); err != nil {
+			return s.fail(ctx, "delete the viewers of "+e.spec.Name, err)
+		}
 	}
 	if err := r.unrelateAll(ctx, meta.ID); err != nil {
 		return err

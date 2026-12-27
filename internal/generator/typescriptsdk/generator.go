@@ -81,6 +81,7 @@ var forwardedHeaders = map[string]string{
 	"If-None-Match":          "ifNoneMatch",
 	"Authz-Revocation-After": "authzRevocationAfter",
 	"Prefer":                 "prefer",
+	"Stego-Tenant":           "stegoTenant",
 }
 
 type operation struct {
@@ -162,8 +163,12 @@ func errorCodes(config map[string]any) ([]string, error) {
 	}
 	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
 	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
-	if !slices.Contains(codes, revocationPendingCode) {
-		codes = append(codes, revocationPendingCode)
+	// So are the answer 409 reference.in_use of a delete of a row that other rows refer to (ST-SUP-RC24-OC19), and the two
+	// answers 429 of the rate limits, with the retryAfter of the limit (ST-SUP-RC24-OC17).
+	for _, code := range []string{revocationPendingCode, inUseCode, "rate.caller_limited", "rate.tenant_limited"} {
+		if !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
 	}
 	sort.Strings(codes)
 	return codes, nil
@@ -172,6 +177,9 @@ func errorCodes(config map[string]any) ([]string, error) {
 // revocationPendingCode is the problem code of the answer 503 of a request over a waiter limit whose revocation is
 // still pending (decision ST-SUP-Q238 (b)).
 const revocationPendingCode = "revocation_pending"
+
+// inUseCode is the problem code of the answer 409 of a delete of a row that other rows refer to.
+const inUseCode = "reference.in_use"
 
 func raw(v any) (schema, error) {
 	data, err := json.Marshal(v)
@@ -240,10 +248,10 @@ func compile(ctx gen.Context) (compiled, error) {
 					var forwarded bool
 					header = http.CanonicalHeaderKey(p.Name)
 					if _, forwarded = forwardedHeaders[header]; !forwarded {
-						return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer)")
+						return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer, Stego-Tenant)")
 					}
 				} else if p.In != "path" && p.In != "query" {
-					return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer)")
+					return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer, Stego-Tenant)")
 				}
 				if p.AllowReserved || p.AllowEmptyValue || len(p.Content) > 0 || (p.Style != "" && p.Style != "simple" && (p.In == "path" || p.In == "header")) || (p.Style != "" && p.Style != "form" && p.In == "query") {
 					return c, fmt.Errorf("unsupported SDK parameter encoding")
@@ -467,7 +475,7 @@ func checkSchema(s schema, models map[string]schema, depth int) error {
 	}
 	for key := range s {
 		switch key {
-		case "$ref", "type", "format", "nullable", "properties", "required", "items", "additionalProperties", "allOf", "oneOf", "anyOf", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "minProperties", "maxProperties", "readOnly", "writeOnly", "description", "title", "default", "example", "deprecated", "externalDocs", "xml", "x-sensitive", "x-kept", "x-stego-opaque", "x-output-only":
+		case "$ref", "type", "format", "nullable", "properties", "required", "items", "additionalProperties", "allOf", "oneOf", "anyOf", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems", "minProperties", "maxProperties", "readOnly", "writeOnly", "description", "title", "default", "example", "deprecated", "externalDocs", "xml", "x-sensitive", "x-kept", "x-stego-opaque", "x-output-only", "x-stego-old-name-of":
 		default:
 			return fmt.Errorf("unsupported TypeScript schema keyword %q", key)
 		}

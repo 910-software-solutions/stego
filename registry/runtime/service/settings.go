@@ -125,6 +125,11 @@ type Settings struct {
 	CursorKey []byte
 	// ExtraCursorKey is the key that opens a list cursor and seals none, or nil (ST-SUP-RP11-LC23).
 	ExtraCursorKey []byte
+	// TenantConnections is the most connections of the main pool that the requests of one tenant hold at one time, or
+	// 0 for the default (TenantConnectionsSetting, ST-SUP-RP10-LC68).
+	TenantConnections int
+	// RateLimits is the value of RateLimitsSetting, or nil when the environment holds none (ST-SUP-RP14-LC20).
+	RateLimits *string
 	// ServiceVersion is the version of the release, or empty.
 	ServiceVersion string
 	// Ring is the key ring of the secret fields, which ReadKeyRing reads for a service with a readable secret field,
@@ -140,6 +145,9 @@ type MigrationSettings struct {
 	DatabaseURL string
 	// SpiceDB is how the job reaches SpiceDB to write the schema.
 	SpiceDB SpiceDB
+	// Grants are the operators and the openers that the deployment names, which ReadProvisioningGrants reads for a
+	// service that declares a relation for them; nil writes nothing (ST-SUP-RP14-LC15).
+	Grants *ProvisioningGrants
 }
 
 // SettingError is a missing or malformed setting that ReadSettings or ReadMigrationSettings refused. It names the
@@ -179,12 +187,13 @@ func settingError(names, problem string) error {
 }
 
 // settingComponent is the registry component that reads the setting variable (ST-SUP-RP14-LC05): postgres-adapter
-// for the connection strings, the auth provider for the verifier settings, spicedb-authz for SpiceDB and query for
+// for the connection strings and the share of a tenant, the auth provider for the verifier settings, spicedb-authz for SpiceDB and query for
 // the key of the list cursors. auth is the auth provider that the declaration states, or empty.
 func settingComponent(variable, auth string) string {
 	switch variable {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
-		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
+		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting,
+		TenantConnectionsSetting:
 		return "postgres-adapter"
 	case IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
@@ -195,8 +204,10 @@ func settingComponent(variable, auth string) string {
 		return "spicedb-authz"
 	case CursorKeyFileSetting, ExtraCursorKeyFileSetting:
 		return "query"
-	case KeyRingFileSetting:
+	case KeyRingFileSetting, RateLimitsSetting:
 		return "command"
+	case OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
+		return "tenancy"
 	}
 	if strings.HasPrefix(variable, "STEGO_FILES_") {
 		return "command"
@@ -293,6 +304,10 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	} else if s.ExtraCursorKey, err = extraCursorKey(s.CursorKey); err != nil {
 		return Settings{}, err
 	}
+	if s.TenantConnections, err = tenantConnections(); err != nil {
+		return Settings{}, err
+	}
+	s.RateLimits = rateLimits()
 	s.ServiceVersion = os.Getenv(VersionSetting)
 	return s, nil
 }

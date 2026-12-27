@@ -23,6 +23,7 @@ definition project {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	relation creator: user
 	permission provision = operator
 	permission retire = operator

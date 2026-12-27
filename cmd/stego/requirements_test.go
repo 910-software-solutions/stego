@@ -34,7 +34,7 @@ const requirementsDeclaration = `kind: service
 name: orders
 archetype: rest-crud
 language: go
-tenancy: {kind: pooled, key: tenant_id, claim: org_id, provisioning: {resource_type: service, provision: provision, retire: retire}}
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 mixins: [durable-events, kafka-events]
@@ -1282,18 +1282,21 @@ func TestMigrationCredentialStaysOutOfTheBase(t *testing.T) {
 		mustRunInProject(t, dir, requirementsEnv(registry), "apply")
 		requirements, _ := readRequirements(t, dir)
 		service := requirements.Service
-		migration := 0
+		var migration []string
 		for _, variable := range requirements.Environment {
 			if variable.ReadByMode == "migrate" {
-				migration++
+				migration = append(migration, variable.Name)
 			}
 			if variable.Name == "STEGO_MIGRATION_DATABASE_URL" &&
 				(variable.SecretSource == nil || variable.SecretSource.Name != service+"-database-owner" || variable.SecretSource.Key != "url") {
 				t.Errorf("STEGO_MIGRATION_DATABASE_URL takes its value from %+v, want the key url of %s-database-owner", variable.SecretSource, service)
 			}
 		}
-		if migration != 2 {
-			t.Errorf("the platform requirements mark %d variables as read by the migration job, want STEGO_MIGRATION_DATABASE_URL and its _FILE form", migration)
+		// The lists of the operators and the openers hold no credential (ST-SUP-RP14-LC15).
+		slices.Sort(migration)
+		if want := []string{"STEGO_MIGRATION_DATABASE_URL", "STEGO_MIGRATION_DATABASE_URL_FILE", "STEGO_PROVISIONING_OPENERS", "STEGO_PROVISIONING_OPENERS_FILE",
+			"STEGO_PROVISIONING_OPERATORS", "STEGO_PROVISIONING_OPERATORS_FILE"}; !slices.Equal(migration, want) {
+			t.Errorf("the platform requirements mark %v as read by the migration job, want %v", migration, want)
 		}
 		// The owner credential is in a secret need of its own, and the need that the Deployment reads does not hold it
 		// (ST-DLV-Q20, ST-DLV-INV13).
@@ -1344,4 +1347,74 @@ func TestMigrationCredentialStaysOutOfTheBase(t *testing.T) {
 			t.Fatalf("apply wrote %d files of the base and the Component, %d of the Job: %v", written, jobFiles, err)
 		}
 	})
+}
+
+// TestIssuerVariableOfTheActiveAuthProvider proves that stego env check compares the issuer with the variable that
+// the verifier of the service reads, for each auth provider of the runtime data path (ST-DLV-UC02-R02).
+func TestIssuerVariableOfTheActiveAuthProvider(t *testing.T) {
+	t.Parallel()
+	const issuer, other = "https://sso.example.com/auth/realms/example", "https://sso.other.example.com/auth/realms/example"
+	registry := shippedRegistryCopy(t)
+	for _, provider := range []struct{ name, claim, settings, value string }{
+		{"jwt-auth", "tenant", "{audience: orders}", ""},
+		{"oidc-auth", "tenant", "{issuer: " + issuer + ", audience: orders}", issuer},
+		{"rh-sso-auth", "org_id", "{issuer: " + issuer + ", audience: orders}", issuer},
+	} {
+		t.Run("ST-DLV-UC02-R02-T09 The check compares the issuer with the variable that the verifier of the service reads: "+provider.name, func(t *testing.T) {
+			t.Parallel()
+			declaration := requirementsDeclaration
+			for _, change := range [][2]string{
+				{"claim: org_id", "claim: " + provider.claim},
+				{"  auth-provider: rh-sso-auth\n  rh-sso-auth: {issuer: " + issuer + ", audience: orders}\n",
+					"  auth-provider: " + provider.name + "\n  " + provider.name + ": " + provider.settings + "\n"},
+			} {
+				if strings.Count(declaration, change[0]) != 1 {
+					t.Fatalf("the declaration of ST-DLV-TD01 does not hold %q once", change[0])
+				}
+				declaration = strings.Replace(declaration, change[0], change[1], 1)
+			}
+			dir := filepath.Join(t.TempDir(), "orders")
+			writeRequirementsDeclaration(t, dir, declaration)
+			mustRunInProject(t, dir, requirementsEnv(registry), "apply")
+			requirements, _ := readRequirements(t, dir)
+			i := slices.IndexFunc(requirements.Requirements, func(r delivery.Requirement) bool { return r.Name == "orders-issuer" })
+			if i < 0 {
+				t.Fatal("the platform requirements state no identity issuer orders-issuer")
+			}
+			// The runtime verifier reads STEGO_AUTHN_ISSUER whatever the provider is (ST-SUP-RP14-LC01).
+			if got := requirements.Requirements[i]; got.Kind != delivery.IdentityIssuer || got.Variable != "STEGO_AUTHN_ISSUER" || got.Value != provider.value {
+				t.Errorf("the issuer need is %+v, want the variable STEGO_AUTHN_ISSUER and the value %q", got, provider.value)
+			}
+			for _, c := range []struct{ name, configuration, want string }{
+				{"the right value", "  STEGO_AUTHN_ISSUER: " + issuer + "\n", ""},
+				{"a wrong value", "  STEGO_AUTHN_ISSUER: " + other + "\n", "the configuration value of STEGO_AUTHN_ISSUER, which the service reads it from, is " + other},
+				// An absent variable is not compared: the need entry still gives the issuer.
+				{"no value", "", ""},
+			} {
+				file := filepath.Join(dir, "env.yaml")
+				if err := os.WriteFile(file, []byte("version: 1\nservice: orders\nenvironment: staging\n"+
+					"image: quay.io/example/orders@sha256:"+strings.Repeat("ab", 32)+"\n"+
+					"destination: {cluster: https://api.example.com:6443, namespace: orders, overlay_path: overlays/staging}\n"+
+					"configuration:\n  LOG_LEVEL: info\n"+c.configuration+"identity_issuers:\n  orders-issuer: {issuer: "+issuer+"}\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// The file gives no database and no secret, so the check never passes: only its lines of the issuer count.
+				stdout, stderr, _ := runInProject(t, dir, nil, "env", "check", "--requirements", compiler.RequirementsFile, file)
+				var lines []string
+				for _, line := range unmetLines(stdout) {
+					if strings.Contains(line, "identity issuer orders-issuer") {
+						lines = append(lines, line)
+					}
+				}
+				switch {
+				case len(unmetLines(stdout)) == 0:
+					t.Errorf("%s: the check did not report the missing database:\n%s\n%s", c.name, stdout, stderr)
+				case c.want == "" && len(lines) != 0:
+					t.Errorf("%s: the check refuses the issuer: %v", c.name, lines)
+				case c.want != "" && (len(lines) != 1 || !strings.HasPrefix(lines[0], "wrong type: ") || !strings.Contains(lines[0], c.want)):
+					t.Errorf("%s: the check gives %v, want one wrong type with %q", c.name, lines, c.want)
+				}
+			}
+		})
+	}
 }

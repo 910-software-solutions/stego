@@ -182,7 +182,7 @@ func TestLargeUpload(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC65-T17 Large uploads have places of their own, two for one principal, and take none from the other files", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC65-T22 Large uploads have places of their own, two for one principal, and take none from the other files", func(t *testing.T) {
 		s := newLarges(t, false)
 		for i := range 2 {
 			conn := s.open(fmt.Sprint("p", i+1), "extra", 2*files.SmallBytes)

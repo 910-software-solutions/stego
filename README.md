@@ -363,7 +363,12 @@ with no parent is then decided on the service-level resource of the tenant
 A create under a parent is decided on the parent through its reference, so it
 stays `public`. A pooled service also names its tenant
 provisioning: the resource type, with a definition of its own, on which an operator
-is allowed to provision and retire tenants.
+is allowed to provision and retire tenants. The deployment names the operators
+(see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
+When each person has a tenant of their own, people can open it themselves (see
+[Let people open their own tenant](docs/sign-up.md)). When several people share
+a tenant, the service can keep the list of who belongs to it (see
+[Let several people share one tenant](docs/tenant-members.md)).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case
@@ -410,7 +415,9 @@ that a collection serves must not have the name `kind` or `href`: checking
 refuses such a field and names the remedy.
 
 The operations of a collection are `create`, `read`, `update`, `delete`,
-`list`, `upsert` and `patch`. An update (`PUT <path>/{id}`) takes the whole
+`list`, `upsert` and `patch`, and `activity` and `viewers`, which show who
+changed and who viewed a row (see [Show who changed and who viewed a
+row](docs/activity.md)). An update (`PUT <path>/{id}`) takes the whole
 row. A patch (`PATCH <path>/{id}`) changes only the fields that
 its body gives, and only the fields that the collection names in
 `patchable`:

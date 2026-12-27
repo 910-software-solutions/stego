@@ -22,6 +22,11 @@ request with the same key and body. Give it in the parameters of the method,
 such as `DischargePatientParams{IdempotencyKey: key}` or
 `CreateApplicantsParams{IdempotencyKey: &key}`.
 
+Each operation requires the header `Stego-Tenant`. Give the tenant in the parameters too, as `StegoTenant`.
+The SDK does not keep it for the next request, so no write goes to the tenant
+of an earlier call. `ListMyTenantsWithResponse` gives the tenants of the
+caller.
+
 The SDK sends the key exactly as you give it: it does not add the double
 quotes. The header holds a structured-field string (RFC 9651), which is the
 text in double quotes, so give the quotes in the value:
@@ -39,6 +44,10 @@ key for printable ASCII text, such as a UUID; it escapes other characters in
 a way that the service refuses.
 The SDK never sends a request again. To send a write again after an unknown
 outcome, send it with the same key.
+
+`RateLimited(status, header, body)` tells whether an answer is the 429 of a rate
+limit of the service, and gives the time after which to send the same request
+again, with the same key. Another 429, such as of a proxy, is not that answer.
 
 A secret member of a request, such as a PIN, is never in an answer. When the
 request requires it, it is a plain field, such as `PortalPin string`; when the
