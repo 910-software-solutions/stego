@@ -207,7 +207,7 @@ last_applied:
         deploy/components/secret-files/remove-job-env.yaml: e5b9cf922cb74a8cf39d744331649418b169f6bf41522ae001a33c689001205b
         deploy/components/secret-files/remove-worker-env.yaml: 89d5ed9887d7f954348c74b2cf12f1460086420d6680de5c033ca160036129f6
         deploy/environment-variables.md: ad05bd19842e4c3dedc9dbd0f56d95585e1f4de1767418fc0a8028865e74569a
-        deploy/platform-requirements.yaml: c426d3a886d11bf5aba133c779b7b24ffb05e424792805b8744b6484417df6b5
+        deploy/platform-requirements.yaml: bc8902d1e39f3dffbc1b94acdf521ca3f8cc6f04d5f4b50f245c2925b0d8d3e9
     archetype:
         name: rest-crud
         version: 3.358.0
@@ -221,4 +221,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: 24180052184c7f1a43847a87bda4e957e605511628a13190c59ed3577dd76cb4
+record_sha256: 9dddc383299e26e992bbee5554a4abe4c65baec8b0252c4ee4a94760c9f72257
