@@ -1,12 +1,15 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -65,6 +68,10 @@ func TestPersonIssuer(t *testing.T) {
 			if !strings.Contains(setting.FaultRemedy(), want) {
 				t.Errorf("%s: the remedy does not name %s: %s", what, want, setting.FaultRemedy())
 			}
+		}
+		// The failure record drops a remedy of more than 512 bytes.
+		if remedy := setting.FaultRemedy(); len(remedy) > 512 || !strings.Contains(remedy, "review the lists of operators and openers") {
+			t.Errorf("%s: the remedy has %d bytes, or does not name the lists of persons: %s", what, len(remedy), remedy)
 		}
 		if text := err.Error() + setting.FaultRemedy() + logs; strings.Contains(text, ".example") {
 			t.Errorf("%s: the refusal or the log holds an issuer:\n%s", what, text)
@@ -189,5 +196,138 @@ INSERT INTO pg_temp.stego_person_issuer VALUES (true, '`+third+`')`); err != nil
 			t.Errorf("the worker role may call the function: %t, %v", open, err)
 		}
 		holds("the writes of the runtime role", second)
+	})
+}
+
+// linesBuffer holds the lines of starts that run at the same time.
+type linesBuffer struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (b *linesBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *linesBuffer) count(text string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Count(b.text.String(), text)
+}
+
+// TestPersonIssuerRecorded proves that only a start whose every other step passed records its issuer
+// (ST-SUP-RP14-LC17): the issuer before, or the right one of a first install, still starts after one that failed.
+func TestPersonIssuerRecorded(t *testing.T) {
+	ctx := context.Background()
+	endpoint, key := startSpiceDB(t)
+	spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
+	down := spice
+	down.Endpoint = "127.0.0.1:1"
+	provider, other := authntest.NewServer(t), authntest.NewServer(t)
+	provider.Publish(authntest.NewKey(t, "k1"))
+	other.Publish(authntest.NewKey(t, "k1"))
+	dead := authntest.NewServer(t)
+	dead.Fail(503)
+	dead.SetDiscovery([]byte("{"))
+	right, next, silent := provider.Issuer("/client/1"), provider.Issuer("/client/2"), dead.Issuer("/client/1")
+	// database gives a start on a new database that the migration job made, and the issuer that the database holds.
+	database := func(t *testing.T) (start func(ca *authntest.Server, issuer, replaces string, spice SpiceDB) error, held func() string) {
+		t.Helper()
+		f := newFixture(t)
+		if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+			t.Fatal(err)
+		}
+		declared := parts(nil, nil)
+		start = func(ca *authntest.Server, issuer, replaces string, spice SpiceDB) error {
+			svc, err := New(ctx, Settings{DatabaseURL: f.runtimeURL(), Issuer: issuer, Replaces: replaces, Audience: "todo", Discovery: true, CAFile: ca.CAFile(t),
+				AuthComponent: "oidc-auth", SpiceDB: spice, CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, declared)
+			if err == nil {
+				_ = svc.Close()
+			}
+			return err
+		}
+		return start, func() string {
+			t.Helper()
+			var issuer string
+			if err := f.admin.QueryRowContext(ctx, `SELECT coalesce(min(issuer), '') FROM public.stego_person_issuer`).Scan(&issuer); err != nil {
+				t.Fatal(err)
+			}
+			return issuer
+		}
+	}
+	// fails runs a start that must fail for a cause other than the recorded issuer.
+	fails := func(t *testing.T, what string, err error) {
+		t.Helper()
+		var setting *SettingError
+		if err == nil || errors.As(err, &setting) {
+			t.Fatalf("%s gave %v, want the failure of a later step", what, err)
+		}
+	}
+
+	t.Run("ST-SUP-RP14-LC17-T07 A start that fails records no issuer, and the right issuer still starts", func(t *testing.T) {
+		t.Run("a first install with a wrong issuer", func(t *testing.T) {
+			start, held := database(t)
+			fails(t, "the start of the wrong issuer", start(dead, silent, "", spice))
+			if held() != "" {
+				t.Errorf("the failed start recorded %q", held())
+			}
+			if err := start(provider, right, "", spice); err != nil || held() != right {
+				t.Errorf("the right issuer gave %v, and the database holds %q", err, held())
+			}
+		})
+		for title, c := range map[string]struct {
+			ca     *authntest.Server
+			issuer string
+			spice  SpiceDB
+		}{
+			"a replacing issuer that does not answer": {dead, silent, spice},
+			"SpiceDB is down":                         {provider, next, down},
+		} {
+			t.Run(title, func(t *testing.T) {
+				start, held := database(t)
+				if err := start(provider, right, "", spice); err != nil {
+					t.Fatal(err)
+				}
+				fails(t, "the start that replaces the issuer", start(c.ca, c.issuer, right, c.spice))
+				if err := start(provider, right, "", spice); err != nil || held() != right {
+					t.Errorf("the issuer before gave %v, and the database holds %q", err, held())
+				}
+				// The same change, once nothing fails.
+				if err := start(provider, next, right, spice); err != nil || held() != next {
+					t.Errorf("the replacing issuer gave %v, and the database holds %q", err, held())
+				}
+			})
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC17-T08 Of two first starts of two issuers that both passed the check, the second to end is refused", func(t *testing.T) {
+		start, held := database(t)
+		lines := &linesBuffer{}
+		before := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(lines, nil)))
+		defer slog.SetDefault(before)
+		one, two := right, other.Issuer("/client/1")
+		releaseOne, releaseTwo := provider.Hold(), other.Hold()
+		defer releaseOne()
+		defer releaseTwo()
+		first, second := make(chan error, 1), make(chan error, 1)
+		go func() { first <- start(provider, one, "", spice) }()
+		go func() { second <- start(other, two, "", spice) }()
+		// Each start waits for its key set, after the check of the issuer.
+		for deadline := time.Now().Add(30 * time.Second); lines.count(`"stage":"`+StageSpiceDB+`"`) < 2; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the two starts did not reach their key sets in 30 s")
+			}
+		}
+		releaseOne()
+		if err := <-first; err != nil || held() != one {
+			t.Fatalf("the first start gave %v, and the database holds %q", err, held())
+		}
+		releaseTwo()
+		if err := <-second; StartStage(err) != "service.start.setting.oidc-auth."+IssuerSetting || held() != one {
+			t.Errorf("the second start gave %v, and the database holds %q", err, held())
+		}
 	})
 }

@@ -74,7 +74,7 @@ func PersonIssuerMigration(schema, runtimeRole string) (string, error) {
 // of its grants, tenants and audit rows have the IDs of that one.
 var ErrPersonIssuer = errors.New("tenant: the database holds the persons of another issuer")
 
-// ErrNoPersonIssuer is the error of HoldPersonIssuer on a database that has not the table or the function yet: the
+// ErrNoPersonIssuer is the error of HoldPersonIssuer and of CheckPersonIssuer on a database that has not the table or the function yet: the
 // migration job of the release has not run on it.
 var ErrNoPersonIssuer = errors.New("tenant: the database has no person issuer row, which the migration job of this release makes")
 
@@ -117,14 +117,14 @@ func HoldPersonIssuer(ctx context.Context, db *sql.DB, schema, issuer, replaces 
 	return nil
 }
 
-// CheckPersonIssuer reads the person issuer row of schema for the migration job, on its connection as the owner role,
-// and writes nothing (ST-SUP-RP14-LC18). It returns ErrPersonIssuer when the row holds another issuer than issuer and
-// replaces is not that value. A database with no table or no row passes, because no start has given its issuer to it
-// yet: a first install, or the first job of a release that has the table. No error holds an issuer.
-func CheckPersonIssuer(ctx context.Context, conn *sql.Conn, schema, issuer, replaces string) error {
-	if conn == nil {
-		return errors.New("tenant: no database")
-	}
+// CheckPersonIssuer reads the person issuer row of schema and writes nothing, for the first steps of a start
+// (ST-SUP-RP14-LC17) and for the migration job, which gives its connection as the owner role (ST-SUP-RP14-LC18). It
+// returns ErrPersonIssuer when the row holds another issuer than issuer and replaces is not that value, and
+// ErrNoPersonIssuer when the database has no such table. A table with no row passes, because no start has recorded its
+// issuer yet. No error holds an issuer.
+func CheckPersonIssuer(ctx context.Context, db interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, schema, issuer, replaces string) error {
 	if issuer == "" {
 		return errors.New("tenant: no person issuer")
 	}
@@ -133,11 +133,13 @@ func CheckPersonIssuer(ctx context.Context, conn *sql.Conn, schema, issuer, repl
 		return err
 	}
 	var held string
-	err = conn.QueryRowContext(ctx, "SELECT issuer FROM "+quotedSchema+"."+PersonIssuerTable+" WHERE only_row").Scan(&held)
+	err = db.QueryRowContext(ctx, "SELECT issuer FROM "+quotedSchema+"."+PersonIssuerTable+" WHERE only_row").Scan(&held)
 	var state interface{ SQLState() string }
 	switch {
-	case errors.Is(err, sql.ErrNoRows), errors.As(err, &state) && state.SQLState() == "42P01":
+	case errors.Is(err, sql.ErrNoRows):
 		return nil
+	case errors.As(err, &state) && state.SQLState() == "42P01":
+		return ErrNoPersonIssuer
 	case err != nil:
 		return fmt.Errorf("tenant: read the person issuer: %w", err)
 	case held != issuer && held != replaces:
