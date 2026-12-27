@@ -42,7 +42,7 @@ type rolesFixture struct {
 
 func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	t.Helper()
-	f := &rolesFixture{memberFixture: newMemberFixture(t, 5, 100)}
+	f := &rolesFixture{memberFixture: newMemberFixture(t, 5, 100, "editor", "manager")}
 	roles, err := tenant.MemberRolesMigration("public", f.roles[0], "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -616,7 +616,7 @@ func TestMemberRaces(t *testing.T) {
 			t.Error("bob was removed")
 		}
 	})
-	t.Run("ST-SUP-RC27-OC21-T07 The operator sets the administrators and keeps who has another role, and a Retire ends each role", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC21-T09 The operator sets the administrators and keeps who has another role, and a Retire ends each role", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.join(t, "bob", `"editor"`)
 		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "k-1", personBody("bob", `"admin","editor"`))
@@ -627,6 +627,18 @@ func TestMemberRaces(t *testing.T) {
 			t.Errorf("after the change of the operator the members are %q", got)
 		}
 		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+of.Secret+`"}`)
+		open := f.invited(t, "ann", "k-4", `"editor"`)
+		f.want(t, http.StatusOK, "retired", "op", "POST /stego/tenants/"+team+"/retire", "k-5", "")
+		f.provider.land(t)
+		for sub, role := range map[string]string{"ann": "admin", "bob": "editor", "dan": "admin"} {
+			if f.holds(t, memberSubject(sub), role) {
+				t.Errorf("after the Retire %s still holds %s", sub, role)
+			}
+		}
+		if n := f.count(`SELECT (SELECT count(*) FROM public.stego_member_roles) + (SELECT count(*) FROM public.stego_invitations WHERE accepted_by IS NULL)`); n != 0 {
+			t.Errorf("after the Retire %d roles and open invitations are left", n)
+		}
+		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
 	})
 	t.Run("ST-SUP-RP04-LC15-T09 A provider or a database that cannot answer gives 503 and changes nothing", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
@@ -635,6 +647,21 @@ func TestMemberRaces(t *testing.T) {
 		f.decision.setFail(nil)
 		if n := f.count(`SELECT count(*) FROM public.stego_invitations`); n != 0 {
 			t.Errorf("%d invitations were made", n)
+		}
+	})
+	t.Run("ST-SUP-RC27-OC24-T08 After a removal whose COMMIT has an outcome that nobody knows, the replica reads the list again", func(t *testing.T) {
+		f := newRolesFixture(t, nil)
+		f.join(t, "eda", `"editor"`)
+		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); err != nil {
+			t.Fatal(err)
+		}
+		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`,
+			`CREATE CONSTRAINT TRIGGER fail_commit AFTER DELETE ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
+		f.must(t, http.StatusInternalServerError, "", "ann", "POST /stego/members/remove", "k-9", personBody("eda", ""))
+		// The delete stands for a server that kept the change.
+		f.exec(`DROP TRIGGER fail_commit ON public.stego_members`, `DELETE FROM public.stego_members WHERE person = '`+memberSubject("eda")+`'`)
+		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); !errors.Is(err, tenant.ErrNotMember) {
+			t.Errorf("after the failed COMMIT the removed person got %v", err)
 		}
 	})
 	t.Run("ST-SUP-RC27-OC24-T06 A spec that lacks a part serves nothing", func(t *testing.T) {
