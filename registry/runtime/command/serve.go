@@ -523,7 +523,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
 		case failed != nil:
-			rt.writeFieldProblem(w, failed.Status, "", failed.AnswerCode(), failed.Field)
+			rt.writeOutcome(w, *failed)
 		case result.Problem != "":
 			rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		default:
@@ -793,6 +793,22 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, httpStatus int, problemTy
 
 // writeFieldProblem is writeProblem with the declared field that an ErrInvalid names, when field is not empty.
 func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, problemType, code, field string) {
+	rt.writeProblemDetail(w, httpStatus, problemType, code, field, "")
+}
+
+// writeOutcome writes the problem of an outcome. The refusal of a file tells its limits in the detail
+// (ST-SUP-RC20-OC65).
+func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
+	detail := ""
+	if strings.HasPrefix(o.Code, "file.") {
+		detail = o.Reason
+	}
+	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail)
+}
+
+// writeProblemDetail is writeFieldProblem with a detail, a fixed text that can hold limits and counts and never a value
+// of the request or of a row.
+func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, problemType, code, field, detail string) {
 	switch {
 	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
 		// The revocation that the command waits for was still pending: the client sends it again after a second
@@ -816,7 +832,7 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
-	body := problemBody(httpStatus, title, problemType, code, field)
+	body := problemBody(httpStatus, title, problemType, code, field, detail)
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -825,11 +841,14 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 }
 
 // problemBody is the body of a problem response.
-func problemBody(httpStatus int, title, problemType, code, field string) string {
+func problemBody(httpStatus int, title, problemType, code, field, detail string) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
 		b.WriteString(",\"code\":" + jsonString(code))
+	}
+	if detail != "" {
+		b.WriteString(",\"detail\":" + jsonString(detail))
 	}
 	if field != "" {
 		b.WriteString(",\"field\":" + jsonString(field))

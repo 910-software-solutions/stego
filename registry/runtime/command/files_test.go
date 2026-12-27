@@ -18,7 +18,7 @@ import (
 )
 
 // picture is an entity with two file fields: its content, which takes a PNG of at most 100 bytes, and extra, which
-// takes any file of at most files.SmallBytes. It refers to an order.
+// takes any file of at most 3 MiB. It refers to an order.
 type picture struct {
 	ID, OrderID    string
 	Content, Extra files.File
@@ -64,7 +64,7 @@ func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
 	s.Fields = audit.Fields{"content": audit.PII}
 	s.Files = []FileField[picture]{
 		{Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Get: func(v picture) files.File { return v.Content }, Set: func(v *picture, f files.File) { v.Content = f }},
-		{Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
+		{Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
 	}
 	s.Parent = []Reference[picture]{{Entity: "Order", ResourceType: "order", ID: func(v picture) string { return v.OrderID }, Permission: "add", Relation: "order", Field: "order_id"}}
 	s.Relations = []string{"order", "viewer"}

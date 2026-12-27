@@ -541,6 +541,45 @@ func TestStore(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP31-LC02-T09 An upload that its request gives up goes with its pieces and its space, and never the file that a row took", func(t *testing.T) {
+		e := newEnv(t)
+		uploads := map[string]*Upload{}
+		for _, row := range []string{"taken", "stopped"} {
+			if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+				u, err := e.store.Stage(ctx, tx, "a", owner(row), "image/png", 10, DefaultTenantBytes)
+				if err != nil {
+					return err
+				}
+				uploads[row] = u
+				return u.Append(ctx, tx, bytesOf(10))
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+			f, err := uploads["taken"].Done()
+			if err == nil {
+				_, err = e.store.Put(ctx, tx, "a", []New{{Owner: owner("taken"), File: f}})
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			for _, u := range uploads {
+				if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Abandon(ctx, tx) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if got := e.count(t, `SELECT count(*) FROM stego_files.files WHERE row_id = 'taken' AND state = 'ready'`)*100 + e.count(t, `SELECT count(*) FROM stego_files.chunks`)*10 + e.count(t, `SELECT count(*) FROM stego_files.files`); got != 111 {
+			t.Errorf("ready, pieces and records are %d, want one of each", got)
+		}
+		if used := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`); used != 10 {
+			t.Errorf("the tenant uses %d bytes, want 10", used)
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC03-T01 A delete removes the record, the key and each piece in its transaction, and gives the space back", func(t *testing.T) {
 		e := newEnv(t)
 		one, two := e.upload(t, "a", "one", bytesOf(2*PieceBytes)), e.upload(t, "a", "two", bytesOf(5))

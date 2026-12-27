@@ -1,0 +1,125 @@
+package files
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"runtime/metrics"
+	"sync"
+	"time"
+)
+
+// The bounds of the transfers of one pod (ST-SUP-RC20-OC65).
+const (
+	// DefaultTransfers is the most transfers of a pod at one time, and DefaultTransfersEach those of one principal, when
+	// the deployment sets no other number, which is at most MaxTransfers.
+	DefaultTransfers     = 16
+	DefaultTransfersEach = 4
+	MaxTransfers         = 256
+	// TransferMemory is the memory that one transfer can take: the bytes of the client, the sealed pieces of them, and
+	// the buffers of the connection and the database. A command with files takes one place for each PlaceBytes that its
+	// files may hold.
+	TransferMemory = 8 << 20
+	PlaceBytes     = 4 << 20
+	// transferBase, transferStep and answerTime make the deadline of a transfer: 30 seconds and 1 second for each 64
+	// KiB, and a little more to write the answer.
+	transferBase = 30 * time.Second
+	transferStep = 64 << 10
+	answerTime   = 10 * time.Second
+)
+
+// Transfers holds the places for the transfers of one pod, which its command runtime and its query runtime share.
+type Transfers struct {
+	all, each int
+	mu        sync.Mutex
+	taken     int
+	by        map[string]int
+}
+
+// NewTransfers gives all places for the transfers of a pod, at most each of them for one principal. Zero is the
+// default number. It refuses a number over MaxTransfers, and one for which half of the memory limit of the process
+// cannot hold TransferMemory for each place, when the process has such a limit.
+func NewTransfers(all, each int) (*Transfers, error) { return newTransfers(all, each, memoryLimit()) }
+
+func newTransfers(all, each int, memory int64) (*Transfers, error) {
+	if all == 0 {
+		all = DefaultTransfers
+	}
+	if each == 0 {
+		each = min(all, DefaultTransfersEach)
+	}
+	if all < 1 || all > MaxTransfers || each < 1 || each > all {
+		return nil, fmt.Errorf("files: a pod takes 1 to %d transfers at one time, and one principal at most as many as the pod", MaxTransfers)
+	}
+	if most := memory / 2 / TransferMemory; int64(all) > most {
+		return nil, fmt.Errorf("files: %d transfers at one time can take %d MiB, and half of the memory limit of the process, %d MiB, holds only %d of them",
+			all, all*TransferMemory>>20, memory>>20, most)
+	}
+	return &Transfers{all: all, each: each, by: map[string]int{}}, nil
+}
+
+// memoryLimit gives the soft memory limit of the process, such as of GOMEMLIMIT, or math.MaxInt64 for none.
+func memoryLimit() int64 {
+	sample := []metrics.Sample{{Name: "/gc/gomemlimit:bytes"}}
+	metrics.Read(sample)
+	if sample[0].Value.Kind() != metrics.KindUint64 {
+		return math.MaxInt64
+	}
+	return int64(min(sample[0].Value.Uint64(), math.MaxInt64))
+}
+
+// Take takes a place for a transfer of the principal who, or one for each PlaceBytes of bytes that stay in memory at
+// one time, but at most all the places of one principal. It never waits. The caller calls release at the end; it is nil
+// when no place is free, and the caller then answers 503 with Retry-After.
+func (t *Transfers) Take(who string, bytes int64) (release func()) {
+	places := max(1, int(min((bytes+PlaceBytes-1)/PlaceBytes, int64(t.each))))
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.taken+places > t.all || t.by[who]+places > t.each {
+		return nil
+	}
+	t.taken += places
+	t.by[who] += places
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			t.taken -= places
+			if t.by[who] -= places; t.by[who] == 0 {
+				delete(t.by, who)
+			}
+		})
+	}
+}
+
+// TransferTime is the most time of a transfer of bytes.
+func TransferTime(bytes int64) time.Duration {
+	return transferBase + time.Duration((bytes+transferStep-1)/transferStep)*time.Second
+}
+
+// Extend gives the connection of a request the time of a transfer of bytes, in place of the time that the server gives
+// each request, and gives the end of that time. A connection that cannot take a time of its own keeps the one of the
+// server, which is shorter.
+func Extend(w http.ResponseWriter, bytes int64) time.Time {
+	end := time.Now().Add(TransferTime(bytes))
+	c := http.NewResponseController(w)
+	_ = c.SetReadDeadline(end)
+	_ = c.SetWriteDeadline(end.Add(answerTime))
+	return end
+}
+
+// ReadPiece reads the next piece of an upload of which left bytes are still to come into buffer, which holds PieceBytes.
+// A body that ends before its stated length gives io.ErrUnexpectedEOF.
+func ReadPiece(body io.Reader, buffer []byte, left int64) ([]byte, error) {
+	piece := buffer[:min(int64(len(buffer)), left)]
+	if _, err := io.ReadFull(body, piece); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	return piece, nil
+}

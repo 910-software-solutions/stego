@@ -132,6 +132,9 @@ type Config struct {
 	// (ST-SUP-RC20-OC65): the number of the deployment, or the declared one. Zero is files.DefaultTenantBytes. A tenant
 	// with a limit of its own in the store has that one.
 	FileSpace int64
+	// Transfers holds the places for the transfers of files of the pod (ST-SUP-RC20-OC65), which the query runtime
+	// shares. Nil gives the command runtime default places of its own.
+	Transfers *files.Transfers
 	// SchemaGate tells whether SpiceDB serves the schema of this release now: a reference to a row that a Create of
 	// the same attempt wrote is decided by the record of that create only while it holds (ST-SUP-RP10-LC59). Nil
 	// never holds, so every reference is decided at the provider.
@@ -152,7 +155,8 @@ type Runtime struct {
 	// schemaStep is the value of the writer marker, or empty for a release with no open sync trigger.
 	schemaStep string
 	// files is the store of the file fields, or nil with no key ring.
-	files *files.Store
+	files     *files.Store
+	transfers *files.Transfers
 	// slots is set only by New: a Runtime that New did not make, such as new(Runtime), gives a slot key that
 	// FromRequest refuses (ST-SUP-RP10-LC32).
 	slots           *slotSeal
@@ -272,7 +276,12 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		if err != nil {
 			return nil, err
 		}
-		rt.files = store
+		rt.files, rt.transfers = store, cfg.Transfers
+		if rt.transfers == nil {
+			if rt.transfers, err = files.NewTransfers(0, 0); err != nil {
+				return nil, err
+			}
+		}
 	}
 	step, err := manifest.SchemaStepValue(cfg.SchemaSteps)
 	if err != nil {

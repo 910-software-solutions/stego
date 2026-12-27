@@ -929,6 +929,7 @@
 {"source_id":"ST-SUP-RP10-LF18","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP10-LF20","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP10-LF21","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP10-LF22","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP10-LF23","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP11","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP11-LF01","target_id":"ST-PAT-GO-CODE-SL01"}
@@ -1101,6 +1102,7 @@
 {"source_id":"ST-SUP-RP31-LF06","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP31-LF07","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP31-LF08","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP31-LF09","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-SP01-PR","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-SP02-PR","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-SP03-PR","target_id":"ST-PAT-GO-CODE-SL01"}

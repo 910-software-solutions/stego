@@ -340,6 +340,22 @@ func (u *Upload) Done() (File, error) {
 		content: &content{tenant: u.tenant, stated: u.mediaType, staged: true}}, nil
 }
 
+// Abandon removes the upload that no row took, with its pieces, and gives its space back. A file that a row took in the
+// meantime stays: the caller calls it also after a commit whose outcome it does not know.
+func (u *Upload) Abandon(ctx context.Context, tx Tx) error {
+	var bytes int64
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'staged' RETURNING id, bytes),
+pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id IN (SELECT id FROM gone))
+SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return Release(ctx, tx, u.tenant, bytes)
+}
+
 // finish gives the staged file the state of its File, ready or checking, in the transaction that sets it on its row. It fails with ErrGone when the
 // record, or a piece of it, is not there, or when the record names another row or field than the one that takes it.
 func finish(ctx context.Context, tx Tx, tenant string, n New) error {
