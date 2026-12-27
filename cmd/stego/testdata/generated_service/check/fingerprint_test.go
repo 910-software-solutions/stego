@@ -309,8 +309,8 @@ type reply struct {
 func (r reply) String() string { return fmt.Sprintf("%d %v %s", r.status, r.header, r.body) }
 
 // send sends one request with the token in the header that TD02 declares, and with an Idempotency-Key when key is
-// not empty.
-func (s *service) send(c caller, method, path, key, body string) reply {
+// not empty. The change of a stored row names its version (ST-SUP-RC20-OC14).
+func (s *service) send(c caller, method, path, key, body string, version ...int64) reply {
 	t := s.t
 	t.Helper()
 	var reader io.Reader
@@ -325,6 +325,9 @@ func (s *service) send(c caller, method, path, key, body string) reply {
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for _, v := range version {
+		request.Header.Set("If-Match", fmt.Sprintf(`"%d"`, v))
 	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
@@ -412,7 +415,8 @@ func TestFingerprint(t *testing.T) {
 			t.Fatalf("the create gave %s, want 201", created)
 		}
 		var todo struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Version int64  `json:"version"`
 		}
 		if err := json.Unmarshal(created.body, &todo); err != nil || todo.ID == "" {
 			t.Fatalf("the create gave no id: %v %s", err, created.body)
@@ -420,7 +424,7 @@ func TestFingerprint(t *testing.T) {
 		// u1 owns the Todo, so the PATCH and the command touch-todo pass their edit check.
 		s.relate(u1, "todo", todo.ID, "owner")
 		body := `{"title":"to patch","done":true}`
-		patched := s.send(u1, http.MethodPatch, "/todos/"+todo.ID, "K4", body)
+		patched := s.send(u1, http.MethodPatch, "/todos/"+todo.ID, "K4", body, todo.Version)
 		if patched.status != http.StatusOK {
 			t.Fatalf("the patch gave %s, want 200", patched)
 		}

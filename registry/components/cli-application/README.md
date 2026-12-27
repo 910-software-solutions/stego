@@ -250,6 +250,20 @@ then removes local configuration, even if revocation fails. A revocation error
 is reported. Provider browser cookies and other applications are outside this
 logout operation. The lock file remains in place.
 
+## The version of a row
+
+A change of a stored row names the version of the row (see [The version of a
+row](../../../docs/row-versions.md)). For an operation whose document marks
+its `If-Match` as this version, the definitions state `RowVersion`:
+
+- A command with an ID (`RowRead`) reads the row first and sends its version. A
+  row that another person changes between the read and the change is refused
+  with 412.
+- `--if-version VERSION` names the version that you saw. Then the command does
+  not read the row, and it changes only that version.
+- An upsert has no ID, so it reads no row. When the row exists, the service
+  answers 428, and the error tells you to give `--if-version`.
+
 ## The environment of the CLI
 
 The CLI reads one environment variable of its own:
@@ -357,11 +371,13 @@ nothing. A lookup no longer sends a value older than 10 minutes, or one whose
 Apply decides each patch, and the status `unchanged`, from the resource as
 its lookup read it. When another writer changes the resource after that read,
 apply can report `unchanged` and send no patch, or send a patch that replaces
-the change of the other writer, as `kubectl apply` can. When the patch of the
-collection takes `If-Match`, the definitions state `ConditionalPatch`, and
-apply sends `If-Match` with the generation that it read. Then a change after
-the read gives the status `failed` with `the resource changed after apply
-read it; apply again` (ST-SUP-RC04-OC38).
+the change of the other writer, as `kubectl apply` can. The patch of a
+collection of the rest-crud archetype takes `If-Match` (see [The version of a
+row](../../../docs/row-versions.md)). For it the definitions state
+`ConditionalPatch`, and apply sends `If-Match` with the member `version` of the
+resource as it read it. Then a change after the read gives the status `failed`
+with `the resource changed after apply read it; apply again`
+(ST-SUP-RC04-OC38).
 
 Apply compares a create-only field only when its type is a string, an
 integer, a boolean or a list of strings. It compares a string as text: a

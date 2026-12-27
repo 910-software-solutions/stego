@@ -646,6 +646,9 @@ field, the secret fields, the methods of a handle and the decision of each, the 
 tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To take the change events
 of another service, see [docs/subscriptions.md](docs/subscriptions.md).
 
+A change of a stored row names the version of the row that the app read, in `If-Match`. A change with no version gets
+428, and a change of an old version gets 412. See [docs/row-versions.md](docs/row-versions.md).
+
 New fill methods return an error until you implement them. They use the generated
 slot types and include a constructor and an interface check. STEGO does not
 replace existing fill files.

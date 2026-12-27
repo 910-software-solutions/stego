@@ -2127,8 +2127,11 @@ build blocks no write.
 ### Send an upsert again
 
 A client that lost the answer of an upsert can send the same upsert again at
-once. It needs no header. The first upsert answers 201, and the second one
-answers 200 for the same row.
+once. When the first one made the row, the second one answers 428, because the
+row exists and the request names no version of it (see [The version of a
+row](row-versions.md)). Nothing changes: read the row. When it has your
+values, the first upsert was done. Otherwise send the upsert again with the
+version that you read.
 
 Inside the relay lag, SpiceDB lets nobody see the new row, so the second
 upsert does not find it and tries to insert it. The unique key refuses that
@@ -2150,11 +2153,9 @@ command with `waits_for_own_writes: true` does, and runs once more:
 - The before slots of the upsert run again in the second run, as they do when
   a command runs again after a conflict.
 
-An upsert with `concurrency: optimistic` answers 428 to the second request,
-because the row is there and the request sends no `If-Match`. An `If-Match`
-that you send inside the relay lag answers 412. Send the location of the
-first write in `Authz-Revocation-After` with it, so that the upsert waits
-first.
+An `If-Match` that you send inside the relay lag answers 412. Send the location
+of the first write in `Authz-Revocation-After` with it, so that the upsert
+waits first.
 
 ### Waiter limits and the answer `revocation_pending`
 

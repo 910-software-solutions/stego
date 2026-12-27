@@ -617,6 +617,9 @@ func (s *service) send(t *testing.T, c caller, method, path, body string) (int, 
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	if method == http.MethodDelete {
+		request.Header.Set("If-Match", `"1"`) // The version of a Todo that nobody changed since its create.
+	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
 	defer response.Body.Close()

@@ -724,7 +724,8 @@ func (r reply) member(t *testing.T, name string) string {
 	return value
 }
 
-// send sends one request as the caller, with an Idempotency-Key when key is not empty.
+// send sends one request as the caller, with an Idempotency-Key when key is not empty. A
+// change of an order reads the order first and names its version.
 func (s *service) send(c *caller, method, path, key, body string) reply {
 	t := s.t
 	t.Helper()
@@ -742,6 +743,13 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodPatch || method == http.MethodDelete {
+		var row struct {
+			Version int64 `json:"version"`
+		}
+		must(t, json.Unmarshal(s.send(c, http.MethodGet, path, "", "").body, &row))
+		request.Header.Set("If-Match", fmt.Sprintf(`"%d"`, row.Version))
 	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
