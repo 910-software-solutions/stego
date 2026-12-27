@@ -130,10 +130,10 @@ func TestProviderList(t *testing.T) {
 		if issuer, err := soleIssuer(list); !errors.Is(err, errManyIssuers) || issuer != "" {
 			t.Errorf("two providers gave %q, %v", issuer, err)
 		}
-		if _, err := grantPersons(listText{setting: OperatorsSetting, text: `[{"subject":"ann"}]`}, "user", list, false); err == nil || !strings.Contains(err.Error(), "name the issuer of each person") {
+		if _, err := grantPersons(listText{setting: OperatorsSetting, text: `[{"subject":"ann"}]`}, list, false); err == nil || !strings.Contains(err.Error(), "name the issuer of each person") {
 			t.Errorf("an operator with no issuer gave %v", err)
 		}
-		if persons, err := grantPersons(listText{setting: OperatorsSetting, text: `[{"subject":"ann","issuer":"https://second.example"}]`}, "user", list, false); err != nil || len(persons) != 1 {
+		if persons, err := grantPersons(listText{setting: OperatorsSetting, text: `[{"subject":"ann","issuer":"https://second.example"}]`}, list, false); err != nil || len(persons) != 1 {
 			t.Errorf("an operator with an issuer gave %v, %v", persons, err)
 		}
 		providerSettings(t, "- {name: one, issuer: 'https://one.example', audience: a}")

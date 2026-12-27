@@ -162,11 +162,11 @@ func TestServe(t *testing.T) {
 			r.Header.Set("Idempotency-Key", `"k-serve-http-`+string(rune('a'+i))+`"`)
 			w := httptest.NewRecorder()
 			var logged string
-			verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx := otel.WithErrorCode(r.Context())
 				h.ServeHTTP(w, r.WithContext(ctx))
 				logged, _ = otel.ErrorCode(ctx)
-			})).ServeHTTP(w, r)
+			}))).ServeHTTP(w, r)
 			answer, _ := io.ReadAll(w.Result().Body)
 			if w.Code != c.status || strings.Contains(string(answer), secret) {
 				t.Fatalf("%s over HTTP gave %d %s, want %d with no error text", c.name, w.Code, answer, c.status)

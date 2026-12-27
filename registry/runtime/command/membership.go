@@ -185,7 +185,7 @@ func openTenant(ctx context.Context, rt *Runtime, spec OpenSpec, req Request) (R
 	if err != nil {
 		return Result{}, tenantRevocation{}, internalf("the decided tenant was not built")
 	}
-	return changeTenant(ctx, rt, spec.TenantSpec, req, target, []authz.Subject{req.Principal.Subject()})
+	return changeTenant(ctx, rt, spec.TenantSpec, req, target, nil)
 }
 
 // MyTenantsSpec is what the list of the caller's own tenants needs.
@@ -202,7 +202,8 @@ type myTenant struct {
 // ServeMyTenants gives the HTTP handler of GET <base path>/stego/my-tenants, which lists the active tenants that the
 // verified caller belongs to, at most tenant.MaxMemberships, in tenant ID order (ST-SUP-RC27-OC20). It takes no tenant,
 // no person and no cursor from the request, and it reads the list of members and not its cache, so a client that opened
-// a tenant or was added to one finds it at once.
+// a tenant or was added to one finds it at once. The member account is the ID of the caller's account, or null for a sign-in that
+// has none: that caller belongs to no tenant, and an application can ask whether they have an account with another sign-in.
 func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 	if rt == nil || spec.Members == nil || spec.SubjectType == "" {
 		return nil, errors.New("command: the list of the caller's tenants needs the command runtime, the list of members and the subject type")
@@ -219,7 +220,13 @@ func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
 		}
-		tenants, err := spec.Members.Of(r.Context(), b.Principal)
+		var tenants []tenant.Tenant
+		var own *string
+		if !b.NoAccount {
+			id := b.Principal.Subject().ID
+			own = &id
+			tenants, err = spec.Members.Of(r.Context(), b.Principal)
+		}
 		if err != nil {
 			o := tenantOutcome(internalf("the tenants of the person were not read"))
 			if unavailableDB(err) {
@@ -235,8 +242,9 @@ func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 			items[i] = myTenant{TenantID: t.ID()}
 		}
 		body, err := json.Marshal(struct {
-			Items []myTenant `json:"items"`
-		}{items})
+			Account *string    `json:"account"`
+			Items   []myTenant `json:"items"`
+		}{own, items})
 		if err != nil {
 			rt.writeProblem(w, http.StatusInternalServerError, "", ErrorCodeInternal)
 			return

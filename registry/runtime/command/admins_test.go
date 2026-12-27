@@ -13,14 +13,14 @@ func TestAdminIssuer(t *testing.T) {
 		spec := func(issuers ...string) TenantSpec {
 			return TenantSpec{Action: tenant.ProvisionAction, SubjectType: "user", AdminRelation: "admin", TrustedIssuers: issuers}
 		}
-		if admins, err := spec(one).adminSubjects([]Admin{{Subject: "ann"}}, true, one); err != nil || len(admins) != 1 {
-			t.Errorf("one issuer gave %v, %v, want the person of it", admins, err)
+		if admins, err := spec(one).adminsOf([]Admin{{Subject: "ann"}}, true); err != nil || admins == nil {
+			t.Errorf("one issuer gave %v, want the person of it", err)
 		}
-		if admins, err := spec(one, two).adminSubjects([]Admin{{Subject: "ann"}}, true, one); !errors.Is(err, errAdmins) {
-			t.Errorf("two issuers gave %v, %v, want the refusal", admins, err)
+		if _, err := spec(one, two).adminsOf([]Admin{{Subject: "ann"}}, true); !errors.Is(err, errAdmins) {
+			t.Errorf("two issuers gave %v, want the refusal", err)
 		}
-		if admins, err := spec(one, two).adminSubjects([]Admin{{Subject: "ann", Issuer: two}, {Subject: "ann", Issuer: one}}, true, one); err != nil || len(admins) != 2 {
-			t.Errorf("one subject at each issuer gave %v, %v, want two persons", admins, err)
+		if admins, err := spec(one, two).adminsOf([]Admin{{Subject: "ann", Issuer: two}, {Subject: "ann", Issuer: one}}, true); err != nil || admins == nil {
+			t.Errorf("one subject at each issuer gave %v, want two persons", err)
 		}
 	})
 }

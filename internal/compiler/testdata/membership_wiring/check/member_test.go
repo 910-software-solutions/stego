@@ -15,9 +15,6 @@ import (
 
 // The people of the check: ann and bob share a tenant, eve has one of their own, and op is the operator.
 
-// tenantOf gives the header that selects the tenant id.
-func tenantOf(id string) string { return "Stego-Tenant: " + id }
-
 // memberTuples gives the subjects of the relation admin in the tenant id, and the persons of the list of members.
 func (f *fixture) memberTuples(id string) (tuples, members []string) {
 	f.t.Helper()

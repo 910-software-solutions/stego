@@ -21,10 +21,12 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/txhold"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
@@ -97,6 +99,9 @@ type TenantSpec struct {
 	// whose issuer is not one of them, so no grant waits for a person whom no trusted issuer can name
 	// (ST-SUP-RC27-OC13, security review of PR #414, L1). It holds at least one issuer.
 	TrustedIssuers []string
+	// Accounts makes the account of each person whom a change names, in its transaction, so a refused change leaves none
+	// (ST-SUP-RP33-LC02).
+	Accounts *account.Accounts
 	// TenantTypes are the resource types whose resource IDs are tenant-qualified (ST-SUP-RP06-LC22): each definition
 	// of the schema but the subject type, service_account and ResourceType. A Retire stages, for each, the delete of
 	// every relationship of the retired tenant, so no tuple of its rows stays in SpiceDB (ST-SUP-RC27-OC15).
@@ -121,6 +126,8 @@ type TenantSpec struct {
 	perPerson, perHour int
 	// holding is who holds the admin relation of the tenant before a change of its administrators.
 	holding adminHolders
+	// caller is the verified identity of an opening, whose account the opening makes when it has none.
+	caller authn.Identity
 }
 
 // TenantServiceRelation is the relation of the type tenant that relates the tenant resource to the service-level
@@ -134,52 +141,78 @@ const (
 	maxAdminPartLen = 1024
 )
 
-// Admin is one first administrator of a new tenant that the body of a Provision names: the subject (sub) claim of
-// the person, and the issuer of the person's tokens, which defaults to the issuer of the verified caller.
+// Admin is one administrator that the body of a Provision or of a change of the administrators names: the account of the
+// person, or one of their sign-ins, the subject (sub) claim of their tokens with the issuer, which is the issuer of the
+// service when it is left out and the service trusts exactly one.
 type Admin struct {
-	Subject string `json:"subject"`
+	Account string `json:"account,omitempty"`
+	Subject string `json:"subject,omitempty"`
 	Issuer  string `json:"issuer,omitempty"`
 }
 
 // errAdmins is the refusal of a body whose admins the provisioning does not take: 400 with the field admins.
 var errAdmins = errors.New("command: the admins of the provision request are not valid")
 
-// adminSubjects checks the admins of a Provision body against the spec and gives the subject of each, in order: a
-// spec with an admin relation needs 1 to MaxAdmins persons, each once, with a subject and an issuer (the caller's
-// issuer when it is left out, in a service that trusts one issuer) that are not empty, are at most 1024 bytes and hold no control character; so does a
-// change of the administrators; a Retire takes no admins (ST-SUP-RC27-OC13).
-func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer string) ([]authz.Subject, error) {
+// persons gives the subjects of the persons of a change in its transaction q, and makes the account of each who has none.
+type persons func(ctx context.Context, q tenant.Querier) ([]authz.Subject, error)
+
+// adminsOf checks the admins of a body against the spec, and gives the read of their subjects, in order: a Provision and
+// a change of the administrators need 1 to MaxAdmins persons, each once, also when a body names one person by two
+// sign-ins. Each is an account that exists, or a sign-in whose subject and issuer are not empty, are at most 1024 bytes
+// and hold no control character, of an issuer that the service trusts. A Retire takes no admins (ST-SUP-RC27-OC13).
+func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 	if s.Action == tenant.RetireAction {
 		if given {
 			return nil, errAdmins
 		}
-		return nil, nil
+		return func(context.Context, tenant.Querier) ([]authz.Subject, error) { return nil, nil }, nil
 	}
 	if len(admins) == 0 || len(admins) > MaxAdmins {
 		return nil, errAdmins
 	}
-	subjects := make([]authz.Subject, 0, len(admins))
-	seen := map[authz.Subject]bool{}
+	var signIns []account.SignIn
 	for _, admin := range admins {
-		issuer := admin.Issuer
-		if issuer == "" {
-			if len(s.TrustedIssuers) > 1 {
-				// Each provider gives its own subjects, so a subject alone names nobody here (ST-SUP-RP14-LC19).
+		if admin.Account != "" {
+			if admin.Subject != "" || admin.Issuer != "" || !authn.ValidAccount(admin.Account) {
 				return nil, errAdmins
 			}
-			issuer = callerIssuer
+			continue
+		}
+		issuer := admin.Issuer
+		if issuer == "" && len(s.TrustedIssuers) == 1 {
+			issuer = s.TrustedIssuers[0]
 		}
 		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
 			return nil, errAdmins
 		}
-		subject, err := authz.PersonSubject(s.SubjectType, issuer, admin.Subject)
-		if err != nil || seen[subject] {
-			return nil, errAdmins
-		}
-		seen[subject] = true
-		subjects = append(subjects, subject)
+		signIns = append(signIns, account.SignIn{Issuer: issuer, Subject: admin.Subject})
 	}
-	return subjects, nil
+	return func(ctx context.Context, q tenant.Querier) ([]authz.Subject, error) {
+		made, err := s.Accounts.EnsureAll(ctx, q, signIns)
+		if err != nil {
+			return nil, err
+		}
+		subjects := make([]authz.Subject, 0, len(admins))
+		for _, admin := range admins {
+			id := admin.Account
+			if id == "" {
+				id, made = made[0], made[1:]
+			} else if found, err := s.Accounts.Exists(ctx, q, id); err != nil {
+				return nil, err
+			} else if !found {
+				return nil, errAdmins
+			}
+			subject, err := authz.AccountSubject(s.SubjectType, id)
+			if err != nil {
+				return nil, err
+			}
+			if slices.Contains(subjects, subject) {
+				return nil, errAdmins
+			}
+			subjects = append(subjects, subject)
+		}
+		return subjects, nil
+	}, nil
 }
 
 // adminPart tells whether a subject or an issuer of an admin is not empty, is at most 1024 bytes, is valid UTF-8 and
@@ -444,6 +477,8 @@ func (s TenantSpec) check(rt *Runtime) error {
 		return errors.New("command: the tenant provisioning serves provision, retire and the change of the administrators only")
 	case s.Members == nil:
 		return errors.New("command: the tenant provisioning needs the list of members")
+	case s.Accounts == nil:
+		return errors.New("command: the tenant provisioning needs the accounts of the persons")
 	case s.Action == tenant.AdminsAction && s.Holders == nil:
 		return errors.New("command: the change of the administrators of a tenant needs the reader of the admin relation")
 	case s.AdminRelation == "":
@@ -461,8 +496,14 @@ func (s TenantSpec) check(rt *Runtime) error {
 	if _, err := authz.ParseRelation(s.ResourceType + "#" + s.AdminRelation); err != nil {
 		return fmt.Errorf("command: the admin relation %q of the tenant provisioning is no relation of %s: %w", s.AdminRelation, s.ResourceType, err)
 	}
+	return checkWorkers(s.Workers)
+}
+
+// checkWorkers refuses a list of declared workers that a tuple of a tenant cannot name, and two workers of one
+// relation.
+func checkWorkers(workers []string) error {
 	relations := map[string]string{}
-	for _, name := range s.Workers {
+	for _, name := range workers {
 		// Two workers with one relation would hold each other's grant (ST-SUP-RC35-OC13).
 		if other, taken := relations[WorkerTenantRelation(name)]; taken {
 			return fmt.Errorf("command: the workers %q and %q of the tenant provisioning both give the relation tenant#%s, so each would hold the other's grant", other, name, WorkerTenantRelation(name))
@@ -566,15 +607,9 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid, TenantIDField)
 			return
 		}
-		var callerIssuer string
-		if identity, ok := authn.FromContext(r.Context()); ok {
-			callerIssuer = identity.Issuer()
-		}
 		// The admins are checked after the decision (runTenant), so a caller who may not provision learns nothing
 		// of them (security review of PR #414, L3).
-		admins := func() ([]authz.Subject, error) {
-			return spec.adminSubjects(named.Admins, named.Admins != nil, callerIssuer)
-		}
+		admins := func() (persons, error) { return spec.adminsOf(named.Admins, named.Admins != nil) }
 		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
@@ -583,7 +618,12 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 		req := Request{Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
 			Resource: id, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent(),
 			Retention: spec.Retention}
-		result, made, err := runTenantOf(r.Context(), rt, spec, req, admins)
+		var result Result
+		var made tenantRevocation
+		// A person with no account holds no grant, and only an opening may be allowed to everyone.
+		if err = ErrDenied; !b.NoAccount {
+			result, made, err = runTenantOf(r.Context(), rt, spec, req, admins)
+		}
 		if errors.Is(err, errAdmins) {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid, AdminsField)
 			return
@@ -597,7 +637,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec TenantSpec, b Bound, req Request, result Result, made tenantRevocation, err error) {
 	if err != nil {
 		o := tenantOutcome(err)
-		rt.unlistedOutcome(r.Context(), spec.command(), o, b.Principal)
+		rt.unlistedOutcome(r.Context(), spec.command(), o, b)
 		rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
@@ -611,9 +651,9 @@ func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec Ten
 	// With Prefer: wait=N, a Provision waits for the revocation of its grants after the commit, so the client
 	// knows when the first command of an administrator is decided at a floor that holds the grant
 	// (ST-SUP-RP10-LC41; walkthrough 10, B6). A replay does not wait.
-	if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(b.Principal) {
-		defer rt.endProvisionWait(b.Principal)
-		status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, b.Principal, made.revocation.ID(), wait)
+	if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(made.principal) {
+		defer rt.endProvisionWait(made.principal)
+		status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, made.principal, made.revocation.ID(), wait)
 		if err == nil {
 			w.Header().Set(authz.RevocationHeader, string(status.State))
 		}
@@ -657,13 +697,17 @@ func (rt *Runtime) endProvisionWait(p authz.Principal) {
 
 // unlistedOutcome counts and logs a provisioning call that writes no audit row, because its caller has no tenant whose
 // chain could hold it: each refused or failed call, and each tenant list (ST-SUP-RC27-OC10, ST-SUP-RC27-OC16). The log line
-// is the only trace of who made the call, so it names the caller by its opaque subject, with the command, the outcome and
+// is the only trace of who made the call, so it names the caller by its opaque subject, or none for one whose sign-in has no account, with the command, the outcome and
 // the fixed code. It holds no tenant that the request names.
-func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcome, caller authz.Principal) {
+func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcome, caller Bound) {
 	otel.SetErrorCode(ctx, o.AnswerCode())
 	rt.unlistedOutcomes.Add(1)
 	if rt.logger == nil {
 		return
+	}
+	principal := caller.Principal.Subject().String()
+	if caller.NoAccount {
+		principal = "none"
 	}
 	var record otellog.Record
 	record.SetSeverity(otellog.SeverityWarn)
@@ -676,7 +720,7 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
 		attribute.String("stego.error_code", o.Code),
-		attribute.String("stego.principal", caller.Subject().String()),
+		attribute.String("stego.principal", principal),
 	)
 	rt.logger.Emit(ctx, record)
 }
@@ -737,7 +781,7 @@ func requestedTenant(action tenant.RequestAction, r *http.Request, body []byte) 
 
 // runTenant decides the request and changes the tenant list. It gives the answer to send, or the error whose
 // outcome the handler answers and audits.
-func runTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, adminsOf func() ([]authz.Subject, error)) (Result, error) {
+func runTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, adminsOf func() (persons, error)) (Result, error) {
 	result, _, err := runTenantOf(ctx, rt, spec, req, adminsOf)
 	return result, err
 }
@@ -746,13 +790,14 @@ func runTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, a
 // the caller, which the answer may wait for (ST-SUP-RP10-LC41).
 type tenantRevocation struct {
 	tenant     tenant.Tenant
+	principal  authz.Principal
 	revocation authz.Revocation
 	made       bool
 }
 
 // runTenantOf is runTenant, and gives also the revocation of the transaction when the call committed and staged a
 // tuple; a replay gives none.
-func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, adminsOf func() ([]authz.Subject, error)) (Result, tenantRevocation, error) {
+func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, adminsOf func() (persons, error)) (Result, tenantRevocation, error) {
 	var made tenantRevocation
 	decision, err := decideTenant(ctx, rt, spec, req)
 	if err != nil {
@@ -780,12 +825,14 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 // provisioning in the one transaction of the change: the idempotency wrapper, the audit row, and the tuples of the
 // administrators admins, the workers and the service relation. The caller builds target from the decision
 // (tenant.Requested).
-func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, target tenant.Tenant, admins []authz.Subject) (Result, tenantRevocation, error) {
+func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, target tenant.Tenant, people persons) (Result, tenantRevocation, error) {
 	var made tenantRevocation
 	// A runtime with a key ring keys the fingerprint and seals the answer, as for each other command (ST-SUP-RP16-LC05,
 	// ST-SUP-RP07-LC13; security review of PR #443, I5): the Wrap and the Replay of the change take the same request.
-	keyRequest := rt.keyed(idempotency.Request{Tenant: target.ID(), Principal: req.Principal.Subject().String(), Key: req.Key,
-		Fingerprint: req.Fingerprint, Retention: req.Retention})
+	keyRequest := func() idempotency.Request {
+		return rt.keyed(idempotency.Request{Tenant: target.ID(), Principal: req.Principal.Subject().String(), Key: req.Key,
+			Fingerprint: req.Fingerprint, Retention: req.Retention})
+	}
 	// The undeclared worker relations are read before the transaction, so no call to SpiceDB holds it open. A
 	// schema with no definition tenant has none. A failed read never fails the Retire: it still deletes the tuples of
 	// its declared workers and retires the tenant, and only the extra deletes are left to the reconcile, with one
@@ -800,7 +847,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 	}
 	var result Result
 	// changed are the persons whose memberships the change wrote.
-	changed := personsOf(admins)
+	var changed []string
 	// hooked is true once the hook ended with no error: an error of the change after it is one of the COMMIT, whose
 	// outcome may not be known.
 	hooked := false
@@ -814,6 +861,16 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		if _, err := q.ExecContext(ctx, setLockTimeout, fmt.Sprintf("%dms", DefaultLockTimeout.Milliseconds())); err != nil {
 			return err
 		}
+		// The accounts of the persons come first after the tenant, in one call, so two changes at one time take their locks in
+		// one order.
+		var admins []authz.Subject
+		var err error
+		if spec.opening {
+			admins = []authz.Subject{req.Principal.Subject()}
+		} else if admins, err = people(ctx, q); err != nil {
+			return err
+		}
+		changed = personsOf(admins)
 		// The lock of the worker tuples of t, which the reconcile takes too, comes first: before the key of the
 		// request and the chain lock of the audit row, which is the last lock of the transaction (ST-SUP-RP10-LC06),
 		// in the order of the reconcile, so the two never wait on each other (security review of PR #379, M1).
@@ -824,7 +881,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 				return fmt.Errorf("command: the lock of the worker tuples of the tenant was not taken: %w", err)
 			}
 		}
-		wrapped, err := idempotency.Wrap(ctx, hookTx{q: q}, keyRequest, func(ctx context.Context) (idempotency.Response, error) {
+		wrapped, err := idempotency.Wrap(ctx, hookTx{q: q}, keyRequest(), func(ctx context.Context) (idempotency.Response, error) {
 			// The rows of the members come before the chain lock of the audit row, the last lock of the transaction
 			// (ST-SUP-RP10-LC06): the lock of a person comes after that of the tenant and before each other.
 			removed, err := writeMembers(ctx, spec, q, t, admins)
@@ -893,7 +950,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 			}
 			if ok && spec.Action != tenant.RetireAction {
 				response.Header.Set(authz.RevocationHeader, string(authz.RevocationPending))
-				made = tenantRevocation{tenant: t, revocation: revocation, made: true}
+				made = tenantRevocation{tenant: t, principal: req.Principal, revocation: revocation, made: true}
 			}
 			return response, nil
 		})
@@ -910,7 +967,14 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 	change := tenant.Provision
 	if spec.opening {
 		change = func(ctx context.Context, db *sql.DB, schema string, t tenant.Tenant, hooks []tenant.Hook) error {
-			opened, err := tenant.OpenTenant(ctx, db, spec.openingOf(req), t, req.Principal, hooks)
+			opened, err := tenant.OpenTenant(ctx, db, spec.openingOf(req), t, func(ctx context.Context, q tenant.Querier) (seal.Principal, error) {
+				identity, err := spec.Accounts.EnsureIdentity(ctx, q, spec.caller)
+				if err != nil {
+					return nil, err
+				}
+				req.Principal, err = authz.Person(spec.SubjectType, identity)
+				return req.Principal, err
+			}, hooks)
 			if err != nil || opened == t {
 				return err
 			}
@@ -942,6 +1006,8 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		return result, made, nil
 	case errors.Is(err, errAnswered):
 		return result, tenantRevocation{}, nil
+	case errors.Is(err, errAdmins):
+		return Result{}, made, errAdmins
 	case errors.As(err, &busy):
 		logOpenBusy(ctx, rt.cfg.Service, spec.perHour, busy.Wait)
 		return Result{}, made, &errOpenBusy{wait: busy.Wait}
@@ -956,7 +1022,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		if errors.Is(err, tenant.ErrRetired) {
 			code = ErrorCodeRetired
 		}
-		replayed, found, err := replayTenant(ctx, rt, target, keyRequest)
+		replayed, found, err := replayTenant(ctx, rt, target, keyRequest())
 		if err != nil {
 			if unavailableDB(err) {
 				return Result{}, made, unavailablef("the idempotency key of the request was not read")
@@ -1198,9 +1264,12 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid)
 			return
 		}
-		outcome := func(o Outcome) { rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, b.Principal) }
-		allowed, err := decideTenantList(r.Context(), rt, spec, b.Principal)
-		logTenantDecision(r.Context(), tenantLogKey{service: rt.cfg.Service, step: "list_tenants", permission: ListTenantsPermission}, err)
+		outcome := func(o Outcome) { rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, b) }
+		var allowed bool
+		if !b.NoAccount {
+			allowed, err = decideTenantList(r.Context(), rt, spec, b.Principal)
+			logTenantDecision(r.Context(), tenantLogKey{service: rt.cfg.Service, step: "list_tenants", permission: ListTenantsPermission}, err)
+		}
 		if err != nil {
 			o := Outcome{Status: http.StatusInternalServerError, Code: ErrorCodeInternal, Audit: audit.OutcomeFailed}
 			if authz.Transient(err) {

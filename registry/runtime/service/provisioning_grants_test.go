@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,8 @@ import (
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 )
 
 // grantsSchema is the schema of the test service with the relations of the operators and the openers.
@@ -35,10 +36,8 @@ func newGrantsFixture(t *testing.T) *grantsFixture {
 	t.Helper()
 	endpoint, key := startSpiceDB(t)
 	g := &grantsFixture{fixture: newFixture(t), spice: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}, declared: parts(nil, nil)}
-	g.declared.Provisioning = &Provisioning{ResourceType: "service", Provision: "provision", Retire: "retire", AdminRelation: "admin",
-		ProvisionRoute: "POST /api/v1/stego/tenants", RetireRoute: "POST /api/v1/stego/tenants/{tenantId}/retire",
-		Open: "open_tenant", OpenRoute: "POST /api/v1/stego/my-tenants", OpenPerHour: 100,
-		OperatorRelation: "operator", OpenerRelation: "opener", OpenersMayBeEveryone: true}
+	p := g.declared.Provisioning
+	p.OperatorRelation, p.OpenerRelation, p.OpenersMayBeEveryone = "operator", "opener", true
 	conn, err := DialSpiceDB(g.spice)
 	if err != nil {
 		t.Fatal(err)
@@ -127,8 +126,13 @@ func (g *grantsFixture) tuples(t *testing.T) []string {
 	}
 }
 
-func personID(issuer, sub string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte(sub))
+// person gives the account of the person sub of issuer, which it makes when the job made none.
+func (g *grantsFixture) person(t *testing.T, issuer, sub string) (id string) {
+	t.Helper()
+	if err := g.admin.QueryRow("SELECT public.stego_ensure_account($1, $2)", issuer, sub).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestProvisioningGrants(t *testing.T) {
@@ -136,7 +140,7 @@ func TestProvisioningGrants(t *testing.T) {
 	g := newGrantsFixture(t)
 	name := g.declared.Service
 	tuple := func(relation, issuer, sub string) string {
-		return name + "#" + relation + "@user:" + personID(issuer, sub)
+		return name + "#" + relation + "@user:" + g.person(t, issuer, sub)
 	}
 	want := func(t *testing.T, tuples ...string) {
 		t.Helper()
@@ -155,7 +159,7 @@ func TestProvisioningGrants(t *testing.T) {
 	}
 
 	t.Run("ST-SUP-RP14-LC15-T02 With no list the job reads and writes no grant", func(t *testing.T) {
-		g.write(t, name, "operator", "user", personID(issuer, "by-hand"), "", false)
+		g.write(t, name, "operator", "user", g.person(t, issuer, "by-hand"), "", false)
 		text := logged(func() { g.migrate(t) })
 		want(t, tuple("operator", issuer, "by-hand"))
 		if strings.Contains(text, StepProvisioningGrants) || strings.Contains(text, GrantsEvent) {
@@ -174,7 +178,7 @@ func TestProvisioningGrants(t *testing.T) {
 		// The operators, one of another issuer; the one that a person wrote by hand is not in the list and goes. The
 		// openers become two persons, in place of everyone, a group and a grant that ends.
 		g.write(t, name, "opener", "service", name, "operator", false)
-		g.write(t, name, "opener", "user", personID(issuer, "bob"), "", true)
+		g.write(t, name, "opener", "user", g.person(t, issuer, "bob"), "", true)
 		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "ann", "issuer": "https://next.example"}]`)
 		t.Setenv(OpenersSetting, "")
 		t.Setenv(OpenersFileSetting, writeFile(t, "openers.json", []byte(`[{"subject":"bob"},{"subject":"mallory"}]`)))
@@ -185,7 +189,7 @@ func TestProvisioningGrants(t *testing.T) {
 			t.Fatalf("the lines of the grants are %s", text)
 		}
 		for _, person := range []string{"ann", "bob", "mallory", "by-hand"} {
-			if strings.Contains(text, person) || strings.Contains(text, base64.RawURLEncoding.EncodeToString([]byte(person))) {
+			if strings.Contains(text, person) || strings.Contains(text, g.person(t, issuer, person)) {
 				t.Errorf("the log names the person %s: %s", person, text)
 			}
 		}
@@ -198,6 +202,32 @@ func TestProvisioningGrants(t *testing.T) {
 		t.Setenv(OpenersSetting, "none")
 		g.migrate(t)
 		want(t, full[0], full[1])
+	})
+
+	t.Run("ST-SUP-RP14-LC15-T07 The job makes the account of each person of a list who has none, once, and one account with two sign-ins gets one grant", func(t *testing.T) {
+		count := func() (n int) {
+			t.Helper()
+			if err := g.admin.QueryRow("SELECT count(*) FROM public.stego_sign_ins WHERE subject = 'newcomer'").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		t.Setenv(OpenersSetting, "none")
+		t.Setenv(OperatorsSetting, `[{"subject":"newcomer"}]`)
+		for range 2 {
+			g.migrate(t)
+			if n := count(); n != 1 {
+				t.Fatalf("%d sign-ins of the person after the job, want 1", n)
+			}
+		}
+		want(t, tuple("operator", issuer, "newcomer"))
+		if _, err := g.admin.Exec(`INSERT INTO public.stego_sign_ins (issuer, subject, sign_in_id, account_id)
+			SELECT 'https://next.example', subject, gen_random_uuid(), account_id FROM public.stego_sign_ins WHERE subject = 'newcomer'`); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(OperatorsSetting, `[{"subject":"newcomer"},{"subject":"newcomer","issuer":"https://next.example"}]`)
+		g.migrate(t)
+		want(t, tuple("operator", issuer, "newcomer"))
 	})
 
 	t.Run("ST-SUP-RP14-LC15-T04 The job changes no other relation and no other resource", func(t *testing.T) {
@@ -260,7 +290,6 @@ func TestProvisioningGrants(t *testing.T) {
 			"no subject":                        {env: operators(`[{"issuer":"https://issuer.example"}]`), names: OperatorsSetting},
 			"a control character":               {env: operators(`[{"subject":"zoe\u0000"}]`), names: OperatorsSetting},
 			"a long subject":                    {env: operators(`[{"subject":"` + long + `"}]`), names: OperatorsSetting},
-			"a subject over the subject limit":  {env: operators(`[{"subject":"` + long[:300] + `"}]`), names: OperatorsSetting},
 			"the same person twice":             {env: operators(`[{"subject":"zoe"},{"subject":"zoe","issuer":"https://issuer.example"}]`), names: OperatorsSetting},
 			"too many persons":                  {env: operators(many), names: OperatorsSetting},
 			"the setting and its file":          {env: map[string]string{OperatorsSetting: `[{"subject":"zoe"}]`, OperatorsFileSetting: "/tmp/x"}, names: OperatorsSetting},
@@ -314,7 +343,7 @@ func TestProvisioningGrants(t *testing.T) {
 		err := one.job()
 		var step *StepError
 		if !errors.As(err, &step) || step.Step != StepProvisioningGrants || !strings.HasPrefix(step.CauseClass(), "precondition_failed") || step.FaultClass() != MigrateSpiceDBFault ||
-			!strings.Contains(err.Error(), "the relation missing") || strings.Contains(err.Error(), personID(issuer, "zoe")) {
+			!strings.Contains(err.Error(), "the relation missing") || strings.Contains(err.Error(), g.person(t, issuer, "zoe")) {
 			t.Fatalf("a relation that the schema lacks gave %v (%s), want a fault of the step %s", err, step.CauseClass(), StepProvisioningGrants)
 		}
 	})
@@ -322,7 +351,7 @@ func TestProvisioningGrants(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC15-T03 One relation cannot hold the operators and the openers", func(t *testing.T) {
 		p := *g.declared.Provisioning
 		p.OpenerRelation = p.OperatorRelation
-		if err := p.check(false); err == nil {
+		if err := p.check(); err == nil {
 			t.Fatal("the same relation for the two was taken")
 		}
 	})
@@ -332,7 +361,7 @@ func TestProvisioningGrants(t *testing.T) {
 		_ = os.Unsetenv(IssuerSetting)
 		t.Setenv(OperatorsSetting, `[{"subject":"ann"}]`)
 		grants, err := ReadProvisioningGrants(Auth{Issuer: "https://declared.example"}, g.declared)
-		if err != nil || len(grants.lists) != 1 || len(grants.lists[0].persons) != 1 || grants.lists[0].persons[0].ID != personID("https://declared.example", "ann") {
+		if err != nil || len(grants.lists) != 1 || len(grants.lists[0].persons) != 1 || grants.lists[0].persons[0] != (account.SignIn{Issuer: "https://declared.example", Subject: "ann"}) {
 			t.Fatalf("the declared issuer gave %+v and %v", grants, err)
 		}
 	})

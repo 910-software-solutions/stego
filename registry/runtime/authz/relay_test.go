@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -1634,9 +1635,9 @@ func TestTenantResources(t *testing.T) {
 			t.Fatal("a service account name with a / is not refused")
 		}
 		// Only the one canonical form reads back: no padding, no other alphabet, no second |, no extra bits.
-		// A person's subject ID, base64url(issuer)|base64url(subject), never has the shape of a resource ID, also when
-		// the issuer equals a tenant ID; the | form of before is not the shape either.
-		person := subjectID("t1", "o-1")
+		// A person's subject ID, which is an account ID, never has the shape of a resource ID; the | form of before is not
+		// the shape either.
+		person := accounttest.ID("t1", "o-1")
 		for _, id := range []string{"o-1", "dDE/", "/by0x", "dDE=/by0x", "dDE/by0x/x", "dD+/by0x", "dDF/by0x", "dDE|by0x", person} {
 			if tenantID, key, ok := splitResourceID(id); ok {
 				t.Errorf("the ID %q, not a canonical form, reads back as %q, %q", id, tenantID, key)

@@ -382,7 +382,7 @@ func TestMembership(t *testing.T) {
 		if n := env.count(t, "SELECT count(*) FROM stego_tenants WHERE tenant_id LIKE 'n%'"); n != 2 {
 			t.Errorf("%d new tenants are in the list, want only the two whose change committed", n)
 		}
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256(nil), limitsOf{1, 1000}, time.Second), opening(t, "own"), personOf("user:a"), nil); !errors.Is(err, ErrMemberLimit) {
+		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256(nil), limitsOf{1, 1000}, time.Second), opening(t, "own"), given(personOf("user:a")), nil); !errors.Is(err, ErrMemberLimit) {
 			t.Errorf("an opening of a person with 100 memberships gave %v", err)
 		}
 	})
@@ -493,6 +493,11 @@ func TestSelection(t *testing.T) {
 	})
 }
 
+// given gives principal as the person of an opening, who has an account.
+func given(principal seal.Principal) func(context.Context, Querier) (seal.Principal, error) {
+	return func(context.Context, Querier) (seal.Principal, error) { return principal, nil }
+}
+
 func TestOpenTenant(t *testing.T) {
 	ctx := context.Background()
 	key := func(name string) [OpeningKeySize]byte { return sha256.Sum256([]byte(name)) }
@@ -506,7 +511,7 @@ func TestOpenTenant(t *testing.T) {
 			target := opening(t, fmt.Sprintf("%s-%d", randomSuffix(t), i))
 			subject, name := who(i)
 			wg.Go(func() {
-				got, err := OpenTenant(ctx, env.runtimeDB, openingOf(key(name), limits, 20*time.Second), target, personOf(subject), nil)
+				got, err := OpenTenant(ctx, env.runtimeDB, openingOf(key(name), limits, 20*time.Second), target, given(personOf(subject)), nil)
 				mu.Lock()
 				defer mu.Unlock()
 				var full *OpenBusy
@@ -574,24 +579,24 @@ func TestOpenTenant(t *testing.T) {
 	t.Run("ST-SUP-RP04-LC13-T04 Leaving a tenant frees no place, a Retire does, and the key of a retired tenant opens nothing", func(t *testing.T) {
 		env := newMembersPG(t)
 		alice, limits := personOf("user:a"), limitsOf{1, 100}
-		first, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), alice, nil)
+		first, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), given(alice), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		env.admins(t, "o1", "user:b")
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("2"), limits, time.Second), opening(t, "o2"), alice, nil); !errors.Is(err, ErrTenantLimit) {
+		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("2"), limits, time.Second), opening(t, "o2"), given(alice), nil); !errors.Is(err, ErrTenantLimit) {
 			t.Errorf("after the person left, a second opening gave %v", err)
 		}
-		if again, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o3"), alice, nil); err != nil || again != first {
+		if again, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o3"), given(alice), nil); err != nil || again != first {
 			t.Errorf("the first key gave %v, %v, want its tenant", again, err)
 		}
 		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "o1"), nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o4"), alice, nil); !errors.Is(err, ErrRetired) {
+		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o4"), given(alice), nil); !errors.Is(err, ErrRetired) {
 			t.Errorf("the key of the retired tenant gave %v", err)
 		}
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("2"), limits, time.Second), opening(t, "o5"), alice, nil); err != nil {
+		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("2"), limits, time.Second), opening(t, "o5"), given(alice), nil); err != nil {
 			t.Errorf("after the Retire a new opening gave %v", err)
 		}
 	})
@@ -599,7 +604,7 @@ func TestOpenTenant(t *testing.T) {
 		env := newMembersPG(t)
 		alice, limits := personOf("user:a"), limitsOf{1, 100}
 		failure := errors.New("the hook fails")
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), alice,
+		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), given(alice),
 			[]Hook{func(context.Context, Querier, Tenant) error { return failure }}); !errors.Is(err, failure) {
 			t.Fatalf("the failed hook gave %v", err)
 		}
@@ -612,30 +617,30 @@ func TestOpenTenant(t *testing.T) {
 				t.Fatal(err)
 			}
 			var ended *pgconn.PgError
-			if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, 50*time.Millisecond), opening(t, "o1"), alice, nil); !errors.As(err, &ended) || ended.Code != "55P03" {
+			if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, 50*time.Millisecond), opening(t, "o1"), given(alice), nil); !errors.As(err, &ended) || ended.Code != "55P03" {
 				t.Errorf("an opening that waits for %s gave %v, want 55P03", held, err)
 			}
 			_ = tx.Rollback()
 		}
 		for name, call := range map[string]func() error{
 			"a zero tenant": func() error {
-				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), Tenant{}, alice, nil)
+				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), Tenant{}, given(alice), nil)
 				return err
 			},
 			"no person": func() error {
-				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), person{}, nil)
+				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), given(person{}), nil)
 				return err
 			},
 			"no limit for a person": func() error {
-				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limitsOf{0, 1}, time.Second), opening(t, "o1"), alice, nil)
+				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limitsOf{0, 1}, time.Second), opening(t, "o1"), given(alice), nil)
 				return err
 			},
 			"no limit for the hour": func() error {
-				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limitsOf{1, 0}, time.Second), opening(t, "o1"), alice, nil)
+				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limitsOf{1, 0}, time.Second), opening(t, "o1"), given(alice), nil)
 				return err
 			},
 			"no lock timeout": func() error {
-				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, 0), opening(t, "o1"), alice, nil)
+				_, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, 0), opening(t, "o1"), given(alice), nil)
 				return err
 			},
 		} {

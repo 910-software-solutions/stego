@@ -337,6 +337,9 @@ func (o Outcome) AnswerCode() string {
 type Bound struct {
 	Tenant    tenant.Tenant
 	Principal authz.Principal
+	// NoAccount is true for a caller whose sign-in has no account (BindCaller): the principal is then of nobody
+	// (authz.Newcomer), and only the opening of a first tenant may allow it.
+	NoAccount bool
 }
 
 // BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
@@ -360,13 +363,17 @@ func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 
 // BindCaller maps the verified identity of ctx to its principal of subjectType, and gives no tenant: for a route that
 // the tenant check lets through, whose caller may belong to no tenant, such as an operator, or a person who opens their first one (ST-SUP-RC27-OC11). A header that names a tenant changes
-// nothing there. A context with no verified identity is not bound.
+// nothing there. A caller whose sign-in has no account yet is bound as nobody, with NoAccount. A context with no verified identity is not bound.
 func BindCaller(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return Bound{}, errors.New("command: no verified identity")
 	}
 	p, err := authz.Person(subjectType, identity)
+	if errors.Is(err, authz.ErrNoAccount) {
+		p, err = authz.Newcomer(subjectType)
+		return Bound{Principal: p, NoAccount: true}, err
+	}
 	if err != nil {
 		return Bound{}, err
 	}

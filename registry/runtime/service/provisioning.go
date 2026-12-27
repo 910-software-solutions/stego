@@ -167,7 +167,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
-		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members}
+		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members, Accounts: svc.accounts}
 	if svc.parts.declaresTenant() {
 		// A Retire also deletes the tuples of undeclared workers, under the fence of the release identity row.
 		spec.Reader = svc.provider
@@ -201,7 +201,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	// The change of the administrators writes the members and the admin tuples only: the operator who may provision a
 	// tenant may name who administers it (ST-SUP-RC27-OC21).
 	admins := command.TenantSpec{Action: tenant.AdminsAction, ResourceType: p.ResourceType, Permission: p.Provision, Schema: schema,
-		SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Holders: svc.provider}
+		SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Accounts: svc.accounts, Holders: svc.provider}
 	if tp.admins, err = command.ServeTenant(rt, admins); err != nil {
 		return nil, err
 	}

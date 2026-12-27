@@ -232,7 +232,7 @@ func readBase(ref string) (compiler.BaseSource, error) {
 	// The schema that the base declaration binds, which the check of the relations reads (compiler.RelateFaults). A
 	// declaration that does not parse is left to the check, which refuses it; a path that is not clean is not read.
 	if base.Declaration != nil {
-		if declared, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+ref); err == nil && declared.Authorization != nil {
+		if declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+ref); err == nil && declared.Authorization != nil {
 			if schemaPath := declared.Authorization.SchemaPath; schemaPath != "" && fs.ValidPath(schemaPath) && path.Clean(schemaPath) == schemaPath {
 				data, found, err := readBaseFile(base.Commit, folder+schemaPath)
 				if err != nil {

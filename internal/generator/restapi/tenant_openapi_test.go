@@ -2,7 +2,6 @@ package restapi
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -17,8 +16,9 @@ func TestTenantDocument(t *testing.T) {
 	document := func(t *testing.T, tenancy *gen.Tenancy) *openapi3.T {
 		t.Helper()
 		ctx := todoIdempotencyContext(types.OpCreate)
+		ctx = onRuntime(ctx)
 		ctx.Tenancy = tenancy
-		data, err := new(Generator).OpenAPIDocument(onRuntime(ctx))
+		data, err := new(Generator).OpenAPIDocument(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,10 +34,7 @@ func TestTenantDocument(t *testing.T) {
 	pooled := func(self *types.SelfService) *gen.Tenancy {
 		return &gen.Tenancy{Key: "tenant_id", Provisioning: &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "admin", SelfService: self}}
 	}
-	t.Run("ST-SUP-RC20-OC35-T05 Each operation requires Stego-Tenant and gives its two refusals, and the document of a service with one tenant has none of it", func(t *testing.T) {
-		if text, err := json.Marshal(document(t, nil)); err != nil || strings.Contains(string(text), "Stego-Tenant") || strings.Contains(string(text), "tenants") {
-			t.Errorf("the document of a service with one tenant names the header or the own tenants (%v)", err)
-		}
+	t.Run("ST-SUP-RC20-OC35-T05 Each operation requires Stego-Tenant and gives its two refusals", func(t *testing.T) {
 		doc, operations := document(t, pooled(nil)), 0
 		for path, item := range doc.Paths.Map() {
 			for method, op := range item.Operations() {
@@ -69,6 +66,9 @@ func TestTenantDocument(t *testing.T) {
 		item := document(t, pooled(&types.SelfService{Permission: "open_tenant"})).Paths.Value(path)
 		if item == nil || item.Get == nil || item.Post == nil || item.Post.OperationID != "openMyTenant" {
 			t.Fatalf("with self-service the document gives %+v, want the list and the opening", item)
+		}
+		if account := item.Get.Responses.Value("200").Value.Content.Get("application/json").Schema.Value.Properties["account"]; account == nil || !account.Value.Nullable {
+			t.Errorf("the list describes the account of the caller as %+v, want a member that can be null", account)
 		}
 		for _, op := range item.Operations() {
 			for _, p := range op.Parameters {

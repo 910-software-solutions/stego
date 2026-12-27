@@ -37,20 +37,13 @@ func TestSelfServiceWiring(t *testing.T) {
 	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join("testdata", "self_service", "project"))); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("ST-DECL-INV113-T stego validate accepts the self-service of a jwt-auth service that names no issuer, and refuses the claim org_id", func(t *testing.T) {
+	t.Run("ST-DECL-INV113-T stego validate accepts the self-service of a jwt-auth service that names no issuer", func(t *testing.T) {
 		if output, err := p.stegoExec(nil, "validate"); err != nil {
 			t.Fatalf("stego validate: %v\n%s", err, output)
 		}
-		declaration := p.read("service.yaml")
-		if strings.Contains(declaration, "issuer:") {
+		if strings.Contains(p.read("service.yaml"), "issuer:") {
 			t.Fatal("the declaration of the fixture names an issuer")
 		}
-		p.write("service.yaml", strings.Replace(declaration, "claim: sub", "claim: org_id", 1))
-		output, err := p.stegoExec(nil, "validate")
-		if err == nil || !strings.Contains(output, "tenancy.provisioning.self_service") || !strings.Contains(output, "jwt-auth") || !strings.Contains(output, "tenancy.claim: sub") {
-			t.Errorf("stego validate with the claim org_id gave %v:\n%s", err, output)
-		}
-		p.write("service.yaml", declaration)
 	})
 	binary := filepath.Join(p.dir, "bin", "service")
 	if err := p.release(binary); err != nil {

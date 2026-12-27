@@ -68,6 +68,16 @@ func New(db *sql.DB, schema string, issuers []string) (*Accounts, error) {
 	if db == nil {
 		return nil, errors.New("account: no database")
 	}
+	return newAccounts(db, schema, issuers)
+}
+
+// ForJob gives the accounts of schema for the migration job, which makes the accounts of the persons whom the deployment
+// names, of issuers, with EnsureAll in a transaction of its own. It has no database, so it reads no sign-in of a request.
+func ForJob(schema string, issuers []string) (*Accounts, error) {
+	return newAccounts(nil, schema, issuers)
+}
+
+func newAccounts(db *sql.DB, schema string, issuers []string) (*Accounts, error) {
 	quotedSchema, err := quoteName("schema", schema)
 	if err != nil {
 		return nil, err
@@ -86,6 +96,9 @@ func New(db *sql.DB, schema string, issuers []string) (*Accounts, error) {
 // answer. The cache holds only sign-ins that have an account, so a new account is there for the next request, on each
 // replica. An answer leaves the cache after MaxAge, at Forget on this replica, and when the cache is full.
 func (a *Accounts) With(ctx context.Context, identity authn.Identity) (authn.Identity, error) {
+	if a.db == nil {
+		return authn.Identity{}, errors.New("account: the accounts of a job read no sign-in")
+	}
 	in := SignIn{Issuer: identity.Issuer(), Subject: identity.UserID()}
 	if !slices.Contains(a.issuers, in.Issuer) || !in.valid() {
 		return identity, nil
@@ -150,6 +163,20 @@ func (a *Accounts) Ensure(ctx context.Context, tx tenant.Querier, issuer, subjec
 		return "", err
 	}
 	return accounts[0], nil
+}
+
+// EnsureIdentity is Ensure for the caller: it gives the verified identity with the account of its sign-in, made in tx when
+// it had none, so the act names its caller in the transaction that first gives them something (ST-SUP-RP33-LC02).
+func (a *Accounts) EnsureIdentity(ctx context.Context, tx tenant.Querier, identity authn.Identity) (authn.Identity, error) {
+	in := SignIn{Issuer: identity.Issuer(), Subject: identity.UserID()}
+	if _, err := a.EnsureAll(ctx, tx, []SignIn{in}); err != nil {
+		return authn.Identity{}, err
+	}
+	var account, signIn string
+	if err := tx.QueryRowContext(ctx, a.of, in.Issuer, in.Subject).Scan(&account, &signIn); err != nil {
+		return authn.Identity{}, fmt.Errorf("account: read the account of a sign-in: %w", err)
+	}
+	return identity.WithAccount(seal.NewAccount(in.Issuer, in.Subject, account, signIn))
 }
 
 // EnsureAll is Ensure for a list, in the order of the list. It checks each sign-in before it makes the first account, and

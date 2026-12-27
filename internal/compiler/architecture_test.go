@@ -1477,13 +1477,13 @@ func TestArchitectureComplianceFacts(t *testing.T) {
 			t.Fatalf("with audit off, the reads of Doc are %+v", f)
 		}
 		in = archFixture(t)
-		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id", Claim: "org"}
+		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id"}
 		model, _ = deriveFixture(t, in)
 		if f, _ := complianceFact(model, "fact:tenant-isolation/entity:Doc/row-level-security-policy"); f.State != "unstated" {
 			t.Fatalf("with no tenancy component, the row-level security of Doc is %+v", f)
 		}
 		in = archFixture(t)
-		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id", Claim: "org"}
+		in.Service.Tenancy = &types.Tenancy{Kind: "pooled", Key: "org_id"}
 		in.Components["tenancy"] = archComponent("tenancy", "authentication", nil, []string{"tenant-isolation"})
 		in.Names = append(in.Names, "tenancy")
 		model, _ = deriveFixture(t, in)

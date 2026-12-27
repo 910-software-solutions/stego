@@ -1788,7 +1788,11 @@ func requireTenant(spec *openAPISpec) {
 		for method, op := range item.Operations {
 			op.Parameters = append(slices.Clone(op.Parameters), openAPIParam{Name: tenantHeader, In: "header", Required: true,
 				Description: "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller", Schema: openAPISchema{Type: "string"}})
-			responses := maps.Clone(op.Responses)
+			responses, kept := maps.Clone(op.Responses), false
+			for _, response := range op.Responses {
+				_, described := response.Headers[keptHeader]
+				kept = kept || described
+			}
 			for status, text := range map[string]string{
 				"400": "problem code tenant.required: the header " + tenantHeader + " is absent, given more than once or not 1 to 255 visible ASCII characters",
 				"403": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of " + tenantHeader,
@@ -1800,7 +1804,10 @@ func requireTenant(spec *openAPISpec) {
 				response.Description = text
 				responses[status] = response
 			}
-			op.Responses = responses
+			if op.Responses = responses; kept {
+				// The document describes the header on each response of the operation (ST-SUP-RC30-OC08).
+				op = withKeptHeader(op)
+			}
 			item.Operations[method] = op
 		}
 	}
@@ -1817,7 +1824,9 @@ func ownTenantOperations(opens bool) map[string]openAPIOperation {
 		Tags:        []string{"tenants"},
 		Responses: map[string]openAPIResponse{
 			"200": {Description: "The active tenants of the caller, at most 100, each one a value of the header " + tenantHeader,
-				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"items"}, Properties: map[string]openAPISchema{"items": {Type: "array", Items: &one}}})},
+				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"account", "items"}, Properties: map[string]openAPISchema{
+					"account": {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
+					"items":   {Type: "array", Items: &one}}})},
 			"401": {Description: "Unauthorized"},
 			"500": {Description: "Internal error"},
 		},

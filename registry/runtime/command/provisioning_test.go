@@ -20,6 +20,7 @@ import (
 	pgdriver "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
@@ -433,12 +434,9 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 			return authntest.Mint(t, authntest.Header("k1"), claims, signing)
 		}
 		token, strangerToken := mint("op-1"), mint("stranger")
-		stranger, err := authz.PersonSubject("user", "https://issuer.example", "stranger")
-		if err != nil {
-			t.Fatal(err)
-		}
+		stranger := "user:" + accounttest.ID("https://issuer.example", "stranger")
 		e.decision.setAllow(func(subject, _, resource string) bool {
-			return subject != stranger.String() && resource == "UNQUALIFIED service:orders"
+			return subject != stranger && resource == "UNQUALIFIED service:orders"
 		})
 		defer e.decision.setAllow(nil)
 		type answer struct {
@@ -474,27 +472,27 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 			return out
 		}
 		person := func(issuer, sub string) string {
-			subject, err := authz.PersonSubject("user", issuer, sub)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return subject.String()
+			return "user:" + accounttest.ID(issuer, sub)
 		}
 		// Each refused body is 400 with the field admins, before any decision, and changes nothing.
 		long := strings.Repeat("x", 1025)
 		many := make([]string, 11)
 		for i := range many {
-			many[i] = `{"subject":"u` + string(rune('a'+i)) + `"}`
+			many[i] = `{"subject":"u` + string(rune('a'+i)) + `","issuer":"https://issuer.example"}`
 		}
 		for name, c := range map[string]struct{ path, body string }{
 			"no admins":           {"/stego/tenants", `{"tenant_id":"org-n"}`},
 			"an empty list":       {"/stego/tenants", `{"tenant_id":"org-n","admins":[]}`},
 			"eleven persons":      {"/stego/tenants", `{"tenant_id":"org-n","admins":[` + strings.Join(many, ",") + `]}`},
-			"the same person":     {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"alice"},{"subject":"alice","issuer":"https://issuer.example"}]}`},
-			"an empty subject":    {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":""}]}`},
-			"a control character": {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"al\u0000ice"}]}`},
+			"the same person":     {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"alice","issuer":"https://issuer.example"},{"subject":"alice","issuer":"https://issuer.example"}]}`},
+			"an empty subject":    {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"","issuer":"https://issuer.example"}]}`},
+			"a control character": {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"al\u0000ice","issuer":"https://issuer.example"}]}`},
 			"a long issuer":       {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"alice","issuer":"` + long + `"}]}`},
 			"an untrusted issuer": {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"alice","issuer":"https://evil.example"}]}`},
+			"no issuer of two":    {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"subject":"alice"}]}`},
+			"an unknown account":  {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"account":"` + accounttest.ID("https://issuer.example", "nobody") + `"}]}`},
+			"no account ID":       {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"account":"alice"}]}`},
+			"two names":           {"/stego/tenants", `{"tenant_id":"org-n","admins":[{"account":"` + accounttest.ID("https://issuer.example", "alice") + `","subject":"alice"}]}`},
 			"admins on a retire":  {"/stego/tenants/org-n/retire", `{"tenant_id":"org-n","admins":[{"subject":"alice"}]}`},
 		} {
 			got := send(c.path, "k-"+NewID(), c.body)
@@ -505,6 +503,9 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 		if e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-n'`) != 0 || len(tuples("org-n")) != 0 {
 			t.Fatal("a refused body changed the tenant list or staged a tuple")
 		}
+		if n := e.count(`SELECT count(*) FROM stego_accounts`); n != 0 {
+			t.Fatalf("the refused bodies made %d accounts", n)
+		}
 		// A caller who may not provision gets 404 before any check of the admins, so a refusal tells it nothing of
 		// them (security review of PR #414, L3).
 		for _, body := range []string{`{"tenant_id":"org-n","admins":[]}`, `{"tenant_id":"org-n","admins":[{"subject":"alice","issuer":"https://evil.example"}]}`, `{"tenant_id":"org-n"}`} {
@@ -513,11 +514,11 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 			}
 		}
 		// A body with an unknown member of an admin is refused as a bad request.
-		if got := send("/stego/tenants", "k-"+NewID(), `{"tenant_id":"org-n","admins":[{"subject":"alice","role":"owner"}]}`); got.status != http.StatusBadRequest {
+		if got := send("/stego/tenants", "k-"+NewID(), `{"tenant_id":"org-n","admins":[{"subject":"alice","issuer":"https://issuer.example","role":"owner"}]}`); got.status != http.StatusBadRequest {
 			t.Errorf("an unknown member of an admin answered %d, want 400", got.status)
 		}
 		// Provision stages one touch for each admin on the tenant-qualified service-level resource of the new tenant.
-		const body = `{"tenant_id":"org-a","admins":[{"subject":"alice"},{"subject":"bob","issuer":"https://other.example"}]}`
+		const body = `{"tenant_id":"org-a","admins":[{"subject":"alice","issuer":"https://issuer.example"},{"subject":"bob","issuer":"https://other.example"}]}`
 		if got := send("/stego/tenants", "k-org-a", body); got.status != http.StatusCreated {
 			t.Fatalf("the provision of org-a with admins answered %d %s, want 201", got.status, got.body)
 		}
@@ -545,7 +546,7 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 		if got := send("/stego/tenants", "k-org-a", body); got.status != http.StatusCreated {
 			t.Fatalf("the replay of the provision of org-a answered %d, want 201", got.status)
 		}
-		other := `{"tenant_id":"org-a","admins":[{"subject":"mallory"}]}`
+		other := `{"tenant_id":"org-a","admins":[{"subject":"mallory","issuer":"https://issuer.example"}]}`
 		if got := send("/stego/tenants", "k-org-a", other); got.status != http.StatusUnprocessableEntity {
 			t.Fatalf("the replay of the key with other admins answered %d %s, want 422", got.status, got.body)
 		}
@@ -615,7 +616,22 @@ func (e *env) provisioning(t *testing.T) TenantSpec {
 		t.Fatal(err)
 	}
 	return TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin",
-		TrustedIssuers: []string{"https://issuer.example"}, Members: members}
+		TrustedIssuers: []string{"https://issuer.example"}, Members: members, Accounts: e.accounts(t)}
+}
+
+// accounts makes the list of accounts, whose IDs are those of accounttest, and gives the accounts of the test issuers.
+func (e *env) accounts(t *testing.T) *account.Accounts {
+	t.Helper()
+	text, err := account.Migration("public", e.roles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(text, accounttest.Fixed("public"))
+	accounts, err := account.New(e.pool, "public", []string{"https://issuer.example", "https://other.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return accounts
 }
 
 func newProvisioningFixture(t *testing.T, change func(*Config), spec TenantSpec) *provisioningFixture {
@@ -633,7 +649,7 @@ func newProvisioningFixture(t *testing.T, change func(*Config), spec TenantSpec)
 		"POST /stego/tenants/{tenantId}/retire": tenant.RetireAction} {
 		s := spec
 		s.Action, s.Permission, s.ResourceType, s.Schema, s.SubjectType = action, string(action), base.ResourceType, base.Schema, base.SubjectType
-		s.AdminRelation, s.TrustedIssuers, s.Members = base.AdminRelation, base.TrustedIssuers, base.Members
+		s.AdminRelation, s.TrustedIssuers, s.Members, s.Accounts = base.AdminRelation, base.TrustedIssuers, base.Members, base.Accounts
 		h, err := ServeTenant(rt, s)
 		if err != nil {
 			t.Fatal(err)

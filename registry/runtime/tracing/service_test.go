@@ -857,10 +857,9 @@ func TestAccessLineHostileInput(t *testing.T) {
 				})
 				mk := func(id string) *http.Request { return httptest.NewRequest("GET", "/r/"+id, nil) }
 				claims := authntest.Claims("https://issuer.example", "orders", "u-1", time.Now())
-				claims["tenant"] = "acmetenant"
 				token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
-				claims["tenant"] = "TEN\nANT\"x"
-				badTenant := authntest.Mint(t, authntest.Header("k1"), claims, signing)
+				claims["sub"] = "SUB\nJECT\"x"
+				badSubject := authntest.Mint(t, authntest.Header("k1"), claims, signing)
 				authed := runtime.Handler(v.Middleware(runtime.Route(mux)))
 				type c struct {
 					hdr  []string
@@ -875,7 +874,7 @@ func TestAccessLineHostileInput(t *testing.T) {
 					{[]string{"Basic SECRETBASIC"}, "x", "ORDERS-AUT-001", 401},
 					{[]string{"Bearer AAA", "Bearer BBB"}, "x", "ORDERS-AUT-001", 401},
 					{[]string{"Bearer bad\"tok\nen"}, "x", "ORDERS-AUT-001", 401},
-					{[]string{"Bearer " + badTenant}, "x", "ORDERS-AUT-001", 401},
+					{[]string{"Bearer " + badSubject}, "x", "ORDERS-AUT-001", 401},
 					{[]string{"Bearer " + token}, "forge", "", 403},
 					{[]string{"Bearer " + token}, "long65", "", 400},
 					{[]string{"Bearer " + token}, "long64", strings.Repeat("M", 64), 400},
@@ -907,7 +906,7 @@ func TestAccessLineHostileInput(t *testing.T) {
 						t.Errorf("case %d (%s): code %q status %v, want %q %v: %v", i, cs.id, code, st, cs.code, cs.st, access[i])
 					}
 				}
-				for _, bad := range []string{"HUGETOKEN", "SECRETBASIC", "EVILCODE", "injected", "TEN", "PANICVALUE", "shadowed", token[:20], "AAA", "BBB", "denied", "acmetenant", badTenant[:20], strings.Repeat("N", 65)} {
+				for _, bad := range []string{"HUGETOKEN", "SECRETBASIC", "EVILCODE", "injected", "SUB", "JECT", "PANICVALUE", "shadowed", token[:20], "AAA", "BBB", "denied", badSubject[:20], strings.Repeat("N", 65)} {
 					if bytes.Contains(output.Bytes(), []byte(bad)) {
 						t.Errorf("output holds %q", bad)
 					}

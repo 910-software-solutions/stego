@@ -13,6 +13,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
+	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -78,9 +79,10 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 	t.Run("ST-SUP-RC27-OC19-T01 A full hour answers 503 tenant.open_busy with Retry-After and a warn line with no person", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 2)
 		var logs bytes.Buffer
-		previous := slog.Default()
+		previous, heldLog := slog.Default(), decisionLog
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-		defer slog.SetDefault(previous)
+		decisionLog = authz.NewCauseLog(nil)
+		defer func() { slog.SetDefault(previous); decisionLog = heldLog }()
 		first := f.opened(t, "ann", "k-1")
 		f.opened(t, "bob", "k-1")
 		before := f.left()

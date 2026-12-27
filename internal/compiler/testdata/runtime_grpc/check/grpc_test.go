@@ -46,10 +46,12 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/commands"
 	shop "example.com/shop/out/grpcapi/pb/shop/v1"
@@ -334,23 +336,36 @@ type caller struct {
 func (s *service) as(subject, tenantID string) caller {
 	t := s.t
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(s.ctx, token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
 	return c
+}
+
+// join makes the caller a member of its tenant when the tenant list holds the tenant as active, so the tenant check of the
+// generated service lets its requests through (ST-SUP-RC27-OC11). The checks of this file prove other contracts, so the
+// fixture writes the row as the administrator.
+func (s *service) join(c *caller) {
+	s.t.Helper()
+	if c == nil || c.subject == "" {
+		return
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+ WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
+		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
+	}
 }
 
 // order stores an order of the caller's tenant, with the caller as its owner when owned is true.
@@ -374,7 +389,8 @@ func (s *service) rpc(c *caller, key, requestID string) (context.Context, contex
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	var pairs []string
 	if c != nil {
-		pairs = append(pairs, "authorization", "Bearer "+c.token)
+		s.join(c)
+		pairs = append(pairs, "authorization", "Bearer "+c.token, tenant.MetadataKey, c.tenant.ID())
 	}
 	if key != "" {
 		pairs = append(pairs, "idempotency-key", `"`+key+`"`)
@@ -402,7 +418,9 @@ func (s *service) send(c *caller, method, path, key, requestID, body string) rep
 	request, err := http.NewRequest(method, s.base+"/api/shop/v1"+path, reader)
 	must(t, err)
 	if c != nil {
+		s.join(c)
 		request.Header.Set("Authorization", "Bearer "+c.token)
+		request.Header.Set(tenant.Header, c.tenant.ID())
 	}
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
@@ -519,7 +537,7 @@ func (s *service) provisioned(c caller) {
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: resourceID}, Relation: "operator",
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: operator.subject}}}}}})
 	must(t, err)
-	body, err := json.Marshal(map[string]string{"tenant_id": c.tenant.ID()})
+	body, err := json.Marshal(map[string]any{"tenant_id": c.tenant.ID(), "admins": []map[string]string{{"subject": "admin-of-" + c.tenant.ID()}}})
 	must(t, err)
 	if got := s.send(&operator, http.MethodPost, "/stego/tenants", "k-"+uuid.NewString(), "", string(body)); got.status != http.StatusCreated {
 		t.Fatalf("the provision of the tenant %s answered %d %s, want 201", c.tenant.ID(), got.status, got.body)
@@ -594,7 +612,6 @@ func TestGRPC(t *testing.T) {
 	t.Run("ST-SUP-RP13-LC24-T05 A gRPC call with a refused token gets UNAUTHENTICATED as before, and the log names the fixed reason", func(t *testing.T) {
 		s.t = t
 		claims := authntest.Claims(issuer, "aud-s3cr3t-4711", "subject-s3cr3t-4711", time.Now())
-		claims["tenant"] = owner.tenant.ID()
 		other := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 		calls := []struct{ token, reason string }{{"opaque-s3cr3t-4711", "format"}, {other, "audience"}, {"opaque-s3cr3t-4712", "format"}}
 		for _, c := range calls {

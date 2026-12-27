@@ -166,9 +166,7 @@ func NewWorkerReconcile(rt *Runtime, schema string, workers []string, reader Wor
 	case reader == nil:
 		return nil, errors.New("command: the reconcile of the worker tuples needs the reader of SpiceDB")
 	}
-	spec := TenantSpec{Action: tenant.ProvisionAction, ResourceType: authz.TenantType, Permission: "reconcile",
-		Schema: schema, SubjectType: authz.ServiceAccountType, Workers: workers}
-	if err := spec.check(rt); err != nil {
+	if err := checkWorkers(workers); err != nil {
 		return nil, err
 	}
 	principal, err := authz.System(ReconcilePrincipal)
