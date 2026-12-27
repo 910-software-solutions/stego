@@ -624,6 +624,8 @@ type core struct {
 	personalFile bool
 	// overBound is the counter of lists over MaxSearchKeys of the runtime, or nil.
 	overBound metric.Int64Counter
+	// searchAbandoned is the counter of lists over MaxForeignResults of the runtime, or nil.
+	searchAbandoned metric.Int64Counter
 }
 
 // Handle is the query handle that a query fill gets (ST-SUP-RP11-LC01): bound to one READ ONLY store transaction,
@@ -677,7 +679,7 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 	if isolation != "read committed" {
 		return nil, errors.New("query: the transaction of a query is not READ COMMITTED")
 	}
-	c := &core{tx: tx, tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound}
+	c := &core{tx: tx, tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned}
 	for _, r := range q.reads {
 		e := r.info()
 		c.reads[e] = true

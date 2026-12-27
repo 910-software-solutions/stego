@@ -1425,6 +1425,41 @@ func TestTenantResources(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP06-LC22-T11 A search page stops at the bound of dropped results and tells their number", func(t *testing.T) {
+		// Each provider page is full of foreign results; the first one also holds own results.
+		own := 1
+		fake := &recorder{}
+		fake.search = func(request SearchRequest) SearchResult {
+			result := SearchResult{Next: NewPageToken("fake", "more", Fresh())}
+			for i := range request.Page.Limit {
+				tenantID := "t2"
+				if len(fake.searchCalls) == 1 && i < own {
+					tenantID = "t1"
+				}
+				result.Resources = append(result.Resources, order(t, tenantID, fmt.Sprintf("o-%d", i)))
+			}
+			return result
+		}
+		handle := bindUnit(t, newUnitRuntime(t, fake), nil, mustPerson(t, "bob"))
+		page, err := handle.Search(ctx, "view", "order", nil, Page{Limit: 1000})
+		if err != nil || len(page.Keys) != 1 || page.Next.IsZero() {
+			t.Fatalf("the page holds %v with a next page %t, %v; want the own result and a next page", page.Keys, !page.Next.IsZero(), err)
+		}
+		if page.Dropped < MaxSearchDropped || page.Dropped >= MaxSearchDropped+1000 {
+			t.Errorf("the page tells %d dropped results, want the first count from %d on", page.Dropped, MaxSearchDropped)
+		}
+		if n := len(fake.searchCalls); n != 11 {
+			t.Errorf("the provider got %d calls, want 11: 999 dropped results at each", n)
+		}
+		own, fake.searchCalls = 0, nil
+		if _, err := handle.Search(ctx, "view", "order", nil, Page{Limit: 1000}); !errors.Is(err, ErrSearchExhausted) {
+			t.Fatalf("only foreign results gave %v, want ErrSearchExhausted", err)
+		}
+		if n := len(fake.searchCalls); n != MaxSearchDropped/1000 {
+			t.Errorf("the provider got %d calls, want %d", n, MaxSearchDropped/1000)
+		}
+	})
+
 	t.Run("ST-SUP-RP06-LC22-T10 A person with grants in two tenants reads each page of a search in one of them", func(t *testing.T) {
 		db := startSpiceDB(t, fixtureSchema)
 		bob := mustPerson(t, "bob")

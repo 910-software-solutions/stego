@@ -451,8 +451,13 @@ func (h *Handle) batch(ctx context.Context, action string, rows []Row, c Context
 // maxSearchCalls is the most provider pages that one Handle.Search reads to fill its page.
 const maxSearchCalls = 50
 
-// ErrSearchExhausted is the error of Handle.Search when maxSearchCalls provider pages give no result of the handle's
-// tenant before the end of the search: an empty page is never returned before the end.
+// MaxSearchDropped is the number of dropped results after which one Handle.Search reads no further provider page: the
+// provider cannot search one tenant only, so a principal with much access in other tenants would make it read on.
+const MaxSearchDropped = 10000
+
+// ErrSearchExhausted is the error of Handle.Search when maxSearchCalls provider pages, or MaxSearchDropped dropped
+// results, give no result of the handle's tenant before the end of the search: an empty page is never returned before
+// the end.
 var ErrSearchExhausted = errors.New("authz: the search read its most provider pages and found no resource of the tenant")
 
 // Search returns one page of the resources of resourceType that the principal may do action on, at least as fresh
@@ -461,9 +466,9 @@ var ErrSearchExhausted = errors.New("authz: the search read its most provider pa
 // (ST-SUP-RP06-LC05). The page maps each result back to the key of its row, in Keys, only when the result is of
 // resourceType and its ID is the tenant-qualified form of the handle's tenant; it drops and counts every other result
 // (ST-SUP-RP06-LC22). Because a drop can empty a provider page, Search reads further provider pages until it has
-// page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages; so it
-// never returns an empty page before the end, and returns ErrSearchExhausted when the bound is reached with no
-// result.
+// page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages and until
+// it dropped MaxSearchDropped results; so it never returns an empty page before the end, and returns
+// ErrSearchExhausted when a bound is reached with no result.
 func (h *Handle) Search(ctx context.Context, action, resourceType string, c Context, page Page) (SearchResult, error) {
 	floor, err := h.floor(ctx)
 	if err != nil {
@@ -483,10 +488,14 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 		mapped := h.runtime.mapSearch(ctx, h.tenant, resourceType, result)
 		filled.Resources = append(filled.Resources, mapped.Resources...)
 		filled.Keys = append(filled.Keys, mapped.Keys...)
+		filled.Dropped += mapped.Dropped
 		filled.Next, filled.Token = mapped.Next, mapped.Token
 		full := len(filled.Resources) > 0 && (page.Limit == 0 || len(filled.Resources) >= page.Limit)
 		if full || filled.Next.IsZero() {
 			return filled, nil
+		}
+		if filled.Dropped >= MaxSearchDropped {
+			break
 		}
 		request.Page.Token = filled.Next
 	}
@@ -512,6 +521,7 @@ func (r *Runtime) mapSearch(ctx context.Context, t tenant.Tenant, resourceType s
 		mapped.Resources = append(mapped.Resources, resource)
 		mapped.Keys = append(mapped.Keys, key)
 	}
+	mapped.Dropped = int(dropped)
 	if dropped > 0 {
 		r.dropped.Add(dropped)
 		if r.droppedMetric != nil {
