@@ -236,7 +236,7 @@ func TestNoUploads(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, file := range files {
-				for _, word := range []string{"Upload-", "Content-Range", "Accept-Ranges", "uploads/"} {
+				for _, word := range []string{"Upload-", "contentRange", "Accept-Ranges", "uploads/"} {
 					n += bytes.Count(file.Bytes(), []byte(word))
 				}
 			}

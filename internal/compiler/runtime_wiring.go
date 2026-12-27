@@ -394,8 +394,10 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 // or zero, the entities with a file field, and whether the files are in object storage. Scans are the
 // fields with a scan as Go text, and ScanEvents the change events of their entities.
 type fileWiring struct {
-	TenantBytes   int64
-	Entities      []fileEntity
+	TenantBytes int64
+	Entities    []fileEntity
+	// OneTenant tells that the tenancy kind of the service is single.
+	OneTenant     bool
 	ObjectStorage bool
 	Scans         []string
 	ScanEvents    string
@@ -433,7 +435,7 @@ func fileParts(ctx gen.Context, svc *types.ServiceDeclaration) (*fileWiring, err
 	if entities == nil {
 		return nil, nil
 	}
-	w := &fileWiring{Entities: entities, Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
+	w := &fileWiring{Entities: entities, OneTenant: svc.Tenancy != nil && svc.Tenancy.Kind == "single", Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
 	if svc.Files != nil {
 		w.ObjectStorage = svc.Files.ObjectStorage
 	}

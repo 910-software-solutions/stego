@@ -42,6 +42,8 @@ func newFileAPI(t *testing.T) *fileAPI {
 		switch {
 		case r.Method == "PUT" && id == "refused":
 			answer(413, "application/problem+json", `{"code":"file.space"}`)
+		case r.Method == "PUT" && id == "unread":
+			answer(429, "application/problem+json", `{"code":"rate_limited"}`)
 		case r.Method == "PUT" && id == "expired":
 			answer(401, "application/json", `{}`)
 		case r.Method == "PUT", r.Method == "POST":
@@ -354,6 +356,17 @@ func TestFiles(t *testing.T) {
 		require(t, got[201] == 3 && got[400] == 1 && api.received.Load() == 1000, "the commands gave other answers")
 		w := serve(request("POST", "addScans", io.MultiReader(strings.NewReader("--x\r\n\r\n"), &zeros{left: 1<<20 + 1}), 2<<20, func(h http.Header) { h.Set("Content-Type", "multipart/form-data; boundary=x") }))
 		require(t, w.Code == 413, "a JSON part of more than 1 MiB is taken")
+	})
+
+	t.Run("ST-SUP-RC02-OC61-T08 A transfer that the API refuses before its body gives its place back at once, also when the body does not come", func(t *testing.T) {
+		start := time.Now()
+		for range 6 {
+			body, sent := io.Pipe()
+			w := serve(request("PUT", "unread", body, 10, nil))
+			sent.Close()
+			require(t, w.Code == 429 && strings.Contains(w.Body.String(), "rate_limited"), "the refusal of the API is lost: "+strconv.Itoa(w.Code))
+		}
+		require(t, time.Since(start) < 10*time.Second, "the refused transfers waited for their body: "+time.Since(start).String())
 	})
 
 	t.Run("ST-SUP-RC02-OC61-T07 A slow transfer that waited for a revocation gives its waiting place back after the longest wait of the API", func(t *testing.T) {

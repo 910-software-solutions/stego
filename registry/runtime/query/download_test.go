@@ -71,7 +71,7 @@ func newDownloads(t *testing.T, places int) *downloads {
 	if d.store, err = files.NewStore(ring); err != nil {
 		t.Fatal(err)
 	}
-	transfers, err := files.NewTransfers(places, places)
+	transfers, err := files.NewTransfers(places, places, false)
 	if err != nil {
 		t.Fatal(err)
 	}

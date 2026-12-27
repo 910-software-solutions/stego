@@ -10,7 +10,9 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 
+	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // filesFixture is the example service with file fields: its project files and the check that runs in its module.
@@ -200,6 +202,30 @@ func filesHeld(t *testing.T, p *wiringProject, words []string) map[string]string
 		}
 	}
 	return found
+}
+
+func TestFileParts(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC65-T15 The generated code tells the runtime whether the service has one tenant, and names each entity with a file field with its table", func(t *testing.T) {
+		for kind, want := range map[string]string{"": "false", "shared": "false", "single": "true"} {
+			svc := &types.ServiceDeclaration{Entities: []types.Entity{{Name: "AlbumPhoto", Fields: []types.Field{{Name: "content", Type: types.FieldTypeFile}}}, {Name: "Note"}}}
+			if kind != "" {
+				svc.Tenancy = &types.Tenancy{Kind: kind}
+			}
+			parts, err := fileParts(gen.Context{}, svc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err := renderRuntimeWiring(runtimeWiringData{Service: "s", ProblemCode: "s", Ring: true, Files: parts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{"service.ReadFileSettings(" + want + ")", `Entities: []files.Entity{{ID: "AlbumPhoto", Table: "album_photos"}}`} {
+				if !strings.Contains(string(source), text) {
+					t.Errorf("tenancy %q: the wiring does not hold %s", kind, text)
+				}
+			}
+		}
+	})
 }
 
 func TestNoFiles(t *testing.T) {

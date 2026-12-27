@@ -165,7 +165,7 @@ func TestFilesOutside(t *testing.T) {
 		spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
 		declared := &FileParts{Entities: []files.Entity{{ID: "Order", Table: "orders"}}, ObjectStorage: true, Scans: []command.CheckedField{{Entity: "Order", Field: "photo", Provider: "clean"}}}
 		// The job runs with neither, then with both, then again, and each time its own check of the manifest passes.
-		for _, with := range []*FileParts{{Tables: []string{"orders"}}, declared, {Tables: []string{"orders"}}, declared, declared} {
+		for _, with := range []*FileParts{{Entities: []files.Entity{{ID: "Order", Table: "orders"}}}, declared, {Entities: []files.Entity{{ID: "Order", Table: "orders"}}}, declared, declared} {
 			job := f.migration(nil)
 			job.Parts.Files = with
 			if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, job); err != nil {
@@ -200,7 +200,7 @@ func TestFilesOutside(t *testing.T) {
 		read := func() Settings {
 			t.Helper()
 			s := settings
-			if s.Files, err = ReadFileSettings(); err != nil {
+			if s.Files, err = ReadFileSettings(false); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := New(ctx, s, p); err == nil {

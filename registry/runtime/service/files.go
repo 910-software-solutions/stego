@@ -67,8 +67,9 @@ type FileSettings struct {
 
 // ReadFileSettings reads the settings of the files. The generated code of a service with a file field calls it for each
 // process that runs the api, the worker or the controller mode. It refuses a setting that is no whole number above
-// zero, and transfers that the memory limit of the process cannot hold, with a *SettingError.
-func ReadFileSettings() (*FileSettings, error) {
+// zero, and transfers that the memory limit of the process cannot hold, with a *SettingError. oneTenant tells that the
+// tenancy kind of the service is single, so that its one tenant has all places.
+func ReadFileSettings(oneTenant bool) (*FileSettings, error) {
 	bytes, err := number(FileTenantBytesSetting)
 	if err != nil {
 		return nil, err
@@ -87,7 +88,7 @@ func ReadFileSettings() (*FileSettings, error) {
 	if each > files.MaxTransfers {
 		return nil, settingError(FileTransfersEachSetting, fmt.Sprintf("is more than %d", files.MaxTransfers))
 	}
-	transfers, err := files.NewTransfers(int(all), int(each))
+	transfers, err := files.NewTransfers(int(all), int(each), oneTenant)
 	if err != nil {
 		return nil, settingError(FileTransfersSetting, "does not fit: "+strings.TrimPrefix(err.Error(), "files: "))
 	}
