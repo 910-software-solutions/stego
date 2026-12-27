@@ -53,6 +53,12 @@ type Destination struct {
 	// (ST-SUP-RP01-LC40). Zero is DefaultNotUnderstoodBound, one hour; Register refuses a negative bound and one
 	// longer than seven days.
 	NotUnderstoodBound time.Duration
+	// Slots is the number of claim slots that the destination asks for, 0 to MaxBatchSize. A destination that asks for
+	// more than its part of Concurrency gets extra slots within MaxBatchSize slots in all and within the connections
+	// that the pool of the queue already has; Worker.Slots tells how many had no room. An extra slot claims only while
+	// the destination has messages, so an idle worker polls as one with no extra slot (ST-SUP-RP01-LC34,
+	// ST-SUP-RP01-LC05). Zero asks for none.
+	Slots int
 	// Failing, when set, gives the fixed failure class of the destination while it fails each delivery in a row, or
 	// empty. The readiness of the worker mode names it (Worker.Failing), as it names a Kafka inbox that fails.
 	Failing func() string
@@ -150,6 +156,10 @@ type Worker struct {
 	// (SetResolver, ST-SUP-RP01-LC39).
 	resolvers map[string]string
 	purges    []Purger
+	// reserved are the connections of the pool that others hold (Reserve).
+	reserved int
+	// wakes wakes the extra slots of each destination that has some. Run sets it before a slot starts.
+	wakes     map[string]chan struct{}
 	running   atomic.Bool
 	started   atomic.Bool
 	stop      chan struct{}
@@ -238,6 +248,9 @@ func (w *Worker) Register(d Destination) error {
 	if d.NotUnderstoodBound < 0 || d.NotUnderstoodBound > MaxNotUnderstoodBound {
 		return fmt.Errorf("outbox: the not-understood bound of %s is not from 0 to seven days", d.Name)
 	}
+	if d.Slots < 0 || d.Slots > MaxBatchSize {
+		return fmt.Errorf("outbox: the slots of %s are not from 0 to %d", d.Name, MaxBatchSize)
+	}
 	if w.started.Load() {
 		return errors.New("outbox: a destination is registered before Run")
 	}
@@ -272,6 +285,31 @@ func (w *Worker) AddPurge(p Purger) error {
 	defer w.mu.Unlock()
 	w.purges = append(w.purges, p)
 	return nil
+}
+
+// Reserve tells the worker before Run that others hold n connections of the pool of the queue at one time, such as the
+// Kafka inboxes that write through the same pool, so the extra slots of a destination leave them free
+// (ST-SUP-RP01-LC05). Each call adds to the count. It refuses a negative count and a call after Run started.
+func (w *Worker) Reserve(n int) error {
+	if n < 0 {
+		return errors.New("outbox: Reserve needs a count that is not negative")
+	}
+	if w.started.Load() {
+		return errors.New("outbox: connections are reserved before Run")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.reserved += n
+	return nil
+}
+
+// Slots gives the claim slots that Run starts with the present registrations and pool, each of which can hold one
+// connection, and short, the slots that the destinations ask for (Destination.Slots) and that have no room in
+// MaxBatchSize or in the pool.
+func (w *Worker) Slots() (slots, short int) {
+	own := w.slots()
+	extra, short := w.extraSlots(own)
+	return len(own) + len(extra), short
 }
 
 // Retention is the time that a done message stays in the queue before the purge timer removes it.
@@ -333,7 +371,8 @@ func (w *Worker) Stats() WorkerStats {
 }
 
 // Run claims and steps messages in the slots of each registered destination (ST-SUP-RP01-LC34), with at most
-// Concurrency at one time or one for each destination when there are more (ST-SUP-RP01-LC05), until StopClaiming or the
+// Concurrency at one time or one for each destination when there are more, and the extra slots that a destination asks
+// for and the pool has room for (Destination.Slots; ST-SUP-RP01-LC05), until StopClaiming or the
 // end of ctx. Claims run on a claim context that StopClaiming ends; handlers and lookups run on a separate work
 // context that only the end of ctx or the drain bound of Finish ends, so StopClaiming lets every claimed message
 // finish its step (ST-SUP-RP09-LC06). Run waits for every step that started, and a step that completed is still
@@ -355,6 +394,11 @@ func (w *Worker) Run(ctx context.Context) error {
 	if limit := w.queue.db.Stats().MaxOpenConnections; limit > 0 && limit < len(slots)+2 {
 		return fmt.Errorf("outbox: the pool holds at most %d connections; the %d slots of the destinations need %d",
 			limit, len(slots), len(slots)+2)
+	}
+	extra, _ := w.extraSlots(slots)
+	w.wakes = map[string]chan struct{}{}
+	for _, destination := range extra {
+		w.wakes[destination] = make(chan struct{}, len(extra))
 	}
 	claimCtx, stopClaims := context.WithCancel(ctx)
 	defer stopClaims()
@@ -386,7 +430,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			w.runOne(claimCtx, workCtx, slot)
+			w.runOne(claimCtx, workCtx, slot, nil)
+		}()
+	}
+	for _, slot := range extra {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			w.runOne(claimCtx, workCtx, slot, w.wakes[slot])
 		}()
 	}
 	workers.Wait()
@@ -444,9 +495,71 @@ func (w *Worker) slots() []string {
 	return slots
 }
 
-func (w *Worker) runOne(claimCtx, workCtx context.Context, destination string) {
+// extraSlots gives the destination of each extra slot of Run beside own, the slots of slots, and the slots asked for
+// that have no room. The destinations that ask for more than their own slots (Destination.Slots) get one more each in
+// turn, in the order of the names, while the slots stay within MaxBatchSize and leave free, of the connections of the
+// pool, the reserved ones and the two of the claims and the purge timer. So no extra slot makes the pool larger or
+// takes a connection that another part needs (ST-SUP-RP01-LC05), and none takes a slot of another destination
+// (ST-SUP-RP01-LC34).
+func (w *Worker) extraSlots(own []string) (extra []string, short int) {
+	wanted := map[string]int{}
+	w.mu.Lock()
+	for name, d := range w.destinations {
+		wanted[name] = d.Slots
+	}
+	room := MaxBatchSize - len(own)
+	if limit := w.queue.db.Stats().MaxOpenConnections; limit > 0 {
+		room = min(room, limit-2-w.reserved-len(own))
+	}
+	w.mu.Unlock()
+	for _, name := range own {
+		wanted[name]--
+	}
+	var names []string
+	for name, n := range wanted {
+		if n > 0 {
+			names = append(names, name)
+			short += n
+		}
+	}
+	sort.Strings(names)
+	for len(extra) < room && short > 0 {
+		for _, name := range names {
+			if wanted[name] > 0 && len(extra) < room {
+				extra = append(extra, name)
+				wanted[name]--
+				short--
+			}
+		}
+	}
+	return extra, short
+}
+
+// wake wakes one extra slot of destination that sleeps, if there is one, after a claim gave a message, so more
+// messages can be due.
+func (w *Worker) wake(destination string) {
+	select {
+	case w.wakes[destination] <- struct{}{}:
+	default:
+	}
+}
+
+// runOne claims and steps the messages of destination in one slot until claimCtx ends. A slot of its own, with a nil
+// woken, polls the queue each PollInterval while no message is due. An extra slot sleeps until woken gives it a turn,
+// claims until no message is due, and sleeps again, so it makes no claim while the destination is idle.
+func (w *Worker) runOne(claimCtx, workCtx context.Context, destination string, woken <-chan struct{}) {
 	var databaseAttempts int64
+	asleep := woken != nil
 	for w.claiming(claimCtx) {
+		if asleep {
+			select {
+			case <-claimCtx.Done():
+				return
+			case <-woken:
+				asleep = false
+				continue
+			}
+		}
 		n, err := w.cycleOf(claimCtx, workCtx, destination)
 		if err != nil {
 			if claimCtx.Err() != nil {
@@ -463,6 +576,10 @@ func (w *Worker) runOne(claimCtx, workCtx context.Context, destination string) {
 			continue
 		}
 		databaseAttempts = 0
+		if n == 0 && woken != nil {
+			asleep = true
+			continue
+		}
 		if n == 0 && !waitWorker(claimCtx, w.config.PollInterval) {
 			return
 		}
@@ -562,6 +679,9 @@ func (w *Worker) cycleOf(claimCtx, workCtx context.Context, destination string) 
 	deliveries, err := w.queue.claim(claimCtx, destination, 1, w.config.LeaseDuration)
 	if err != nil {
 		return 0, err
+	}
+	if len(deliveries) > 0 {
+		w.wake(destination)
 	}
 	for _, d := range deliveries {
 		w.step(workCtx, d)

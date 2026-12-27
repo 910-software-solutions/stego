@@ -501,7 +501,8 @@ func workerConfig() outbox.WorkerConfig {
 }
 
 // newWorker builds the outbox worker of the worker role with the relay registered, and change, when given, changes
-// its configuration first.
+// its configuration first. A Concurrency of 1 is one step at a time: the relay then gets none of the extra slots that it
+// asks for (RelaySlots), so no second delivery runs beside the first.
 func (e *pgEnv) newWorker(t *testing.T, relay *Relay, change func(*outbox.WorkerConfig)) *outbox.Worker {
 	t.Helper()
 	config := workerConfig()
@@ -512,7 +513,11 @@ func (e *pgEnv) newWorker(t *testing.T, relay *Relay, change func(*outbox.Worker
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.Register(relay.Destination()); err != nil {
+	destination := relay.Destination()
+	if config.Concurrency == 1 {
+		destination.Slots = 0
+	}
+	if err := worker.Register(destination); err != nil {
 		t.Fatal(err)
 	}
 	return worker

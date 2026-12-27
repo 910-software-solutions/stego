@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,21 +43,26 @@ func (s *setRelationships) Delete(context.Context, []Filter, []Precondition) (To
 	return Token{}, errors.New("the relay sends an exact delete in a write")
 }
 
+// Write applies one request, which can hold the tuples of several resources (ST-SUP-RP06-LC13), and logs each operation
+// under its own resource ID. A lost answer is lost for the whole request.
 func (s *setRelationships) Write(_ context.Context, touches []Tuple, deletes []Filter, _ []Precondition) (Token, error) {
-	resource := ""
+	resources := map[string]bool{}
 	for _, tuple := range touches {
 		if tuple != DefaultMarker {
-			resource = tuple.Resource.ID
+			resources[tuple.Resource.ID] = true
 		}
 	}
 	for _, filter := range deletes {
-		resource = filter.ResourceID
+		resources[filter.ResourceID] = true
 	}
 	s.mu.Lock()
-	s.seen[resource]++
-	first := s.seen[resource] == 1
+	first := func(resource string) bool { return resources[resource] && s.seen[resource] == 0 }
+	slow, lose := first(s.slow), first(s.lose)
+	for resource := range resources {
+		s.seen[resource]++
+	}
 	s.mu.Unlock()
-	if first && resource == s.slow {
+	if slow {
 		time.Sleep(200 * time.Millisecond)
 	}
 	s.mu.Lock()
@@ -67,7 +73,7 @@ func (s *setRelationships) Write(_ context.Context, touches []Tuple, deletes []F
 			continue
 		}
 		s.held[tuple] = true
-		s.log[resource] = append(s.log[resource], "touch "+tuple.Subject.ID)
+		s.log[tuple.Resource.ID] = append(s.log[tuple.Resource.ID], "touch "+tuple.Subject.ID)
 	}
 	for _, filter := range deletes {
 		for tuple := range s.held {
@@ -76,13 +82,15 @@ func (s *setRelationships) Write(_ context.Context, touches []Tuple, deletes []F
 				delete(s.held, tuple)
 			}
 		}
-		s.log[resource] = append(s.log[resource], "delete "+filter.SubjectID)
+		s.log[filter.ResourceID] = append(s.log[filter.ResourceID], "delete "+filter.SubjectID)
 	}
-	token := named("w", s.writes)
-	if first && resource == s.lose {
+	if lose {
 		return Token{}, errors.New("the answer was lost")
 	}
-	s.tokens[resource] = append(s.tokens[resource], token)
+	token := named("w", s.writes)
+	for resource := range resources {
+		s.tokens[resource] = append(s.tokens[resource], token)
+	}
 	return token, nil
 }
 
@@ -146,7 +154,9 @@ WHERE m.destination = 'authz' AND m.idempotent AND m.must_land AND m.xmin = d.xm
 		env.startWorker(t, env.relay(t, fake))
 		env.waitAll(t, outbox.Done)
 		fake.mu.Lock()
-		got1, got2 := strings.Join(fake.log[doc("1").ID], ","), strings.Join(fake.log[doc("2").ID], ",")
+		// The lost answer of 2 can be the answer of a request that also held a tuple of 1, which then goes again: the same
+		// operation twice in a row is one operation, because it is idempotent.
+		got1, got2 := strings.Join(slices.Compact(slices.Clone(fake.log[doc("1").ID])), ","), strings.Join(fake.log[doc("2").ID], ",")
 		held := map[Tuple]bool{}
 		for tuple := range fake.held {
 			held[tuple] = true
@@ -162,7 +172,7 @@ WHERE m.destination = 'authz' AND m.idempotent AND m.must_land AND m.xmin = d.xm
 		if want := map[Tuple]bool{tuple("1", "b"): true, tuple("2", "c"): true}; !reflect.DeepEqual(held, want) {
 			t.Fatalf("the provider holds %v, want %v", held, want)
 		}
-		if got := env.scalar(t, "SELECT authz_token FROM {s}.documents WHERE id = '1'"); len(last1) != 3 || got != last1[2].Text() {
+		if got := env.scalar(t, "SELECT authz_token FROM {s}.documents WHERE id = '1'"); len(last1) != 3 || got != last1[len(last1)-1].Text() {
 			t.Fatalf("row 1 holds the token %q, want the token of its last write of %v", got, last1)
 		}
 		if got := env.scalar(t, "SELECT authz_token FROM {s}.documents WHERE id = '2'"); len(last2) != 1 || got != last2[0].Text() {
