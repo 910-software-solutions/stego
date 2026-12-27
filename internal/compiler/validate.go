@@ -243,7 +243,7 @@ func validateSource(input ReconcilerInput, source *compilationSource) (*Validati
 				return nil, &FillError{fmt.Errorf("checking the bound fills: %w", err)}
 			}
 			var contractFaults []ValidationError
-			faults, contractFaults = contractFailureFaults(check, faults, svcDecl.Archetype, result.Errors)
+			faults, contractFaults = contractFailureFaults(check, faults, svcDecl, result.Errors)
 			result.Errors = append(result.Errors, contractFaults...)
 			for _, fault := range faults {
 				checked := ValidationError{Category: "fill", Rule: fault.Rule, Path: fault.Path, Found: fault.Found, Message: fault.Message}
@@ -264,9 +264,12 @@ func validateSource(input ReconcilerInput, source *compilationSource) (*Validati
 		// not carry out a declared change yet, as for a check-only plan (ST-DECL-UC09-R06).
 		checked := input
 		checked.CheckOnly = true
+		if facts.RuntimeData && components[auditComponent] == nil {
+			result.Errors = append(result.Errors, noAuditFault(svcDecl))
+		}
 		resolved, err := prepareComponents(checked, source, baselineNames, components)
 		if err != nil {
-			result.Errors = append(result.Errors, generatorInputFault(err, svcDecl.Archetype))
+			result.Errors = append(result.Errors, generatorInputFault(err, svcDecl))
 		} else {
 			source.Resolved = resolved
 			result.Errors = append(result.Errors, validateOperationRoutes(svcDecl, resolved.HTTPRoutes)...)
@@ -275,6 +278,18 @@ func validateSource(input ReconcilerInput, source *compilationSource) (*Validati
 		}
 	}
 	return result, nil
+}
+
+// noAuditFault is the fault of a service on the runtime data path whose component set has no audit component, because
+// the declaration omits audit, which selects none (ST-GEN-INV37), or turns it off: the runtime wiring writes the audit
+// rows through that component.
+func noAuditFault(service *types.ServiceDeclaration) ValidationError {
+	found := "no audit"
+	if service.Audit != nil {
+		found = "audit off"
+	}
+	return ValidationError{Category: "generator", Rule: "generator-input", Path: "audit", Found: found,
+		Message: "a service with entities, commands or queries writes an audit row for its operations, and the declaration selects no audit component; declare the audit, such as audit: {level: change}"}
 }
 
 // unmarkedSecretMembers warns of each member of the request message of a command that has the name of a secret
@@ -326,18 +341,64 @@ func unmarkedSecretMembers(service *types.ServiceDeclaration, ctx gen.Context) [
 }
 
 // generatorInputFault gives the fault of a generator's inputs. When a generator names the setting and the value
-// (gen.InputFault), the fault names them, at the path of the setting under overrides; else it names the archetype
-// (walkthrough 9, rank 3).
-func generatorInputFault(err error, archetype string) ValidationError {
-	fault := ValidationError{Category: "generator", Rule: "generator-input", Path: "archetype", Found: archetype, Message: err.Error()}
+// (gen.InputFault), or the part of the declaration (gen.DeclarationFault), the fault names it by its path; else it
+// names the archetype (walkthrough 9, rank 3).
+func generatorInputFault(err error, service *types.ServiceDeclaration) ValidationError {
+	return attributed(err, service, ValidationError{Category: "generator", Rule: "generator-input", Path: "archetype", Found: service.Archetype, Message: err.Error()})
+}
+
+// attributed gives the fault with the path and the value found that err names: a setting under overrides
+// (gen.InputFault), or an entity, a field or a schema change of the declaration (gen.DeclarationFault). It gives the
+// fault unchanged when err names none that the declaration holds.
+func attributed(err error, service *types.ServiceDeclaration, fault ValidationError) ValidationError {
 	var setting *gen.InputFault
 	if errors.As(err, &setting) && setting.Component != "" {
 		fault.Path, fault.Found = "overrides."+setting.Component, setting.Found
 		if setting.Setting != "" {
 			fault.Path += "." + setting.Setting
 		}
+		return fault
+	}
+	var part *gen.DeclarationFault
+	if !errors.As(err, &part) || service == nil {
+		return fault
+	}
+	if part.Change != "" {
+		if i := slices.IndexFunc(service.SchemaChanges, func(c types.SchemaChange) bool { return c.ID == part.Change }); i >= 0 {
+			fault.Path, fault.Found = fmt.Sprintf("schema_changes[%d]", i), part.Change
+		}
+		return fault
+	}
+	i := slices.IndexFunc(service.Entities, func(e types.Entity) bool { return e.Name == part.Entity })
+	if i < 0 {
+		return fault
+	}
+	fault.Path, fault.Found = fmt.Sprintf("entities[%d]", i), part.Entity
+	if j := slices.IndexFunc(service.Entities[i].Fields, func(f types.Field) bool { return f.Name == part.Field }); part.Field != "" && j >= 0 {
+		fault.Path, fault.Found = fmt.Sprintf("%s.fields[%d]", fault.Path, j), part.Field
 	}
 	return fault
+}
+
+// CheckPlan makes the check plan of a declaration that Validate accepted: the plan that stego validate makes only to
+// check, which it never writes. A refusal of the plan is a fault as each fault of Validate, with the path that the
+// refusal names, or service.yaml when it names none, so the caller knows whether the declaration is accepted before
+// it says so (ST-DECL-UC03-R03).
+func CheckPlan(input ReconcilerInput) (*Plan, []ValidationError) {
+	input.CheckOnly = true
+	plan, err := Reconcile(input)
+	if err == nil {
+		return plan, nil
+	}
+	var refused *ValidationFailure
+	if errors.As(err, &refused) {
+		return nil, refused.Result.Errors
+	}
+	var service *types.ServiceDeclaration
+	if source, err := loadCompilationSource(input); err == nil {
+		service = source.Service
+	}
+	return nil, []ValidationError{attributed(err, service, ValidationError{Category: "generator", Rule: "plan", Path: "service.yaml", Message: err.Error()})}
 }
 
 // contractFailureFaults gives a fault that the plan of the fills' contract stops at once, at the top level, and not
@@ -346,7 +407,7 @@ func generatorInputFault(err error, archetype string) ValidationError {
 // with the name of an entity. It gives the fill faults with no fault that holds that error, and the top-level faults
 // to add. When validation refused the plan, the top-level faults are its faults that seen does not hold yet, so that
 // validate does not repeat a fault that it gives already.
-func contractFailureFaults(check FillCheck, faults []FillFault, archetype string, seen []ValidationError) ([]FillFault, []ValidationError) {
+func contractFailureFaults(check FillCheck, faults []FillFault, service *types.ServiceDeclaration, seen []ValidationError) ([]FillFault, []ValidationError) {
 	if check.contractFailure == nil {
 		return faults, nil
 	}
@@ -369,8 +430,8 @@ func contractFailureFaults(check FillCheck, faults []FillFault, archetype string
 	}
 	var refused *ValidationFailure
 	if !errors.As(failure, &refused) {
-		return kept, []ValidationError{{Category: "generator", Rule: "fill-contract", Path: "archetype", Found: archetype,
-			Message: "the contract of the fills of the commands, queries and workers cannot be generated, so no fill of them is checked: " + text}}
+		return kept, []ValidationError{attributed(failure, service, ValidationError{Category: "generator", Rule: "fill-contract", Path: "archetype", Found: service.Archetype,
+			Message: "the contract of the fills of the commands, queries and workers cannot be generated, so no fill of them is checked: " + text})}
 	}
 	have := map[faultKey]bool{}
 	for _, e := range seen {

@@ -471,9 +471,10 @@ func runtimeCollections(ctx gen.Context, entities map[string]types.Entity, colle
 	return out, nil
 }
 
-// generateRuntimeHandlers gives the files of the handlers on the runtime data path: the entity declarations of the
-// command and the query runtime in the data package, the runtime helpers, and one handler file per collection.
-func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, slotsImportPath string) ([]gen.File, error) {
+// generateRuntimeData gives the files of the data package, which hold the entity declarations of the command and the
+// query runtime and the links of the parent chains, and the names of the declared entities. It refuses an entity that
+// the generated commands and queries cannot read or write.
+func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]string, []gen.File, error) {
 	var names []string
 	seen := map[string]bool{}
 	for _, c := range collections {
@@ -493,11 +494,11 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 	}
 	relations, err := command.SchemaRelations(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("rest-api: %w", err)
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
 	entityFile, err := command.EntityFile(dataFolder, names, ctx.Entities, ctx.Tenancy.Key, relations)
 	if err != nil {
-		return nil, fmt.Errorf("rest-api: %w", err)
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
 	// The query runtime refuses a filter and an order on a field out of the search, but on the scope and the
 	// implicit fields of each collection of the entity, which its list filters on (ST-SUP-RP11-LC24).
@@ -522,20 +523,30 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 	}
 	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search)
 	if err != nil {
-		return nil, fmt.Errorf("rest-api: %w", err)
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
-	dataImport := path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, dataFolder)
 	files := []gen.File{
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "entities.go"), Content: entityFile},
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "views.go"), Content: viewFile},
 	}
 	linkFile, err := renderChainLinks(ctx, collections)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if linkFile != nil {
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, dataFolder, "links.go"), Content: linkFile})
 	}
+	return names, files, nil
+}
+
+// generateRuntimeHandlers gives the files of the handlers on the runtime data path: the data package
+// (generateRuntimeData), the runtime helpers, and one handler file per collection.
+func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, slotsImportPath string) ([]gen.File, error) {
+	names, files, err := generateRuntimeData(ctx, collections)
+	if err != nil {
+		return nil, err
+	}
+	dataImport := path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, dataFolder)
 	hasSlots := false
 	for _, c := range collections {
 		hasSlots = hasSlots || len(c.slots) > 0
@@ -1187,7 +1198,7 @@ func answerWaitFailure(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, query.ErrRevocationPending) {
 		// Over a waiter limit, the revocation is still pending; the runtime set Retry-After: 1 and Authz-Revocation
 		// (decision ST-SUP-Q238 (b)). The read or the write did not run: a 404 here would look final.
-		problem := errorForStatus(http.StatusServiceUnavailable, "the revocation that Authz-Revocation-After names is still pending; try again after Retry-After")
+		problem := errorForStatus(http.StatusServiceUnavailable, "a revocation that the request waits for is still pending; try again after Retry-After")
 		problem.Code = query.ErrorCodeRevocationPending
 		handleError(w, r, problem)
 		return
@@ -2691,8 +2702,13 @@ func (w *runtimeHandlerWriter) withinMoved(within, stored string) string {
 // upsert writes the upsert of the collection: one generated command that finds the row of the natural key with no
 // lock; a new row is created as a create is, and decided on the rows it refers to; a stored row is locked, decided on
 // the upsert permission, and updated as an update is. It answers 201 for an insert and 200 for an update
-// (ST-SUP-RC20-OC13). Two upserts of one new key that run at once meet the unique key: the later one runs again as
-// a conflict and updates the row (ST-SUP-RP10-LC25).
+// (ST-SUP-RC20-OC13).
+//
+// The lookup hides a row whose relationships the relay did not write yet, so the insert of an upsert that the caller
+// sends again at once meets the unique key of the caller's own row. The same happens to the later one of two upserts
+// of one new key that run at once. Then the handler waits for the caller's own pending writes and runs the command
+// once more (ST-SUP-RP10-LC61, decision ST-SUP-Q307 (a)). An upsert whose insert meets no unique key does not wait. The second run decides
+// at the provider as the first does, so a key that a row holds which the caller may not see stays a conflict.
 func (w *runtimeHandlerWriter) upsert() {
 	c, e := w.c, w.c.entity
 	w.f("// Upsert runs the generated command upsert of %s through Run: it creates the row of the natural key %s, or\n// updates the stored one, and answers 201 or 200 (ST-SUP-RC20-OC13).\n", c.decl.Name, strings.Join(c.decl.UpsertKey, ", "))
@@ -2707,7 +2723,9 @@ func (w *runtimeHandlerWriter) upsert() {
 	}
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
-	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, func(ctx context.Context, %s %s, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpUpsert), c.pascal, c.lower, e.Name)
+	run := fmt.Sprintf("command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, fill)", w.commandVar(types.OpUpsert), c.pascal)
+	w.f("\t// inserts tells whether the last run of fill found no row of the key, so it was to insert one.\n\tinserts := false\n")
+	w.f("\tfill := func(ctx context.Context, %s %s, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", c.lower, e.Name)
 	w.ancestors(false, "idempotency.Response{}", true)
 	// The before slots decide the requested value before the lookup, on both branches (ST-SUP-RC20-OC13). They see
 	// no server-managed field: the branch is not known yet, so a create-time value would be wrong on the update
@@ -2721,7 +2739,7 @@ func (w *runtimeHandlerWriter) upsert() {
 		keys = append(keys, c.lower+"."+toPascalCase(key))
 	}
 	w.f("\t\tfound, err := repo.List(ctx, %sUpsertKey.With(%s), 1)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, strings.Join(keys, ", "))
-	w.f("\t\tif len(found) == 0 {\n")
+	w.f("\t\tinserts = len(found) == 0\n\t\tif len(found) == 0 {\n")
 	if optimistic {
 		// An If-Match names a stored row, and there is none. The insert would be decided on edit of each required
 		// parent through its reference; that decision comes first, so a caller who may not write under the parent gets
@@ -2774,7 +2792,9 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("\t\tpersisted = %s\n", w.fromData("updated.Value()"))
 	w.after(types.OpUpsert, "persisted", "updated", nil)
 	w.respond("http.StatusOK", "persisted")
-	w.f("\t})\n")
+	w.f("\t}\n\tresult, err := %s\n", run)
+	w.f("\tif inserts {\n\t\t// The insert met a unique key: the row can be the caller's own, which the lookup hides until the relay wrote its\n\t\t// relationships. The wait gives only time, and the second run decides at the provider as the first one did.\n")
+	w.f("\t\tagain, waitErr := h.rt.Commands.AwaitOwnWritesAfterConflict(w, r, b.Tenant, b.Principal, err)\n\t\tif waitErr != nil {\n\t\t\tif r.Context().Err() != nil {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tanswerWaitFailure(w, r, waitErr)\n\t\t\treturn\n\t\t}\n\t\tif again {\n\t\t\tresult, err = %s\n\t\t}\n\t}\n", run)
 	w.finish(types.OpUpsert, "")
 	w.f("\twriteResult(w, result)\n}\n\n")
 }
@@ -3052,7 +3072,7 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 		// field rack, would make one declaration hide the other: generation refuses them.
 		for _, p := range pairs {
 			if have, ok := links[p[0]]; ok && have != [2]string{p[1], p[2]} {
-				return nil, fmt.Errorf("rest-api: the link %s of the entity %s by %q has the name of the link of the entity %s by %q; rename one of the entities or fields", p[0], p[1], p[2], have[0], have[1])
+				return nil, &gen.DeclarationFault{Entity: p[1], Err: fmt.Errorf("rest-api: the link %s of the entity %s by %q has the name of the link of the entity %s by %q; rename one of the entities or fields", p[0], p[1], p[2], have[0], have[1])}
 			}
 			links[p[0]] = [2]string{p[1], p[2]}
 		}
@@ -3067,7 +3087,7 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 	for _, typeName := range names {
 		entity, link := links[typeName][0], links[typeName][1]
 		if _, ok := entities[typeName]; ok {
-			return nil, fmt.Errorf("rest-api: the entity %s has the name of the link of the entity %s in a parent chain; rename it", typeName, entity)
+			return nil, &gen.DeclarationFault{Entity: typeName, Err: fmt.Errorf("rest-api: the entity %s has the name of the link of the entity %s in a parent chain; rename it", typeName, entity)}
 		}
 		column := ""
 		for _, f := range entities[entity].Fields {

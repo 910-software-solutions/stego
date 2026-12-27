@@ -806,7 +806,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 	for _, name := range names {
 		e, err := entityOf(name, declared, byName, m)
 		if err != nil {
-			return nil, fmt.Errorf("query: the entity %s: %w", name, err)
+			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("query: the entity %s: %w", name, err)}
 		}
 		e.value.GoType = e.value.Entity.Name + "View"
 		e.filtered = filtered[name]

@@ -146,7 +146,7 @@ def main():
               "artifact_sha256": sha(binary), "cases": cases,
               "source_cases": source_cases, "source_inputs_checked": len(record["inputs"]),
               "application_executed": False,
-              "scope": "The selected generated application executable and record. Image contents, signing, and Hypershell adoption remain separate checks."}
+              "scope": "The selected generated application executable and record. Image contents and signing remain separate checks."}
     (args.evidence / "verification.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 

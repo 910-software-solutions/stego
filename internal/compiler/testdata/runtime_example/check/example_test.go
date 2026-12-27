@@ -191,27 +191,13 @@ func freePort(t *testing.T) string {
 }
 
 // serve starts the service binary on the migrated database until it answers /livez.
-func (s *service) serve() {
+func (s *service) serve() { s.serveMode("") }
+
+// serveMode is serve in the mode given, or in every mode of the service when the mode is empty.
+func (s *service) serveMode(mode string) {
 	t := s.t
-	port := freePort(t)
+	port, exited := s.startProcess(mode)
 	s.base = "http://127.0.0.1:" + port
-	process := exec.Command(os.Getenv("STEGO_EXAMPLE_BINARY"))
-	process.Env = s.processEnv(port)
-	process.Stdout, process.Stderr = s.log, s.log
-	must(t, process.Start())
-	exited := make(chan struct{})
-	go func() { _ = process.Wait(); close(exited) }()
-	t.Cleanup(func() {
-		_ = process.Process.Signal(os.Interrupt)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = process.Process.Kill()
-		}
-		if t.Failed() {
-			t.Logf("service log:\n%s", s.log)
-		}
-	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		response, err := http.Get(s.base + "/livez")
 		if err == nil {
@@ -229,6 +215,34 @@ func (s *service) serve() {
 			t.Fatalf("the service does not answer /livez: %v\n%s", err, s.log)
 		}
 	}
+}
+
+// startProcess starts the service binary in the mode given, or in every mode when it is empty, on a free port until
+// the test ends, and gives the port and a channel that closes when the process exits.
+func (s *service) startProcess(mode string) (string, chan struct{}) {
+	t := s.t
+	port := freePort(t)
+	process := exec.Command(os.Getenv("STEGO_EXAMPLE_BINARY"))
+	process.Env = s.processEnv(port)
+	if mode != "" {
+		process.Env = append(process.Env, "STEGO_MODE="+mode)
+	}
+	process.Stdout, process.Stderr = s.log, s.log
+	must(t, process.Start())
+	exited := make(chan struct{})
+	go func() { _ = process.Wait(); close(exited) }()
+	t.Cleanup(func() {
+		_ = process.Process.Signal(os.Interrupt)
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+			_ = process.Process.Kill()
+		}
+		if t.Failed() {
+			t.Logf("service log:\n%s", s.log)
+		}
+	})
+	return port, exited
 }
 
 // bearer sends the preshared key of the local SpiceDB server on each call.
@@ -296,7 +310,10 @@ func (s *service) relate(c caller, resourceType, id, relation string) {
 
 type reply struct {
 	status int
+	header http.Header
 	body   []byte
+	// took is the time from the request to the end of the answer.
+	took time.Duration
 }
 
 func (r reply) member(t *testing.T, name string) string {
@@ -336,19 +353,37 @@ func (s *service) sendKeyed(c caller, method, path, key, body string) reply {
 	}
 	request, err := http.NewRequest(method, s.base+base+path, reader)
 	must(t, err)
-	request.Header.Set("X-Internal-Token", "Bearer "+c.token)
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	return s.do(c, request)
+}
+
+// status reads the status route of a revocation at path, which is outside the base path, as the caller, with the
+// preference given.
+func (s *service) status(c caller, path, prefer string) reply {
+	s.t.Helper()
+	request, err := http.NewRequest(http.MethodGet, s.base+path, nil)
+	must(s.t, err)
+	request.Header.Set("Prefer", prefer)
+	return s.do(c, request)
+}
+
+// do sends the request with the token of the caller and reads the answer.
+func (s *service) do(c caller, request *http.Request) reply {
+	t := s.t
+	t.Helper()
+	request.Header.Set("X-Internal-Token", "Bearer "+c.token)
+	begin := time.Now()
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	must(t, err)
-	return reply{status: response.StatusCode, body: data}
+	return reply{status: response.StatusCode, header: response.Header, body: data, took: time.Since(begin)}
 }
 
 func (s *service) count(query string, args ...any) int {
@@ -961,6 +996,151 @@ func TestProvisionRetire(t *testing.T) {
 		r.healthy(t, "after the start that followed the retire")
 		if n := reads.count(reflectSchemaMethod); n != 0 {
 			t.Errorf("the service read the relations of the schema %d times, want none for a schema with no definition tenant", n)
+		}
+	})
+}
+
+// TestRepeatedUpsert sends upserts of org-settings through an api process with no relay, so the relation of a new
+// setting to its organization is still pending and SpiceDB lets nobody see the setting. Its last two checks each
+// start the relay in a worker process, which stops with the check. No upsert sends Authz-Revocation-After, as a client that lost the first answer has no
+// value for it (decision ST-SUP-Q307 (a)).
+func TestRepeatedUpsert(t *testing.T) {
+	s := migrated(t)
+	s.serveMode("api")
+	// organization gives a new tenant with one organization, its owner and the path of the settings.
+	organization := func(t *testing.T) (caller, string) {
+		owner := s.as("u-owner-"+short(), "t-upsert-"+short(), "member")
+		created := s.send(owner, http.MethodPost, "/organizations", `{"name":"upsert `+short()+`"}`)
+		if created.status != http.StatusCreated {
+			t.Fatalf("the create of an organization answered %d %s, want 201", created.status, created.body)
+		}
+		org := created.member(t, "id")
+		s.relate(owner, "organization", org, "owner")
+		return owner, "/organizations/" + org + "/orgsettings"
+	}
+	// The organizations of the last two checks come before the first relay, so the revocation floor, which the relay
+	// raises, covers the relations that the fixture writes to SpiceDB itself.
+	repeater, repeaterPath := organization(t)
+	sender, senderPath := organization(t)
+	setting := func(key, value string) string { return `{"key":"` + key + `","value":"` + value + `","generation":1}` }
+	// stored gives the number of rows of the key in the tenant, and how many of them hold the value.
+	stored := func(c caller, key, value string) (rows, same int) {
+		const query = `SELECT count(*) FROM org_settings WHERE tenant_id = $1 AND key = $2`
+		return s.count(query, c.tenant.ID(), key), s.count(query+` AND value = to_jsonb($3::text)`, c.tenant.ID(), key, value)
+	}
+	insert := func(t *testing.T, c caller, path, key, value string) reply {
+		t.Helper()
+		r := s.send(c, http.MethodPut, path, setting(key, value))
+		if r.status != http.StatusCreated || r.header.Get(authz.RevocationHeader) != "pending" {
+			t.Fatalf("the upsert of the new key %s answered %d %v %s, want 201 with a pending revocation", key, r.status, r.header, r.body)
+		}
+		// The caller can have writes that are still pending: an upsert whose insert meets no key does not wait for them.
+		if r.took > 2*time.Second {
+			t.Fatalf("the upsert of the new key %s took %s: it waited", key, r.took)
+		}
+		return r
+	}
+
+	t.Run("ST-SUP-RC20-OC13-T08 An upsert of a key that a hidden row of another caller holds answers 409 at once and changes nothing", func(t *testing.T) {
+		s.t = t
+		owner, path := organization(t)
+		first := insert(t, owner, path, "theme", "of the owner")
+		// The second caller owns the organization too, so it may write settings, but it made no write: the relation of
+		// the row of the first caller is pending, so SpiceDB does not let the second caller see that row.
+		second := s.as("u-second-"+short(), owner.tenant.ID(), "member")
+		org := strings.Split(path, "/")[2]
+		s.relate(second, "organization", org, "owner")
+		r := s.send(second, http.MethodPut, path, setting("theme", "of the second caller"))
+		if r.status != http.StatusConflict || r.took > 2*time.Second || r.header.Get(authz.RevocationHeader) != "" {
+			t.Fatalf("the upsert of a key of another caller answered %d %v %s after %s, want 409 at once with no revocation", r.status, r.header, r.body, r.took)
+		}
+		if strings.Contains(string(r.body), first.member(t, "id")) || strings.Contains(string(r.body), "of the owner") {
+			t.Errorf("the 409 tells of the row of another caller: %s", r.body)
+		}
+		if rows, same := stored(owner, "theme", "of the owner"); rows != 1 || same != 1 {
+			t.Errorf("%d rows of the key, %d with the value of the first caller, want 1 and 1", rows, same)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC13-T09 A repeated upsert over a waiter limit answers 503 revocation_pending and changes nothing", func(t *testing.T) {
+		s.t = t
+		owner, path := organization(t)
+		// Four status waits, each for a revocation of its own, hold the four places of one caller. The newest write is
+		// the fifth, so the wait of the repeated upsert finds no place.
+		var answers []chan reply
+		for i := range 5 {
+			r := insert(t, owner, path, fmt.Sprintf("key-%d", i), "first")
+			if i == 4 {
+				break
+			}
+			answer := make(chan reply, 1)
+			answers = append(answers, answer)
+			go func() { answer <- s.status(owner, r.header.Get(authz.RevocationLocationHeader), "wait=3") }()
+		}
+		time.Sleep(300 * time.Millisecond)
+		r := s.send(owner, http.MethodPut, path, setting("key-0", "second"))
+		if r.status != http.StatusServiceUnavailable || r.member(t, "code") != "revocation_pending" || r.header.Get("Retry-After") != "1" ||
+			r.header.Get(authz.RevocationHeader) != "pending" || r.took > 2*time.Second {
+			t.Errorf("a repeated upsert over the limit answered %d %v %s after %s, want 503 revocation_pending at once with Retry-After: 1 and Authz-Revocation: pending", r.status, r.header, r.body, r.took)
+		}
+		for i, answer := range answers {
+			if held := <-answer; held.status != http.StatusOK || held.took < 2*time.Second {
+				t.Errorf("the status wait %d answered %d %s after %s, so it did not hold its place", i, held.status, held.body, held.took)
+			}
+		}
+		if rows, same := stored(owner, "key-0", "first"); rows != 1 || same != 1 {
+			t.Errorf("%d rows of the key, %d with the first value, want 1 and 1", rows, same)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write and updates the row", func(t *testing.T) {
+		s.t = t
+		owner, path := repeater, repeaterPath
+		first := insert(t, owner, path, "theme", "dark")
+		answer := make(chan reply, 1)
+		go func() { answer <- s.send(owner, http.MethodPut, path, setting("theme", "dark")) }()
+		time.Sleep(300 * time.Millisecond)
+		select {
+		case r := <-answer:
+			t.Fatalf("the same upsert sent again answered %d %s before the relay ran, want an answer after it", r.status, r.body)
+		default:
+		}
+		s.startProcess("worker")
+		second := <-answer
+		// The update writes no tuple, so the answer names no revocation: the wait sets none.
+		if second.status != http.StatusOK || second.member(t, "id") != first.member(t, "id") || second.header.Get(authz.RevocationHeader) != "" {
+			t.Fatalf("the same upsert sent again answered %d %v %s after %s, want 200 for the row %s", second.status, second.header, second.body, second.took, first.member(t, "id"))
+		}
+		if rows, same := stored(owner, "theme", "dark"); rows != 1 || same != 1 {
+			t.Errorf("%d rows of the key, %d with the value, want 1 and 1", rows, same)
+		}
+		// Each of the two requests left one ok audit row, and the run that met the key left none.
+		const audited = `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'upsert' AND outcome `
+		if ok, failed := s.count(audited+`= 'ok'`, owner.tenant.ID()), s.count(audited+`<> 'ok'`, owner.tenant.ID()); ok != 2 || failed != 0 {
+			t.Errorf("%d ok and %d other audit rows of the upserts, want 2 and 0", ok, failed)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and updates", func(t *testing.T) {
+		s.t = t
+		owner, path := sender, senderPath
+		const sent = 6
+		answers := make(chan reply, sent)
+		for range sent {
+			go func() { answers <- s.send(owner, http.MethodPut, path, setting("theme", "dark")) }()
+		}
+		time.Sleep(300 * time.Millisecond)
+		s.startProcess("worker")
+		codes := map[int]int{}
+		for range sent {
+			r := <-answers
+			codes[r.status]++
+			if r.status != http.StatusCreated && r.status != http.StatusOK {
+				t.Errorf("an upsert answered %d %s, want 201 or 200", r.status, r.body)
+			}
+		}
+		if rows, _ := stored(owner, "theme", "dark"); rows != 1 || codes[http.StatusCreated] != 1 || codes[http.StatusOK] != sent-1 {
+			t.Errorf("%d rows of the key and the answers %v, want 1 row, one 201 and %d times 200", rows, codes, sent-1)
 		}
 	})
 }

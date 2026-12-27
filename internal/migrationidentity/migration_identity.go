@@ -232,6 +232,18 @@ var partsClassifiedFor = map[string]string{
 	// command did not decide. Only the source of the package command changes, with no change of the exported API.
 	// Parts and WorkerParts are those of v0.264.0.
 	"v0.264.1": "h1:h9SCRH6a73+gi9WnyjlXT/UyeflfuYv2jz0AWOcvSyY=",
+	// v0.265.0 is v0.264.1 with one new function of the package command, AwaitOwnWritesAfterConflict, which the
+	// generated upsert calls when its insert meets a unique key. Only the source of the package command changes, with
+	// that one new exported name. Parts and WorkerParts are those of v0.264.1.
+	"v0.265.0": "h1:vnnOf72EN8SgBWmL4QZvXUFzwQngjkkHcUzeUZhdt4w=",
+	// v0.266.0 is v0.265.0 with the authz relay landing the relationship writes that wait in one request, and with
+	// extra claim slots for it within the worker pool. The source of the packages authz, outbox and service changes.
+	// Parts and WorkerParts are those of v0.265.0.
+	"v0.266.0": "h1:MegaG5ywU246rOTF3UvjcCL2czvzTyqrfHEsjgrm0HY=",
+	// v0.266.1 is v0.266.0 with a change of the package authn: Verifier.Authenticate, which a gRPC call uses, writes the
+	// line authn.token.refused of a refused token too. Only the source of the package authn changes. Parts and
+	// WorkerParts are those of v0.266.0.
+	"v0.266.1": "h1:R0N2O9fqywgIp6UIL0YE580Qb2/ZzbiH3kcsa4fJJ/g=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
