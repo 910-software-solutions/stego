@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // PersonIssuerTable is the table of the person issuer row, in the schema of the tenant list, and PersonIssuerFunction
@@ -104,8 +102,8 @@ func HoldPersonIssuer(ctx context.Context, db *sql.DB, schema, issuer, replaces 
 	defer func() { _ = tx.Rollback() }()
 	var held string
 	if err := tx.QueryRowContext(ctx, "SELECT "+quotedSchema+"."+PersonIssuerFunction+"($1, $2)", issuer, replaces).Scan(&held); err != nil {
-		var refused *pgconn.PgError
-		if errors.As(err, &refused) && (refused.Code == "42883" || refused.Code == "42P01") {
+		var state interface{ SQLState() string }
+		if errors.As(err, &state) && (state.SQLState() == "42883" || state.SQLState() == "42P01") {
 			return ErrNoPersonIssuer
 		}
 		return fmt.Errorf("tenant: hold the person issuer: %w", err)
