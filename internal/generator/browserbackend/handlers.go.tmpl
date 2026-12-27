@@ -135,8 +135,11 @@ func(b *Backend)logout(w http.ResponseWriter,r *http.Request){
  if errors.Is(err,errStore){sessionError(w,err);return};if err!=nil{clearCookie(w,SessionCookie);if form{http.Redirect(w,r,"/auth/logout",303)}else{w.WriteHeader(204)};return}
  csrfOK:=b.csrf(r,value);if form{csrfOK=value.CSRF!=""&&subtle.ConstantTimeCompare([]byte(formCSRF),[]byte(value.CSRF))==1}
  if value.Kind!="active"||(state!="active"&&state!="refreshing")||!csrfOK{failure(w,403);return}
- if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie)
- if b.provider.revoke(r.Context(),value)!=nil{failure(w,502);return};if form{target:="/auth/logout";if b.logoutTarget!=""{target=b.logoutTarget;w.Header().Set("Content-Security-Policy",strings.Replace(w.Header().Get("Content-Security-Policy"),"form-action 'self'","form-action 'self' "+b.logoutOrigin,1))};http.Redirect(w,r,target,303)}else{w.WriteHeader(204)}
+ // From here the sign-out ends also when the browser goes away, such as a tab that closes: a sign-out that removed the
+ // session and did not revoke its token leaves a token that nobody can revoke any more. The time limit stays.
+ deadline,_:=r.Context().Deadline();ctx,cancel:=context.WithDeadline(context.WithoutCancel(r.Context()),deadline);defer cancel()
+ if b.store.remove(ctx,id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie)
+ if b.provider.revoke(ctx,value)!=nil{failure(w,502);return};if form{target:="/auth/logout";if b.logoutTarget!=""{target=b.logoutTarget;w.Header().Set("Content-Security-Policy",strings.Replace(w.Header().Get("Content-Security-Policy"),"form-action 'self'","form-action 'self' "+b.logoutOrigin,1))};http.Redirect(w,r,target,303)}else{w.WriteHeader(204)}
 }
 {{if .LocalApplication}}
 // Commit a document at this origin before entering a protected application.

@@ -371,6 +371,10 @@ The console confirmation page permits form navigation to this provider origin.
 Other pages retain the same-origin form policy. A return to the console confirms
 only local sign-out; it does not assert that the provider completed sign-out.
 
+A confirmed sign-out ends also when the browser goes away, such as a tab that
+closes: the backend still removes the session and revokes its token at the
+provider, in the time limit of the request.
+
 An invalid or rejected API session returns HTTP 401 with `error: reauth_required`,
 `login_url: /auth/login`, and `statusCode: 401`. The browser can restart login
 and set a permitted `return_to` route. Storage failure remains HTTP 503. API
