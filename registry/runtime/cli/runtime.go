@@ -27,7 +27,14 @@ import (
 type Field struct {
 	Flag, Key, Type, RelativeFlag string
 	Required, Nullable            bool
+	// Old are the earlier names of the field that the API still takes. The CLI takes each one in the place of the
+	// present name, says so on standard error, and sends the present name (ST-SUP-RC04-OC39).
+	Old []OldField
 }
+
+// OldField is an earlier name of a field: its flag, empty for a secret field, and its member.
+type OldField struct{ Flag, Key string }
+
 type PathParameter struct{ Flag, Key string }
 
 // IdempotentWrites states that the service keeps the Idempotency-Key of this POST or PATCH command: its OpenAPI
@@ -169,6 +176,12 @@ func validate(app Application) error {
 				}
 				flags[f.RelativeFlag] = true
 			}
+			for _, old := range f.Old {
+				if !word.MatchString(old.Flag) || !property.MatchString(old.Key) || flags[old.Flag] || keys[old.Key] || reservedFlag(old.Flag) || pathFlags[old.Flag] || c.Query {
+					return errors.New("invalid old name of a CLI field")
+				}
+				flags[old.Flag], keys[old.Key] = true, true
+			}
 			switch f.Type {
 			case "string", "string-list", "integer", "boolean":
 			default:
@@ -181,6 +194,12 @@ func validate(app Application) error {
 				return errors.New("invalid CLI body field")
 			}
 			keys[f.Key] = true
+			for _, old := range f.Old {
+				if old.Flag != "" || !property.MatchString(old.Key) || keys[old.Key] {
+					return errors.New("invalid old name of a CLI field")
+				}
+				keys[old.Key] = true
+			}
 			switch f.Type {
 			case "string", "string-list", "integer", "boolean":
 			default:
@@ -394,6 +413,9 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 			return err
 		}
 		delete(values, "body")
+		if err := presentNames(append(append([]Field(nil), c.Fields...), c.BodyFields...), body); err != nil {
+			return err
+		}
 		// A file that holds a secret body field is private, as the token file is (security review of PR #460, L3, and of PR
 		// #462, L3).
 		for _, f := range c.BodyFields {
@@ -401,6 +423,9 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 				return errors.New("a request body file that holds a secret field must be your own file and must not permit access by other users")
 			}
 		}
+	}
+	if err := presentFlags(c.Fields, values); err != nil {
+		return err
 	}
 	now := time.Now()
 	for flag, value := range values {
@@ -630,6 +655,47 @@ const keptHeader = "Idempotency-Kept"
 // write that it did (ST-SUP-RC04-OC31, ST-SUP-RC04-OC34). retried tells that the second request was sent: its answer,
 // when it is not a success, leaves the outcome of the write unknown, as the first request can still be in its
 // transaction. No other request is sent again (ST-SUP-RC04-OC05).
+// presentNames gives each member of a body the present name of its field in place of an old one (ST-SUP-RC04-OC39). A
+// body with two names of one field is refused before any request.
+func presentNames(fields []Field, body map[string]json.RawMessage) error {
+	for _, f := range fields {
+		for _, old := range f.Old {
+			value, given := body[old.Key]
+			if !given {
+				continue
+			}
+			if _, both := body[f.Key]; both {
+				return fmt.Errorf("the request fields %s and %s are two names of one field: give %s only", old.Key, f.Key, f.Key)
+			}
+			delete(body, old.Key)
+			body[f.Key] = value
+			_, _ = fmt.Fprintf(warnings, "warning: the request field %s has the new name %s; the old name goes with a later major version of the API\n", old.Key, f.Key)
+		}
+	}
+	return nil
+}
+
+// presentFlags does for the flags what presentNames does for the members of a body.
+func presentFlags(fields []Field, values map[string]string) error {
+	for _, f := range fields {
+		for _, old := range f.Old {
+			value, given := values[old.Flag]
+			if !given {
+				continue
+			}
+			for _, flag := range []string{f.Flag, f.RelativeFlag} {
+				if _, both := values[flag]; both {
+					return fmt.Errorf("the flags --%s and --%s give one field: give --%s only", old.Flag, flag, flag)
+				}
+			}
+			delete(values, old.Flag)
+			values[f.Flag] = value
+			_, _ = fmt.Fprintf(warnings, "warning: the flag --%s has the new name --%s; the old name goes with a later major version of the API\n", old.Flag, f.Flag)
+		}
+	}
+	return nil
+}
+
 // missingField names a required field that the request lacks: the flag that gives it, or, for a secret member with
 // no flag, the member that --body FILE gives, and never a value (ST-SUP-RC04-OC11; walkthrough 24: create-sites said
 // required request field is missing and did not name the field).

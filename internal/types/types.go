@@ -70,13 +70,22 @@ var ValidOperations = map[Operation]bool{
 	OpPatch:  true,
 }
 
+// OldName is an earlier name of a field in the API, and the last major version of the API that serves it.
+type OldName struct {
+	Name        string `yaml:"name"`
+	LastVersion int    `yaml:"last_version"`
+}
+
 // Field represents a single field within an entity definition.
 type Field struct {
 	Name string `yaml:"name"`
 	// ID is the permanent ID of the field as the author wrote it, or empty when it is the name. Reading puts the ID in
 	// Name, and in Label the written name when it is another (ST-DECL-EN03, ST-DECL-INV125).
-	ID              string    `yaml:"id,omitempty" json:"-"`
-	Label           string    `yaml:"-" json:"-"`
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
+	// OldNames are the earlier names of the field that the API still serves, each up to and with its last major version
+	// (ST-SUP-RC20-OC73). They change nothing that is stored.
+	OldNames        []OldName `yaml:"old_names,omitempty" json:"-"`
 	Type            FieldType `yaml:"type"`
 	MinLength       *int      `yaml:"min_length,omitempty"`
 	MaxLength       *int      `yaml:"max_length,omitempty"`

@@ -641,6 +641,7 @@ func validateBaseSchema(applied *AppliedState, base, head *types.ServiceDeclarat
 	ids := identities{base: base, head: head, explained: map[[2]string]bool{}}
 	faults := ids.faults()
 	faults = append(faults, ids.changeFaults()...)
+	faults = append(faults, apiNameFaults(base, head)...)
 	faults = append(faults, baseStepFaults(base, head)...)
 	faults = append(faults, baseChangeFaults(applied, base, head)...)
 	faults = append(faults, onePhaseFaults(base, head)...)

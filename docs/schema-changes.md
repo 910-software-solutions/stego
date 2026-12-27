@@ -65,7 +65,10 @@ entities:
   - name: Client
     id: Customer
     fields:
-      - {name: surname, id: last_name, type: string}
+      - name: surname
+        id: last_name
+        old_names: [{name: last_name, last_version: 1}]
+        type: string
 ```
 
 The `id` is the permanent ID. Everything that STEGO stores goes by it: the
@@ -92,12 +95,37 @@ name: the contract step of a drop deletes the stored values for good.
 | What you want | What to do |
 |---|---|
 | Another new name later | Change the `name` again. The `id` stays. |
-| The first name back | Write it as the `name`, and remove the `id`. |
+| The first name back | Write it as the `name`, remove the `id`, and put the other name in `old_names`. |
 | A new field with the name of a dropped field | Give it an `id` that is not used, such as `email_2`. The fault gives a free one. |
 | Two things that change names with each other | This is not possible while both exist, because a schema change could then mean either one. Use another name. |
 
-The API keeps the ID of the entity and the field as their names, so a new name
-breaks no client. The names of the Kubernetes objects, the image, the database
+#### Both names in the API
+
+A client that knows only the old name must not break, so the API serves a
+renamed field under both names until its next major version (ST-SUP-RC20-OC73).
+`old_names` holds each old name, and `last_version` the last major version of
+the API that serves it: the number at the end of `base_path`, or 1 when the
+`base_path` has none. When you forget the line, `stego compat` refuses the
+change and gives the line to write.
+
+- **Answers** give the same value under both names.
+- **Requests** take either name, also in `fields`, `orderBy` and `search`. Two
+  names with one value are one value.
+- **Two different values** happen when a client reads a row, changes the name
+  that it knows and sends the whole row back. The name whose value is not the
+  stored one is the change. When both differ from the stored value, and on each
+  create, the answer is 400 with an entry for each name. A `secret` field is
+  never compared, so two different values for it are always 400.
+- **The OpenAPI document** marks the old name `deprecated` and names the new one.
+- **The CLI** takes the old flag and the old member of a file, sends the new
+  name, and says so on standard error.
+
+To take the old name away, raise the major version, such as `/api/shop/v2`, and
+leave `old_names` as it is or remove it: a version after `last_version` neither
+takes the old name nor gives it.
+
+The API keeps the ID of an entity as its `kind`. Fills, events and the audit
+name a field by its ID. The names of the Kubernetes objects, the image, the database
 roles, the Kafka groups and the telemetry keep the ID of the service.
 
 ### The checks of a schema change

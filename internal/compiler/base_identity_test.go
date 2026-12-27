@@ -50,7 +50,8 @@ func TestBaseIdentity(t *testing.T) {
 	t.Run("ST-GEN-INV44-T A new name with the id of the base is accepted, and the check names each name that is not its ID", func(t *testing.T) {
 		t.Parallel()
 		head := change(t, identityBase, "name: store", "name: market", "name: Client\n", "name: Buyer\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer",
-			"{name: city,", "{name: town, id: city,", "name: surname", "name: family_name")
+			"{name: city,", "{name: town, id: city, old_names: [{name: city, last_version: 1}],",
+			"{name: surname, id: last_name,", "{name: family_name, id: last_name, old_names: [{name: surname, last_version: 1}],")
 		got := check(t, identityBase, head)
 		if got.HasFaults() {
 			t.Errorf("new names with their ids: want no fault, got %+v", got.Faults)
@@ -67,6 +68,28 @@ func TestBaseIdentity(t *testing.T) {
 		}
 		if len(got.Renamed) != 4 {
 			t.Errorf("the check names %d things, want 4:\n%s", len(got.Renamed), text)
+		}
+	})
+	t.Run("ST-SUP-RC20-OC73-T04 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
+		t.Parallel()
+		base := change(t, identityBase, "language: go\n", "language: go\nbase_path: /api/shop/v1\n",
+			"{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: [{name: last_name, last_version: 1}],")
+		one := change(t, base, "old_names: [{name: last_name, last_version: 1}],", "")
+		for _, c := range []struct{ name, head, says string }{
+			{"an old name taken away", one, "old_names: [{name: last_name, last_version: 1}] on the line of surname"},
+			{"a new name with no old name", change(t, base, "{name: city,", "{name: town, id: city,"), "old_names: [{name: city, last_version: 1}] on the line of town"},
+			{"a second new name that drops the first", change(t, base, "name: surname,", "name: family_name,"), "old_names: [{name: surname, last_version: 1}, {name: last_name, last_version: 1}] on the line of family_name"},
+		} {
+			got := check(t, base, c.head)
+			if len(got.Faults) != 1 || got.Faults[0].Rule != APINamesRule || !strings.Contains(got.Faults[0].Message, c.says) {
+				t.Errorf("%s: want one fault that says %q, got %+v", c.name, c.says, got.Faults)
+			}
+		}
+		if got := check(t, base, change(t, one, "/api/shop/v1", "/api/shop/v2")); got.HasFaults() {
+			t.Errorf("the next major version with no old name: want no fault, got %+v", got.Faults)
+		}
+		if got := check(t, base, change(t, base, "  - name: Order\n    fields:\n      - {name: client_id,", "  - name: Order\n    fields:\n      - {name: buyer_id, id: client_id,")); got.HasFaults() {
+			t.Errorf("a new name of a field that no API shows: want no fault, got %+v", got.Faults)
 		}
 	})
 	t.Run("ST-GEN-INV44-T A lost, changed, crossed or unknown ID is refused, and the fault tells the line to write", func(t *testing.T) {
