@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,8 +17,15 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// ErrorCodeFileBusy is the fixed code of a download that found no free place among the transfers of the pod.
-const ErrorCodeFileBusy = "file.busy"
+// The fixed codes of a download: no free place among the transfers of the pod, a range that is not in the file, a file
+// whose bytes the store outside the database does not have any more, such as after a restore of the database, and a
+// store that does not answer or that this release does not know.
+const (
+	ErrorCodeFileBusy        = "file.busy"
+	ErrorCodeFileRange       = "file.range"
+	ErrorCodeFileGone        = "file.gone"
+	ErrorCodeFileUnavailable = "file.unavailable"
+)
 
 // DownloadSpec is what varies with the declaration of the download route of one file field.
 type DownloadSpec[T any] struct {
@@ -29,6 +37,9 @@ type DownloadSpec[T any] struct {
 	Name func(value T) string
 	// Personal is true for a field that is pii: each download then writes a read audit row, and no cache keeps the file.
 	Personal bool
+	// Ranges is true for a service that declares object storage: a request can then ask for one part of the file
+	// (ST-SUP-RC20-OC67).
+	Ranges bool
 	// Probes binds the probe call, and SubjectType is the subject type that a verified identity maps to.
 	Probes      Probes
 	SubjectType string
@@ -134,59 +145,146 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, at.file.Bytes()))
+	part := span{0, at.file.Bytes()}
+	partial := false
+	if s.Ranges {
+		header.Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodGet && holdsRange(r.Header, tag) {
+			var fits bool
+			if part, partial, fits = rangeOf(r.Header.Values("Range"), at.file.Bytes()); !fits {
+				header.Set("Content-Range", "bytes */"+strconv.FormatInt(at.file.Bytes(), 10))
+				otel.SetErrorCode(r.Context(), ErrorCodeFileRange)
+				rt.writeCodedProblem(w, http.StatusRequestedRangeNotSatisfiable, ErrorCodeFileRange)
+				return
+			}
+		}
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, part.end-part.start))
 	defer cancel()
+	in := func(ctx context.Context, read func(ctx context.Context, tx files.Tx) error) error {
+		return rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) error { return read(ctx, tx) })
+	}
+	number := int(part.start / files.PieceBytes)
 	var reader *files.Reader
 	var first []byte
-	err = rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) (err error) {
-		if reader, err = rt.files.Open(ctx, tx, b.Tenant.ID(), at.file.ID()); err != nil || r.Method == http.MethodHead {
+	err = in(ctx, func(ctx context.Context, tx files.Tx) (err error) {
+		if reader, err = rt.files.Open(ctx, tx, b.Tenant.ID(), at.file.ID()); err != nil || r.Method == http.MethodHead || !reader.InDatabase() {
 			return err
 		}
-		first, err = reader.Piece(ctx, tx, 0)
+		first, err = reader.Piece(ctx, tx, number)
 		return err
 	})
+	if err == nil && r.Method == http.MethodGet && !reader.InDatabase() {
+		first, err = reader.Read(ctx, in, number)
+	}
 	if reader != nil {
 		defer reader.Close()
 	}
 	if err != nil {
 		header.Del("Etag")
+		header.Del("Accept-Ranges")
 		header.Set("Cache-Control", "no-store")
 		if errors.Is(err, files.ErrNotFound) {
 			// The row and its file went after the read of the row.
-			err = ErrNotFound
-		} else {
-			logFile(ctx, s.Query.name, err)
+			refuse(ErrNotFound)
+			return
+		}
+		logFile(ctx, s.Query.name, err)
+		status, code := 0, ""
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, files.ErrLost):
+			status, code = http.StatusGone, ErrorCodeFileGone
+		case errors.Is(err, files.ErrOtherStore), errors.Is(err, files.ErrUnreachable):
+			status, code = http.StatusServiceUnavailable, ErrorCodeFileUnavailable
+		}
+		if status != 0 {
+			otel.SetErrorCode(r.Context(), code)
+			rt.writeCodedProblem(w, status, code)
+			return
 		}
 		refuse(timedOutNow(ctx, err))
 		return
 	}
 	header.Set("Content-Type", at.file.MediaType())
-	header.Set("Content-Length", strconv.FormatInt(at.file.Bytes(), 10))
+	header.Set("Content-Length", strconv.FormatInt(part.end-part.start, 10))
 	header.Set("Content-Disposition", files.Disposition(at.name))
 	header.Set("Content-Security-Policy", "sandbox")
-	w.WriteHeader(http.StatusOK)
+	status := http.StatusOK
+	if partial {
+		status = http.StatusPartialContent
+		header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", part.start, part.end-1, at.file.Bytes()))
+	}
+	w.WriteHeader(status)
 	if r.Method == http.MethodHead {
 		return
 	}
-	for number, piece := 0, first; ; {
-		if _, err := w.Write(piece); err != nil {
+	for piece := first; ; {
+		begin := int64(number) * files.PieceBytes
+		if _, err := w.Write(piece[max(0, part.start-begin):min(int64(len(piece)), part.end-begin)]); err != nil {
 			// The client went away, or took longer than a transfer of this size may take.
 			return
 		}
-		if number++; number == reader.Pieces() {
+		if number++; int64(number)*files.PieceBytes >= part.end {
 			return
 		}
-		err := rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) (err error) {
-			piece, err = reader.Piece(ctx, tx, number)
-			return err
-		})
-		if err != nil {
+		if piece, err = reader.Read(ctx, in, number); err != nil {
 			if ctx.Err() == nil {
 				logFile(ctx, s.Query.name, err)
 			}
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// span is a part of a file, from start to before end.
+type span struct{ start, end int64 }
+
+// holdsRange tells whether the request asks for a part of the file with the entity tag: If-Range, when it is there,
+// must be that tag. A date names no file here (RFC 9110, section 13.1.5).
+func holdsRange(header http.Header, tag string) bool {
+	condition := header.Values("If-Range")
+	return len(condition) == 0 || len(condition) == 1 && strings.TrimSpace(condition[0]) == tag
+}
+
+// rangeOf reads Range for a file of size bytes. A request with no range, with more than one, or with a value that is no
+// range of bytes gets the whole file, as RFC 9110, section 14.2, allows; fits is false for a range that is not in the
+// file.
+func rangeOf(values []string, size int64) (part span, partial, fits bool) {
+	whole := span{0, size}
+	if len(values) != 1 {
+		return whole, false, true
+	}
+	unit, text, _ := strings.Cut(values[0], "=")
+	from, to, dash := strings.Cut(strings.TrimSpace(text), "-")
+	if !strings.EqualFold(strings.TrimSpace(unit), "bytes") || !dash {
+		return whole, false, true
+	}
+	first, hasFirst := bytePlace(from)
+	last, hasLast := bytePlace(to)
+	switch {
+	case from != "" && !hasFirst, to != "" && !hasLast, !hasFirst && !hasLast, hasFirst && hasLast && last < first:
+		return whole, false, true
+	case !hasFirst:
+		part = span{max(0, size-last), size}
+	case !hasLast:
+		part = span{first, size}
+	default:
+		part = span{first, min(last, size-1) + 1}
+	}
+	return part, true, part.start < part.end && part.start < size
+}
+
+// bytePlace reads one position of a range: digits only. One that is larger than each file is the largest number.
+func bytePlace(text string) (int64, bool) {
+	if text == "" || strings.Trim(text, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		n = math.MaxInt64 - 1
+	}
+	return n, true
 }
 
 // logFile logs that a file could not be read, with a fixed cause and no value of a row.
@@ -199,6 +297,10 @@ func logFile(ctx context.Context, name string, err error) {
 		cause = "the file is in a store that this release does not know"
 	case errors.Is(err, files.ErrNotFound):
 		cause = "a piece is not there"
+	case errors.Is(err, files.ErrLost):
+		cause = "the object of the file is not in its store"
+	case errors.Is(err, files.ErrUnreachable):
+		cause = "the store outside the database does not answer"
 	}
 	slog.ErrorContext(ctx, "a file was not read", otel.SlogEventKey, "query.file.failed", "query", name, "cause", cause)
 }

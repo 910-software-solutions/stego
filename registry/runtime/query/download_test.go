@@ -6,12 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,7 +102,8 @@ func newDownloads(t *testing.T, places int) *downloads {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {}} {
+	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {},
+		"ranged": {Personal: true, Ranges: true}} {
 		spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, d.photos), d.photos, func(p photo) files.File { return p.Content }
 		spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }
 		h, err := ServeDownload(d.rt, spec)
@@ -417,6 +422,154 @@ func TestReadAuditPage(t *testing.T) {
 		}
 		if n := e.count(t, rows); n != 250 {
 			t.Errorf("%d audit rows after a page that failed, want the 250 of the first one", n)
+		}
+	})
+}
+
+// bucket is a store outside the database in memory. A test sets its objects, and down makes it not answer.
+type bucket struct {
+	files.Outside
+	mu      sync.Mutex
+	objects map[string][]byte
+	down    bool
+	asked   []int64
+}
+
+func (b *bucket) Name() string { return "bucket" }
+
+func (b *bucket) Get(_ context.Context, name string, offset, size int64) (io.ReadCloser, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	data, ok := b.objects[name]
+	switch {
+	case b.down:
+		return nil, errors.New("no answer")
+	case !ok:
+		return nil, files.ErrNoObject
+	case int64(len(data)) != size:
+		return nil, files.ErrObject
+	}
+	b.asked = append(b.asked, offset)
+	return io.NopCloser(bytes.NewReader(data[offset:])), nil
+}
+
+// move puts the sealed pieces of the file into the bucket, as the job of the controller does.
+func (d *downloads) move(t *testing.T, to *bucket, f files.File) {
+	t.Helper()
+	var object []byte
+	if err := d.admin.QueryRow(`SELECT string_agg(sealed, ''::bytea ORDER BY number) FROM stego_files.chunks WHERE file_id = $1`, f.ID()).Scan(&object); err != nil {
+		t.Fatal(err)
+	}
+	to.mu.Lock()
+	to.objects["files/"+f.ID()] = object
+	to.mu.Unlock()
+	for _, text := range []string{`UPDATE stego_files.files SET store = 'bucket', object = 'files/' || id::text WHERE id = $1`, `DELETE FROM stego_files.chunks WHERE file_id = $1`} {
+		if _, err := d.admin.Exec(text, f.ID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDownloadRange(t *testing.T) {
+	d := newDownloads(t, 4)
+	data := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 3*files.PieceBytes+100)...)
+	_, _ = rand.Read(data[8:])
+	f := d.put(t, "p1", "a.png", data)
+	size := len(data)
+	tag := `"` + f.SHA256() + `"`
+
+	t.Run("ST-SUP-RC20-OC67-T08 A request gets one range of the file, across its pieces and in each store, and each such request is decided and writes its read audit row", func(t *testing.T) {
+		outside := &bucket{objects: map[string][]byte{}}
+		store, err := d.store.WithOutside(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.rt.files = store
+		defer func() { d.rt.files = d.store }()
+		for _, where := range []string{"database", "bucket"} {
+			if where == "bucket" {
+				d.move(t, outside, f)
+			}
+			before := d.reads(t, "download-ranged")
+			cases := []struct {
+				value      string
+				start, end int
+			}{
+				{"bytes=0-0", 0, 1}, {"bytes=10-99", 10, 100}, {fmt.Sprintf("bytes=%d-%d", files.PieceBytes-1, 2*files.PieceBytes), files.PieceBytes - 1, 2*files.PieceBytes + 1},
+				{fmt.Sprintf("bytes=%d-", 3*files.PieceBytes+7), 3*files.PieceBytes + 7, size}, {"bytes=-5", size - 5, size}, {"Bytes=5-99999999999999999999", 5, size},
+				{"bytes=-99999999999", 0, size}, {fmt.Sprintf("bytes=%d-%d", files.PieceBytes, 2*files.PieceBytes-1), files.PieceBytes, 2 * files.PieceBytes},
+			}
+			for _, c := range cases {
+				a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", c.value, "If-Range", tag)
+				if err != nil || a.StatusCode != http.StatusPartialContent || !bytes.Equal(body, data[c.start:c.end]) || a.Header.Get("Etag") != tag || a.Header.Get("Accept-Ranges") != "bytes" ||
+					a.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", c.start, c.end-1, size) || a.Header.Get("Content-Security-Policy") != "sandbox" {
+					t.Errorf("%s: %s gave %d, %d bytes, %v, %v", where, c.value, a.StatusCode, len(body), a.Header, err)
+				}
+			}
+			if n := d.reads(t, "download-ranged") - before; n != len(cases) {
+				t.Errorf("%s: %d read audit rows of %d requests", where, n, len(cases))
+			}
+			for name, header := range map[string][]string{"another file": {"Range", "bytes=1-2", "If-Range", `"other"`}, "a weak tag": {"Range", "bytes=1-2", "If-Range", "W/" + tag},
+				"a date": {"Range", "bytes=1-2", "If-Range", "Sun, 27 Dec 2026 10:00:00 GMT"}, "two ranges": {"Range", "bytes=1-2,5-6"}, "another unit": {"Range", "pieces=1-2"},
+				"no order": {"Range", "bytes=5-2"}, "no number": {"Range", "bytes=a-2"}, "nothing": {"Range", "bytes=-"}} {
+				if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", header...); err != nil || a.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
+					t.Errorf("%s: %s gave %d and %d bytes, %v", where, name, a.StatusCode, len(body), err)
+				}
+			}
+			for _, value := range []string{fmt.Sprintf("bytes=%d-", size), "bytes=-0"} {
+				if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", value); err != nil || a.StatusCode != http.StatusRequestedRangeNotSatisfiable ||
+					a.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", size) || !bytes.Contains(body, []byte(ErrorCodeFileRange)) {
+					t.Errorf("%s: %s gave %d %s, %v", where, value, a.StatusCode, body, err)
+				}
+			}
+			if a, body, err := d.ask(t, http.MethodHead, "t1", "p1", "ranged", "Range", "bytes=1-2"); err != nil || a.StatusCode != http.StatusOK || len(body) != 0 || a.Header.Get("Accept-Ranges") != "bytes" {
+				t.Errorf("%s: HEAD gave %d %v, %v", where, a.StatusCode, a.Header, err)
+			}
+			if a, _, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", "bytes=1-2", "If-None-Match", tag); err != nil || a.StatusCode != http.StatusNotModified {
+				t.Errorf("%s: a file that the client has gave %d, %v", where, a.StatusCode, err)
+			}
+			id := "p1"
+			d.denied.Store(&id)
+			if a, _, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged", "Range", "bytes=1-2", "If-Range", tag); err != nil || a.StatusCode != http.StatusNotFound || a.Header.Get("Content-Range") != "" {
+				t.Errorf("%s: a denied range gave %d, %v", where, a.StatusCode, err)
+			}
+			d.denied.Store(nil)
+		}
+		outside.mu.Lock()
+		if slices.Contains(outside.asked, int64(0)) == false || !slices.ContainsFunc(outside.asked, func(at int64) bool { return at > 3*files.PieceBytes }) {
+			t.Errorf("the store was asked for the places %v", outside.asked)
+		}
+		outside.mu.Unlock()
+		if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "content", "Range", "bytes=1-2"); err != nil || a.StatusCode != http.StatusOK || a.Header.Get("Accept-Ranges") != "" || !bytes.Equal(body, data) {
+			t.Errorf("a route with no ranges gave %d %v, %v", a.StatusCode, a.Header, err)
+		}
+		d.closed(t, "the ranges")
+
+		// The errors of a store outside the database.
+		for name, c := range map[string]struct {
+			change func()
+			status int
+			code   string
+		}{
+			"a store that is down":         {func() { outside.down = true }, http.StatusServiceUnavailable, ErrorCodeFileUnavailable},
+			"an object that is gone":       {func() { outside.down = false; delete(outside.objects, "files/"+f.ID()) }, http.StatusGone, ErrorCodeFileGone},
+			"a store that no one knows of": {func() { d.rt.files = d.store }, http.StatusServiceUnavailable, ErrorCodeFileUnavailable},
+		} {
+			outside.mu.Lock()
+			kept := maps.Clone(outside.objects)
+			c.change()
+			outside.mu.Unlock()
+			a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged")
+			if err != nil || a.StatusCode != c.status || !bytes.Contains(body, []byte(c.code)) || a.Header.Get("Etag") != "" || a.Header.Get("Cache-Control") != "no-store" || (c.status == 503) != (a.Header.Get("Retry-After") != "") {
+				t.Errorf("%s gave %d %s %v, %v", name, a.StatusCode, body, a.Header, err)
+			}
+			outside.mu.Lock()
+			outside.objects, outside.down, d.rt.files = kept, false, store
+			outside.mu.Unlock()
+		}
+		d.closed(t, "the errors")
+		if n := store.Readers(); n != 0 {
+			t.Errorf("%d readers are open", n)
 		}
 	})
 }

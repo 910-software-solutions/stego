@@ -61,6 +61,8 @@ var (
 	// ErrLost is the error of a file whose record names an object that is not in its store, such as after a restore of
 	// the database to a time before the delete of the object: the answer is 410.
 	ErrLost = errors.New("files: the bytes of the file are not in its store any more")
+	// ErrUnreachable is the class of a read that the store outside the database did not answer whole: the answer is 503.
+	ErrUnreachable = errors.New("files: the store outside the database does not answer")
 	// ErrWaiting is the refusal of a new file while the files that wait for the move out of the database are over the
 	// limit (ST-SUP-RP31-LC04): the answer is 503.
 	ErrWaiting = errors.New("files: too many bytes wait for the move out of the database")
@@ -100,6 +102,9 @@ func (s *Store) WithOutside(outside ...Outside) (*Store, error) {
 	}
 	return out, nil
 }
+
+// InDatabase tells whether the file is in the database now, so that a transaction that is open can read a piece of it.
+func (r *Reader) InDatabase() bool { return r.outside == nil }
 
 // Read reads and opens the piece number of the file, from 0, wherever its record says that it is. It takes a short
 // transaction from in for a piece in the database, and holds none while it reads another store. When the file moves
@@ -142,15 +147,18 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 	if r.body == nil || r.next != number {
 		_ = r.drop()
 		body, err := r.outside.Get(ctx, r.object, int64(number)*sealedPiece, sealedSize(r.file.bytes))
-		if err != nil {
+		if errors.Is(err, ErrNoObject) {
 			return nil, err
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		r.body, r.next = body, number
 	}
 	stored := make([]byte, min(sealedPiece, sealedSize(r.file.bytes)-int64(number)*sealedPiece))
 	if _, err := io.ReadFull(r.body, stored); err != nil {
 		_ = r.drop()
-		return nil, fmt.Errorf("files: the read of an object stopped: %w", err)
+		return nil, fmt.Errorf("%w: the read of an object stopped: %w", ErrUnreachable, err)
 	}
 	r.next++
 	return r.open(stored, number)
