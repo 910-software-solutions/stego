@@ -1353,6 +1353,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		Paths:      make(map[string]openAPIPathItem),
 		Components: openAPIComponents{Schemas: make(map[string]openAPISchema)},
 	}
+	if len(collections) > 0 {
+		spec.Components.Schemas[versionSchemaName] = versionSchema()
+	}
 
 	// Collect scope fields per entity — these are URL-path-derived fields
 	// that should NOT be required in request body schemas (per item 202).
@@ -1421,6 +1424,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			schema.Required = required
 		}
 		nameMembers(&schema, e, apiVersion(basePath), false)
+		if e.WrittenName() == versionSchemaName {
+			return gen.File{}, fmt.Errorf("rest-api: the name %s of an entity is that of the version of a row in the API document; give the entity another name", versionSchemaName)
+		}
 		spec.Components.Schemas[e.WrittenName()] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
@@ -2505,10 +2511,14 @@ func envelopeResourceSchema(entityRef string) openAPISchema {
 					"href": {Type: "string"},
 				},
 			},
-			versionSchema(),
+			{Ref: "#/components/schemas/" + versionSchemaName},
 		},
 	}
 }
+
+// versionSchemaName is the name of versionSchema among the components of the document. Each answer with a row refers to
+// it, so the document of a service with many collections stays small.
+const versionSchemaName = "StegoRowVersion"
 
 // versionSchema gives the schema of the member version of each row that an answer holds (ST-SUP-RC20-OC76).
 func versionSchema() openAPISchema {
@@ -2519,7 +2529,7 @@ func versionSchema() openAPISchema {
 
 // rowSchema gives the schema of one row of an answer in the bare format: the entity with its version.
 func rowSchema(entityRef string) openAPISchema {
-	return openAPISchema{AllOf: []openAPISchema{{Ref: entityRef}, versionSchema()}}
+	return openAPISchema{AllOf: []openAPISchema{{Ref: entityRef}, {Ref: "#/components/schemas/" + versionSchemaName}}}
 }
 
 // The headers of the version of a row (ST-SUP-RP35).

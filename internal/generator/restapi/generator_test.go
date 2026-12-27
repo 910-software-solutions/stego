@@ -3068,7 +3068,11 @@ func TestGenerate_OpenAPISingleResourceBareSchema(t *testing.T) {
 	if len(parts) != 2 || parts[0].(map[string]any)["$ref"] != "#/components/schemas/Item" {
 		t.Fatalf("bare mode create response schema should be the entity and its version, got %v", createdSchema)
 	}
-	if properties, _ := parts[1].(map[string]any)["properties"].(map[string]any); len(properties) != 1 || properties["version"] == nil {
+	if parts[1].(map[string]any)["$ref"] != "#/components/schemas/StegoRowVersion" {
+		t.Errorf("bare mode create response schema refers to %v, want the version of a row", parts[1])
+	}
+	version := spec["components"].(map[string]any)["schemas"].(map[string]any)["StegoRowVersion"].(map[string]any)
+	if properties, _ := version["properties"].(map[string]any); len(properties) != 1 || properties["version"] == nil {
 		t.Errorf("bare mode create response schema adds %v, want the member version only", properties)
 	}
 }

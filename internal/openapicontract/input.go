@@ -4,6 +4,7 @@ package openapicontract
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -62,6 +63,16 @@ const serviceDocument = "openapi.json"
 
 // MaxDocument is the most bytes of an OpenAPI input.
 const MaxDocument = 1 << 20
+
+// withoutIndent gives the JSON document of the service with no white space between its members, so the indent that makes
+// it easy to read does not count for MaxDocument. A document that is no JSON stays as it is, and its check tells so.
+func withoutIndent(document []byte) []byte {
+	var short bytes.Buffer
+	if err := json.Compact(&short, document); err != nil {
+		return document
+	}
+	return short.Bytes()
+}
 
 // Check syntax before the OpenAPI loader. YAML aliases and duplicate keys must
 // not change the meaning of a captured contract.
@@ -230,7 +241,7 @@ func LoadUploads(ctx gen.Context) (*openapi3.T, map[string]string, error) {
 		if ctx.ServiceOpenAPI == nil {
 			return nil, nil, fmt.Errorf("SDK requires the setting document, or the rest-api component or a command or query route of the service, whose OpenAPI document the client is then made from")
 		}
-		root, names, inputs = serviceDocument, []string{serviceDocument}, map[string][]byte{serviceDocument: ctx.ServiceOpenAPI}
+		root, names, inputs = serviceDocument, []string{serviceDocument}, map[string][]byte{serviceDocument: withoutIndent(ctx.ServiceOpenAPI)}
 	} else if root, names, err = sourceNames(ctx.ComponentConfig); err != nil {
 		return nil, nil, err
 	}
