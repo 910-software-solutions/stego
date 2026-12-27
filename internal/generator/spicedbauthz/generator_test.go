@@ -255,6 +255,27 @@ func TestOperations(t *testing.T) {
 	})
 }
 
+func TestTreeOperations(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC27-T08 Each operation of a tree is decided as the read of its entity", func(t *testing.T) {
+		// The read permission of Document differs from its other ones, so an operation that takes another entry shows.
+		ctx := documentContext(t)
+		schema := strings.Replace(documentSchema, "\tpermission view = owner + viewer\n", "\tpermission view = owner + viewer\n\tpermission peek = viewer\n", 1)
+		ctx.Inputs = map[string][]byte{"authz/schema.zed": []byte(schema)}
+		ctx.Entities[0].Permissions[types.OpRead] = "peek"
+		ctx.Collections[0].Operations = append([]types.Operation{types.OpCreate, types.OpDelete, types.OpList}, types.TreeOperations...)
+		got := map[string]string{}
+		for _, e := range operationEntries(t, emitted(t, generate(t, ctx), "authz.go")) {
+			if e["Collection"] == "documents" {
+				got[e["Operation"]] += e["ResourceType"] + "#" + e["Permission"] + e["Public"]
+			}
+		}
+		want := map[string]string{"create": "service#create", "delete": "document#edit", "list": "document#view", "children": "document#peek", "path": "document#peek", "size": "document#peek", "shared": "document#peek"}
+		if !maps.Equal(got, want) {
+			t.Errorf("the operations of Document are decided as %v, want %v", got, want)
+		}
+	})
+}
+
 func TestTenantListOperation(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC16-T02 The tenant list is an operation of the table only when the schema declares list_tenants", func(t *testing.T) {
 		listed := func(ctx gen.Context) []map[string]string {
