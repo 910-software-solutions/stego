@@ -174,6 +174,7 @@ func validateCause(err error) string {
 func formatBaseCheck(check compiler.BaseCheck) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Base: %s at commit %s, taken as the version that runs now.\n", check.BaseRef, check.BaseCommit)
+	out.WriteString(formatRenamed(check))
 	if !check.Released {
 		out.WriteString("No fault: the base holds no record, so no release of the service has run, and any stored shape is accepted.\n")
 		return out.String()
@@ -194,6 +195,16 @@ func formatBaseCheck(check compiler.BaseCheck) string {
 		for _, change := range fault.Declare {
 			fmt.Fprintf(&out, "  declare: %s\n", change)
 		}
+	}
+	return out.String()
+}
+
+// formatRenamed gives one line for each entity and field whose name is not its ID (ST-GEN-INV44): when two new names
+// have each other's ID, no check can see it, and only the author who reads these lines can.
+func formatRenamed(check compiler.BaseCheck) string {
+	var out strings.Builder
+	for _, renamed := range check.Renamed {
+		fmt.Fprintf(&out, "renamed: %s\n", renamed)
 	}
 	return out.String()
 }
@@ -614,6 +625,7 @@ func checkBaseBeforePlan(named string, stdout io.Writer) (baseGate, error) {
 			return gate, err
 		}
 	}
+	fmt.Fprint(stdout, formatRenamed(check))
 	if len(steps) > 0 {
 		gate.steps = steps
 		if gate.data, err = compiler.AppendSchemaSteps(data, steps); err != nil {
