@@ -364,6 +364,9 @@ func (d *deriver) access() error {
 	if p := tenantProvisioning(svc); p != nil {
 		add("command:tenant-provision", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 		add("command:tenant-retire", p.ResourceType, p.Retire, "tenancy.provisioning.retire")
+		if p.SelfService != nil {
+			add("command:tenant-open", p.ResourceType, p.SelfService.Permission, "tenancy.provisioning.self_service.permission")
+		}
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}

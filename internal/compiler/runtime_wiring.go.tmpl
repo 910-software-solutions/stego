@@ -345,6 +345,11 @@ func provisioning() *service.Provisioning {
 			p.Retire, p.RetireRoute = o.Permission, o.Route
 		case "list":
 			p.List = o.Permission
+{{- if .SelfService}}
+		case "open":
+			// A signed-in person opens the tenant that their own token names (ST-SUP-RC27-OC19).
+			p.Open, p.OpenRoute, p.OpenPerHour = o.Permission, o.Route, {{.SelfService.OpeningsPerHour}}
+{{- end}}
 		}
 	}
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
@@ -355,6 +360,14 @@ func provisioning() *service.Provisioning {
 {{- if .AdminRelation}}
 	// Provision gives each first administrator that its body names this relation in the new tenant (ST-SUP-RC27-OC13).
 	p.AdminRelation = {{printf "%q" .AdminRelation}}
+{{- end}}
+{{- if .OperatorRelation}}
+	// The migration job gives the operators that the deployment names this relation (ST-SUP-RP14-LC15).
+	p.OperatorRelation = {{printf "%q" .OperatorRelation}}
+{{- end}}
+{{- if .OpenerRelation}}
+	// The migration job gives the people who may open a tenant this relation (ST-SUP-RP14-LC15).
+	p.OpenerRelation, p.OpenersMayBeEveryone = {{printf "%q" .OpenerRelation}}, {{.EveryoneMayOpen}}
 {{- end}}
 	return p
 }
@@ -529,6 +542,13 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			if list := svc.TenantList(); list != nil {
 				rt.routes.Handle(o.Route, list)
 			}
+{{- if .SelfService}}
+		case "open":
+			// The opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+			if open := svc.OpenTenant(); open != nil {
+				rt.routes.Handle(o.Route, open)
+			}
+{{- end}}
 		}
 	}
 {{- end}}
@@ -725,6 +745,13 @@ func Migrate(ctx context.Context) error {
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts({{if .API}}nil{{end}})
+{{- if or .OperatorRelation .OpenerRelation}}
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+{{- end}}
 	return service.Migrate(ctx, settings, service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },

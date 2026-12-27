@@ -137,6 +137,14 @@ type runtimeWiringData struct {
 	// AdminRelation is the declared relation that Provision gives each first administrator of a new tenant, or ""
 	// (ST-SUP-RC27-OC13).
 	AdminRelation string
+	// SelfService is the declared self-service of the tenant provisioning, or nil: the service then serves the opening
+	// of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+	SelfService *types.SelfService
+	// OperatorRelation and OpenerRelation are the declared relations that the migration job gives the operators and the
+	// people who may open a tenant, that the deployment names, or "" (ST-SUP-RP14-LC15); EveryoneMayOpen is true when
+	// the schema admits the wildcard of the persons on OpenerRelation.
+	OperatorRelation, OpenerRelation string
+	EveryoneMayOpen                  bool
 	// Modes are the modes that the declaration states, in the order api, worker, controller; all three when it
 	// states none (ST-GEN-INV26, ST-DECL-EN01).
 	Modes []string
@@ -262,6 +270,14 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	data.Grants = runtimeGrants(in.Wirings)
 	data.Provisioning = svc.Tenancy.Provisioning != nil
 	data.AdminRelation = tenancy.AdminRelation(svc.Tenancy.Provisioning)
+	data.SelfService = tenancy.SelfService(svc.Tenancy.Provisioning)
+	if data.OperatorRelation, data.OpenerRelation = tenancy.GrantRelations(svc.Tenancy.Provisioning); data.OpenerRelation != "" {
+		everyone, err := spicedbauthz.EveryoneMayOpen(in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.EveryoneMayOpen = everyone
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	source, err := renderRuntimeWiring(data)
@@ -332,6 +348,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		if listed {
 			tenantRoutes = append(tenantRoutes, tenancy.ListRoute(svc.BasePath))
+		}
+		// The opening of a tenant by its own person, only when the declaration gives self-service (ST-SUP-RC27-OC19).
+		if data.SelfService != nil {
+			tenantRoutes = append(tenantRoutes, tenancy.OpenRoute(svc.BasePath))
 		}
 		for _, route := range tenantRoutes {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))

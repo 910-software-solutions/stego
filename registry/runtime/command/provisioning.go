@@ -116,6 +116,9 @@ type TenantSpec struct {
 	// the schema decides who reads a row that relates only to the tenant resource (ST-SUP-RC27-OC18,
 	// ST-SUP-RP10-LC52).
 	ServiceRelation bool
+	// opening is true for the opening of the caller's own tenant (ServeOpenTenant), whose audit action is
+	// OpenTenantCommand and whose first lock has a time limit.
+	opening bool
 }
 
 // TenantServiceRelation is the relation of the type tenant that relates the tenant resource to the service-level
@@ -421,7 +424,10 @@ func (s TenantSpec) undeclaredRelations(ctx context.Context) ([]string, error) {
 }
 
 func (s TenantSpec) command() string {
-	if s.Action == tenant.RetireAction {
+	switch {
+	case s.opening:
+		return OpenTenantCommand
+	case s.Action == tenant.RetireAction:
 		return RetireCommand
 	}
 	return ProvisionCommand
@@ -483,12 +489,16 @@ var errAnswered = errors.New("command: the idempotency key of the request answer
 // tenantOutcome maps an error of a Provision or Retire to its answer: a deny is 404 denied, as every operation
 // answers a deny (ST-SUP-RC29-OC02); a change that the tenant list refuses is 409 with its code; a permission that
 // the provider could not decide now is 503 undecided with Retry-After, as for each other command (ST-SUP-Q140;
-// security review of PR #453, INFO); a database that cannot serve now (ErrUnavailable), such as a server in
+// security review of PR #453, INFO); an opening of a tenant over the limit of the hour is 503 tenant.open_busy with
+// Retry-After (ST-SUP-RC27-OC19); a database that cannot serve now (ErrUnavailable), such as a server in
 // recovery, is 503 unavailable with Retry-After, as OutcomeOf answers it (walkthrough 24, D-k); any other error is
 // 500 internal. Each is audited as denied or failed (ST-SUP-RC27-OC10).
 func tenantOutcome(err error) Outcome {
 	var state *errTenantState
+	var busy *errOpenBusy
 	switch {
+	case errors.As(err, &busy):
+		return Outcome{Status: http.StatusServiceUnavailable, Code: ErrorCodeOpenBusy, Audit: audit.OutcomeFailed}
 	case errors.Is(err, ErrDenied):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeDenied, Audit: audit.OutcomeDenied}
 	case errors.As(err, &state):
@@ -574,40 +584,47 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid, AdminsField)
 			return
 		}
-		if err != nil {
-			o := tenantOutcome(err)
-			if spec.callerListed(r.Context(), b.Tenant) {
-				_ = rt.RecordFailure(r.Context(), req, spec.command(), TenantResourceType, o)
-			} else {
-				rt.unlistedOutcome(r.Context(), spec.command(), o)
-			}
-			rt.writeProblem(w, o.Status, "", o.AnswerCode())
-			return
-		}
-		if result.Problem != "" {
-			rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
-			return
-		}
-		for name, values := range result.Response.Header {
-			w.Header()[name] = values
-		}
-		// With Prefer: wait=N, a Provision waits for the revocation of its grants after the commit, so the client
-		// knows when the first command of an administrator is decided at a floor that holds the grant
-		// (ST-SUP-RP10-LC41; walkthrough 10, B6). A replay does not wait.
-		if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(b.Principal) {
-			defer rt.endProvisionWait(b.Principal)
-			status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, b.Principal, made.revocation.ID(), wait)
-			if err == nil {
-				w.Header().Set(authz.RevocationHeader, string(status.State))
-			}
-			if allowed > 0 {
-				w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(int(allowed/time.Second)))
-			}
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(result.Response.Body)))
-		w.WriteHeader(result.Response.Status)
-		_, _ = w.Write(result.Response.Body)
+		rt.answerTenant(w, r, spec, b, req, result, made, err)
 	}), nil
+}
+
+// answerTenant sends the answer of a change of the tenant list: the stored or new answer of result, or the outcome of
+// err, which it writes as one outcome row in the caller's own tenant b.Tenant when that is an active tenant of the
+// list, and else as a counted log line (ST-SUP-RC27-OC10).
+func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec TenantSpec, b Bound, req Request, result Result, made tenantRevocation, err error) {
+	if err != nil {
+		o := tenantOutcome(err)
+		if spec.callerListed(r.Context(), b.Tenant) {
+			_ = rt.RecordFailure(r.Context(), req, spec.command(), TenantResourceType, o)
+		} else {
+			rt.unlistedOutcome(r.Context(), spec.command(), o)
+		}
+		rt.writeProblem(w, o.Status, "", o.AnswerCode())
+		return
+	}
+	if result.Problem != "" {
+		rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
+		return
+	}
+	for name, values := range result.Response.Header {
+		w.Header()[name] = values
+	}
+	// With Prefer: wait=N, a Provision waits for the revocation of its grants after the commit, so the client
+	// knows when the first command of an administrator is decided at a floor that holds the grant
+	// (ST-SUP-RP10-LC41; walkthrough 10, B6). A replay does not wait.
+	if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(b.Principal) {
+		defer rt.endProvisionWait(b.Principal)
+		status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, b.Principal, made.revocation.ID(), wait)
+		if err == nil {
+			w.Header().Set(authz.RevocationHeader, string(status.State))
+		}
+		if allowed > 0 {
+			w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(int(allowed/time.Second)))
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(result.Response.Body)))
+	w.WriteHeader(result.Response.Status)
+	_, _ = w.Write(result.Response.Body)
 }
 
 // MaxProvisionWaits is the most Provision waits of one principal at one time, over all the tenants that it provisions:
@@ -756,6 +773,15 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 	if err != nil {
 		return Result{}, made, internalf("the decided tenant was not built")
 	}
+	return changeTenant(ctx, rt, spec, req, target, admins)
+}
+
+// changeTenant changes the tenant list for target, whose decision the caller has made, with every hook of the
+// provisioning in the one transaction of the change: the idempotency wrapper, the audit row, and the tuples of the
+// administrators admins, the workers and the service relation. The caller builds target from the decision
+// (tenant.Requested), or from the verified claim of the person who opens it (tenant.Claim).
+func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, target tenant.Tenant, admins []authz.Subject) (Result, tenantRevocation, error) {
+	var made tenantRevocation
 	// A runtime with a key ring keys the fingerprint and seals the answer, as for each other command (ST-SUP-RP16-LC05,
 	// ST-SUP-RP07-LC13; security review of PR #443, I5): the Wrap and the Replay of the change take the same request.
 	keyRequest := rt.keyed(idempotency.Request{Tenant: target.ID(), Principal: req.Principal.Subject().String(), Key: req.Key,
@@ -868,6 +894,11 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 		return nil
 	}
 	change := tenant.Provision
+	if spec.opening {
+		change = func(ctx context.Context, db *sql.DB, schema string, t tenant.Tenant, hooks []tenant.Hook) error {
+			return tenant.ProvisionOwn(ctx, db, schema, t, DefaultLockTimeout, hooks)
+		}
+	}
 	unchanged, code := tenant.ErrProvisioned, ErrorCodeProvisioned
 	if spec.Action == tenant.RetireAction {
 		change, unchanged, code = tenant.Retire, tenant.ErrNotProvisioned, ErrorCodeNotProvisioned
@@ -897,6 +928,10 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
+	case spec.opening && !hooked && sqlState(err) == "55P03":
+		// Another call of the same person holds the lock of the tenant: nothing committed, and a retry gets the answer
+		// of the tenant list.
+		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")
 	case !hooked && unavailableDB(err):
 		// A database that cannot serve now, such as a server in recovery (SQLSTATE 57P03) or a lost connection, before
 		// the COMMIT: nothing committed, so the answer is 503 unavailable with Retry-After, and a retry under the same

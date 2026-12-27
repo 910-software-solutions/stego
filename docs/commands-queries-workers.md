@@ -490,7 +490,8 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision and Retire are decided on `service:<service name>`.
+Provision, Retire, the tenant list and the opening of a person's own tenant
+are decided on `service:<service name>`.
 
 SpiceDB knows a person by the user ID
 `<base64url of the issuer>|<base64url of the sub claim>`. The issuer is that of
@@ -518,6 +519,7 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
+| `POST <base path>/stego/my-tenants` | Opens the tenant that the caller's own token names, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
 
 For example, to retire the tenant `acme`:
 

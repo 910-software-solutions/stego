@@ -30,4 +30,34 @@ type TenantProvisioning struct {
 	// the tenant-qualified service-level resource of that tenant only, or "" when Provision takes no administrators
 	// (ST-SUP-RC27-OC13, ST-DECL-INV95).
 	Admin string `yaml:"admin,omitempty" json:"Admin,omitempty"`
+	// SelfService lets a signed-in person open the tenant that their own verified token names, or nil when only the
+	// operator makes tenants (ST-DECL-INV113, ST-SUP-RC27-OC19).
+	SelfService *SelfService `yaml:"self_service,omitempty" json:"SelfService,omitempty"`
+	// Operator is the relation of the resource type that the migration job gives the operators that the deployment
+	// names, and Opener the relation that it gives the people who may open a tenant, or "" when a person writes these
+	// grants to the provider directly (ST-SUP-RP14-LC15).
+	Operator string `yaml:"operator,omitempty" json:"Operator,omitempty"`
+	Opener   string `yaml:"opener,omitempty" json:"Opener,omitempty"`
+}
+
+// DefaultOpeningsPerHour is the most new tenants of a service in one hour when its self-service states no number
+// (ST-DECL-EN27).
+const DefaultOpeningsPerHour = 100
+
+// SelfService is the opening of a tenant by the person whose own token names it (ST-DECL-EN27): the permission on the
+// service-level resource that the opening is decided on, and the most new tenants of the service in one hour.
+type SelfService struct {
+	// Permission is the permission that a person needs on the service-level resource to open their tenant, such as
+	// open_tenant.
+	Permission string `yaml:"permission,omitempty" json:"Permission,omitempty"`
+	// PerHour is the most new tenants of the service in one hour, from 1 to 10,000. Nil means DefaultOpeningsPerHour.
+	PerHour *int `yaml:"per_hour,omitempty" json:"PerHour,omitempty"`
+}
+
+// OpeningsPerHour gives the most new tenants of the service in one hour: the stated number, or the default.
+func (s SelfService) OpeningsPerHour() int {
+	if s.PerHour == nil {
+		return DefaultOpeningsPerHour
+	}
+	return *s.PerHour
 }

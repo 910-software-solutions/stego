@@ -474,6 +474,9 @@ func (d *deriver) dataModel() {
 		for _, name := range []string{"provision", "retire"} {
 			m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-" + name, Kind: "command", Name: "tenant-" + name, Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning." + name}})
 		}
+		if p.SelfService != nil {
+			m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-open", Kind: "command", Name: "tenant-open", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning.self_service"}})
+		}
 	}
 }
 
