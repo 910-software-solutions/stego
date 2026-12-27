@@ -70,7 +70,22 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	if err != nil {
 		return gen.RuntimeAuth{}, err
 	}
-	auth, err := oidcauth.Configure(component, oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile,
+	knownAs, err := text("known_as")
+	if err != nil {
+		return gen.RuntimeAuth{}, err
+	}
+	knownAsFor, err := text("known_as_for")
+	if err != nil {
+		return gen.RuntimeAuth{}, err
+	}
+	var former [3]string
+	for i, key := range []string{"former_issuer", "former_audience", "former_until"} {
+		if former[i], err = text(key); err != nil {
+			return gen.RuntimeAuth{}, err
+		}
+	}
+	auth, err := oidcauth.Configure(component, oidcauth.Config{Issuer: issuer, Audience: audience, CAFile: caFile, KnownAs: knownAs, KnownAsFor: knownAsFor,
+		FormerIssuer: former[0], FormerAudience: former[1], FormerUntil: former[2],
 		SubjectClaim: SubjectClaim, Algorithms: []string{Algorithm}})
 	if err != nil {
 		return gen.RuntimeAuth{}, err
@@ -78,3 +93,7 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	auth.TenantClaim = TenantClaim
 	return auth, nil
 }
+
+// FixedTenantClaim is the claim of Red Hat SSO that names the caller's organization, the one tenant claim that the
+// verifier of this component takes (ST-DECL-INV120).
+func (*Generator) FixedTenantClaim() string { return TenantClaim }

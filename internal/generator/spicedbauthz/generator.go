@@ -159,6 +159,25 @@ func ListsTenants(ctx gen.Context) (bool, error) {
 	return false, nil
 }
 
+// EveryoneMayOpen tells whether the schema admits everyone, the wildcard of the persons such as user:*, on the opener
+// relation of the tenant provisioning, so the deployment may name everyone in place of persons (ST-SUP-RP14-LC15). It
+// is false for a provisioning with no opener relation.
+func EveryoneMayOpen(ctx gen.Context) (bool, error) {
+	p, err := read(ctx)
+	if err != nil {
+		return false, err
+	}
+	provisioning := ctx.Tenancy.Provisioning
+	if provisioning == nil || provisioning.Opener == "" {
+		return false, nil
+	}
+	schema, err := declaration.CompileAuthzSchema(ctx.Authorization.SchemaPath, []byte(p.Schema))
+	if err != nil {
+		return false, fmt.Errorf("spicedb-authz: %w", err)
+	}
+	return schema.AdmitsEveryone(provisioning.ResourceType, provisioning.Opener, ctx.Authorization.SubjectFromIdentity), nil
+}
+
 // read reads the context into the plan of the emitted code.
 func read(ctx gen.Context) (plan, error) {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
@@ -284,6 +303,32 @@ func read(ctx gen.Context) (plan, error) {
 		if _, declared := compiled.PermissionRewrite(provisioning.ResourceType, tenancy.ListPermission); declared {
 			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.ListOperation, ResourceType: provisioning.ResourceType,
 				Permission: tenancy.ListPermission, Route: tenancy.ListRoute(ctx.BasePath), Tenant: "list"})
+		}
+		// The opening of a tenant by its own person, when the declaration gives self-service: decided on a permission
+		// of its own, never on the Provision permission (ST-SUP-RC27-OC19, ST-DECL-INV113).
+		if self := tenancy.SelfService(provisioning); self != nil {
+			if self.Permission == "" || self.Permission == types.PermissionPublic || self.Permission == provisioning.Provision ||
+				self.Permission == provisioning.Retire || self.Permission == tenancy.ListPermission {
+				return plan{}, fmt.Errorf("spicedb-authz: the self-service of the tenant provisioning needs a permission of its own that is not public, not %q", self.Permission)
+			}
+			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.OpenOperation, ResourceType: provisioning.ResourceType,
+				Permission: self.Permission, Route: tenancy.OpenRoute(ctx.BasePath), Tenant: "open"})
+		}
+		// The two routes of a service whose tenancy source is membership: the change of the administrators, decided as
+		// Provision, and the caller's own tenants, which each signed-in person reads with no decision, because the answer
+		// holds the own memberships only (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+		if ctx.Tenancy.Membership {
+			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.AdminsOperation, ResourceType: provisioning.ResourceType,
+				Permission: provisioning.Provision, Route: tenancy.AdminsRoute(ctx.BasePath), Tenant: "admins"},
+				tenantPlan{Operation: tenancy.MyTenantsOperation, Route: tenancy.MyTenantsRoute(ctx.BasePath), Tenant: "mine"})
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			for _, o := range tenancy.MemberOperations(ctx.Tenancy.Members) {
+				plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "members"}
+				if o.Permission != "" {
+					plan.ResourceType = provisioning.ResourceType
+				}
+				p.Tenants = append(p.Tenants, plan)
+			}
 		}
 	}
 	names := map[string]string{}

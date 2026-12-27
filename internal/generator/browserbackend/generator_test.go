@@ -139,6 +139,47 @@ func TestAuthorizationScopes(t *testing.T) {
 	}
 }
 
+func TestTenantHeaderSetting(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC07-T08 Only the setting tenant_header puts Stego-Tenant on the allow list, and false gives the same files as no setting", func(t *testing.T) {
+		emitted := func(value any) map[string]string {
+			ctx := fixture()
+			if value != nil {
+				ctx.ComponentConfig["tenant_header"] = value
+			}
+			files, _, err := new(Generator).Generate(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := map[string]string{}
+			for _, f := range files {
+				out[f.Path] = string(f.Bytes())
+			}
+			return out
+		}
+		without, off, on := emitted(nil), emitted(false), emitted(true)
+		if !reflect.DeepEqual(without, off) {
+			t.Error("tenant_header: false gives other files than no setting")
+		}
+		for name, text := range without {
+			if name != "browser/handlers.go" && on[name] != text {
+				t.Errorf("tenant_header: true changes %s", name)
+			}
+		}
+		const listed, refused = `"Prefer", "Stego-Tenant"}`, `tenant.not_forwarded`
+		if text := on["browser/handlers.go"]; !strings.Contains(text, listed) || strings.Contains(text, refused) {
+			t.Error("tenant_header: true does not put Stego-Tenant on the allow list, or refuses it")
+		}
+		if text := without["browser/handlers.go"]; strings.Contains(text, listed) || !strings.Contains(text, refused) {
+			t.Error("with no setting Stego-Tenant is on the allow list, or is not refused")
+		}
+		ctx := fixture()
+		ctx.ComponentConfig["tenant_header"] = "true"
+		if _, _, err := new(Generator).Generate(ctx); err == nil || !strings.Contains(err.Error(), "tenant_header") {
+			t.Errorf("a text as tenant_header gave %v", err)
+		}
+	})
+}
+
 func TestInvalidConfig(t *testing.T) {
 	cases := map[string]func(*gen.Context){
 		"telemetry service":  func(c *gen.Context) { c.ComponentConfig["telemetry_service_name"] = "invalid service" },
@@ -193,6 +234,8 @@ func TestGeneratedBrowserLogout(t *testing.T) {
 func TestGeneratedRuntime(t *testing.T) {
 	ctx := fixture()
 	ctx.ComponentConfig["apis"] = []any{map[string]any{"name": "second", "prefix": "/api/second/v1"}}
+	// The two APIs take their tenant from a membership (ST-SUP-RC02-OC07-T07, ST-SUP-RC02-OC07-T09).
+	ctx.ComponentConfig["tenant_header"] = true
 	testGeneratedRuntime(t, new(Generator), ctx, false)
 }
 
@@ -229,6 +272,11 @@ func testLocalApplicationRuntime(t *testing.T, captured, declared bool, pattern 
 			}
 			if r.URL.Query().Get("denied") == "1" {
 				w.WriteHeader(403)
+				return
+			}
+			if r.URL.Query().Get("denied") == "old" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age="900"`)
+				w.WriteHeader(401)
 				return
 			}
 			conn, err := websocket.Accept(w, r, nil)

@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/format"
+	"maps"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -326,7 +328,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	// conventions. CORS is wired as the outermost middleware layer so it
 	// runs before auth and before validation on every request.
 	if ctx.Conventions.CORS == "enabled" {
-		corsFile, err := generateCORS(ctx.OutputNamespace)
+		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil && ctx.Tenancy.Membership)
 		if err != nil {
 			return nil, nil, fmt.Errorf("generating CORS middleware: %w", err)
 		}
@@ -847,7 +849,8 @@ func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
 // request, OPTIONS too, to the handler. With origins set, it compares the
 // request's Origin with each listed origin, echoes the one origin that matches
 // with Vary: Origin, and answers an OPTIONS preflight with 204 No Content.
-func generateCORS(ns string) (gen.File, error) {
+// membership lets a request name its tenant with no setting.
+func generateCORS(ns string, membership bool) (gen.File, error) {
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -882,7 +885,12 @@ func generateCORS(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\tallowedHeaders := os.Getenv(\"CORS_ALLOWED_HEADERS\")\n")
 	fmt.Fprintf(&buf, "\tif allowedHeaders == \"\" {\n")
-	fmt.Fprintf(&buf, "\t\tallowedHeaders = \"Content-Type,Authorization\"\n")
+	allowed := "Content-Type,Authorization"
+	if membership {
+		// Each request of such a service names its tenant (ST-SUP-RC27-OC11).
+		allowed += "," + tenantHeader
+	}
+	fmt.Fprintf(&buf, "\t\tallowedHeaders = %q\n", allowed)
 	fmt.Fprintf(&buf, "\t}\n\n")
 
 	fmt.Fprintf(&buf, "\treturn func(next http.Handler) http.Handler {\n")
@@ -1257,7 +1265,7 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1751,6 +1759,21 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	if len(spec.Paths) > 0 {
 		spec.Paths[revocationRoute] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationStatusOperation()}}
 	}
+	if tenants != nil && tenants.Membership {
+		// What the members do with each other in the tenant of the request, and the acceptance, which selects none.
+		inTenant, accept := memberOperations(basePath, tenants.Members, tenancy.AdminRelation(tenants.Provisioning))
+		if err := mergeRoutes(&spec, inTenant); err != nil {
+			return gen.File{}, err
+		}
+		requireTenant(&spec)
+		if err := mergeRoutes(&spec, accept); err != nil {
+			return gen.File{}, err
+		}
+		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
+		if err := mergeRoutes(&spec, map[string]map[string]openAPIOperation{strings.TrimSuffix(basePath, "/") + tenancy.OpenPath: own}); err != nil {
+			return gen.File{}, err
+		}
+	}
 
 	data, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
@@ -1761,6 +1784,76 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		Path:    path.Join(ns, "openapi.json"),
 		Content: data,
 	}, nil
+}
+
+// tenantHeader is the header with which a request selects one of the tenants of its person, in a service whose tenancy
+// source is membership (ST-SUP-RC27-OC11).
+const tenantHeader = "Stego-Tenant"
+
+// requireTenant gives each operation of spec the required header Stego-Tenant and its two refusals: each route of the
+// document is behind the tenant check of the service, the status of a revocation too (ST-SUP-RC20-OC53).
+func requireTenant(spec *openAPISpec) {
+	for _, item := range spec.Paths {
+		for method, op := range item.Operations {
+			op.Parameters = append(slices.Clone(op.Parameters), openAPIParam{Name: tenantHeader, In: "header", Required: true,
+				Description: "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller", Schema: openAPISchema{Type: "string"}})
+			responses := maps.Clone(op.Responses)
+			for status, text := range map[string]string{
+				"400": "problem code tenant.required: the header " + tenantHeader + " is absent, given more than once or not 1 to 255 visible ASCII characters",
+				"403": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of " + tenantHeader,
+			} {
+				response := responses[status]
+				if response.Description != "" {
+					text = response.Description + "; " + text
+				}
+				response.Description = text
+				responses[status] = response
+			}
+			op.Responses = responses
+			item.Operations[method] = op
+		}
+	}
+}
+
+// ownTenantOperations gives the two operations with which a client finds the tenant of its other requests, in a service
+// whose tenancy source is membership: the list of the caller's own tenants (ST-SUP-RC27-OC20) and, with opens, the
+// opening of a new one (ST-SUP-RC27-OC19). The tenant check exempts both, so they take no Stego-Tenant.
+func ownTenantOperations(opens bool) map[string]openAPIOperation {
+	one := openAPISchema{Type: "object", Required: []string{"tenant_id"}, Properties: map[string]openAPISchema{"tenant_id": {Type: "string"}}}
+	operations := map[string]openAPIOperation{"get": {
+		Summary:     "List the tenants that the caller belongs to",
+		OperationID: "listMyTenants",
+		Tags:        []string{"tenants"},
+		Responses: map[string]openAPIResponse{
+			"200": {Description: "The active tenants of the caller, at most 100, each one a value of the header " + tenantHeader,
+				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"items"}, Properties: map[string]openAPISchema{"items": {Type: "array", Items: &one}}})},
+			"401": {Description: "Unauthorized"},
+			"500": {Description: "Internal error"},
+		},
+	}}
+	if !opens {
+		return operations
+	}
+	operations["post"] = openAPIOperation{
+		Summary:     "Open a new tenant, whose first member and administrator the caller is",
+		OperationID: "openMyTenant",
+		Tags:        []string{"tenants"},
+		Parameters: []openAPIParam{
+			{Name: "Idempotency-Key", In: "header", Required: true, Description: "A structured string that holds a key, such as a quoted UUID; a second request with the same key gives the same tenant", Schema: openAPISchema{Type: "string"}},
+			{Name: "Prefer", In: "header", Description: "wait=N: wait at most N seconds until the caller's grant in the new tenant is written (RFC 7240)", Schema: openAPISchema{Type: "string"}},
+		},
+		Responses: map[string]openAPIResponse{
+			"201": {Description: "The new tenant, whose ID the service made", Content: jsonContent(one)},
+			"400": {Description: "Bad request: the Idempotency-Key header is absent or not valid, or the body holds a member"},
+			"401": {Description: "Unauthorized"},
+			"404": {Description: "Not found: the caller may not open a tenant"},
+			"409": {Description: "Conflict: problem code tenant.limit, the caller has opened as many tenants as one person may; tenant.retired, the tenant of this key is retired; or member.limit, the caller belongs to 100 tenants"},
+			"500": {Description: "Internal error"},
+			"503": {Description: "Service unavailable: problem code tenant.open_busy, the service has as many new tenants in this hour as it takes; send the request again after Retry-After",
+				Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}},
+		},
+	}
+	return operations
 }
 
 // extractPathParams returns the list of {param} placeholders in a URL template,

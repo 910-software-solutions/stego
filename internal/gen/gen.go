@@ -87,6 +87,13 @@ type RuntimeAuth struct {
 	Algorithms                                                             []string
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
+	// KnownAs is the stated issuer that the persons keep in their IDs, and
+	// KnownAsFor the present issuer that it is stated for, or both empty
+	// (ST-SUP-RP13-LC25).
+	KnownAs, KnownAsFor string
+	// FormerIssuer is the stated former issuer, with its audience and its end
+	// time in RFC 3339, or all empty (ST-SUP-RP13-LC26).
+	FormerIssuer, FormerAudience, FormerUntil string
 }
 
 // RuntimeAuthProvider is an auth provider that the verifier of the runtime
@@ -95,6 +102,13 @@ type RuntimeAuth struct {
 // generated code.
 type RuntimeAuthProvider interface {
 	RuntimeAuth(ctx Context) (RuntimeAuth, error)
+}
+
+// FixedTenantClaim is an auth provider that takes the tenant of the caller
+// from one claim of its own, such as rh-sso-auth, and serves no other claim
+// and no other source of the tenant (ST-DECL-INV120).
+type FixedTenantClaim interface {
+	FixedTenantClaim() string
 }
 
 // DeclaredVariable is one environment variable that a declaration gives a
@@ -1192,6 +1206,12 @@ type Tenancy struct {
 	Key string
 	// Provisioning is the declared tenant provisioning (ST-DECL-EN27), or nil when the declaration states none.
 	Provisioning *types.TenantProvisioning
+	// Membership is true when the tenant of a request comes from the list of members, which the request selects with the
+	// header Stego-Tenant, and not from a claim (ST-DECL-INV120).
+	Membership bool
+	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
+	// declaration states none.
+	Members *types.TenantMembers
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

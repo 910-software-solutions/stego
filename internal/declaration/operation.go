@@ -27,6 +27,12 @@ type Facts struct {
 	// ComponentsUnresolved is true when the active component set is not known, because its ports did not resolve.
 	// A check that needs a component then reports no fault of its own: the resolution fault names the cause.
 	ComponentsUnresolved bool
+	// AuthProvider is the name of the active auth provider, and SubjectClaim the token claim that it takes the subject
+	// of the caller from (ST-DECL-INV113). Both are empty when no auth provider is active.
+	AuthProvider, SubjectClaim string
+	// TenantClaim is the one token claim that the active auth provider takes the tenant from, or empty for a provider that
+	// takes the claim of the declaration (ST-DECL-INV120).
+	TenantClaim string
 }
 
 // The slots that the fills of commands, queries and workers implement. Each capability component (ST-SUP-RC32,
@@ -52,6 +58,9 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateGRPCServed(service, facts)...)
 	faults = append(faults, validateOperationRoutes(service, facts)...)
 	faults = append(faults, validateOwnRoutes(service)...)
+	faults = append(faults, validateSelfServiceClaim(service, facts)...)
+	faults = append(faults, validateSourceProvider(service, facts)...)
+	faults = append(faults, validateMembersServed(service, facts)...)
 	faults = append(faults, validateOperationRefusals(service)...)
 	faults = append(faults, validateCommandRetry(service.Commands)...)
 	faults = append(faults, validateWorkerNames(service)...)

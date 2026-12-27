@@ -251,6 +251,11 @@ func (v *Verifier) denyWith(w http.ResponseWriter, r *http.Request, challenge, d
 	// line has no route, and the code tells an operator why. It is the code of the settings, never a token, a claim or
 	// a key (erp-demo production run, ST-SUP-Q210).
 	otel.SetErrorCode(r.Context(), body.Code)
+	writeUnauthorized(w, challenge, body)
+}
+
+// writeUnauthorized writes a 401 answer with the challenge and the problem document.
+func writeUnauthorized(w http.ResponseWriter, challenge string, body problem) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		data = []byte(`{"type":"about:blank","title":"Unauthorized","status":401}`)

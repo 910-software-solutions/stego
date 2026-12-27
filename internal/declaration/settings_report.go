@@ -1,6 +1,8 @@
 package declaration
 
 import (
+	"strconv"
+
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -44,6 +46,9 @@ func tenancySettings(service *types.ServiceDeclaration) []Setting {
 	settings := []Setting{resolved("tenancy.kind", tenancy.Kind, tenancyPooled)}
 	settings = append(settings, stated("tenancy.key", tenancy.Key)...)
 	settings = append(settings, stated("tenancy.claim", tenancy.Claim)...)
+	settings = append(settings, stated("tenancy.source", tenancy.Source)...)
+	settings = append(settings, stated("tenancy.members_from", tenancy.MembersFrom)...)
+	settings = append(settings, memberSettings(tenancy.Members)...)
 	return append(settings, stated("tenancy.reason", tenancy.Reason)...)
 }
 
@@ -84,4 +89,31 @@ func entitySettings(service *types.ServiceDeclaration) []Setting {
 		}
 	}
 	return settings
+}
+
+// memberSettings resolves the settings of the members of a tenant (ST-DECL-EN29), or none without members. The proof
+// issued_at is a default left, so its reason is the setting tenancy.members.recent_sign_in.reason.
+func memberSettings(members *types.TenantMembers) []Setting {
+	if members == nil {
+		return nil
+	}
+	const path = "tenancy.members."
+	settings := append(stated(path+"permission", members.Permission), stated(path+"admin_given_by", members.AdminGivenBy)...)
+	settings = append(settings, resolved(path+"view", members.View, members.Permission))
+	for _, role := range sortedKeys(members.Roles) {
+		settings = append(settings, resolved(path+"roles."+role+".given_by", members.Roles[role].GivenBy, members.Permission))
+		settings = append(settings, stated(path+"roles."+role+".label", members.Roles[role].Label)...)
+	}
+	number := func(n *int) string {
+		if n == nil {
+			return ""
+		}
+		return strconv.Itoa(*n)
+	}
+	settings = append(settings, resolved(path+"recent_sign_in.within", members.RecentSignIn.Within, types.DefaultSignInWithin),
+		resolved(path+"recent_sign_in.proof", members.RecentSignIn.Proof, types.SignInByAuthTime))
+	settings = append(settings, stated(path+"recent_sign_in.reason", members.RecentSignIn.Reason)...)
+	return append(settings, resolved(path+"invitation_life", members.InvitationLife, types.DefaultInvitationLife),
+		resolved(path+"open_invitations", number(members.OpenInvitations), strconv.Itoa(types.DefaultOpenInvitations)),
+		resolved(path+"max_members", number(members.MaxMembers), strconv.Itoa(types.DefaultMaxMembers)))
 }

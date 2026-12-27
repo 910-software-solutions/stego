@@ -78,6 +78,7 @@ var forwardedHeaders = map[string]string{
 	"If-None-Match":          "ifNoneMatch",
 	"Authz-Revocation-After": "authzRevocationAfter",
 	"Prefer":                 "prefer",
+	"Stego-Tenant":           "stegoTenant",
 }
 
 type operation struct {
@@ -141,6 +142,17 @@ func errorCodes(config map[string]any) ([]string, error) {
 // still pending (decision ST-SUP-Q238 (b)).
 const revocationPendingCode = "revocation_pending"
 
+// operationCodes are the problem codes that the runtime library gives on the routes of the tenants and the members of a
+// service whose tenancy source is membership, by the operation whose presence in the document tells that the service has
+// them (ST-SUP-RC27-OC19 to ST-SUP-RC27-OC25). SDKError.apiCode names them with no setting error_codes.
+var operationCodes = map[string][]string{
+	"listMyTenants":          {"tenant.required", "tenant.not_provisioned"},
+	"openMyTenant":           {"tenant.limit", "tenant.open_busy", "tenant.retired", "member.limit"},
+	"acceptTenantInvitation": {"invitation.not_valid", "member.exists", "member.limit"},
+	"inviteTenantMember":     {"invitation.limit"},
+	"removeTenantMember":     {"member.last_admin"},
+}
+
 func raw(v any) (schema, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -202,10 +214,10 @@ func compile(ctx gen.Context) (compiled, error) {
 					var forwarded bool
 					header = http.CanonicalHeaderKey(p.Name)
 					if _, forwarded = forwardedHeaders[header]; !forwarded {
-						return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer)")
+						return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer, Stego-Tenant)")
 					}
 				} else if p.In != "path" && p.In != "query" {
-					return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer)")
+					return c, fmt.Errorf("browser SDK supports path and query parameters, and only the header parameters that the browser backend forwards (Idempotency-Key, If-Match, If-None-Match, Authz-Revocation-After, Prefer, Stego-Tenant)")
 				}
 				if p.AllowReserved || p.AllowEmptyValue || len(p.Content) > 0 || (p.Style != "" && p.Style != "simple" && (p.In == "path" || p.In == "header")) || (p.Style != "" && p.Style != "form" && p.In == "query") {
 					return c, fmt.Errorf("unsupported SDK parameter encoding")
@@ -290,6 +302,13 @@ func compile(ctx gen.Context) (compiled, error) {
 			c.Operations[op.OperationID] = o
 		}
 	}
+	for id, given := range operationCodes {
+		if _, ok := c.Operations[id]; ok {
+			c.ErrorCodes = append(c.ErrorCodes, given...)
+		}
+	}
+	slices.Sort(c.ErrorCodes)
+	c.ErrorCodes = slices.Compact(c.ErrorCodes)
 	for _, s := range c.Models {
 		if err := checkSchema(s, c.Models, 0); err != nil {
 			return c, err
@@ -573,7 +592,7 @@ func declare(c compiled) (string, error) {
 	for _, name := range keys(c.Models) {
 		fmt.Fprintf(&out, "%s: %s;\n", quoted(name), ts(c.Models[name], "response", c.Models))
 	}
-	out.WriteString("}\nexport interface RequestOptions { signal?: AbortSignal; traceparent?: string }\nexport interface Result<T> { readonly status: number; readonly body: T; readonly etag: string | null; readonly authzRevocation: string | null; readonly authzRevocationLocation: string | null; readonly preferenceApplied: string | null; readonly idempotentReplayed: boolean }\nexport interface Session { authenticated: boolean; roles: string[]; user?: { [key: string]: string }; expires_at?: number }\nexport class SDKError extends Error { constructor(code: string, status?: number, apiCode?: string, retryAfter?: string); readonly code: string; readonly status: number; readonly apiCode: string | undefined; readonly retryAfter: number | undefined }\nexport interface Client {\nlogin(): void;\nsession(options?: RequestOptions): Promise<Session>;\nlogout(options?: RequestOptions): Promise<void>;\n")
+	out.WriteString("}\nexport interface RequestOptions { signal?: AbortSignal; traceparent?: string }\nexport interface Result<T> { readonly status: number; readonly body: T; readonly etag: string | null; readonly authzRevocation: string | null; readonly authzRevocationLocation: string | null; readonly preferenceApplied: string | null; readonly idempotentReplayed: boolean }\nexport interface Session { authenticated: boolean; roles: string[]; user?: { [key: string]: string }; expires_at?: number }\nexport class SDKError extends Error { constructor(code: string, status?: number, apiCode?: string, retryAfter?: string, loginUrl?: string); readonly code: string; readonly status: number; readonly apiCode: string | undefined; readonly retryAfter: number | undefined; readonly loginUrl: string | undefined }\nexport interface Client {\nlogin(loginUrl?: string): void;\nsession(options?: RequestOptions): Promise<Session>;\nlogout(options?: RequestOptions): Promise<void>;\n")
 	for _, name := range keys(c.Operations) {
 		o := c.Operations[name]
 		fields := []string{}

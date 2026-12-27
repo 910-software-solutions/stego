@@ -1422,3 +1422,74 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 		}
 	})
 }
+
+func TestTenantSourceBase(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC11-T16 A move from a tenancy claim to membership is refused while the base runs a release that does not look at Stego-Tenant", func(t *testing.T) {
+		applied := func(runtime string) *AppliedState {
+			state := &AppliedState{Components: map[string]ComponentState{}}
+			if runtime != "" {
+				state.Archetype = &ArchetypeState{Name: "rest-crud", Version: "1.0.0", Runtime: &registry.RuntimePin{Module: "github.com/910-software-solutions/stego/registry/runtime", Version: runtime}}
+			}
+			return state
+		}
+		of := func(tenancy *types.Tenancy) *types.ServiceDeclaration {
+			return &types.ServiceDeclaration{Tenancy: tenancy}
+		}
+		claim, membership := of(&types.Tenancy{Claim: "sub"}), of(&types.Tenancy{Source: types.TenancySourceMembership, MembersFrom: types.MembersFromSubject})
+		single := of(&types.Tenancy{Kind: "single", Reason: "one company"})
+		for _, c := range []struct {
+			name, runtime, names string
+			base, head           *types.ServiceDeclaration
+		}{
+			{"a claim on the release before", "v0.267.0", "v0.267.0", claim, membership},
+			{"a claim with no pin", "", "no runtime library", claim, membership},
+			{"the default claim", "v0.200.0", "v0.200.0", of(nil), membership},
+			{"a claim on a release with the refusal", TenantSelectionRuntimeVersion, "", claim, membership},
+			{"a claim on a later release", "v1.0.0", "", claim, membership},
+			{"no change of the source", "v0.267.0", "", claim, claim},
+			{"a membership already", "v0.267.0", "", membership, membership},
+			{"back to a claim", "v0.267.0", "", membership, claim},
+			{"one tenant for the service", "v0.267.0", "", single, membership},
+		} {
+			faults := tenantSourceFaults(applied(c.runtime), c.base, c.head)
+			if c.names == "" {
+				if len(faults) != 0 {
+					t.Errorf("%s: %+v, want no fault", c.name, faults)
+				}
+				continue
+			}
+			if len(faults) != 1 || faults[0].Rule != "ST-SUP-RC27-OC11" || !strings.Contains(faults[0].Message, "the base runs "+c.names+" ") ||
+				!strings.Contains(faults[0].Message, "runtime library "+TenantSelectionRuntimeVersion+" or later and with the claim still the source, first") {
+				t.Errorf("%s: %+v, want one fault that names the release to deploy first", c.name, faults)
+			}
+		}
+	})
+}
+
+func TestLostMemberRoles(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC24-T09 A role that leaves the declaration is named, the admin role too, and a role that comes or stays is not", func(t *testing.T) {
+		declared := func(admin, members string) string {
+			return "kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  source: membership\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: " + admin + "}\n" + members
+		}
+		const roles = "  members: {permission: manage_members, admin_given_by: manage_admins, roles: {editor: {}, manager: {}}}\n"
+		for _, c := range []struct{ name, base, head, lost string }{
+			{"the same roles", declared("admin", roles), declared("admin", roles), ""},
+			{"one more role", declared("admin", roles), declared("admin", strings.Replace(roles, "{editor: {}", "{auditor: {}, editor: {}", 1)), ""},
+			{"a role that leaves", declared("admin", roles), declared("admin", strings.Replace(roles, "editor: {}, ", "", 1)), "editor"},
+			{"a role with another name", declared("admin", roles), declared("admin", strings.Replace(roles, "editor", "writer", 1)), "editor"},
+			{"another admin role", declared("admin", roles), declared("owner", roles), "admin"},
+			{"no members any more", declared("admin", roles), declared("admin", ""), "editor manager"},
+			{"no members before", declared("admin", ""), declared("admin", roles), ""},
+			{"a claim before", "kind: service\nname: notes\narchetype: rest-crud\ntenancy: {claim: sub}\n", declared("admin", roles), ""},
+		} {
+			head, err := parser.ParseServiceDeclarationFromBytes([]byte(c.head), "service.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lost, err := LostMemberRoles(BaseSource{Ref: "main", Declaration: []byte(c.base)}, head)
+			if err != nil || strings.Join(lost, " ") != c.lost {
+				t.Errorf("%s: %v, %v; want %q", c.name, lost, err, c.lost)
+			}
+		}
+	})
+}

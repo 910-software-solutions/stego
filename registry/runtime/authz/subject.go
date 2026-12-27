@@ -39,15 +39,16 @@ func (s Subject) valid() error {
 }
 
 // SubjectOf maps a verified identity of the authentication runtime to the subject of the declared subject type, with
-// an ID built from both the token's issuer and its subject, the user ID (ST-SUP-RP06-LC07): the unpadded base64url
-// form of the issuer, a |, and that of the subject. The two parts hold no |, so two verifiers with the same subject
-// value never map to one subject. It takes the concrete authn.Identity, so no other type can declare a user ID of its
+// an ID built from both the person issuer of the identity and its subject, the user ID (ST-SUP-RP06-LC07): the
+// unpadded base64url form of the issuer, a |, and that of the subject. The person issuer is the token's issuer, or the
+// known-as issuer that the deployment states for it (ST-SUP-RP13-LC25). The two parts hold no |, so two verifiers with
+// the same subject value never map to one subject unless that statement says that they name the same people. It takes the concrete authn.Identity, so no other type can declare a user ID of its
 // own; the zero Identity has no issuer and no subject and is refused.
 func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
-	if identity.Issuer() == "" || identity.UserID() == "" {
+	if identity.PersonIssuer() == "" || identity.UserID() == "" {
 		return Subject{}, errors.New("authz: the identity has no issuer or no subject")
 	}
-	subject := Subject{Type: subjectType, ID: subjectID(identity.Issuer(), identity.UserID())}
+	subject := Subject{Type: subjectType, ID: subjectID(identity.PersonIssuer(), identity.UserID())}
 	if len(subject.String()) > MaxSubjectBytes {
 		return Subject{}, ErrSubjectTooLong
 	}
@@ -57,9 +58,9 @@ func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
 	return subject, nil
 }
 
-// PersonSubject maps the issuer and the subject (sub) claim of a person who has not called yet, such as a first
+// PersonSubject maps the person issuer (authn.PersonIssuer) and the subject (sub) claim of a person who has not called yet, such as a first
 // administrator that Provision names, to the subject of the declared subject type with the user ID of SubjectOf, so
-// a grant to it allows the same person that SubjectOf maps from a verified token of that issuer (ST-SUP-RC27-OC13,
+// a grant to it allows the same person that SubjectOf maps from a verified token (ST-SUP-RC27-OC13,
 // ST-SUP-RP06-LC07). It refuses an empty issuer or subject, the subject type service_account, and a subject longer
 // than MaxSubjectBytes.
 func PersonSubject(subjectType, issuer, sub string) (Subject, error) {
@@ -77,6 +78,24 @@ func PersonSubject(subjectType, issuer, sub string) (Subject, error) {
 		return Subject{}, fmt.Errorf("authz: the person does not map to a subject: %w", err)
 	}
 	return subject, nil
+}
+
+// SubOf gives the subject (sub) claim of the person whom subject names, type:id as Subject.String gives it, when the
+// person is of subjectType and of issuer: the inverse of PersonSubject. It gives false for each other subject.
+func SubOf(subject, subjectType, issuer string) (string, bool) {
+	id, ok := strings.CutPrefix(subject, subjectType+":"+base64.RawURLEncoding.EncodeToString([]byte(issuer))+"|")
+	if !ok || issuer == "" {
+		return "", false
+	}
+	sub, err := base64.RawURLEncoding.DecodeString(id)
+	if err != nil {
+		return "", false
+	}
+	// Only the exact text that PersonSubject gives is a person, never another encoding of the same bytes.
+	if person, err := PersonSubject(subjectType, issuer, string(sub)); err != nil || person.String() != subject {
+		return "", false
+	}
+	return string(sub), true
 }
 
 // MaxSubjectBytes is the longest subject, type:id, that SubjectOf gives, so it fits the principal column of an outbox

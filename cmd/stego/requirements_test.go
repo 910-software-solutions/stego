@@ -1282,18 +1282,21 @@ func TestMigrationCredentialStaysOutOfTheBase(t *testing.T) {
 		mustRunInProject(t, dir, requirementsEnv(registry), "apply")
 		requirements, _ := readRequirements(t, dir)
 		service := requirements.Service
-		migration := 0
+		var migration []string
 		for _, variable := range requirements.Environment {
 			if variable.ReadByMode == "migrate" {
-				migration++
+				migration = append(migration, variable.Name)
 			}
 			if variable.Name == "STEGO_MIGRATION_DATABASE_URL" &&
 				(variable.SecretSource == nil || variable.SecretSource.Name != service+"-database-owner" || variable.SecretSource.Key != "url") {
 				t.Errorf("STEGO_MIGRATION_DATABASE_URL takes its value from %+v, want the key url of %s-database-owner", variable.SecretSource, service)
 			}
 		}
-		if migration != 2 {
-			t.Errorf("the platform requirements mark %d variables as read by the migration job, want STEGO_MIGRATION_DATABASE_URL and its _FILE form", migration)
+		// The lists of the operators and the openers hold no credential (ST-SUP-RP14-LC15).
+		slices.Sort(migration)
+		if want := []string{"STEGO_MIGRATION_DATABASE_URL", "STEGO_MIGRATION_DATABASE_URL_FILE", "STEGO_PROVISIONING_OPENERS", "STEGO_PROVISIONING_OPENERS_FILE",
+			"STEGO_PROVISIONING_OPERATORS", "STEGO_PROVISIONING_OPERATORS_FILE"}; !slices.Equal(migration, want) {
+			t.Errorf("the platform requirements mark %v as read by the migration job, want %v", migration, want)
 		}
 		// The owner credential is in a secret need of its own, and the need that the Deployment reads does not hold it
 		// (ST-DLV-Q20, ST-DLV-INV13).

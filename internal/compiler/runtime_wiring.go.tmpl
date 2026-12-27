@@ -22,7 +22,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands}}
+{{- if or .API .Commands .Members}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
@@ -66,8 +66,10 @@ const (
 	DeclarationVersion = {{printf "%q" .DeclarationVersion}}
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = {{printf "%q" .SubjectType}}
+{{- if not .Membership}}
 	// tenantClaim is the dotted path of the claim that names the caller's tenant.
 	tenantClaim = {{printf "%q" .TenantClaim}}
+{{- end}}
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
 	problemType = {{printf "%q" .ProblemType}}
 	problemCode = {{printf "%q" .ProblemCode}}
@@ -155,6 +157,12 @@ type Runtime struct {
 // declared are the settings of the verifier that the declaration states.
 var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, Header: declaredHeader, KeyFile: declaredKeyFile,
 	{{- if .KeyID}} KeyID: {{printf "%q" .KeyID}},{{end}}
+	{{- if .KnownAs}}
+	// The persons of the issuer keep the IDs that they have at the first one (ST-SUP-RP13-LC25).
+	KnownAs: {{printf "%q" .KnownAs}}, KnownAsFor: {{printf "%q" .KnownAsFor}},{{end}}
+	{{- if .FormerIssuer}}
+	// The tokens of the issuer before the move pass until the end time (ST-SUP-RP13-LC26).
+	FormerIssuer: {{printf "%q" .FormerIssuer}}, FormerAudience: {{printf "%q" .FormerAudience}}, FormerUntil: {{printf "%q" .FormerUntil}},{{end}}
 	RoleClaim: declaredRoleClaim, Component: declaredAuthComponent{{if .Discovery}}, Discovery: true, CAFile: declaredCAFile, SubjectClaim: declaredSubjectClaim,
 	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{end}}
 	{{- if and (not .Discovery) .Algorithms}}, Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{end}}}
@@ -214,7 +222,32 @@ var afterSlotsRules = outbox.Rules{Name: api.AfterSlotsDestination, Idempotent: 
 // destinations of the service's components{{if .API}} and the after slots of the collections (ST-SUP-RC20-OC34){{end}}.
 func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 	return service.Parts{
-		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType, TenantClaim: tenantClaim,
+		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,{{if not .Membership}} TenantClaim: tenantClaim,{{end}}
+{{- if .Membership}}
+		// The tenant of a request is one that its verified person belongs to, which the header Stego-Tenant selects
+		// (ST-DECL-INV120, ST-SUP-RP04-LC12).
+{{- if .Members}}
+		Membership: &service.Membership{
+{{- if .MembersFromSubject}}
+			FromSubject: true,
+{{- end}}
+			// The roles of the members and the limits of the invitations, and who may give each role (ST-DECL-EN29,
+			// ST-DECL-INV121).
+			Roles: &service.MemberRoles{
+				Permission: {{printf "%q" .Members.Permission}}, View: {{printf "%q" .Members.View}}, Admin: {{printf "%q" .AdminRelation}},
+				Roles: map[string]command.MemberRole{
+{{- range .Members.Roles}}
+					{{printf "%q" .Name}}: {GivenBy: {{printf "%q" .GivenBy}}{{if .Givers}}, Givers: []string{{"{"}}{{range $i, $g := .Givers}}{{if $i}}, {{end}}{{printf "%q" $g}}{{end}}{{"}"}}{{end}}{{if .Label}}, Label: {{printf "%q" .Label}}{{end}}},
+{{- end}}
+				},
+				SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
+				Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+			},
+		},
+{{- else}}
+		Membership: &service.Membership{{"{"}}{{if .MembersFromSubject}}FromSubject: true{{end}}{{"}"}},
+{{- end}}
+{{- end}}
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
 		// The start refuses a database whose ledger holds another body of a migration of the release
@@ -342,6 +375,22 @@ func provisioning() *service.Provisioning {
 			p.Retire, p.RetireRoute = o.Permission, o.Route
 		case "list":
 			p.List = o.Permission
+{{- if .SelfService}}
+		case "open":
+			// A signed-in person opens the tenant that their own token names (ST-SUP-RC27-OC19).
+			p.Open, p.OpenRoute, p.OpenPerHour = o.Permission, o.Route, {{.SelfService.OpeningsPerHour}}
+{{- if .Membership}}
+			p.OpenPerPerson = {{.SelfService.TenantsPerPerson}}
+{{- end}}
+{{- end}}
+{{- if .Membership}}
+		case "admins":
+			// The change of the administrators of a tenant, which the Provision permission decides (ST-SUP-RC27-OC21).
+			p.AdminsRoute = o.Route
+		case "mine":
+			// The own tenants of the caller (ST-SUP-RC27-OC20).
+			p.MyTenantsRoute = o.Route
+{{- end}}
 		}
 	}
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
@@ -352,6 +401,14 @@ func provisioning() *service.Provisioning {
 {{- if .AdminRelation}}
 	// Provision gives each first administrator that its body names this relation in the new tenant (ST-SUP-RC27-OC13).
 	p.AdminRelation = {{printf "%q" .AdminRelation}}
+{{- end}}
+{{- if .OperatorRelation}}
+	// The migration job gives the operators that the deployment names this relation (ST-SUP-RP14-LC15).
+	p.OperatorRelation = {{printf "%q" .OperatorRelation}}
+{{- end}}
+{{- if .OpenerRelation}}
+	// The migration job gives the people who may open a tenant this relation (ST-SUP-RP14-LC15).
+	p.OpenerRelation, p.OpenersMayBeEveryone = {{printf "%q" .OpenerRelation}}, {{.EveryoneMayOpen}}
 {{- end}}
 	return p
 }
@@ -526,6 +583,26 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			if list := svc.TenantList(); list != nil {
 				rt.routes.Handle(o.Route, list)
 			}
+{{- if .SelfService}}
+		case "open":
+			// The opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+			if open := svc.OpenTenant(); open != nil {
+				rt.routes.Handle(o.Route, open)
+			}
+{{- end}}
+{{- if .Membership}}
+		case "admins":
+			// The change of the administrators of a tenant (ST-SUP-RC27-OC21).
+			rt.routes.Handle(o.Route, svc.TenantAdmins())
+		case "mine":
+			// The own tenants of the caller (ST-SUP-RC27-OC20).
+			rt.routes.Handle(o.Route, svc.MyTenants())
+{{- end}}
+{{- if .Members}}
+		case "members":
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
+{{- end}}
 		}
 	}
 {{- end}}
@@ -605,6 +682,10 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
+
+// SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
+// no public URL (ST-SUP-RP14-LC16).
+func (rt *Runtime) SignIn() http.Handler { return rt.svc.SignIn() }
 
 // Readiness answers the readiness of the worker and controller modes that the process runs, and names each worker
 // that stopped and each job that is not healthy (ST-SUP-RP09-LC05); before Run started the workers they are not
@@ -722,6 +803,19 @@ func Migrate(ctx context.Context) error {
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts({{if .API}}nil{{end}})
+{{- if or .OperatorRelation .OpenerRelation}}
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+{{- end}}
+{{- if .MembersFromSubject}}
+	// The issuer of the persons whom the job writes in the list of members (ST-SUP-RP04-LC12).
+	if settings.MembersIssuer, err = service.ReadMembersIssuer(declared); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+{{- end}}
 	return service.Migrate(ctx, settings, service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },

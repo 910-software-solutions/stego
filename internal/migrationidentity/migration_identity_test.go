@@ -660,10 +660,15 @@ func TestComputeMigrationIdentity(t *testing.T) {
 	t.Run("ST-DLV-DS03-T06 Each field of the Parts of the runtime library is classified as read or not read by the job", func(t *testing.T) {
 		read := map[string][]string{
 			"Parts": {"Release", "WorkerNames", "Workers", "OwnerRole", "WorkerRole", "OutboxRelayRole", "RelayRole",
-				"AuthzSchema", "PurgeRole", "Grants", "Schema"},
+				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Membership"},
 			"WorkerParts": {"AnchorPeriod", "RetentionMonths", "TenantSchema", "Consumers", "ConsumerTables", "ConsumerReadTables"},
 		}
 		notRead := map[string][]string{"Parts": partsNotRead, "WorkerParts": workerPartsNotRead}
+		for _, f := range append(slices.Clone(partsReadForGrants), partsReadForMembers...) {
+			if !slices.Contains(partsNotRead, f) {
+				t.Errorf("the field service.Parts.%s, which only a job that writes the grants or the members reads, is not in partsNotRead", f)
+			}
+		}
 		fields := runtimeStructFields(t, filepath.Join("..", "..", "registry", "runtime", "service"))
 		for _, typ := range []string{"Parts", "WorkerParts"} {
 			if len(fields[typ]) == 0 {
@@ -679,6 +684,51 @@ func TestComputeMigrationIdentity(t *testing.T) {
 					t.Errorf("the classified field service.%s.%s is not a field of the runtime library", typ, f)
 				}
 			}
+		}
+	})
+
+	t.Run("ST-DLV-DS03-T12 The service name, the subject type and the provisioning are inputs of a job that writes the operators and the openers", func(t *testing.T) {
+		const wiring = "out/internal/stegoruntime/runtime.go"
+		plain := changed(t, identityProject(), wiring, "Release: svcstorage.SchemaRelease,",
+			"Release: svcstorage.SchemaRelease, Provisioning: &service.Provisioning{ResourceType: \"service\", OperatorRelation: \"operator\", OpenersMayBeEveryone: true},")
+		granting := changed(t, plain, wiring, "	declaredParts := parts(nil)\n",
+			"	declaredParts := parts(nil)\n	if _, err := service.ReadProvisioningGrants(service.Auth{}, declaredParts); err != nil {\n		return err\n	}\n")
+		for name, edit := range map[string][2]string{
+			"the service name":          {"Service            = \"svc\"", "Service            = \"svc2\""},
+			"the subject type":          {"subjectType        = \"user\"", "subjectType        = \"person\""},
+			"the resource type":         {"ResourceType: \"service\"", "ResourceType: \"platform\""},
+			"the operator relation":     {"OperatorRelation: \"operator\"", "OperatorRelation: \"admin\""},
+			"whether everyone may open": {"OpenersMayBeEveryone: true", "OpenersMayBeEveryone: false"},
+		} {
+			if a, b := mustIdentity(t, granting), mustIdentity(t, changed(t, granting, wiring, edit[0], edit[1])); a.Digest == b.Digest {
+				t.Errorf("a change of %s left the identity %s of a job that writes the grants", name, a.Digest)
+			}
+			if a, b := mustIdentity(t, plain), mustIdentity(t, changed(t, plain, wiring, edit[0], edit[1])); a.Digest != b.Digest {
+				t.Errorf("a change of %s changed the identity of a job that writes no such grant", name)
+			}
+		}
+		// The declaration version stays out of the identity of each job.
+		if a, b := mustIdentity(t, granting), mustIdentity(t, changed(t, granting, wiring, "DeclarationVersion = \"3b", "DeclarationVersion = \"4b")); a.Digest != b.Digest {
+			t.Errorf("a change of the declaration version changed the identity of a job that writes the grants")
+		}
+	})
+
+	t.Run("ST-DLV-DS03-T13 The membership is an input of each job, and the subject type of a job that fills the list of members", func(t *testing.T) {
+		const wiring, subject = "out/internal/stegoruntime/runtime.go", "subjectType        = \"user\""
+		claim := identityProject()
+		member := changed(t, claim, wiring, "Release: svcstorage.SchemaRelease,", "Release: svcstorage.SchemaRelease, Membership: &service.Membership{},")
+		filling := changed(t, changed(t, member, wiring, "&service.Membership{}", "&service.Membership{FromSubject: true}"), wiring, "	declaredParts := parts(nil)\n",
+			"	declaredParts := parts(nil)\n	if _, err := service.ReadMembersIssuer(service.Auth{}); err != nil {\n		return err\n	}\n")
+		digests := map[string]string{}
+		for name, files := range map[string]map[string]string{"a claim": claim, "memberships": member, "a fill": filling, "a fill of another subject type": changed(t, filling, wiring, subject, "subjectType        = \"person\"")} {
+			digest := mustIdentity(t, files).Digest
+			if other, twice := digests[digest]; twice {
+				t.Errorf("the job of %s has the identity of the job of %s", name, other)
+			}
+			digests[digest] = name
+		}
+		if a, b := mustIdentity(t, member), mustIdentity(t, changed(t, member, wiring, subject, "subjectType        = \"person\"")); a.Digest != b.Digest {
+			t.Error("the subject type changed the identity of a job that writes no member")
 		}
 	})
 

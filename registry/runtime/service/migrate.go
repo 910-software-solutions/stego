@@ -59,8 +59,10 @@ const (
 	StepOwnerRole           = "owner_role"
 	StepJobLock             = "job_lock"
 	StepLedgerCheck         = "ledger_check"
+	StepPersonIssuer        = "person_issuer"
 	StepAuthorizationSchema = "authorization_schema"
 	StepTables              = "tables"
+	StepMembers             = "members"
 	StepTenantKeys          = "tenant_keys"
 	StepTenantKeysValidate  = "tenant_keys_validate"
 	StepOutboxQueue         = "outbox_queue"
@@ -77,6 +79,7 @@ const (
 	StepSchemaAgain         = "authorization_schema_again"
 	StepSchemaServed        = "authorization_schema_served"
 	StepSchemaReadBack      = "authorization_schema_read_back"
+	StepProvisioningGrants  = "provisioning_grants"
 	StepManifestBefore      = "manifest_before_backfill"
 	StepBackfill            = "backfill"
 	StepManifest            = "manifest"
@@ -240,6 +243,8 @@ func (e *StepError) faultOf() (class, object, remedy string) {
 	switch e.Step {
 	case StepOpen:
 		return MigrateDatabaseFault, "database", migrateDatabaseRemedy
+	case StepProvisioningGrants:
+		return MigrateSpiceDBFault, "spicedb", migrateSpiceDBRemedy
 	case StepAuthorizationSchema, StepSchemaAgain:
 		switch class := authz.StatusClass(e.Err); {
 		case class == "invalid_argument" || strings.HasPrefix(class, "invalid_argument.") ||
@@ -333,7 +338,8 @@ const (
 // Migrate runs the migration job of a service (tenant.MigrationJob) on one connection, with a time limit
 // (ST-SUP-RP14-LC03). It opens the database with the migration settings through pgconn.OpenOwner and the adapter's
 // connection configuration, and runs, as the owner role and in this order: the read-only ledger check, which
-// refuses a database whose tables this release did not make and writes nothing; WriteSchema, which SpiceDB refuses
+// refuses a database whose tables this release did not make and writes nothing; with a grant that the deployment names or a list of
+// members that the job fills, the check of the person issuer (StepPersonIssuer), which writes nothing; WriteSchema, which SpiceDB refuses
 // for a schema that removes what has relationships, so a refused schema leaves the database as it was; the ledger of
 // the adapter and then the tenant list of the tenant runtime (tenant.Migration) in TenantSchema; the foreign key of
 // each owned table to the tenant list that the joined schema manifest names (manifest.Table.TenantKey), added NOT
@@ -341,7 +347,7 @@ const (
 // with the lease table and the row of the controller lease (ControllerLease); the grants of
 // the runtime role; the audit partitions of this month and the next; the delete of the release reports older than
 // one day (lease.CleanReleases); WriteSchema again, so the release ends on
-// its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
+// its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the operators and the openers that the deployment names (StepProvisioningGrants); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
 // manifest check again (StepManifest). It stops at the first step that fails, with a StepError that names the step. After the owner role
 // it takes the job lock, which it holds until the backfill, so a second job of the database waits for it (StepJobLock); and
 // it runs the tenant list and each migration text under a lock timeout of 1 s, and again after a pause when a lock
@@ -460,6 +466,22 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
 		return err
 	}
+	tenants := m.TenantSchema
+	if tenants == "" {
+		tenants = "public"
+	}
+	// A job that gives grants to persons, or fills the list of members, and whose issuer changed by mistake, would move the grants of the operators to
+	// IDs that no pod accepts, and each new pod would then refuse to start. So the job stops here, before its first
+	// write (ST-SUP-RP14-LC18).
+	issuer := s.MembersIssuer
+	if s.Grants != nil && s.Grants.issuer.person != "" {
+		issuer = s.Grants.issuer
+	}
+	if issuer.person != "" {
+		if err := step(StepPersonIssuer, func() error { return issuer.check(ctx, conn, tenants) }); err != nil {
+			return err
+		}
+	}
 	spice, err := DialSpiceDB(s.SpiceDB)
 	if err != nil {
 		return failed(StepAuthorizationSchema, err)
@@ -477,10 +499,6 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
-	tenants := m.TenantSchema
-	if tenants == "" {
-		tenants = "public"
-	}
 	tenantList, err := tenant.Migration(tenants, m.RuntimeRole)
 	if err != nil {
 		return failed(StepSettings, err)
@@ -490,7 +508,35 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
-	tenantList += identityTable
+	// The table of the person issuer row and its function, which each start of the service calls (ST-SUP-RP14-LC17).
+	personIssuer, err := tenant.PersonIssuerMigration(tenants, m.RuntimeRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	tenantList += identityTable + personIssuer
+	// The list of members only for a service whose tenancy source is membership, so each other service gets the tables of
+	// before (ST-SUP-RP04-LC12).
+	var membership *Membership
+	if m.Parts != nil {
+		membership = m.Parts.Membership
+	}
+	if membership != nil {
+		members, err := tenant.MembersMigration(tenants, m.RuntimeRole, membership.FromSubject)
+		if err != nil {
+			return failed(StepSettings, err)
+		}
+		if membership.FromSubject && s.MembersIssuer.person == "" {
+			return failed(StepSettings, errors.New("the fill of the list of members needs the issuer of the persons (MigrationSettings.MembersIssuer)"))
+		}
+		tenantList += members
+		if membership.Roles != nil {
+			roles, err := tenant.MemberRolesMigration(tenants, m.RuntimeRole, membership.Roles.Admin)
+			if err != nil {
+				return failed(StepSettings, err)
+			}
+			tenantList += roles
+		}
+	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
 		return failed(StepSettings, err)
@@ -507,6 +553,11 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return textStep(ctx, conn, m.OwnerRole, StepTables, tenantList)
 	}); err != nil {
 		return err
+	}
+	if membership != nil && membership.FromSubject {
+		if err := step(StepMembers, func() error { return fillMembers(ctx, conn, tenants, m.Parts.SubjectType, s.MembersIssuer.person) }); err != nil {
+			return err
+		}
 	}
 	// After the tenant list, the foreign key of each owned table to it: added NOT VALID, which scans no row under its
 	// short strong lock, and then validated, which blocks no write (decision on ST-SUP-Q124 (a), orchestrator under
@@ -593,6 +644,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	// serves it (ST-SUP-RP10-LC59). The error names the step and holds no schema text.
 	if m.Schema != "" {
 		if err := step(StepSchemaReadBack, func() error { return readBack(ctx, spice, m.Schema) }); err != nil {
+			return err
+		}
+	}
+	// The operators and the openers that the deployment names, on the schema that SpiceDB serves now. With no list the
+	// job has no such step (ST-SUP-RP14-LC15).
+	if s.Grants != nil && len(s.Grants.lists) > 0 {
+		if err := step(StepProvisioningGrants, func() error { return s.Grants.apply(ctx, spice) }); err != nil {
 			return err
 		}
 	}

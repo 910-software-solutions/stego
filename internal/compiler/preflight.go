@@ -388,6 +388,10 @@ func pooledTenancy(service *types.ServiceDeclaration, componentNames []string) *
 			provisioning := *p
 			pooled.Provisioning = &provisioning
 		}
+		pooled.Membership = tenancy.FromMembership()
+		if pooled.Membership {
+			pooled.Members = tenancy.Members
+		}
 	}
 	return pooled
 }

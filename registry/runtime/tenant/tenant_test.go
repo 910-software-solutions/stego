@@ -377,8 +377,8 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(builders)
-		if strings.Join(builders, ",") != "FromContext,New,ScanRows" {
-			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, New and ScanRows", builders)
+		if strings.Join(builders, ",") != "FromContext,Invited,New,OfRequest,OpenTenant,ScanRows" {
+			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, Invited, New, OfRequest, OpenTenant and ScanRows", builders)
 		}
 		param := func(name string, i int) types.Type {
 			return scope.Lookup(name).Type().(*types.Signature).Params().At(i).Type()
@@ -401,10 +401,13 @@ func TestTenantIdentity(t *testing.T) {
 		if got := param("ScanRows", 0).String(); got != "*database/sql.Rows" {
 			t.Errorf("ScanRows takes %s, want the *sql.Rows of a statement", got)
 		}
-		// The sources are only an Identity, the row reader and a Decision; Identity and Decision are interfaces of
+		// The sources are only an Identity, the row reader, a Decision and a Membership (ST-SUP-RP04-LC01-T09); Identity and Decision are interfaces of
 		// the internal package seal, each with an unexported method.
 		if param("Requested", 2) != scope.Lookup("Decision").Type() {
 			t.Errorf("Requested takes %s, want one Decision", param("Requested", 2))
+		}
+		if param("Member", 0) != scope.Lookup("Membership").Type() {
+			t.Errorf("Member takes %s, want one Membership", param("Member", 0))
 		}
 		if param("Requested", 0) != scope.Lookup("RequestAction").Type() {
 			t.Errorf("Requested takes %s first, want the action it serves", param("Requested", 0))
@@ -434,8 +437,8 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(sources)
-		if strings.Join(sources, ",") != "Claim,Requested" {
-			t.Errorf("the exported functions that return a Source are %v, want Claim and Requested", sources)
+		if strings.Join(sources, ",") != "Claim,Member,Requested" {
+			t.Errorf("the exported functions that return a Source are %v, want Claim, Member and Requested", sources)
 		}
 		for _, name := range scope.Names() {
 			if typeName, ok := scope.Lookup(name).(*types.TypeName); ok && typeName.Exported() && !types.IsInterface(typeName.Type()) {
@@ -499,11 +502,35 @@ func TestTenantIdentity(t *testing.T) {
 			"Each": func() error {
 				return Each(ctx, db, []Tenant{zero}, func(context.Context, Querier, Tenant) error { return nil })
 			},
-			"Provision": func() error { return Provision(ctx, db, "public", zero, nil) },
-			"Commit":    func() error { return Commit(ctx, nil, zero) },
-			"ActiveIn":  func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
-			"HoldList":  func() error { return HoldList(ctx, db, zero) },
-			"Retire":    func() error { return Retire(ctx, db, "public", zero, nil) },
+			"Provision":    func() error { return Provision(ctx, db, "public", zero, nil) },
+			"ProvisionOwn": func() error { return ProvisionOwn(ctx, db, "public", zero, time.Second, nil) },
+			"OpenWait":     func() error { _, err := OpenWait(ctx, db, "public", zero, 1); return err },
+			"Commit":       func() error { return Commit(ctx, nil, zero) },
+			"ActiveIn":     func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
+			"HoldList":     func() error { return HoldList(ctx, db, zero) },
+			"ChangeAdmins": func() error { return ChangeAdmins(ctx, db, "public", zero, nil) },
+			"SetAdmins":    func() error { _, err := SetAdmins(ctx, db, "public", zero, []string{"user:a"}); return err },
+			"EndMembers":   func() error { return EndMembers(ctx, db, "public", zero) },
+			"OpenTenant": func() error {
+				_, err := OpenTenant(ctx, db, Opening{Schema: "public"}, zero, person{}, nil)
+				return err
+			},
+			"Retire":        func() error { return Retire(ctx, db, "public", zero, nil) },
+			"ChangeMembers": func() error { return ChangeMembers(ctx, db, "public", zero, time.Second, nil) },
+			"RolesOf":       func() error { _, err := RolesOf(ctx, db, "public", zero, "user:a"); return err },
+			"SetRoles":      func() error { return SetRoles(ctx, db, "public", zero, "user:a", []string{"editor"}) },
+			"MembersOf":     func() error { _, _, err := MembersOf(ctx, db, "public", zero, "", 1); return err },
+			"Invite": func() error {
+				_, err := Invite(ctx, db, "public", zero, NewInvitation{ID: "x", Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
+				return err
+			},
+			"OpenInvitations": func() error { _, err := OpenInvitations(ctx, db, "public", zero); return err },
+			"InvitationState": func() error { _, _, err := InvitationState(ctx, db, "public", zero, "x"); return err },
+			"Withdraw":        func() error { _, err := Withdraw(ctx, db, "public", zero, "x"); return err },
+			"Accept": func() error {
+				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, personOf("user:a"), []string{"editor"}, 1)
+				return err
+			},
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {
@@ -730,6 +757,8 @@ func TestTenantSources(t *testing.T) {
 			}
 			switch name {
 			case "ScanRows", "New", "FromContext":
+			// The tenant of a Source, and the ones of an opening row and of an invitation that the row reader read.
+			case "OfRequest", "OpenTenant", "Invited":
 			default:
 				t.Errorf("the exported function %s gives a Tenant", name)
 			}

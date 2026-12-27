@@ -57,6 +57,11 @@ config:
   logout_scope:
     type: string
     optional: true
+  # Whether an API of the proxy takes its tenant from a membership, so that the proxy forwards the header Stego-Tenant
+  # of the browser (ST-SUP-RC02-OC07, ST-DECL-INV120).
+  tenant_header:
+    type: bool
+    optional: true
   roles_claim:
     type: string
     optional: true

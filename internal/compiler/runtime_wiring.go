@@ -18,6 +18,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
+	"github.com/910-software-solutions/stego/internal/generator/oidcauth"
 	"github.com/910-software-solutions/stego/internal/generator/spicedbauthz"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
@@ -101,7 +102,12 @@ type runtimeWiringData struct {
 	Tickers, Consumers bool
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
-	Inbox                                                                           string
+	Inbox string
+	// Membership is true when the tenant of a request comes from the list of members (ST-DECL-INV120): the wiring then
+	// states no tenant claim, and MembersFromSubject tells the migration job to fill the list.
+	Membership, MembersFromSubject bool
+	// Members are the declared roles of the members and the limits of the invitations, or nil (ST-DECL-EN29).
+	Members                                                                         *wiredMembers
 	Service, DeclarationVersion, SubjectType, TenantClaim, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -111,6 +117,12 @@ type runtimeWiringData struct {
 	// KeyID is the key ID that jwt-auth states for the key of its public_key_file (key_id), or empty
 	// (ST-SUP-RP13-LC19).
 	KeyID string
+	// KnownAs is the stated issuer that the persons keep in their IDs, and KnownAsFor the present issuer that it is
+	// stated for (ST-SUP-RP13-LC25); empty, the wiring states none.
+	KnownAs, KnownAsFor string
+	// FormerIssuer, FormerAudience and FormerUntil are the stated former issuer, its audience and its end time
+	// (ST-SUP-RP13-LC26); empty, the wiring states none.
+	FormerIssuer, FormerAudience, FormerUntil string
 	// Discovery, CAFile, SubjectClaim and Algorithms are the settings of an auth provider that the verifier serves
 	// through the discovery document of its issuer, such as oidc-auth (ST-SUP-RC37). Algorithms is also the setting
 	// algorithms of jwt-auth when it is not RS256 alone; empty, the wiring states none (ST-SUP-RC11-OC34).
@@ -133,6 +145,14 @@ type runtimeWiringData struct {
 	// AdminRelation is the declared relation that Provision gives each first administrator of a new tenant, or ""
 	// (ST-SUP-RC27-OC13).
 	AdminRelation string
+	// SelfService is the declared self-service of the tenant provisioning, or nil: the service then serves the opening
+	// of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+	SelfService *types.SelfService
+	// OperatorRelation and OpenerRelation are the declared relations that the migration job gives the operators and the
+	// people who may open a tenant, that the deployment names, or "" (ST-SUP-RP14-LC15); EveryoneMayOpen is true when
+	// the schema admits the wildcard of the persons on OpenerRelation.
+	OperatorRelation, OpenerRelation string
+	EveryoneMayOpen                  bool
 	// Modes are the modes that the declaration states, in the order api, worker, controller; all three when it
 	// states none (ST-GEN-INV26, ST-DECL-EN01).
 	Modes []string
@@ -184,8 +204,8 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	if svc.Authorization == nil || svc.Authorization.SubjectFromIdentity == "" {
 		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs authorization with subject_from_identity, which maps a verified identity to its subject")
 	}
-	if svc.Tenancy == nil || svc.Tenancy.Claim == "" {
-		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs tenancy with a claim, which names the caller's tenant in the bearer token")
+	if svc.Tenancy == nil || svc.Tenancy.Claim == "" && !svc.Tenancy.FromMembership() {
+		return nil, ComponentWiring{}, fmt.Errorf("the runtime data path needs tenancy with a claim, which names the caller's tenant in the bearer token, or with the source membership")
 	}
 	pkg := func(component string, sub ...string) string {
 		c := in.Components[component]
@@ -257,7 +277,24 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	data.Grants = runtimeGrants(in.Wirings)
 	data.Provisioning = svc.Tenancy.Provisioning != nil
+	data.Membership = svc.Tenancy.FromMembership()
+	data.MembersFromSubject = data.Membership && svc.Tenancy.MembersFrom == types.MembersFromSubject
 	data.AdminRelation = tenancy.AdminRelation(svc.Tenancy.Provisioning)
+	data.SelfService = tenancy.SelfService(svc.Tenancy.Provisioning)
+	if data.OperatorRelation, data.OpenerRelation = tenancy.GrantRelations(svc.Tenancy.Provisioning); data.OpenerRelation != "" {
+		everyone, err := spicedbauthz.EveryoneMayOpen(in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.EveryoneMayOpen = everyone
+	}
+	if data.Membership && svc.Tenancy.Members != nil {
+		members, err := wireMembers(svc, in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.Members = members
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	source, err := renderRuntimeWiring(data)
@@ -282,7 +319,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// Run starts the workers of the selected modes and stops them when the process stops (ST-SUP-RP14-LC04).
 		BackgroundTasks: []int{0},
 		// The readiness of the modes, outside the request wrappers (ST-SUP-RP09-LC05).
-		DiscoveryRoutes:       []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`},
+		// The public document that names the sign-in provider: its path holds the path of the public URL of the
+		// deployment, so the runtime answers each path under the name, and 404 at all but one (ST-SUP-RP14-LC16).
+		DiscoveryRoutes: []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource", service.SignIn())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource/", service.SignIn())`},
 		MiddlewareConstructor: new(int),
 		// The tenant check reads the pattern that the main router, mux, matches (ST-SUP-RC27-OC11).
 		MiddlewareWrapExpr: "%s.Middleware(mux, %s)",
@@ -328,6 +369,18 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		if listed {
 			tenantRoutes = append(tenantRoutes, tenancy.ListRoute(svc.BasePath))
+		}
+		// The opening of a tenant by its own person, only when the declaration gives self-service (ST-SUP-RC27-OC19).
+		if data.SelfService != nil {
+			tenantRoutes = append(tenantRoutes, tenancy.OpenRoute(svc.BasePath))
+		}
+		// The caller's own tenants and the change of the administrators (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+		if data.Membership {
+			tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+				tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
+			}
 		}
 		for _, route := range tenantRoutes {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
@@ -583,7 +636,7 @@ func settingFault(component, key, format string, args ...any) error {
 
 // declaredAuthentication gives the verifier of the runtime data path the settings that the declaration states for
 // its auth provider, which win over the settings of the deployment: issuer, audience, header, public_key_file,
-// key_id, roles_claim and algorithms of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
+// key_id, roles_claim, algorithms, known_as and known_as_for of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
 // gen.RuntimeAuthProvider, whose key set the verifier finds through the discovery document of the issuer
 // (ST-SUP-RC37, ST-SUP-RC21-OC15). On the runtime data path the verifier of the runtime library authenticates each
 // request and binds the identity that the command and query runtimes read (ST-SUP-RP13), so the compiler does not
@@ -603,6 +656,8 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			data.Issuer, data.Audience, data.Header, data.RoleClaim = auth.Issuer, auth.Audience, auth.Header, auth.RoleClaim
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms
 			data.AcceptIDToken = auth.AcceptIDToken
+			data.KnownAs, data.KnownAsFor = auth.KnownAs, auth.KnownAsFor
+			data.FormerIssuer, data.FormerAudience, data.FormerUntil = auth.FormerIssuer, auth.FormerAudience, auth.FormerUntil
 			continue
 		}
 		if name != jwtAuthComponent {
@@ -621,12 +676,16 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			return s, nil
 		}
 		for key, target := range map[string]*string{"issuer": &data.Issuer, "audience": &data.Audience, "header": &data.Header,
-			"public_key_file": &data.KeyFile, "roles_claim": &data.RoleClaim, "key_id": &data.KeyID} {
+			"public_key_file": &data.KeyFile, "roles_claim": &data.RoleClaim, "key_id": &data.KeyID,
+			"known_as": &data.KnownAs, "known_as_for": &data.KnownAsFor} {
 			value, err := text(key)
 			if err != nil {
 				return err
 			}
 			*target = value
+		}
+		if err := oidcauth.CheckKnownAs(name, data.Issuer, data.KnownAs, data.KnownAsFor); err != nil {
+			return err
 		}
 		// The key ID names the one key of the public key file; a key document names its keys itself
 		// (ST-SUP-RP13-LC19).

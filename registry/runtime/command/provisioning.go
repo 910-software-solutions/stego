@@ -63,7 +63,7 @@ const MaxTenantBody = 4096
 // TenantSpec is what varies with the declared tenant provisioning of a service (ST-DECL-EN27), which the service
 // runtime gives ServeTenant for each of the two commands (ST-SUP-RC27-OC09).
 type TenantSpec struct {
-	// Action is tenant.ProvisionAction or tenant.RetireAction.
+	// Action is tenant.ProvisionAction or tenant.RetireAction, or, with Members, tenant.AdminsAction.
 	Action tenant.RequestAction
 	// ResourceType is the type of the service-level resource, whose ID is the service name, and Permission the
 	// declared permission of Action on it.
@@ -98,10 +98,17 @@ type TenantSpec struct {
 	// new tenant that its body names, on the tenant-qualified service-level resource of that tenant only, or "" when
 	// the provisioning declares none (ST-SUP-RC27-OC13, ST-DECL-EN27).
 	AdminRelation string
-	// TrustedIssuers are the issuers whose tokens the verifier of the service accepts. A Provision refuses an admin
-	// whose issuer is not one of them, so no grant waits for a person whom no trusted issuer can name
-	// (ST-SUP-RC27-OC13, security review of PR #414, L1). With an admin relation, it holds at least one issuer.
+	// TrustedIssuers are the issuers whose tokens the verifier of the service accepts, and its known-as issuer. A
+	// Provision refuses an admin whose issuer is not one of them, so no grant waits for a person whom no trusted issuer
+	// can name (ST-SUP-RC27-OC13, security review of PR #414, L1). With an admin relation, it holds at least one issuer.
 	TrustedIssuers []string
+	// Accepts tells whether the verifier accepts the tokens of an issuer now, such as a former issuer before its end
+	// time (ST-SUP-RP13-LC26); a Provision takes an admin of it as of one of TrustedIssuers. Nil: no other issuer.
+	Accepts func(issuer string) bool
+	// PersonIssuer is the person issuer of the persons of each of these issuers (authn.PersonIssuer), which the tuple
+	// of an admin holds in place of the issuer that names them, so the grant reaches the person that the verifier maps
+	// from their token (ST-SUP-RP13-LC25). Empty: the issuer that names the admin.
+	PersonIssuer string
 	// TenantTypes are the resource types whose resource IDs are tenant-qualified (ST-SUP-RP06-LC22): each definition
 	// of the schema but the subject type, service_account and ResourceType. A Retire stages, for each, the delete of
 	// every relationship of the retired tenant, so no tuple of its rows stays in SpiceDB (ST-SUP-RC27-OC15).
@@ -112,6 +119,24 @@ type TenantSpec struct {
 	// the schema decides who reads a row that relates only to the tenant resource (ST-SUP-RC27-OC18,
 	// ST-SUP-RP10-LC52).
 	ServiceRelation bool
+	// Members, when it is not nil, is the list of members of a service whose tenancy source is membership. The caller of
+	// the provisioning then has no tenant: the decision is made with none (ST-SUP-RP06-LC17), and each refused or failed
+	// call writes the counted log line, which names the principal, in place of an audit row (ST-SUP-RC27-OC10). A
+	// Provision makes the first administrators the members of the new tenant, and a Retire deletes the members.
+	Members *tenant.Members
+	// Roles are the declared roles of the members beside the admin relation. A Retire deletes the tuples of each on the
+	// service-level resource of the tenant (ST-DECL-EN29).
+	Roles []string
+	// Holders reads who holds the admin relation on the service-level resource of a tenant. The change of the
+	// administrators needs it (ST-SUP-RC27-OC21).
+	Holders AdminReader
+	// opening is true for the opening of the caller's own tenant (ServeOpenTenant), whose audit action is
+	// OpenTenantCommand and whose first lock has a time limit.
+	opening bool
+	// perPerson and perHour are the limits of an opening with Members.
+	perPerson, perHour int
+	// holding is who holds the admin relation of the tenant before a change of its administrators.
+	holding adminHolders
 }
 
 // TenantServiceRelation is the relation of the type tenant that relates the tenant resource to the service-level
@@ -126,7 +151,8 @@ const (
 )
 
 // Admin is one first administrator of a new tenant that the body of a Provision names: the subject (sub) claim of
-// the person, and the issuer of the person's tokens, which defaults to the issuer of the verified caller.
+// the person, and the issuer of the person's tokens or the known-as issuer, which defaults to the issuer of the
+// verified caller.
 type Admin struct {
 	Subject string `json:"subject"`
 	Issuer  string `json:"issuer,omitempty"`
@@ -137,10 +163,12 @@ var errAdmins = errors.New("command: the admins of the provision request are not
 
 // adminSubjects checks the admins of a Provision body against the spec and gives the subject of each, in order: a
 // spec with an admin relation needs 1 to MaxAdmins persons, each once, with a subject and an issuer (the caller's
-// issuer when it is left out) that are not empty, are at most 1024 bytes and hold no control character; a spec with
+// issuer when it is left out) that are not empty, are at most 1024 bytes and hold no control character; so does a
+// change of the administrators. The subject holds the person issuer, so one person that two issuers of the spec name is
+// the same person twice; a spec with
 // no admin relation, and a Retire, take no admins (ST-SUP-RC27-OC13).
 func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer string) ([]authz.Subject, error) {
-	if s.Action != tenant.ProvisionAction || s.AdminRelation == "" {
+	if (s.Action != tenant.ProvisionAction && s.Action != tenant.AdminsAction) || s.AdminRelation == "" {
 		if given {
 			return nil, errAdmins
 		}
@@ -156,8 +184,12 @@ func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer strin
 		if issuer == "" {
 			issuer = callerIssuer
 		}
-		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
+		if !adminPart(admin.Subject) || !adminPart(issuer) ||
+			!slices.Contains(s.TrustedIssuers, issuer) && (s.Accepts == nil || !s.Accepts(issuer)) {
 			return nil, errAdmins
+		}
+		if s.PersonIssuer != "" {
+			issuer = s.PersonIssuer
 		}
 		subject, err := authz.PersonSubject(s.SubjectType, issuer, admin.Subject)
 		if err != nil || seen[subject] {
@@ -224,7 +256,7 @@ func relateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.Tx,
 // unrelateAdmins stages, for a Retire of t with a declared admin relation, the delete of every tuple of the admin
 // relation on the tenant-qualified service-level resource of t, whatever its subject, through an authorization handle
 // bound to the caller in the transaction tx of the Retire, so a retired tenant keeps no administrator (security
-// review of PR #414, L4).
+// review of PR #414, L4). In a service with roles it does the same for the relation of each role.
 func unrelateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.Tx, req Request, t tenant.Tenant) error {
 	if spec.Action != tenant.RetireAction || spec.AdminRelation == "" {
 		return nil
@@ -233,12 +265,18 @@ func unrelateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.T
 	if err != nil {
 		return err
 	}
-	handle, err := rt.cfg.Authz.Bind(tx, t, req.Principal, []authz.Relation{{ResourceType: spec.ResourceType, Name: spec.AdminRelation}})
+	relations := []authz.Relation{{ResourceType: spec.ResourceType, Name: spec.AdminRelation}}
+	for _, role := range spec.Roles {
+		relations = append(relations, authz.Relation{ResourceType: spec.ResourceType, Name: role})
+	}
+	handle, err := rt.cfg.Authz.Bind(tx, t, req.Principal, relations)
 	if err != nil {
 		return fmt.Errorf("command: the authorization handle of the admin tuples was not bound: %w", err)
 	}
-	if _, err := handle.UnrelateAll(ctx, resource, spec.AdminRelation); err != nil {
-		return fmt.Errorf("command: the delete of the admin relation %s#%s of the retired tenant was not staged: %w", spec.ResourceType, spec.AdminRelation, err)
+	for _, relation := range relations {
+		if _, err := handle.UnrelateAll(ctx, resource, relation.Name); err != nil {
+			return fmt.Errorf("command: the delete of the relation %s of the retired tenant was not staged: %w", relation, err)
+		}
 	}
 	return nil
 }
@@ -412,8 +450,13 @@ func (s TenantSpec) undeclaredRelations(ctx context.Context) ([]string, error) {
 }
 
 func (s TenantSpec) command() string {
-	if s.Action == tenant.RetireAction {
+	switch {
+	case s.opening:
+		return OpenTenantCommand
+	case s.Action == tenant.RetireAction:
 		return RetireCommand
+	case s.Action == tenant.AdminsAction:
+		return SetAdminsCommand
 	}
 	return ProvisionCommand
 }
@@ -422,13 +465,20 @@ func (s TenantSpec) check(rt *Runtime) error {
 	switch {
 	case rt == nil || rt.cfg.DB == nil:
 		return errors.New("command: the tenant provisioning needs the command runtime")
-	case s.Action != tenant.ProvisionAction && s.Action != tenant.RetireAction:
-		return errors.New("command: the tenant provisioning serves provision and retire only")
+	case s.Action != tenant.ProvisionAction && s.Action != tenant.RetireAction && s.Action != tenant.AdminsAction:
+		return errors.New("command: the tenant provisioning serves provision, retire and the change of the administrators only")
+	case s.Action == tenant.AdminsAction && (s.Members == nil || s.Holders == nil):
+		return errors.New("command: the change of the administrators of a tenant needs the list of members and the reader of the admin relation")
+	case s.Members != nil && s.AdminRelation == "":
+		return errors.New("command: the tenant provisioning of a service whose tenancy source is membership needs the admin relation, or the first person of a tenant would hold no grant in it")
 	case s.ResourceType == "" || s.Permission == "" || s.Schema == "" || s.SubjectType == "":
 		return errors.New("command: the tenant provisioning needs the resource type, the permission, the schema of the tenant list and the subject type")
 	}
 	if s.AdminRelation != "" && len(s.TrustedIssuers) == 0 {
 		return errors.New("command: the admin relation of the tenant provisioning needs the trusted issuers of the verifier")
+	}
+	if s.PersonIssuer != "" && !slices.Contains(s.TrustedIssuers, s.PersonIssuer) {
+		return errors.New("command: the person issuer of the tenant provisioning is not one of its trusted issuers")
 	}
 	if s.AdminRelation != "" {
 		// The relation tenant and each worker relation are the runtime's own (ST-DECL-INV95).
@@ -471,12 +521,16 @@ var errAnswered = errors.New("command: the idempotency key of the request answer
 // tenantOutcome maps an error of a Provision or Retire to its answer: a deny is 404 denied, as every operation
 // answers a deny (ST-SUP-RC29-OC02); a change that the tenant list refuses is 409 with its code; a permission that
 // the provider could not decide now is 503 undecided with Retry-After, as for each other command (ST-SUP-Q140;
-// security review of PR #453, INFO); a database that cannot serve now (ErrUnavailable), such as a server in
+// security review of PR #453, INFO); an opening of a tenant over the limit of the hour is 503 tenant.open_busy with
+// Retry-After (ST-SUP-RC27-OC19); a database that cannot serve now (ErrUnavailable), such as a server in
 // recovery, is 503 unavailable with Retry-After, as OutcomeOf answers it (walkthrough 24, D-k); any other error is
 // 500 internal. Each is audited as denied or failed (ST-SUP-RC27-OC10).
 func tenantOutcome(err error) Outcome {
 	var state *errTenantState
+	var busy *errOpenBusy
 	switch {
+	case errors.As(err, &busy):
+		return Outcome{Status: http.StatusServiceUnavailable, Code: ErrorCodeOpenBusy, Audit: audit.OutcomeFailed}
 	case errors.Is(err, ErrDenied):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeDenied, Audit: audit.OutcomeDenied}
 	case errors.As(err, &state):
@@ -516,7 +570,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 			return
 		}
-		b, err := BindIdentity(r.Context(), spec.SubjectType)
+		b, err := spec.bind(r.Context())
 		if err != nil {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
@@ -536,7 +590,9 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
-		if err := tenant.ValidID(id); err != nil {
+		// In a service whose tenancy source is membership a request names its tenant in a header, so nobody could select a
+		// tenant with another ID (ST-SUP-RC27-OC13).
+		if err := tenant.ValidID(id); err != nil || (spec.Members != nil && spec.Action == tenant.ProvisionAction && !tenant.Selectable(id)) {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid, TenantIDField)
 			return
 		}
@@ -562,40 +618,53 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid, AdminsField)
 			return
 		}
-		if err != nil {
-			o := tenantOutcome(err)
-			if spec.callerListed(r.Context(), b.Tenant) {
-				_ = rt.RecordFailure(r.Context(), req, spec.command(), TenantResourceType, o)
-			} else {
-				rt.unlistedOutcome(r.Context(), spec.command(), o)
-			}
-			rt.writeProblem(w, o.Status, "", o.AnswerCode())
-			return
-		}
-		if result.Problem != "" {
-			rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
-			return
-		}
-		for name, values := range result.Response.Header {
-			w.Header()[name] = values
-		}
-		// With Prefer: wait=N, a Provision waits for the revocation of its grants after the commit, so the client
-		// knows when the first command of an administrator is decided at a floor that holds the grant
-		// (ST-SUP-RP10-LC41; walkthrough 10, B6). A replay does not wait.
-		if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(b.Principal) {
-			defer rt.endProvisionWait(b.Principal)
-			status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, b.Principal, made.revocation.ID(), wait)
-			if err == nil {
-				w.Header().Set(authz.RevocationHeader, string(status.State))
-			}
-			if allowed > 0 {
-				w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(int(allowed/time.Second)))
-			}
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(result.Response.Body)))
-		w.WriteHeader(result.Response.Status)
-		_, _ = w.Write(result.Response.Body)
+		rt.answerTenant(w, r, spec, b, req, result, made, err)
 	}), nil
+}
+
+// answerTenant sends the answer of a change of the tenant list: the stored or new answer of result, or the outcome of
+// err, which it writes as one outcome row in the caller's own tenant b.Tenant when that is an active tenant of the
+// list, and else as a counted log line (ST-SUP-RC27-OC10).
+func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec TenantSpec, b Bound, req Request, result Result, made tenantRevocation, err error) {
+	if err != nil {
+		o := tenantOutcome(err)
+		if spec.callerListed(r.Context(), b.Tenant) {
+			_ = rt.RecordFailure(r.Context(), req, spec.command(), TenantResourceType, o)
+		} else {
+			rt.unlistedOutcome(r.Context(), spec.command(), o, spec.logged(b.Principal))
+		}
+		rt.writeProblem(w, o.Status, "", o.AnswerCode())
+		return
+	}
+	rt.answerChange(w, r, b.Principal, result, made)
+}
+
+// answerChange sends the answer of a committed change of the tenant list or of the members of a tenant by p, or the
+// stored one of an earlier call.
+func (rt *Runtime) answerChange(w http.ResponseWriter, r *http.Request, p authz.Principal, result Result, made tenantRevocation) {
+	if result.Problem != "" {
+		rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
+		return
+	}
+	for name, values := range result.Response.Header {
+		w.Header()[name] = values
+	}
+	// With Prefer: wait=N, a Provision waits for the revocation of its grants after the commit, so the client
+	// knows when the first command of an administrator is decided at a floor that holds the grant
+	// (ST-SUP-RP10-LC41; walkthrough 10, B6). A replay does not wait.
+	if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(p) {
+		defer rt.endProvisionWait(p)
+		status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, p, made.revocation.ID(), wait)
+		if err == nil {
+			w.Header().Set(authz.RevocationHeader, string(status.State))
+		}
+		if allowed > 0 {
+			w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(int(allowed/time.Second)))
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(result.Response.Body)))
+	w.WriteHeader(result.Response.Status)
+	_, _ = w.Write(result.Response.Body)
 }
 
 // MaxProvisionWaits is the most Provision waits of one principal at one time, over all the tenants that it provisions:
@@ -631,6 +700,9 @@ func (rt *Runtime) endProvisionWait(p authz.Principal) {
 // t: always when the spec has no Active, else only when Active holds t as an active tenant of the list. A failed
 // read of the list is not active, so no row is written.
 func (s TenantSpec) callerListed(ctx context.Context, t tenant.Tenant) bool {
+	if s.Members != nil {
+		return false // The caller has no tenant whose chain could hold the row.
+	}
 	if s.Active == nil {
 		return true
 	}
@@ -640,8 +712,10 @@ func (s TenantSpec) callerListed(ctx context.Context, t tenant.Tenant) bool {
 
 // unlistedOutcome counts and logs a denied or failed Provision or Retire of a caller whose tenant is not an active
 // tenant of the list, which writes no audit row (ST-SUP-RC27-OC10). The log line holds the command, the outcome and
-// the fixed code only, and no tenant ID, principal or tenant that the request names.
-func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcome) {
+// the fixed code only, and no tenant ID, principal or tenant that the request names. In a service whose tenancy source is
+// membership the caller has no tenant, so caller is not zero, and the line then names it by its opaque subject: it is the
+// only trace of who made the call.
+func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcome, caller authz.Principal) {
 	otel.SetErrorCode(ctx, o.AnswerCode())
 	rt.unlistedOutcomes.Add(1)
 	if rt.logger == nil {
@@ -651,11 +725,21 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 	record.SetSeverity(otellog.SeverityWarn)
 	record.SetEventName("command.tenant_outcome.unlisted")
 	record.SetBody(attribute.StringValue("a provisioning call of a caller whose tenant is not active wrote no audit row"))
+	if command == AcceptCommand {
+		record.SetBody(attribute.StringValue("a refused acceptance of an invitation wrote no audit row, because it names no tenant"))
+	}
 	record.AddAttributes(
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
 		attribute.String("stego.error_code", o.Code),
 	)
+	if !caller.IsZero() {
+		if o.Audit == audit.OutcomeOK {
+			record.SetSeverity(otellog.SeverityInfo)
+		}
+		record.SetBody(attribute.StringValue("a provisioning call wrote no audit row, because its caller has no tenant"))
+		record.AddAttributes(attribute.String("stego.principal", caller.Subject().String()))
+	}
 	rt.logger.Emit(ctx, record)
 }
 
@@ -744,6 +828,22 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 	if err != nil {
 		return Result{}, made, internalf("the decided tenant was not built")
 	}
+	if spec.Action == tenant.AdminsAction {
+		// Who holds the relation is read before the transaction, so no call to SpiceDB holds it open; setAdmins tells why
+		// that read and the list of members together name each holder.
+		if spec.holding, err = holdersOf(ctx, rt, spec, target); err != nil {
+			return Result{}, made, err
+		}
+	}
+	return changeTenant(ctx, rt, spec, req, target, admins)
+}
+
+// changeTenant changes the tenant list for target, whose decision the caller has made, with every hook of the
+// provisioning in the one transaction of the change: the idempotency wrapper, the audit row, and the tuples of the
+// administrators admins, the workers and the service relation. The caller builds target from the decision
+// (tenant.Requested), or from the verified claim of the person who opens it (tenant.Claim).
+func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, target tenant.Tenant, admins []authz.Subject) (Result, tenantRevocation, error) {
+	var made tenantRevocation
 	// A runtime with a key ring keys the fingerprint and seals the answer, as for each other command (ST-SUP-RP16-LC05,
 	// ST-SUP-RP07-LC13; security review of PR #443, I5): the Wrap and the Replay of the change take the same request.
 	keyRequest := rt.keyed(idempotency.Request{Tenant: target.ID(), Principal: req.Principal.Subject().String(), Key: req.Key,
@@ -761,6 +861,8 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 		rt.undeclaredReadFailed(ctx)
 	}
 	var result Result
+	// changed are the persons whose memberships the change wrote.
+	changed := personsOf(admins)
 	// hooked is true once the hook ended with no error: an error of the change after it is one of the COMMIT, whose
 	// outcome may not be known.
 	hooked := false
@@ -785,6 +887,13 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 			}
 		}
 		wrapped, err := idempotency.Wrap(ctx, hookTx{q: q}, keyRequest, func(ctx context.Context) (idempotency.Response, error) {
+			// The rows of the members come before the chain lock of the audit row, the last lock of the transaction
+			// (ST-SUP-RP10-LC06): the lock of a person comes after that of the tenant and before each other.
+			removed, err := writeMembers(ctx, spec, q, t, admins)
+			if err != nil {
+				return idempotency.Response{}, err
+			}
+			changed = append(changed, removed...)
 			event, err := tenantEvent(ctx, rt, spec, req, t, len(admins))
 			if err != nil {
 				return idempotency.Response{}, err
@@ -795,6 +904,11 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 			// The grants of the first administrators commit with the new tenant, or not at all; a replay of the key
 			// stages none again (ST-SUP-RC27-OC13).
 			if err := relateAdmins(ctx, rt, spec, tx, req, t, admins); err != nil {
+				return idempotency.Response{}, err
+			}
+			// A change of the administrators deletes the tuple of each other holder, after the touches, so a person who
+			// stays never loses the grant (ST-SUP-RC27-OC21).
+			if err := unrelateOthers(ctx, rt, spec, tx, req, t, admins, removed); err != nil {
 				return idempotency.Response{}, err
 			}
 			// A Retire deletes the admin tuples of the tenant with its worker tuples (security review of PR #414, L4).
@@ -839,7 +953,7 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 			if err != nil {
 				return idempotency.Response{}, err
 			}
-			if ok && spec.Action == tenant.ProvisionAction {
+			if ok && spec.Action != tenant.RetireAction {
 				response.Header.Set(authz.RevocationHeader, string(authz.RevocationPending))
 				made = tenantRevocation{tenant: t, revocation: revocation, made: true}
 			}
@@ -856,19 +970,56 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 		return nil
 	}
 	change := tenant.Provision
-	unchanged, code := tenant.ErrProvisioned, ErrorCodeProvisioned
-	if spec.Action == tenant.RetireAction {
-		change, unchanged, code = tenant.Retire, tenant.ErrNotProvisioned, ErrorCodeNotProvisioned
+	if spec.opening {
+		change = func(ctx context.Context, db *sql.DB, schema string, t tenant.Tenant, hooks []tenant.Hook) error {
+			return tenant.ProvisionOwn(ctx, db, schema, t, DefaultLockTimeout, hooks)
+		}
 	}
+	if spec.opening && spec.Members != nil {
+		change = func(ctx context.Context, db *sql.DB, schema string, t tenant.Tenant, hooks []tenant.Hook) error {
+			opened, err := tenant.OpenTenant(ctx, db, spec.openingOf(req), t, req.Principal, hooks)
+			if err != nil || opened == t {
+				return err
+			}
+			// The key of the request opened a tenant before: the answer names that one again, also when the stored answer
+			// is gone.
+			if result.Response, err = tenantResponse(tenant.ProvisionAction, opened.ID()); err != nil {
+				return err
+			}
+			result.Replayed = true
+			return errAnswered
+		}
+	}
+	unchanged, code := tenant.ErrProvisioned, ErrorCodeProvisioned
+	switch spec.Action {
+	case tenant.RetireAction:
+		change, unchanged, code = tenant.Retire, tenant.ErrNotProvisioned, ErrorCodeNotProvisioned
+	case tenant.AdminsAction:
+		change, unchanged, code = tenant.ChangeAdmins, tenant.ErrNotProvisioned, ErrorCodeNotProvisioned
+	}
+	var busy *tenant.OpenBusy
 	err = change(ctx, rt.cfg.DB, spec.Schema, target, []tenant.Hook{hook})
 	switch {
 	case err == nil:
 		if spec.Changed != nil {
 			spec.Changed(target.ID())
 		}
+		if spec.Members != nil {
+			spec.Members.ForgetTenant(target.ID())
+			spec.Members.Forget(changed...)
+		}
 		return result, made, nil
 	case errors.Is(err, errAnswered):
 		return result, tenantRevocation{}, nil
+	case errors.As(err, &busy):
+		logOpenBusy(ctx, rt.cfg.Service, spec.perHour, busy.Wait)
+		return Result{}, made, &errOpenBusy{wait: busy.Wait}
+	case errors.Is(err, tenant.ErrTenantLimit):
+		return Result{}, made, &errTenantState{code: ErrorCodeTenantLimit}
+	case errors.Is(err, tenant.ErrMemberLimit):
+		return Result{}, made, &errTenantState{code: ErrorCodeMemberLimit}
+	case spec.opening && spec.Members != nil && errors.Is(err, tenant.ErrRetired):
+		return Result{}, made, &errTenantState{code: ErrorCodeRetired}
 	case errors.Is(err, unchanged):
 		// The list holds the change already: a request that is sent again gets the stored answer of its first call.
 		if errors.Is(err, tenant.ErrRetired) {
@@ -885,11 +1036,21 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
+	case (spec.opening || spec.Members != nil) && !hooked && sqlState(err) == "55P03":
+		// Another call holds the lock of the tenant, of the person or of the openings: nothing committed, and a retry
+		// gets the answer of the tenant list.
+		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")
 	case !hooked && unavailableDB(err):
 		// A database that cannot serve now, such as a server in recovery (SQLSTATE 57P03) or a lost connection, before
 		// the COMMIT: nothing committed, so the answer is 503 unavailable with Retry-After, and a retry under the same
 		// key may pass (walkthrough 24, D-k). An error of the COMMIT itself stays 500, as its outcome may not be known.
 		return Result{}, made, unavailablef("the tenant list was not changed")
+	}
+	if hooked && spec.Members != nil {
+		// The connection broke at the COMMIT, so the change can hold: a person who is taken out must not stay admitted from
+		// the cache of this replica.
+		spec.Members.ForgetTenant(target.ID())
+		spec.Members.Forget(changed...)
 	}
 	return Result{}, made, internalf("the tenant list was not changed")
 }
@@ -906,6 +1067,9 @@ func unavailableDB(err error) bool {
 // no relation, and gives the decision that tenant.Requested takes, or ErrDenied (ST-SUP-RC27-OC09,
 // ST-SUP-RP06-LC17). A grant on a resource of one tenant, such as service:<tenant>/<service name>, decides nothing.
 func decideTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request) (tenant.Decision, error) {
+	if spec.Members != nil {
+		return decideWithNoTenant(ctx, rt, spec, req)
+	}
 	tx, err := tenant.Begin(ctx, rt.cfg.DB, req.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	decided := tenantLogKey{service: rt.cfg.Service, step: "decide_tenant", permission: spec.Permission}
 	begun := decided
@@ -931,6 +1095,12 @@ func decideTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 	}
 	decision, allowed, err := handle.DecideTenantPermission(ctx, spec.Action, spec.Permission, req.Resource, resource, nil)
 	logTenantDecision(ctx, decided, err)
+	return decidedTenant(decision, allowed, err)
+}
+
+// decidedTenant gives the outcome of the decision of a tenant permission: the Decision of an allow, ErrDenied, or the
+// error of a provider that did not decide.
+func decidedTenant(decision tenant.Decision, allowed bool, err error) (tenant.Decision, error) {
 	switch {
 	case authz.Transient(err):
 		// The provider could not decide now, such as for some seconds after a schema write: 503 with Retry-After
@@ -1044,11 +1214,14 @@ func tenantEvent(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 }
 
 // tenantResponse is the answer of a committed change: 201 with the tenant ID for a Provision, and 200 with the
-// tenant ID and retired true for a Retire.
+// tenant ID and retired true for a Retire, and 200 with the tenant ID for a change of the administrators.
 func tenantResponse(action tenant.RequestAction, id string) (idempotency.Response, error) {
 	status, document := http.StatusCreated, map[string]any{TenantIDField: id}
-	if action == tenant.RetireAction {
+	switch action {
+	case tenant.RetireAction:
 		status, document["retired"] = http.StatusOK, true
+	case tenant.AdminsAction:
+		status = http.StatusOK
 	}
 	body, err := json.Marshal(document)
 	if err != nil {
@@ -1093,6 +1266,10 @@ type TenantListSpec struct {
 	ResourceType, Schema, SubjectType string
 	Active                            func(ctx context.Context, t tenant.Tenant) (bool, error)
 	Cursors                           TenantCursors
+	// ServiceCursors, when it is not nil, are the cursors of a service whose tenancy source is membership, whose operator
+	// has no tenant: they take the place of Cursors, the decision is made with no tenant, and each call writes the counted
+	// log line, which names the principal, and no audit row (ST-SUP-RC27-OC16).
+	ServiceCursors ServiceCursors
 }
 
 // tenantItem is one tenant of the answer of the tenant list.
@@ -1118,7 +1295,7 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 	switch {
 	case rt == nil || rt.cfg.DB == nil:
 		return nil, errors.New("command: the tenant list needs the command runtime")
-	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || spec.Cursors == nil:
+	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || (spec.Cursors == nil && spec.ServiceCursors == nil):
 		return nil, errors.New("command: the tenant list needs the resource type, the schema of the tenant list, the subject type and the cursors")
 	}
 	q, err := query.NewQuery(tenantListQuery)
@@ -1132,7 +1309,7 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 			return
 		}
-		b, err := BindIdentity(r.Context(), spec.SubjectType)
+		b, err := spec.bind(r.Context())
 		if err != nil {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
@@ -1145,7 +1322,7 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 		if limit == 0 {
 			limit = DefaultTenantPage
 		}
-		cursor, err := spec.Cursors.ParseCursor(q, b.Tenant, b.Principal, r.URL.Query().Get(query.CursorParameter))
+		cursor, err := spec.parse(q, b, r.URL.Query().Get(query.CursorParameter))
 		after, ok := cursor.Key()
 		if err != nil || !ok {
 			rt.writeProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid)
@@ -1154,13 +1331,17 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Resource: rt.cfg.Service}
 		outcome := func(o Outcome) {
+			if spec.ServiceCursors != nil {
+				rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, b.Principal)
+				return
+			}
 			listed := spec.Active == nil
 			if !listed {
 				active, err := spec.Active(r.Context(), b.Tenant)
 				listed = err == nil && active
 			}
 			if !listed {
-				rt.unlistedOutcome(r.Context(), ListTenantsCommand, o)
+				rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, authz.Principal{})
 				return
 			}
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), OutcomeTimeout)
@@ -1198,7 +1379,7 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 		}
 		next := ""
 		if more && len(entries) > 0 {
-			if next, err = spec.Cursors.CursorText(q, b.Tenant, b.Principal, query.KeyCursor(entries[len(entries)-1].ID)); err != nil {
+			if next, err = spec.text(q, b, query.KeyCursor(entries[len(entries)-1].ID)); err != nil {
 				// Each failed call after the allow is audited too (security review of PR #437, I6a).
 				o := Outcome{Status: http.StatusInternalServerError, Code: ErrorCodeInternal, Audit: audit.OutcomeFailed}
 				outcome(o)
@@ -1259,6 +1440,13 @@ func (rt *Runtime) recordListed(ctx context.Context, req Request, resourceType s
 // decideTenantList decides list_tenants on the service-level resource for the caller at the floor, in a read-only
 // transaction of the caller's tenant (ST-SUP-RC27-OC16).
 func decideTenantList(ctx context.Context, rt *Runtime, spec TenantListSpec, b Bound) (bool, error) {
+	if spec.ServiceCursors != nil {
+		resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
+		if err != nil {
+			return false, err
+		}
+		return rt.cfg.Authz.DecideServiceFor(ctx, b.Principal, ListTenantsPermission, resource)
+	}
 	tx, err := tenant.Begin(ctx, rt.cfg.DB, b.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	if err != nil {
 		return false, err

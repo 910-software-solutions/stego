@@ -37,11 +37,11 @@ func (t Tenant) IsZero() bool { return t.id == "" }
 // String returns the tenant ID.
 func (t Tenant) String() string { return t.id }
 
-// Source is a source of a tenant that New accepts (ST-SUP-RP04-LC01): Claim of a verified Identity, or Requested
-// with a Decision. Its method is unexported, so only the values that this package builds satisfy it. The
-// two other sources, an entry of the tenant list and the tenant column of a claimed outbox row, are columns that a
-// statement reads; List and ScanRows build those tenants. A message payload, a header or a body field is not a
-// source.
+// Source is a source of a tenant that New accepts (ST-SUP-RP04-LC01): Claim of a verified Identity, Requested with a
+// Decision, or Member of a Membership. Its method is unexported, so only the values that this package builds satisfy it.
+// The other sources, an entry of the tenant list and the tenant column of a claimed outbox row, of a membership row, of
+// an opening row or of an invitation, are columns that a statement reads; List, ScanRows, Members, OpenTenant and
+// Invited build those tenants. A message payload, a header or a body field is not a source.
 type Source interface {
 	tenantID() (string, error)
 }
@@ -50,7 +50,7 @@ type Source interface {
 // module can make one (ST-SUP-RP04-LC01).
 type Identity = seal.Identity
 
-// Decision is the decided permission of a Provision or Retire request, from the authorization runtime. It is
+// Decision is the decided permission of a request with a RequestAction, from the authorization runtime. It is
 // sealed: only a package of the runtime module can make one (ST-SUP-RC27-OC09).
 type Decision = seal.Decision
 
@@ -71,7 +71,8 @@ func (s claimSource) tenantID() (string, error) {
 	return id, nil
 }
 
-// RequestAction is the action of a request that names a tenant: provision or retire.
+// RequestAction is the action of a request that names a tenant, or that opens a new one: provision, retire, admins or
+// open.
 type RequestAction string
 
 const (
@@ -79,6 +80,10 @@ const (
 	ProvisionAction RequestAction = "provision"
 	// RetireAction is the action of a Retire request.
 	RetireAction RequestAction = "retire"
+	// AdminsAction is the action of a request that sets the administrators of a tenant (ST-SUP-RC27-OC21).
+	AdminsAction RequestAction = "admins"
+	// OpenAction is the action of a request that opens a new tenant, whose ID the runtime makes (ST-SUP-RP04-LC13).
+	OpenAction RequestAction = "open"
 )
 
 type requestedSource struct {
@@ -87,8 +92,8 @@ type requestedSource struct {
 	decision Decision
 }
 
-// Requested is the source of the tenant that a Provision or Retire request names, for the action the request
-// serves. New accepts it only when the decision allowed the request for that same tenant and that same action, so a
+// Requested is the source of the tenant that a request names, or that the runtime names for an opening, for the action
+// the request serves. New accepts it only when the decision allowed the request for that same tenant and that same action, so a
 // Decision serves only the one action on the one tenant (ST-SUP-RP04-LC01, ST-SUP-RC27-OC09).
 func Requested(action RequestAction, id string, decision Decision) Source {
 	return requestedSource{action: action, id: id, decision: decision}
@@ -97,8 +102,10 @@ func Requested(action RequestAction, id string, decision Decision) Source {
 // tenantID reads the allowed tenant and action from the decision's seal mark only, through seal.DecisionOf, and
 // accepts the request only for that tenant and that action.
 func (s requestedSource) tenantID() (string, error) {
-	if s.action != ProvisionAction && s.action != RetireAction {
-		return "", errors.New("tenant: the request action is not provision or retire")
+	switch s.action {
+	case ProvisionAction, RetireAction, AdminsAction, OpenAction:
+	default:
+		return "", errors.New("tenant: the request action is not provision, retire, admins or open")
 	}
 	allowed, action, ok := seal.DecisionOf(s.decision)
 	if !ok || allowed != s.id || action != string(s.action) {
