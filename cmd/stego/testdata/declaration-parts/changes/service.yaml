@@ -1,0 +1,50 @@
+kind: service
+name: changes
+archetype: rest-crud
+language: go
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+rate_limits: {mode: none, reason: one person uses the service on one machine}
+entities:
+  - name: Todo
+    resource_type: todo
+    permissions: {create: create_todo, read: view, list: view}
+    relationships:
+      - {relation: approver, subject_source: field, subject_field: approver, subject_type: user}
+    fields:
+      - {name: summary, type: string, max_length: 100}
+      - {name: owner, type: string, max_length: 100}
+      - {name: approver, type: string, max_length: 100}
+  - name: Note
+    resource_type: note
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new note has no resource to decide on before it exists}
+    fields:
+      - {name: priority, type: int64}
+  - name: Memo
+    dropped_by: memo-drop
+    resource_type: memo
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new memo has no resource to decide on before it exists}
+    fields:
+      - {name: text, type: string}
+collections:
+  notes: {entity: Note, operations: [create, read, list]}
+  todos: {entity: Todo, operations: [create, read, list]}
+schema_changes:
+  - {id: summary-rename, kind: rename, entity: Todo, field: summary, from: title}
+  - {id: priority-retype, kind: retype, entity: Note, field: priority, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text, fill_value: 0}
+  - {id: owner-require, kind: require, entity: Todo, field: owner, fill_value: nobody}
+  - {id: approver-relate, kind: relate, entity: Todo, relation: approver}
+  - {id: legacy-drop, kind: drop, entity: Todo, field: legacy, definition: "legacy: string, max_length 64, after owner"}
+  - {id: memo-drop, kind: drop, entity: Memo}
+schema_history:
+  - {change: summary-rename, phase: expand}
+  - {change: priority-retype, phase: expand}
+  - {change: owner-require, phase: expand}
+  - {change: approver-relate, phase: expand}
+  - {change: legacy-drop, phase: expand}
+  - {change: memo-drop, phase: expand}

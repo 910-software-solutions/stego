@@ -338,7 +338,7 @@ FROM was WHERE f.tenant_id = $1 AND f.id = was.id RETURNING f.touched_at, was.ne
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT stego_files.object_add($1, $2)`, next, l.home); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT stego_files.object_add_large($1, $2, $3::uuid)`, next, l.home, c.id); err != nil {
 		return err
 	}
 	c.turn, l.next = turn, next
@@ -377,7 +377,7 @@ WHERE tenant_id = $1 AND id = $2::uuid AND state = 'staged' AND touched_at = $3 
 	if next == "" {
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `SELECT stego_files.object_add($1, $2)`, next, home)
+	_, err = tx.ExecContext(ctx, `SELECT stego_files.object_add_large($1, $2, $3::uuid)`, next, home, c.id)
 	return err
 }
 

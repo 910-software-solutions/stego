@@ -5,6 +5,7 @@ package restapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"go/format"
@@ -193,6 +194,9 @@ func validateContext(ctx gen.Context) error {
 		}
 	}
 
+	if err := validateOldAddresses(ctx, collectionMap, entityMap); err != nil {
+		return err
+	}
 	if err := validateHTTPRoutePatterns(ctx, collectionMap); err != nil {
 		return err
 	}
@@ -305,7 +309,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating validation middleware: %w", err)
 			}
-			document, err := validationDocument(openapiFile.Content)
+			document, err := validationDocument(openapiFile.Content, oldKinds(ctx)...)
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating the document of the validation middleware: %w", err)
 			}
@@ -344,6 +348,23 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			ConstructorIndex: corsIdx,
 			WrapExpr:         "%s(%s)",
 		})
+	}
+
+	// The old addresses of the collections go outermost: every other part of the service sees one address.
+	door, err := generateDoor(ctx, collectionMap, entityMap)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generating the old addresses: %w", err)
+	}
+	if door != nil {
+		files = append(files, *door)
+		for i := range files {
+			if path.Base(files[i].Path) == "errors.go" {
+				files[i].Content = instanceAsSent(files[i].Content)
+			}
+		}
+		index := len(wiring.Constructors)
+		wiring.Constructors = append(wiring.Constructors, path.Base(ctx.OutputNamespace)+".NewOldAddresses()")
+		wiring.OuterMiddlewares = append(wiring.OuterMiddlewares, gen.MiddlewareSpec{ConstructorIndex: index, WrapExpr: "%s(%s)"})
 	}
 
 	// Generate discovery endpoint handler (OpenAPI spec, UI, metadata).
@@ -412,7 +433,7 @@ func collectionBasePathWithVisited(eb types.Collection, collectionMap map[string
 	}
 	base := eb.PathPrefix
 	if base == "" {
-		base = "/" + entityPathSegment(eb.Entity)
+		base = "/" + entityPathSegment(cmp.Or(eb.EntityLabel, eb.Entity))
 	}
 	if eb.ParentEntity() != "" {
 		if visited[eb.ParentEntity()] {
@@ -1398,8 +1419,8 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
-		nameMembers(&schema, e, apiVersion(basePath))
-		spec.Components.Schemas[e.Name] = schema
+		nameMembers(&schema, e, apiVersion(basePath), false)
+		spec.Components.Schemas[e.WrittenName()] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
 		// implicit fields and id are optional members that a client never writes (ST-SUP-RC20-OC20).
@@ -1473,7 +1494,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		// refuse each other member (ST-SUP-RC20-OC55).
 		for _, request := range []*openAPISchema{&createSchema, &updateSchema} {
 			if _, field := request.Properties["kind"]; !field {
-				request.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{e.Name}, Description: "The name of the entity; a body may leave it out."}
+				request.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{presentKind(eb, collectionMap, entityMap, basePath)}, Description: "The name of the entity; a body may leave it out."}
 			}
 			request.Properties["id"] = outputOnlyProperty()
 			if responseFormat == "envelope" {
@@ -1486,14 +1507,14 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(createRequired) > 0 {
 			createSchema.Required = createRequired
 		}
-		nameMembers(&createSchema, e, apiVersion(basePath))
-		spec.Components.Schemas[e.Name+"CreateRequest"] = createSchema
+		nameMembers(&createSchema, e, apiVersion(basePath), true)
+		spec.Components.Schemas[e.WrittenName()+"CreateRequest"] = createSchema
 		if hasUpdateRequest(e) {
 			if len(updateRequired) > 0 {
 				updateSchema.Required = updateRequired
 			}
-			nameMembers(&updateSchema, e, apiVersion(basePath))
-			spec.Components.Schemas[e.Name+"UpdateRequest"] = updateSchema
+			nameMembers(&updateSchema, e, apiVersion(basePath), true)
+			spec.Components.Schemas[e.WrittenName()+"UpdateRequest"] = updateSchema
 		}
 	}
 
@@ -1512,16 +1533,19 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 
 		collectionOps := make(map[string]openAPIOperation)
 		itemOps := make(map[string]openAPIOperation)
+		// below are the operations of the paths below a row, by the end of the path.
+		below := map[string]map[string]openAPIOperation{}
 
+		shown := entityMap[eb.Entity].WrittenName()
 		collPascal := collectionToPascalCase(eb.Name)
-		createRef := "#/components/schemas/" + eb.Entity + "CreateRequest"
+		createRef := "#/components/schemas/" + shown + "CreateRequest"
 		updateRef := createRef
 		if hasUpdateRequest(entityMap[eb.Entity]) {
-			updateRef = "#/components/schemas/" + eb.Entity + "UpdateRequest"
+			updateRef = "#/components/schemas/" + shown + "UpdateRequest"
 		}
 		for _, op := range eb.Operations {
 			tag := eb.Name
-			ref := "#/components/schemas/" + eb.Entity
+			ref := "#/components/schemas/" + shown
 
 			switch op {
 			case types.OpList:
@@ -1591,7 +1615,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					}
 				}
 				listOp := openAPIOperation{
-					Summary:     "List " + eb.Entity + " entities via " + eb.Name,
+					Summary:     "List " + shown + " entities via " + eb.Name,
 					OperationID: "list" + collPascal,
 					Tags:        []string{tag},
 					Parameters:  listParams,
@@ -1609,7 +1633,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				createOp := openAPIOperation{
-					Summary:     "Create " + eb.Entity + " via " + eb.Name,
+					Summary:     "Create " + shown + " via " + eb.Name,
 					OperationID: "create" + collPascal,
 					Tags:        []string{tag},
 					Parameters:  append([]openAPIParam{}, parentParams...),
@@ -1631,7 +1655,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				itemOps["get"] = openAPIOperation{
-					Summary:     "Read " + eb.Entity + " via " + eb.Name,
+					Summary:     "Read " + shown + " via " + eb.Name,
 					OperationID: "read" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1651,7 +1675,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				itemOps["put"] = openAPIOperation{
-					Summary:     "Update " + eb.Entity + " via " + eb.Name,
+					Summary:     "Update " + shown + " via " + eb.Name,
 					OperationID: "update" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1670,7 +1694,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 			case types.OpDelete:
 				itemOps["delete"] = openAPIOperation{
-					Summary:     "Delete " + eb.Entity + " via " + eb.Name,
+					Summary:     "Delete " + shown + " via " + eb.Name,
 					OperationID: "delete" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1693,7 +1717,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				upsertOp := openAPIOperation{
-					Summary:     "Upsert " + eb.Entity + " via " + eb.Name,
+					Summary:     "Upsert " + shown + " via " + eb.Name,
 					OperationID: "upsert" + collPascal,
 					Tags:        []string{tag},
 					Parameters:  append([]openAPIParam{}, parentParams...),
@@ -1756,10 +1780,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				// A patch takes only these members and kind, the name of the entity, and refuses each other member
 				// (ST-SUP-RC20-OC15, security review of PR #461, M1).
 				if _, field := patchSchema.Properties["kind"]; !field {
-					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{eb.Entity}, Description: "The name of the entity; a patch may leave it out."}
+					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{presentKind(eb, collectionMap, entityMap, basePath)}, Description: "The name of the entity; a patch may leave it out."}
 				}
 				patchSchema.Closed = true
-				nameMembers(&patchSchema, entity, apiVersion(basePath))
+				nameMembers(&patchSchema, entity, apiVersion(basePath), true)
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
@@ -1768,7 +1792,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				itemOps["patch"] = openAPIOperation{
-					Summary:     "Patch " + eb.Entity + " via " + eb.Name,
+					Summary:     "Patch " + shown + " via " + eb.Name,
 					OperationID: "patch" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1788,7 +1812,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 			case types.OpActivity, types.OpViewers:
 				feed := revocationHeaders("get", feedOperation(eb, entityMap[eb.Entity], op, tag, collPascal, parentParams))
-				spec.Paths[itemPath+"/"+string(op)] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": feed}}
+				below["/"+string(op)] = map[string]openAPIOperation{"get": feed}
 			}
 		}
 
@@ -1814,12 +1838,20 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		}
 		for _, f := range entityMap[eb.Entity].FileFields() {
 			if servesFiles(eb) {
-				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: fileOperations(eb, entityMap[eb.Entity], f, parentParams)}
+				below["/"+f.Name] = fileOperations(eb, entityMap[eb.Entity], f, parentParams)
 				if f.Outside {
-					spec.Paths[itemPath+"/"+f.Name+uploadAddress] = openAPIPathItem{Operations: resumeOperations(eb, entityMap[eb.Entity], f, parentParams)}
+					below["/"+f.Name+uploadAddress] = resumeOperations(eb, entityMap[eb.Entity], f, parentParams)
 				}
 			}
 		}
+		for end, operations := range below {
+			spec.Paths[itemPath+end] = openAPIPathItem{Operations: operations}
+		}
+		addresses, err := collectionAddresses(eb, collectionMap, entityMap, apiVersion(basePath))
+		if err != nil {
+			return gen.File{}, err
+		}
+		addOldAddresses(&spec, basePath, addresses, collectionOps, itemOps, below, shown, collPascal+"PatchRequest")
 	}
 
 	// The command and query routes of the service (ST-SUP-RC20-OC53).
@@ -2621,6 +2653,10 @@ type openAPIOperation struct {
 	Command bool `json:"x-stego-command,omitempty"`
 	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
 	Upload bool `json:"x-stego-upload,omitempty"`
+	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC77).
+	OldAddress  bool   `json:"x-stego-old-address,omitempty"`
+	Deprecated  bool   `json:"deprecated,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type openAPIParam struct {
@@ -2674,6 +2710,7 @@ type openAPISchema struct {
 	Maximum     *float64                 `json:"maximum,omitempty"`
 	Default     any                      `json:"default,omitempty"`
 	AllOf       []openAPISchema          `json:"allOf,omitempty"`
+	AnyOf       []openAPISchema          `json:"anyOf,omitempty"`
 	// AdditionalProperties is the schema of each member of a map, as the protobuf JSON form of a map field writes it.
 	AdditionalProperties *openAPISchema `json:"additionalProperties,omitempty"`
 	// Sensitive marks a secret member of a command message (ST-SUP-RC20-OC54).
@@ -2692,6 +2729,8 @@ type openAPISchema struct {
 	// OldNameOf marks an old name of the member that it gives, which holds the same value: a request gives one of the
 	// two (ST-SUP-RC20-OC73).
 	OldNameOf string `json:"x-stego-old-name-of,omitempty"`
+	// OldAddress marks a schema that only an operation at an old address uses.
+	OldAddress bool `json:"x-stego-old-address,omitempty"`
 	// Nullable takes null as a value, as an x-output-only member of a request does: a read gives null for an optional
 	// field (OpenAPI 3.0).
 	Nullable bool `json:"nullable,omitempty"`
@@ -3555,7 +3594,7 @@ func generateDiscovery(ns string, serviceName string, basePath string, collectio
 		}
 		href := basePath + collPath
 		topLevelCollections = append(topLevelCollections, collectionEntry{
-			Name: eb.Entity,
+			Name: cmp.Or(eb.EntityLabel, eb.Entity),
 			Href: href,
 		})
 	}
