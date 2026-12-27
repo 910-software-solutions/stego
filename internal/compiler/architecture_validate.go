@@ -406,17 +406,18 @@ func checkAspects(m *ArchitectureModel) error {
 }
 
 // checkAncestorDecision checks what the model says that the handler decides on one ancestor (ST-SUP-RC20-OC24,
-// ST-SUP-Q156): only the parent, the last ancestor, of a list, a create or an upsert is decided, and with a bound
-// authorization it names its read permission; an ancestor that is not decided names no permission, no resource type
-// and no grants, so the view never shows a read that no handler decides, and never hides one that it decides. A
-// decided parent with no permission must say that no authorization is bound (ST-DECL-UC06-R01).
+// ST-SUP-Q156): only the parent, the last ancestor, of a list, the children of a tree, a create or an upsert is
+// decided, and with a bound authorization it names its read permission; an ancestor that is not decided names no
+// permission, no resource type and no grants, so the view never shows a read that no handler decides, and never hides
+// one that it decides. A decided parent with no permission must say that no authorization is bound
+// (ST-DECL-UC06-R01).
 func checkAncestorDecision(c ArchCheck, i int, a ArchAncestor) error {
 	op := c.Subject[strings.LastIndex(c.Subject, ".")+1:]
 	parent := i == len(c.Ancestors)-1
-	decides := strings.HasPrefix(c.Subject, "operation:") && parent && (op == "list" || op == "create" || op == "upsert")
+	decides := strings.HasPrefix(c.Subject, "operation:") && parent && (op == "list" || op == "children" || op == "create" || op == "upsert")
 	switch {
 	case a.Decided != decides:
-		return fmt.Errorf("%s: decided is %t, and the handler decides a permission only on the parent of a list, a create or an upsert", a.ID, a.Decided)
+		return fmt.Errorf("%s: decided is %t, and the handler decides a permission only on the parent of a list, the children of a tree, a create or an upsert", a.ID, a.Decided)
 	case !a.Decided && (a.Permission != "" || a.ResourceType != "" || a.Grants != "" || a.Public):
 		return fmt.Errorf("%s: an ancestor that is not decided names a permission, a resource type or grants", a.ID)
 	case a.Decided && !a.Public && (a.Permission == "") != (a.Grants == ""):

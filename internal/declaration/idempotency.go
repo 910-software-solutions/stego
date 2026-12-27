@@ -20,6 +20,11 @@ var operationMethods = map[types.Operation]string{
 	types.OpUpsert: "PUT",
 	types.OpDelete: "DELETE",
 	types.OpPatch:  "PATCH",
+
+	types.OpChildren: "GET",
+	types.OpPath:     "GET",
+	types.OpSize:     "GET",
+	types.OpShared:   "GET",
 }
 
 // keyMethods are the HTTP methods whose requests carry the Idempotency-Key.

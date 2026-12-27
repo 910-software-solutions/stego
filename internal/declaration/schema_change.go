@@ -489,9 +489,7 @@ func indexFault(service *types.ServiceDeclaration, entity types.Entity, change t
 		return "the entity does not declare the field whose prefix index an index change builds"
 	case field.Type != types.FieldTypeString || !field.Public() || field.Unsearched():
 		return "the field is not a public string field in the search; an index change builds the prefix index of such a field, which a list searches by field ^= 'text'"
-	case !slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
-		return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
-	}):
+	case !slices.ContainsFunc(service.Collections, func(c types.Collection) bool { return c.Entity == entity.Name && c.Lists() }):
 		return "no collection lists the entity, so no list searches the field; an index change builds the prefix index of a field of a listed entity"
 	}
 	// The first index change of the field builds its index, and each later one is refused.

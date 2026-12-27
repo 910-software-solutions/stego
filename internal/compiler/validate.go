@@ -95,6 +95,9 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
 	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
 	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
+	// A tree whose rows below a row cannot be deleted with it, and a share that each create gives its caller
+	// (ST-DECL-INV118).
+	warnings = append(warnings, declaration.TreeWarnings(service, schema)...)
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
 }
 

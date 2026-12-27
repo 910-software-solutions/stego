@@ -169,10 +169,12 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateEvents(service)...)
 	faults.Entities = append(faults.Entities, validateMoney(service)...)
 	faults.Entities = append(faults.Entities, validateWritable(service)...)
+	faults.Entities = append(faults.Entities, validateValueFrom(service)...)
 	faults.Entities = append(faults.Entities, validateSearchable(service)...)
 	faults.Entities = append(faults.Entities, validateKeyLength(service)...)
 	faults.Entities = append(faults.Entities, validateKeyBytes(service)...)
 	faults.Entities = append(faults.Entities, validateDeclaredInvariants(service)...)
+	faults.Entities = append(faults.Entities, validateTrees(service)...)
 	for _, err := range types.ValidateVersioned(service.Entities, service.Collections) {
 		faults.Entities = append(faults.Entities, ValidationError{Category: "field-type", Rule: "versioned-metadata", Path: locate(service, err.Error()), Message: err.Error()})
 	}
@@ -183,6 +185,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities))...)
 	faults.Collections = append(faults.Collections, validateLedgerCollections(service)...)
+	faults.Collections = append(faults.Collections, validateTreeCollections(service)...)
 	faults.Collections = append(faults.Collections, validateMixinUniqueness(service.Mixins)...)
 
 	faults.Slots = append(faults.Slots, validateSlotBindingCollections(service.Slots, service.Collections)...)

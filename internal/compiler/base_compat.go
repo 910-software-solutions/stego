@@ -311,7 +311,7 @@ func searchDefinitionFaults(applied *AppliedState, head *types.ServiceDeclaratio
 	// searchable: true, which ST-DECL-INV109 accepts on a dropped entity.
 	for _, entity := range head.DroppedEntities {
 		if !slices.ContainsFunc(head.DroppedCollections, func(c types.Collection) bool {
-			return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
+			return c.Entity == entity.Name && c.Lists()
 		}) {
 			continue
 		}
@@ -995,7 +995,7 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 		if collection.Entity != entity {
 			continue
 		}
-		if slices.Contains(collection.Operations, types.OpList) {
+		if collection.Lists() {
 			listed = true
 			for field := range collection.Scope {
 				filtered[original(field)] = true
@@ -1232,7 +1232,7 @@ func shapeOf(field types.Field) fieldShape {
 
 // storedEntity is the stored shape of one entity: its fields in the order of the declaration, the declared
 // invariants of kind unique on it, and the settings of the entity that change its table: its tenant, versioned,
-// kind and generation fields. A loose entity is one that a drop removed: only its name is known.
+// kind, generation fields and tree. A loose entity is one that a drop removed: only its name is known.
 type storedEntity struct {
 	Name     string
 	Fields   []storedField
@@ -1259,7 +1259,12 @@ func entitySettings(entity types.Entity) string {
 	if kind == "" {
 		kind = "data"
 	}
-	return fmt.Sprintf("tenant %s, kind %s, versioned %t, generation_fields [%s]", tenant, kind, entity.Versioned, strings.Join(entity.GenerationFields, ", "))
+	settings := fmt.Sprintf("tenant %s, kind %s, versioned %t, generation_fields [%s]", tenant, kind, entity.Versioned, strings.Join(entity.GenerationFields, ", "))
+	if entity.Tree != nil {
+		// The table of a tree has the column types.TreeRemovedColumn and an index on the parent (ST-DECL-INV118).
+		settings += ", tree by " + entity.Tree.Parent
+	}
+	return settings
 }
 
 func (e *storedEntity) field(name string) int {
@@ -1396,7 +1401,7 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 // listed tells whether a collection of the declaration lists the entity.
 func listed(service *types.ServiceDeclaration, entity string) bool {
 	return slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
-		return c.Entity == entity && slices.Contains(c.Operations, types.OpList)
+		return c.Entity == entity && c.Lists()
 	})
 }
 
