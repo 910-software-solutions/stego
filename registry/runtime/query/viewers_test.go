@@ -577,6 +577,29 @@ func TestViewers(t *testing.T) {
 			t.Errorf("a run again beside a write gave %v", err)
 		}
 		release()
+		// The table of the release before has no marks and no download: the text adds both, and keeps the entries.
+		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t2', 'order', 'o0', 'user:a', now(), now())")
+		e.insert(t, "DROP TABLE stego_viewers.forgotten; ALTER TABLE stego_viewers.entries DROP COLUMN last_downloaded_at")
+		e.insert(t, text)
+		if err := manifest.Check(ctx, e.db, m); err != nil {
+			t.Errorf("after the migration of the table of the release before, the manifest gives %v", err)
+		}
+		e.want(t, "after the migration of the table of the release before", "t2 order/o0 user:a 0 0")
+		// No mark of t2 can be read or written as t1.
+		e.insert(t, "INSERT INTO stego_viewers.forgotten VALUES ('t2', 'user:a', now())")
+		marks, err := tenant.Begin(ctx, e.db, bound(t, "t1", "user:kim", "viewers").Tenant, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = marks.Rollback() }()
+		var seen int
+		if err := marks.QueryRow("SELECT count(*) FROM stego_viewers.forgotten").Scan(&seen); err != nil || seen != 0 {
+			t.Errorf("the tenant t1 reads %d marks of another tenant (%v)", seen, err)
+		}
+		if _, err := marks.Exec("INSERT INTO stego_viewers.forgotten VALUES ('t2', 'user:b', now())"); err == nil {
+			t.Error("the tenant t1 writes a mark of another tenant")
+		}
+		_ = marks.Rollback()
 		// As the runtime role of tenant t1, no entry of t2 can be read, written or removed.
 		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t2', 'order', 'o1', 'user:a', now(), now())")
 		b := bound(t, "t1", "user:kim", "viewers")

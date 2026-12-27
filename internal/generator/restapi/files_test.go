@@ -92,6 +92,43 @@ func TestFileDocument(t *testing.T) {
 			t.Errorf("an upload of any type states %v", content)
 		}
 	})
+	t.Run("ST-SUP-RC20-OC70-T23 The download of each file field that is no preview counts as a view when a collection serves the viewers, and the API document gives the latest download only then", func(t *testing.T) {
+		no := false
+		preview := types.Field{Name: "small", Type: types.FieldTypeFile, Sensitivity: "public", CountsAsView: &no}
+		for name, c := range map[string]struct {
+			viewers bool
+			fields  []types.Field
+			counted int
+		}{
+			"a photo and its preview":          {true, []types.Field{photo, preview}, 1},
+			"a preview alone":                  {true, []types.Field{preview}, 0},
+			"no collection serves the viewers": {false, []types.Field{photo, preview}, 0},
+		} {
+			ctx := todoIdempotencyContext()
+			ctx.Entities[0].Fields = append(slices.Clone(ctx.Entities[0].Fields), c.fields...)
+			ctx.Entities[0].Permissions = map[types.Operation]string{types.OpUpload: "attach", types.OpViewers: "see_viewers"}
+			if c.viewers {
+				ctx.Collections[0].Operations = append(slices.Clone(ctx.Collections[0].Operations), types.OpViewers)
+			}
+			generated, _, err := new(Generator).Generate(onRuntime(ctx))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			counted, stated := 0, false
+			for _, f := range generated {
+				text := string(f.Bytes())
+				if strings.HasSuffix(f.Path, ".go") {
+					counted += strings.Count(text, "Viewed: ")
+				} else if f.Path == "internal/api/openapi.json" {
+					stated = strings.Contains(text, `"last_downloaded"`)
+				}
+			}
+			if counted != c.counted || stated != (c.counted > 0) {
+				t.Errorf("%s: %d downloads count as a view and the document states the latest one: %t, want %d", name, counted, stated, c.counted)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC64-T14 The download of a field with counts_as_view: false is the one of a preview, and no other one is", func(t *testing.T) {
 		no, yes := false, true
 		for _, counts := range []*bool{nil, &yes, &no} {

@@ -54,6 +54,9 @@ type DownloadSpec[T any] struct {
 	// Preview is true for a field that states counts_as_view: false. A download of it is no view of the row, and only one
 	// of a personal file writes an audit row.
 	Preview bool
+	// Viewed is true for an entity whose viewers a collection of the service serves: a download that sends a file that is
+	// no preview counts as a view of the row by the person, and is kept in the viewers as a download (ST-SUP-RP11-LC28).
+	Viewed bool
 	// Probes binds the probe call, and SubjectType is the subject type that a verified identity maps to.
 	Probes      Probes
 	SubjectType string
@@ -67,9 +70,10 @@ type DownloadSpec[T any] struct {
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
 // decided as a read of the row at the floor, also one that ends in 304. One that sends the file writes its read audit
 // row before the first byte, which names the field and the version; no row, no byte. Only a preview that is no personal
-// data writes none. A deny, a missing row, a row with no file, and a file that is checked or refused give the same 404. The answer is never a page that a browser runs. Each piece is read in a short transaction of its
-// own and opened before it is sent, so a slow client holds no transaction and no pooled connection. A piece that does
-// not open ends the connection, so that no client takes a part for the whole file.
+// data writes none. A deny, a missing row, a row with no file, and a file that is checked or refused give the same 404.
+// The answer is never a page that a browser runs. Each piece is read in a short transaction of its own and opened
+// before it is sent, so a slow client holds no transaction and no pooled connection. A piece that does not open ends the
+// connection, so that no client takes a part for the whole file.
 func ServeDownload[T any](rt *Runtime, s DownloadSpec[T]) (http.Handler, error) {
 	switch {
 	case rt == nil || rt.files == nil || rt.transfers == nil:
@@ -229,6 +233,13 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		busy()
 		return
 	}
+	// The view waits until the client has the file, or went away with a part of it, and until the place is free again.
+	sent := false
+	defer func() {
+		if sent && s.Viewed && !s.Preview {
+			rt.countView(r.Context(), b.Tenant, b.Principal, at.entity, at.id, true)
+		}
+	}()
 	defer release()
 	ctx := r.Context()
 	if large {
@@ -332,6 +343,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	if r.Method == http.MethodHead {
 		return
 	}
+	sent = true
 	for piece := first; ; {
 		begin := int64(number) * files.PieceBytes
 		if large && begin%files.GroupBytes == 0 {
@@ -342,6 +354,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 			return
 		}
 		if number++; int64(number)*files.PieceBytes >= part.end {
+			if s.Viewed {
+				_ = http.NewResponseController(w).Flush()
+			}
 			return
 		}
 		if err = ctx.Err(); err == nil {
