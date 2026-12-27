@@ -372,7 +372,8 @@ is allowed to provision and retire tenants. The deployment names the operators
 When each person has a tenant of their own, people can open it themselves (see
 [Let people open their own tenant](docs/sign-up.md)). When several people share
 a tenant, the service can keep the list of who belongs to it (see
-[Let several people share one tenant](docs/tenant-members.md)).
+[Let several people share one tenant](docs/tenant-members.md)). For a person of
+another company who may see one row, see [Say what a guest of another company may see](docs/guests.md).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case
