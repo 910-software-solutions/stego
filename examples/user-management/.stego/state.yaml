@@ -199,8 +199,8 @@ last_applied:
         tracing/runtime.go: 8d0318dfbc512aedae7e460914878c65ef1e898a02f75862e2d4f57213fc14dd
     project_files:
         Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
-        architecture/architecture.json: 32a68ec905a0fafcb6d6db7d6bf628ea66c616c9d6e0c385f05fb685eb2b4a71
-        architecture/index.html: 58d067aed61655dbdfb4820ebefcfc781513fba2b9e1c16703f15a57954b98a3
+        architecture/architecture.json: 69c46ef3f11afd104d0386a76af83380d600b135fa2a16a12876ad183fd65126
+        architecture/index.html: c279547fa61bf65acdd6cfd4203da180599f65489abc75b1574e5aecfaa5817f
         deploy/base/deployment.yaml: 4c02284480b1642e8b09aa9eee8b7206d3d80f9583bc470dc3da98ae908b3d05
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: 744bece1043633c3152e08a7c345afdc160d315d2835a5b59c413f8a6e5c7de5
@@ -236,4 +236,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: 2b3cae62964f8e65e7c5da10a2c8cd38cec54510ffdee5fe6c78c970aacb45fd
+record_sha256: fab0449334216f4285aa7f25f511075ab944d4e42d9947e756ec4f9e7a64e702

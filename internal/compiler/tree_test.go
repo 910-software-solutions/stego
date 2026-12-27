@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,6 +85,45 @@ func TestTreeCompile(t *testing.T) {
 		// The settings of an entity with no tree are the text of a release before.
 		if got := entitySettings(types.Entity{Name: "User"}); got != "tenant owned, kind data, versioned false, generation_fields []" {
 			t.Errorf("the settings of an entity with no tree are %q", got)
+		}
+	})
+	t.Run("ST-DECL-INV118-T O: the architecture model gives each operation of a tree the decision of read, and a service with no tree keeps its model and its view", func(t *testing.T) {
+		in := nestedFixture(t)
+		before, data := deriveFixture(t, in)
+		if verbs := offeredVerbs(before); !slices.Equal(verbs, collectionVerbs) {
+			t.Errorf("the view of a service with no tree has the operations %v", verbs)
+		}
+		// The folders of a shelf are the tree.
+		in = nestedFixture(t)
+		in.Service.Entities[1].Tree = &types.Tree{Parent: "parent_id"}
+		in.Service.Entities[1].Fields = append(in.Service.Entities[1].Fields, types.Field{Name: "parent_id", Type: types.FieldTypeRef, To: "Folder", Optional: true})
+		in.Service.Collections[2].Operations = append(in.Service.Collections[2].Operations, types.TreeOperations...)
+		model, _ := deriveFixture(t, in)
+		if verbs := offeredVerbs(model); !slices.Equal(verbs, append(slices.Clone(collectionVerbs), "children", "path", "size", "shared")) {
+			t.Errorf("the view of a tree has the operations %v", verbs)
+		}
+		found := 0
+		for _, check := range model.Access.Checks {
+			verb, ok := strings.CutPrefix(check.Subject, "operation:shelf-folders.")
+			if !ok || !types.Operation(verb).OfTree() {
+				continue
+			}
+			found++
+			if check.ResourceType != "folder" || check.Permission != "view" || check.Source.Declaration != "entities[1].permissions.read" {
+				t.Errorf("%s decides %s#%s from %s, want the read of the folder", verb, check.ResourceType, check.Permission, check.Source.Declaration)
+			}
+			// The children of the top level are decided on the shelf, the path and the size only check that it is there,
+			// and shared reads no shelf.
+			decided := len(check.Ancestors) == 1 && check.Ancestors[0].Decided
+			if want := verb == "children"; decided != want || (len(check.Ancestors) == 0) != (verb == "shared") {
+				t.Errorf("%s has the ancestors %+v", verb, check.Ancestors)
+			}
+		}
+		if found != 4 {
+			t.Errorf("the model has %d operations of the tree, want 4", found)
+		}
+		if view, err := RenderArchitectureView(data); err != nil || bytes.Contains(view, []byte("offers children")) {
+			t.Errorf("the view of a service with no tree names children, or fails: %v", err)
 		}
 	})
 	t.Run("ST-DECL-INV118-T P: children and shared are lists, whose searched fields need the indexes of a list", func(t *testing.T) {
