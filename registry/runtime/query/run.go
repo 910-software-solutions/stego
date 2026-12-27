@@ -58,6 +58,11 @@ type Config struct {
 	// ProblemBase is the declared problem base of the service, error_type_base: the type of each problem response is
 	// the type of its code under it (ST-SUP-RC33-OC12). Empty gives about:blank.
 	ProblemBase string
+	// ActivityMonths is the retention of the audit in months, for a service that serves the activity of a row, and
+	// ViewersKept how long the entry of a viewer is kept, for one that serves the viewers of a row
+	// (ST-SUP-RC20-OC70). Zero: the service does not serve it.
+	ActivityMonths int
+	ViewersKept    time.Duration
 	// Meter, when it is not nil, records the metric query.list.over_bound: the count of ordered lists of an entity of
 	// small expected cardinality whose resource search gave more than MaxSearchKeys keys, by entity
 	// (ST-SUP-RP11-LC20); and query.view.failed, the count of the views that were not written, by entity
@@ -86,6 +91,10 @@ type Runtime struct {
 	problemBase string
 	// openAEADs are the AEADs that open a cursor: of CursorKey first, then of each extra key (ST-SUP-RP11-LC23).
 	openAEADs []cipher.AEAD
+
+	// activityMonths and viewersKept are those of the Config.
+	activityMonths int
+	viewersKept    time.Duration
 
 	// afterFill, when a test sets it, runs after the fill returned and the handle closed, before Run ends the
 	// transaction.
@@ -134,7 +143,8 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, errors.New("query: a cursor key needs the service name")
 	}
 	rt := &Runtime{db: cfg.DB, auditDB: cfg.AuditDB, audit: cfg.Audit, settings: cfg.AuditSettings, authz: cfg.Authz,
-		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase}
+		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase,
+		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept}
 	if cfg.Meter != nil {
 		counter, err := cfg.Meter.Meter(instrumentation).Int64Counter("query.list.over_bound",
 			metric.WithDescription("The ordered lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))

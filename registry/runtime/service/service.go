@@ -475,7 +475,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
-	if svc.queries, err = query.New(query.Config{DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
+	activityMonths := 0
+	if p.Activity {
+		activityMonths = p.Workers.RetentionMonths
+	}
+	if svc.queries, err = query.New(query.Config{ActivityMonths: activityMonths, ViewersKept: p.ViewersKept, DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
 		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
 		DeclarationVersion: p.DeclarationVersion, CursorKey: s.CursorKey,
 		ExtraCursorKeys: extraKeys(s.ExtraCursorKey), ProblemBase: p.ProblemType,

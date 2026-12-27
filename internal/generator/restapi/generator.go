@@ -1720,6 +1720,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"404": {Description: "Not found"},
 					},
 				}
+			case types.OpActivity, types.OpViewers:
+				feed := revocationHeaders("get", feedOperation(eb, op, tag, collPascal, parentParams))
+				spec.Paths[itemPath+"/"+string(op)] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": feed}}
 			}
 		}
 

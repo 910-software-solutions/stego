@@ -94,7 +94,12 @@ func (d *deriver) flows() {
 				text = fmt.Sprintf("Keeps only the rows on whose %s the caller holds the permission %s.", check.ResourceType, check.Permission)
 			}
 			n := step("authorize", check.ID, "", text, "sync", check.Source)
-			if op.Verb != "list" {
+			switch op.Verb {
+			case "list":
+			case "activity", "viewers":
+				// A deny is the same answer as a row that is not there (ST-SUP-RC20-OC70).
+				exit(n, "the caller does not hold the permission "+check.Permission, "404 Not Found", check.Source)
+			default:
 				exit(n, "the caller does not hold the permission "+check.Permission, "403 Forbidden", check.Source)
 			}
 		}
@@ -326,6 +331,9 @@ func (d *deriver) access() error {
 		entities[e.Name] = i
 	}
 	first := types.FirstCollections(svc.Collections)
+	// afterDelete names, by the check of an operation activity, the permission of the activity of a deleted row
+	// (ST-SUP-RC20-OC70).
+	afterDelete := map[string]string{}
 	for _, c := range svc.Collections {
 		i, ok := entities[c.Entity]
 		if !ok {
@@ -348,6 +356,9 @@ func (d *deriver) access() error {
 				return err
 			}
 			check.Ancestors = ancestors
+			if p := tenantProvisioning(svc); p != nil && op == types.OpActivity && e.ActivityAfterDelete != "" {
+				afterDelete[check.ID] = fmt.Sprintf(" When the row does not exist, it decides the permission %s on the %s of the service in the tenant of the caller.", e.ActivityAfterDelete, p.ResourceType)
+			}
 			d.checks[subject] = check
 			m.Access.Checks[len(m.Access.Checks)-1] = check
 		}
@@ -413,6 +424,7 @@ func (d *deriver) access() error {
 		if len(check.Ancestors) > 0 {
 			text += " " + ancestorRule
 		}
+		text += afterDelete[check.ID]
 		m.AuthzPoints = append(m.AuthzPoints, ArchPoint{ID: "authz:" + check.Subject, Element: check.Subject, Text: text, Source: check.Source})
 	}
 	return nil

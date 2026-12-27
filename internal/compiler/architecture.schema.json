@@ -1005,7 +1005,9 @@
             "patch",
             "post",
             "void",
-            "reverse"
+            "reverse",
+            "activity",
+            "viewers"
           ]
         },
         "flow": {

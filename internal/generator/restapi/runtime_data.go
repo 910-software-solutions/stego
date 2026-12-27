@@ -245,6 +245,15 @@ func validateRuntimeData(ctx gen.Context, entities map[string]types.Entity) erro
 				if err := validateRuntimeUpsert(c, e, entities); err != nil {
 					return err
 				}
+			case types.OpActivity, types.OpViewers:
+				// A feed names people, so it is decided on a permission of its own, never public and never the one of a
+				// read by default (ST-SUP-RC20-OC70).
+				if p := e.Permissions[op]; p == "" || p == types.PermissionPublic {
+					return fmt.Errorf("rest-api: collection %s declares %s with the permission %q; who changed or viewed a row is decided on a permission of %s that the declaration names, and it is never public", c.Name, op, p, e.ResourceType)
+				}
+				if op == types.OpActivity && e.ActivityAfterDelete != "" && (ctx.Tenancy == nil || ctx.Tenancy.Provisioning == nil || ctx.Tenancy.Provisioning.ResourceType == "" || ctx.ServiceName == "") {
+					return fmt.Errorf("rest-api: entity %s declares activity_after_delete; the activity of a deleted row is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), which the declaration does not declare", e.Name)
+				}
 			case types.OpUpdate, types.OpPatch, types.OpDelete:
 				// Every write of a row decides a permission on it before the fill; a write with none would run
 				// undecided (ST-SUP-RC29-OC01).
@@ -552,7 +561,7 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 		hasSlots = hasSlots || len(c.slots) > 0
 	}
 	keys := idempotencyKeys(ctx)
-	runtimeFile, err := renderRuntimeHelpers(ctx, names, dataImport, slotsImportPath, hasSlots, keys)
+	runtimeFile, err := renderRuntimeHelpers(ctx, names, dataImport, slotsImportPath, hasSlots, slices.ContainsFunc(collections, (*runtimeCollection).servesFeed), keys)
 	if err != nil {
 		return nil, err
 	}
@@ -569,7 +578,7 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 
 // renderRuntimeHelpers writes runtime.go: the Runtime that the handlers run on and the answers of the errors of Run.
 // The bind, the outcome map and the outcome row of a write are the command runtime's (ST-SUP-RP10-LC34).
-func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImportPath string, hasSlots bool, keys *idempotencyHeader) ([]byte, error) {
+func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImportPath string, hasSlots, hasFeeds bool, keys *idempotencyHeader) ([]byte, error) {
 	var b bytes.Buffer
 	pkg := path.Base(ctx.OutputNamespace)
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"log/slog\"\n\t\"net\"\n\t\"net/http\"\n\t\"net/url\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"time\"\n\t\"unicode/utf8\"\n\n", pkg)
@@ -605,6 +614,9 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	b.WriteString(runtimeHelpers)
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
+	if hasFeeds {
+		b.WriteString(feedHelper)
+	}
 	if hasSlots {
 		b.WriteString(slotCallerHelper)
 	}
@@ -614,6 +626,17 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	}
 	return formatted, nil
 }
+
+// feedHelper checks the declaration of a feed at the start of the process (ST-SUP-RC20-OC70).
+const feedHelper = `// mustFeed gives a checked feed declaration.
+func mustFeed(f *query.Feed, err error) *query.Feed {
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
+
+`
 
 // unsearchedHelper names a field out of the search in the 400 of a search or an orderBy of a list
 // (ST-SUP-RC20-OC57, decision ST-DECL-Q50).
@@ -1439,7 +1462,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if delivers {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n")
 	}
-	if c.ops[types.OpRead] || c.ops[types.OpList] {
+	if c.ops[types.OpRead] || c.ops[types.OpList] || c.servesFeed() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n")
 	}
 	if w.hasSecret() {
@@ -1490,6 +1513,8 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 			w.remove()
 		case types.OpUpsert:
 			w.upsert()
+		case types.OpActivity, types.OpViewers:
+			w.feed(op)
 		}
 	}
 	formatted, err := format.Source(w.Bytes())
@@ -1502,7 +1527,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 // commandVar is the variable of an operation's command or query declaration.
 func (w *runtimeHandlerWriter) commandVar(op types.Operation) string {
 	switch op {
-	case types.OpRead, types.OpList:
+	case types.OpRead, types.OpList, types.OpActivity, types.OpViewers:
 		return w.c.camel + collectionToPascalCase(string(op)) + "Query"
 	}
 	return w.c.camel + collectionToPascalCase(string(op)) + "Command"
@@ -1520,6 +1545,8 @@ func (w *runtimeHandlerWriter) declarations() {
 			w.f("// %s is the query of a read of %s (ST-SUP-RP11).\nvar %s = mustQuery(query.NewQuery(%q, data.Entity%sView()%s))\n\n", w.commandVar(op), c.decl.Name, w.commandVar(op), string(op), e.Name, w.ancestorViews(false))
 		case types.OpList:
 			w.f("// %s is the query of a list of %s, on the list permission of %s (ST-SUP-RP11-LC07).\nvar %s = mustQuery(query.NewListQuery(%q, data.Entity%sView(), %q%s))\n\n", w.commandVar(op), c.decl.Name, e.Name, w.commandVar(op), string(op), e.Name, e.Permissions[types.OpList], w.ancestorViews(true))
+		case types.OpActivity, types.OpViewers:
+			w.f("// %s is the query of the %s of a row of %s (ST-SUP-RC20-OC70). Its name is the operation of its read audit row.\nvar %s = mustQuery(query.NewQuery(%q, data.Entity%sView()%s))\n\n", w.commandVar(op), op, c.decl.Name, w.commandVar(op), string(op), e.Name, w.ancestorViews(false))
 		default:
 			w.f("// %s is the generated command of a %s of %s (ST-SUP-RC20-OC37).\n", w.commandVar(op), op, c.decl.Name)
 			writes := []string{"data." + e.Name + "Entity"}
@@ -1588,6 +1615,9 @@ func (w *runtimeHandlerWriter) declarations() {
 			}
 			w.f("}))\n\n")
 		}
+	}
+	if c.servesFeed() {
+		w.feedDeclaration()
 	}
 	if c.ops[types.OpUpsert] {
 		w.f("// %sUpsertKey finds the row of an upsert by %s: its natural key, with its scope and implicit fields\n// (ST-SUP-RC20-OC13). It is a list of the upsert command over the entity of this release, whose parameters the\n// handler binds (ST-SUP-RP10-LC38).\nvar %sUpsertKey = command.Must(command.NewList(data.%sEntity, command.ListSpec{Name: \"upsert-key\", Read: %q,\n\tValues: command.DeclaredValues(%s)}))\n\n", c.camel, strings.Join(c.decl.UpsertLookup(), ", "), c.camel, e.Name, w.upsertList.Read, strings.Join(w.upsertList.Values, ", "))
@@ -2955,7 +2985,116 @@ func (w *runtimeHandlerWriter) read() {
 	w.ancestors(true, e.Name+"{}", false)
 	w.f("\t\treturn %sFromView(loaded.Value()), nil\n\t})\n", c.camel)
 	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
-	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
+	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n", c.camel, w.presentedArgs("value"))
+	if w.viewed() {
+		w.f("\t// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.\n\th.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.Entity%sView(), id)\n", e.Name)
+	}
+	w.f("}\n\n")
+}
+
+// viewed tells whether a collection of the service serves the viewers of the entity of the collection: each read of a
+// row of it, in any collection, then counts as a view (ST-SUP-RP11-LC28).
+func (w *runtimeHandlerWriter) viewed() bool {
+	return slices.ContainsFunc(w.ctx.Collections, func(c types.Collection) bool {
+		return c.Entity == w.c.entity.Name && slices.Contains(c.Operations, types.OpViewers)
+	})
+}
+
+// servesFeed tells whether the collection serves the activity or the viewers of its rows.
+func (c *runtimeCollection) servesFeed() bool {
+	return c.ops[types.OpActivity] || c.ops[types.OpViewers]
+}
+
+// filledFields are the fields that STEGO fills by itself on each write, whose names an entry of an activity leaves
+// out: they change with each change and tell nothing more than the entry does (ST-SUP-RP05-LC18).
+var filledFields = map[string]bool{"created_by": true, "created_time": true, "updated_by": true, "updated_time": true, "generation": true}
+
+// feedDeclaration writes the feed of the collection: the permissions of its operations activity and viewers, the
+// permission of the activity of a deleted row on the service-level resource of the tenant provisioning, and the
+// declared fields whose names an entry may show, by the column that the audit names (ST-SUP-RC20-OC70).
+func (w *runtimeHandlerWriter) feedDeclaration() {
+	c, e := w.c, w.c.entity
+	w.f("// %sFeed declares who changed and who viewed the rows of %s, each on its own permission (ST-SUP-RC20-OC70).\nvar %sFeed = mustFeed(query.NewFeed(data.Entity%sView(), query.FeedSpec{\n", c.camel, c.decl.Name, c.camel, e.Name)
+	if c.ops[types.OpActivity] {
+		w.f("\tActivity: %q,\n", e.Permissions[types.OpActivity])
+	}
+	if c.ops[types.OpViewers] {
+		w.f("\tViewers: %q,\n", e.Permissions[types.OpViewers])
+	}
+	if c.ops[types.OpActivity] {
+		if e.ActivityAfterDelete != "" {
+			w.f("\t// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).\n\tAfterDelete: %q, ServiceType: %q, ServiceName: %q,\n", e.ActivityAfterDelete, w.ctx.Tenancy.Provisioning.ResourceType, w.ctx.ServiceName)
+		}
+		w.f("\tFields: []query.FeedField{")
+		for _, f := range e.Fields {
+			if !f.Secret() && !filledFields[f.Name] {
+				w.f("{Column: %q, Name: %q}, ", f.ColumnName(), f.Name)
+			}
+		}
+		w.f("},\n")
+	}
+	w.f("}))\n\n")
+}
+
+// feed writes the handler of the activity or of the viewers of a row (ST-SUP-RC20-OC70). The query runtime decides
+// the permission, checks the parent and writes the read audit row; the handler reads the parameters, gives the
+// check of the other ancestors of the path, and writes the page.
+func (w *runtimeHandlerWriter) feed(op types.Operation) {
+	c, e := w.c, w.c.entity
+	name, read, item, kind := "Activity", "ReadActivity", "ActivityItem", e.Name+"ActivityList"
+	if op == types.OpViewers {
+		name, read, item, kind = "Viewers", "ReadViewers", "ViewerItem", e.Name+"ViewerList"
+	}
+	q := w.commandVar(op)
+	if op == types.OpActivity {
+		w.f("// Activity gives who created, changed and deleted a row of %s, the latest first, with no value of a field, on the\n// permission %s of its own (ST-SUP-RC20-OC70). A deny and a row that is not there are the same 404.\n", c.decl.Name, e.Permissions[op])
+	} else {
+		w.f("// Viewers gives who viewed a row of %s, the latest view first, on the permission %s of its own\n// (ST-SUP-RC20-OC70). A deny and a row that is not there are the same 404.\n", c.decl.Name, e.Permissions[op])
+	}
+	w.f("func (h *%sHandler) %s(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal, name)
+	w.start(false)
+	w.f("\tlimit, cursor, detail := query.FeedParameters(r)\n\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
+	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tvar after query.Cursor\n\tif cursor != \"\" {\n\t\tif after, err = h.rt.Queries.ParseCursor(%s, b.Tenant, b.Principal, cursor); err != nil {\n\t\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\t\treturn\n\t\t}\n\t}\n", q)
+	w.awaitWrite()
+	w.f("\tpage, err := query.Run(r.Context(), h.rt.Queries, %s, h.rt.boundQuery(r.Context(), b, %s), query.FeedRequest{ID: id, After: after, Limit: limit", q, q)
+	// The row, or the before of its deleted entry, is of the parent of the path and has the implicit values of the
+	// collection (ST-SUP-RC20-OC23, ST-SUP-RC20-OC24).
+	var within []string
+	if c.scope != "" {
+		within = append(within, fmt.Sprintf("{Field: %q, Value: scope}", c.columnOf(c.scope)))
+	}
+	for _, kv := range c.implicit {
+		within = append(within, fmt.Sprintf("{Field: %q, Value: %q}", c.columnOf(kv[0]), kv[1]))
+	}
+	if len(within) > 0 {
+		w.f(", Within: []query.Equal{%s}", strings.Join(within, ", "))
+	}
+	w.f("}, func(ctx context.Context, request query.FeedRequest, qh *query.Handle[struct{}]) (query.FeedPage[query.%s], error) {\n", item)
+	if len(c.chain) > 0 {
+		// The row is the deepest resource that the path names: it is decided first, then the chain (ST-SUP-RC20-OC24).
+		w.f("\t\trequest.Ancestors = func(ctx context.Context) error {\n")
+		var chain runtimeHandlerWriter
+		chain.c, chain.ctx = w.c, w.ctx
+		chain.ancestors(true, "", false)
+		w.f("%s", strings.ReplaceAll(chain.String(), "return , ", "return "))
+		w.f("\t\t\treturn nil\n\t\t}\n")
+	}
+	w.f("\t\treturn query.%s(ctx, qh, %sFeed, request)\n\t})\n", read, c.camel)
+	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n")
+	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tresult, err := query.FeedBody(h.rt.Queries, %s, b.Tenant, b.Principal, %q, page)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n", q, kind)
+	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
+}
+
+// columnOf gives the column of the field of the entity of the collection.
+func (c *runtimeCollection) columnOf(field string) string {
+	for _, f := range c.entity.Fields {
+		if f.Name == field {
+			return f.ColumnName()
+		}
+	}
+	return field
 }
 
 // awaitRevocation emits the call of AwaitRevocation of a write, after the bind and before Run decides the write
