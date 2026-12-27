@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -105,7 +106,7 @@ func TestServeHelpers(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP",
-			Keys: set})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}

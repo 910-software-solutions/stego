@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -20,20 +21,31 @@ import (
 // AdminsTailPath is the path of the change of the administrators of a tenant after the path of the tenants.
 const AdminsTailPath = "/{tenantId}/admins"
 
-// checkMembers refuses a database that lacks the list of members that this release reads, as checkRelease refuses one
-// whose migration job has not finished (ST-SUP-RP04-LC12): a request would else fail with no word of the cause.
+// checkAccounts refuses a database that lacks the accounts that this release reads (ST-SUP-RP33-LC01).
+func checkAccounts(ctx context.Context, db *sql.DB, service, schema string) error {
+	ready, err := account.Ready(ctx, db, schema)
+	return checkMigrated(ctx, ready, err, service, schema, "the list of accounts", "stego_accounts")
+}
+
+// checkMembers refuses a database that lacks the list of members that this release reads (ST-SUP-RP04-LC12).
 func checkMembers(ctx context.Context, db *sql.DB, service, schema string) error {
 	ready, err := tenant.MembersReady(ctx, db, schema)
+	return checkMigrated(ctx, ready, err, service, schema, "the list of members", "stego_members")
+}
+
+// checkMigrated refuses a database that is not ready for what, the table table with its functions, as checkRelease
+// refuses one whose migration job has not finished: a request would else fail with no word of the cause.
+func checkMigrated(ctx context.Context, ready bool, err error, service, schema, what, table string) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("service: %w", err)
 	case ready:
 		return nil
 	}
-	text := fmt.Sprintf("the list of members, stego_members of the schema %s with its functions, is not in the database, or the runtime role may not call them. "+
+	text := fmt.Sprintf("%s, %s of the schema %s with its functions, is not in the database, or the runtime role may not call them. "+
 		"Run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job %s-migrate-<release> of the base) and wait until it "+
-		"completes; this process stops, and it starts again until then", schema, service)
-	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "table", "stego_members", "stage", "service.start.migration")
+		"completes; this process stops, and it starts again until then", what, table, schema, service)
+	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "table", table, "stage", "service.start.migration")
 	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
 }
 

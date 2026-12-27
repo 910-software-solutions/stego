@@ -38,21 +38,36 @@ func (s Subject) valid() error {
 	return validID("subject", s.ID)
 }
 
-// SubjectOf maps a verified identity of the authentication runtime to the subject of the declared subject type, with
-// an ID built from both the token's issuer and its subject, the user ID (ST-SUP-RP06-LC07): the unpadded base64url
-// form of the issuer, a |, and that of the subject. The two parts hold no |, so two verifiers with the same subject
-// value never map to one subject. It takes the concrete authn.Identity, so no other type can declare a user ID of its
-// own; the zero Identity has no issuer and no subject and is refused.
+// ErrNoAccount is the error of SubjectOf and Person for a verified identity whose sign-in has no account: the token is
+// good, and the caller is nobody whom the service knows (ST-SUP-RP33-LC03).
+var ErrNoAccount = errors.New("authz: the sign-in of the identity has no account")
+
+// SubjectOf maps a verified identity of the authentication runtime to the subject of the declared subject type, whose ID
+// is the account of the sign-in and never its issuer, its subject or another claim (ST-SUP-RP06-LC07, ST-SUP-RP33-LC03).
+// It takes the concrete authn.Identity, so no other type can declare an account of its own. It gives ErrNoAccount for a
+// sign-in with no account, and for the zero Identity.
 func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
-	if identity.Issuer() == "" || identity.UserID() == "" {
-		return Subject{}, errors.New("authz: the identity has no issuer or no subject")
+	account, ok := identity.Account()
+	if !ok {
+		return Subject{}, ErrNoAccount
 	}
-	subject := Subject{Type: subjectType, ID: subjectID(identity.Issuer(), identity.UserID())}
-	if len(subject.String()) > MaxSubjectBytes {
-		return Subject{}, ErrSubjectTooLong
+	return AccountSubject(subjectType, account)
+}
+
+// AccountSubject is the subject of a grant to the person of account, an ID that the account runtime gave, such as for a
+// first administrator that Provision names (ST-SUP-RC27-OC13). It is the subject that SubjectOf gives for each sign-in of
+// that account. It refuses each text that has not the form of an account ID, so the sub of a token is never taken for an
+// account, and the subject type service_account.
+func AccountSubject(subjectType, account string) (Subject, error) {
+	if !authn.ValidAccount(account) {
+		return Subject{}, errors.New("authz: the text is not an account ID")
 	}
+	if subjectType == ServiceAccountType {
+		return Subject{}, errors.New("authz: a person cannot have the subject type service_account")
+	}
+	subject := Subject{Type: subjectType, ID: account}
 	if err := subject.valid(); err != nil {
-		return Subject{}, fmt.Errorf("authz: the identity does not map to a subject: %w", err)
+		return Subject{}, fmt.Errorf("authz: the account does not map to a subject: %w", err)
 	}
 	return subject, nil
 }
@@ -146,9 +161,6 @@ func Person(subjectType string, identity authn.Identity) (Principal, error) {
 	subject, err := SubjectOf(subjectType, identity)
 	if err != nil {
 		return Principal{}, err
-	}
-	if subject.Type == ServiceAccountType {
-		return Principal{}, errors.New("authz: a person cannot have the subject type service_account")
 	}
 	return principal(subject), nil
 }

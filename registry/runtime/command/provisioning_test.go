@@ -20,6 +20,7 @@ import (
 	pgdriver "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -162,7 +163,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: keys})
+			Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +240,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: keys})
+			Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -422,7 +423,7 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: keys})
+			Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -645,7 +646,7 @@ func newProvisioningFixture(t *testing.T, change func(*Config), spec TenantSpec)
 		t.Fatal(err)
 	}
 	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-		Keys: keys})
+		Keys: keys, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

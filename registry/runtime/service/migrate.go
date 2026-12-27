@@ -17,6 +17,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -494,6 +495,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return failed(StepSettings, err)
 	}
 	tenantList += identityTable
+	// The accounts come in this step, so they are there before a later step of the same run that names a person, such as
+	// the operators of the deployment (ST-SUP-RP33-LC01).
+	accounts, err := account.Migration(tenants, m.RuntimeRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	tenantList += accounts
 	members, err := tenant.MembersMigration(tenants, m.RuntimeRole)
 	if err != nil {
 		return failed(StepSettings, err)

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -133,7 +134,7 @@ func TestTenantGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			TenantClaim: "tenant", Keys: keys})
+			TenantClaim: "tenant", Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +253,7 @@ func TestTenantGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A verifier with no tenant claim gives an identity that names no tenant.
-		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
+		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +308,7 @@ func TestTenantGateUnavailable(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: keys, TenantClaim: "tenant"})
+			Keys: keys, TenantClaim: "tenant", Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -400,13 +401,13 @@ func TestRefusalCodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		withClaim, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			TenantClaim: "tenant", Keys: keys})
+			TenantClaim: "tenant", Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(withClaim.Stop)
 		// A verifier with no tenant claim gives an identity that names no tenant: 403 tenant.not_provisioned.
-		noClaim, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
+		noClaim, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}

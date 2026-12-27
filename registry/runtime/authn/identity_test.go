@@ -95,7 +95,9 @@ func TestIdentitySeal(t *testing.T) {
 		}
 		// FromContext makes no Identity: it gives back the one that Middleware put in the context after Verify,
 		// under an unexported key; ST-SUP-RP13-LC14-T01 proves that.
-		if want := []string{"FromContext", "Verifier.Verify"}; !slices.Equal(givers, want) {
+		// Identity.WithAccount gives the same sign-in with its account, and takes a value of the internal package seal, which
+		// no package outside the module can make; ST-SUP-RP33-LC03-T03 proves that.
+		if want := []string{"FromContext", "Identity.WithAccount", "Verifier.Verify"}; !slices.Equal(givers, want) {
 			t.Errorf("the functions that give an Identity are %v, want %v", givers, want)
 		}
 		structType := identity.Underlying().(*types.Struct)
@@ -108,7 +110,7 @@ func TestIdentitySeal(t *testing.T) {
 		for i := 0; i < methods.Len(); i++ {
 			fn := methods.At(i).Obj().(*types.Func)
 			sig := fn.Type().(*types.Signature)
-			if _, pointer := sig.Recv().Type().(*types.Pointer); pointer || sig.Params().Len() != 0 {
+			if _, pointer := sig.Recv().Type().(*types.Pointer); pointer || (sig.Params().Len() != 0 && fn.Name() != "WithAccount") {
 				t.Errorf("Identity has the method %s, which can change it", fn.Name())
 			}
 		}

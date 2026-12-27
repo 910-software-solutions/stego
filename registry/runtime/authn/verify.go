@@ -158,7 +158,20 @@ type Settings struct {
 	AcceptIDToken bool
 	// Keys is the key set that holds the verification keys.
 	Keys *KeySet
+	// Accounts gives the Identity of Middleware and Authenticate the account of its sign-in (ST-SUP-RP33-LC03). Nil: no
+	// Identity has an account, so the authorization runtime takes none of them as a person.
+	Accounts Accounts
 }
+
+// Accounts gives a verified identity the account of its sign-in, and the identity as it is when it has none. The account
+// runtime implements it.
+type Accounts interface {
+	With(ctx context.Context, identity Identity) (Identity, error)
+}
+
+// ErrAccounts is the error of Authenticate when the token is good and the account of its sign-in could not be read. It is
+// no refusal of the token: the caller may try again.
+var ErrAccounts = errors.New("authn: the account of the sign-in could not be read")
 
 // Verifier verifies JWT bearer tokens against one issuer, one audience and one key set. It is safe for concurrent
 // use (ST-SUP-RP13-LC15). A zero Verifier denies every token.
@@ -174,11 +187,15 @@ type Verifier struct {
 	bare       bool
 	idToken    bool
 	problem    string
+	base       string
 	code       string
 	keys       *KeySet
+	accounts   Accounts
 	now        func() time.Time
 	// refused holds back the lines of the refused tokens of Middleware and Authenticate, one limit for both.
 	refused refusalLog
+	// unread holds back the lines of the accounts that could not be read.
+	unread refusalLog
 }
 
 // New checks the settings and gives a verifier (ST-SUP-RP13-LC05). It refuses an issuer that is not an HTTPS URL, an
@@ -258,7 +275,7 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 	}
 	return &Verifier{issuer: s.Issuer, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
 		rolePath: rolePath, attributes: slices.Clone(s.AttributeClaims), header: header,
-		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, now: now}, nil
+		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, accounts: s.Accounts, base: s.ProblemType, now: now}, nil
 }
 
 // problemPrefix reports whether the prefix is 1 to 32 upper-case letters and digits (ST-SUP-RC20-OC03).
@@ -508,7 +525,7 @@ func (v *Verifier) registered(claims map[string]json.RawMessage) (string, string
 		return "", "", time.Time{}, errAudience
 	}
 	subject, ok := stringMember(claims, v.subject)
-	if !ok || subject == "" || len(subject) > maxClaimBytes || !clean(subject) {
+	if !ok || !ValidSubject(subject) {
 		return "", "", time.Time{}, errSubject
 	}
 	now := v.now()
