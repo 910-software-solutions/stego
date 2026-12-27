@@ -300,7 +300,7 @@ func TestLoginExchangePlaces(t *testing.T) {
 		end := holdProvider(t, f, fresh)
 		now := time.Now().Unix()
 		token := oauthTokens{Access: "access", ID: f.oidc.sign(map[string]any{"iss": f.oidc.server.URL, "aud": clientID, "sub": "owner-a", "iat": now, "exp": now + 300, "nonce": "one"}), Expires: 300}
-		_, err := fresh.provider.accept(context.Background(), token, "one", fresh.config.RolesClaim, nil)
+		_, err := fresh.provider.accept(context.Background(), token, "one", fresh.config.RolesClaim, nil, 0)
 		end()
 		require(t, err == nil, "a good identity token was refused because the keys did not load")
 	})
