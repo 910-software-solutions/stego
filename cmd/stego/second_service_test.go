@@ -662,3 +662,94 @@ func TestReleaseOutOfTheBase(t *testing.T) {
 		})
 	})
 }
+
+// TestRareReleaseHistories holds the histories in which a released service moved and got another name, and the common
+// commit and the default branch do not show it.
+func TestRareReleaseHistories(t *testing.T) {
+	t.Parallel()
+	// squashed has the service tags on main by a squash merge, and on the branch work, which goes on, by its own commit.
+	squashed := func(t *testing.T) *serviceRepository {
+		r := newServiceRepository(t)
+		git(t, r.root, "checkout", "-q", "-b", "work")
+		r.declare(t, "tags", "tags").must(t, "apply")
+		r.commit(t, "tags")
+		git(t, r.root, "checkout", "-q", "main")
+		git(t, r.root, "merge", "-q", "--squash", "work")
+		git(t, r.root, "commit", "-q", "-m", "tags, squashed")
+		git(t, r.root, "checkout", "-q", "work")
+		return r
+	}
+	rename := func(t *testing.T, r *serviceRepository, from, to string) {
+		r.move(t, from, to)
+		r.remove(t, to+"/.stego/state.yaml")
+		r.at(to).write(t, "service.yaml", titleRenamed(named(to)))
+	}
+	t.Run("ST-GEN-UC14-R02-T08 A branch that goes on after its squash merge and moves and renames the service is refused, and one that keeps it is free", func(t *testing.T) {
+		t.Parallel()
+		r := squashed(t)
+		wants := []string{"holds no service.yaml at the path", `record of a release in tags, of the service "tags"`, "this branch held that folder"}
+		committed := r.copied(t)
+		rename(t, committed, "tags", "labels")
+		committed.commit(t, "labels")
+		committed.refused(t, "labels", "main", wants...)
+		pending := r.copied(t)
+		rename(t, pending, "tags", "labels")
+		pending.refused(t, "labels", "main", wants...)
+
+		// A new service beside it, and one after main gained another service that this branch never held, are free.
+		git(t, r.root, "checkout", "-q", "main")
+		r.declare(t, "orders", "orders").must(t, "apply")
+		r.commit(t, "orders")
+		git(t, r.root, "checkout", "-q", "work")
+		r.declare(t, "labels", "labels")
+		if output, code := r.at("labels").compat(t, "--base", "main"); code != 0 || !strings.Contains(output, "No fault") {
+			t.Errorf("a new service on the branch: exit %d:\n%s", code, output)
+		}
+		// So is one beside a service that keeps its id under a new name (ST-DECL-INV125).
+		r.at("tags").write(t, "service.yaml", strings.Replace(named("tags"), "name: tags\n", "name: markers\nid: tags\n", 1))
+		if output, code := r.at("labels").compat(t, "--base", "main"); code != 0 || !strings.Contains(output, "No fault") {
+			t.Errorf("a new service beside a renamed one: exit %d:\n%s", code, output)
+		}
+	})
+
+	t.Run("ST-GEN-UC14-R02-T09 A service that holds each entity of an older release is taken as new with a warning that names the release and the id to write", func(t *testing.T) {
+		t.Parallel()
+		r := newServiceRepository(t)
+		warned := func(t *testing.T, r *serviceRepository, folder, base, held string) {
+			t.Helper()
+			output, code := r.at(folder).compat(t, "--base", base)
+			for _, want := range []string{"No fault", "WARNING: this service is taken as new", `each entity of the service "notes"`, held, "write id: notes in service.yaml"} {
+				if code != 0 || !strings.Contains(output, want) {
+					t.Errorf("compat: exit %d, want 0 and %q:\n%s", code, want, output)
+				}
+			}
+			// The line of the warning tells that it is the released service, which the check then refuses at this path.
+			r.at(folder).write(t, "service.yaml", strings.Replace(titleRenamed(named(folder)), "name: "+folder+"\n", "name: "+folder+"\nid: notes\n", 1))
+			r.refused(t, folder, base, `the service "notes"`)
+		}
+		t.Run("a copy left at the old path", func(t *testing.T) {
+			copied := r.copied(t)
+			copied.at("notes").copyService(t, "repository/moved")
+			copied.remove(t, "moved/.stego/state.yaml")
+			copied.at("moved").write(t, "service.yaml", titleRenamed(named("moved")))
+			warned(t, copied, "moved", "main", "whose release in notes is in the commit")
+		})
+		t.Run("a base from after the old folder was removed", func(t *testing.T) {
+			later := r.copied(t)
+			later.move(t, "notes", "../kept")
+			later.declare(t, "orders", "orders")
+			later.at("orders").write(t, "service.yaml", strings.ReplaceAll(named("orders"), "Note", "Order"))
+			base := later.commit(t, "notes goes")
+			rename(t, later, "../kept", "moved")
+			warned(t, later, "moved", base, "was removed in the commit "+base)
+		})
+		t.Run("a new service with other entities", func(t *testing.T) {
+			fresh := r.copied(t)
+			fresh.declare(t, "orders", "orders")
+			fresh.at("orders").write(t, "service.yaml", strings.ReplaceAll(named("orders"), "Note", "Order"))
+			if output, code := fresh.at("orders").compat(t, "--base", "main"); code != 0 || strings.Contains(output, "taken as new") {
+				t.Errorf("compat: exit %d, want 0 and no warning of an older release:\n%s", code, output)
+			}
+		})
+	})
+}
