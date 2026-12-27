@@ -136,8 +136,8 @@ reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
-| `issuer` | The `iss` of the token is not the declared issuer, character for character. |
-| `audience` | The `aud` of the token does not hold the declared audience; or, for an ID token, it holds another one too, or `azp` is not the audience. |
+| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, or `STEGO_AUTHN_ISSUER`), character for character. |
+| `audience` | The `aud` of the token does not hold the audience of the service; or, for an ID token, it holds another one too, or `azp` is not the audience. |
 | `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
 | `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
@@ -494,6 +494,57 @@ revocation. When a key leaked:
 
 When the service reads the key set from the file `STEGO_AUTHN_KEYS_FILE`, it
 reads the file only at start. Restart the pods after step 1 and after step 5.
+
+## Name the sign-in provider in the deployment (oidc-auth)
+
+From the next stego release, `oidc-auth` does not need the issuer and the
+audience in `service.yaml`. State neither when the repository is public, or
+when one release runs in more than one environment:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    algorithms: [ES256]
+```
+
+Then the deployment gives both, for example in the ConfigMap of the service:
+
+```
+STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_AUDIENCE=tasks
+```
+
+- The service finds the key set through the discovery document of the issuer,
+  as with an issuer in the declaration.
+- Without one of the two settings the service refuses to start. The failure
+  record names the setting, such as
+  `service.start.setting.oidc-auth.STEGO_AUTHN_ISSUER`.
+- A value that the declaration states wins. A setting that differs from it
+  refuses the start.
+- The algorithms, the subject claim, the role claim and `accept_id_token` stay
+  in the declaration.
+
+**Who can change the ConfigMap can then name the provider whose people the
+service lets in.** Give that right only to those who may deploy the service.
+To close it, state the issuer in the declaration.
+
+### Go from jwt-auth to oidc-auth
+
+A service that uses `jwt-auth` only because its declaration names no provider
+can go to `oidc-auth` in one release:
+
+1. In `service.yaml`, change `auth-provider: jwt-auth` to
+   `auth-provider: oidc-auth`, and move `algorithms`, `header` and
+   `roles_claim` under `oidc-auth`. `oidc-auth` has no `public_key_file` and
+   no `key_id`.
+2. Remove `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE` from the
+   deployment. The service refuses to start while one of them is set. Remove
+   it in the same rollout, because the release before needs it.
+3. Keep `STEGO_AUTHN_ISSUER` and `STEGO_AUTHN_AUDIENCE` as they are.
+
+The issuer does not change, so each person keeps their grants. The pods must
+reach the discovery document at `<issuer>/.well-known/openid-configuration`.
 
 ## Accept an ID token as the bearer (oidc-auth)
 
