@@ -6,6 +6,7 @@ import (
 	"go/version"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -42,6 +43,8 @@ func FormatValidation(r *ValidationResult) string { return declaration.FormatVal
 // loading failures are returned as Go errors. Component input failures and
 // semantic issues are collected in ValidationResult.Errors.
 func Validate(input ReconcilerInput) (*ValidationResult, error) {
+	// Validate writes nothing.
+	input.CheckOnly = true
 	source, err := loadCompilationSource(input)
 	var unreadable *declarationReadError
 	if errors.As(err, &unreadable) {
@@ -260,10 +263,13 @@ func validateSource(input ReconcilerInput, source *compilationSource) (*Validati
 	}
 
 	if !result.HasErrors() {
-		// Validate writes nothing, so its generators get the stored shape with no schema step when generation does
-		// not carry out a declared change yet, as for a check-only plan (ST-DECL-UC09-R06).
+		// Reconcile generates from what is prepared here, so a run that writes prepares it as a run that writes. A
+		// run that only checks, and a run whose declaration generation refuses by name right after this check, prepare
+		// it as a check: the generators get the stored shape with no schema step that generation does not carry out
+		// yet (ST-DECL-UC09-R06), and no declared invariant (ST-DECL-INV30).
 		checked := input
-		checked.CheckOnly = true
+		checked.CheckOnly = input.CheckOnly || unbuiltSchemaChanges(svcDecl) != nil ||
+			unemittedInvariants(svcDecl.Invariants, slices.Collect(maps.Keys(components))) != nil
 		if facts.RuntimeData && components[auditComponent] == nil {
 			result.Errors = append(result.Errors, noAuditFault(svcDecl))
 		}
@@ -774,6 +780,7 @@ func ResolveFillCheck(input ReconcilerInput) (FillCheck, error) {
 		return FillCheck{}, err
 	}
 	input.QualifyFills = nil
+	input.CheckOnly = true
 	result, err := validateSource(input, source)
 	if err != nil {
 		return FillCheck{}, err

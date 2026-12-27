@@ -392,6 +392,46 @@ the schema check accepts it, but each write of the table also writes it. To
 remove it, drop it by hand, outside a transaction:
 `DROP INDEX CONCURRENTLY IF EXISTS public."<invariant>_dups";`
 
+### An invariant that an earlier release left out
+
+The archetypes rest-crud 3.306.0 to 3.361.0 (rpc-service and browser-service
+1.306.0 to 1.361.0) left each declared invariant out of the generated service
+and gave no message. The database of such a release has no index and no trigger
+for the invariant, no write was checked against it, and the table can hold rows
+that break it. `stego plan --base` reads the schema manifest of the base to
+find this, and names the invariant and the change to make.
+
+For an invariant of kind `unique`:
+
+1. Find the rows that break it. Use the `by` columns and the `where` of the
+   invariant, and the tenant column of a pooled service. Run the query as a
+   role that row-level security does not hide rows from:
+
+   ```sql
+   SELECT tenant_id, name, count(*) FROM public.sites
+   WHERE region = 'eu' GROUP BY tenant_id, name HAVING count(*) > 1;
+   ```
+
+2. Correct or remove those rows. Only you know which row of a group is the
+   right one.
+3. Keep the invariant in the declaration, and add its unique change at expand.
+   Release it. The backfill of that release counts the groups that are left.
+4. Add the contract step in the next release. It builds the unique index, and
+   from then on the service refuses a second row.
+
+For an invariant of kind `sum_limit`, no schema change builds the trigger on a
+table with rows. Remove the invariant, and state the rule as a slot binding at
+`before_create` and `before_update`. To find the rows that break it now,
+compare the sum of the children of each parent with its limit:
+
+```sql
+SELECT p.id, p."limit", sum(c.amount) FROM public.budgets p
+JOIN public.allocations c ON c.budget_id = p.id
+GROUP BY p.id, p."limit" HAVING sum(c.amount) > p."limit";
+```
+
+A service with no released database needs only `stego apply`.
+
 ## Index steps
 
 A list searches a public string field in its search by a case-insensitive
