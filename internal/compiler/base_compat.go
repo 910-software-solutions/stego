@@ -47,6 +47,8 @@ type BaseCheck struct {
 	// accepts any stored shape.
 	Released bool        `json:"base_released"`
 	Faults   []BaseFault `json:"faults"`
+	// Warnings are what the author must know about a head that the check does not refuse for it (ST-GEN-UC14-R06).
+	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
 // BaseFault is one fault of the head against the base. It names the entity, the field, the rule that the change
@@ -133,6 +135,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		return check, err
 	}
 	declared := declaration
+	check.Warnings = oldCopyWarnings(declared, head)
 	if LongTextIndexed(state.LastApplied) {
 		// The generator of the base gave a search index to each public string field of a listed entity, also to one
 		// whose max_length is over 500 (decision ST-DECL-Q50): its stored shape keeps that index, which a relax with

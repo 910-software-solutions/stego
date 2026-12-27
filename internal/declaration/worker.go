@@ -550,7 +550,7 @@ func listTermFault(entity types.Entity, term types.ListTerm, byName map[string]t
 		return ""
 	}
 	switch field.Type {
-	case types.FieldTypeBytes, types.FieldTypeJsonb:
+	case types.FieldTypeBytes, types.FieldTypeJsonb, types.FieldTypeFile:
 		return "a field of the type " + string(field.Type) + " can be checked only with is_set"
 	case types.FieldTypeBool:
 		if listOrdered[term.Op] {

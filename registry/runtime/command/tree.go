@@ -509,7 +509,11 @@ func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, err
 	if err := r.changeOne(ctx, step, e.spec.Tree.Mark, from.meta); err != nil {
 		return false, err
 	}
-	if err := r.deleted(ctx, from.value, from.meta.ID); err != nil {
+	// The files of the marked row go now, so their bytes do not wait for the worker.
+	if err := r.deleteFiles(ctx, from.value); err != nil {
+		return false, err
+	}
+	if err := r.deleted(ctx, from.value, from.meta); err != nil {
 		return false, err
 	}
 	return true, s.stageRemoval(treeRemoval{Version: treeRemovalVersion, Entity: e.spec.Name, Root: from.meta.ID,
@@ -619,11 +623,13 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	if err == nil && left {
 		err = s.stageRemoval(removal, d.Principal, d.Origin)
 	}
-	if err == nil {
-		err = s.enqueue(ctx)
-	}
-	if err == nil {
-		err = s.recordEvents(ctx)
+	// The steps and their order are those of a command that deleted the rows (callFill): the private messages and the
+	// stored answers of the rows go too, and their files give their space back.
+	for _, step := range []func(context.Context) error{s.emptyMessages, s.enqueue,
+		func(ctx context.Context) error { return s.settleAnswers(ctx, nil) }, s.settleSpace, s.recordEvents} {
+		if err == nil {
+			err = step(ctx)
+		}
 	}
 	if err == nil {
 		// The outbox moves the message in the same transaction.
@@ -750,5 +756,8 @@ func (r *Repository[T]) removeRow(ctx context.Context, id string) error {
 	if err := r.changeOne(ctx, step, e.spec.Delete, meta); err != nil {
 		return err
 	}
-	return r.deleted(ctx, value, meta.ID)
+	if err := r.deleteFiles(ctx, value); err != nil {
+		return err
+	}
+	return r.deleted(ctx, value, meta)
 }

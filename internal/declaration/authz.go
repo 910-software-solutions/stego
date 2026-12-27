@@ -1351,7 +1351,7 @@ func MoveAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) 
 					continue
 				}
 				key := strings.Join([]string{e.Name, f.Name, permission}, "#")
-				g := scopeGuard{schema: schema, resourceType: e.ResourceType, relation: reference.Relation, parentType: p.ResourceType, read: reference.Permission}
+				g := scopeGuard{schema: schema, resourceType: e.ResourceType, relation: reference.Relation, parentType: p.ResourceType, read: reference.Permission, open: map[string]bool{}}
 				if seen[key] || (isPermission && g.guarded(rewrite, 0)) {
 					continue
 				}

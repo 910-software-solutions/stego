@@ -17,6 +17,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -115,7 +116,7 @@ type Spec struct {
 type ColumnType string
 
 // The column types, one for each read of Row: a string, enum or ref field is text, an int32 or int64 field int, a
-// float or double field float, a jsonb field json.
+// float or double field float, a jsonb field json, and a file field file.
 const (
 	ColumnText  ColumnType = "text"
 	ColumnInt   ColumnType = "int"
@@ -124,12 +125,13 @@ const (
 	ColumnTime  ColumnType = "time"
 	ColumnBytes ColumnType = "bytes"
 	ColumnJSON  ColumnType = "json"
+	ColumnFile  ColumnType = "file"
 )
 
 // known reports whether t is one of the column types.
 func (t ColumnType) known() bool {
 	switch t {
-	case ColumnText, ColumnInt, ColumnFloat, ColumnBool, ColumnTime, ColumnBytes, ColumnJSON:
+	case ColumnText, ColumnInt, ColumnFloat, ColumnBool, ColumnTime, ColumnBytes, ColumnJSON, ColumnFile:
 		return true
 	}
 	return false
@@ -139,9 +141,17 @@ func (t ColumnType) known() bool {
 // a value that the audit runtime encodes (ST-SUP-RP11-LC08): a json column is its JSON value, which the audit
 // runtime decodes and redacts at any depth; a bytes column is the standard base64 text of its bytes, the form that
 // a response gives the field; NULL is nil. Only a json column takes bytes as JSON text, so a bytes column that
-// holds JSON text stays its base64 text. A value that is not of the declared type, and a type that is not known,
+// holds JSON text stays its base64 text. A file column is the state, the size, the type and the hash of its file, and
+// never its ID (files.File.Audited). A value that is not of the declared type, and a type that is not known,
 // is an error that names the column and the type and never holds the value, so the read gives no result.
 func auditValue(column string, t ColumnType, v any) (any, error) {
+	if t == ColumnFile {
+		f, err := fileOf(v)
+		if err != nil {
+			return nil, fmt.Errorf("query: the column %s holds a value that is not of its declared type %s", column, t)
+		}
+		return f.Audited(), nil
+	}
 	if v == nil {
 		return nil, nil
 	}
@@ -358,6 +368,26 @@ func (r Row) Time(column string) (time.Time, error) {
 	}
 }
 
+// File reads a file column: what the row holds of its file, and the zero file for a row with none.
+func (r Row) File(column string) (files.File, error) {
+	v, ok := r.Value(column)
+	if !ok {
+		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
+	}
+	f, err := fileOf(v)
+	if err != nil {
+		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
+	}
+	return f, nil
+}
+
+// fileOf reads the value of a file column as the driver gives it.
+func fileOf(v any) (files.File, error) {
+	var f files.File
+	err := files.Into(&f).Scan(v)
+	return f, err
+}
+
 // auditState is the state of an entity for the audit row of a read: each column and its value, converted by the
 // declared type of the column in types (auditValue). A column with no declared type is an error, so the read gives
 // no result (ST-SUP-RP11-LC08).
@@ -382,7 +412,8 @@ type entity struct {
 	spec       Spec
 	table      string // schema.table
 	selectList string // the columns, then the token column of a protected entity
-	pii        bool
+	// pii is true for an entity with a pii field that is no file: each read of it is one of personal data.
+	pii bool
 }
 
 // Readable is an entity that a query can declare it reads: an *Entity of any type. Its method is unexported, so only
@@ -437,10 +468,11 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 	if spec.ResourceType != "" {
 		selectList += ", " + spec.TokenColumn
 	}
-	pii := false
-	for _, s := range spec.Fields {
+	pii, typed := false, false
+	for column, s := range spec.Fields {
 		if s == audit.PII {
-			pii = true
+			typed = true
+			pii = pii || spec.Types[column] != ColumnFile
 		}
 	}
 	for column, t := range spec.Types {
@@ -451,7 +483,7 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			return nil, fmt.Errorf("query: the entity %s declares the column %s with the type %q, which is not a column type", spec.Name, column, string(t))
 		}
 	}
-	if pii {
+	if typed {
 		// The read audit converts each value by its declared type: an entity with a pii field declares the type of
 		// each column, so no read of it fails on a value that the audit cannot encode (ST-SUP-RP11-LC08).
 		for _, column := range spec.Columns {
@@ -593,6 +625,8 @@ type core struct {
 	authz     *authz.Handle
 	audit     *auditor
 	requestID string
+	// givesFile is true for the call of a download route of a file field that is pii.
+	givesFile bool
 	// overBound is the counter of lists over MaxSearchKeys of the runtime, or nil.
 	overBound metric.Int64Counter
 }
@@ -776,7 +810,7 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	allowed, err := c.allowRead(ctx, e, key, token)
 	if err != nil {
 		// The failed read of personal data has its audit row too, with the fixed code (ST-SUP-RP11-LC16).
-		if auditErr := c.auditedFailure(ctx, e, key, audit.ErrorCodeUndecided); auditErr != nil {
+		if auditErr := c.auditedFailure(ctx, e, audit.ErrorCodeUndecided, key); auditErr != nil {
 			return nil, auditErr
 		}
 		return nil, undecided(ctx, e.spec.Name, err)
@@ -788,7 +822,7 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
+	if err := c.audited(ctx, e, readRow{loaded.ID(), row}); err != nil {
 		return nil, err
 	}
 	return loaded, nil

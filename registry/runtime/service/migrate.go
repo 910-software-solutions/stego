@@ -383,6 +383,10 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
+	fileTables, err := fileText(m.Parts, m.RuntimeRole, m.WorkerRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
 	workerText, floorText, err := workerGrants(m)
 	if err != nil {
 		return failed(StepSettings, err)
@@ -495,6 +499,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
+	// The table of the sink of a release before the partitions becomes a partition first, and the maintenance function
+	// takes the retention of the audit rows (ST-SUP-RP05-LC15).
+	sinkMaintain, err := auditsink.MaintainMigration(m.RuntimeRole, m.Parts.Workers.RetentionMonths)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	sinkTable = auditsink.PartitionMigration() + sinkTable + sinkMaintain
 	if err := step(StepTables, func() error {
 		if _, err := conn.ExecContext(ctx, asOwner); err != nil {
 			return err
@@ -527,6 +538,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		{StepAuditSink, sinkTable},
 		{StepInbox, inboxText(m.Inbox, tenants, m.WorkerRole)},
 		{StepIdempotencyKeys, keys},
+		{StepFileTables, fileTables},
 		// The grants of the worker role are in the one transaction of the authorization tables: a table-level REVOKE
 		// also takes back the column grants on the token of each protected table, which the authorization text gives
 		// again, and the floor exists only after that text. So no committed state lacks a grant that the running
@@ -535,7 +547,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		{StepRuntimeGrants, granted(m.Grants, m.RuntimeRole)},
 	}
 	for _, t := range texts {
-		if t.text == "" && t.name == StepInbox {
+		if t.text == "" && (t.name == StepInbox || t.name == StepFileTables) {
 			continue
 		}
 		if err := step(t.name, func() error { return textStep(ctx, conn, m.OwnerRole, t.name, t.text) }); err != nil {
@@ -955,7 +967,7 @@ type tableGrant struct {
 // UPDATE on the table of each entity that a consuming worker writes (WorkerParts.ConsumerTables), and no DELETE,
 // since a worker declares no delete; INSERT on the audit events and SELECT, INSERT and UPDATE on the chain
 // heads, which the audit row of each write needs; SELECT, INSERT and UPDATE on the key table, which RunConsumer
-// writes the message identity to; and SELECT on the revocation floor, which each decision reads. Each table keeps
+// writes the message identity to, and SELECT and DELETE on its table of rows; and SELECT on the revocation floor, which each decision reads. Each table keeps
 // its row-level security and its tenant policy for every role. A service with no consuming worker gets none
 // (decision on ST-SUP-Q141, orchestrator under the owner's delegation, 2026-11-15).
 func consumerGrants(p *Parts) []tableGrant {
@@ -974,11 +986,19 @@ func consumerGrants(p *Parts) []tableGrant {
 		}
 	}
 	grants = append(grants, recordGrants(p)...)
-	grants = append(grants, tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}})
+	grants = append(grants, keyGrants()...)
 	if p.AuthzSchema != "" {
 		grants = append(grants, tableGrant{schema: p.AuthzSchema, table: "authz_floor", privileges: []string{"SELECT"}})
 	}
 	return grants
+}
+
+// keyGrants are the grants of the worker role on the key table and on its table of rows: a consuming worker writes the
+// identity of each message, and an update that empties a personal field and the removal of a row with one close the
+// stored answers of the row (ST-SUP-RP07-LC14).
+func keyGrants() []tableGrant {
+	return []tableGrant{{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}},
+		{schema: idempotency.KeySchema, table: idempotency.RowsTable, privileges: []string{"SELECT", "DELETE"}}}
 }
 
 // recordGrants are the grants of the worker role that a write of a row needs beside those on its table: INSERT on the
@@ -1005,8 +1025,8 @@ func recordGrants(p *Parts) []tableGrant {
 // treeGrants are the grants of the worker role that the removal of the rows below a deleted row of a tree needs, which
 // runs in the transaction of the claimed message (ST-SUP-RP10-LC67): SELECT and DELETE on the table of each tree, and
 // no INSERT and no UPDATE, since it changes no row; recordGrants, which the audit row and the revocation of each row
-// need; and SELECT and DELETE on the counts of wrong checks when a row of a tree has them. It decides nothing and
-// keeps no message identity, so it reads neither the revocation floor nor the key table.
+// need; SELECT and DELETE on the counts of wrong checks when a row of a tree has them; and keyGrants when a row of a tree
+// holds a personal value or a file. It decides nothing and keeps no message identity, so it reads no revocation floor.
 func treeGrants(p *Parts) []tableGrant {
 	if p == nil || len(p.Workers.TreeTables) == 0 {
 		return nil
@@ -1020,6 +1040,9 @@ func treeGrants(p *Parts) []tableGrant {
 	}
 	if p.Workers.Consumers == nil {
 		grants = append(grants, recordGrants(p)...)
+		if p.Workers.TreeValues {
+			grants = append(grants, keyGrants()...)
+		}
 	}
 	return grants
 }
@@ -1055,7 +1078,7 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 	// Each fixed table is a schema and a name, which the statement quotes, so it names the table with its schema
 	// (ST-STD-TXN-R19).
 	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"},
-		{idempotency.KeySchema, idempotency.AttemptsTable}}
+		{idempotency.KeySchema, idempotency.AttemptsTable}, {idempotency.KeySchema, idempotency.RowsTable}}
 	for _, table := range fixed {
 		text.WriteString("REVOKE ALL ON TABLE " + quote(table[0]) + "." + quote(table[1]) + " FROM " + role + ";\n")
 	}

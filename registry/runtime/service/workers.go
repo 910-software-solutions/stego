@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,9 +155,13 @@ type WorkerParts struct {
 	Trees map[string]command.TreeEntity
 	// TreeTables are the tables in public of Trees, which the migration job grants the worker role SELECT and DELETE
 	// on. TreeAttempts tells that a row of one of them has counts of wrong checks (command.Counter), which go with the
-	// row, so the worker role gets SELECT and DELETE on the table of the counts too.
+	// row, so the worker role gets SELECT and DELETE on the table of the counts too. TreeValues tells
+	// that a row of one of them has a personal field or a file: the stored answers that can hold such a row close with its
+	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
+	// (ST-SUP-RP07-LC14).
 	TreeTables   []string
 	TreeAttempts bool
+	TreeValues   bool
 }
 
 // InboxEnv is what the Kafka inbox of each subscription gets from the worker mode.
@@ -612,17 +617,21 @@ func (svc *Service) workerReconcile() (*command.WorkerReconcile, error) {
 	return r, nil
 }
 
-// resealJob gives the re-seal job of the readable secret fields of the service, or nil for a service with none
+// resealJob gives the re-seal job of the readable secret fields and of the file keys of the service, or nil for a service with none
 // (ST-SUP-RP14-LC12).
 func (svc *Service) resealJob() (*command.Reseal, error) {
 	p := svc.parts
-	if len(p.Reseal) == 0 {
+	columns := p.Reseal
+	if p.Files != nil {
+		columns = append(slices.Clone(columns), fileKeyColumn())
+	}
+	if len(columns) == 0 {
 		return nil, nil
 	}
 	if p.Workers.TenantSchema == "" {
 		return nil, errors.New("service: the re-seal job of the secret fields needs the schema of the tenant list")
 	}
-	return command.NewReseal(svc.pool, p.Workers.TenantSchema, svc.ring, p.Reseal)
+	return command.NewReseal(svc.pool, p.Workers.TenantSchema, svc.ring, columns)
 }
 
 // sealJob gives the seal job of the open seal steps of the service, or nil for a service with none
@@ -677,7 +686,11 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil {
+	clean, err := svc.fileCleanJob()
+	if err != nil {
+		return nil, err
+	}
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -704,9 +717,14 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			lease.Job{Name: AnchorJobName, Interval: p.AnchorPeriod, Run: func(ctx context.Context, _ *lease.Held) error {
 				return anchorer.Tick(ctx, time.Now())
 			}},
-			lease.Job{Name: MaintainJobName, Interval: MaintainInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			lease.Job{Name: MaintainJobName, Interval: MaintainInterval, Run: func(ctx context.Context, held *lease.Held) error {
 				_, err := maintainer.Run(ctx)
-				return err
+				if held == nil {
+					return err
+				}
+				// The entries of the default sink go when the retention of the audit rows ends (ST-SUP-RP05-LC15).
+				_, sinkErr := auditsink.Maintain(ctx, svc.pool, held)
+				return errors.Join(err, sinkErr)
 			}})
 	}
 	if reconcile != nil {
@@ -745,6 +763,9 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			_, err := relate.Run(ctx)
 			return err
 		}})
+	}
+	if clean != nil {
+		jobs = append(jobs, *clean)
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {
 		return nil, err

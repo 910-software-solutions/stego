@@ -5,6 +5,7 @@
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_other.go"}
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
 {"record_id":"ST-DECL-EN02-DM","file":"internal/types/tree.go"}
+{"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
 {"record_id":"ST-DECL-INV37-RL","file":"internal/declaration/operation.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/runtime_data.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/settings_report.go"}
@@ -36,6 +37,9 @@
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/lifecycle.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/module.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/resources.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/add-clips/clips.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/add-cover-sheet/cover.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/empty-album/empty.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/document-card/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/share-document/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/unshare-document/fill.go"}
@@ -65,6 +69,8 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
+{"record_id":"ST-GEN-QRY04-H","file":"internal/compiler/old_copies.go"}
+{"record_id":"ST-GL04","file":"internal/openapicontract/file.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
@@ -81,14 +87,20 @@
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_relax.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_seal.go"}
 {"record_id":"ST-SUP-RC01-G23","file":"internal/generator/postgresadapter/tree_steps.go.tmpl"}
+{"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/files.go.tmpl"}
+{"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/testdata/files/files_test.go"}
 {"record_id":"ST-SUP-RC02-G09","file":"internal/generator/browserdom/declarations.d.ts"}
 {"record_id":"ST-SUP-RC03-G01","file":"internal/generator/browsertelemetry/declarations.d.ts"}
 {"record_id":"ST-SUP-RC03-G01","file":"internal/generator/browsertelemetry/testdata/usage.mts"}
 {"record_id":"ST-SUP-RC03-G02","file":"internal/generator/browsertelemetry/testdata/runtime.test.mjs"}
+{"record_id":"ST-SUP-RC06-G01","file":"internal/generator/gosdk/files.go"}
+{"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/files.go.tmpl"}
+{"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/testdata/files_test.go"}
 {"record_id":"ST-SUP-RC07-G01","file":"internal/generator/grpcapplication/testdata/sample.go"}
 {"record_id":"ST-SUP-RC08-G02","file":"internal/generator/grpcapplication/testdata/process_factory.go"}
 {"record_id":"ST-SUP-RC10-G01","file":"internal/generator/httpapplication/testdata/sample.go"}
 {"record_id":"ST-SUP-RC18-G01","file":"internal/generator/outbox/runtime.go"}
+{"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/files.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/plain.mts"}
@@ -101,6 +113,7 @@
 {"record_id":"ST-SUP-RC31-G01","file":"internal/generator/ledger/http.go.tmpl"}
 {"record_id":"ST-SUP-RC31-G01","file":"internal/generator/ledger/ledger.go.tmpl"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/entities.go"}
+{"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/files.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/messages.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/names.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/render.go"}

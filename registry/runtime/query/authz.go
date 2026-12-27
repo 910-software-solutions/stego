@@ -922,14 +922,13 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 			if each, err = c.authz.EvaluateEach(ctx, read.permissions, candidates); err != nil {
 				// Each row of personal data that the page read and could not decide has its failed read row
 				// (ST-SUP-RP11-LC16).
-				for _, id := range ids {
-					if err := c.auditedFailure(ctx, e, id, audit.ErrorCodeUndecided); err != nil {
-						return ListResult[T]{}, nil, err
-					}
+				if err := c.auditedFailure(ctx, e, audit.ErrorCodeUndecided, ids...); err != nil {
+					return ListResult[T]{}, nil, err
 				}
 				return ListResult[T]{}, nil, undecided(ctx, e.spec.Name, err)
 			}
 		}
+		var shown []readRow
 		for i, row := range page {
 			if (protected && !each[i][0]) || gone[ids[i]] {
 				continue
@@ -938,17 +937,21 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 			if err != nil {
 				return ListResult[T]{}, nil, err
 			}
-			if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
-				return ListResult[T]{}, nil, err
-			}
+			shown = append(shown, readRow{loaded.ID(), row})
 			result.Items = append(result.Items, loaded)
 			if protected {
 				decided = append(decided, each[i])
 			}
 			if len(result.Items) == read.limit {
 				result.Next, result.More = Cursor{after: ids[i], started: true, order: ordered, values: positions[i], filter: digest}, true
-				return result, decided, nil
+				break
 			}
+		}
+		if err := c.audited(ctx, e, shown...); err != nil {
+			return ListResult[T]{}, nil, err
+		}
+		if len(result.Items) == read.limit {
+			return result, decided, nil
 		}
 		if len(page) < size {
 			if err := pad(); err != nil {
@@ -1026,6 +1029,7 @@ func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor,
 	if err != nil {
 		return ListResult[T]{}, err
 	}
+	read := make([]readRow, 0, len(page))
 	for i, row := range page {
 		loaded, err := r.load(row, tokens[i])
 		if err != nil {
@@ -1034,10 +1038,11 @@ func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor,
 		if gone[loaded.ID()] {
 			continue
 		}
-		if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
-			return ListResult[T]{}, err
-		}
+		read = append(read, readRow{loaded.ID(), row})
 		result.Items = append(result.Items, loaded)
+	}
+	if err := c.audited(ctx, e, read...); err != nil {
+		return ListResult[T]{}, err
 	}
 	return result, nil
 }

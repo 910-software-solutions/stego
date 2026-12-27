@@ -36,6 +36,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -111,12 +112,18 @@ type ServeSpec[Req, Res proto.Message, P any] struct {
 	KeyRequired bool
 	// Retention is how long a completed idempotency key is kept; zero is the runtime's default.
 	Retention time.Duration
+	// Files is the declaration of a command that takes files with its request, or nil (ST-SUP-RC20-OC66). Its request
+	// is multipart/form-data, and its fill gets each file with Handle.File. Such a command has no gRPC form.
+	Files *RequestFiles[Req]
 }
 
 func (s ServeSpec[Req, Res, P]) check(rt *Runtime) error {
 	if rt == nil || s.Command == nil || s.Fill == nil || s.NewRequest == nil || s.NewResponse == nil ||
 		s.Resource == nil || s.SubjectType == "" || s.Status < 200 || s.Status > 299 {
 		return errors.New("command: Serve needs the runtime, the command, the subject type, a 2xx status, the messages, the resource and the fill")
+	}
+	if err := s.Files.check(rt, s.Command.spec.Name); err != nil {
+		return err
 	}
 	// A message member that the proto marks debug_redact is a secret: without the key ring, keyed would store its
 	// fingerprint and its answer in clear (ST-SUP-RP14-LC12, security review of PR #460, L4).
@@ -170,6 +177,14 @@ var ErrUndecided = errors.New("command: the permission of the command could not 
 
 // ErrorCodeInvalid is the fixed code of a command that ErrInvalid refused.
 const ErrorCodeInvalid = "invalid"
+
+// ErrorCodeTooLarge is the fixed code of a command whose change is larger than its audit record can hold, which
+// OutcomeOf answers 413.
+const ErrorCodeTooLarge = "too_large"
+
+// ReasonTooLarge is the fixed reason of ErrorCodeTooLarge: it names the limit, audit.MaxSinkMessage.
+var ReasonTooLarge = fmt.Sprintf("the audit record of the change holds the new value twice and the old one once, and at most %d bytes",
+	audit.MaxSinkMessage)
 
 // ErrorCodeUnavailable is the fixed code of a command that ErrUnavailable ended: the database could not serve now.
 const ErrorCodeUnavailable = "unavailable"
@@ -233,8 +248,8 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118); a refusal of a tree is 409 with its own code (ErrTreeCircle, ErrTreeDepth,
-// ErrTreeNotEmpty); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
+// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty); a conflict after the last attempt is 409 conflict; a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -260,6 +275,15 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		// A fill that returns the not-found error of its handle: a row that is not there and a row that the caller
 		// may not read give the same answer (ST-SUP-RP10-LC13, ST-SUP-RP10-LC51).
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotFound, Audit: audit.OutcomeFailed}
+	}
+	var refusedFile *FileError
+	if errors.As(err, &refusedFile) {
+		return refusedFile.outcome()
+	}
+	var large *tooLargeError
+	if errors.As(err, &large) {
+		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,
+			Field: large.field, Reason: ReasonTooLarge}
 	}
 	var invalid *invalidError
 	if errors.As(err, &invalid) {
@@ -314,7 +338,7 @@ func (o Outcome) RPCStatus() error {
 		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
 		st.Code = int32(codes.FailedPrecondition)
 	}
-	if o.Field != "" {
+	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}
 	return status.ErrorProto(st)
@@ -462,11 +486,6 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			// (ST-SUP-RC32-OC27).
 			w.Header().Set(idempotency.KeptHeader, idempotency.KeptValue)
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
-			return
-		}
 		// member is the member of the body that the request message does not take, when the decode fails on one;
 		// the problem names it as a collection write does (walkthrough 20, U-D).
 		var member string
@@ -485,12 +504,48 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return request, nil
 		}
-		request, err := decode(body)
+		var body, covered []byte
+		var request Req
+		var stored map[string]files.File
+		if s.Files == nil {
+			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody)); err != nil {
+				rt.writeProblem(w, http.StatusBadRequest, "", "")
+				return
+			}
+			covered = body
+			request, err = decode(body)
+		} else {
+			// The files stay in memory until the end of the request, so it takes the places of a transfer
+			// (ST-SUP-RC20-OC65).
+			most := s.Files.most()
+			if r.ContentLength > most {
+				rt.writeOutcome(w, OutcomeOf(s.Files.tooMuch()))
+				return
+			}
+			if r.ContentLength >= 0 {
+				most = r.ContentLength
+			}
+			release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), most)
+			if release == nil {
+				rt.writeOutcome(w, errFileBusy.outcome())
+				return
+			}
+			defer release()
+			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
+			defer cancel()
+			r = r.WithContext(ctx)
+			body, request, stored, covered, err = s.Files.readParts(rt, w, r, b.Tenant.ID(), decode)
+			var refused *FileError
+			if errors.As(err, &refused) || errors.Is(err, ErrInternal) {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
 		if err != nil {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", "", member)
 			return
 		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
+		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, covered)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
@@ -512,11 +567,11 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
 			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
-			UserAgent: r.UserAgent(), Retention: s.Retention}
+			UserAgent: r.UserAgent(), Retention: s.Retention, Files: stored}
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
 		case failed != nil:
-			rt.writeFieldProblem(w, failed.Status, "", failed.AnswerCode(), failed.Field)
+			rt.writeOutcome(w, *failed)
 		case result.Problem != "":
 			rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		default:
@@ -537,6 +592,9 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P]) (func(context.Context, Req) (Res, error), error) {
 	if err := s.check(rt); err != nil {
 		return nil, err
+	}
+	if s.Files != nil {
+		return nil, fmt.Errorf("command: the command %s takes files with its request, so it has no gRPC form", s.Command.spec.Name)
 	}
 	return func(ctx context.Context, request Req) (Res, error) {
 		var none Res
@@ -589,6 +647,10 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Aborted, result.Problem)
 		case result.Problem != "":
 			return none, status.Error(codes.FailedPrecondition, result.Problem)
+		case result.Replayed && result.Response.Status == http.StatusGone:
+			// A delete closed the stored answer: the request ran, and its answer is no longer kept
+			// (ST-SUP-RP07-LC14).
+			return none, status.Error(codes.FailedPrecondition, idempotency.ProblemErased)
 		}
 		response := s.NewResponse()
 		if err := protojson.Unmarshal(result.Response.Body, response); err != nil {
@@ -680,7 +742,7 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 // RPCCode is the gRPC status code of an HTTP status of a command answer.
 func RPCCode(httpStatus int) codes.Code {
 	switch httpStatus {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -782,6 +844,22 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, httpStatus int, problemTy
 
 // writeFieldProblem is writeProblem with the declared field that an ErrInvalid names, when field is not empty.
 func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, problemType, code, field string) {
+	rt.writeProblemDetail(w, httpStatus, problemType, code, field, "")
+}
+
+// writeOutcome writes the problem of an outcome. The refusal of a file tells its limits in the detail
+// (ST-SUP-RC20-OC65).
+func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
+	detail := ""
+	if strings.HasPrefix(o.Code, "file.") {
+		detail = o.Reason
+	}
+	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail)
+}
+
+// writeProblemDetail is writeFieldProblem with a detail, a fixed text that can hold limits and counts and never a value
+// of the request or of a row.
+func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, problemType, code, field, detail string) {
 	switch {
 	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
 		// The revocation that the command waits for was still pending: the client sends it again after a second
@@ -799,23 +877,35 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 		problemType = authn.ProblemTypeOf(base, httpStatus, code)
 	}
 	title := titles[httpStatus]
+	if code == ErrorCodeTooLarge {
+		title = ReasonTooLarge
+	}
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
+	body := problemBody(httpStatus, title, problemType, code, field, detail)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(httpStatus)
+	_, _ = io.WriteString(w, body)
+}
+
+// problemBody is the body of a problem response.
+func problemBody(httpStatus int, title, problemType, code, field, detail string) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
 		b.WriteString(",\"code\":" + jsonString(code))
 	}
+	if detail != "" {
+		b.WriteString(",\"detail\":" + jsonString(detail))
+	}
 	if field != "" {
 		b.WriteString(",\"field\":" + jsonString(field))
 	}
 	b.WriteString("}")
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
-	w.WriteHeader(httpStatus)
-	_, _ = io.WriteString(w, b.String())
+	return b.String()
 }
 
 // jsonString gives s as a JSON string. strconv.Quote is not JSON: it writes Go escapes, such as \x1b, \a and
@@ -961,6 +1051,9 @@ func Finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value
 
 // OneOf reports whether value is one of the declared values of an enum field.
 func OneOf(value string, values ...string) bool { return slices.Contains(values, value) }
+
+// FileName reports whether value is a safe name of a file, for a field with the format file_name (files.SafeName).
+func FileName(value string) bool { _, ok := files.SafeName(value); return ok }
 
 // MustPattern compiles the declared pattern of a field, an RE2 expression that matches anywhere in the value as a
 // JSON Schema pattern does, and panics when it does not compile. The generated code calls it once for each pattern,

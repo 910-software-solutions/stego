@@ -49,7 +49,7 @@ var runtimeFieldTypes = map[types.FieldType]bool{
 	types.FieldTypeInt64: true, types.FieldTypeFloat: true, types.FieldTypeDouble: true, types.FieldTypeBool: true,
 	types.FieldTypeTimestamp: true,
 	// A jsonb field is json.RawMessage in the API type and []byte in the row type: the handler converts it.
-	types.FieldTypeJsonb: true,
+	types.FieldTypeJsonb: true, types.FieldTypeFile: true,
 }
 
 // runtimeCollection is one collection on the runtime data path.
@@ -436,6 +436,9 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 				wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 			}
 		}
+		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase) {
+			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
+		}
 	}
 	return nil
 }
@@ -622,6 +625,9 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	}
 	if hasSlots {
 		b.WriteString(slotCallerHelper)
+	}
+	if uploads(ctx.Collections, ctx.Entities) {
+		b.WriteString(fileHelper)
 	}
 	formatted, err := format.Source(b.Bytes())
 	if err != nil {
@@ -926,14 +932,14 @@ var errAfterSlot = errors.New("an after slot failed")
 // each failure and each retry visible as a metric and a log line that name the slot and hold no error text.
 type AfterSlots struct {
 	mu          sync.Mutex
-	collections map[string]func(ctx context.Context, slot string, payload []byte) error
+	collections map[string]func(ctx context.Context, slot string, d outbox.Delivery) error
 	failures    metric.Int64Counter
 	retries     metric.Int64Counter
 }
 
 // NewAfterSlots gives the after slots of the collections, with no metric until Meter sets one.
 func NewAfterSlots() *AfterSlots {
-	return &AfterSlots{collections: map[string]func(context.Context, string, []byte) error{}}
+	return &AfterSlots{collections: map[string]func(context.Context, string, outbox.Delivery) error{}}
 }
 
 // Meter records the failure and the retry metrics of the after slots on meter, before the worker runs. A nil meter,
@@ -958,7 +964,7 @@ func (a *AfterSlots) Meter(meter metric.MeterProvider) error {
 }
 
 // add registers the after slots of one collection.
-func (a *AfterSlots) add(collection string, deliver func(ctx context.Context, slot string, payload []byte) error) {
+func (a *AfterSlots) add(collection string, deliver func(ctx context.Context, slot string, d outbox.Delivery) error) {
 	if a == nil {
 		return
 	}
@@ -983,7 +989,7 @@ func (a *AfterSlots) Deliver(ctx context.Context, d outbox.Delivery) error {
 		}
 		slog.WarnContext(ctx, "an after slot runs again through the outbox", "slot", d.Kind)
 	}
-	if run == nil || run(ctx, slot, d.Payload) != nil {
+	if run == nil || run(ctx, slot, d) != nil {
 		afterSlotFailed(ctx, failures, d.Kind)
 		return errAfterSlot
 	}
@@ -1060,9 +1066,9 @@ func (rt *Runtime) boundQuery(ctx context.Context, b command.Bound, q *query.Que
 
 // answerWrite answers an error of Run and writes the audit row of the denied or failed write in its own short
 // transaction (ST-SUP-RC28-OC03): a slot refusal is the slot's status and outcome denied, a deny is 404, the same
-// answer as a missing row, a refused field value 400 naming the field (ST-SUP-Q118), a conflict 409 and every other
-// error 500. A row that is not there is 404 and outcome
-// denied for an operation that decides a permission, as a deny is, so the answer never tells that a row exists or
+// answer as a missing row, a refused field value 400 naming the field (ST-SUP-Q118), a change
+// larger than its audit record can hold 413 naming the limit, a conflict 409 and every other error 500. A row that is
+// not there is 404 and outcome denied for an operation that decides a permission, as a deny is, so the answer never tells that a row exists or
 // once existed (ST-SUP-RC20-OC37, ST-SUP-RP10-LC31), and 404 not_found otherwise. No error text reaches the answer or
 // the audit row.
 func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req command.Request, action, resourceType, kind string, decided bool, err error) {
@@ -1100,6 +1106,14 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	case http.StatusBadRequest:
 		// The runtime refused a field's value (command.ErrInvalid): the answer names the field and the fixed reason.
 		handleError(w, r, Validation([]ValidationError{{Field: o.Field, Message: o.Reason}}))
+	case http.StatusRequestEntityTooLarge:
+		// The change is larger than its audit record can hold: the answer names the limit, and the field that takes
+		// the most of the record when it is known.
+		detail := "the " + kind + " was not written: " + o.Reason
+		if o.Field != "" {
+			detail += "; the largest field is " + o.Field
+		}
+		handleError(w, r, errorForStatus(o.Status, detail))
 	case http.StatusNotFound:
 		handleError(w, r, missing(kind, req))
 	case http.StatusConflict:
@@ -1437,8 +1451,17 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	// Each handler binds the verified identity through command.BindIdentity.
 	w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
+	if len(c.files()) > 0 {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
+	}
 	if hasWrite {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
+	}
+	var deliver runtimeHandlerWriter
+	deliver.c = c
+	delivers := deliver.deliverAfter()
+	if delivers {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n")
 	}
 	if c.ops[types.OpRead] || c.ops[types.OpList] || c.decl.HasTreeOperation() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n")
@@ -1452,12 +1475,14 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	w.f(")\n\n")
 	w.declarations()
+	w.fileDeclarations()
 	w.f("// %sHandler serves the collection %s on the command and the query runtime (ST-SUP-RC20-OC37): each\n", c.pascal, c.decl.Name)
 	w.f("// operation calls the Run of its generated command or query, and the handler holds no store.\n")
 	w.f("type %sHandler struct {\n\trt *Runtime\n", c.pascal)
 	for _, sp := range c.slots {
 		w.f("\t%s slots.%s\n", sp.FieldName, sp.InterfaceType)
 	}
+	w.fileHandlerFields()
 	w.f("}\n\n")
 	w.f("// New%sHandler gives the handler of %s on rt, with the operators of its bound slots.\n", c.pascal, c.decl.Name)
 	w.f("func New%sHandler(rt *Runtime", c.pascal)
@@ -1469,12 +1494,12 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		w.f(", %s: %s", sp.FieldName, sp.FieldName)
 	}
 	w.f("}\n")
-	var deliver runtimeHandlerWriter
-	deliver.c = c
-	if deliver.deliverAfter() {
+	if delivers {
 		w.f("\t// The outbox worker runs the after slots of the collection (ST-SUP-RC20-OC34).\n\trt.AfterSlots.add(%q, h.deliverAfter)\n", c.decl.Name)
 	}
+	w.fileHandlers()
 	w.f("\treturn h\n}\n\n")
+	w.fileMethods()
 	w.Write(deliver.Bytes())
 	w.helpers()
 	for _, op := range c.decl.Operations {
@@ -1565,13 +1590,22 @@ func (w *runtimeHandlerWriter) declarations() {
 				names[i] = strings.TrimSuffix(strings.TrimPrefix(name, "data."), "Entity")
 			}
 			w.f("%s", command.ChangeEventsSpec(w.ctx, names))
+			// The answer of a write of the collection is its one row, so its stored answer names no parent and no
+			// ancestor that the fill reads (ST-SUP-RP07-LC14).
+			if command.ReadsPII(w.ctx.Entities, names) {
+				w.f("\tAnswerHolds: %s,\n", writes[0])
+			}
 			if op == types.OpUpsert {
 				// The handle takes only the declared lists: the lookup of the upsert (ST-SUP-RP10-LC38).
 				w.f("\tLists: []command.AnyList{%sUpsertKey},\n", c.camel)
 			}
 			var destinations []string
 			if effects := w.afterEffects(op); len(effects) > 0 {
-				destinations = append(destinations, fmt.Sprintf("{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, Effects: []string{%s}}", quoteAll(effects)))
+				private := ""
+				if w.private() {
+					private = "Private: true, "
+				}
+				destinations = append(destinations, fmt.Sprintf("{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, %sEffects: []string{%s}}", private, quoteAll(effects)))
 			}
 			if len(destinations) > 0 {
 				w.f("\tDestinations: []command.Destination{%s},\n", strings.Join(destinations, ", "))
@@ -2391,6 +2425,12 @@ func (w *runtimeHandlerWriter) afterEffects(op types.Operation) []string {
 	return names
 }
 
+// private tells whether the requests of the after slots of the collection copy personal values: its entity has a field
+// declared pii, so each request is sealed and goes with the row (ST-SUP-RC20-OC34, ST-SUP-RP01-LC41).
+func (w *runtimeHandlerWriter) private() bool {
+	return command.ReadsPII([]types.Entity{w.c.entity}, []string{w.c.entity.Name})
+}
+
 // deliverAfter writes the function that runs the after slots of the collection that the outbox worker delivers:
 // it decodes the slot request and calls the bound operator, which a nil guard skips.
 func (w *runtimeHandlerWriter) deliverAfter() bool {
@@ -2409,10 +2449,17 @@ func (w *runtimeHandlerWriter) deliverAfter() bool {
 		return false
 	}
 	w.f("// deliverAfter runs one after slot of %s that the outbox worker delivers (ST-SUP-RC20-OC34).\n", w.c.decl.Name)
-	w.f("func (h *%sHandler) deliverAfter(ctx context.Context, slot string, payload []byte) error {\n\tswitch slot {\n", w.c.pascal)
+	w.f("func (h *%sHandler) deliverAfter(ctx context.Context, slot string, d outbox.Delivery) error {\n", w.c.pascal)
+	payload := "d.Payload"
+	if w.private() {
+		payload = "payload"
+		w.f("\t// The request is sealed at the place of its message, as %s has a pii field; it opens for this call only.\n", w.c.entity.Name)
+		w.f("\tpayload, err := h.rt.Commands.OpenPrivate(d)\n\tif err != nil {\n\t\treturn err\n\t}\n")
+	}
+	w.f("\tswitch slot {\n")
 	for _, sp := range after {
 		w.f("\tcase %q:\n\t\tif h.%s == nil {\n\t\t\treturn nil\n\t\t}\n\t\tvar request slots.%s\n", sp.SlotName, sp.FieldName, sp.RequestType)
-		w.f("\t\tif err := json.Unmarshal(payload, &request); err != nil {\n\t\t\treturn err\n\t\t}\n\t\t_, err := h.%s.Evaluate(ctx, &request)\n\t\treturn err\n", sp.FieldName)
+		w.f("\t\tif err := json.Unmarshal(%s, &request); err != nil {\n\t\t\treturn err\n\t\t}\n\t\t_, err := h.%s.Evaluate(ctx, &request)\n\t\treturn err\n", payload, sp.FieldName)
 	}
 	w.f("\t}\n\treturn errAfterSlot\n}\n\n")
 	return true
@@ -2504,6 +2551,21 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 		}
 		w.f("\t\t}\n")
 	}
+	w.ancestorLinks(inQuery, zero, first)
+	if !inQuery && !decideParent {
+		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
+		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
+		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
+		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
+	}
+}
+
+// ancestorLinks writes the check of each ancestor of the path from the ancestor first of the chain up, by its link.
+func (w *runtimeHandlerWriter) ancestorLinks(inQuery bool, zero string, first int) {
+	notFound := "command.ErrNotFound"
+	if inQuery {
+		notFound = "query.ErrNotFound"
+	}
 	if first == len(w.c.chain) {
 		return
 	}
@@ -2524,12 +2586,6 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 			w.f("\t\t\t_ = link\n")
 		}
 		w.f("\t\t}\n")
-	}
-	if !inQuery && !decideParent {
-		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
-		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
-		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
-		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
 	}
 }
 
@@ -2984,7 +3040,7 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 	// A pii or secret field orders no list: the order would tell its value (ST-SUP-RP11-LC20). A string field out of
 	// the search orders none either, and the 400 names it (ST-SUP-RC20-OC57).
 	for _, f := range e.Fields {
-		if f.Public() && !f.Unsearched() {
+		if f.Public() && !f.Unsearched() && !f.IsFile() {
 			fields = append(fields, fmt.Sprintf("%q: true", f.Name))
 		}
 	}

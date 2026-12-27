@@ -46,7 +46,7 @@ var runtimeDependencies = []string{
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc", "go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric", "go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/sdk/log",
 	"go.opentelemetry.io/otel/sdk/metric", "go.opentelemetry.io/otel/trace", "go.opentelemetry.io/proto/otlp",
-	"golang.org/x/crypto", "golang.org/x/net", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
+	"golang.org/x/crypto", "golang.org/x/net", "golang.org/x/text", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
 	"google.golang.org/protobuf", "gopkg.in/yaml.v3",
 }
 
@@ -248,8 +248,8 @@ var partsClassifiedFor = map[string]string{
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
 // partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
-// the roles, AuthzSchema, Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker
-// role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
+// the roles, AuthzSchema, Grants, Workers and Files (the joined schema manifest, the tenant keys, the grants of the
+// worker role, the tables of the files). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
 // runs no code (it has no call). Every other field is, so a field that a later runtime adds is part of the identity
 // until it is classified.
 var partsNotRead = []string{
@@ -261,8 +261,8 @@ var partsNotRead = []string{
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
-// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables and TreeAttempts (the grants of the
-// worker role).
+// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables, TreeAttempts and TreeValues (the
+// grants of the worker role).
 var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox", "Trees"}
 
 // mainStops are the declarations of the generated main package that the migrate mode does not reach: run starts

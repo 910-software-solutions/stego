@@ -23,9 +23,11 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
+	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
@@ -143,6 +145,9 @@ type Parts struct {
 	// key ring keys the idempotency fingerprints, which a request body with a secret or pii field needs, and seals
 	// the stored answers, so New refuses to start without it (ST-SUP-RP14-LC12; security review of PR #444, M1).
 	KeyRing bool
+	// Files are the parts of a service with a file field, or nil for a service with none, which gets no table, no job and
+	// no setting of the files (ST-SUP-RP31-LC02).
+	Files *FileParts
 	// Provisioning is the declared tenant provisioning of a pooled service, or nil for a service that declares none
 	// (ST-DECL-EN27). With it, New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse
 	// a request of a tenant that the tenant list in Workers.TenantSchema does not hold as active (ST-SUP-RC27-OC09,
@@ -407,6 +412,19 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc.ring = s.Ring
+	var fileStore *files.Store
+	if p.Files != nil {
+		if s.Files == nil || s.Files.Transfers == nil {
+			return nil, errors.New("service: the service has a file field, and its settings do not hold those of the files")
+		}
+		if fileStore, err = files.NewStore(s.Ring); err != nil {
+			return nil, err
+		}
+		if config.FileSpace = s.Files.TenantBytes; config.FileSpace == 0 {
+			config.FileSpace = p.Files.TenantBytes
+		}
+		config.Transfers = s.Files.Transfers
+	}
 	var gate *tenant.Gate
 	if p.Provisioning != nil {
 		if p.Workers.TenantSchema == "" {
@@ -461,7 +479,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
 		DeclarationVersion: p.DeclarationVersion, CursorKey: s.CursorKey,
 		ExtraCursorKeys: extraKeys(s.ExtraCursorKey), ProblemBase: p.ProblemType,
-		Meter: svc.telemetry.MeterProvider()}); err != nil {
+		Meter: svc.telemetry.MeterProvider(), Files: fileStore, Transfers: config.Transfers}); err != nil {
 		return nil, err
 	}
 	// The tenant list of the operator, when the schema declares list_tenants (ST-SUP-RC27-OC16); its cursor is sealed
@@ -860,6 +878,10 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit record: %w", err)
 	}
+	sink, err := auditsink.Manifest(runtimeRole, p.Workers.RetentionMonths)
+	if err != nil {
+		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the audit sink: %w", err)
+	}
 	queue, err := outbox.Manifest(p.OutboxRelayRole, runtimeRole, p.WorkerRole)
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the outbox: %w", err)
@@ -875,7 +897,11 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
-	want := manifest.Join(p.Schema, record, queue, revocations, keys, identityManifest(p, runtimeRole))
+	stored, err := fileManifest(&p, runtimeRole)
+	if err != nil {
+		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the files: %w", err)
+	}
+	want := manifest.Join(p.Schema, record, sink, queue, revocations, keys, stored, identityManifest(p, runtimeRole))
 	want.Owner = p.OwnerRole
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err
@@ -885,7 +911,7 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	for _, g := range append(consumerGrants(&p), treeGrants(&p)...) {
 		for i := range want.Tables {
 			t := &want.Tables[i]
-			if t.CheckGrants && t.Schema == g.schema && t.Name == g.table && t.Name != "idempotency_keys" {
+			if t.CheckGrants && t.Schema == g.schema && t.Name == g.table && t.Name != "idempotency_keys" && t.Name != idempotency.RowsTable {
 				t.Grants = append(t.Grants, manifest.Grant{Role: p.WorkerRole, Privileges: g.privileges, Columns: g.columns})
 			}
 		}
@@ -951,9 +977,10 @@ func entityGrants(want *manifest.Manifest, p Parts, runtimeRole string) error {
 }
 
 // consumerRoles are the roles that run a consuming worker's fill: the worker role, whose outbox worker runs it in
-// the transaction of the claimed message, when the service has a consuming worker (ST-SUP-RC35-OC06, ST-SUP-Q136).
+// the transaction of the claimed message, when the service has a consuming worker (ST-SUP-RC35-OC06, ST-SUP-Q136), or a
+// tree whose rows hold personal values or files, whose removal closes stored answers (ST-SUP-RP10-LC67).
 func consumerRoles(p *Parts, workerRole string) []string {
-	if p == nil || p.Workers.Consumers == nil {
+	if p == nil || p.Workers.Consumers == nil && !p.Workers.TreeValues {
 		return nil
 	}
 	return []string{workerRole}
@@ -1301,8 +1328,8 @@ func extraKeys(key []byte) [][]byte {
 // database can test with guessed values of a short secret such as a PIN, and an answer in clear (ST-SUP-RP14-LC12;
 // security review of PR #444, M1).
 func ringNeeded(p Parts, ring *sealed.Ring) error {
-	if ring == nil && (p.KeyRing || len(p.Reseal) > 0 || len(p.Seal) > 0) {
-		return settingError(KeyRingFileSetting, "is not read: the service has a secret or a pii field and no key ring")
+	if ring == nil && (p.KeyRing || len(p.Reseal) > 0 || len(p.Seal) > 0 || p.Files != nil) {
+		return settingError(KeyRingFileSetting, "is not read: the service has a secret, a pii or a file field and no key ring")
 	}
 	return nil
 }

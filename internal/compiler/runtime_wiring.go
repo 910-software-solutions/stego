@@ -150,10 +150,13 @@ type runtimeWiringData struct {
 	// Secret is true when an entity has any secret field: the serving modes read the key ring, which also keys the
 	// fingerprints of the idempotency keys, since a request body can hold a secret (ST-SUP-RP16-LC05).
 	Secret bool
-	// Ring is true when an entity has a secret or a pii field: the serving modes read the key ring, which also seals
+	// Ring is true when an entity has a secret, a pii or a file field: the serving modes read the key ring, which also seals
 	// the stored answers of the idempotency keys, since an answer can hold such a field (ST-SUP-RP14-LC12,
 	// ST-SUP-RP07-LC13, decision on ST-SUP-Q182 (b)).
 	Ring bool
+	// Files are the parts of a service with a file field, or nil for a service with none, whose wiring names nothing of
+	// the files (ST-SUP-RP31-LC02).
+	Files *fileWiring
 	// Seals are the IDs of the seal changes whose step is open: the controller seals their rows under the backfill
 	// lease of each, which the migration job makes (ST-SUP-RP10-LC50).
 	Seals []string
@@ -165,11 +168,11 @@ type runtimeWiringData struct {
 	Duplicates []string
 	// Trees are the entities with a tree that a collection, a command or a worker writes, in the order of the
 	// declaration, whose rows below a deleted row the outbox worker deletes (ST-SUP-RP10-LC67); TreeImports are the
-	// packages of their values, by the name that the wiring gives each; and TreeAttempts tells that a field of one of
-	// them counts wrong checks.
-	Trees        []wiredTree
-	TreeImports  []wiredImport
-	TreeAttempts bool
+	// packages of their values, by the name that the wiring gives each; TreeAttempts tells that a field of one of them
+	// counts wrong checks, and TreeValues that one is personal or a file.
+	Trees                    []wiredTree
+	TreeImports              []wiredImport
+	TreeAttempts, TreeValues bool
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
@@ -213,6 +216,7 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 			}
 			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
 			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
+			d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
 			break
 		}
 	}
@@ -261,6 +265,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 	}
 	data.schemaSteps(svc)
+	data.Files = fileParts(svc)
 	if !data.Ring && len(svc.Commands) > 0 {
 		var err error
 		if data.Ring, err = commandSecrets(in.Contexts[commandComponent]); err != nil {
@@ -419,7 +424,7 @@ func parkedRoutes(basePath string) []string {
 func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 	for _, e := range svc.Entities {
 		for _, f := range e.Fields {
-			ring = ring || f.Secret() || f.Sensitivity == "pii"
+			ring = ring || f.Secret() || f.Sensitivity == "pii" || f.IsFile()
 		}
 	}
 	contracted := map[string]bool{}
@@ -434,6 +439,31 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 		}
 	}
 	return ring, seals
+}
+
+// fileWiring is what the runtime wiring gives the service runtime for the files: the declared most bytes of a tenant,
+// or zero, and the tables of the entities with a file field.
+type fileWiring struct {
+	TenantBytes int64
+	Tables      []string
+}
+
+// fileParts gives the parts of the files of a service, or nil for a service with no file field.
+func fileParts(svc *types.ServiceDeclaration) *fileWiring {
+	var tables []string
+	for _, e := range svc.Entities {
+		if slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.IsFile() }) {
+			tables = append(tables, command.TableName(e.Name))
+		}
+	}
+	if tables == nil {
+		return nil
+	}
+	w := &fileWiring{Tables: tables}
+	if svc.Files != nil && svc.Files.TenantBytes != nil {
+		w.TenantBytes = svc.Files.TenantBytes.Bytes
+	}
+	return w
 }
 
 // Leases gives the IDs of the open seals and of the relate steps, whose backfill lease the migration job makes.

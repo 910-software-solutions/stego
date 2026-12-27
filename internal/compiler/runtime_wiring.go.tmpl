@@ -295,6 +295,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- if .TreeAttempts}}
 			TreeAttempts: true,
 {{- end}}
+{{- if .TreeValues}}
+			TreeValues: true,
+{{- end}}
 {{- end}}
 		},
 {{- if .Workers}}
@@ -314,8 +317,12 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		Reseal: svcstorage.ResealColumns,
 {{- end}}
 {{- if .Ring}}
-		// A secret or a pii field: the service does not start without the key ring (ST-SUP-RP14-LC12).
+		// A secret, a pii{{if .Files}} or a file{{end}} field: the service does not start without the key ring (ST-SUP-RP14-LC12).
 		KeyRing: true,
+{{- end}}
+{{- if .Files}}
+		// The files of the service: the declared most bytes of a tenant, or zero, and the tables with a file field.
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Tables: []string{ {{- range $i, $t := .Files.Tables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} }},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).
@@ -454,6 +461,12 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		return nil, err
 	}
 	settings.Ring = ring
+{{- end}}
+{{- if .Files}}
+	// The settings of the files, which the deployment may set (ST-SUP-RC20-OC65).
+	if settings.Files, err = service.ReadFileSettings(); err != nil {
+		return nil, err
+	}
 {{- end}}
 	var workerSettings service.WorkerSettings
 	if selection.Has(modes.Worker) {

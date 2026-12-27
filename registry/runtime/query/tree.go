@@ -276,14 +276,13 @@ func (r *Repository[T]) Path(ctx context.Context, id string) ([]Loaded[T], error
 	}
 	each, err := c.authz.EvaluateEach(ctx, permissions, candidates)
 	if err != nil {
-		for _, key := range ids {
-			if err := c.auditedFailure(ctx, e, key, audit.ErrorCodeUndecided); err != nil {
-				return nil, err
-			}
+		if err := c.auditedFailure(ctx, e, audit.ErrorCodeUndecided, ids...); err != nil {
+			return nil, err
 		}
 		return nil, undecided(ctx, e.spec.Name, err)
 	}
 	var path []Loaded[T]
+	var read []readRow
 	for i, row := range run {
 		if !each[i][0] {
 			break
@@ -292,10 +291,10 @@ func (r *Repository[T]) Path(ctx context.Context, id string) ([]Loaded[T], error
 		if err != nil {
 			return nil, err
 		}
-		if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
-			return nil, err
-		}
-		path = append(path, loaded)
+		path, read = append(path, loaded), append(read, readRow{loaded.ID(), row})
+	}
+	if err := c.audited(ctx, e, read...); err != nil {
+		return nil, err
 	}
 	if len(path) == 0 {
 		return nil, ErrNotFound

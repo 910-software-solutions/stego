@@ -23,28 +23,18 @@ const (
 // roleName is a role name that the migration text takes: a lower-case SQL name of at most 63 characters.
 var roleName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
-// Migration gives the statements of the default sink for workerRole, the role that the worker mode connects as. The
-// owner role of the migration job runs them, so it owns the schema and the table. The worker role gets USAGE on the
-// schema and SELECT and INSERT on the table, and no UPDATE, DELETE or TRUNCATE; the public role gets nothing. Each
-// statement runs again with no error on a database that it made.
+// Migration gives the statements of the default sink for workerRole, the role that the worker mode connects as, after
+// PartitionMigration and before MaintainMigration. The owner role of the migration job runs them, so it owns the schema
+// and the table, which is partitioned by month (partitions.go). The worker role gets USAGE on the schema and SELECT and
+// INSERT on the table, and no UPDATE, DELETE or TRUNCATE; it gets nothing on a partition, and the public role gets
+// nothing. Each statement runs again with no error on a database that it made.
 func Migration(workerRole string) (string, error) {
 	if !roleName.MatchString(workerRole) {
 		return "", errors.New("auditsink: the worker role is not a lower-case SQL name of at most 63 characters")
 	}
 	role := `"` + workerRole + `"`
 	table := Schema + "." + Table
-	return strings.Join([]string{
-		"CREATE SCHEMA IF NOT EXISTS " + Schema,
-		"REVOKE ALL ON SCHEMA " + Schema + " FROM PUBLIC",
-		"CREATE TABLE IF NOT EXISTS " + table + ` (
-	entry_id    text        PRIMARY KEY CHECK (entry_id <> ''),
-	kind        text        NOT NULL CHECK (kind IN ('event', 'anchor')),
-	tenant_id   text        NOT NULL CHECK (tenant_id <> ''),
-	hash        bytea       NOT NULL,
-	prev_hash   bytea,
-	body        bytea       NOT NULL,
-	received_at timestamptz NOT NULL DEFAULT pg_catalog.now()
-)`,
+	return sinkText(tableText) + strings.Join([]string{
 		"REVOKE ALL ON TABLE " + table + " FROM PUBLIC",
 		"REVOKE ALL ON TABLE " + table + " FROM " + role,
 		"GRANT USAGE ON SCHEMA " + Schema + " TO " + role,

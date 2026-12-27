@@ -57,6 +57,9 @@ func branchEntity(t *testing.T) *command.Entity[branch] {
 			Above: `WITH RECURSIVE up AS (SELECT id, parent_id, tree_removed_at, 1 AS level FROM public.orders WHERE tenant_id = $1 AND id = $2 UNION ALL
  SELECT n.id, n.parent_id, n.tree_removed_at, up.level + 1 FROM up JOIN public.orders n ON n.tenant_id = $1 AND n.id = up.parent_id WHERE up.level < $3)
  SELECT id, parent_id, tree_removed_at IS NOT NULL FROM up ORDER BY level`,
+			AboveAll: `WITH RECURSIVE up AS (SELECT id, parent_id, tree_removed_at FROM public.orders WHERE tenant_id = $1 AND id = ANY($2::text[]) UNION
+ SELECT n.id, n.parent_id, n.tree_removed_at FROM up JOIN public.orders n ON n.tenant_id = $1 AND n.id = up.parent_id)
+ SELECT id, parent_id, tree_removed_at IS NOT NULL FROM up`,
 			Height: `WITH RECURSIVE down AS (SELECT id, 1 AS level FROM public.orders WHERE tenant_id = $1 AND parent_id = $2 UNION ALL
  SELECT n.id, down.level + 1 FROM down JOIN public.orders n ON n.tenant_id = $1 AND n.parent_id = down.id WHERE down.level < $3)
  SELECT coalesce(max(level), 0) FROM down`,
@@ -105,7 +108,11 @@ func TestTree(t *testing.T) {
 		attempts.Parts.Workers.TreeAttempts = true
 		consuming.Parts.Workers.Consumers = func(*command.Runtime, *outbox.Worker, func(string) command.WorkerObserver) error { return nil }
 		consuming.Parts.Workers.ConsumerTables = []string{"orders"}
-		none := map[string]string{"public.orders": "", "public.audit_event": "", "public.audit_chain_heads": "", "public.idempotency_keys": "",
+		personal, withFiles, noTree := f.branches(), f.branches(), f.branches()
+		personal.Parts.Workers.TreeValues = true
+		withFiles.Parts.Workers.TreeValues, withFiles.Parts.Files = true, &FileParts{Tables: []string{"orders"}}
+		noTree.Parts.Workers.TreeTables, noTree.Parts.Files = nil, withFiles.Parts.Files
+		none := map[string]string{"public.orders": "", "public.audit_event": "", "public.audit_chain_heads": "", "public.idempotency_keys": "", "public.idempotency_rows": "",
 			"public.attempt_counts": "", "public.authz_floor": "", "public.stego_tenants": ""}
 		with := func(changed map[string]string) map[string]string {
 			out := map[string]string{}
@@ -120,6 +127,13 @@ func TestTree(t *testing.T) {
 		record := map[string]string{"public.orders": "SELECT,DELETE", "public.audit_event": "INSERT", "public.audit_chain_heads": "SELECT,INSERT,UPDATE"}
 		counts := with(record)
 		counts["public.attempt_counts"] = "SELECT,DELETE"
+		// A row with a personal value or a file closes the stored answers that can hold it, and its file goes with it.
+		answers := with(record)
+		answers["public.idempotency_keys"], answers["public.idempotency_rows"] = "SELECT,INSERT,UPDATE", "SELECT,DELETE"
+		stored := with(answers)
+		stored["stego_files.files"] = "SELECT,INSERT,UPDATE,DELETE"
+		taken := with(nil)
+		taken["stego_files.files"] = ""
 		for _, step := range []struct {
 			name string
 			job  Migration
@@ -128,7 +142,10 @@ func TestTree(t *testing.T) {
 			{"a tree with counts of wrong checks", attempts, counts},
 			{"a tree with none", f.branches(), with(record)},
 			{"a tree that a consuming worker writes too", consuming, with(map[string]string{"public.orders": "SELECT,INSERT,UPDATE,DELETE", "public.audit_event": "INSERT",
-				"public.audit_chain_heads": "SELECT,INSERT,UPDATE", "public.idempotency_keys": "SELECT,INSERT,UPDATE", "public.authz_floor": "SELECT"})},
+				"public.audit_chain_heads": "SELECT,INSERT,UPDATE", "public.idempotency_keys": "SELECT,INSERT,UPDATE", "public.idempotency_rows": "SELECT,DELETE", "public.authz_floor": "SELECT"})},
+			{"a tree with a personal value", personal, answers},
+			{"a tree with a file", withFiles, stored},
+			{"a table with a file that is no tree any more", noTree, taken},
 			{"a table that is no tree any more", f.migration(nil), none},
 		} {
 			// The job ends with its check of the schema manifest, which holds the grants exactly.

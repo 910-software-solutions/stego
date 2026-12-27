@@ -54,6 +54,12 @@ config:
         type: string
       prefix:
         type: string
+  # The OpenAPI documents of the APIs whose routes with files the proxy passes on piece by piece (ST-SUP-RC02-OC61).
+  file_documents:
+    type: list
+    optional: true
+    items:
+      type: string
   logout_scope:
     type: string
     optional: true

@@ -328,7 +328,7 @@ Each field of an entity is one item of `fields`:
 | Key | What it is |
 |---|---|
 | `name` | The name, in lower snake case. |
-| `type` | `string`, `int32`, `int64`, `float`, `double`, `bool`, `bytes`, `timestamp`, `enum`, `ref`, `jsonb` or `money`. |
+| `type` | `string`, `int32`, `int64`, `float`, `double`, `bool`, `bytes`, `timestamp`, `enum`, `ref`, `jsonb`, `money` or `file`. |
 | `optional` | `true` when a row can have no value. The default is `false`. |
 | `default` | The value that a create stores when the request gives none. |
 | `min_length`, `max_length`, `pattern` | The bounds of a string. Each write checks them, and the answer of a broken bound is 400 `invalid`. |
@@ -343,6 +343,8 @@ Each field of an entity is one item of `fields`:
 | `compare_only` | `true` for a `secret` that the service only checks and never reads back, such as a PIN. See below. |
 | `writable` | `always`, `create` or `never`: which collection writes can set the field. The default is `always`. See below. |
 | `searchable` | For a `string`, and for a `ref` (equality only): `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
+| `max_bytes`, `media_types`, `name_from` | For a `file`: its largest size, the types that an upload may have, and the field that gives its name at a download. See [Files](files.md). |
+| `format` | For a string: `file_name` refuses a value that is no safe name of a file, such as a path or `..`. |
 | `attempts` | For a compare-only secret only: `{limit: <1 to 100>, unlock_after: <1m to 24h>}`, the limit of wrong checks and, when you give it, the time after which a locked row opens again. See [Limit the wrong attempts](#limit-the-wrong-attempts). |
 
 An entity can also declare `events`, the fields that its change events carry.
@@ -352,8 +354,9 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 
 - `public`: an ordinary value.
 - `pii`: a personal value, such as an email. Answers hold it. The change
-  events never hold it, and the audit rows redact it, unless the declaration
-  sets `audit.pii` to `keep`. The runtime writes an audit row for each row of an
+  events never hold it, and the audit rows redact it. This holds with
+  each value of `audit.pii`: `keep` states only that the row itself keeps the
+  field. The runtime writes an audit row for each row of an
   entity with a `pii` field that a fill reads. The idempotency store keeps
   the answers of the commands, and thus such a value, for 24 hours by
   default. Since runtime v0.138.0 it seals each stored answer of a service
@@ -1476,13 +1479,16 @@ events carry (runtime v0.176.0, rest-api 4.32.0):
 
 - `fields` names one to 64 fields of the entity, each once. The event of a
   create and of an update holds the fields of the row after the write, and the
-  event of a delete the row before the delete. A field with no value is
-  `null`. A timestamp is an RFC 3339 text in UTC, bytes are base64, and a
+  event of a delete the row before the delete, with `null` for each `pii`
+  field: a consumer finds its copy by the ID and removes it. A field with no
+  value is `null`. A timestamp is an RFC 3339 text in UTC, bytes are base64, and a
   `jsonb` field is its JSON value.
 - A `secret` field cannot be in `fields`.
 - A `pii` field needs a reason in `pii_reasons`, such as `{email: the ledger
   sends each customer a receipt}`. The audit rows of the service redact the
   field, but the event holds it in clear for each consumer of the topic.
+  The outbox of the service holds it in clear too, until the event is
+  delivered. A delete of the row does not empty an event that still waits.
 - `version` is a whole number from 1, and 1 when you leave it out. The event
   gives it as `data_version`.
 
