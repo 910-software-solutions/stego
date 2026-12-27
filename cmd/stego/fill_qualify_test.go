@@ -283,6 +283,7 @@ var fillBaseService = onRuntimePath(`kind: service
 name: fills
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: User
     fields:

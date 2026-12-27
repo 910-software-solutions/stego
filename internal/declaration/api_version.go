@@ -41,6 +41,7 @@ func validateAPIBreaks(service *types.ServiceDeclaration) []ValidationError {
 // do without.
 func validateAPIVersions(service *types.ServiceDeclaration) []ValidationError {
 	v := &apiVersions{service: service, served: map[int]bool{}}
+	v.current()
 	v.earlier()
 	for i, entity := range service.Entities {
 		for j, field := range entity.Fields {
@@ -72,6 +73,20 @@ type apiVersions struct {
 
 func (v *apiVersions) fault(path, found, format string, args ...any) {
 	v.faults = append(v.faults, ValidationError{Category: "service", Rule: "api-version", Path: path, Found: found, Message: fmt.Sprintf(format, args...)})
+}
+
+// current checks that the base path of a service with HTTP routes ends in the major version of its API. With no number,
+// a later version would have no address beside this one (AIP-185).
+func (v *apiVersions) current() {
+	if _, _, ok := types.SplitVersion(v.service.BasePath); ok || len(v.service.EarlierVersions) > 0 {
+		return
+	}
+	routes := slices.ContainsFunc(v.service.Commands, func(c types.Command) bool { return c.Route != "" }) ||
+		slices.ContainsFunc(v.service.Queries, func(q types.Query) bool { return q.Route != "" })
+	if len(v.service.Collections) == 0 && !routes {
+		return
+	}
+	v.fault("base_path", v.service.BasePath, "the base_path of a service with HTTP routes ends in /v and the number of its API version, such as /api/orders/v1; with no number, a later version that breaks a client would have no address beside this one")
 }
 
 // earlier checks the list of the earlier versions.

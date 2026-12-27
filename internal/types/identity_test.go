@@ -292,6 +292,7 @@ name: new-shop
 id: old-shop
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: NewCustomer
     id: OldCustomer

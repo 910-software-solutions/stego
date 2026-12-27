@@ -187,12 +187,12 @@ Collection paths are relative to `base_path`. A collection `clusters` with `enti
 
 When `path_prefix` is set on a collection, it is also relative to `base_path`.
 
-If `base_path` is omitted, collection paths are served from the root (e.g. `/clusters`).
+The last segment of `base_path` is `/v` and the number of the major version of the API. A service with a collection, or with a command or query that has a `route`, must have it (ST-DECL-INV129). With no number, a later major version would have no address beside this one.
 
 `base_path` is a literal ASCII prefix. Use nonempty path segments with letters,
 digits, `-`, `.`, `_`, and `~`. Do not use `.` or `..` segments, a trailing slash,
-encoded characters, query, fragment, or route parameters. Omit the prefix for
-the root; `/` is not a prefix. The [base-path contract](../../../http-base-path.md)
+encoded characters, query, fragment, or route parameters. A service with no HTTP
+routes can omit the prefix; `/` is not a prefix. The [base-path contract](../../../http-base-path.md)
 defines validation and its regression checks.
 
 ## Response Format

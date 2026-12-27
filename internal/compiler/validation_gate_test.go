@@ -100,7 +100,7 @@ func TestSemanticValidationGatesGeneration(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				project, registry := setupTestProject(t)
-				service := "kind: service\nname: test\narchetype: test-arch\nlanguage: go\nentities:\n  - name: Widget\n    fields:\n      - " + tt.field + "\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, patch]\n" + tt.collection
+				service := "kind: service\nname: test\narchetype: test-arch\nlanguage: go\nbase_path: /api/v1\nentities:\n  - name: Widget\n    fields:\n      - " + tt.field + "\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, patch]\n" + tt.collection
 				writeFile(t, filepath.Join(project, "service.yaml"), service)
 				input := ReconcilerInput{
 					ProjectDir: project, RegistryDir: registry,

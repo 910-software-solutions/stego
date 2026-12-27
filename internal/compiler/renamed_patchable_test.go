@@ -19,6 +19,7 @@ func TestRenamedPatchableField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
