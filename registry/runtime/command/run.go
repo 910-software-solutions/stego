@@ -23,7 +23,9 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -116,6 +118,9 @@ type Config struct {
 	// sync trigger of each copies the new column into the old one (ST-SUP-RC01-OC23, decision on finding F3,
 	// orchestrator under the owner's delegation, 2026-11-13).
 	SchemaSteps []string
+	// Viewers tells that a collection of the service serves the viewers of a row: a delete of a row then removes the
+	// entries of the row from the table of the viewers in its transaction (ST-SUP-RP11-LC28).
+	Viewers bool
 	// Tenants, when it is not nil, tells whether a tenant is an active tenant of the tenant list, such as the tenant
 	// gate of a service that declares its provisioning. RunConsumer refuses a message of a tenant that it does not
 	// hold as active with a permanent refusal before the fill, so the outbox parks it (ST-SUP-RC27-OC12). Nil checks
@@ -128,10 +133,28 @@ type Config struct {
 	// Ring is the key ring of the secret fields (ST-SUP-RP10-LC44): it seals each readable secret that a write
 	// stores and opens each one that a read of the handle scans. Nil refuses an entity with a readable secret.
 	Ring *sealed.Ring
+	// FileSpace is the most bytes of the files of one tenant, those of uploads that did not end yet too
+	// (ST-SUP-RC20-OC65): the number of the deployment, or the declared one. Zero is files.DefaultTenantBytes. A tenant
+	// with a limit of its own in the store has that one.
+	FileSpace int64
+	// Transfers holds the places for the transfers of files of the pod (ST-SUP-RC20-OC65), which the query runtime
+	// shares. Nil gives the command runtime default places of its own.
+	Transfers *files.Transfers
+	// Files is the file store that the process shares, with each store outside the database that a record can name. Nil
+	// makes one of Ring that knows the database only.
+	Files *files.Store
+	// FilesLeave tells that a store outside the database takes the files after their upload, and FilesWaiting is the most
+	// bytes that wait in the database for it: above it an upload gets 503 (ST-SUP-RP31-LC04). Zero is files.WaitingBytes.
+	FilesLeave   bool
+	FilesWaiting int64
 	// SchemaGate tells whether SpiceDB serves the schema of this release now: a reference to a row that a Create of
 	// the same attempt wrote is decided by the record of that create only while it holds (ST-SUP-RP10-LC59). Nil
 	// never holds, so every reference is decided at the provider.
 	SchemaGate *authz.SchemaGate
+	// Share holds the places of DB that the tenants share: Run takes one for the tenant of the request before the
+	// transaction of each attempt, and gives it back after that transaction (ST-SUP-RP10-LC68). Every command and query
+	// runtime on DB gets the same one. Nil shares nothing. The runs of workers and consumers take none.
+	Share limit.Places
 }
 
 // TenantList tells whether a tenant is an active tenant of the tenant list, as tenant.Gate does.
@@ -147,10 +170,18 @@ type Runtime struct {
 	attemptsFailed metric.Int64Counter
 	// schemaStep is the value of the writer marker, or empty for a release with no open sync trigger.
 	schemaStep string
+	// files is the store of the file fields, or nil with no key ring.
+	files     *files.Store
+	transfers *files.Transfers
+	// uploads gives the uploads of one row their turn.
+	uploads turns
 	// slots is set only by New: a Runtime that New did not make, such as new(Runtime), gives a slot key that
 	// FromRequest refuses (ST-SUP-RP10-LC32).
 	slots           *slotSeal
 	outcomeFailures atomic.Int64
+	// former are the senders of each destination that an earlier release declared (AddFormerStagers).
+	formerMu sync.RWMutex
+	former   map[string]map[string]string
 	// unlistedOutcomes counts the provisioning outcomes of callers whose tenant is not active, which write no row.
 	unlistedOutcomes atomic.Int64
 	// provisionWaitMu and provisionWaits count the Provision waits of each principal, over all the tenants that it
@@ -257,10 +288,31 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	// runtime registers none (ST-SUP-RP10-LC44).
 	for _, e := range cfg.Entities {
 		if s, ok := e.(interface{ sealedEntity() bool }); ok && s.sealedEntity() && cfg.Ring == nil {
-			return nil, fmt.Errorf("command: the entity %s has a readable secret field, and the runtime has no key ring", e.entityName())
+			return nil, fmt.Errorf("command: the entity %s has a readable secret field or a file field, and the runtime has no key ring", e.entityName())
+		}
+		if s, ok := e.(interface{ largestFile() int64 }); ok && s.largestFile() > files.MaxFileBytes && (cfg.Files == nil || !cfg.Files.Outsides()) {
+			return nil, fmt.Errorf("command: the entity %s has a file field over %d bytes, which only a service with a store outside the database takes (ST-SUP-RC20-OC65)", e.entityName(), files.MaxFileBytes)
 		}
 	}
 	rt := &Runtime{cfg: cfg, slots: &slotSeal{entities: map[Declared]bool{}}}
+	if cfg.Ring != nil {
+		store := cfg.Files
+		var err error
+		if store == nil {
+			if store, err = files.NewStore(cfg.Ring); err != nil {
+				return nil, err
+			}
+		}
+		if cfg.FilesLeave && !store.Outsides() || cfg.FilesWaiting < 0 {
+			return nil, errors.New("command: the files leave the database for no store, or the limit of the waiting ones is below 0")
+		}
+		rt.files, rt.transfers = store, cfg.Transfers
+		if rt.transfers == nil {
+			if rt.transfers, err = files.NewTransfers(0, 0, false); err != nil {
+				return nil, err
+			}
+		}
+	}
 	step, err := manifest.SchemaStepValue(cfg.SchemaSteps)
 	if err != nil {
 		return nil, fmt.Errorf("command: %w", err)
@@ -376,6 +428,10 @@ type CommandSpec[P any] struct {
 	// the command sees each row that the caller wrote in an earlier command (ST-SUP-RP10-LC60, decision ST-SUP-Q256
 	// (a)).
 	WaitsForOwnWrites bool
+	// AnswerHolds is the one entity whose rows the answer of the command can hold, which the generator gives for each
+	// write of a collection, whose answer is its one row: the runtime then keeps no entry for a parent or an ancestor
+	// that the fill reads. Nil is an answer that can hold each row that the command read or wrote (ST-SUP-RP07-LC14).
+	AnswerHolds Declared
 	// CreatesWithChildren is the declared creates_with_children of the command (ST-DECL-INV108), and Witnesses the
 	// witnesses of each decision of each reference among its written entities that checking proved: a reference of a
 	// new row to a row that a Create of the same attempt wrote is decided by the record of that create when one of
@@ -576,6 +632,9 @@ type Request struct {
 	Fingerprint string
 	// Body is the request body, which Run decodes again for each attempt (ST-SUP-RP10-LC25).
 	Body []byte
+	// Files are the files of the request by the name of their part, for a command that declares files
+	// (ST-SUP-RC20-OC66). Each attempt gets the same ones, sealed once.
+	Files map[string]files.File
 	// Resource is the ID of the resource that the request names, on which Run decides the command's permission
 	// (ST-SUP-RP10-LC31). A command with no permission ignores it.
 	Resource string
@@ -703,6 +762,20 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	// An entity that took its statements after a seal contract takes those of the spec again when the clear column
 	// and its checkpoint are back (security review of PR #452, L1), before the transaction begins.
 	recheckSeals(ctx, rt, cmd.writes)
+	if rt.cfg.Share != nil {
+		// The place comes before the connection, so a busy tenant waits in a line of its own and not in the line of
+		// the pool, where each other tenant waits too (ST-SUP-RP10-LC68). This defer runs after the one that ends the
+		// transaction.
+		give, err := rt.cfg.Share.Take(ctx, req.Tenant.ID())
+		switch {
+		case errors.Is(err, limit.ErrBusy):
+			// No conflict: a rerun would only wait in the same line again.
+			return Result{}, unavailablef("the tenant holds its share of the connections"), false
+		case err != nil:
+			return Result{}, &conflictError{text: "the tenant got no place for the transaction before the deadline"}, true
+		}
+		defer give()
+	}
 	tx, err := tenant.Begin(ctx, rt.cfg.DB, req.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		if isConflict(ctx, err) {
@@ -750,6 +823,9 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	s.resets = cmd.resets
 	s.resetGuards = cmd.spec.ResetGuards
 	s.serviceLevel = cmd.spec.Resource != nil && cmd.spec.Resource.Service != ""
+	if cmd.spec.AnswerHolds != nil {
+		s.answerHolds = cmd.spec.AnswerHolds.auditType()
+	}
 	s.lockTimeout = cmd.spec.LockTimeout
 	if s.lockTimeout == 0 {
 		s.lockTimeout = DefaultLockTimeout
@@ -820,7 +896,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 	} else {
 		wrapped, err = idempotency.Wrap(ctx, wrapTx{s: s}, rt.keyed(idempotency.Request{Tenant: req.Tenant.ID(),
 			Principal: req.Principal.Subject().String(), Key: req.Key, Fingerprint: req.Fingerprint,
-			Retention: req.Retention}), handler)
+			Retention: req.Retention, Erased: s.erasedAnswer}), handler)
 	}
 	// A check of a counted secret whose charge did not commit ran no verify: the call answers 503 and commits
 	// nothing, whatever the fill returned (ST-SUP-RP10-LC54, security review of PR #451, H1).
@@ -1028,7 +1104,8 @@ func (s *state) tagResource(h http.Header) {
 }
 
 // callFill calls fill, ends the handle and the probe call when it returns or panics, and then, when the call met no
-// conflict and no fault, enqueues the staged effects and records the audit events. It gives the outcome of the call
+// conflict and no fault, enqueues the staged effects, closes or marks the stored answers of the rows with personal
+// values (settleAnswers), counts the space of the files (settleSpace) and records the audit events. It gives the outcome of the call
 // as a *fillFailure.
 func callFill[R any](ctx context.Context, s *state, call *probe.Call, fill func(context.Context) (R, error)) (R, error) {
 	var zero R
@@ -1074,7 +1151,22 @@ func callFill[R any](ctx context.Context, s *state, call *probe.Call, fill func(
 	case err != nil:
 		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
 	}
+	// The messages of the attempt itself, such as of the after slot of the delete, come after the empty ones.
+	if err := s.emptyMessages(ctx); err != nil {
+		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
+	}
 	if err := s.enqueue(ctx); err != nil {
+		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
+	}
+	answer, stored := any(result).(idempotency.Response)
+	var kept *idempotency.Response
+	if stored {
+		kept = &answer
+	}
+	if err := s.settleAnswers(ctx, kept); err != nil {
+		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
+	}
+	if err := s.settleSpace(ctx); err != nil {
 		return zero, &fillFailure{err: err, conflict: errors.Is(err, ErrConflict)}
 	}
 	if err := s.recordEvents(ctx); err != nil {
@@ -1197,6 +1289,17 @@ func (w wrapTx) Rollback() error {
 func transient(resp idempotency.Response) bool {
 	return resp.Status >= 500 || resp.Status == http.StatusTooManyRequests ||
 		(resp.Status == http.StatusConflict && resp.Code == idempotency.ConflictCode)
+}
+
+// rowsTx is the transaction that settleAnswers gives the functions of the table of rows: it cannot end it.
+type rowsTx struct{ s *state }
+
+func (r rowsTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return r.s.exec(ctx, query, args...)
+}
+
+func (r rowsTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return r.s.query(ctx, query, args...)
 }
 
 // errRow is a row whose statement did not run.

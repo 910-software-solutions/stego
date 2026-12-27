@@ -12,6 +12,11 @@ import (
 const (
 	ProvisionPath = "/stego/tenants"
 	RetirePath    = ProvisionPath + "/{tenantId}/retire"
+	// OpenPath is the path of the opening of a tenant by a signed-in person (ST-SUP-RC27-OC19), and of the list of the
+	// caller's own tenants (ST-SUP-RC27-OC20).
+	OpenPath = "/stego/my-tenants"
+	// AdminsPath is the path of the change of the administrators of a tenant (ST-SUP-RC27-OC21).
+	AdminsPath = ProvisionPath + "/{tenantId}/admins"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -23,12 +28,53 @@ const (
 	// resource type that decides it, which the schema may declare (ST-SUP-RC27-OC16).
 	ListOperation  = "list-tenants"
 	ListPermission = "list_tenants"
+	// OpenOperation is the opening of a tenant by a signed-in person, which the declaration gives with self-service
+	// (ST-SUP-RC27-OC19).
+	OpenOperation = "open-tenant"
+	// MyTenantsOperation is the list of the caller's own tenants, and AdminsOperation the change of the administrators of
+	// a tenant (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+	MyTenantsOperation = "my-tenants"
+	AdminsOperation    = "set-admins"
 )
+
+// OpenRoute gives the route of the opening of a tenant of a service whose base path is basePath: POST <base
+// path>/stego/my-tenants (ST-SUP-RC27-OC19).
+func OpenRoute(basePath string) string {
+	return "POST " + strings.TrimSuffix(basePath, "/") + OpenPath
+}
+
+// MyTenantsRoute gives the route of the list of the caller's own tenants: GET <base path>/stego/my-tenants
+// (ST-SUP-RC27-OC20).
+func MyTenantsRoute(basePath string) string {
+	return "GET " + strings.TrimSuffix(basePath, "/") + OpenPath
+}
+
+// AdminsRoute gives the route of the change of the administrators of a tenant: POST <base
+// path>/stego/tenants/{tenantId}/admins (ST-SUP-RC27-OC21).
+func AdminsRoute(basePath string) string {
+	return "POST " + strings.TrimSuffix(basePath, "/") + AdminsPath
+}
+
+// SelfService gives the declared self-service of the provisioning p, or nil when p is nil or declares none, so that
+// only the operator makes tenants. Checking holds it to ST-DECL-INV113 first.
+func SelfService(p *types.TenantProvisioning) *types.SelfService {
+	if p == nil {
+		return nil
+	}
+	return p.SelfService
+}
 
 // ListRoute gives the route of the tenant list of a service whose base path is basePath: GET <base
 // path>/stego/tenants (ST-SUP-RC27-OC16).
 func ListRoute(basePath string) string {
 	return "GET " + strings.TrimSuffix(basePath, "/") + ProvisionPath
+}
+
+// RetiringRoute gives the route by which the operator resolves the failed messages of a job that retires, all at once,
+// of a service whose base path is basePath: POST <base path>/stego/retiring/{action}, where action is
+// <destination>:resolve.
+func RetiringRoute(basePath string) string {
+	return "POST " + strings.TrimSuffix(basePath, "/") + "/stego/retiring/{action}"
 }
 
 // ownPrefix is the path under the base path that the generated service keeps for its own routes.
@@ -73,9 +119,18 @@ func CheckOwnRoute(route string) error {
 	return nil
 }
 
+// GrantRelations gives the declared relations of the operators and of the people who may open a tenant, whose lists the
+// migration job takes from the deployment (ST-SUP-RP14-LC15), or "" for each that the provisioning p does not name.
+// Checking holds them to the schema first (ST-DECL-EN27).
+func GrantRelations(p *types.TenantProvisioning) (operator, opener string) {
+	if p == nil {
+		return "", ""
+	}
+	return p.Operator, p.Opener
+}
+
 // AdminRelation gives the relation that the generated Provision gives each first administrator of a new tenant: the
-// declared admin relation of the provisioning p, or "" when p is nil or declares none, so that Provision takes no
-// administrators (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).
+// admin relation of the provisioning p, or "" when p is nil (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).
 func AdminRelation(p *types.TenantProvisioning) string {
 	if p == nil {
 		return ""

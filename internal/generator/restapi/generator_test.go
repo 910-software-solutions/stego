@@ -3928,10 +3928,10 @@ func TestGenerate_CORSMiddleware_Generated(t *testing.T) {
 				if !strings.Contains(content, `CORS_ALLOWED_HEADERS`) {
 					t.Error("cors.go missing CORS_ALLOWED_HEADERS env var")
 				}
-				if !strings.Contains(content, `w.Header().Set("Access-Control-Expose-Headers", "ETag")`) {
+				if !strings.Contains(content, `w.Header().Set("Access-Control-Expose-Headers", "Retry-After,ETag")`) {
 					t.Error("cors.go does not expose the ETag, which a change names in If-Match")
 				}
-				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,If-Match"`) {
+				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,If-Match,Stego-Tenant"`) {
 					t.Error("cors.go missing default headers")
 				}
 
@@ -4433,7 +4433,7 @@ func TestRuntimeProblemAnswers(t *testing.T) {
 		for _, c := range crudContext().Collections {
 			for _, op := range c.Operations {
 				switch op {
-				case types.OpRead, types.OpList:
+				case types.OpRead, types.OpList, types.OpActivity, types.OpViewers:
 					body := handlerMethod(t, files, c.Name, collectionToPascalCase(string(op)))
 					if !strings.Contains(body, `w.Header().Set("Content-Type", "application/json")`) {
 						t.Errorf("%s %s sets no JSON content type", c.Name, op)

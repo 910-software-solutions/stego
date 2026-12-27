@@ -12,10 +12,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // codedGet sends a GET of path to h as the tenant and the subject, with a place for the fixed error code of the
@@ -97,14 +99,14 @@ func TestServeHelpers(t *testing.T) {
 		rt := e.servedRuntime(t, &fakeDecision{decide: allowAll})
 		orders := orderEntity(t, false)
 		e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) VALUES ('t1', 'o1', 4711)")
-		// BindHTTP binds the verified identity: the tenant of its claim, its subject and the probe call of the query.
+		// BindHTTP binds the verified identity: the tenant that the tenant check proved, its subject and the probe call of the query.
 		key := authntest.NewKey(t, "k1")
 		set, err := authn.ParseKeys(authntest.Document(key.JWK()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,25 +136,24 @@ func TestServeHelpers(t *testing.T) {
 			t.Fatal(err)
 		}
 		claims := authntest.Claims("https://issuer.example", "shop", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		r := httptest.NewRequest(http.MethodGet, "/order", nil)
 		r.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, key))
 		r.Header.Set("X-Request-Id", "req-1")
 		w := httptest.NewRecorder()
-		verifier.Middleware(bound).ServeHTTP(w, r)
+		verifier.Middleware(tenanttest.Handler(t, "user", "t1", bound)).ServeHTTP(w, r)
 		if w.Code != http.StatusOK || got.Tenant.ID() != "t1" || got.Principal.Subject().Type != "user" ||
 			uuid.Validate(got.RequestID) != nil || got.Call == nil || got.Call.Probe().Operation() != "bind-order" {
 			t.Fatalf("the bound call gave %d with %+v, want 200 bound to t1, the user and the query", w.Code, got)
 		}
-		// A verified identity with no tenant claim is not bound: 401.
-		delete(claims, "tenant")
+		// A verified identity that passed no tenant check is not bound, also when its token names a tenant: 401.
+		claims["tenant"] = "t1"
 		r = httptest.NewRequest(http.MethodGet, "/order", nil)
 		r.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, key))
 		w = httptest.NewRecorder()
 		got = Bound[noProbe]{}
 		verifier.Middleware(bound).ServeHTTP(w, r)
 		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("an identity with no tenant claim gave %d, want 401", w.Code)
+			t.Fatalf("a request that passed no tenant check gave %d, want 401", w.Code)
 		}
 		// A request with no verified identity is not bound: 401.
 		w = httptest.NewRecorder()

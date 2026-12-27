@@ -1,0 +1,120 @@
+# The example of files: an album holds up to thousands of small sounds and larger scans. It shows a file field, the
+# upload and the download route, a command that takes many small files in one request, a file that a command makes, and
+# the delete of a parent with thousands of files in steps.
+kind: service
+name: files-example
+archetype: rest-crud
+language: go
+base_path: /api/files/v1
+error_type_base: https://api.example.com/errors/
+
+tenancy:
+  kind: pooled
+  key: tenant_id
+  claim: tenant
+  provisioning: {resource_type: service, provision: provision, retire: retire}
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+audit:
+  level: change
+
+# The most bytes of all files of one tenant, for a deployment that sets no other number.
+files: {tenant_bytes: 2GiB}
+
+entities:
+  - name: Album
+    resource_type: album
+    permissions: {create: public, read: view, list: view, upload: edit, delete: edit, viewers: edit}
+    public_reasons: {create: a new album has no resource to decide on before it exists}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    fields:
+      - { name: title, type: string, min_length: 1, max_length: 200 }
+      # A list of albums shows the preview of each one, and nobody opened the album.
+      - { name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false }
+
+  - name: Clip
+    resource_type: clip
+    permissions: {create: public, read: view, list: view, patch: edit, upload: edit, delete: edit}
+    public_reasons: {create: a new clip is decided on edit of its album through the reference album_id}
+    # One call deletes at most 1,000 rows, so the album is emptied in steps.
+    lock_at_most: 1000
+    references:
+      album_id: {relation: album, permission: edit}
+    fields:
+      - { name: album_id, type: ref, to: Album }
+      - { name: name, type: string, max_length: 200, format: file_name }
+      - { name: seconds, type: int32, optional: true, min: 0 }
+      - name: sound
+        type: file
+        max_bytes: 25MiB
+        media_types: [audio/flac, audio/wav]
+        name_from: name
+        # A sound of this service names no person. Without this line the file is personal data.
+        sensitivity: public
+
+  - name: Document
+    resource_type: document
+    permissions: {create: public, read: view, list: view, upload: edit, delete: edit, viewers: edit}
+    public_reasons: {create: a new document is decided on edit of its album through the reference album_id}
+    references:
+      album_id: {relation: album, permission: edit}
+    fields:
+      - { name: album_id, type: ref, to: Album }
+      - { name: name, type: string, max_length: 200, format: file_name, sensitivity: pii }
+      # No sensitivity: a file is personal data when the declaration does not say otherwise.
+      - { name: content, type: file, media_types: [application/pdf, image/jpeg, image/png], name_from: name }
+
+collections:
+  # Who viewed an album or a document is for its owner. A download of a document shows there, one of a preview does not.
+  albums:
+    entity: Album
+    operations: [create, read, delete, list, viewers]
+  clips:
+    entity: Clip
+    scope: { album_id: Album }
+    operations: [create, read, delete, list, patch]
+    patchable: [name, seconds]
+  documents:
+    entity: Document
+    operations: [create, read, delete, list, viewers]
+
+commands:
+  - name: add-clips
+    resource_type: album
+    permission: edit
+    resource_member: albumId
+    route: POST /albums/{albumId}/clips:add
+    writes: [Clip, Album]
+    fill: add-clips
+    files: {members: [clips.sound], max_count: 1000, max_bytes: 16MiB}
+  - name: add-cover-sheet
+    resource_type: album
+    permission: edit
+    resource_member: albumId
+    route: POST /albums/{albumId}/documents:cover-sheet
+    writes: [Document, Album]
+    fill: add-cover-sheet
+  - name: empty-album
+    resource_type: album
+    permission: edit
+    resource_member: albumId
+    route: POST /albums/{albumId}/clips:empty
+    writes: [Clip, Album]
+    fill: empty-album
+    refusals:
+      - {name: bad_count, status: 400, code: album.bad_count}
+    lists:
+      - name: clips-of-album
+        entity: Clip
+        lock: true
+        filter:
+          - {field: album_id, op: equals, param: album_id}
+
+overrides:
+  command: {proto_files: [{path: proto/files.proto, import_path: files.proto}]}
+  postgres-adapter:
+    schema_generation: tables-v1
+    writer_lease: "off"

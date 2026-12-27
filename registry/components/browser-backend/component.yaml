@@ -26,7 +26,11 @@ name: browser-backend
 # Version 4.24.0: the client of an API refuses an answer whose declared length is above MaxResponseBytes before it reads
 # the body, and keeps the class of an answer that it read (a success, a refused response, a redirect) when the time
 # limit ends after the read, so a body above the limit is a response failure, not a deadline (ST-SUP-RC17-OC27).
-version: 4.24.0
+# Version 4.25.0 keeps a started login sealed in the cookie of the browser, so a start writes no row (ST-SUP-
+# RC02-OC33). A renewal that the provider did not get, or could not answer now, keeps the session and answers 503 with
+# Retry-After (ST-SUP-RC02-OC64), an instance exchanges at most 8 codes at one time (ST-SUP-RC02-OC65), and a sign-out
+# form that does not come in 5 seconds gives its place back.
+version: 4.25.0
 stage: ga
 output_namespace: browser
 config:
@@ -54,8 +58,19 @@ config:
         type: string
       prefix:
         type: string
+  # The OpenAPI documents of the APIs whose routes with files the proxy passes on piece by piece (ST-SUP-RC02-OC61).
+  file_documents:
+    type: list
+    optional: true
+    items:
+      type: string
   logout_scope:
     type: string
+    optional: true
+  # The most sessions of one person at one time, 1 to 500 and 50 when it is omitted; a new sign-in ends the oldest one
+  # above it (ST-SUP-RC02-OC68).
+  sessions_per_person:
+    type: int
     optional: true
   roles_claim:
     type: string

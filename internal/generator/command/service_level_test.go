@@ -37,7 +37,7 @@ language: go
 base_path: /api/v1
 tenancy:
   kind: pooled
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -75,6 +75,7 @@ definition outbox_destination {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	relation placer: user
 	permission provision = operator
 	permission retire = operator

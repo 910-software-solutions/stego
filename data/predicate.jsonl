@@ -15,7 +15,6 @@
 {"id":"ST-BLD-SP01-PR","title":"appbuild.readBuildRecord","specification_id":"ST-BLD-SP01","file":"internal/appbuild/verify.go"}
 {"id":"ST-BLD-SP02-PR","title":"appbuild.AcceptableSignature","specification_id":"ST-BLD-SP02","file":"internal/appbuild/sign.go"}
 {"id":"ST-DECL-SP01-PR","title":"declaration.DefaultLeftWithoutReason","specification_id":"ST-DECL-SP01","file":"internal/declaration/reach.go"}
-{"id":"ST-DECL-SP02-PR","title":"declaration.TenantFromClientField","specification_id":"ST-DECL-SP02","file":"internal/declaration/tenancy.go"}
 {"id":"ST-DECL-SP03-PR","title":"declaration.TenantlessPath","specification_id":"ST-DECL-SP03","file":"internal/declaration/tenancy.go"}
 {"id":"ST-DECL-SP04-PR","title":"declaration.AuditValueUnknown","specification_id":"ST-DECL-SP04","file":"internal/declaration/audit.go"}
 {"id":"ST-DECL-SP05-PR","title":"declaration.SchemaLacksName","specification_id":"ST-DECL-SP05","file":"internal/declaration/authz.go"}

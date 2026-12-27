@@ -190,7 +190,7 @@ func (w *runtimeHandlerWriter) keptCreateCheck() {
 		}
 		if f.ClientSetTime() && !f.Optional {
 			w.f("\t\tif %s.%s.IsZero() {\n\t\t\treturn idempotency.Response{}, &invalidRequest{problem: BadRequest(%q)}\n\t\t}\n", c.lower, toPascalCase(f.Name),
-				f.Name+" is required: an RFC 3339 time after the zero time, such as "+clientTimeExample)
+				f.WrittenName()+" is required: an RFC 3339 time after the zero time, such as "+clientTimeExample)
 		}
 	}
 	if never {
@@ -206,7 +206,7 @@ func (w *runtimeHandlerWriter) keptUpdate() {
 		return
 	}
 	c := w.c
-	w.f("\t\tif err := %sKept(body, stored, false); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel)
+	w.f("\t\tif err := %sKept(%s, stored, false); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, w.givenBody())
 	for _, f := range w.keptFields() {
 		name := toPascalCase(f.Name)
 		w.f("\t\t%s.%s = stored.%s\n", c.lower, name, name)

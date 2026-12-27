@@ -28,6 +28,11 @@ const MaxPurgeBatch = 10000
 // length-prefixed binary form, and response_body keeps the stored body as bytes, so a replay gives both back byte for
 // byte. The index on expires_at serves Purge.
 //
+// The text also creates the table idempotency_rows (ST-SUP-RP07-LC14), under the same rules: for each stored answer that
+// can hold a row of an entity with a pii field, one entry with the row and the key, which a delete of the row finds
+// through the index on (tenant_id, resource_type, row_id) to close the answer. The purge removes the entries of a key
+// with the key.
+//
 // The table is tenant-owned (ST-SUP-RP07-LC11, ST-STD-TXN-R01): row-level security is enabled and forced, with the
 // tenant policy on the transaction-local tenant setting app.tenant, USING and WITH CHECK, so a request can neither
 // see nor write a key row of another tenant. The purge spans tenants only through the SECURITY DEFINER function
@@ -50,8 +55,10 @@ func Migration(purgeRole, runtimeRole string) (string, error) {
 
 // MigrationWithConsumers is Migration for a service whose consumerRoles run a consuming worker's fill in their own
 // transaction, such as the worker role of a service with a consuming worker (ST-SUP-RC35-OC06): each gets SELECT,
-// INSERT and UPDATE on the table and nothing more, under the same tenant policy as every role (decision on
-// ST-SUP-Q136, orchestrator under the owner's delegation, 2026-11-15).
+// INSERT and UPDATE on the key table and nothing more on it, under the same tenant policy as every role (decision on
+// ST-SUP-Q136, orchestrator under the owner's delegation, 2026-11-15), and SELECT and DELETE on idempotency_rows, so an
+// update of a consuming worker that empties a pii field closes the stored answers of its row (ST-SUP-RP07-LC14); it
+// writes no entry, since the stored answer of a consumed message is empty.
 func MigrationWithConsumers(purgeRole, runtimeRole string, consumerRoles []string) (string, error) {
 	for _, role := range append([]string{purgeRole, runtimeRole}, consumerRoles...) {
 		if !rolePattern.MatchString(role) {
@@ -61,9 +68,9 @@ func MigrationWithConsumers(purgeRole, runtimeRole string, consumerRoles []strin
 	if purgeRole == runtimeRole || slices.Contains(consumerRoles, purgeRole) {
 		return "", fmt.Errorf("idempotency: the purge role must be a role apart from the runtime role and the consumer roles")
 	}
-	text := strings.NewReplacer("{{purge}}", purgeRole, "{{runtime}}", runtimeRole).Replace(migration + attemptsMigration)
+	text := strings.NewReplacer("{{purge}}", purgeRole, "{{runtime}}", runtimeRole).Replace(migration + rowsMigration + attemptsMigration)
 	for _, role := range consumerRoles {
-		text += "\nGRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + role + ";\n"
+		text += "\nGRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + role + ";\nGRANT SELECT, DELETE ON idempotency_rows TO " + role + ";\n"
 	}
 	return text, nil
 }
@@ -81,7 +88,7 @@ func Manifest(schema, purgeRole, runtimeRole string) (manifest.Manifest, error) 
 }
 
 // ManifestWithConsumers is Manifest for the database that MigrationWithConsumers makes: the consumer roles get
-// SELECT, INSERT and UPDATE on the table too.
+// SELECT, INSERT and UPDATE on the key table and SELECT and DELETE on idempotency_rows too.
 func ManifestWithConsumers(schema, purgeRole, runtimeRole string, consumerRoles []string) (manifest.Manifest, error) {
 	if !rolePattern.MatchString(schema) {
 		return manifest.Manifest{}, fmt.Errorf("idempotency: %q is not a schema name the manifest accepts", schema)
@@ -125,7 +132,8 @@ func ManifestWithConsumers(schema, purgeRole, runtimeRole string, consumerRoles 
 			// The lookup index of the purge: a start without it alerts and starts (decision on ST-SUP-Q123 (b)).
 			Indexes: []manifest.Index{{Name: "idempotency_keys_pkey", Columns: []string{"tenant_id", "principal_id", "key"}},
 				{Name: "idempotency_keys_expires_at", Columns: []string{"expires_at"}, Lookup: true}},
-			RowSecurity: true, Policies: policies, CheckGrants: true, Grants: grants}, attemptsTable(schema, runtimeRole, wall)},
+			RowSecurity: true, Policies: policies, CheckGrants: true, Grants: grants},
+			rowsTable(schema, purgeRole, runtimeRole, consumerRoles, wall), attemptsTable(schema, runtimeRole, wall)},
 		Functions: []manifest.Function{{Name: schema + "." + PurgeFunction, Args: "timestamptz, integer", Language: "plpgsql",
 			Source: strings.ReplaceAll(source, "%1$I", schema), SecurityDefiner: true, Config: []string{"search_path=pg_catalog, pg_temp"},
 			Owner: purgeRole, Execute: []string{runtimeRole}, Returns: "bigint"}},
@@ -282,12 +290,18 @@ BEGIN
 	IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
 		RAISE EXCEPTION 'idempotency: the purge limit is 1 to 10000';
 	END IF;
-	DELETE FROM %1$I.idempotency_keys WHERE (tenant_id, principal_id, key) IN (
-		SELECT k.tenant_id, k.principal_id, k.key FROM %1$I.idempotency_keys AS k
-		WHERE k.expires_at <= v_now
-		ORDER BY k.expires_at
-		LIMIT p_limit);
-	GET DIAGNOSTICS v_count = ROW_COUNT;
+	WITH gone AS (
+		DELETE FROM %1$I.idempotency_keys WHERE (tenant_id, principal_id, key) IN (
+			SELECT k.tenant_id, k.principal_id, k.key FROM %1$I.idempotency_keys AS k
+			WHERE k.expires_at <= v_now
+			ORDER BY k.expires_at
+			LIMIT p_limit)
+		RETURNING tenant_id, principal_id, key
+	), entries AS (
+		DELETE FROM %1$I.idempotency_rows AS r USING gone AS g
+		WHERE r.tenant_id = g.tenant_id AND r.principal_id = g.principal_id AND r.key = g.key
+	)
+	SELECT pg_catalog.count(*) INTO v_count FROM gone;
 	RETURN v_count;
 END
 $fn$$f$, v_schema);

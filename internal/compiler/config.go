@@ -33,6 +33,7 @@ func validateComponentConfig(service *types.ServiceDeclaration, components map[s
 			continue
 		}
 		errors = append(errors, declaration.ValidateSettings("overrides."+name, config, component.Config, false)...)
+		errors = append(errors, declaration.ValidateSettingIdentities(service, "overrides."+name, config, component.Config)...)
 	}
 	// No setting holds a value for a setting that its component's schema marks as a bypass (ST-DECL-INV24).
 	schemas := make(map[string]map[string]types.ConfigField, len(components))

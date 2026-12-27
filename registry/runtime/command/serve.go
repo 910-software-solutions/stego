@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"regexp"
@@ -36,6 +37,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
@@ -112,12 +114,18 @@ type ServeSpec[Req, Res proto.Message, P any] struct {
 	KeyRequired bool
 	// Retention is how long a completed idempotency key is kept; zero is the runtime's default.
 	Retention time.Duration
+	// Files is the declaration of a command that takes files with its request, or nil (ST-SUP-RC20-OC66). Its request
+	// is multipart/form-data, and its fill gets each file with Handle.File. Such a command has no gRPC form.
+	Files *RequestFiles[Req]
 }
 
 func (s ServeSpec[Req, Res, P]) check(rt *Runtime) error {
 	if rt == nil || s.Command == nil || s.Fill == nil || s.NewRequest == nil || s.NewResponse == nil ||
 		s.Resource == nil || s.SubjectType == "" || s.Status < 200 || s.Status > 299 {
 		return errors.New("command: Serve needs the runtime, the command, the subject type, a 2xx status, the messages, the resource and the fill")
+	}
+	if err := s.Files.check(rt, s.Command.spec.Name); err != nil {
+		return err
 	}
 	// A message member that the proto marks debug_redact is a secret: without the key ring, keyed would store its
 	// fingerprint and its answer in clear (ST-SUP-RP14-LC12, security review of PR #460, L4).
@@ -172,8 +180,19 @@ var ErrUndecided = errors.New("command: the permission of the command could not 
 // ErrorCodeInvalid is the fixed code of a command that ErrInvalid refused.
 const ErrorCodeInvalid = "invalid"
 
+// ErrorCodeTooLarge is the fixed code of a command whose change is larger than its audit record can hold, which
+// OutcomeOf answers 413.
+const ErrorCodeTooLarge = "too_large"
+
+// ReasonTooLarge is the fixed reason of ErrorCodeTooLarge: it names the limit, audit.MaxSinkMessage.
+var ReasonTooLarge = fmt.Sprintf("the audit record of the change holds the new value twice and the old one once, and at most %d bytes",
+	audit.MaxSinkMessage)
+
 // ErrorCodeUnavailable is the fixed code of a command that ErrUnavailable ended: the database could not serve now.
 const ErrorCodeUnavailable = "unavailable"
+
+// ErrorCodeInUse is the fixed code of a command that deletes a row that other rows refer to (ErrInUse).
+const ErrorCodeInUse = "reference.in_use"
 
 // ErrorCodeNotFound is the fixed code of a command whose fill returned ErrNotFound, the error of its handle for a row
 // that is not there or that the caller may not read (ST-SUP-RP10-LC51).
@@ -234,8 +253,10 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118); a change that names no version of its row is 428
-// row.version_required, and one that names another version 412 row.version_changed (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a change that names
+// no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
+// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; ErrInUse, a delete of a row that other rows
+// refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -262,6 +283,19 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		// may not read give the same answer (ST-SUP-RP10-LC13, ST-SUP-RP10-LC51).
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotFound, Audit: audit.OutcomeFailed}
 	}
+	var refusedFile *FileError
+	if errors.As(err, &refusedFile) {
+		return refusedFile.outcome()
+	}
+	var full *FullError
+	if errors.As(err, &full) {
+		return full.outcome()
+	}
+	var large *tooLargeError
+	if errors.As(err, &large) {
+		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,
+			Field: large.field, Reason: ReasonTooLarge}
+	}
 	if status, code, ok := rowversion.Status(err); ok && !unavailableNow(err) {
 		// A change that names no version of its row, or another one than the stored row has (ST-SUP-RP35-LC01).
 		return Outcome{Status: status, Code: code, Audit: audit.OutcomeFailed}
@@ -279,6 +313,9 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 			o.Reason = ReasonUnique
 		}
 		return o
+	}
+	if code == ErrorCodeInUse {
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
 	if code == ErrorCodeInternal && (errors.Is(err, ErrUndecided) || authz.Transient(err)) {
 		// A decision that the provider could not make now, such as for some seconds after a schema write, is 503
@@ -307,14 +344,19 @@ func unavailableNow(err error) bool {
 
 // RPCStatus is the gRPC status of the outcome: the code of its HTTP status, and its fixed code as the message. An
 // invalid value also names its declared field and fixed reason in a google.rpc.BadRequest detail, as the field of
-// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request.
+// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request. A row that is in use is
+// FailedPrecondition and not Aborted, since the same call gives the same answer until the other rows are gone
+// (ST-SUP-RP10-LC69).
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
+	if o.Code == ErrorCodeInUse {
+		st.Code = int32(codes.FailedPrecondition)
+	}
 	if o.Code == rowversion.CodeChanged {
 		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
 		st.Code = int32(codes.Aborted)
 	}
-	if o.Field != "" {
+	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}
 	return status.ErrorProto(st)
@@ -347,25 +389,47 @@ func (o Outcome) AnswerCode() string {
 type Bound struct {
 	Tenant    tenant.Tenant
 	Principal authz.Principal
+	// NoAccount is true for a caller whose sign-in has no account (BindCaller): the principal is then of nobody
+	// (authz.Newcomer), and only the opening of a first tenant may allow it.
+	NoAccount bool
 }
 
-// BindIdentity takes the tenant from the verified claim of ctx and maps the verified identity to its principal of
-// subjectType (ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A context with no verified identity, or one with no tenant
-// claim, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
+// BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
+// check of the service proved as a membership of that principal (tenant.OfRequest; ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A
+// context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
 func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return Bound{}, errors.New("command: no verified identity")
 	}
-	t, err := tenant.New(tenant.Claim(identity))
-	if err != nil {
-		return Bound{}, err
-	}
 	p, err := authz.Person(subjectType, identity)
 	if err != nil {
 		return Bound{}, err
 	}
+	t, err := tenant.OfRequest(ctx, p)
+	if err != nil {
+		return Bound{}, err
+	}
 	return Bound{Tenant: t, Principal: p}, nil
+}
+
+// BindCaller maps the verified identity of ctx to its principal of subjectType, and gives no tenant: for a route that
+// the tenant check lets through, whose caller may belong to no tenant, such as an operator, or a person who opens their first one (ST-SUP-RC27-OC11). A header that names a tenant changes
+// nothing there. A caller whose sign-in has no account yet is bound as nobody, with NoAccount. A context with no verified identity is not bound.
+func BindCaller(ctx context.Context, subjectType string) (Bound, error) {
+	identity, ok := authn.FromContext(ctx)
+	if !ok {
+		return Bound{}, errors.New("command: no verified identity")
+	}
+	p, err := authz.Person(subjectType, identity)
+	if errors.Is(err, authz.ErrNoAccount) {
+		p, err = authz.Newcomer(subjectType)
+		return Bound{Principal: p, NoAccount: true}, err
+	}
+	if err != nil {
+		return Bound{}, err
+	}
+	return Bound{Principal: p}, nil
 }
 
 // RecordFailure writes the outcome audit row of a request whose Run ended in an error, with the action, the resource
@@ -428,6 +492,30 @@ func serveRun[Req, Res proto.Message, P any](ctx context.Context, rt *Runtime, s
 	return result, &o
 }
 
+// errDecided ends the run of decideFirst, which writes nothing, once the permission is decided.
+var errDecided = errors.New("command: the permission is decided")
+
+// decideFirst decides the permission of a command with files before a byte of a file is read, in a transaction of its
+// own that rolls back, and gives the outcome of a refusal, with its audit row, or nil. The run of the command decides
+// again. A command that declares no permission has nothing to decide.
+func decideFirst[Req, Res proto.Message, P any](ctx context.Context, rt *Runtime, s ServeSpec[Req, Res, P], req Request) *Outcome {
+	if s.Command.spec.Resource == nil {
+		return nil
+	}
+	first := req
+	first.Key, first.Body = "", nil
+	_, err := Run(ctx, rt, s.Command, first, func([]byte) (struct{}, error) { return struct{}{}, nil },
+		func(context.Context, struct{}, *Handle[P]) (idempotency.Response, error) {
+			return idempotency.Response{}, errDecided
+		})
+	if errors.Is(err, errDecided) {
+		return nil
+	}
+	o := OutcomeOf(err, s.Refusals...)
+	_ = rt.RecordFailure(ctx, req, s.Command.spec.Name, s.ResourceType, o)
+	return &o
+}
+
 // Serve gives the HTTP handler of one command (ST-SUP-RP10-LC33). It binds the verified tenant and principal before
 // any transaction (401 when it cannot), reads the Idempotency-Key header (400 when it is required and missing or
 // malformed) and marks each later answer to a request with a key Idempotency-Kept: 1 (ST-SUP-RC32-OC27), decodes the
@@ -462,11 +550,6 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			// (ST-SUP-RC32-OC27).
 			w.Header().Set(idempotency.KeptHeader, idempotency.KeptValue)
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
-			return
-		}
 		// member is the member of the body that the request message does not take, when the decode fails on one;
 		// the problem names it as a collection write does (walkthrough 20, U-D).
 		var member string
@@ -485,14 +568,29 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return request, nil
 		}
-		request, err := decode(body)
+		var body, covered []byte
+		var request Req
+		var waits map[string]bool
+		var parts *multipart.Reader
+		if s.Files == nil {
+			if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody)); err != nil {
+				rt.writeProblem(w, http.StatusBadRequest, "", "")
+				return
+			}
+			covered = body
+			request, err = decode(body)
+		} else {
+			// The JSON part comes in the time of an ordinary request and names the resource, so the permission is
+			// decided before the files, below.
+			body, request, waits, parts, err = s.Files.readRequest(w, r, decode)
+			var refused *FileError
+			if errors.As(err, &refused) {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
 		if err != nil {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", "", member)
-			return
-		}
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
-		if err != nil {
-			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
 		// A command after the caller's own write waits for its revocation before its decision (ST-SUP-RP10-LC47).
@@ -510,13 +608,49 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return
 		}
-		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
+		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Body: body,
 			Resource: s.Resource(request), Match: rowversion.Read(r.Header), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Retention: s.Retention}
+		if s.Files != nil {
+			if refused := decideFirst(r.Context(), rt, s, req); refused != nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, *refused)
+				return
+			}
+			// The files stay in memory until the end of the request, so it takes the places of a transfer
+			// (ST-SUP-RC20-OC65), and only after the decision, so a caller with no permission takes none.
+			most := s.Files.most()
+			if r.ContentLength >= 0 {
+				most = r.ContentLength
+			}
+			if err := rt.filesWait(r.Context()); err != nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+			release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), most)
+			if release == nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, errFileBusy.outcome())
+				return
+			}
+			defer release()
+			ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, most))
+			defer cancel()
+			r = r.WithContext(ctx)
+			if req.Files, covered, err = s.Files.readFiles(rt, parts, b.Tenant.ID(), body, waits); err != nil {
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
+			}
+		}
+		if req.Fingerprint, err = idempotency.Fingerprint(r.Method, r.URL.Path, covered); err != nil {
+			rt.writeProblem(w, http.StatusBadRequest, "", "")
+			return
+		}
 		result, failed := serveRun(r.Context(), rt, s, req, decode)
 		switch {
 		case failed != nil:
-			rt.writeFieldProblem(w, failed.Status, "", failed.AnswerCode(), failed.Field)
+			rt.writeOutcome(w, *failed)
 		case result.Problem != "":
 			rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		default:
@@ -537,6 +671,9 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P]) (func(context.Context, Req) (Res, error), error) {
 	if err := s.check(rt); err != nil {
 		return nil, err
+	}
+	if s.Files != nil {
+		return nil, fmt.Errorf("command: the command %s takes files with its request, so it has no gRPC form", s.Command.spec.Name)
 	}
 	return func(ctx context.Context, request Req) (Res, error) {
 		var none Res
@@ -589,6 +726,10 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Aborted, result.Problem)
 		case result.Problem != "":
 			return none, status.Error(codes.FailedPrecondition, result.Problem)
+		case result.Replayed && result.Response.Status == http.StatusGone:
+			// A delete closed the stored answer: the request ran, and its answer is no longer kept
+			// (ST-SUP-RP07-LC14).
+			return none, status.Error(codes.FailedPrecondition, idempotency.ProblemErased)
 		}
 		response := s.NewResponse()
 		if err := protojson.Unmarshal(result.Response.Body, response); err != nil {
@@ -683,7 +824,8 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 // RPCCode is the gRPC status code of an HTTP status of a command answer.
 func RPCCode(httpStatus int) codes.Code {
 	switch httpStatus {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusPreconditionRequired:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge,
+		http.StatusPreconditionRequired:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -786,11 +928,29 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, httpStatus int, problemTy
 
 // writeFieldProblem is writeProblem with the declared field that an ErrInvalid names, when field is not empty.
 func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, problemType, code, field string) {
+	rt.writeProblemDetail(w, httpStatus, problemType, code, field, "")
+}
+
+// writeOutcome writes the problem of an outcome. The refusal of a file tells its limits in the detail
+// (ST-SUP-RC20-OC65).
+func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
+	detail := ""
+	if strings.HasPrefix(o.Code, "file.") || o.Code == CodeReferenceFull {
+		detail = o.Reason
+	}
+	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail)
+}
+
+// writeProblemDetail is writeFieldProblem with a detail, a fixed text that can hold limits and counts and never a value
+// of the request or of a row.
+func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, problemType, code, field, detail string) {
 	switch {
 	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
 		// The revocation that the command waits for was still pending: the client sends it again after a second
 		// (decision ST-SUP-Q238 (b)).
 		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeOpenBusy:
+		// The handler states when the hour has room again (ST-SUP-RC27-OC19).
 	case httpStatus == http.StatusServiceUnavailable:
 		// A 503 is a decision that the provider could not make now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", authz.RetryAfter())
@@ -803,23 +963,35 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 		problemType = authn.ProblemTypeOf(base, httpStatus, code)
 	}
 	title := titles[httpStatus]
+	if code == ErrorCodeTooLarge {
+		title = ReasonTooLarge
+	}
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
+	body := problemBody(httpStatus, title, problemType, code, field, detail)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(httpStatus)
+	_, _ = io.WriteString(w, body)
+}
+
+// problemBody is the body of a problem response.
+func problemBody(httpStatus int, title, problemType, code, field, detail string) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
 		b.WriteString(",\"code\":" + jsonString(code))
 	}
+	if detail != "" {
+		b.WriteString(",\"detail\":" + jsonString(detail))
+	}
 	if field != "" {
 		b.WriteString(",\"field\":" + jsonString(field))
 	}
 	b.WriteString("}")
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
-	w.WriteHeader(httpStatus)
-	_, _ = io.WriteString(w, b.String())
+	return b.String()
 }
 
 // jsonString gives s as a JSON string. strconv.Quote is not JSON: it writes Go escapes, such as \x1b, \a and
@@ -965,6 +1137,9 @@ func Finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value
 
 // OneOf reports whether value is one of the declared values of an enum field.
 func OneOf(value string, values ...string) bool { return slices.Contains(values, value) }
+
+// FileName reports whether value is a safe name of a file, for a field with the format file_name (files.SafeName).
+func FileName(value string) bool { _, ok := files.SafeName(value); return ok }
 
 // MustPattern compiles the declared pattern of a field, an RE2 expression that matches anywhere in the value as a
 // JSON Schema pattern does, and panics when it does not compile. The generated code calls it once for each pattern,

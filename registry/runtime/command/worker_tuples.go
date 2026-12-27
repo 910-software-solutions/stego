@@ -29,7 +29,7 @@ const WorkerTuplesPage = 100
 
 // WorkerRelationPrefix starts the name of each relation of the type tenant that is reserved for the declared
 // workers: worker_<name in snake case> (ST-SUP-RC35-OC13).
-const WorkerRelationPrefix = "worker_"
+const WorkerRelationPrefix = authz.WorkerRelationPrefix
 
 // ReconcilePrincipal is the service account of the reconcile: the principal of its outbox rows and its revocation,
 // and the actor of its audit rows, of the actor kind system.
@@ -166,9 +166,7 @@ func NewWorkerReconcile(rt *Runtime, schema string, workers []string, reader Wor
 	case reader == nil:
 		return nil, errors.New("command: the reconcile of the worker tuples needs the reader of SpiceDB")
 	}
-	spec := TenantSpec{Action: tenant.ProvisionAction, ResourceType: authz.TenantType, Permission: "reconcile",
-		Schema: schema, SubjectType: authz.ServiceAccountType, Workers: workers}
-	if err := spec.check(rt); err != nil {
+	if err := checkWorkers(workers); err != nil {
 		return nil, err
 	}
 	principal, err := authz.System(ReconcilePrincipal)

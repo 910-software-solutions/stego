@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,12 +46,14 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/storage"
@@ -299,6 +302,9 @@ func run(binary string, env []string, args ...string) runResult {
 	return runResult{err: err, output: string(output)}
 }
 
+// runBinary is the release that the next start of a process runs; the check of a rename changes it.
+var runBinary = os.Getenv("STEGO_WIRING_BINARY")
+
 // start prepares the database and runs the binary: the migration job with TLS that does not verify the server, on
 // a database that holds a foreign table, and twice on its own database; the service with TLS that does not verify
 // the server, and then the service with verified TLS, until it answers. It then runs the migration job of the next
@@ -435,7 +441,7 @@ func start(t *testing.T) *service {
 	var stop func()
 	start := func(t *testing.T, args ...string) {
 		t.Helper()
-		process := exec.Command(binary, args...)
+		process := exec.Command(runBinary, args...)
 		process.Env = append(append(os.Environ(), serviceEnv("verify-full")...), noTestMode)
 		process.Stdout, process.Stderr = s.log, s.log
 		must(t, process.Start())
@@ -517,23 +523,36 @@ func (s *service) as(subject, tenantID string, aud ...string) caller {
 	if len(aud) > 0 {
 		claims["aud"] = aud[0]
 	}
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: claims["aud"].(string), TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: claims["aud"].(string), ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(s.ctx, token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
 	return c
+}
+
+// join makes the caller a member of its tenant when the tenant list holds the tenant as active, so the tenant check of the
+// generated service lets its requests through (ST-SUP-RC27-OC11). The checks of this file prove other contracts, so the
+// fixture writes the row as the administrator.
+func (s *service) join(c *caller) {
+	s.t.Helper()
+	if c == nil || c.subject == "" {
+		return
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+ WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
+		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
+	}
 }
 
 // own writes the owner relation of the caller on an order of the caller's tenant in SpiceDB.
@@ -711,6 +730,7 @@ func (r *spiceRecorder) total() int {
 // reply is one answer of the service.
 type reply struct {
 	status int
+	header http.Header
 	body   []byte
 }
 
@@ -736,7 +756,9 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	request, err := http.NewRequest(method, s.base+"/api/shop/v1"+path, reader)
 	must(t, err)
 	if c != nil {
+		s.join(c)
 		request.Header.Set("Authorization", "Bearer "+c.token)
+		request.Header.Set(tenant.Header, c.tenant.ID())
 	}
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
@@ -756,7 +778,7 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	must(t, err)
-	return reply{status: response.StatusCode, body: data}
+	return reply{status: response.StatusCode, header: response.Header, body: data}
 }
 
 func count(t *testing.T, db *sql.DB, query string, args ...any) int {
@@ -1033,15 +1055,9 @@ func TestWiring(t *testing.T) {
 		if row, list := xmin(auditRow, id, "retire-tenant"), xmin(`SELECT xmin::text FROM stego_tenants WHERE tenant_id = $1`, id); row != list {
 			t.Errorf("the audit row of the retire is of the transaction %s and the tenant row of %s, want one transaction", row, list)
 		}
-		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller is an
-		// operator of a provisioned tenant, so its outcome row goes into the chain of its tenant; a caller of a tenant
-		// that the list does not hold, such as the operator of ops, writes no row (ST-SUP-RC27-OC10-T02).
-		listedOp := s.as("op-"+short(), "org-ops-"+short())
-		s.provisioned(t, listedOp.tenant.ID())
-		s.grantOperator(listedOp)
-		// The worker tuples of each provision move the revocation floor, so the decision sees the grant only when
-		// SpiceDB serves it at its quantized revision (ST-SUP-RC35-OC13).
-		s.canProvision(t, listedOp)
+		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller of the route has
+		// no tenant, so the failed call writes no audit row in any chain; its log line names the caller
+		// (ST-SUP-RC27-OC10-T02).
 		failing := "org-d-" + short()
 		// The hook is made and dropped by runDDL, which waits out the locks of the running service, and the drop runs
 		// also when the provision stops the check, so no later start finds the trigger.
@@ -1062,7 +1078,7 @@ func TestWiring(t *testing.T) {
 				}
 			}
 		})
-		got := s.provision(&listedOp, failing, "k-"+uuid.NewString())
+		got := s.provision(&s.operator, failing, "k-"+uuid.NewString())
 		if err := dropHook(); err != nil {
 			t.Fatalf("drop the fail hook: %v", err)
 		}
@@ -1072,8 +1088,8 @@ func TestWiring(t *testing.T) {
 		if held, _ := s.listed(t, failing); held {
 			t.Errorf("the failed provision left %s in the tenant list", failing)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'provision-tenant' AND resource_id = $2 AND outcome = 'failed'`, listedOp.tenant.ID(), failing); n != 1 {
-			t.Errorf("the failed provision left %d outcome rows of failure, want one", n)
+		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE resource_id = $1`, failing); n != 0 {
+			t.Errorf("the failed provision left %d audit rows, want none", n)
 		}
 	}
 	t.Run("ST-SUP-RC27-OC10-T01 A provision and a retire each leave one audit row in their transaction", func(t *testing.T) {
@@ -1183,6 +1199,31 @@ func TestWiring(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP14-LC19-T13 A route of the generated service refuses the caller that is over its limit, and no other caller or route", func(t *testing.T) {
+		s.t = t
+		busy, quiet := s.as("u-"+uuid.NewString()[:8], owner.tenant.ID()), s.as("u-"+uuid.NewString()[:8], owner.tenant.ID())
+		missing := "/orders/" + uuid.NewString()
+		// The declaration gives the delete of an order 3 requests at one time and one each minute.
+		for i := range 3 {
+			if got := s.send(&busy, http.MethodDelete, missing, "", ""); got.status != http.StatusNotFound {
+				t.Fatalf("delete %d answered %d %s, want 404", i, got.status, got.body)
+			}
+		}
+		got := s.send(&busy, http.MethodDelete, missing, "", "")
+		if got.status != http.StatusTooManyRequests || got.member(t, "code") != "rate.caller_limited" {
+			t.Fatalf("the delete over the limit answered %d %s, want 429 rate.caller_limited", got.status, got.body)
+		}
+		if after, err := strconv.Atoi(got.header.Get("Retry-After")); err != nil || after < 1 || after > 60 {
+			t.Errorf("the delete over the limit has the Retry-After %q, want 1 to 60", got.header.Get("Retry-After"))
+		}
+		if got := s.send(&quiet, http.MethodDelete, missing, "", ""); got.status != http.StatusNotFound {
+			t.Errorf("the delete of another caller answered %d %s, want 404", got.status, got.body)
+		}
+		if got := s.send(&busy, http.MethodGet, missing, "", ""); got.status != http.StatusNotFound {
+			t.Errorf("a read of the busy caller answered %d %s, want 404", got.status, got.body)
+		}
+	})
+
 	t.Run("ST-SUP-RP14-LC04-T02 The generated service runs its workers through the service runtime", func(t *testing.T) {
 		s.t = t
 		if order == "" {
@@ -1255,15 +1296,21 @@ func TestWiring(t *testing.T) {
 		var last string
 		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 			pending := count(t, s.admin, `SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink' AND state <> 'done'`, owner.tenant.ID())
-			// The anchor job publishes an anchor at each period, also of a chain with no new event; the anchors of one
-			// chain head are one message body and one entry of the table, so the done messages count once for each
-			// body (ST-SUP-RP05-LC09).
-			done := count(t, s.admin, `SELECT count(DISTINCT payload) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink' AND state = 'done'`, owner.tenant.ID())
+			// A delivered message holds no copy of its entry (part (a) of ST-SUP-Q188), so it is compared with the table by
+			// its ID, which is the ID of the event. The anchor job publishes an anchor at each period, also of a chain with
+			// no new event; the anchors of one chain head are one entry of the table (ST-SUP-RP05-LC09), so the table holds
+			// at most one entry for each done anchor message, and each names the hash of a row of the chain.
+			const done = `SELECT count(*) FROM stego_outbox.messages m WHERE m.tenant_id = $1 AND m.destination = 'audit-sink' AND m.state = 'done' AND `
+			full := count(t, s.admin, done+`m.payload <> convert_to('{}', 'UTF8')`, owner.tenant.ID())
+			doneEvents := count(t, s.admin, done+`EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
+			doneAnchors := count(t, s.admin, done+`NOT EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
 			events := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e JOIN audit_event a ON a.id::text = e.entry_id WHERE e.tenant_id = $1 AND e.kind = 'event'`, owner.tenant.ID())
-			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1 AND kind = 'anchor'`, owner.tenant.ID())
+			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e WHERE e.tenant_id = $1 AND e.kind = 'anchor' AND EXISTS (SELECT 1 FROM audit_event a WHERE a.tenant_id = e.tenant_id AND a.hash = e.hash)`, owner.tenant.ID())
+			entries := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1`, owner.tenant.ID())
 			audited := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1`, owner.tenant.ID())
-			last = fmt.Sprintf("%d pending, %d done, %d events of %d and %d anchors in the table", pending, done, events, audited, anchors)
-			if pending == 0 && done > 0 && audited > 0 && events == audited && anchors >= 1 && done == events+anchors {
+			last = fmt.Sprintf("%d pending, %d events and %d anchors done, %d with their payload, %d events of %d and %d anchors of %d entries in the table",
+				pending, doneEvents, doneAnchors, full, events, audited, anchors, entries)
+			if pending == 0 && full == 0 && audited > 0 && doneEvents == audited && events == audited && anchors >= 1 && anchors <= doneAnchors && entries == events+anchors {
 				return
 			}
 		}
@@ -1856,7 +1903,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		s.t = t
 		id, other := "org-svc-"+short(), "org-svc-o-"+short()
 		sub, stranger := "carol-"+short(), "dave-"+short()
-		carol := s.as(sub, id)
+		carol, strangerSubject := s.as(sub, id), s.as(stranger, other).subject
 		for _, p := range []struct{ tenantID, admin string }{{id, sub}, {other, stranger}} {
 			body, err := json.Marshal(map[string]any{"tenant_id": p.tenantID, "admins": []map[string]string{{"subject": p.admin}}})
 			must(t, err)
@@ -1879,7 +1926,6 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		order, err := authz.ResourceID(carol.tenant, created.member(t, "id"))
 		must(t, err)
 		s.awaitUserPermission(t, "order", order, "tenant_view", carol.subject, true)
-		strangerSubject := s.as(stranger, other).subject
 		s.awaitUserPermission(t, "order", order, "tenant_view", strangerSubject, false)
 		// A Retire deletes the tuple with the other tuples of the tenant.
 		if got := s.retire(&s.operator, id, "k-"+uuid.NewString()); got.status != http.StatusOK {

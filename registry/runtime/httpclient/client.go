@@ -291,34 +291,11 @@ func (c *Client) exchange(ctx context.Context, method, relative string, headers 
 	}()
 	fail := func(class string, err error) (Response, error) { kind = class; return failure, err }
 
-	u, err := url.Parse(relative)
-	if err != nil || !strings.HasPrefix(relative, "/") || strings.HasPrefix(relative, "//") || u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || !safePath(u.EscapedPath()) {
-		return fail("invalid_request", errors.New("HTTP request requires a canonical relative path"))
-	}
-	switch method {
-	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
-	default:
-		return fail("invalid_request", errors.New("unsupported HTTP method"))
+	if err := c.checkRequest(method, relative, headers); err != nil {
+		return fail("invalid_request", err)
 	}
 	if len(body) > MaxRequestBytes {
 		return fail("invalid_request", errors.New("HTTP request body exceeds limit"))
-	}
-	headerBytes := 0
-	for name, values := range headers {
-		headerBytes += len(name)
-		if strings.EqualFold(name, "idempotency-key") && (c.key == KeyRefused || c.key == KeyWritesOnly && method != http.MethodPost && method != http.MethodPatch) {
-			return fail("invalid_request", errors.New("unsupported HTTP request header"))
-		}
-		switch strings.ToLower(name) {
-		case "host", "connection", "transfer-encoding", "content-length", "trailer", "upgrade", "proxy-authorization", "x-idempotency-key":
-			return fail("invalid_request", errors.New("unsupported HTTP request header"))
-		}
-		for _, value := range values {
-			headerBytes += len(value)
-			if headerBytes > 32768 || len(value) > 16384 {
-				return fail("invalid_request", errors.New("HTTP request header exceeds limit"))
-			}
-		}
 	}
 	permits := c.permits
 	if consume != nil {
