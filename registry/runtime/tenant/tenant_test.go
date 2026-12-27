@@ -560,9 +560,10 @@ func TestTenantIdentity(t *testing.T) {
 				_, _, err := SeenProof(ctx, db, "public", zero, "x", "user:a", companydomain.Domain{}, time.Hour, 0)
 				return err
 			},
-			"Claims":       func() error { _, err := Claims(ctx, db, "public", zero); return err },
-			"RefuseClaims": func() error { return RefuseClaims(ctx, db, "public", zero, "x", "user:a") },
-			"RaiseBackup":  func() error { _, err := RaiseBackup(ctx, db, "public", zero); return err },
+			"Claims":            func() error { _, err := Claims(ctx, db, "public", zero); return err },
+			"RefuseClaims":      func() error { return RefuseClaims(ctx, db, "public", zero, "x", "user:a") },
+			"BindDirectoryUser": func() error { return BindDirectoryUser(ctx, db, "public", zero, "x", "x", "user") },
+			"RaiseBackup":       func() error { _, err := RaiseBackup(ctx, db, "public", zero); return err },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {

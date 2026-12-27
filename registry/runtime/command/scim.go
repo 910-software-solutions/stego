@@ -484,6 +484,15 @@ func (m *members) storedUser(ctx context.Context, q tenant.Querier, c scimCall, 
 	return rows[0], nil
 }
 
+// endingUser is storedUser for a change that may end the person: it binds the record first to a member who came in by
+// another way since the directory sent them.
+func (m *members) endingUser(ctx context.Context, q tenant.Querier, t tenant.Tenant, c scimCall, id string) (tenant.DirectoryUser, error) {
+	if err := tenant.BindDirectoryUser(ctx, q, m.Schema, t, c.key.Directory, id, m.SubjectType); err != nil {
+		return tenant.DirectoryUser{}, err
+	}
+	return m.storedUser(ctx, q, c, id)
+}
+
 // answerUser answers with the record row.
 func (c scimCall) answerUser(status int, row tenant.DirectoryUser) error {
 	asked, err := scim.ParseQuery(url.Values{"attributes": c.r.URL.Query()["attributes"], "excludedAttributes": c.r.URL.Query()["excludedAttributes"]})
@@ -557,7 +566,7 @@ func (m *members) scimSetUser(c scimCall) error {
 	var stored tenant.DirectoryUser
 	if err := m.scimWrite(c, func(ctx context.Context, tx *sql.Tx, q tenant.Querier, t tenant.Tenant, by actor) (directoryChange, error) {
 		var err error
-		if stored, err = m.storedUser(ctx, q, c, id); err != nil {
+		if stored, err = m.endingUser(ctx, q, t, c, id); err != nil {
 			return directoryChange{}, err
 		}
 		if !c.userMeta(stored).Matches(c.r.Header.Get("If-Match")) {
@@ -619,7 +628,7 @@ func (m *members) scimEndUser(c scimCall) error {
 		return err
 	}
 	if err := m.scimWrite(c, func(ctx context.Context, tx *sql.Tx, q tenant.Querier, t tenant.Tenant, by actor) (directoryChange, error) {
-		stored, err := m.storedUser(ctx, q, c, id)
+		stored, err := m.endingUser(ctx, q, t, c, id)
 		if err != nil {
 			return directoryChange{}, err
 		}

@@ -147,6 +147,30 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	SELECT EXISTS (SELECT 1 FROM {{schema}}.stego_directories WHERE tenant_id = p_tenant AND gives_admin)
 $$;
 
+-- A person who came in by any way follows the directory from then on, when it has the sign-in that they came by.
+CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_joined(p_tenant text, p_person text, p_sign_in bytea) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+	UPDATE {{schema}}.stego_directory_users AS u SET person = p_person FROM {{schema}}.stego_directories AS d WHERE d.tenant_id = p_tenant AND u.directory_id = d.directory_id
+		AND u.sign_in = p_sign_in AND u.person IS NULL AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_directory_users AS o WHERE o.directory_id = d.directory_id AND o.person = p_person)
+$$;
+
+-- A member who is there is bound to the record of their sign-in, also of one that they did not come in by.
+CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_bind(p_tenant text, p_directory uuid, p_id uuid, p_subject_type text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	v_person text;
+BEGIN
+	IF p_directory IS DISTINCT FROM {{schema}}.stego_hold_directory(p_tenant) THEN
+		RETURN;
+	END IF;
+	SELECT p_subject_type || ':' || a.o_account INTO v_person FROM {{schema}}.stego_directories AS d JOIN {{schema}}.stego_directory_users AS u ON u.directory_id = d.directory_id,
+		LATERAL {{schema}}.stego_account_of(d.issuer, u.external_id) AS a WHERE d.directory_id = p_directory AND u.user_id = p_id AND u.external_id <> '';
+	UPDATE {{schema}}.stego_directory_users SET person = v_person WHERE directory_id = p_directory AND user_id = p_id AND person IS NULL AND v_person IS NOT NULL
+		AND EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.tenant_id = p_tenant AND m.person = v_person)
+		AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_directory_users AS u WHERE u.directory_id = p_directory AND u.person = v_person);
+END
+$$;
+
 CREATE OR REPLACE FUNCTION {{schema}}.stego_end_members(p_tenant text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -399,7 +423,6 @@ CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_put_user(p_tenant text, p_
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
 	v_before {{schema}}.stego_directory_users%ROWTYPE;
-	v_person text;
 BEGIN
 	IF p_directory IS DISTINCT FROM {{schema}}.stego_hold_directory(p_tenant) THEN
 		RETURN 'none';
@@ -425,7 +448,8 @@ BEGIN
 		UPDATE {{schema}}.stego_directory_users SET external_id = p_external, user_name = p_name, name_key = p_name_key, email_key = p_email_key, active = p_active,
 			attributes = p_attributes, sign_in = p_sign_in, person = CASE WHEN sign_in IS NOT DISTINCT FROM p_sign_in THEN person END,
 			was_admin_at = CASE WHEN sign_in IS NOT DISTINCT FROM p_sign_in THEN was_admin_at END,
-			changed_at = pg_catalog.now(), version = version + 1 WHERE user_id = p_id;
+			-- The time is after each join that this change waited for, so stego_directory_drift ends that place too.
+			changed_at = pg_catalog.clock_timestamp(), version = version + 1 WHERE user_id = p_id;
 	END IF;
 	IF p_active THEN
 		DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant AND by_directory AND sign_in = p_sign_in;
@@ -433,10 +457,7 @@ BEGIN
 		PERFORM {{schema}}.stego_directory_shut(p_tenant, p_sign_in);
 	END IF;
 	-- A member who is there already is bound at once, so that the directory can switch them off.
-	SELECT p_subject_type || ':' || a.o_account INTO v_person FROM {{schema}}.stego_directories AS d, {{schema}}.stego_account_of(d.issuer, p_external) AS a WHERE d.directory_id = p_directory;
-	UPDATE {{schema}}.stego_directory_users SET person = v_person WHERE user_id = p_id AND person IS NULL AND v_person IS NOT NULL
-		AND EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.tenant_id = p_tenant AND m.person = v_person)
-		AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_directory_users AS u WHERE u.directory_id = p_directory AND u.person = v_person);
+	PERFORM {{schema}}.stego_directory_bind(p_tenant, p_directory, p_id, p_subject_type);
 	RETURN 'set';
 END
 $$;
@@ -445,8 +466,9 @@ $$;
 -- same person as active. A block of an administrator stays what it is.
 CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_shut(p_tenant text, p_sign_in bytea) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-	INSERT INTO {{schema}}.stego_join_blocks (tenant_id, person, sign_in, by_directory) SELECT p_tenant, 'sign-in:' || pg_catalog.encode(p_sign_in, 'hex'), p_sign_in, true
-		WHERE p_sign_in IS NOT NULL ON CONFLICT (tenant_id, person) DO UPDATE SET blocked_at = pg_catalog.now()
+	INSERT INTO {{schema}}.stego_join_blocks (tenant_id, person, sign_in, by_directory, blocked_at)
+		SELECT p_tenant, 'sign-in:' || pg_catalog.encode(p_sign_in, 'hex'), p_sign_in, true, pg_catalog.clock_timestamp()
+		WHERE p_sign_in IS NOT NULL ON CONFLICT (tenant_id, person) DO UPDATE SET blocked_at = excluded.blocked_at
 $$;
 
 -- The bound members whose membership is not what the directory means: the caller sets each one right. o_out tells that the
@@ -462,7 +484,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	WHERE p_tenant = pg_catalog.current_setting('app.tenant', true)
 		AND CASE WHEN m.o_active THEN m.o_roles IS DISTINCT FROM ARRAY(SELECT g.role COLLATE "C" FROM {{schema}}.stego_directory_grants AS g WHERE g.tenant_id = p_tenant AND g.person = m.o_person ORDER BY 1)
 			ELSE s.added_at <= u.changed_at END
-	ORDER BY m.o_person COLLATE "C" LIMIT p_limit
+	-- Those who lose a place or the admin role come first, so one transaction sees whether an administrator is left.
+	ORDER BY m.o_active AND {{admin_role}} = ANY (m.o_roles), m.o_active AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_directory_grants AS g
+		WHERE g.tenant_id = p_tenant AND g.person = m.o_person AND g.role = {{admin_role}} AND NOT g.by_hand), m.o_person COLLATE "C" LIMIT p_limit
 $$;
 
 -- p_roles are the roles of the directory for a member, and p_new tells that the member came by the directory now, so each
@@ -640,6 +664,7 @@ var directoryFunctions = []string{"stego_directory_connect(text, uuid, text, tex
 	"stego_directory_secret_add(text, uuid, bytea, text)", "stego_directory_secrets_of(text)", "stego_directory_secret_end(text, uuid)", "stego_directory_of_secret(bytea)",
 	"stego_directory_token_add(text, uuid, uuid, bytea, double precision)", "stego_directory_users_page(text, uuid, uuid, text, text, text, boolean, bigint, integer)",
 	"stego_directory_put_user(text, uuid, uuid, boolean, text, text, text, text, boolean, jsonb, bytea, text, integer)", "stego_directory_drop_user(text, uuid, uuid)",
+	"stego_directory_bind(text, uuid, uuid, text)",
 	"stego_directory_groups_page(text, uuid, uuid, text, text, uuid, bigint, integer)", "stego_directory_members_of(text, uuid, uuid[])",
 	"stego_directory_put_group(text, uuid, uuid, boolean, text, text, boolean, uuid[], uuid[], integer)", "stego_directory_drop_group(text, uuid, uuid)",
 	"stego_directory_group_roles(text, uuid, text[])", "stego_directory_drift(text, text[], integer)", "stego_directory_grant(text, text, text[], boolean)",
@@ -648,7 +673,8 @@ var directoryFunctions = []string{"stego_directory_connect(text, uuid, text, tex
 	"stego_directory_tenants()", "stego_set_backups(text, text[])", "stego_standing(text)", "stego_raise_backup(text)"}
 
 // directoryInner are the functions of directoryText that only its other functions call.
-var directoryInner = []string{"stego_hold_directory(text)", "stego_directory_gives_admin(text)", "stego_directory_means(text, text[])", "stego_directory_shut(text, bytea)"}
+var directoryInner = []string{"stego_hold_directory(text)", "stego_directory_gives_admin(text)", "stego_directory_means(text, text[])", "stego_directory_shut(text, bytea)",
+	"stego_directory_joined(text, text, bytea)"}
 
 // DirectoryMigration gives the statements that create the directories of the tenants in schema, for the migration job,
 // which runs them as the owner role after MemberRolesMigration and, with withDomains, after DomainsMigration, of the same
@@ -976,6 +1002,20 @@ func PutDirectoryUser(ctx context.Context, q Querier, schema string, t Tenant, d
 	}
 	return directoryChange(ctx, q, schema, t, "stego_directory_put_user($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13)",
 		directory, u.ID, made, u.ExternalID, u.UserName, u.NameKey, u.EmailKey, u.Active, string(u.Attributes), signIn, subjectType, MaxDirectoryUsers)
+}
+
+// BindDirectoryUser binds the record id to the member of t who has its sign-in, when one is there and no record is bound to
+// them, through q, the transaction of a hook of ChangeMembers. A change that ends a person calls it before it reads the
+// record: a person can come in by another way after the directory sent them.
+func BindDirectoryUser(ctx context.Context, q Querier, schema string, t Tenant, directory, id, subjectType string) error {
+	quotedSchema, err := memberSchema(schema, t)
+	if err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx, "SELECT "+quotedSchema+".stego_directory_bind($1, $2::uuid, $3::uuid, $4)", t.id, directory, id, subjectType); err != nil {
+		return fmt.Errorf("tenant: bind a person of the directory of %s: %w", t.id, err)
+	}
+	return nil
 }
 
 // DropDirectoryUser deletes the record id with each attribute, and keeps its person out by the digest alone, through q, the

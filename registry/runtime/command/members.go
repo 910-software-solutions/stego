@@ -555,7 +555,21 @@ func (m *members) after(ctx context.Context, tx *sql.Tx, q tenant.Querier, req R
 		}
 	}
 	if written.settles {
-		return m.settle(ctx, tx, q, req, by, t)
+		var err error
+		if done, err = m.settle(ctx, tx, q, req, by, t); err != nil {
+			return settled{}, err
+		}
+	}
+	if written.settles || len(written.ends) > 0 {
+		// Nobody but the directory ends the last administrator: a change by hand that would is refused as a whole, unless a
+		// backup person took over in it.
+		standing, err := tenant.StandingOf(ctx, q, m.Schema, t)
+		if err != nil {
+			return settled{}, err
+		}
+		if standing.Administrators == 0 {
+			return settled{}, tenant.ErrLastAdmin
+		}
 	}
 	return done, nil
 }

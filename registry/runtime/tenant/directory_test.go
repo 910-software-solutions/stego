@@ -404,6 +404,45 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("a retired tenant keeps %d rows", n)
 		}
 	})
+	t.Run("A disable whose transaction began before a join, and that comes after it, ends the place", func(t *testing.T) {
+		env, d := newDirectoryPG(t)
+		if err := env.put(t, "t1", d, sent("bob", true), true); err != nil {
+			t.Fatal(err)
+		}
+		env.invite(t, "t1", "user:a", "s", "editor")
+		target := mustRequested(t, "t1")
+		// The time of a transaction is that of its start, before the join.
+		tx, err := Begin(ctx, env.runtimeDB, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		q := querier{tx: tx}
+		var began time.Time
+		if err := q.QueryRowContext(ctx, "SELECT now()").Scan(&began); err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256([]byte("s"))
+		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
+			who := newcomer("user:b", "")
+			who.Digest = directorySignIn("bob")
+			_, err := Accept(ctx, q, "public", tenant, digest, who, []string{"editor"}, 100)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(PutDirectoryUser(ctx, q, "public", target, d, "user", sent("bob", false), false), settle(ctx, q, target), tx.Commit()); err != nil {
+			t.Fatal(err)
+		}
+		if got := env.listed(t, "t1"); got != "user:a=admin" {
+			t.Errorf("the members are %q", got)
+		}
+		// The block of the end is also later than an invitation that was open then.
+		env.invite(t, "t1", "user:a", "later", "editor")
+		if _, err := env.accept(t, "user:b", "later", 100); err != nil {
+			t.Errorf("an invitation after the end gave %v", err)
+		}
+	})
 	t.Run("Two records never share a user name or a sign-in, and a new external ID ends the binding", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := errors.Join(env.put(t, "t1", d, sent("bob", true), true), env.visit(t, "t1", "user:b", "bob", "corp")); err != nil {

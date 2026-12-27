@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -307,6 +308,84 @@ func TestDirectory(t *testing.T) {
 		if !d.holds(t, memberSubject("bob"), "admin") || d.holds(t, memberSubject("ann"), "admin") || d.auditRows(team, BackupBecameAdminCommand) != 1 {
 			t.Error("the backup person is not the administrator, or there is no audit row of it")
 		}
+	})
+	t.Run("Who came in by another way after the directory sent them goes with a delete too", func(t *testing.T) {
+		d := connected(t)
+		d.proved(t, d.zone, "domain")
+		bob, cid := d.add(t, "bob"), d.add(t, "cid")
+		d.join(t, "bob", `"manager"`)
+		// The other sign-in of the account is the one that the directory has.
+		d.join(t, "dan", `"editor"`)
+		d.link(t, "dan", "dans-company")
+		dan := d.add(t, "dans-company")
+		d.exec("UPDATE stego_directory_users SET person = NULL WHERE external_id = 'dans-company'")
+		d.must(t, http.StatusOK, "team", "cid", joinRoute, "", joinTeam)
+		for _, id := range []string{bob, cid, dan} {
+			d.scim(t, http.StatusNoContent, "", "DELETE /Users/"+id, "")
+		}
+		d.wantMembers(t, "ann=admin")
+		for _, sub := range []string{"bob", "cid", "dan"} {
+			if d.holds(t, memberSubject(sub), "editor") || d.holds(t, memberSubject(sub), "manager") {
+				t.Errorf("the provider keeps a role of %s", sub)
+			}
+		}
+	})
+	t.Run("A disable and a join at the same time never leave the person in", func(t *testing.T) {
+		d := connected(t)
+		for i := range 6 {
+			sub := fmt.Sprintf("racer-%d", i)
+			id := d.add(t, sub)
+			made := d.invited(t, "ann", "race-"+sub, `"editor"`)
+			hold, err := d.rt.cfg.DB.Conn(d.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Both wait for the lock of the members, so the one that began first can be the second to have it.
+			if _, err := hold.ExecContext(d.ctx, "SELECT pg_advisory_lock(hashtextextended('stego.members:team', 0))"); err != nil {
+				t.Fatal(err)
+			}
+			steps := []func(){func() { d.do(t, sub, "POST /stego/invitations/accept", "", `{"secret":"`+made.Secret+`"}`) },
+				func() {
+					r := httptest.NewRequest(http.MethodPatch, scimPath+"/Users/"+id, strings.NewReader(patchOp+`{"op":"replace","path":"active","value":false}]}`))
+					r.Header.Set("Authorization", "Bearer "+d.secret)
+					d.handler.ServeHTTP(httptest.NewRecorder(), r)
+				}}
+			if i%2 == 1 {
+				steps[0], steps[1] = steps[1], steps[0]
+			}
+			var both sync.WaitGroup
+			for _, step := range steps {
+				both.Go(step)
+				time.Sleep(50 * time.Millisecond)
+			}
+			if _, err := hold.ExecContext(d.ctx, "SELECT pg_advisory_unlock_all()"); err != nil {
+				t.Fatal(err)
+			}
+			_ = hold.Close()
+			both.Wait()
+			d.provider.land(t)
+		}
+		if err := d.routes.CheckDirectories(d.ctx); err != nil {
+			t.Fatal(err)
+		}
+		d.wantMembers(t, "ann=admin")
+	})
+	t.Run("An administrator cannot take the last admin role by a switch or a group, and a backup person makes it possible", func(t *testing.T) {
+		d := connected(t)
+		bob := d.joined(t, "bob")
+		d.joined(t, "cid")
+		group := idOf(t, d.scim(t, http.StatusCreated, "", "POST /Groups", `{"displayName":"Admins","members":[{"value":"`+bob+`"}]}`))
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/directory/set", "a1", `{"gives_admin":true}`)
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/directory/groups/roles", "a2", `{"group_id":"`+group+`","roles":["admin"]}`)
+		d.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "a3", personBody("ann", `"editor"`))
+		d.wantMembers(t, "ann=editor bob=admin+editor cid=editor")
+		for i, change := range [][2]string{{"/stego/directory/set", `{"gives_admin":false}`}, {"/stego/directory/groups/roles", `{"group_id":"` + group + `","roles":[]}`}} {
+			d.must(t, http.StatusConflict, ErrorCodeLastAdmin, "bob", "POST "+change[0], fmt.Sprintf("b%d", i), change[1])
+			d.wantMembers(t, "ann=editor bob=admin+editor cid=editor")
+		}
+		d.must(t, http.StatusOK, "", "bob", "POST /stego/members/backups", "c1", `{"accounts":["`+accounttest.ID(memberIssuer, "cid")+`"]}`)
+		d.must(t, http.StatusOK, "", "bob", "POST /stego/directory/set", "c2", `{"gives_admin":false}`)
+		d.wantMembers(t, "ann=editor bob=editor cid=admin+editor")
 	})
 	t.Run("With the directory alone nobody comes in by the domain", func(t *testing.T) {
 		d := connected(t)
