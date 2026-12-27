@@ -167,8 +167,7 @@ func (q *rounds) next() *landing {
 
 // take takes the tuples of a round, once the floor lock is granted (ST-SUP-RP06-LC13): the first tuple of single at
 // its turn, alone, or else the tuples that wait, at most RoundBound and at most one of each resource. A tuple of a
-// delivery that ended is not taken. The filtered delete of a relation goes alone, because it cannot go in one request
-// with the marker. A tuple behind another one of its resource stays for a later round, so the order of a resource
+// delivery that ended is not taken. A tuple behind another one of its resource stays for a later round, so the order of a resource
 // holds, and one request never holds a relationship twice, which the provider refuses.
 func (q *rounds) take() []*landing {
 	q.mu.Lock()
@@ -180,15 +179,10 @@ func (q *rounds) take() []*landing {
 		return members
 	}
 	q.singleNext = true
-	if len(q.waiting) > 0 && q.waiting[0].operation == OperationDeleteRelation {
-		members := q.waiting[:1:1]
-		q.waiting = q.waiting[1:]
-		return members
-	}
 	var members, rest []*landing
 	seen := map[Resource]bool{}
 	for _, l := range q.waiting {
-		if len(members) < RoundBound && !seen[l.tuple.Resource] && l.operation != OperationDeleteRelation {
+		if len(members) < RoundBound && !seen[l.tuple.Resource] {
 			members = append(members, l)
 		} else {
 			rest = append(rest, l)
@@ -301,10 +295,13 @@ func oneCanCause(err error) bool {
 	return true
 }
 
-// write sends the tuples of members and a TOUCH of the marker in one request, and gives the token of the request.
+// write sends the tuples of members and a TOUCH of the marker in one request, and gives the token of the request. The
+// filtered delete of a relation cannot go in that request: the ones of the round go before it, at one time, under the
+// floor lock, so the token is at least as fresh as each of them. When one fails the request is not sent, and the round
+// goes again: a delete that landed changes nothing the next time.
 func (r *Relay) write(ctx context.Context, members []*landing) (Token, error) {
 	touches := make([]Tuple, 0, len(members)+1)
-	var deletes []Filter
+	var deletes, filtered []Filter
 	for _, l := range members {
 		switch l.operation {
 		case OperationTouch:
@@ -312,18 +309,48 @@ func (r *Relay) write(ctx context.Context, members []*landing) (Token, error) {
 		case OperationDelete:
 			deletes = append(deletes, FilterOf(l.tuple))
 		case OperationDeleteRelation:
-			// A filtered delete cannot go in one request with the marker. It is made first, under the floor lock, and
-			// the marker TOUCH after it gives the token, which is then at least as fresh as the delete.
 			filter, err := RelationFilter(l.tuple.Resource, l.tuple.Relation)
 			if err != nil {
 				return Token{}, Refused(err)
 			}
-			if _, err := r.relationships.Delete(ctx, []Filter{filter}, nil); err != nil {
-				return Token{}, err
-			}
+			filtered = append(filtered, filter)
 		}
 	}
+	if err := r.deleteEach(ctx, filtered); err != nil {
+		return Token{}, err
+	}
 	return r.relationships.Write(ctx, append(touches, r.marker), deletes, nil)
+}
+
+// deleteEach makes the filtered deletes at one time, waits for all of them, and gives the first error of the list. A panic
+// of one is a panic of the caller.
+func (r *Relay) deleteEach(ctx context.Context, filtered []Filter) error {
+	errs, panicked := make([]error, len(filtered)), make([]any, len(filtered))
+	var all sync.WaitGroup
+	for i, filter := range filtered {
+		all.Go(func() {
+			defer func() { panicked[i] = recover() }()
+			_, errs[i] = r.relationships.Delete(ctx, []Filter{filter}, nil)
+		})
+	}
+	all.Wait()
+	for i := range filtered {
+		if panicked[i] != nil {
+			panic(panicked[i])
+		}
+	}
+	for _, err := range errs {
+		// A refusal is of one tuple, so it decides before the failure of a call that it or its round ended.
+		if IsRefused(err) {
+			return err
+		}
+	}
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockFloor begins a floor transaction and locks the floor row in it. The caller ends the transaction.
