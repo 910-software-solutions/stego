@@ -277,7 +277,8 @@ backend answers 401 with `error: sign_in_not_recent` and a `login_url`:
 - **A removal ends the access** on the replica that served it at once, and on
   each other one within 5 seconds. The roles in SpiceDB end when the relay has
   deleted them, as a rule in less than a second.
-- **The open invitations of a person end** when that person leaves or is taken out.
+- **The open invitations of a person end** when that person leaves, is taken out or
+  loses a role.
 - **Direct grants stay.** A person can be the owner of a row or its viewer. These
   tuples give nothing to a person who is no member, and the removal does not
   delete them, because a row whose only owner is deleted could be read by nobody.
