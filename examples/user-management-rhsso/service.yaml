@@ -7,11 +7,6 @@ error_type_base: https://api.example.com/errors/
 
 # The runtime data path: each operation runs in the transaction of the caller's tenant, is decided for the
 # verified caller in SpiceDB, and leaves an audit row.
-tenancy:
-  kind: pooled
-  key: tenant_id
-  claim: org_id
-  provisioning: {resource_type: service, provision: provision, retire: retire}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

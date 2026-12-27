@@ -161,6 +161,15 @@ type ParkedMessage struct {
 // the position after (0 is the start), and tells whether more follow. It runs under the tenant policy in the
 // caller's transaction, which tenant.Begin opened, so it lists no message of another tenant (ST-SUP-RP01-LC19).
 func (q *Queue) Parked(ctx context.Context, tx *sql.Tx, destination string, after int64, limit int) ([]ParkedMessage, bool, error) {
+	return q.parked(ctx, tx, destination, after, limit, sql.NullTime{})
+}
+
+// ParkedUntil lists as Parked does, from the start, only the messages that failed at or before until.
+func (q *Queue) ParkedUntil(ctx context.Context, tx *sql.Tx, destination string, until time.Time, limit int) ([]ParkedMessage, bool, error) {
+	return q.parked(ctx, tx, destination, 0, limit, sql.NullTime{Time: until, Valid: true})
+}
+
+func (q *Queue) parked(ctx context.Context, tx *sql.Tx, destination string, after int64, limit int, until sql.NullTime) ([]ParkedMessage, bool, error) {
 	switch {
 	case tx == nil:
 		return nil, false, errors.New("outbox: Parked needs a transaction of one tenant")
@@ -173,7 +182,8 @@ func (q *Queue) Parked(ctx context.Context, tx *sql.Tx, destination string, afte
 	defer cancel()
 	rows, err := tx.QueryContext(ctx, `SELECT id, destination, failure_code, attempts, created_at, parked_at, sequence
 		FROM stego_outbox.messages WHERE state = 'parked' AND destination = $1 AND sequence > $2
-		ORDER BY sequence LIMIT $3`, destination, after, limit+1)
+		AND ($4::timestamptz IS NULL OR parked_at <= $4::timestamptz)
+		ORDER BY sequence LIMIT $3`, destination, after, limit+1, until)
 	if err != nil {
 		return nil, false, canceled(ctx, err)
 	}

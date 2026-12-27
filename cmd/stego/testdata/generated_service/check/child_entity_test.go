@@ -144,10 +144,21 @@ func TestChildEntity(t *testing.T) {
 				r, _ := s.changeItem(t, c.who, c.todo, first.ItemID, action, "taken")
 				notFound(t, "the "+action+" of the "+c.name, r, text)
 			}
-			// A fill that gives the parent of the path for an item of another Todo gets no row either.
-			if r, _ := s.changeItem(t, c.who, c.todo, first.ItemID, "blind", ""); r.status < 400 || strings.Contains(string(r.body), text) {
-				t.Errorf("the locked read of the %s gave %s, want a refusal with no data of the item", c.name, r)
+			// A fill that gives the parent of the path for an item of another Todo gets no row either, and the answer
+			// is that of an item that does not exist, so it does not tell that the ID exists.
+			exists, _ := s.changeItem(t, c.who, c.todo, first.ItemID, "blind", "")
+			notFound(t, "the locked read of the "+c.name, exists, text)
+			absent, _ := s.changeItem(t, c.who, c.todo, missing, "blind", "")
+			if exists.status != absent.status || string(exists.body) != string(absent.body) {
+				t.Errorf("the locked read of the %s gave %s for an item that exists and %s for one that does not; want the same answer", c.name, exists, absent)
 			}
+		}
+		// The owner names an item of the stranger under its own Todo.
+		_, other := s.changeItem(t, stranger, theirs, "", "add", "second of theirs")
+		exists, _ := s.changeItem(t, owner, ours, other.ItemID, "blind", "")
+		absent, _ := s.changeItem(t, owner, ours, missing, "blind", "")
+		if other.ItemID == "" || exists.status != http.StatusNotFound || exists.status != absent.status || string(exists.body) != string(absent.body) {
+			t.Errorf("the owner's locked read of the item %q of another Todo gave %s, and of a missing one %s; want 404 and the same answer", other.ItemID, exists, absent)
 		}
 		r, _ := s.changeItem(t, viewer, ours, "", "add", "taken")
 		notFound(t, "the create of the viewer under ours", r, text)

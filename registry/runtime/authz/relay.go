@@ -385,6 +385,9 @@ func (r *Relay) Deliver(ctx context.Context, tx *sql.Tx, delivery outbox.Deliver
 		return outbox.PermanentRefusal(fmt.Errorf("authz: the tuple is of %s, the relation of the floor marker", tuple.Resource.Type+"#"+tuple.Relation))
 	}
 	if !r.relations[Relation{ResourceType: tuple.Resource.Type, Name: tuple.Relation}] {
+		if removed, err := r.removedWorker(ctx, tuple); err != nil || removed {
+			return err
+		}
 		return outbox.WithFailureCode(outbox.NotUnderstood(fmt.Errorf("authz: the relation %s of the tuple is not one that the relay may write", tuple.Resource.Type+"#"+tuple.Relation)), UnknownRelationCode)
 	}
 	// Every resource ID of the tuple names the tenant of the outbox row, which the staging transaction wrote from its
@@ -404,6 +407,10 @@ func (r *Relay) Deliver(ctx context.Context, tx *sql.Tx, delivery outbox.Deliver
 	}
 	token, err := r.land(ctx, message.Operation, tuple)
 	if err != nil {
+		// The job of the next release can take the relation out while a pod of this release still runs.
+		if removed, readErr := r.removedWorker(ctx, tuple); readErr == nil && removed {
+			return nil
+		}
 		return err
 	}
 	if r.afterFloor != nil {

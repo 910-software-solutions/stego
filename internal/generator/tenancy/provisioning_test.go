@@ -41,6 +41,44 @@ func TestProvisioningRoutes(t *testing.T) {
 	})
 }
 
+func TestSelfService(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC19-T11 The route of the opening is under the base path, and a service with no self-service has none", func(t *testing.T) {
+		for _, base := range []string{"/api/shop/v1", "/api/shop/v1/"} {
+			if got := OpenRoute(base); got != "POST /api/shop/v1/stego/my-tenants" {
+				t.Errorf("the base path %q gives the route %q", base, got)
+			}
+			if err := CheckOwnPattern(base, OpenRoute(base)); err == nil {
+				t.Errorf("a component may take the route %q", OpenRoute(base))
+			}
+		}
+		if err := CheckOwnRoute(OpenRoute("")); err == nil {
+			t.Error("a declared operation may take the route of the opening")
+		}
+		self := &types.SelfService{Permission: "open_tenant"}
+		if SelfService(nil) != nil || SelfService(&types.TenantProvisioning{}) != nil || SelfService(&types.TenantProvisioning{SelfService: self}) != self {
+			t.Error("the self-service of a provisioning is not the declared one")
+		}
+	})
+}
+
+func TestMembershipRoutes(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC20-T04 The routes of the own tenants and of the administrators are under the base path, and no component may take them", func(t *testing.T) {
+		for _, base := range []string{"/api/shop/v1", "/api/shop/v1/"} {
+			if got := MyTenantsRoute(base); got != "GET /api/shop/v1/stego/my-tenants" {
+				t.Errorf("the base path %q gives the route %q", base, got)
+			}
+			if got := AdminsRoute(base); got != "POST /api/shop/v1/stego/tenants/{tenantId}/admins" {
+				t.Errorf("the base path %q gives the route %q", base, got)
+			}
+			for _, route := range []string{MyTenantsRoute(base), AdminsRoute(base)} {
+				if CheckOwnPattern(base, route) == nil {
+					t.Errorf("a component may take the route %q", route)
+				}
+			}
+		}
+	})
+}
+
 func TestAdminRelation(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC13-T03 The generated Provision takes the declared admin relation, and none with no provisioning or no admin", func(t *testing.T) {
 		for _, c := range []struct {

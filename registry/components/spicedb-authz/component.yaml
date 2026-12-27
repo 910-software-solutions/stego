@@ -13,8 +13,10 @@ name: spicedb-authz
 # Version 1.6.0 gives the relay the definitions of the schema as its types, so the relay of a release leaves a
 # tuple of a type or a relation of a newer release to the relay of that release (ST-SUP-RP01-LC40,
 # ST-SUP-RP06-LC06; walkthrough 23, P2-R). Version 1.7.0 adds STEGO_SPICEDB_CA_FILE, the certificate authorities that
-# verify a SpiceDB whose certificate a private authority signs (ST-SUP-RP14-LC14, ST-SUP-Q217).
-version: 1.7.0
+# verify a SpiceDB whose certificate a private authority signs (ST-SUP-RP14-LC14, ST-SUP-Q217). Version 1.8.0 holds the
+# opening of a person's own tenant in the operation-to-permission table, when the declaration gives self-service
+# (ST-SUP-RC27-OC19); any other declaration gets the same code as before.
+version: 1.8.0
 stage: ga
 output_namespace: internal/authz
 

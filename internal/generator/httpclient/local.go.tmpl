@@ -2,8 +2,8 @@
 // NewLocalApplication sends bounded HTTP requests to the compiler-selected
 // application in this network namespace. It does not resolve DNS, use an
 // environment proxy, or follow redirects. Do and Stream retain their limits,
-// cancellation, and tracing. Network services must use New with HTTPS.
-func NewLocalApplication() *Client {
+// cancellation, and tracing. It sends at most requests at one time. Network services must use New with HTTPS.
+func NewLocalApplication(requests int) *Client {
  const address = {{printf "%q" .LocalAddress}}
  base := &url.URL{Scheme:"http",Host:address}
  dialer := &net.Dialer{Timeout:RequestTimeout,KeepAlive:30*time.Second}
@@ -14,14 +14,14 @@ func NewLocalApplication() *Client {
    return dialer.DialContext(ctx,"tcp4",address)
   },
   ResponseHeaderTimeout:RequestTimeout,MaxResponseHeaderBytes:32<<10,
-  MaxConnsPerHost:MaxConcurrentRequests+DefaultStreamLimit,
-  MaxIdleConns:MaxConcurrentRequests+DefaultStreamLimit,
-  MaxIdleConnsPerHost:MaxConcurrentRequests+DefaultStreamLimit,
+  MaxConnsPerHost:requests+DefaultStreamLimit,
+  MaxIdleConns:requests+DefaultStreamLimit,
+  MaxIdleConnsPerHost:requests+DefaultStreamLimit,
   IdleConnTimeout:30*time.Second,DisableCompression:true,
  }
  lifetime,stop:=context.WithCancel(context.Background())
  return &Client{timeout:RequestTimeout,lifetime:lifetime,stop:stop,base:base,transport:transport,
-  permits:make(chan struct{},MaxConcurrentRequests),streamPermits:make(chan struct{},DefaultStreamLimit),
+  permits:make(chan struct{},requests),streamPermits:make(chan struct{},DefaultStreamLimit),
   http:&http.Client{Transport:transport,Timeout:RequestTimeout,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},
  }
 }

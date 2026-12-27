@@ -46,6 +46,13 @@
 {"id":"ST-DECL-INV110-RL","title":"declaration.validateFillModules","invariant_id":"ST-DECL-INV110","file":"internal/declaration/fill_modules.go"}
 {"id":"ST-DECL-INV111-RL","title":"declaration.validateKeyLength","invariant_id":"ST-DECL-INV111","file":"internal/declaration/key_length.go"}
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
+{"id":"ST-DECL-INV113-RL","title":"declaration.validateSelfService","invariant_id":"ST-DECL-INV113","file":"internal/declaration/self_service.go"}
+{"id":"ST-DECL-INV116-RL","title":"declaration.validateFileFields","invariant_id":"ST-DECL-INV116","file":"internal/declaration/file.go"}
+{"id":"ST-DECL-INV123-RL","title":"declaration.validateActivity","invariant_id":"ST-DECL-INV123","file":"internal/declaration/activity.go"}
+{"id":"ST-DECL-INV124-RL","title":"declaration.validateRateLimits","invariant_id":"ST-DECL-INV124","file":"internal/declaration/rate_limits.go"}
+{"id":"ST-DECL-INV125-RL","title":"types.identify","invariant_id":"ST-DECL-INV125","file":"internal/types/identity.go"}
+{"id":"ST-DECL-INV126-RL","title":"declaration.validateIdentities","invariant_id":"ST-DECL-INV126","file":"internal/declaration/identity.go"}
+{"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV132-RL","title":"declaration.validateUnbuiltSettings","invariant_id":"ST-DECL-INV132","file":"internal/declaration/refused_settings.go"}
 {"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
@@ -53,7 +60,6 @@
 {"id":"ST-DECL-INV16-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV16","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV17-RL","title":"gen.ValidateGoImportNamespace","invariant_id":"ST-DECL-INV17","file":"internal/gen/go_namespace.go"}
 {"id":"ST-DECL-INV18-RL","title":"declaration.validateDefaultsLeft","invariant_id":"ST-DECL-INV18","file":"internal/declaration/reach.go"}
-{"id":"ST-DECL-INV19-RL","title":"declaration.validateTenancyClaim","invariant_id":"ST-DECL-INV19","file":"internal/declaration/tenancy.go"}
 {"id":"ST-DECL-INV20-RL","title":"declaration.validateTenantlessPaths","invariant_id":"ST-DECL-INV20","file":"internal/declaration/tenancy.go"}
 {"id":"ST-DECL-INV21-RL","title":"declaration.validateAuditValues","invariant_id":"ST-DECL-INV21","file":"internal/declaration/audit.go"}
 {"id":"ST-DECL-INV22-RL","title":"declaration.validateSchemaNames","invariant_id":"ST-DECL-INV22","file":"internal/declaration/authz.go"}
@@ -196,6 +202,8 @@
 {"id":"ST-GEN-INV41-RL","title":"compiler.resourceTypeFaults","invariant_id":"ST-GEN-INV41","file":"internal/compiler/resource_types.go"}
 {"id":"ST-GEN-INV42-RL","title":"compiler.longKeyFaults","invariant_id":"ST-GEN-INV42","file":"internal/compiler/base_compat.go"}
 {"id":"ST-GEN-INV43-RL","title":"compiler.keyBytesFaults","invariant_id":"ST-GEN-INV43","file":"internal/compiler/base_compat.go"}
+{"id":"ST-GEN-INV44-RL","title":"compiler.identities.faults","invariant_id":"ST-GEN-INV44","file":"internal/compiler/base_identity.go"}
+{"id":"ST-GEN-INV46-RL","title":"compiler.APIFaults","invariant_id":"ST-GEN-INV46","file":"internal/compiler/base_api.go"}
 {"id":"ST-SUP-INV01-RL","title":"registry.LoadSources","invariant_id":"ST-SUP-INV01","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-INV02-RL","title":"registry.WritesOwnNamespace","invariant_id":"ST-SUP-INV02","file":"internal/registry/namespace.go"}
 {"id":"ST-SUP-INV03-RL","title":"registry.checkExperimentPorts","invariant_id":"ST-SUP-INV03","file":"internal/registry/stage.go"}

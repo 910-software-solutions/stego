@@ -30,7 +30,7 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 	if state.LastApplied == nil || HashBytes(base.Declaration) != state.LastApplied.ServiceHash {
 		return nil, nil
 	}
-	declaration, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func NewSchemaSteps(base BaseSource, head *types.ServiceDeclaration) ([]int, err
 			return nil, err
 		}
 		if state.LastApplied != nil {
-			declaration, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+			declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 			if err != nil {
 				return nil, err
 			}

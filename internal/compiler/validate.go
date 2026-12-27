@@ -59,7 +59,11 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 		unproved := result.Warnings
 		result.Warnings = aliasNotices(source.Registry, source.Service, declaration.Warnings(source.Service))
 		result.Warnings = append(result.Warnings, scopedAccessWarnings(source.Service, input.ProjectDir)...)
+		if service := source.Service; runtimeDataPath(len(service.Entities) == 0 && len(service.Commands) == 0 && len(service.Queries) == 0, slices.Collect(maps.Keys(source.Active))) {
+			result.Warnings = append(result.Warnings, declaration.RateLimitWarnings(service)...)
+		}
 		result.Warnings = append(result.Warnings, unproved...)
+		declaration.NoteRenamed(source.Service, result.Warnings)
 	}
 	return result, err
 }
@@ -96,8 +100,12 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	// A worker's permission on each resource type it decides reaches its relation on the type tenant (walkthrough 28,
 	// CHK-WREL).
 	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
+	// The activity and the viewers of a row name people (ST-SUP-RC20-OC70).
+	warnings = append(warnings, declaration.FeedWildcardWarnings(service, schema)...)
 	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
 	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
+	// A permission that nobody can hold hides its rows with no other sign.
+	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
 }
 
@@ -128,8 +136,19 @@ func aliasNotices(reg *registry.Registry, service *types.ServiceDeclaration, war
 	return warnings
 }
 
-// validateSource is the common semantic gate for validate, plan, and apply.
+// validateSource is the common semantic gate for validate, plan, and apply. A fault that names a renamed entity or
+// field by its ID names it by its name too (ST-DECL-INV125).
 func validateSource(input ReconcilerInput, source *compilationSource) (*ValidationResult, error) {
+	result, err := checkSource(input, source)
+	if result != nil {
+		declaration.NoteRenamed(source.Service, result.Errors)
+		declaration.NoteRenamed(source.Service, result.Warnings)
+	}
+	return result, err
+}
+
+// checkSource runs the checks of validateSource.
+func checkSource(input ReconcilerInput, source *compilationSource) (*ValidationResult, error) {
 	result := &ValidationResult{}
 	if err := validateBuildTarget(input.ModuleName, input.GoVersion); err != nil {
 		result.Errors = append(result.Errors, ValidationError{Category: "target", Rule: "build-target", Path: "build target", Found: input.ModuleName + " go" + input.GoVersion, Message: err.Error()})
@@ -748,7 +767,14 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	}
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
+	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
+	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
+	// setting subject_claim, or sub.
+	slices.Sort(names)
+	for _, name := range authProviders(names, components) {
+		facts.AuthProvider, facts.SubjectClaim = name, subjectClaim(resolveComponentConfig(components[name], svcDecl))
+	}
 	for name := range components {
 		config, _ := svcDecl.Overrides[name].(map[string]any)
 		destinations, _ := config["destinations"].([]any)
@@ -761,6 +787,15 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 		}
 	}
 	return facts, nil
+}
+
+// subjectClaim gives the token claim that an auth provider with this configuration takes the subject of the caller from:
+// its setting subject_claim, or sub, the default of the runtime verifier (ST-SUP-RP13-LC13).
+func subjectClaim(config map[string]any) string {
+	if claim, ok := config["subject_claim"].(string); ok && claim != "" {
+		return claim
+	}
+	return "sub"
 }
 
 // ResolveFillCheck reads the declaration and the active registry and gives

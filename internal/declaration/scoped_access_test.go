@@ -131,6 +131,56 @@ func TestScopedAccessWarningsAncestors(t *testing.T) {
 	})
 }
 
+func TestScopedAccessWarningsFeeds(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC24-T17 The scoped-access warning also checks the permissions of activity and viewers, and names no earlier access for them", func(t *testing.T) {
+		feeds := func(operations ...types.Operation) *types.ServiceDeclaration {
+			service := nestedTickets()
+			for i := range service.Entities {
+				service.Entities[i].Permissions = map[types.Operation]string{types.OpRead: "view", types.OpActivity: "see_history", types.OpViewers: "see_viewers"}
+			}
+			service.Collections[0].Operations, service.Collections[1].Operations = nil, operations
+			return service
+		}
+		schema := func(project, history, viewers string) string {
+			return "definition user {}\ndefinition organization {\n\trelation member: user\n\tpermission view = member\n}\n" +
+				"definition project {\n\trelation organization: organization\n\trelation member: user\n\tpermission view = " + project + "\n}\n" +
+				"definition ticket {\n\trelation project: project\n\trelation owner: user\n\tpermission view = owner & project->view\n" +
+				"\tpermission see_history = " + history + "\n\tpermission see_viewers = " + viewers + "\n}\n"
+		}
+		const guarded = "member & organization->view"
+
+		// The owner of a ticket sees its people without a read of its project.
+		got := scopedWarnings(t, feeds(types.OpRead, types.OpActivity, types.OpViewers), schema(guarded, "owner", "owner"))
+		if len(got) != 2 {
+			t.Fatalf("want one warning for the activity and one for the viewers, got %q", got)
+		}
+		for i, want := range []string{
+			"entities[2].permissions.activity: the permission see_history of ticket (the activity of collections.project-tickets) does not need the read view of its parent Project",
+			"entities[2].permissions.viewers: the permission see_viewers of ticket (the viewers of collections.project-tickets) does not need the read view of its parent Project",
+		} {
+			if !strings.HasPrefix(got[i], want) || !strings.Contains(got[i], "= (owner) & project->view") || strings.Contains(got[i], "an earlier STEGO") {
+				t.Errorf("got the warning %q, want %q with the intersection and no word of an earlier STEGO", got[i], want)
+			}
+		}
+
+		// The permissions that need the read of the project give none, and so do feeds that no collection serves.
+		if got := scopedWarnings(t, feeds(types.OpActivity, types.OpViewers), schema(guarded, "owner & project->view", "view")); len(got) != 0 {
+			t.Errorf("the guarded feeds were warned about: %q", got)
+		}
+		if got := scopedWarnings(t, feeds(types.OpRead), schema(guarded, "owner", "owner")); len(got) != 0 {
+			t.Errorf("feeds that no collection serves were warned about: %q", got)
+		}
+
+		// A collection that serves only a feed decides on its row too, so the ancestors of its path are checked.
+		for _, op := range []types.Operation{types.OpActivity, types.OpViewers} {
+			got := scopedWarnings(t, feeds(op), schema("member", "project->view", "project->view"))
+			if len(got) != 1 || !strings.HasPrefix(got[0], "entities[1].permissions.read: ") || !strings.Contains(got[0], "an ancestor in the path of collections.project-tickets") {
+				t.Errorf("%s: want one warning on the read of Project for the path of project-tickets, got %q", op, got)
+			}
+		}
+	})
+}
+
 func TestScopeFieldDefault(t *testing.T) {
 	t.Run("ST-DECL-INV106-T Checking refuses a default on a field that a collection names in its scope, and accepts the field with no default", func(t *testing.T) {
 		entities := func(def any) []types.Entity {

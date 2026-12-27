@@ -5,13 +5,9 @@ language: go
 base_path: /api/user-mgmt/v1
 error_type_base: https://api.example.com/errors/
 
-# The runtime data path: each operation runs in the transaction of the caller's tenant, is decided for the
-# verified caller in SpiceDB, and leaves an audit row.
-tenancy:
-  kind: pooled
-  key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+# The runtime data path: each operation runs in the transaction of the tenant that the request names and to which its
+# verified caller belongs, is decided for the caller in SpiceDB, and leaves an audit row. The tenancy is the default one:
+# the definition service of authz/schema.zed says who may open a tenant and who administers one.
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -30,7 +26,10 @@ entities:
 
   - name: User
     resource_type: member
-    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: edit}
+    # Who changed a user and who viewed one are read on permissions of their own, and the changes of a deleted user on
+    # one of the service-level resource. ActivityEntry below is a log that the app writes itself.
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: edit, activity: see_history, viewers: see_viewers}
+    activity_after_delete: see_deleted_history
     public_reasons: {create: a new user is decided on edit of its organization through the reference org_id}
     references:
       org_id: {relation: organization, permission: edit}
@@ -70,7 +69,7 @@ collections:
   org-users:
     entity: User
     scope: { org_id: Organization }
-    operations: [create, read, update, delete, list, patch]
+    operations: [create, read, update, delete, list, patch, activity, viewers]
     patchable: [display_name, role, metadata]
 
   all-users:

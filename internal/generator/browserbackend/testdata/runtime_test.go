@@ -44,6 +44,8 @@ func TestLoginProxyRestartLogout(t *testing.T) {
 		allowed := map[string]string{
 			"Accept": "application/json", "Content-Type": "application/json", "If-Match": `"record-version"`, "If-None-Match": `"other-version"`,
 			"Idempotency-Key": "place-order-1", "Authz-Revocation-After": "/authz/revocations/0b8a9f1e-3c55-4c1e-9d55-6c3a0f6f7a10", "Prefer": "wait=4",
+			// The API proves the tenant that the browser selects.
+			"Stego-Tenant": "t1",
 		}
 		for name, value := range allowed {
 			headers.Set(name, value)
@@ -73,6 +75,10 @@ func TestLoginProxyRestartLogout(t *testing.T) {
 		twice := mutationHeaders(csrf)
 		twice["Idempotency-Key"] = []string{"one", "two"}
 		require(t, send(f.backend, "POST", apiPrefix+"/records", `{"name":"one"}`, []*http.Cookie{active}, twice).Code == 400, "an allowed header given two times was forwarded")
+		twice = mutationHeaders(csrf)
+		twice["Stego-Tenant"] = []string{"t1", "t2"}
+		require(t, send(f.backend, "POST", apiPrefix+"/records", `{"name":"one"}`, []*http.Cookie{active}, twice).Code == 400, "two tenants were forwarded")
+		t.Run("ST-SUP-RC02-OC07-T07 The backend sends the one tenant that the browser gives, and refuses two", func(*testing.T) {})
 		f.backend.Close()
 		f.backend = f.start(t)
 		w = send(f.backend, "GET", apiPrefix+"/records/record-1", "", []*http.Cookie{active}, nil)
@@ -88,6 +94,32 @@ func TestLoginProxyRestartLogout(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC02-T01 The emitted backend sets a lax login cookie", proof)
 	t.Run("ST-SUP-RC02-OC04-T01 The emitted session response holds no tokens", proof)
 	t.Run("ST-SUP-RC02-OC07-T01 The emitted proxy sends only server-held credentials", proof)
+}
+
+func TestLimitReachesTheBrowser(t *testing.T) {
+	f := setup(t)
+	active, csrf := login(t, f)
+	t.Run("ST-SUP-RC02-OC63-T01 The API prefix gives a 429 of a limit to the browser as the API sent it, and sends the request one time", func(t *testing.T) {
+		for _, code := range []string{"rate.caller_limited", "rate.tenant_limited"} {
+			for _, method := range []string{"GET", "POST"} {
+				f.mu.Lock()
+				f.limitCode = code
+				before := len(f.requests)
+				f.mu.Unlock()
+				body, headers := "", http.Header(nil)
+				if method == "POST" {
+					body, headers = `{"name":"one"}`, mutationHeaders(csrf)
+				}
+				w := send(f.backend, method, apiPrefix+"/records", body, []*http.Cookie{active}, headers)
+				require(t, w.Code == 429 && w.Body.String() == `{"status":429,"code":"`+code+`"}`, "the 429 of the API changed on its way to the browser")
+				require(t, w.Header().Get("Retry-After") == "7" && w.Header().Get("Content-Type") == "application/problem+json", "the headers of the 429 did not reach the browser")
+				f.mu.Lock()
+				sent := len(f.requests) - before
+				f.mu.Unlock()
+				require(t, sent == 1, "the backend sent a limited request again")
+			}
+		}
+	})
 }
 
 func TestDeniedRequestsDoNotReachAPI(t *testing.T) {
@@ -317,7 +349,7 @@ func TestUncertainRefreshRequiresLogin(t *testing.T) {
 				active, _ := login(t, f)
 				expireAccess(t, f, active)
 				if mode == "lost-response" {
-					f.oidc.setMode("lost-refresh")
+					f.oidc.setMode("cut")
 				} else {
 					_, err := f.backend.store.claimRefresh(context.Background(), active.Value)
 					if err != nil {
@@ -357,12 +389,12 @@ func TestStorageEncryptionAndMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		id, _ := randomValue()
-		value := session{Kind: "login", Expires: time.Now().Add(time.Minute).Unix(), Access: "private-access-token", Refresh: "private-refresh-token"}
-		if err := s.create(ctx, id, value); err != nil {
+		value := session{Kind: "active", Expires: time.Now().Add(time.Minute).Unix(), Access: "private-access-token", Refresh: "private-refresh-token"}
+		if _, err := s.activate(ctx, id, value, ""); err != nil {
 			t.Fatal(err)
 		}
 		var hash, payload []byte
-		if err := db.QueryRow("SELECT id_hash,payload FROM public.stego_browser_sessions").Scan(&hash, &payload); err != nil {
+		if err := db.QueryRow("SELECT id_hash,payload FROM public.stego_browser_sessions WHERE state='active'").Scan(&hash, &payload); err != nil {
 			t.Fatal(err)
 		}
 		require(t, len(hash) == 32 && !bytes.Contains(payload, []byte(value.Access)) && !bytes.Contains(payload, []byte(value.Refresh)) && !bytes.Contains(payload, []byte(id)), "private session data stored in plaintext")
@@ -484,29 +516,6 @@ func TestStorageFailureIsNotLogout(t *testing.T) {
 		w := send(f.backend, "GET", "/auth/session", "", []*http.Cookie{active}, nil)
 		require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1", "storage failure did not report temporary unavailability")
 		require(t, len(w.Result().Cookies()) == 0, "storage failure deleted browser cookie")
-	})
-}
-
-func TestPendingLoginCapacity(t *testing.T) {
-	t.Run("ST-SUP-RC02-OC33-T01 The pending login limit is enforced", func(t *testing.T) {
-		f := setup(t)
-		id, _ := randomValue()
-		value := session{Kind: "login", Expires: time.Now().Add(time.Minute).Unix()}
-		payload, err := f.backend.store.seal(id, value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// One bounded insert reaches the fixed capacity without a request load test.
-		_, err = f.db.Exec("INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) SELECT decode(md5(i::text)||md5('fixture-'||i::text),'hex'),$1,'login',CURRENT_TIMESTAMP+INTERVAL '1 minute' FROM generate_series(1,1000) AS i", payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		require(t, errors.Is(f.backend.store.create(context.Background(), id, value), errStore), "pending login limit was not enforced")
-		var count int
-		if err := f.db.QueryRow("SELECT count(*) FROM public.stego_browser_sessions").Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		require(t, count == 1000, "capacity failure left an extra session")
 	})
 }
 

@@ -1,0 +1,92 @@
+
+// FileUpload is the bytes that an upload sends. Bytes says exactly how many Body gives; a body that gives fewer ends the
+// upload with an error, and the service keeps nothing. MediaType is one that the operation takes.
+type FileUpload struct { Body io.Reader; Bytes int64; MediaType string }
+
+func(f FileUpload)check(most int64,types []string)error{
+ if f.Body==nil||f.Bytes<0{return errors.New("SDK file needs its body and its size")}
+ if f.Bytes>most{return errors.New("SDK file is larger than the operation takes")}
+ for _,name:=range types{
+  if name==f.MediaType{return nil}
+  if name=="*/*"{
+   if kind,params,err:=mime.ParseMediaType(f.MediaType);err==nil&&len(params)==0&&kind==f.MediaType&&strings.Contains(kind,"/"){return nil}
+  }
+ }
+ return errors.New("SDK file has a media type that the operation does not take")
+}
+
+// CommandFile is one file of a command. Name is the text of the member of the request that names it.
+type CommandFile struct { Name string; Data []byte }
+
+// The most files of one command, the most bytes of one, and of all of them.
+const (
+ maxParts = 1000
+ maxPartBytes = 1<<20
+ maxPartsBytes = 16<<20
+)
+
+// form gives the multipart body of a command: the JSON of the request first, and then each file.
+func form(request any,files []CommandFile)([]byte,string,error){
+ if len(files)>maxParts{return nil,"",errors.New("SDK command has too many files")}
+ data,err:=json.Marshal(request)
+ if err!=nil||len(data)>transport.MaxRequestBytes{return nil,"",errors.New("invalid SDK request body")}
+ var out bytes.Buffer
+ w:=multipart.NewWriter(&out)
+ add:=func(name,kind string,data []byte)error{
+  header:=textproto.MIMEHeader{"Content-Disposition":{`form-data; name="`+name+`"; filename="`+name+`"`},"Content-Type":{kind}}
+  if kind=="application/json"{header.Set("Content-Disposition",`form-data; name="`+name+`"`)}
+  part,err:=w.CreatePart(header)
+  if err==nil{_,err=part.Write(data)}
+  return err
+ }
+ if add("request","application/json",data)!=nil{return nil,"",errors.New("invalid SDK request body")}
+ total,seen:=0,map[string]bool{"request":true}
+ for _,f:=range files{
+  total+=len(f.Data)
+  if f.Name==""||len(f.Name)>128||seen[f.Name]||strings.ContainsFunc(f.Name,func(r rune)bool{return r<' '||r>'~'||r=='"'||r=='\\'||r=='%'}){return nil,"",errors.New("SDK command file needs a name of its own of 1 to 128 plain characters")}
+  if len(f.Data)>maxPartBytes||total>maxPartsBytes{return nil,"",errors.New("SDK command files are too large")}
+  seen[f.Name]=true
+  if add(f.Name,"application/octet-stream",f.Data)!=nil{return nil,"",errors.New("invalid SDK request body")}
+ }
+ if w.Close()!=nil{return nil,"",errors.New("invalid SDK request body")}
+ return out.Bytes(),w.FormDataContentType(),nil
+}
+
+// DownloadName gives the name of a downloaded file from the headers of its answer, or false for no name or for one that is
+// not the name of a file in one folder: it never holds a slash, a backslash or a control character.
+func DownloadName(header http.Header)(string,bool){
+ _,params,err:=mime.ParseMediaType(header.Get("Content-Disposition"))
+ name:=params["filename"]
+ if err!=nil||name==""||name=="."||name==".."||len(name)>1024||strings.ContainsFunc(name,func(r rune)bool{return r=='/'||r=='\\'||unicode.IsControl(r)}){return "",false}
+ return name,true
+}
+
+// transferTime is how long the transfer of so many bytes may take: 30 seconds and 1 second for each 64 KiB, as the
+// service gives it, and 10 seconds for the answer.
+func transferTime(size int64)time.Duration{return 40*time.Second+time.Duration((size+65535)/65536)*time.Second}
+
+// transfer sends one request whose body or answer is a file, over the connections for files, with the origin, header
+// and TLS rules of each request of the client. It writes the body of an answer 200 to to, and at most so many bytes.
+func transfer[T any](c *Client,ctx context.Context,body io.Reader,size,most int64,to io.Writer,build func(server string)(*http.Request,error),parse func(*http.Response)(*T,error))(*T,error){
+ if err:=c.enter(ctx,c.places);err!=nil{return nil,err}
+ defer c.leave(c.places)
+ limit:=transferTime(max(size,most))
+ ctx,cancel:=context.WithTimeout(ctx,limit);defer cancel()
+ c.bind(&ctx)
+ failed:=func()(*T,error){if ctx.Err()!=nil{return nil,ctx.Err()};return nil,errors.New("SDK request failed")}
+ request,err:=build(strings.TrimRight(c.door.base.String(),"/")+"/")
+ if err!=nil{return failed()}
+ relative,headers,err:=c.door.address(request)
+ if err!=nil{return nil,err}
+ if size==0{body=nil}
+ answer,err:=c.files.Transfer(ctx,transport.Transfer{Method:request.Method,Path:relative,Header:headers,Body:body,Size:size,Limit:limit})
+ if err!=nil{return failed()}
+ defer answer.Body.Close()
+ var held bytes.Buffer
+ target,bound:=io.Writer(&held),int64(transport.MaxResponseBytes)
+ if to!=nil&&answer.StatusCode==http.StatusOK{target,bound=to,most}
+ if n,err:=io.Copy(target,io.LimitReader(answer.Body,bound+1));err!=nil||n>bound||answer.Length>=0&&n!=answer.Length&&request.Method!=http.MethodHead{return failed()}
+ out,err:=parse(&http.Response{Status:strconv.Itoa(answer.StatusCode)+" "+http.StatusText(answer.StatusCode),StatusCode:answer.StatusCode,Header:answer.Header,Body:io.NopCloser(&held),ContentLength:int64(held.Len()),Request:request})
+ if err!=nil{return failed()}
+ return out,nil
+}

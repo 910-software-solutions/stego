@@ -168,7 +168,7 @@ func TestDeclaredInvariant(t *testing.T) {
 // as the archetypes from rest-crud 3.306.0 did, to the unique index, as its author does on the word of the base check.
 func TestInvariantLeftOut(t *testing.T) {
 	t.Parallel()
-	t.Run("ST-GEN-UC14-R03-T05 A unique invariant that the release of the base left out of the database is refused with its unique change named, and that change builds the index in two releases", func(t *testing.T) {
+	t.Run("ST-GEN-UC14-R03-T06 A unique invariant that the release of the base left out of the database is refused with its unique change named, and that change builds the index in two releases", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)
 		const invariant = "invariants:\n  - {name: unique_title, kind: unique, on: Note, by: [title]}\n"

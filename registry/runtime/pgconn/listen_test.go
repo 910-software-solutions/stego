@@ -40,12 +40,8 @@ import (
 // The test uses the PostgreSQL server of pgtest (ST-STD-LOCAL).
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
-type identity struct {
-	seal.IdentityMark
-	tenant string
-}
-
-func (i identity) TenantClaim() (string, bool) { return i.tenant, i.tenant != "" }
+// decided is a stand-in for an allow of the authorization runtime.
+type decided struct{ seal.DecisionMark }
 
 func TestListener(t *testing.T) {
 	t.Run("ST-SUP-RP01-LC20-T01 The runtime's listener adapter delivers notices and refuses a pooled DSN", func(t *testing.T) {
@@ -94,7 +90,7 @@ func TestListener(t *testing.T) {
 		}
 		go func() { _ = source.Run(ctx) }()
 		t.Cleanup(source.Close)
-		tn, err := tenant.New(tenant.Claim(identity{IdentityMark: seal.NewIdentityMark("t1", true), tenant: "t1"}))
+		tn, err := tenant.New(tenant.Requested(tenant.ProvisionAction, "t1", decided{seal.NewDecisionMark("t1", string(tenant.ProvisionAction))}))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,11 +2,12 @@ kind: service
 name: changes
 archetype: rest-crud
 language: go
-tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 overrides:
   postgres-adapter: {schema_generation: tables-v1}
+rate_limits: {mode: none, reason: one person uses the service on one machine}
 entities:
   - name: Todo
     resource_type: todo

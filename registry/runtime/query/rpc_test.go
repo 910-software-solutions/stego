@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -27,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // metadataBind is the Bind of the RPC tests: the tenant and the subject come from two request metadata values, as the
@@ -320,13 +322,12 @@ func TestRequestID(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://issuer.example", "shop", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
 		recorder := probe.NewRecorder(nil)
 		const client = "client-chosen-id"
@@ -348,16 +349,16 @@ func TestRequestID(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/order", nil)
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set("X-Request-Id", client)
-			verifier.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				b, berr = BindHTTP(recorder, "user", q, newNoProbe)(r)
-			})).ServeHTTP(httptest.NewRecorder(), r)
+			}))).ServeHTTP(httptest.NewRecorder(), r)
 			check("BindHTTP", b, berr)
 		}
 		// gRPC: the x-request-id metadata of the client is not read.
 		var ctx context.Context
 		r := httptest.NewRequest(http.MethodGet, "/order", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
-		verifier.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { ctx = r.Context() })).
+		verifier.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { ctx = tenanttest.Verified(t, r.Context(), "user", "t1") })).
 			ServeHTTP(httptest.NewRecorder(), r)
 		for range 2 {
 			b, err := BindRPC(recorder, "user", q, newNoProbe)(metadata.NewIncomingContext(ctx, metadata.Pairs("x-request-id", client)))

@@ -45,6 +45,8 @@ type core struct {
 	builtins *Builtins
 	closed   atomic.Bool
 	dropped  atomic.Uint64
+	// overLimits bounds the event request.over_limit.
+	overLimits overLimits
 }
 
 // send gives the record to each sink, or drops and counts it after Close.

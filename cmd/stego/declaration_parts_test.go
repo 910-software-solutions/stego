@@ -57,7 +57,7 @@ func declarationParts() []string {
 }
 
 // namedMaps are the parts whose keys the author names.
-var namedMaps = []string{"collections", "entities.references"}
+var namedMaps = []string{"collections", "collections.rate_limits", "entities.references"}
 
 // partPlace is one value of a part in a declaration: the item at of the mapping node.
 type partPlace struct {
@@ -138,6 +138,13 @@ func partChanges(place partPlace, all []partPlace, try func(change string) bool)
 	}
 	if try("with the value " + value.Value) {
 		return true
+	}
+	if value.Tag == "!!str" && old != "" && old[0] >= '0' && old[0] <= '9' {
+		// A number with a unit, such as 48h, 20GiB or 5/s.
+		value.Value = "1" + old
+		if try("with the value " + value.Value) {
+			return true
+		}
 	}
 	tried := []string{old}
 	for _, other := range all {

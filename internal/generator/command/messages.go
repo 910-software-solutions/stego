@@ -63,6 +63,7 @@ type message struct {
 	name   string // the Go name
 	full   string // the protobuf full name
 	fields []*messageField
+	source *protogen.Message
 }
 
 // messageField is one field of a message.
@@ -180,7 +181,7 @@ func compileMessages(ctx gen.Context) (*messages, error) {
 			continue
 		}
 		for _, msg := range file.Messages {
-			m := &message{name: msg.GoIdent.GoName, full: string(msg.Desc.FullName())}
+			m := &message{name: msg.GoIdent.GoName, full: string(msg.Desc.FullName()), source: msg}
 			if ms.byName[m.name] != nil {
 				return nil, fmt.Errorf("command: two proto files declare the message %s", m.name)
 			}

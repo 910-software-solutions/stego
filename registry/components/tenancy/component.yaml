@@ -12,7 +12,9 @@ name: tenancy
 # an IsolationConfig that it refuses with no runtime role, no owner role or no tenant column. isolation.go emits only
 # IsolationTables, IsolationTenantColumn and Isolation over the runtime. Every check and refusal stays;
 # IsolationReport, ErrIsolation and ErrIsolationRole are the runtime's (docs/upgrade.md).
-version: 2.0.0
+# Version 2.0.1 keeps the login of a role: the role migration makes each role with no login and no longer takes away a
+# login that a deployment gave (ST-SUP-RC27-OC04). To switch a login off, use ALTER ROLE ... NOLOGIN.
+version: 2.0.1
 stage: ga
 output_namespace: internal/tenancy
 
@@ -35,4 +37,34 @@ architecture:
   ports:
     tenant-isolation: inbound
 
-environment: []
+# The settings of the migration job of a service that declares an operator or an opener relation in its tenant
+# provisioning (ST-SUP-RP14-LC15). A person is their sub claim, and no secret.
+environment:
+  - name: STEGO_PROVISIONING_OPERATORS
+    type: string
+    required: false
+    description: "The operators of the service, for tenancy.provisioning.operator: a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are."
+    secret: false
+    read_by_mode: migrate
+    example: '[{"subject": "ann"}]'
+  - name: STEGO_PROVISIONING_OPERATORS_FILE
+    type: path
+    required: false
+    description: "The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two."
+    secret: false
+    read_by_mode: migrate
+    example: "/etc/stego/provisioning/operators"
+  - name: STEGO_PROVISIONING_OPENERS
+    type: string
+    required: false
+    description: "The people who may open a tenant, for tenancy.provisioning.opener: none, everyone, or a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are."
+    secret: false
+    read_by_mode: migrate
+    example: "everyone"
+  - name: STEGO_PROVISIONING_OPENERS_FILE
+    type: path
+    required: false
+    description: "The file that holds the value of STEGO_PROVISIONING_OPENERS. Give it or STEGO_PROVISIONING_OPENERS, not the two."
+    secret: false
+    read_by_mode: migrate
+    example: "/etc/stego/provisioning/openers"

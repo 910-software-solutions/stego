@@ -119,6 +119,13 @@ environment:
     description: "The audience that each bearer token must name, which must be equal to the audience setting. When it has no value, the verifier uses the audience setting."
     secret: false
     example: "my-service"
+  - name: STEGO_PUBLIC_URL
+    type: url
+    required: false
+    read_by_mode: api
+    description: "The HTTPS URL of the service as apps see it, with no slash at its end. With it, a public document tells apps where to sign in; when it has no value, there is no document."
+    secret: false
+    example: "https://api.example.com/api/orders/v1"
   - name: STEGO_AUTHN_KEYS_URL
     type: url
     required: false
