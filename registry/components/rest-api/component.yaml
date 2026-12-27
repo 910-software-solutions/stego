@@ -249,7 +249,7 @@ environment:
     type: list
     required: false
     default: "Content-Type,Authorization,If-Match"
-    description: "The request headers that cross-origin requests may send. When it has no value, the API allows Content-Type and Authorization."
+    description: "The request headers that cross-origin requests may send. When it has no value, the API allows Content-Type, Authorization and If-Match."
     secret: false
     read_by_mode: api
     example: "Content-Type,Authorization,If-Match,X-Request-Id"
