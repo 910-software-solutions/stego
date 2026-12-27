@@ -144,7 +144,7 @@ reasons are:
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
-| `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
+| `subject`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
 | `sign-in time` | The token holds an `auth_time` that is in the future: the clock of the provider or of the pod is wrong. |
 | `format` | The credential is not a JWT, such as an opaque access token. |
 
@@ -559,7 +559,7 @@ Each other check stays: the algorithms of the allow list and the algorithm of
 the key, the header `typ` (`JWT`, `at+jwt` or `application/at+jwt`, or no
 `typ`, which RFC 7519 lets a provider leave out), the refusal of `crit`,
 `jku`, `jwk` and `x5u`, the issuer, the expiry, the issue time and the
-not-before time with the clock skew, the subject claim and the tenant claim.
+not-before time with the clock skew, and the subject claim.
 A logout token or another security event token (a token that
 holds `events`) is always refused. The setting does not change how the
 verifier checks an access token.
@@ -612,8 +612,7 @@ error_type_base: https://api.example.com/errors/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: federated_claims.connector_id
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -651,6 +650,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -700,64 +700,19 @@ connectors:
 - `expiry.idTokens` of Dex is the lifetime of both tokens. Its default is 24
   hours, and a token cannot be revoked, so set a shorter time.
 
-### The tenant claim
+### The tenant
 
-Dex sends no claim for a tenant, and its configuration cannot add one. The
-default claim `tenant_id` is in no Dex token, so with it each token gets 401
-with the reason `tenant claim`. Choose one of these two claims:
+Dex names no tenant, and STEGO needs none from it: the service keeps the list of
+who belongs to which tenant (see
+[Let several people share one tenant](tenant-members.md)). `sub` of Dex is made
+from the connector ID and the ID of the user at the connector, so a person who
+signs in through two connectors has two accounts.
 
-| `tenancy.claim` | The tenant is | Use it when |
-|---|---|---|
-| `federated_claims.connector_id` | the `id` of the Dex connector through which the user signed in | each connector lets in the members of one organisation only |
-| `sub` | the user | each user works alone, and no row is ever shared |
-
-With `federated_claims.connector_id`:
-
-- The web client must ask for the scope `federated:id`, such as
-  `openid federated:id`. Without the scope, the token has no
-  `federated_claims`, and it gets 401 with the reason `tenant claim`.
-- Each user of a connector is in the same tenant. Thus a connector that lets in
-  more than one organisation puts them all in one tenant, which is not safe.
-  Limit each connector to its organisation, such as with `orgs` of the GitHub
-  connector, `hostedDomains` of the Google connector, or `tenant` of the
-  Microsoft connector. Without them, these connectors can let in any account of
-  that provider. The local passwords of Dex are one connector too, with the ID
-  `local`.
-- Do not change the `id` of a connector, and do not give an old `id` to another
-  organisation. The first loses the rows of the tenant for its users, and the
-  second shows them to the other organisation.
-
-With `sub`, Dex makes the value from the connector ID and the ID of the user at
-the connector. Thus each user is a tenant of their own: two users can never see
-one row, also when a grant in SpiceDB allows it. A person who signs in through
-two connectors is two users and two tenants.
-
-With each of the two claims, an operator must provision each tenant before its
-first request, with the claim value as the `tenant_id`: `acme` in the example
-above, or the `sub` of each user. Before that, its requests get 403 with the
-code `tenant.not_provisioned`. See
-[A command with no resource member](commands-queries-workers.md#a-command-with-no-resource-member).
-Choose the claim before you provision the first tenant: when you change it
-later, the rows stay with the old tenants.
-
-The claim alone selects the tenant. A client need not name it, but it can,
-with the header `Stego-Tenant` or the gRPC metadata key `stego-tenant`. A
-request that names another tenant than the one of its token, more than one
-tenant or an empty value gets the same 403 `tenant.not_provisioned`, so a
-client never writes in another tenant than the one it named. The browser
-backend sends the header to the API with its setting `tenant_header: true`, and
-without it refuses a request that has it with 400 `tenant.not_forwarded`. A proxy of your own must do one of the two:
-send the header, or refuse the request. It must never drop the header.
-
-These claims of Dex are not safe as the tenant, or cannot be one:
-
-| Claim | Why not |
-|---|---|
-| `email`, `name`, `preferred_username` | The identity provider behind the connector gives the value. The user or that provider can change it, and two connectors can give the same value. Thus one organisation can take a value of another one and read its rows. |
-| `federated_claims.user_id` | It is unique in one connector only. Two users of two connectors can have the same value, and then they share one tenant. |
-| `iss`, `aud` | The value is the same for each user, so all organisations are in one tenant. For a service of one organisation, use `federated_claims.connector_id` with one connector: then a connector that you add later does not get into its tenant. |
-| `nonce`, `at_hash`, `c_hash`, `jti`, `sid` | The value changes with the token or the session, so a user loses the rows of the tenant at the next sign-in. |
-| `groups`, `email_verified`, `federated_claims` and the times | The value is not one text. Each token gets 401 with the reason `tenant claim`. |
+Limit each connector to the people that you want to let in, such as with `orgs`
+of the GitHub connector, `hostedDomains` of the Google connector, or `tenant` of
+the Microsoft connector. Without them, these connectors can let in any account of
+that provider. Such a person belongs to no tenant, but can open one when
+`STEGO_PROVISIONING_OPENERS` is `everyone`.
 
 When a user of Dex gets 401, read [Find why a token gets
 401](#find-why-a-token-gets-401).
@@ -766,9 +721,10 @@ When a user of Dex gets 401, read [Find why a token gets
 
 Some operations give lasting access to others, so they need a person who signed
 in a short time ago. A thief who has an old token, or who can renew one, is then
-refused. No operation of a generated service asks for it yet, so a service of
-today needs nothing from this section. The runtime library holds the check
-(`authn.RecentSignIn`) for the operations that will.
+refused. A service whose people invite each other asks for it when a person
+invites, changes roles or removes a member (see
+[The recent sign-in](tenant-members.md#the-recent-sign-in)). A service with no
+`tenancy.members` needs nothing from this section.
 
 The proof is the claim `auth_time` of the access token: the time when the person
 last signed in actively. A renewed token should keep the first value (RFC 9470,
@@ -1398,7 +1354,7 @@ preshared key on their own machine (ST-SUP-RP14-LC15).
 1. Name the relation in the declaration, and release:
 
    ```yaml
-   provisioning: {resource_type: service, provision: provision, retire: retire, operator: operator}
+   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin, operator: operator}
    ```
 
 2. Set the list in the ConfigMap `<service>-config`. `subject` is the `sub`
@@ -1448,7 +1404,7 @@ A service needs no operator to start, or to let people open their own tenants.
 ## Let people open their own tenant, or stop it
 
 A service that declares `self_service` in its tenant provisioning lets a
-signed-in person open the tenant that their token names. You decide who. Name
+signed-in person open a tenant. You decide who. Name
 the relation with `opener: opener` in the provisioning, then set
 `STEGO_PROVISIONING_OPENERS` as the list of the operators above. It takes a
 list of persons, or one of two words:
@@ -1469,7 +1425,7 @@ zed relationship delete service:<service name> opener "user:*"
 The WARN line `command.provisioning.open_busy` tells that the service has as
 many new tenants in the last hour as `per_hour` allows: look for an abuse of
 sign-up, or raise `per_hour` in the declaration and release. See
-[Let people open their own tenant](sign-up.md).
+[Let several people share one tenant](tenant-members.md).
 
 ## Write a grant in SpiceDB yourself
 
