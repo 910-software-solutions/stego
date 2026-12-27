@@ -13,7 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -51,7 +53,16 @@ const GrantsEvent = "migrate.provisioning.grants_set"
 // zero value names none, and the migration job then reads and writes no such grant (ST-SUP-RP14-LC15).
 type ProvisioningGrants struct {
 	resource authz.Resource
-	lists    []authz.ServiceGrants
+	lists    []grantList
+}
+
+// grantList is the exact list of the persons of one relation of the service-level resource.
+type grantList struct {
+	relation string
+	persons  []authz.Subject
+	// everyone is the subject type whose wildcard holds the relation, such as user for user:*, or empty; persons is
+	// then empty.
+	everyone string
 }
 
 // ReadProvisioningGrants reads the operators and the openers that the deployment names, for the relations that the
@@ -91,16 +102,16 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error
 		if list.relation == "" {
 			return ProvisioningGrants{}, settingError(name, "has a value, and the declaration names no relation for it; add "+list.declaration+", or remove the setting")
 		}
-		wanted := authz.ServiceGrants{Relation: list.relation}
+		wanted := grantList{relation: list.relation}
 		switch {
 		case list.openers && text == OpenersNone:
 		case list.openers && text == OpenersEveryone:
 			if !p.OpenersMayBeEveryone {
 				return ProvisioningGrants{}, settingError(name, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+list.relation+"; declare it as relation "+list.relation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
 			}
-			wanted.Everyone = parts.SubjectType
+			wanted.everyone = parts.SubjectType
 		default:
-			if wanted.Persons, err = grantPersons(name, text, parts.SubjectType, stated, list.openers); err != nil {
+			if wanted.persons, err = grantPersons(name, text, parts.SubjectType, stated, list.openers); err != nil {
 				return ProvisioningGrants{}, err
 			}
 		}
@@ -196,12 +207,102 @@ func grantPart(value string) bool {
 // no person.
 func (g ProvisioningGrants) apply(ctx context.Context, conn grpc.ClientConnInterface) error {
 	for _, list := range g.lists {
-		added, removed, err := authz.SetServiceGrants(ctx, conn, g.resource, list)
+		added, removed, err := list.set(ctx, v1.NewPermissionsServiceClient(conn), g.resource)
 		if err != nil {
-			return fmt.Errorf("the relation %s: %w", list.Relation, err)
+			return fmt.Errorf("the relation %s: %w", list.relation, err)
 		}
 		slog.InfoContext(ctx, "the migration job set the persons of a relation of the tenant provisioning", otel.SlogEventKey, GrantsEvent,
-			"relation", list.Relation, "added", added, "removed", removed, "everyone", list.Everyone != "")
+			"relation", list.relation, "added", added, "removed", removed, "everyone", list.everyone != "")
 	}
 	return nil
 }
+
+// maxGrantUpdates is the most updates of one WriteRelationships request: SpiceDB refuses a request of more than 1,000
+// by default.
+const maxGrantUpdates = 500
+
+// set makes the tuples of the relation on the service-level resource exactly those of the list, and gives the count
+// that it added and the count that it removed. It reads the tuples of this one resource and relation at full
+// consistency and writes only the difference, so it touches no other resource and no other relation. A tuple of another
+// form, such as a group, a caveat or an expiration, is not one of the list, so it goes. The deletes come first, so when
+// a large difference takes more than one request and the job stops between two, a removed person is gone; the next run
+// of the job completes the list.
+//
+// The write is here, unexported, and not in the authorization runtime: that package has no wildcard subject and no
+// write to a resource with no tenant (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22), so no handle, relay, fill or generated
+// request path can write these tuples.
+func (l grantList) set(ctx context.Context, permissions v1.PermissionsServiceClient, resource authz.Resource) (added, removed int, err error) {
+	if l.relation == "" || resource.Type == "" || resource.ID == "" {
+		return 0, 0, errors.New("the grants name no relation of one resource")
+	}
+	subjects := l.persons
+	if l.everyone != "" {
+		subjects = []authz.Subject{{Type: l.everyone, ID: "*"}}
+	}
+	missing := make(map[authz.Subject]bool, len(subjects))
+	for _, subject := range subjects {
+		missing[subject] = true
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := permissions.ReadRelationships(ctx, &v1.ReadRelationshipsRequest{
+		Consistency:        &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
+		RelationshipFilter: &v1.RelationshipFilter{ResourceType: resource.Type, OptionalResourceId: resource.ID, OptionalRelation: l.relation},
+	})
+	if err != nil {
+		return 0, 0, &grantError{step: "read the grants", err: err}
+	}
+	var updates []*v1.RelationshipUpdate
+	for {
+		response, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return 0, 0, &grantError{step: "read the grants", err: err}
+		}
+		held := response.GetRelationship()
+		subject := authz.Subject{Type: held.GetSubject().GetObject().GetObjectType(), ID: held.GetSubject().GetObject().GetObjectId()}
+		if held.GetSubject().GetOptionalRelation() == "" && missing[subject] {
+			if held.GetOptionalCaveat() == nil && held.GetOptionalExpiresAt() == nil {
+				delete(missing, subject)
+			}
+			// A person with a caveat or an expiration stays missing: the touch below replaces that tuple.
+			continue
+		}
+		updates = append(updates, &v1.RelationshipUpdate{Operation: v1.RelationshipUpdate_OPERATION_DELETE,
+			Relationship: &v1.Relationship{Resource: held.GetResource(), Relation: held.GetRelation(), Subject: held.GetSubject()}})
+	}
+	removed = len(updates)
+	for _, subject := range subjects {
+		if !missing[subject] {
+			continue
+		}
+		added++
+		updates = append(updates, &v1.RelationshipUpdate{Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
+			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: resource.Type, ObjectId: resource.ID}, Relation: l.relation,
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subject.Type, ObjectId: subject.ID}}}})
+	}
+	for len(updates) > 0 {
+		part := updates[:min(len(updates), maxGrantUpdates)]
+		updates = updates[len(part):]
+		if _, err := permissions.WriteRelationships(ctx, &v1.WriteRelationshipsRequest{Updates: part}); err != nil {
+			return 0, 0, &grantError{step: "write the grants", err: err}
+		}
+	}
+	return added, removed, nil
+}
+
+// grantError is a call to SpiceDB that failed while the job set the grants. Its text holds the step and the code of the
+// call, and never the text of the provider, which can name a person.
+type grantError struct {
+	step string
+	err  error
+}
+
+func (e *grantError) Error() string {
+	return "SpiceDB did not " + e.step + " of the tenant provisioning: " + status.Code(e.err).String()
+}
+
+// CauseClass gives the fixed class of the failure for the failure record of the job (StepError.CauseClass).
+func (e *grantError) CauseClass() string { return authz.StatusClass(e.err) }

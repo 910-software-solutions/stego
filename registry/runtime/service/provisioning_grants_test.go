@@ -305,6 +305,20 @@ func TestProvisioningGrants(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP14-LC15-T03 A call to SpiceDB that fails names the relation and the class of the failure, and no person", func(t *testing.T) {
+		t.Setenv(OperatorsSetting, `[{"subject":"zoe"}]`)
+		one := *g
+		provisioning := *g.declared.Provisioning
+		provisioning.OperatorRelation = "missing"
+		one.declared.Provisioning = &provisioning
+		err := one.job()
+		var step *StepError
+		if !errors.As(err, &step) || step.Step != StepProvisioningGrants || !strings.HasPrefix(step.CauseClass(), "precondition_failed") || step.FaultClass() != MigrateSpiceDBFault ||
+			!strings.Contains(err.Error(), "the relation missing") || strings.Contains(err.Error(), personID(issuer, "zoe")) {
+			t.Fatalf("a relation that the schema lacks gave %v (%s), want a fault of the step %s", err, step.CauseClass(), StepProvisioningGrants)
+		}
+	})
+
 	t.Run("ST-SUP-RP14-LC15-T03 One relation cannot hold the operators and the openers", func(t *testing.T) {
 		p := *g.declared.Provisioning
 		p.OpenerRelation = p.OperatorRelation
@@ -318,7 +332,7 @@ func TestProvisioningGrants(t *testing.T) {
 		_ = os.Unsetenv(IssuerSetting)
 		t.Setenv(OperatorsSetting, `[{"subject":"ann"}]`)
 		grants, err := ReadProvisioningGrants(Auth{Issuer: "https://declared.example"}, g.declared)
-		if err != nil || len(grants.lists) != 1 || len(grants.lists[0].Persons) != 1 || grants.lists[0].Persons[0].ID != personID("https://declared.example", "ann") {
+		if err != nil || len(grants.lists) != 1 || len(grants.lists[0].persons) != 1 || grants.lists[0].persons[0].ID != personID("https://declared.example", "ann") {
 			t.Fatalf("the declared issuer gave %+v and %v", grants, err)
 		}
 	})
