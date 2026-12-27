@@ -350,19 +350,37 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 
 // Authenticate verifies the credential of a gRPC call and, for a service that declares its provisioning, refuses a
 // call whose verified tenant is not an active tenant of the tenant list with PERMISSION_DENIED and the code
-// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). The transport answers any other error as
-// UNAUTHENTICATED.
+// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). A call over a rate limit is refused with
+// RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
+// answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	if err != nil {
 		return nil, err
 	}
-	if svc.tenants == nil {
+	p, ok := passage{}, false
+	if svc.door != nil {
+		if p, ok = callPassage(verified); !ok {
+			return nil, errors.New("service: the call has no verified identity")
+		}
+		if refused := svc.door.caller(ctx, p); refused != nil {
+			return nil, refused.rpcError()
+		}
+	}
+	admitted := func() (context.Context, error) {
+		if ok {
+			if refused := svc.door.tenant(ctx, p); refused != nil {
+				return nil, refused.rpcError()
+			}
+		}
 		return verified, nil
+	}
+	if svc.tenants == nil {
+		return admitted()
 	}
 	switch err := svc.tenants.admit(verified); {
 	case err == nil:
-		return verified, nil
+		return admitted()
 	case errors.Is(err, errNotProvisioned):
 		return nil, status.Error(codes.PermissionDenied, tenant.ErrNotProvisionedCode)
 	case tenant.Unavailable(err):

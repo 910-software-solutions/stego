@@ -128,6 +128,8 @@ type Settings struct {
 	// TenantConnections is the most connections of the main pool that the requests of one tenant hold at one time, or
 	// 0 for the default (TenantConnectionsSetting, ST-SUP-RP10-LC68).
 	TenantConnections int
+	// RateLimits is the value of RateLimitsSetting, or nil when the environment holds none (ST-SUP-RP14-LC20).
+	RateLimits *string
 	// ServiceVersion is the version of the release, or empty.
 	ServiceVersion string
 	// Ring is the key ring of the secret fields, which ReadKeyRing reads for a service with a readable secret field,
@@ -197,7 +199,7 @@ func settingComponent(variable, auth string) string {
 		return "spicedb-authz"
 	case CursorKeyFileSetting, ExtraCursorKeyFileSetting:
 		return "query"
-	case KeyRingFileSetting:
+	case KeyRingFileSetting, RateLimitsSetting:
 		return "command"
 	}
 	return ""
@@ -295,6 +297,7 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	if s.TenantConnections, err = tenantConnections(); err != nil {
 		return Settings{}, err
 	}
+	s.RateLimits = rateLimits()
 	s.ServiceVersion = os.Getenv(VersionSetting)
 	return s, nil
 }

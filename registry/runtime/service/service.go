@@ -75,6 +75,8 @@ type Parts struct {
 	// SingleTenant tells that the tenancy kind of the service is single: one tenant holds the whole service, so there is
 	// no connection to share and no limit of a tenant (ST-SUP-RP10-LC68).
 	SingleTenant bool
+	// Limits are the declared rate limits (ST-DECL-EN30). The zero value limits nothing.
+	Limits Limits
 	// ProblemType and ProblemCode are the problem base and the problem code prefix of a refused credential.
 	ProblemType, ProblemCode string
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string, with its
@@ -220,6 +222,8 @@ type Service struct {
 	version     string
 	beat        *lease.Beat
 	tenants     *tenantProvisioning
+	// door counts each request against the rate limits (ST-SUP-RP14-LC19).
+	door *door
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
@@ -253,6 +257,14 @@ func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
 // when it ends; and the duration of New on a line service.start.runtime (StartTotalEvent).
 func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := p.check(); err != nil {
+		return nil, err
+	}
+	declaredLimits, err := newLimits(p.Limits, p.SingleTenant, nil)
+	if err != nil {
+		return nil, err
+	}
+	limits, err := newLimits(p.Limits, p.SingleTenant, s.RateLimits)
+	if err != nil {
 		return nil, err
 	}
 	svc := &Service{parts: p}
@@ -379,6 +391,8 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
+	limits.log(ctx, declaredLimits)
+	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType)
 	svc.issuer = s.Issuer
 	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
 		return nil, err
@@ -1211,10 +1225,19 @@ func (svc *Service) Middleware(next http.Handler) http.Handler {
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
 // lets a request of a tenant that is not active through only when router matches it to the pattern of Provision or
 // of Retire, so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no
-// router, no request is exempt.
+// router, no request is exempt. A request over a rate limit is answered 429: the caller counts after the verification
+// and before the tenant check, and the tenant after the tenant check (ST-SUP-RP14-LC19). Only router tells the limit of
+// a route, so with no router each request takes from the service budget.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
+	if svc.door != nil {
+		next = svc.door.tenantLimited(next)
+	}
+	var exempted func(*http.ServeMux, *http.Request) bool
 	if svc.tenants != nil {
-		next = svc.tenants.gated(router, next)
+		next, exempted = svc.tenants.gated(router, next), svc.tenants.exempted
+	}
+	if svc.door != nil {
+		next = svc.door.callerLimited(router, exempted, next)
 	}
 	return svc.verifier.Middleware(next)
 }
