@@ -608,6 +608,12 @@ func relaxNotes(fields string) string {
 const relaxBaseFields = "[{name: title, type: string, min_length: 1, max_length: 40}, {name: mood, type: enum, values: [calm, busy]}, {name: size, type: string, max_length: 8}, {name: shade, type: enum, optional: true, values: [a, b]}]"
 
 func TestCompatRateLimits(t *testing.T) {
+	t.Run("ST-DECL-INV124-T compat reads the limits of a base that holds a setting which this STEGO no longer has", func(t *testing.T) {
+		base := compiler.BaseSource{Ref: "main", Declaration: []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  claim: org_id\n")}
+		if err := warnRateLimits(compiler.BaseCheck{Released: true}, base, &types.ServiceDeclaration{Name: "notes"}, new(strings.Builder)); err != nil {
+			t.Error(err)
+		}
+	})
 	t.Run("ST-DECL-INV124-T F: stego compat warns of a head that enforces a limit or lowers one, with no fault", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)

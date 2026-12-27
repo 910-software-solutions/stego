@@ -364,3 +364,13 @@ func TestAPIFaultsGRPC(t *testing.T) {
 		}
 	})
 }
+
+func TestBaseReleaseOfAnEarlierStego(t *testing.T) {
+	t.Run("ST-GEN-INV46-T The release at the base is read also with a setting that this STEGO no longer has", func(t *testing.T) {
+		base := []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  claim: org_id\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n")
+		state, declared, err := baseRelease(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)})
+		if err != nil || state == nil || declared == nil || declared.Name != "notes" {
+			t.Fatalf("the release gave %v, %v and %v", state, declared, err)
+		}
+	})
+}
