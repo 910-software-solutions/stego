@@ -84,34 +84,38 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error
 	if err != nil {
 		return ProvisioningGrants{}, err
 	}
+	operators, err := listSetting(OperatorsSetting, OperatorsFileSetting)
+	if err != nil {
+		return ProvisioningGrants{}, err
+	}
+	openers, err := listSetting(OpenersSetting, OpenersFileSetting)
+	if err != nil {
+		return ProvisioningGrants{}, err
+	}
 	grants := ProvisioningGrants{resource: resource}
-	for _, list := range []struct {
-		name, file, relation, declaration string
-		openers                           bool
-	}{
-		{OperatorsSetting, OperatorsFileSetting, p.OperatorRelation, "tenancy.provisioning.operator", false},
-		{OpenersSetting, OpenersFileSetting, p.OpenerRelation, "tenancy.provisioning.opener", true},
-	} {
-		name, text, given, err := listSetting(list.name, list.file)
-		if err != nil {
+	if operators.given {
+		if p.OperatorRelation == "" {
+			return ProvisioningGrants{}, noRelation(operators.setting, "tenancy.provisioning.operator")
+		}
+		wanted := grantList{relation: p.OperatorRelation}
+		if wanted.persons, err = grantPersons(operators, parts.SubjectType, stated, false); err != nil {
 			return ProvisioningGrants{}, err
 		}
-		if !given {
-			continue
+		grants.lists = append(grants.lists, wanted)
+	}
+	if openers.given {
+		if p.OpenerRelation == "" {
+			return ProvisioningGrants{}, noRelation(openers.setting, "tenancy.provisioning.opener")
 		}
-		if list.relation == "" {
-			return ProvisioningGrants{}, settingError(name, "has a value, and the declaration names no relation for it; add "+list.declaration+", or remove the setting")
-		}
-		wanted := grantList{relation: list.relation}
+		wanted := grantList{relation: p.OpenerRelation}
 		switch {
-		case list.openers && text == OpenersNone:
-		case list.openers && text == OpenersEveryone:
-			if !p.OpenersMayBeEveryone {
-				return ProvisioningGrants{}, settingError(name, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+list.relation+"; declare it as relation "+list.relation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
-			}
+		case openers.text == OpenersNone:
+		case openers.text == OpenersEveryone && !p.OpenersMayBeEveryone:
+			return ProvisioningGrants{}, settingError(openers.setting, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+p.OpenerRelation+"; declare it as relation "+p.OpenerRelation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
+		case openers.text == OpenersEveryone:
 			wanted.everyone = parts.SubjectType
 		default:
-			if wanted.persons, err = grantPersons(name, text, parts.SubjectType, stated, list.openers); err != nil {
+			if wanted.persons, err = grantPersons(openers, parts.SubjectType, stated, true); err != nil {
 				return ProvisioningGrants{}, err
 			}
 		}
@@ -120,27 +124,40 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error
 	return grants, nil
 }
 
+// noRelation is the refusal of a list for which the declaration names no relation.
+func noRelation(setting, field string) error {
+	return settingError(setting, "has a value, and the declaration names no relation for it; add "+field+", or remove the setting")
+}
+
+// listText is the text of a list that the deployment gives: the setting that has it, the setting itself or the one of
+// its file, and whether one has.
+type listText struct {
+	setting, text string
+	given         bool
+}
+
 // listSetting gives the text of the setting name, or of the file that the setting fileName names, without the space
-// around it, the name of the one that has the value, and whether one has. The file passes the checks of settingFile.
-func listSetting(name, fileName string) (string, string, bool, error) {
+// around it. The file passes the checks of settingFile.
+func listSetting(name, fileName string) (listText, error) {
 	value, file := os.Getenv(name), os.Getenv(fileName)
 	switch {
 	case value == "" && file == "":
-		return name, "", false, nil
+		return listText{}, nil
 	case value != "" && file != "":
-		return "", "", false, settingError(name+" or "+fileName, "must be set, at most one of the two")
+		return listText{}, settingError(name+" or "+fileName, "must be set, at most one of the two")
 	case file == "":
-		return name, strings.TrimSpace(value), true, nil
+		return listText{setting: name, text: strings.TrimSpace(value), given: true}, nil
 	}
 	data, err := settingFile(fileName, file)
 	if err != nil {
-		return "", "", false, err
+		return listText{}, err
 	}
-	return fileName, strings.TrimSpace(string(data)), true, nil
+	return listText{setting: fileName, text: strings.TrimSpace(string(data)), given: true}, nil
 }
 
-// grantPersons parses the list text of the setting name to the subjects of its persons.
-func grantPersons(name, text, subjectType string, stated Auth, openers bool) ([]authz.Subject, error) {
+// grantPersons parses the list to the subjects of its persons.
+func grantPersons(list listText, subjectType string, stated Auth, openers bool) ([]authz.Subject, error) {
+	name, text := list.setting, list.text
 	form := `is no list of persons, such as [{"subject": "ann"}]`
 	none := "names no person; name at least one, or remove the setting to leave the grants as they are"
 	if openers {
