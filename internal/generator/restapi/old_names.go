@@ -249,7 +249,7 @@ func nameMembers(schema *openAPISchema, e types.Entity, version int) {
 		members := gen.APIMembers(f, version)
 		if len(members) > 1 && property.Default != nil {
 			property.Description = joinDescription(property.Description, fmt.Sprintf("The default is %v.", property.Default))
-			property.Default = nil
+			property.Default, property.OtherDefault = nil, property.Default
 		}
 		for i, name := range schema.Required {
 			if name == f.Name {

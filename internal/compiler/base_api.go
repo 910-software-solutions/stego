@@ -430,6 +430,10 @@ func (c *apiComparison) parameters(old, now apiOperation) {
 const (
 	fieldNamesKey  = "x-stego-fields"
 	prefixNamesKey = "x-stego-prefix-fields"
+	// oldNameKey is on an old name of a member and gives the present one, which holds the same value; otherDefaultKey
+	// gives the default of a member with two names (ST-SUP-RC20-OC73).
+	oldNameKey      = "x-stego-old-name-of"
+	otherDefaultKey = "x-stego-default"
 )
 
 // parameters gives the parameters of an operation with those of its path item, by their place and name.
@@ -500,7 +504,7 @@ func (c *apiComparison) content(way direction, what string, before, after any) {
 var (
 	annotationKeys = []string{"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "x-sensitive", "x-stego-opaque"}
 	shapeKeys      = []string{"type", "format", "properties", "required", "items", "additionalProperties", "allOf", "anyOf", "enum", "nullable",
-		"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "pattern", "default", "readOnly", "writeOnly", "x-kept", "x-output-only"}
+		"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "pattern", "default", "readOnly", "writeOnly", "x-kept", "x-output-only", oldNameKey, otherDefaultKey}
 )
 
 // apiSchema is a schema with its references followed and its allOf parts put together.
@@ -513,6 +517,25 @@ type apiSchema struct {
 	required []string
 	// choices are the parts of an anyOf that each only names required members: a body must meet one of them.
 	choices [][]string
+}
+
+// present gives the present name of a member: itself, or the name that it is an old name of.
+func (s apiSchema) present(member string) string {
+	if name := jsonText(jsonObject(s.members[member].value)[oldNameKey]); name != "" {
+		return name
+	}
+	return member
+}
+
+// names gives a member and each old name of it.
+func (s apiSchema) names(member string) []string {
+	names := []string{member}
+	for name := range s.members {
+		if name != member && s.present(name) == member {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 type apiMember struct {
@@ -702,8 +725,9 @@ func (c *apiComparison) values(way direction, what string, before, after map[str
 	if pattern := after["pattern"]; pattern != nil && pattern != before["pattern"] {
 		c.change("%s must now match another pattern", what)
 	}
-	if value := before["default"]; value != nil && !reflect.DeepEqual(value, after["default"]) {
-		c.change("the default of %s changed from %s to %s", what, jsonPrinted(value), jsonPrinted(after["default"]))
+	was, is := cmp.Or(before["default"], before[otherDefaultKey]), cmp.Or(after["default"], after[otherDefaultKey])
+	if was != nil && !reflect.DeepEqual(was, is) {
+		c.change("the default of %s changed from %s to %s", what, jsonPrinted(was), jsonPrinted(is))
 	}
 	for key, meaning := range map[string]string{"x-kept": "can no longer be changed", "x-output-only": "is no longer set by a client"} {
 		if after[key] == true && before[key] != true {
@@ -760,10 +784,17 @@ func (c *apiComparison) members(way direction, what string, old, now apiSchema) 
 			continue
 		}
 		c.schema(way, name(member), old.members[member].value, now.members[member].value)
+		// Two names of one value stay two names of one value, and a member does not become a name of another one.
+		for _, other := range []string{old.present(member), now.present(member)} {
+			if shown(c.base, old.members, other) && shown(c.head, now.members, other) && (old.present(member) == old.present(other)) != (now.present(member) == now.present(other)) {
+				c.change("%s and %s no longer hold what they held: one of the two is now, or was, only another name of the other", name(member), name(other))
+				break
+			}
+		}
 	}
 	if way == inAnswer {
 		for _, member := range old.required {
-			if shown(c.base, old.members, member) && shown(c.head, now.members, member) && !slices.Contains(now.required, member) {
+			if shown(c.base, old.members, member) && shown(c.head, now.members, member) && !slices.Contains(now.required, now.present(member)) && !slices.Contains(now.required, member) {
 				about(member, old)
 				c.change("an answer no longer always gives %s", name(member))
 			}
@@ -771,7 +802,10 @@ func (c *apiComparison) members(way direction, what string, old, now apiSchema) 
 		return
 	}
 	for _, member := range now.required {
-		if !slices.Contains(old.required, member) && shown(c.head, now.members, member) {
+		// A request gives a value under one of its names, so a name that the base required meets the new one.
+		names := now.names(member)
+		given := slices.ContainsFunc(old.required, func(was string) bool { return len(missing(old.names(was), names)) == 0 })
+		if !given && shown(c.head, now.members, member) {
 			about(member, now)
 			if _, there := old.members[member]; there {
 				c.change("a request must now give %s", name(member))
