@@ -31,7 +31,7 @@ const CSRFHeader="X-CSRF-Token"
 type asset struct{Source,Path,Hash string}
 type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
 type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile string}
-type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges chan struct{}}
+type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges chan struct{};away providerAway}
 
 // NewBrowserBackendWithTelemetry binds startup to the process telemetry runtime.
 // Generated assembly closes the backend before it closes that runtime.
@@ -248,6 +248,24 @@ const ReservedRequests=8
 // of its client. Anyone can send a callback with a made-up code, and the renewals of the sessions need the other half
 // (ST-SUP-RC02-OC65).
 const MaxLoginExchanges=client.MaxConcurrentRequests/2
+// providerAway holds back the renewals after one that got no answer: for providerPause nobody asks, and then one renewal
+// at a time asks, until the provider answers one. The sessions stay, so their pages ask again each second. Without this,
+// a provider that takes connections and is silent would hold each permit of the backend for as long as it is silent.
+type providerAway struct{mu sync.Mutex;until time.Time;asking bool}
+type providerOutcome int
+const(
+ providerSilent providerOutcome=iota
+ providerAnswered
+ providerUnknown
+)
+const providerPause=time.Second
+func(a *providerAway)held()bool{return !a.until.IsZero()&&(a.asking||time.Now().Before(a.until))}
+func(a *providerAway)waiting()bool{a.mu.Lock();defer a.mu.Unlock();return a.held()}
+func(a *providerAway)ask()bool{a.mu.Lock();defer a.mu.Unlock();if a.held(){return false};a.asking=!a.until.IsZero();return true}
+func(a *providerAway)answer(outcome providerOutcome){
+ a.mu.Lock();defer a.mu.Unlock();a.asking=false
+ switch outcome{case providerAnswered:a.until=time.Time{};case providerSilent:a.until=time.Now().Add(providerPause)}
+}
 // ownRoute tells whether the path is one that the backend answers itself, with no request to an API: a route of
 // /auth/*, and{{if .EmbeddedAssets}} each other path under no API prefix and not under /telemetry/: the embedded assets, the
 // documents of the routes and the 404 of another path{{else}} no other path: an asset and a document go to the application{{end}}.

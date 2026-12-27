@@ -106,7 +106,9 @@ func TestRenewalNotSent(t *testing.T) {
 				f.backend.provider.metadata.Token = strings.Replace(metadata.Token, "127.0.0.1", "localhost", 1)
 			},
 			"no client secret":   func() { f.backend.provider.options.SecretFile = t.TempDir() + "/none" },
-			"too many requests":  func() { f.oidc.setMode("busy") },
+			"too many requests":  func() { f.oidc.setMode("status-429") },
+			"a 502 of a proxy":   func() { f.oidc.setMode("status-502") },
+			"a 503 of a proxy":   func() { f.oidc.setMode("status-503") },
 			"the caller is gone": func() { f.backend.provider.metadata.Token = "https://" + silent.Addr().String() + "/token" },
 			"no CA certificates": func() {
 				f.backend.provider.transport.mu.Lock()
@@ -134,6 +136,8 @@ func TestRenewalNotSent(t *testing.T) {
 			f.backend.provider.transport.ca = f.options.IssuerCA
 			f.backend.provider.transport.mu.Unlock()
 			f.oidc.setMode("")
+			// The provider answered another renewal, so this one does not wait for the pause (ST-SUP-RC02-OC64-T05).
+			f.backend.away.answer(providerAnswered)
 			require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 201, name+": the session did not go on")
 			_, after, _ := f.oidc.counts()
 			require(t, after-before <= 2, name+": the renewal went to the provider too often")
@@ -151,20 +155,26 @@ func TestRenewalNotSent(t *testing.T) {
 }
 
 func TestCutAnswer(t *testing.T) {
-	t.Run("ST-SUP-RC02-OC10-T03 A renewal or a code whose answer is cut is not taken for one that was not sent", func(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC10-T03 A renewal or a code whose answer is lost is not taken for one that was not sent", func(t *testing.T) {
 		f := setup(t)
-		mine := dueSession(t, f)
-		c, target := startLogin(t, f)
-		f.oidc.setMode("cut")
-		exchanges, refreshes, _ := f.oidc.counts()
-		require(t, comeBack(f.backend, target, c).Code == 502, "a cut answer to a code did not fail")
-		for range 2 {
-			require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 401, "a session stays after a cut answer to its renewal")
+		for i, mode := range []string{"cut", "status-500", "status-504"} {
+			mine := dueSession(t, f)
+			c, target := startLogin(t, f)
+			f.oidc.setMode(mode)
+			exchanges, refreshes, _ := f.oidc.counts()
+			w := comeBack(f.backend, target, c)
+			require(t, w.Code == 502 && cookie(t, w, LoginCookie).MaxAge == -1, mode+": a lost answer to a code did not end the login")
+			for range 2 {
+				require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{mine}, nil).Code == 401, mode+": a session stays after a lost answer to its renewal")
+			}
+			e, r, _ := f.oidc.counts()
+			require(t, e == exchanges+1 && r == refreshes+1, mode+": a request with a lost answer was sent again")
+			// Only the row of the first login of each session is left (ST-SUP-RC02-OC24).
+			require(t, sessionRows(t, f) == i+1, mode+": a lost answer left a row")
+			f.oidc.setMode("")
+			// The provider answers again.
+			f.backend.away.answer(providerAnswered)
 		}
-		e, r, _ := f.oidc.counts()
-		require(t, e == exchanges+1 && r == refreshes+1, "a request with a cut answer was sent again")
-		// Only the row of the first login of this session is left (ST-SUP-RC02-OC24).
-		require(t, sessionRows(t, f) == 1, "a cut answer left a row")
 	})
 }
 
@@ -219,12 +229,11 @@ func TestLoginExchangePlaces(t *testing.T) {
 		unavailable(t, "no place at the provider", comeBack(f.backend, target, c))
 		require(t, sessionRows(t, f) == rows, "a login that was not sent left a row")
 		end()
-		f.oidc.setMode("busy")
-		unavailable(t, "too many requests", comeBack(f.backend, target, c))
+		for _, mode := range []string{"status-429", "status-502", "status-503"} {
+			f.oidc.setMode(mode)
+			unavailable(t, mode, comeBack(f.backend, target, c))
+		}
 		f.oidc.setMode("")
-		// The provider of the test takes a code one time, also with 429, so only a fresh login can end now.
-		login(t, f)
-		c, target = startLogin(t, f)
 		metadata := f.backend.provider.metadata
 		f.backend.provider.metadata.Token = strings.Replace(metadata.Token, "127.0.0.1", "localhost", 1)
 		unavailable(t, "another certificate", comeBack(f.backend, target, c))

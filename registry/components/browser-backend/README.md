@@ -297,7 +297,8 @@ of 10,000 sessions.
   the 16 places that the backend has at the identity provider. The renewals of
   the sessions use the others, so made-up codes do not sign people out. A
   callback that finds no place gets 503 with `Retry-After: 1` and keeps the
-  login: load the page again.
+  login: load the page again. The renewals can take all 16 places, so a login
+  can find none also when no callback runs.
 - The backend does not limit how many logins one address starts. A program can
   still send very many requests: limit the rate of `/auth/` for each client
   address at the ingress, which sees the true address.
@@ -405,10 +406,14 @@ Only the request that claims the stored session can renew its token. A stalled
 renewal returns temporary unavailability and keeps the session cookie. A
 renewal that the identity provider did not take keeps the session too, and the
 request gets 503 with `Retry-After: 1`: the backend has no free place for it,
-no connection, no verified TLS or no readable client secret, or the provider
-answers 429. Thus an identity provider that is away does not sign people out.
-A lost or uncertain renewal still requires a new login: the provider may have
-used the refresh token. Sign-out takes precedence.
+no connection, no verified TLS or no readable client secret, or the provider or
+a proxy in front of it answers 429, 502 or 503. Thus an identity provider that
+cannot be reached, or whose proxy says so with 502 or 503, does not sign people
+out. After a renewal with no answer, an instance sends none for one second, and
+then one at a time until the provider answers, so a silent provider does not
+hold the places of the other requests. The session still ends one hour after
+the login. A lost or uncertain renewal still requires a new login, and so does
+a 500 or 504: the provider may have used the refresh token. Sign-out takes precedence.
 A cancelled renewal releases its stored claim with a separate five-second
 cleanup deadline. Known tokens that were not saved are revoked within that
 budget. The cancelled request cannot prevent this cleanup.

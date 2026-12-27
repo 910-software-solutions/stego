@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -247,14 +248,21 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mode := f.mode
-		if mode == "cut" {
-			// The provider got the whole request, and its answer never arrives.
+		status, answered := strings.CutPrefix(mode, "status-")
+		if answered || mode == "cut" {
+			// The provider or a proxy got the whole request. It answers a status and does not use the code or the
+			// token, or its answer never arrives.
 			if r.Form.Get("grant_type") == "refresh_token" {
 				f.refreshes++
 			} else {
 				f.exchanges++
 			}
 			f.mu.Unlock()
+			if answered {
+				code, _ := strconv.Atoi(status)
+				w.WriteHeader(code)
+				return
+			}
 			panic(http.ErrAbortHandler)
 		}
 		if r.Form.Get("grant_type") == "refresh_token" {
@@ -272,14 +280,6 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if mode == "busy" {
-				w.WriteHeader(429)
-				return
-			}
-			if mode == "lost-refresh" {
-				w.WriteHeader(503)
-				return
-			}
 			json.NewEncoder(w).Encode(oauthTokens{Access: "refreshed-access-value", Refresh: "rotated-refresh-value", Type: "Bearer", Expires: 300})
 			return
 		}
@@ -294,10 +294,6 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			case <-r.Context().Done():
 				return
 			}
-		}
-		if mode == "busy" {
-			w.WriteHeader(429)
-			return
 		}
 		challenge := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		if !ok || r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("redirect_uri") != auth.redirect || base64.RawURLEncoding.EncodeToString(challenge[:]) != auth.challenge {

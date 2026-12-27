@@ -7,6 +7,7 @@ import (
  "encoding/base64"
  "encoding/json"
  "errors"
+ "fmt"
  "io"
  "net/http"
  "net/url"
@@ -24,9 +25,14 @@ type oauthMetadata struct{EndSession string `json:"end_session_endpoint"`;Author
 type oauthProvider struct{provider *oidc.Provider;metadata oauthMetadata;transport *oauthTransport;options options}
 type oauthTransport struct{mu sync.Mutex;ca string;clients map[string]*client.Client;closed bool}
 type oauthTokens struct{Access string `json:"access_token"`;Refresh string `json:"refresh_token"`;ID string `json:"id_token"`;Type string `json:"token_type"`;Expires int64 `json:"expires_in"`}
-// errNotAsked is the error of a request that the provider did not do: it was never sent, or the provider answered 429.
-// It is no answer about the token or the code, which stay good (ST-SUP-RC02-OC64, ST-SUP-RC02-OC65).
+// errNotAsked is the error of a request that the provider did not take: it was never sent, or the answer is 429, or the
+// 502 or 503 of a provider or a proxy that is not ready. It is no answer about the token or the code, which stay good
+// (ST-SUP-RC02-OC64, ST-SUP-RC02-OC65); a provider refuses these with 400 or 401 (RFC 6749 section 5.2). A 502 can hide
+// a token that the provider used; it then refuses the next request, and the session ends there. errNoPlace is the
+// errNotAsked of a backend with no free place. errLost is the error of a request that the provider may have done.
 var errNotAsked=errors.New("browser identity provider did not take the request")
+var errNoPlace=fmt.Errorf("%w: no free place",errNotAsked)
+var errLost=errors.New("browser identity provider gave no answer")
 func httpsURL(value string)(*url.URL,error){u,err:=url.Parse(value);if err!=nil||len(value)>4096||u.Scheme!="https"||u.Host==""||u.User!=nil||u.Fragment!=""||u.Opaque!=""||strings.ContainsAny(value,"\r\n\x00"){return nil,errors.New("browser OAuth requires an HTTPS URL")};for _,r:=range u.Hostname(){if r>127{return nil,errors.New("browser HTTPS URLs require ASCII host names")}};return u,nil}
 // call sends a request with the client of the origin. The documents of the provider, which a GET reads, have a client of
 // their own: the tokens that wait at the provider cannot take the places of the keys that check them.
@@ -70,11 +76,15 @@ func(p *oauthProvider)post(ctx context.Context,endpoint string,values url.Values
  authorization:="Basic "+base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(p.options.ClientID)+":"+url.QueryEscape(secret)))
  body:=[]byte(values.Encode());if len(body)>65536{return client.Response{},errors.New("OIDC request exceeds its limit")}
  result,err:=p.transport.call(ctx,"POST",endpoint,http.Header{"Authorization":{authorization},"Content-Type":{"application/x-www-form-urlencoded"},"Accept":{"application/json"}},body)
- if errors.Is(err,client.ErrNotSent)||errors.Is(err,client.ErrUntrusted)||(err==nil&&result.StatusCode==http.StatusTooManyRequests){return client.Response{},errNotAsked}
- return result,err
+ if errors.Is(err,client.ErrNoPlace){return client.Response{},errNoPlace}
+ if errors.Is(err,client.ErrNotSent)||errors.Is(err,client.ErrUntrusted){return client.Response{},errNotAsked}
+ if err!=nil{return client.Response{},errLost}
+ switch result.StatusCode{case http.StatusTooManyRequests,http.StatusBadGateway,http.StatusServiceUnavailable:return client.Response{},errNotAsked}
+ if result.StatusCode>=500{return client.Response{},errLost}
+ return result,nil
 }
 func(p *oauthProvider)tokens(ctx context.Context,values url.Values)(oauthTokens,error){
- result,err:=p.post(ctx,p.metadata.Token,values);if errors.Is(err,errNotAsked){return oauthTokens{},err};if err!=nil{return oauthTokens{},errSession};var token oauthTokens
+ result,err:=p.post(ctx,p.metadata.Token,values);if err!=nil{return oauthTokens{},err};var token oauthTokens
  if result.StatusCode!=200||len(result.Body)>65536||!validJSON(result.Body)||json.Unmarshal(result.Body,&token)!=nil||!bearer(token.Access)||!strings.EqualFold(token.Type,"Bearer")||token.Expires<1||token.Expires>86400||!plainText(token.Refresh,16384){return oauthTokens{},errSession}
  return token,nil
 }

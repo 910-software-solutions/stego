@@ -317,7 +317,7 @@ func TestUncertainRefreshRequiresLogin(t *testing.T) {
 				active, _ := login(t, f)
 				expireAccess(t, f, active)
 				if mode == "lost-response" {
-					f.oidc.setMode("lost-refresh")
+					f.oidc.setMode("cut")
 				} else {
 					_, err := f.backend.store.claimRefresh(context.Background(), active.Value)
 					if err != nil {

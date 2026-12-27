@@ -64,12 +64,14 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
  value,state,changed,err:=b.store.read(waitCtx,id);if err!=nil{return session{},err};if value.Kind!="active"{return session{},errSession}
  if state=="refreshing"{if time.Since(changed)>30*time.Second{b.abandonRefresh(ctx,id,nil);return session{},errSession};if err:=wait();err!=nil{return session{},err};continue}
  if state!="active"{return session{},errSession};if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){return value,nil}
+ // While the provider is away, a renewal that must wait writes nothing.
+ if b.away.waiting(){return session{},errBusy}
  value,err=b.store.claimRefresh(waitCtx,id);if errors.Is(err,errBusy){if err:=wait();err!=nil{return session{},err};continue};if err!=nil{return session{},err}
  // A previous caller can finish between read and claim. Do not rotate twice.
  if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){if err:=b.store.finishRefresh(ctx,id,value);err!=nil{b.abandonRefresh(ctx,id,nil);return session{},err};return value,nil}
  if value.Refresh==""{b.abandonRefresh(ctx,id,nil);return session{},errSession}
- token,err:=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{value.Refresh}})
- // The provider did not do the request, so the refresh token is still good: the session stays, and the browser asks
+ token,err:=b.renew(ctx,value.Refresh)
+ // The provider did not take the request, so the refresh token is still good: the session stays, and the browser asks
  // again (ST-SUP-RC02-OC64). After a lost answer the token can be used, so the session ends.
  if errors.Is(err,errNotAsked){if err:=b.store.releaseRefresh(ctx,id);err!=nil{return session{},err};return session{},errBusy}
  if err!=nil{b.abandonRefresh(ctx,id,nil);return session{},errSession}
@@ -78,6 +80,20 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
  if err:=b.store.finishRefresh(ctx,id,updated);err!=nil{b.abandonRefresh(ctx,id,&updated);return session{},errSession}
  return updated,nil
  }
+}
+// renew sends one renewal, unless the provider is away.
+func(b *Backend)renew(ctx context.Context,refresh string)(token oauthTokens,err error){
+ if !b.away.ask(){return token,errNotAsked}
+ // A panic counts as a provider that is away, so that the next renewal can ask.
+ start,outcome:=time.Now(),providerSilent;defer func(){b.away.answer(outcome)}()
+ token,err=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{refresh}})
+ switch{
+ // A full backend and a caller that left at once tell nothing about the provider: one person who starts and stops
+ // renewals must not hold back those of the others.
+ case errors.Is(err,errNoPlace)||(errors.Is(ctx.Err(),context.Canceled)&&time.Since(start)<providerPause):outcome=providerUnknown
+ case !errors.Is(err,errNotAsked)&&!errors.Is(err,errLost):outcome=providerAnswered
+ }
+ return token,err
 }
 // A cancelled request must not retain a refresh claim or an unpublished token.
 func(b *Backend)abandonRefresh(ctx context.Context,id string,value *session){
