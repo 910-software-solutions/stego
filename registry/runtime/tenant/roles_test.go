@@ -371,7 +371,12 @@ func TestMemberRoles(t *testing.T) {
 				})
 			}
 			wg.Go(func() {
-				persons := []string{"user:a", fmt.Sprintf("user:p%d", i)}
+				// Each change names all of them, from another one on, so it takes nobody out: whom the operator takes out
+				// does not come in by an older invitation (ST-SUP-RP04-LC22-T02).
+				persons := []string{"user:a"}
+				for n := range 10 {
+					persons = append(persons, fmt.Sprintf("user:p%d", (i+n)%10))
+				}
 				if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, []string{"t1", "t2"}[i%2]), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
 					_, err := SetAdmins(ctx, q, "public", tenant, persons)
 					return err
