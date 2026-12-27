@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"slices"
@@ -56,15 +57,16 @@ func fileParts(status int, reason string) *FileError {
 	return &FileError{Status: status, Code: CodeFileParts, Reason: reason}
 }
 
-// readParts reads a multipart request: the JSON part first, which decode decodes, and then exactly the files that it
-// names, each sealed as soon as it is read, so that no more than one of them is in memory in clear. It gives the JSON,
-// the files by name, and the text that the fingerprint of the request covers: the JSON and the hash of each file, and
-// nothing of the text between the parts.
-func (f *RequestFiles[Req]) readParts(rt *Runtime, w http.ResponseWriter, r *http.Request, tenantID string,
-	decode func([]byte) (Req, error)) (body []byte, request Req, stored map[string]files.File, covered []byte, err error) {
+// readRequest reads the JSON part of a multipart request, its first part, which decode decodes. It gives the JSON, the
+// request, the names of the files that must follow, and the reader of their parts. It reads no byte of a file, so the
+// caller decides the permission before it takes a place for the files.
+func (f *RequestFiles[Req]) readRequest(w http.ResponseWriter, r *http.Request,
+	decode func([]byte) (Req, error)) (body []byte, request Req, waits map[string]bool, parts *multipart.Reader, err error) {
+	if r.ContentLength > f.most() {
+		return nil, request, nil, nil, f.tooMuch()
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, f.most())
-	parts, err := r.MultipartReader()
-	if err != nil {
+	if parts, err = r.MultipartReader(); err != nil {
 		return nil, request, nil, nil, fileParts(http.StatusUnsupportedMediaType, "the command takes files: send multipart/form-data")
 	}
 	part, err := parts.NextRawPart()
@@ -84,14 +86,24 @@ func (f *RequestFiles[Req]) readParts(rt *Runtime, w http.ResponseWriter, r *htt
 	if len(names) > f.Count {
 		return nil, request, nil, nil, f.tooMuch()
 	}
-	stored = make(map[string]files.File, len(names))
-	waits := make(map[string]bool, len(names))
+	waits = make(map[string]bool, len(names))
 	for _, name := range names {
 		if waits[name] {
 			return nil, request, nil, nil, fileParts(http.StatusBadRequest, "the request names one file two times, and a file belongs to one row")
 		}
 		waits[name] = true
 	}
+	return body, request, waits, parts, nil
+}
+
+// readFiles reads exactly the files that the request names, waits, from the parts after the JSON part body, each sealed
+// as soon as it is read, so that no more than one of them is in memory in clear. It gives the files by name, and the
+// text that the fingerprint of the request covers: the JSON and the hash of each file, and nothing of the text between
+// the parts.
+func (f *RequestFiles[Req]) readFiles(rt *Runtime, parts *multipart.Reader, tenantID string, body []byte,
+	waits map[string]bool) (stored map[string]files.File, covered []byte, err error) {
+	names := slices.Sorted(maps.Keys(waits))
+	stored = make(map[string]files.File, len(names))
 	hashes := make(map[string]string, len(names))
 	total := int64(0)
 	for {
@@ -100,32 +112,32 @@ func (f *RequestFiles[Req]) readParts(rt *Runtime, w http.ResponseWriter, r *htt
 			break
 		}
 		if err != nil {
-			return nil, request, nil, nil, f.cut(err)
+			return nil, nil, f.cut(err)
 		}
 		name := part.FormName()
 		if !waits[name] {
-			return nil, request, nil, nil, fileParts(http.StatusBadRequest, "the request holds a part that its JSON does not name, or one name two times")
+			return nil, nil, fileParts(http.StatusBadRequest, "the request holds a part that its JSON does not name, or one name two times")
 		}
 		delete(waits, name)
 		data, err := readPart(part, min(files.SmallBytes, f.Bytes-total))
 		if err != nil {
-			return nil, request, nil, nil, f.cut(err)
+			return nil, nil, f.cut(err)
 		}
 		total += int64(len(data))
 		file, err := rt.files.Prepare(tenantID, part.Header.Get("Content-Type"), data)
 		if err != nil {
-			return nil, request, nil, nil, internalf("a file of a request does not seal")
+			return nil, nil, internalf("a file of a request does not seal")
 		}
 		stored[name], hashes[name] = file, file.SHA256()
 	}
 	if len(waits) > 0 {
-		return nil, request, nil, nil, fileParts(http.StatusBadRequest, "the request does not hold each file that its JSON names")
+		return nil, nil, fileParts(http.StatusBadRequest, "the request does not hold each file that its JSON names")
 	}
 	if len(body) == 0 {
 		body = []byte("{}")
 	}
 	covered, err = json.Marshal(map[string]any{"request": json.RawMessage(body), "files": hashes})
-	return body, request, stored, covered, err
+	return stored, covered, err
 }
 
 // errPartLarge is the error of a part over its size.

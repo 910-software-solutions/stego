@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -15,8 +16,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -31,7 +35,9 @@ type uploads struct {
 	*filer
 	server *httptest.Server
 	serve  func(h http.Handler) *httptest.Server
-	token  string
+	// as gives the token of a subject of a tenant, and token is the one of u-7 of t1.
+	as    func(tenant, subject string) string
+	token string
 }
 
 func newUploads(t *testing.T, change func(*Config)) *uploads {
@@ -64,9 +70,12 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
-	claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
-	claims["tenant"] = "t1"
-	u.token = authntest.Mint(t, authntest.Header("k1"), claims, key)
+	u.as = func(tenant, subject string) string {
+		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
+		claims["tenant"] = tenant
+		return authntest.Mint(t, authntest.Header("k1"), claims, key)
+	}
+	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {
 		server := httptest.NewServer(verifier.Middleware(h))
 		t.Cleanup(server.Close)
@@ -325,7 +334,7 @@ func TestUpload(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC63-T11 Of 20 uploads at one time one makes the file, the same bytes give 200, other bytes 409, and nothing else is left", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(20, 20); err != nil {
+			if c.Transfers, err = files.NewTransfers(28, 20); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -410,6 +419,126 @@ func TestUpload(t *testing.T) {
 		} {
 			if _, err := ServeUpload(u.rt, spec); err == nil {
 				t.Errorf("a route with %s was made", name)
+			}
+		}
+	})
+}
+
+func TestTakenUpload(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC63-T18 An upload that the cleaning took at its last step is refused with the name of the field, and leaves nothing", func(t *testing.T) {
+		u := newUploads(t, nil)
+		u.rt.step = func(name string, _ *sql.Tx) {
+			if name == "store files" {
+				u.exec(`DELETE FROM stego_files.chunks`, `DELETE FROM stego_files.files`)
+			}
+		}
+		a := u.put("p1", "extra", "image/png", pictureOf(files.SmallBytes+1, "large"), nil)
+		if a.status != http.StatusConflict || a.code() != CodeFileCut || a.body["field"] != "extra" {
+			t.Errorf("got %d %v, want 409 %s of the field extra", a.status, a.body, CodeFileCut)
+		}
+		if n := u.count(`SELECT count(*) FROM pictures WHERE extra IS NOT NULL`); n != 0 {
+			t.Error("the row shows a file that is not there")
+		}
+	})
+}
+
+func TestFairPlaces(t *testing.T) {
+	large := pictureOf(files.SmallBytes+files.PieceBytes, "slow")
+	start := func(t *testing.T) *uploads {
+		u := newUploads(t, nil)
+		u.exec(`INSERT INTO pictures (tenant_id, id, order_id) VALUES ('t2', 'q1', 'o1')`)
+		return u
+	}
+
+	t.Run("ST-SUP-RC20-OC65-T12 Callers with no permission get their answer before a byte of the body and take no place, with an upload and with a command that takes files", func(t *testing.T) {
+		u := start(t)
+		u.decision.setAllow(func(subject, _, _ string) bool {
+			return strings.HasSuffix(subject, "|"+base64.RawURLEncoding.EncodeToString([]byte("good")))
+		})
+		spec := u.addSpec(1000, MaxRequestFileBytes)
+		spec.Command = u.command("add-pictures", func(s *CommandSpec[testProbe]) {
+			s.Permission = "edit"
+			s.Resource = &Resource{Type: "order", Token: "SELECT authz_token FROM orders WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}
+		}, u.pictures, u.orders)
+		spec.Resource = func(*structpb.Struct) string { return "o1" }
+		h, err := Serve(u.rt, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands := u.serve(h)
+		ask := func(subject string) net.Conn {
+			conn, err := net.Dial("tcp", commands.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { conn.Close() })
+			_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+			fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: files\r\nAuthorization: Bearer %s\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: %d\r\n\r\n", u.as("t1", subject), MaxRequestFileBytes)
+			return conn
+		}
+		const request = "--x\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"pictures\":[{\"id\":\"m1\",\"file\":\"a\"}]}\r\n--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n"
+		var unsent []net.Conn
+		for i := range 4 {
+			// The four commands state 16 MiB and send no byte, which was the place of each transfer of the pod.
+			unsent = append(unsent, ask(fmt.Sprintf("bad-%d", i)))
+		}
+		for i := range 4 {
+			u.token = u.as("t1", fmt.Sprintf("bad-%d", i))
+			for name, size := range map[string]int{"10 bytes": 10, "1 MiB": files.SmallBytes, "more": len(large)} {
+				if a := u.answerOn(u.open("p1", "extra", size)); a.status != http.StatusNotFound {
+					t.Errorf("an upload of %s with no permission gave %d %v", name, a.status, a.body)
+				}
+			}
+		}
+		u.token = u.as("t2", "good")
+		if a := u.put("q1", "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
+			t.Errorf("a person of another tenant got %d %v", a.status, a.body)
+		}
+		for _, conn := range unsent {
+			// The JSON part comes, and the first bytes of a file with no end.
+			if _, err := io.WriteString(conn, request+"PNG"); err != nil {
+				t.Fatal(err)
+			}
+			if a := u.answerOn(conn); a.status != http.StatusNotFound {
+				t.Errorf("a command with no permission gave %d %v", a.status, a.body)
+			}
+		}
+		if n := u.count(`SELECT count(*) FROM audit_event WHERE outcome = 'denied'`); n != 4*3+4 {
+			t.Errorf("%d audit rows of the refusals, want one for each of the 16", n)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T13 Persons of one tenant whose uploads are slow leave a place for another person of the tenant and for another tenant", func(t *testing.T) {
+		u := start(t)
+		var held []net.Conn
+		for i := range 3 {
+			u.token = u.as("t1", fmt.Sprintf("slow-%d", i))
+			for range files.DefaultTransfersEach {
+				held = append(held, u.open("p1", "extra", len(large)))
+			}
+		}
+		// Eleven of the twelve hold a place and wait for their first byte; the last place of the tenant stays free.
+		var busy atomic.Int32
+		var wg sync.WaitGroup
+		for _, conn := range held {
+			wg.Go(func() {
+				_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				if response, err := http.ReadResponse(bufio.NewReader(conn), nil); err == nil {
+					if a := read(t, response); a.status != http.StatusServiceUnavailable || a.code() != CodeFileBusy {
+						t.Errorf("a slow upload gave %d %v", a.status, a.body)
+					}
+					busy.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if n := busy.Load(); n != 1 {
+			t.Errorf("%d of 12 slow uploads found no place, want 1", n)
+		}
+		for tenant, row := range map[string]string{"t1": "p1", "t2": "q1"} {
+			u.token = u.as(tenant, "quick")
+			if a := u.put(row, "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
+				t.Errorf("another person of %s got %d %v", tenant, a.status, a.body)
 			}
 		}
 	})

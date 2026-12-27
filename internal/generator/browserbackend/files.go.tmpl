@@ -1,9 +1,11 @@
 package {{.Package}}
 
 import (
+ "bytes"
  "encoding/json"
  "io"
  "mime"
+ "mime/multipart"
  "net/http"
  "regexp"
  "slices"
@@ -20,7 +22,10 @@ import (
 
 // partsBytes is the most bytes of a command with files: 16 MiB of files, 1 MiB of JSON, and 1 KiB for the headers of
 // each of at most 1,001 parts, as the service takes them.
-const partsBytes=16<<20+1<<20+1001<<10
+const partsBytes=16<<20+jsonBytes+1001<<10
+
+// jsonBytes is the most bytes of the JSON part of a command with files.
+const jsonBytes=1<<20
 
 type fileRoute struct{Method,Path string;Parts bool;Types []string;Bytes int64;pattern *regexp.Regexp}
 
@@ -63,10 +68,13 @@ func(f *fileRoute)most()int64{
  return f.Bytes
 }
 
-// sized answers a request whose length the route does not take, before a byte of it is read, and tells whether the
-// request goes on.
+// sized answers a request whose length the route does not take, or that states a part or a coding of a file, before a
+// byte of it is read, and tells whether the request goes on. The API refuses a part and a coding too, and gets neither
+// header, so a request that passed here would store a part as the whole file.
 func(f *fileRoute)sized(w http.ResponseWriter,r *http.Request)bool{
+ coding:=r.Header.Get("Content-Encoding")
  switch{
+ case r.Header.Get("Content-Range")!="",coding!=""&&!strings.EqualFold(coding,"identity"):failure(w,400);return false
  case f.Method==http.MethodGet:if r.ContentLength!=0{failure(w,400);return false}
  case r.ContentLength<0:failure(w,411);return false
  case r.ContentLength>f.most():failure(w,413);return false
@@ -74,17 +82,32 @@ func(f *fileRoute)sized(w http.ResponseWriter,r *http.Request)bool{
  return true
 }
 
-// transfer sends the request to the API and its answer to the browser, piece by piece. The checks of the session, the
-// CSRF value, the length and the wait of the request are done before.
-func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,route *apiRoute,file *fileRoute,headers http.Header,session string){
- release:=b.transfers.Take(session,0)
+// begin gives the body of a transfer. Of a command with files it reads the JSON part first, at most 1 MiB, as the body of
+// each other request is read, before the transfer takes its place: the API decides the permission once it has that part,
+// so a browser that sends nothing takes no place from the others. It answers a request with no such part itself.
+func(f *fileRoute)begin(w http.ResponseWriter,r *http.Request)(io.Reader,bool){
+ if r.ContentLength<=0{return nil,true}
+ if !f.Parts{return r.Body,true}
+ _,parameters,_:=mime.ParseMediaType(r.Header.Get("Content-Type"))
+ // The reader of the parts reads a little more than the part, so read holds each byte that it took.
+ var read bytes.Buffer
+ part,err:=multipart.NewReader(io.TeeReader(r.Body,&read),parameters["boundary"]).NextRawPart()
+ if err!=nil{failure(w,400);return nil,false}
+ n,err:=io.Copy(io.Discard,io.LimitReader(part,jsonBytes+1))
+ if err!=nil{failure(w,400);return nil,false}
+ if n>jsonBytes{failure(w,413);return nil,false}
+ return io.MultiReader(&read,r.Body),true
+}
+
+// transfer sends the request with the body, which begin gave, to the API and its answer to the browser, piece by piece.
+// The checks of the session, the CSRF value, the length and the wait of the request are done before.
+func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,route *apiRoute,file *fileRoute,headers http.Header,session string){
+ release:=b.transfers.Try(session,1)
  if release==nil{w.Header().Set("Retry-After","1");failure(w,503);return}
  defer release()
  size:=max(r.ContentLength,0);limit:=size
  if file.Method==http.MethodGet{limit=file.Bytes}
  files.Extend(w,limit)
- var body io.Reader
- if size>0{body=r.Body}
  // The answer header can come 30 seconds after the last byte of the request (newFileClient).
  answer,err:=route.files.Transfer(r.Context(),httpclient.Transfer{Method:r.Method,Path:r.URL.RequestURI(),Header:headers,Body:body,Size:size,Limit:files.TransferTime(limit)+30*time.Second})
  if err!=nil{failure(w,502);return}

@@ -221,7 +221,7 @@ func TestCommandWithFiles(t *testing.T) {
 			}
 		})
 		send := u.addRoute(3, 2<<20)
-		release := u.rt.transfers.Take("someone", 1)
+		release := u.rt.transfers.Take("t1", "someone", 1)
 		if a := send("", nil, pictureParts(1, 60)...); a.status != http.StatusServiceUnavailable || a.code() != CodeFileBusy || a.header.Get("Retry-After") == "" {
 			t.Errorf("no free place gave %d %v", a.status, a.body)
 		}

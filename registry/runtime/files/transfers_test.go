@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -16,37 +17,54 @@ func TestTransfers(t *testing.T) {
 			t.Fatal(err)
 		}
 		var releases []func()
-		for i := range DefaultTransfers {
-			release := p.Take(string(rune('a'+i/DefaultTransfersEach)), 0)
-			if release == nil {
-				t.Fatalf("the transfer %d got no place", i)
+		// take takes places for the principal until it gets none, and gives how many it got.
+		take := func(tenant, principal string) (n int) {
+			for {
+				release := p.Take(tenant, principal, 0)
+				if release == nil {
+					return n
+				}
+				releases = append(releases, release)
+				n++
 			}
-			releases = append(releases, release)
 		}
-		if p.Take("z", 0) != nil {
-			t.Error("a pod with no free place gave one")
+		// Of the 12 places that one tenant can hold, the last one goes only to a principal with none; of the 16 of the
+		// pod, the last one only to a tenant with none.
+		var got []int
+		for _, who := range []string{"t1 a", "t1 b", "t1 c", "t1 d", "t1 e", "t2 a", "t3 a", "t4 a"} {
+			got = append(got, take(who[:2], who[3:]))
+		}
+		if want := []int{4, 4, 3, 1, 0, 3, 1, 0}; !slices.Equal(got, want) {
+			t.Errorf("the principals got %v places, want %v", got, want)
 		}
 		releases[0]()
 		releases[0]()
-		if p.Take("b", 0) != nil {
-			t.Error("a principal got a fifth place")
+		if n := take("t1", "b"); n != 0 {
+			t.Errorf("a principal got %d places more than its number", n)
 		}
-		z := p.Take("z", 0)
-		if z == nil || p.Take("y", 0) != nil {
-			t.Error("a place that was given back two times counts two times, or not at all")
+		if n := take("t5", "z"); n != 1 {
+			t.Errorf("a place that was given back two times gave %d, want 1", n)
 		}
-		for _, release := range append(releases, z) {
+		for _, release := range releases {
 			release()
 		}
-		if p.taken != 0 || len(p.by) != 0 {
-			t.Errorf("%d places are taken after the last release, by %v", p.taken, p.by)
+		if len(p.by) != 0 {
+			t.Errorf("tenants stay after the last release: %v", p.by)
 		}
-		many := p.Take("a", 9<<20)
-		if many == nil || p.taken != 3 || p.Take("a", 9<<20) != nil {
-			t.Errorf("9 MiB take %d places, want 3 of the 4 of one principal", p.taken)
+		if many := p.Take("t1", "a", 9<<20); many == nil || p.Take("t1", "a", 9<<20) != nil || take("t1", "a") != 1 {
+			t.Error("9 MiB do not take 3 of the 4 places of one principal")
 		}
-		many()
-		if one, err := newTransfers(2, 1, math.MaxInt64); err != nil || one.Take("a", 16<<20) == nil {
+		for all, want := range map[int]int{1: 1, 2: 1, 4: 3, 256: 192} {
+			small, err := newTransfers(all, all, math.MaxInt64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p = small
+			if n := take("t1", "a"); n != want {
+				t.Errorf("one principal got %d places of %d, want %d", n, all, want)
+			}
+		}
+		if one, err := newTransfers(2, 1, math.MaxInt64); err != nil || one.Take("t1", "a", 16<<20) == nil {
 			t.Error("a command of the largest size never gets a place in a deployment with one place for a principal")
 		}
 	})

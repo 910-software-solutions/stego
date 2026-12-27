@@ -109,8 +109,12 @@ piece and stores nothing.
   the first byte. An upload with no length gets 411, and one that is too large
   413.
 - The transfers have 16 places of their own, and one session has at most 4. The
-  next one gets 503 with `Retry-After: 1`. A transfer takes no place of another
-  request.
+  last free place goes only to a session with none. A command with files takes its
+  place after its JSON part, so that a request that sends nothing holds none. A
+  transfer with no place gets 503 with `Retry-After: 1`, and takes nothing from
+  the other requests.
+- A request with `Content-Range` or `Content-Encoding` gets 400, as from the API.
+  `Repr-Digest` goes to the API, which compares the hash with the bytes.
 - A download reaches the browser only as an attachment, never as a page of the
   console. The backend answers 502 for an answer of the API that is not an
   attachment of a declared type.

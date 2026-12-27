@@ -94,13 +94,6 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		refuse(err)
 		return
 	}
-	release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), files.PieceBytes)
-	if release == nil {
-		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
-		rt.writeCodedProblem(w, http.StatusServiceUnavailable, ErrorCodeFileBusy)
-		return
-	}
-	defer release()
 	ran = true
 	at, err := Run(r.Context(), rt, s.Query, b, s.ID(r), func(ctx context.Context, id string, h *Handle[struct{}]) (found, error) {
 		repo, err := Repo(h, s.Entity)
@@ -142,6 +135,16 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	// The place comes after the decision, so a caller with no permission takes none from the others.
+	release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
+	if release == nil {
+		header.Del("Etag")
+		header.Set("Cache-Control", "no-store")
+		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
+		rt.writeCodedProblem(w, http.StatusServiceUnavailable, ErrorCodeFileBusy)
+		return
+	}
+	defer release()
 	ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, at.file.Bytes()))
 	defer cancel()
 	var reader *files.Reader
