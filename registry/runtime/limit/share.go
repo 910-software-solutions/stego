@@ -124,19 +124,43 @@ func (s *Share) may(l *line) bool {
 	return s.free > 0 && (l.held == 0 || l.held < s.per && s.free > 1)
 }
 
+// Try takes places places at one time for one call of the tenant, such as for a request that needs the memory of
+// more than one, or takes none and gives nil: it never waits, and never goes before a call of the tenant that waits. The
+// rules are those of Take: the tenant holds at most its number, and the last free place goes only to a tenant that
+// holds none, so one call can take at most the number of its tenant. The function gives all of them back, one time.
+func (s *Share) Try(tenant string, places int) func() {
+	if s == nil {
+		return func() {}
+	}
+	places = max(places, 1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.tenants[tenant]
+	if l == nil {
+		l = &line{tenant: tenant}
+	}
+	if len(l.calls) > 0 || places > s.free || l.held+places > s.per || l.held > 0 && places == s.free {
+		return nil
+	}
+	s.tenants[tenant] = l
+	s.free -= places
+	l.held += places
+	return sync.OnceFunc(func() { s.give(l, places) })
+}
+
 // giver gives the function that gives back one place of l, one time.
 func (s *Share) giver(l *line) func() {
 	var once sync.Once
-	return func() { once.Do(func() { s.give(l) }) }
+	return func() { once.Do(func() { s.give(l, 1) }) }
 }
 
-// give gives back one place of l, and gives each free place to the waiting tenant that holds the fewest and may take
-// it; of two that hold as many, to the one that got a place longest ago.
-func (s *Share) give(l *line) {
+// give gives back places places of l, and gives each free place to the waiting tenant that holds the fewest and may
+// take it; of two that hold as many, to the one that got a place longest ago.
+func (s *Share) give(l *line, places int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.free++
-	l.held--
+	s.free += places
+	l.held -= places
 	for s.free > 0 {
 		best := -1
 		for i, w := range s.waiting {

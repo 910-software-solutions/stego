@@ -178,6 +178,46 @@ func TestShare(t *testing.T) {
 			t.Errorf("the test served %d calls and ended %d, want some of each", served.Load(), ended.Load())
 		}
 	})
+	t.Run("ST-SUP-RP32-LC03-T07 A call that does not wait takes all of its places or none, under the rules of a call that waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewShare(8, 6)
+			three := s.Try("noisy", 3)
+			if three == nil || s.Try("noisy", 4) != nil || s.free != 5 {
+				t.Fatalf("a call of three places left %d of 8 free", s.free)
+			}
+			if s.Try("quiet", 7) != nil || len(s.tenants) != 1 {
+				t.Fatal("a call over the number of a tenant took places, or left an entry")
+			}
+			four := s.Try("second", 4)
+			if four == nil || s.Try("second", 1) != nil || s.Try("noisy", 1) != nil {
+				t.Fatal("the last free place went to a tenant that holds one")
+			}
+			last := s.Try("quiet", 1)
+			if last == nil || s.free != 0 || s.Try("late", 1) != nil {
+				t.Fatal("a tenant with no place did not get the last one")
+			}
+			// A call that waits goes before one that does not, and gets a place of the many that come back.
+			waited := make(chan func())
+			go func() { waited <- take(t, s, "noisy") }()
+			synctest.Wait()
+			four()
+			four()
+			give := <-waited
+			if s.free != 3 || s.Try("noisy", 3) != nil {
+				t.Fatalf("%d places are free, want 3", s.free)
+			}
+			give()
+			three()
+			last()
+			if s.free != 8 || len(s.tenants) != 0 {
+				t.Fatalf("%d of 8 places are free at the end, with %d entries", s.free, len(s.tenants))
+			}
+			if give := (*Share)(nil).Try("any", 9); give == nil {
+				t.Fatal("no share limits a call")
+			}
+		})
+	})
+
 	t.Run("ST-SUP-RP32-LC03-T06 A number at or over the places is no share, and the smallest number is 1", func(t *testing.T) {
 		for _, per := range []int{1, 2} {
 			if NewShare(1, per) != nil {
