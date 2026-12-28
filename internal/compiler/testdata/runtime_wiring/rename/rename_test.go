@@ -11,6 +11,10 @@ import (
 // TestRename runs two releases on one database: the first, and one that gives the service, an entity and its fields
 // new names with their ids. The second is the next release of start, so its migration job has run on the database.
 func TestRename(t *testing.T) {
+	t.Run("ST-DECL-INV125-T A release with new names and their ids reads and writes the sealed values of the release before", renamedRelease)
+}
+
+func renamedRelease(t *testing.T) {
 	s := start(t)
 	if s.nextRelease.err != nil {
 		t.Fatalf("the migration job of the release with the new names: %v\n%s", s.nextRelease.err, s.nextRelease.output)

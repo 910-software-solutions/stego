@@ -279,7 +279,7 @@ class Workflow(unittest.TestCase):
             settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text(encoding="utf-8"))
             self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml", "job": "compare"})
             self.assertEqual(jobs["compare"]["name"], "compare")
-            # The race run of cmd/stego, which the per-change cmd/stego checks leave out: on main only, with -race over
+            # The race run of cmd/stego, which the cmd/stego check of a batch leaves out: on main only, with -race over
             # ./cmd/stego/..., and on a failure an issue (labels race and nightly, assignee latheasaurus) or a comment
             # on the open one. Only this job can write issues, with the workflow's own token.
             race = jobs["race-stego"]
@@ -291,49 +291,26 @@ class Workflow(unittest.TestCase):
             tests = race_steps["Run the cmd/stego tests with -race"]
             self.assertIn("go test -race -count=1 -mod=readonly", tests["run"])
             self.assertTrue(tests["run"].endswith(" ./cmd/stego/..."))
-            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego-commands")["env"]
+            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego-qualification")["env"]
             self.assertLessEqual(go_test_env.items(), tests["env"].items())
             issue = race_steps["Open or update the race issue"]
             self.assertEqual(issue["if"], "failure()")
             self.assertEqual(issue["env"]["GH_TOKEN"], "${{ github.token }}")
             for part in ["--label race --label nightly", "gh issue comment", "--assignee latheasaurus"]:
                 self.assertIn(part, issue["run"])
-            stego_checks = [c for c in settings["checks"] if str(c["id"]).startswith("go-test-stego")]
-            self.assertCountEqual(
-                [check["id"] for check in stego_checks],
-                ["go-test-stego-" + suffix for suffix in
-                 ("build", "artifacts", "scaffold", "qualification", "commands")],
-            )
-            for check in stego_checks:
-                self.assertNotIn("-race", check["run"], check["id"])
-                required = {"postgres"}
-                if check["id"] in {"go-test-stego-commands", "go-test-stego-artifacts", "go-test-stego-scaffold"}:
-                    required.add("docker")
-                self.assertLessEqual(required, set(check["needs"]), check["id"])
-            # The compiler, generator and rest checks run without -race per change and with -race in the nightly's
-            # full run: each puts STEGO_TEST_RACE in its go test, and only the nightly's check job sets it. The runtime,
-            # assure and examples checks keep -race per change.
+            # The nightly runs the checks of a batch and no other, with the same commands: it sets nothing that
+            # changes one. The cmd/stego check runs without -race; the assure and examples checks keep it.
             run_env = next(s for s in jobs["check"]["steps"] if s.get("name") == "Run the setup and the check")["env"]
-            self.assertEqual(run_env["STEGO_TEST_RACE"], "-race")
-            raced = {"go-test-service-generators", "go-test-compiler", "go-test-generators",
-                     "go-test-core"}
-            for check in settings["checks"]:
-                if check["id"] in raced:
-                    self.assertNotIn("go test -race", check["run"], check["id"])
-                    count = 2 if check["id"] == "go-test-service-generators" else 1
-                    self.assertEqual(check["run"].count("go test ${STEGO_TEST_RACE:-} -count=1"), count, check["id"])
-                else:
-                    self.assertNotIn("STEGO_TEST_RACE", check["run"], check["id"])
-            for check_id in ["go-test-runtime-command", "go-test-runtime-authz", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
-                self.assertRegex("\n".join(c["run"] for c in settings["checks"] if c["id"] == check_id),
-                                 r"go test (-C \S+ )?-race ", check_id)
-            command = next(c["run"] for c in settings["checks"] if c["id"] == "go-test-runtime-command")
-            parts = [line for line in command.splitlines() if "go test " in line]
-            self.assertEqual(len(parts), 2)
-            for part, flag in zip(parts, ("-skip", "-run")):
-                self.assertIn("go test -C registry/runtime -race -count=1 ", part)
-                self.assertIn(f"{flag} '^TestAttempts$' $packages", part)
-            # The compiler's reproducibility proof and the vulnerability scan run in the nightly, not per change.
+            self.assertEqual(sorted(run_env), ["CHECK", "DATABASE_URL"])
+            self.assertCountEqual([str(c["id"]) for c in settings["checks"]],
+                                  ["work-item-ids", "build", "vet", "gofmt", "runtime-h1", "modules", "lathe-check",
+                                   "workflow-triggers", "python-tests", "go-test-stego-qualification", "go-test-core",
+                                   "go-test-assure-local", "go-test-assure", "examples"])
+            by_id = {str(c["id"]): c["run"] for c in settings["checks"]}
+            self.assertNotIn("-race", by_id["go-test-stego-qualification"])
+            for check_id in ["go-test-assure", "examples"]:
+                self.assertRegex(by_id[check_id], r"go test (-C \S+ )?-race ", check_id)
+            # The compiler's reproducibility proof and the vulnerability scan run in the nightly, not in a batch.
             ids = {str(c["id"]) for c in settings["checks"]}
             self.assertFalse(ids & {"compiler-builds", "vulnerabilities"})
             builds = "\n".join(str(s.get("run", "")) for s in jobs["compiler-builds"]["steps"])
@@ -616,48 +593,6 @@ class BatchTest(unittest.TestCase):
 TOP_LEVEL = re.compile(r"^func ((?:Test|Fuzz|Example)[A-Za-z0-9_]*)\(", re.MULTILINE)
 
 
-def go_test_selection(run):
-    """The packages, the -run pattern and the -skip pattern of a go test command line of sdlc.yaml."""
-    command = shlex.split(run.split("go test", 1)[1])
-    patterns = {flag: command[i + 1] for i, flag in enumerate(command) if flag in ("-run", "-skip")}
-    packages = [word for word in command if word.startswith("./")]
-    return packages, patterns.get("-run"), patterns.get("-skip")
-
-
-def split_checks():
-    """The go test checks of sdlc.yaml that split a package by test names: for each package, its checks as (id, -run
-    pattern, -skip pattern)."""
-    checks = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
-    split = {}
-    for check in checks:
-        if not str(check["id"]).startswith("go-test-") or "go test -C" in check["run"]:
-            continue
-        for line in check["run"].splitlines():
-            if "go test " not in line:
-                continue
-            packages, run, skip = go_test_selection(line)
-            if len(packages) == 1 and (run or skip):
-                split.setdefault(packages[0], []).append((check["id"], run, skip))
-    assure = [c for c in checks if str(c["id"]).startswith("go-test-assure")]
-    for check in assure:
-        first = check["run"].splitlines()[0]
-        _, run, skip = go_test_selection(first.replace("-C internal/assure", ""))
-        split.setdefault("./internal/assure", []).append((check["id"], run, skip))
-    return split
-
-
-def top_level_tests(package):
-    """The names of the top-level tests, fuzz targets and examples of the package (with its subpackages for
-    internal/assure, whose checks run ./...), outside testdata."""
-    names = set()
-    for path in (ROOT / package).rglob("*_test.go") if package == "./internal/assure" else \
-            (ROOT / package).glob("*_test.go"):
-        if "testdata" in path.parts:
-            continue
-        names.update(TOP_LEVEL.findall(path.read_text(encoding="utf-8")))
-    return names
-
-
 def module_packages(module):
     """The import paths of the folders of the Go module in the folder that hold a .go file, outside testdata, hidden
     folders, node_modules and nested modules: the packages that go list ./... gives, and those it leaves out by build
@@ -675,40 +610,90 @@ def module_packages(module):
     return packages
 
 
-def proof_run_rest_skips(workflow):
-    """The -skip pattern of the proof run part that runs every other top-level test of each package that the proof run
-    splits by test names, by package, with the pattern variables of the tests job put in."""
-    tests = yaml.safe_load(workflow)["jobs"]["tests"]
-    env = tests["env"]
-    script = "\n".join(step.get("run", "") for step in tests["steps"])
-    expand = lambda pattern: re.sub(r"\$([A-Z_]+)", lambda m: env[m.group(1)], pattern)
-    skips = {}
-    for part, package in (("stego", "./cmd/stego"), ("compiler", "./internal/compiler")):
-        found = re.findall(r"^\s*" + part + r'\) select=\(-skip "([^"]+)"\) ;;$', script, re.MULTILINE)
-        skips[package] = [expand(pattern) for pattern in found]
-    found = re.findall(r'^\s*if \[ "\$module" = internal/assure \]; then select=\(-skip "([^"]+)"\); fi$', script, re.MULTILINE)
-    skips["./internal/assure"] = [expand(pattern) for pattern in found]
-    return skips
-
-
 GO_MODULES = [".", "internal/assure", "cmd/assure", "registry/runtime"]
 
 FAKE_GO = """#!/bin/sh
-# go list [-C <module>] -mod=readonly ./...: the packages of the module, one per line, from $FAKE_GO_PACKAGES.
+# go list [-C <module>] -mod=readonly ./...|<./folder>...: the packages of the module, one per line, from
+# $FAKE_GO_PACKAGES. go test writes its arguments, one per line and a line --- at the end, to $FAKE_GO_CALLS.
+if [ "$1" = test ] && [ -n "${FAKE_GO_CALLS:-}" ]; then
+  { shift; printf '%s\\n' "$@" ---; } >> "$FAKE_GO_CALLS"
+  exit 0
+fi
 module=.
 [ "$1" = list ] || { echo "fake go: only go list" >&2; exit 2; }
 shift
+named=
 while [ $# -gt 0 ]; do
   case "$1" in
     -C) module=$2; shift ;;
     -mod=readonly) ;;
-    ./...) ;;
+    ./...) named="$named ..." ;;
+    ./*) named="$named ${1#.}" ;;
     *) echo "fake go: unknown argument $1" >&2; exit 2 ;;
   esac
   shift
 done
-cat "$FAKE_GO_PACKAGES/m_$(printf '%s' "$module" | tr /. __)"
+packages="$FAKE_GO_PACKAGES/m_$(printf '%s' "$module" | tr /. __)"
+for name in $named; do
+  if [ "$name" = ... ]; then cat "$packages"; else grep -x -F "github.com/910-software-solutions/stego$name" "$packages" || exit 1; fi
+done
 """
+
+
+def fake_go(folder):
+    """Puts a go of FAKE_GO and its package lists in the folder, and gives the environment that runs it."""
+    listing = Path(folder) / "packages"
+    listing.mkdir()
+    for module in GO_MODULES:
+        (listing / ("m_" + module.replace("/", "_").replace(".", "_"))).write_text("".join(p + "\n" for p in module_packages(module)))
+    tool = Path(folder) / "bin"
+    tool.mkdir()
+    (tool / "go").write_text(FAKE_GO)
+    (tool / "go").chmod(0o755)
+    return {"PATH": f"{tool}:/usr/bin:/bin", "HOME": str(folder), "FAKE_GO_PACKAGES": str(listing)}
+
+
+def named_packages(module, words):
+    """The import paths of the packages that the words of a go test command name."""
+    paths = []
+    for word in words:
+        if word == "./...":
+            paths.extend(module_packages(module))
+        elif word.startswith("./"):
+            paths.append(next(p for p in module_packages(module)
+                              if package_folder(module, p) == (ROOT / module / word).resolve()))
+        elif word.startswith("github.com/"):
+            paths.append(word)
+    return paths
+
+
+def proof_run_runs():
+    """Each go test that a part of proof-run.yml's tests job runs: (part, module, import paths, -run pattern, -skip
+    pattern, whether it has -race). The step that runs the Go suites runs as it is, once for each part of the matrix
+    that it does not leave out, with the environment of the job and the go of fake_go."""
+    job = yaml.safe_load((ROOT / ".github/workflows/proof-run.yml").read_text())["jobs"]["tests"]
+    step = next(s for s in job["steps"] if s.get("name") == "Run the Go suites of the part")
+    assert step["if"] == "matrix.part != 'compiler-builds'", step["if"]
+    runs = []
+    for part in job["strategy"]["matrix"]["part"]:
+        if part == "compiler-builds":
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            calls = Path(folder) / "calls"
+            env = {**{k: str(v) for k, v in job["env"].items()}, **fake_go(folder), "PART": part, "RUNNER_TEMP": folder,
+                   "FAKE_GO_CALLS": str(calls)}
+            done = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, timeout=30, env=env)
+            assert done.returncode == 0, (part, done.stdout, done.stderr)
+            for call in calls.read_text().split("---\n")[:-1]:
+                words = call.splitlines()
+                if "-list" in words:
+                    continue
+                flags = {flag: words[i + 1] for i, flag in enumerate(words) if flag in ("-C", "-run", "-skip")}
+                module = flags.get("-C", ".")
+                paths = named_packages(module, words)
+                assert module in GO_MODULES and paths, (part, words)
+                runs.append((part, module, paths, flags.get("-run"), flags.get("-skip"), "-race" in words))
+    return runs
 
 
 def package_folder(module, path):
@@ -732,14 +717,7 @@ def go_test_runs():
     checks = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
     runs = []
     with tempfile.TemporaryDirectory() as folder:
-        listing = Path(folder) / "packages"
-        listing.mkdir()
-        for module in GO_MODULES:
-            (listing / ("m_" + module.replace("/", "_").replace(".", "_"))).write_text("".join(p + "\n" for p in module_packages(module)))
-        tool = Path(folder) / "bin"
-        tool.mkdir()
-        (tool / "go").write_text(FAKE_GO)
-        (tool / "go").chmod(0o755)
+        env = fake_go(folder)
         for check in checks:
             if check["id"] == "examples" or "go test" not in check["run"]:
                 continue
@@ -751,179 +729,164 @@ def go_test_runs():
                     continue
                 packages = subprocess.run(["bash", "-euo", "pipefail", "-c", "\n".join(before) +
                                            '\nprintf "%s\\n" "${packages:-}"'], capture_output=True, text=True,
-                                          timeout=30, env={"PATH": f"{tool}:/usr/bin:/bin", "HOME": folder,
-                                                           "FAKE_GO_PACKAGES": str(listing)})
+                                          timeout=30, env=env)
                 assert packages.returncode == 0, (check["id"], packages.stderr)
                 tail = line.split("go test", 1)[1].split(')"', 1)[0]
-                tail = tail.replace("${STEGO_TEST_RACE:-}", "").replace("$packages", packages.stdout.strip())
+                tail = tail.replace("$packages", packages.stdout.strip())
                 words = shlex.split(tail)
                 flags = {flag: words[i + 1] for i, flag in enumerate(words) if flag in ("-C", "-run", "-skip")}
                 module = flags.get("-C", ".")
                 assert module in GO_MODULES, (check["id"], module)
-                named = [w for w in words if w.startswith("./") or w.startswith("github.com/")]
-                assert named, (check["id"], line)
-                paths = []
-                for word in named:
-                    if word == "./...":
-                        paths.extend(module_packages(module))
-                    elif word.startswith("./"):
-                        paths.append(next(p for p in module_packages(module)
-                                          if package_folder(module, p) == (ROOT / module / word).resolve()))
-                    else:
-                        paths.append(word)
+                paths = named_packages(module, words)
+                assert paths, (check["id"], line)
                 runs.append((str(check["id"]), module, paths, flags.get("-run"), flags.get("-skip")))
     return runs
 
 
 def checks_running(runs, module, path, name):
-    """The ids of the checks whose go test runs the top-level test of the package of the module, in the order of runs."""
-    return [check_id for check_id, run_module, paths, run, skip in runs
+    """The ids of the checks, or the parts, whose go test runs the top-level test of the package of the module, in the
+    order of runs."""
+    return [check_id for check_id, run_module, paths, run, skip, *_ in runs
             if run_module == module and path in paths and (run is None or re.search(run, name))
             and not (skip and re.search(skip, name))]
 
 
-class SplitChecks(unittest.TestCase):
-    def test_the_proof_runs_rest_parts_run_no_more_than_the_rest_checks(self):
+# The one test that no part of proof-run.yml proves: it skips on every server but a dedicated one, which checks.yml gives.
+LIFECYCLE = ("registry/runtime", "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient",
+             "TestDatabaseProvisioningLifecycle")
+
+
+class AfterTheMerge(unittest.TestCase):
+    """The long suites run in no batch. These tests keep each test in a run on main that a release waits for."""
+
+    def test_the_proof_runs_rest_parts_skip_what_the_other_parts_run(self):
         with self.subTest("ST-ASR-UC01-R01-T05 the proof run part that runs every other top-level test of a split"
-                          " package runs no test that sdlc.yaml's check that runs every other test of it skips"):
-            skips = proof_run_rest_skips((ROOT / ".github/workflows/proof-run.yml").read_text())
-            split = split_checks()
-            self.assertEqual(sorted(skips), sorted(split))
+                          " package skips exactly the patterns that the other parts of the package run"):
+            split = {}
+            for part, module, paths, run, skip, _ in proof_run_runs():
+                if run or skip:
+                    split.setdefault((module, *paths), []).append((part, run, skip))
+            stego = "github.com/910-software-solutions/stego/"
+            self.assertCountEqual(split, [(".", stego + "cmd/stego"), (".", stego + "internal/compiler"),
+                                          ("internal/assure", *module_packages("internal/assure"))])
             for package, parts in split.items():
-                self.assertEqual(len(skips[package]), 1, f"{package}: the -skip of its rest part {skips[package]}")
-                part_skip = skips[package][0]
-                (check_id, _, check_skip), = [part for part in parts if not part[1]]
-                names = top_level_tests(package)
-                self.assertGreater(len(names), 10, package)
-                more = sorted(name for name in names if re.search(check_skip, name) and not re.search(part_skip, name))
-                self.assertEqual(more, [], f"{package}: the proof run part that runs every other test also runs"
-                                           f" tests that {check_id} skips")
-
-    def test_each_top_level_test_runs_in_exactly_one_go_test_check(self):
-        with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a package by test names run each of its"
-                          " top-level tests in exactly one check"):
-            split = split_checks()
-            self.assertEqual(sorted(split), ["./cmd/stego", "./internal/assure", "./internal/compiler"])
-            for package, parts in split.items():
-                names = top_level_tests(package)
-                self.assertGreater(len(names), 10, package)
-                runs = [run for _, run, _ in parts if run]
-                rest = [(check_id, skip) for check_id, run, skip in parts if not run]
+                rest = [(part, skip) for part, run, skip in parts if skip]
                 self.assertEqual(len(rest), 1, package)
-                # The check that runs the rest skips exactly the patterns of the other checks.
-                self.assertEqual(rest[0][1], "|".join(runs), package)
-                for name in sorted(names):
-                    selected = [check_id for check_id, run, skip in parts
-                                if (run is None or re.search(run, name)) and not (skip and re.search(skip, name))]
-                    self.assertEqual(len(selected), 1, f"{package} {name}: {selected}")
+                self.assertEqual(rest[0][1], "|".join(run for _, run, _ in parts if run), package)
 
-    def test_each_package_runs_in_exactly_one_go_test_check(self):
-        with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a module by package run each package"
-                          " in exactly one check"):
-            # Database access and outbox claims now depend on their package checks.
-            # Refuse a missing test, a new filter or the loss of PostgreSQL or race instrumentation.
-            settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
-            by_id = {c["id"]: c for c in settings}
-            checks = {name: c["run"] for name, c in by_id.items()}
-            for check_id, package, required in [
-                ("go-test-compiler", "./internal/compiler",
-                 ["TestDatabaseAccessDeclaration", "TestDatabaseAccessStartup", "TestGeneratedDatabaseAccess"]),
-                ("go-test-service-generators", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
-            ]:
-                check = by_id[check_id]
-                self.assertIn("postgres", check["needs"])
-                self.assertEqual(check["env"]["STEGO_REQUIRE_POSTGRES"], "1")
-                self.assertIn('STEGO_TEST_POSTGRES_DSN="$DATABASE_URL"', check["run"])
-                self.assertIn("go test ${STEGO_TEST_RACE:-} ", check["run"])
-                commands = [line for line in check["run"].splitlines()
-                            if "go test " in line and (package in line or "$packages" in line)]
-                self.assertEqual(len(commands), 1, check_id)
-                _, run, skip = go_test_selection(commands[0])
-                for name in required:
-                    self.assertIn(name, top_level_tests(package))
-                    self.assertTrue(run is None or re.search(run, name), name)
-                    self.assertFalse(skip and re.search(skip, name), name)
-            # Only these three generator packages run outside the VM.
-            host = ["./internal/generator/" + name for name in ("browserbackend", "keycloakprovider", "kubernetesclient")]
-            self.assertCountEqual(go_test_selection(checks["go-test-generators"])[0], host)
-            for check_id in ["go-test-service-generators", "go-test-core"]:
-                excluded = ["./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks[check_id])]
-                self.assertCountEqual(excluded, host + ["./cmd/stego", "./internal/compiler"])
-                self.assertCountEqual(by_id[check_id]["needs"], ["postgres", "docker"])
-            for name in ("go-test-runtime-command", "go-test-runtime-authz", "go-test-runtime"):
-                self.assertCountEqual(by_id[name]["needs"], ["postgres", "docker"])
-                self.assertIn('STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 ', checks[name])
-                self.assertIn('test -n "$packages"', checks[name])
-            self.assertIn("scripts/sdlc-batch.py generator-tests go test ", checks["go-test-service-generators"])
-            # The rest of the root module and the runtime module: each split-off check takes the packages that its
-            # pattern matches, the rest check every other package, from the same go list. The rest check leaves out
-            # exactly the split-off checks' patterns, and no package matches two of them.
-            quoted = r"(\"[^\"]+\"|'[^']+')"
-            for rest, firsts, module in [("go-test-core", ["go-test-service-generators"], "."),
-                                         ("go-test-runtime", ["go-test-runtime-command", "go-test-runtime-authz"], "registry/runtime")]:
-                b = checks[rest]
-                listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
-                taken = []
-                for first in firsts:
-                    a = checks[first]
-                    self.assertEqual(a.split("grep -E", 1)[0].split("packages=")[1], listing, first)
-                    taken.append(re.search(r"grep -E " + quoted + r"\)", a).group(1))
-                self.assertEqual(sorted(re.findall(r"grep -v -E " + quoted, b)), sorted(taken), rest)
-                self.assertIn("test -n \"$packages\"", b)
-                patterns = [re.compile(t[1:-1].replace("$prefix", "github.com/910-software-solutions/stego")) for t in taken]
-                for package in module_packages(module):
-                    self.assertLessEqual(sum(1 for pattern in patterns if pattern.search(package)), 1, package)
+    def test_a_push_to_main_runs_the_long_suites_and_a_release_waits_for_them(self):
+        with self.subTest("ST-ASR-UC02-R13-T03 each push to main runs the proof run and the checks, and a release"
+                          " needs both to pass"):
+            flows = {name: yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8"))
+                     for name in ("proof-run", "checks", "release")}
+            for name, flow in flows.items():
+                self.assertEqual(flow[True]["push"], {"branches": ["main"]}, name)
+            # No fault of a test is left out of the result: no job of the two may fail and leave the run green.
+            for name in ("proof-run", "checks"):
+                for job_id, job in flows[name]["jobs"].items():
+                    self.assertNotIn("continue-on-error", job, (name, job_id))
+            self.assertEqual(flows["proof-run"]["jobs"]["suites"]["needs"], "tests")
+            for job in flows["checks"]["jobs"].values():
+                self.assertNotIn("if", job)
+                for step in job["steps"]:
+                    self.assertNotIn("continue-on-error", step)
+            evidence = flows["release"]["jobs"]["evidence"]
+            wait = next(s["run"] for s in evidence["steps"] if s.get("id") == "runs")
+            for run in ("proof-run", "checks", "compiler-artifact"):
+                self.assertIn(f"pick .github/workflows/{run}.yml", wait)
+            self.assertIn('if [ "$checks_conclusion" != success ]; then', wait)
+            self.assertIn('if [ "$artifact_conclusion" != success ]; then', wait)
+            self.assertIn("""[.jobs[] | select(.name == "suites")] | length == 1 and .[0].conclusion == "success\"""", wait)
+            self.assertEqual(flows["release"]["jobs"]["plan"]["needs"], "evidence")
+            self.assertEqual(flows["release"]["jobs"]["publish"]["needs"], ["evidence", "plan"])
+        with self.subTest("ST-ASR-UC02-R13-T03 the provisioning lifecycle and the examples run in the checks of a push"
+                          " to main"):
+            jobs = flows["checks"]["jobs"]
+            step = next(s for s in jobs["postgres-provisioning"]["steps"]
+                        if s.get("name") == "Check generated SQL provisioning on a dedicated server")
+            self.assertEqual(step["env"]["STEGO_REQUIRE_PROVISIONING_POSTGRES"], "1")
+            self.assertEqual(step["env"]["STEGO_REQUIRE_POSTGRES"], "1")
+            self.assertIn(LIFECYCLE[2], package_tests(package_folder(*LIFECYCLE[:2])))
+            with tempfile.TemporaryDirectory() as folder:
+                go = Path(folder) / "go"
+                for line, code, expected in [("        --- PASS: TestDatabaseProvisioningLifecycle (5.91s)", 0, 0),
+                                             ("        --- SKIP: TestDatabaseProvisioningLifecycle (0.00s)", 0, 1),
+                                             ("ok", 0, 1),
+                                             ("        --- PASS: TestDatabaseProvisioningLifecycle (5.91s)", 1, 1)]:
+                    go.write_text(f"#!/bin/sh\necho '{line}'\nexit {code}\n")
+                    go.chmod(0o755)
+                    result = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, timeout=30,
+                                            env={"PATH": f"{folder}:/usr/bin:/bin", "RUNNER_TEMP": folder})
+                    self.assertEqual(result.returncode, expected, (line, code, result.stdout, result.stderr))
+            projects = sorted(p.parent.name for p in (ROOT / "examples").glob("*/service.yaml"))
+            self.assertEqual(sorted(jobs["examples"]["strategy"]["matrix"]["project"]), projects)
+            tests = "\n".join(str(s.get("run", "")) for s in jobs["examples"]["steps"])
+            self.assertIn("go test -race -count=1 -mod=readonly -timeout=3m ./...", tests)
 
-    def test_each_test_of_each_go_module_runs_in_exactly_one_check(self):
-        runs = go_test_runs()
-        with self.subTest("ST-ASR-UC02-R13-T04 every go test check of sdlc.yaml, split or not, together runs each"
-                          " top-level test of each Go module of the repository in exactly one check"):
-            # A count alone misses a check that runs twice in place of another one.
-            root = ("stego-build", "stego-artifacts", "stego-scaffold", "stego-qualification", "stego-commands",
-                    "service-generators", "service-generators", "compiler", "generators", "core")
-            expected = [("go-test-" + name, ".") for name in root]
-            expected.extend([
-                ("go-test-assure-local", "internal/assure"),
-                ("go-test-assure", "internal/assure"),
-                ("go-test-assure", "cmd/assure"),
-                ("postgres-provisioning", "registry/runtime"),
-                ("go-test-runtime-command", "registry/runtime"),
-                ("go-test-runtime-command", "registry/runtime"),
-                ("go-test-runtime-authz", "registry/runtime"),
-                ("go-test-runtime", "registry/runtime"),
-            ])
-            self.assertCountEqual([(check, module) for check, module, *_ in runs], expected)
-            counted = 0
+    def test_each_test_of_each_go_module_runs_in_exactly_one_part_after_the_merge(self):
+        runs = proof_run_runs()
+        batch_runs = go_test_runs()
+        with self.subTest("ST-ASR-UC02-R13-T04 the parts of the proof run together run each top-level test of each Go"
+                          " module of the repository in exactly one part, and no two checks of a batch run one"):
+            counted, before = 0, 0
             for module in GO_MODULES:
                 for path in module_packages(module):
                     for name in sorted(package_tests(package_folder(module, path))):
-                        self.assertEqual(len(checks_running(runs, module, path, name)), 1,
-                                         f"{path} {name}: run by {checks_running(runs, module, path, name)}")
+                        parts = checks_running(runs, module, path, name)
+                        self.assertEqual(len(parts), 1, f"{path} {name}: run by {parts}")
+                        checks = checks_running(batch_runs, module, path, name)
+                        self.assertLessEqual(len(checks), 1, f"{path} {name}: run by {checks}")
                         counted += 1
+                        before += len(checks)
             self.assertGreater(counted, 500)
-        with self.subTest("ST-ASR-UC02-R13-T04 a test that two checks run, or that no check runs, is found"):
+            self.assertGreater(before, 100)
+            self.assertLess(before, counted)
+            self.assertEqual(checks_running(runs, *LIFECYCLE), ["runtime"])
+        with self.subTest("ST-ASR-UC02-R13-T04 the parts run every package with -race but cmd/stego and internal/assure,"
+                          " and with the servers and tools that a test must not skip for"):
+            slow = {"github.com/910-software-solutions/stego/cmd/stego", *module_packages("internal/assure")}
+            for part, _, paths, _, _, race in runs:
+                self.assertEqual(race, not slow & set(paths), part)
+            job = yaml.safe_load((ROOT / ".github/workflows/proof-run.yml").read_text())["jobs"]["tests"]
+            step = next(s for s in job["steps"] if s.get("name") == "Run the Go suites of the part")
+            env = {**job["env"], **step["env"]}
+            for name in ("STEGO_REQUIRE_POSTGRES", "STEGO_REQUIRE_NODE", "STEGO_REQUIRE_LATHE", "STEGO_REQUIRE_PINNED_GO"):
+                self.assertEqual(env[name], "1", name)
+            self.assertIn("STEGO_TEST_POSTGRES_DSN", env)
+            self.assertIn("postgres", job["services"])
+            for package, names in [("compiler", ["TestDatabaseAccessDeclaration", "TestDatabaseAccessStartup",
+                                                 "TestGeneratedDatabaseAccess"]),
+                                   ("generator/outbox", ["TestGeneratedRuntimeOutbox"])]:
+                path = "github.com/910-software-solutions/stego/internal/" + package
+                self.assertLessEqual(set(names), package_tests(package_folder(".", path)))
+        with self.subTest("ST-ASR-UC02-R13-T04 a test that two parts run, or that no part runs, is found"):
             compiler = "github.com/910-software-solutions/stego/internal/compiler"
             name = "TestDatabaseAccessStartup"
-            self.assertEqual(checks_running(runs, ".", compiler, name), ["go-test-compiler"])
-            doubled = runs + [("database-access", ".", [compiler], "^Test(DatabaseAccessStartup)$", None)]
-            self.assertEqual(checks_running(doubled, ".", compiler, name), ["go-test-compiler", "database-access"])
-            # A -run pattern that names no test of the package selects nothing, so the check proves nothing.
-            outbox = "github.com/910-software-solutions/stego/internal/generator/outbox"
-            self.assertNotIn("TestGeneratedOutbox", package_tests(package_folder(".", outbox)))
-            dead = [("outbox-claims", ".", [outbox], "^TestGeneratedOutbox$", None)]
-            self.assertEqual([n for n in package_tests(package_folder(".", outbox)) if checks_running(dead, ".", outbox, n)],
-                             [])
-            missing = [run for run in runs if run[0] != "go-test-compiler"]
+            self.assertEqual(checks_running(runs, ".", compiler, name), ["compiler"])
+            doubled = runs + [("database-access", ".", [compiler], "^Test(DatabaseAccessStartup)$", None, True)]
+            self.assertEqual(checks_running(doubled, ".", compiler, name), ["compiler", "database-access"])
+            missing = [run for run in runs if run[0] != "compiler"]
             self.assertEqual(checks_running(missing, ".", compiler, name), [])
 
-    def test_each_go_test_pattern_of_a_check_selects_a_test(self):
-        with self.subTest("ST-ASR-UC02-R13-T04 each -run pattern of a go test check selects at least one top-level"
-                          " test of its packages, so no check passes while it runs nothing"):
-            for check_id, module, paths, run, _ in go_test_runs():
+    def test_each_go_test_pattern_selects_a_test(self):
+        with self.subTest("ST-ASR-UC02-R13-T04 each -run pattern of a part of the proof run and of a check of a batch"
+                          " selects at least one top-level test of its packages, so none passes while it runs nothing"):
+            for run_id, module, paths, run, *_ in proof_run_runs() + go_test_runs():
                 if run is None:
                     continue
                 names = {n for path in paths for n in package_tests(package_folder(module, path))}
-                self.assertTrue(any(re.search(run, n) for n in names), f"{check_id}: -run {run} selects no test")
+                self.assertTrue(any(re.search(run, n) for n in names), f"{run_id}: -run {run} selects no test")
+
+    def test_one_quick_check_of_a_batch_needs_docker(self):
+        with self.subTest("ST-ASR-UC02-R13-T02 only go-test-core needs docker, which the hub wants of a run with a CPU"
+                          " limit, so no long docker check comes back into a batch unseen"):
+            settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text())
+            queue = yaml.safe_load((ROOT / ".github/queue.yml").read_text())
+            limited = "hub_max_host_vcpus" in queue["work_items"]
+            needs = [c["id"] for c in settings["checks"] if "docker" in c.get("needs", [])]
+            self.assertEqual(needs, ["go-test-core"] if limited else [])
+            # Conveyor refuses a guest image that no check needs, and a docker check with none.
+            self.assertEqual("guest_image" in settings["batch"], limited)
 
 
 if __name__ == "__main__":
