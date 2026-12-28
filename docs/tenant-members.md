@@ -325,6 +325,9 @@ no session.
   browser backend answers 403.
 - The provider needs PKCE with S256 and a revocation address in its discovery
   document. `client_id` is the `audience` when `accept_id_token` is true.
+- **To sign in with the added sign-in,** go to
+  `/auth/login?provider=<name>&return_to=/`. With no `provider`, the login goes to
+  the provider of `STEGO_BROWSER_ISSUER`, as before.
 - A provider that is away gives 503, and stops nobody else. The browser service
   writes the line `browser.sign_in_provider.away`.
 - The sign-in goes to the API of `api_prefix`. When another API has the accounts,

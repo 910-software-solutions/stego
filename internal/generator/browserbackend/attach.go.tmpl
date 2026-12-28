@@ -33,7 +33,7 @@ const attachPrefix="/auth/callback/"
 
 // signInProvider is a provider whose sign-in a person can add to their account. The backend reads its document at the
 // first use, so a provider that is away stops neither the start nor the other providers.
-type signInProvider struct{entry authn.ProviderEntry;scope string;opening chan struct{};opened atomic.Pointer[oauthProvider];told time.Time}
+type signInProvider struct{entry authn.ProviderEntry;scope string;opening chan struct{};opened atomic.Pointer[oauthProvider];told time.Time;away providerAway}
 func signInProviders(file string,origin *url.URL)([]*signInProvider,error){
  if file==""{return nil,nil}
  refuse:=func(text string)error{return settingFaultOf(providersSetting,providersSetting+" "+text,providersRemedy)}
@@ -55,10 +55,10 @@ func(p *signInProvider)open(ctx context.Context,origin *url.URL)(*oauthProvider,
  if found:=p.opened.Load();found!=nil{return found,nil}
  select{case p.opening<-struct{}{}:defer func(){<-p.opening}();default:return nil,errBusy}
  if found:=p.opened.Load();found!=nil{return found,nil}
- found,err:=discover(ctx,options{Issuer:p.entry.Issuer,IssuerCA:p.entry.CAFile,ClientID:p.entry.Browser.ClientID,SecretFile:p.entry.Browser.ClientSecretFile})
+ found,err:=discover(ctx,options{Issuer:p.entry.Issuer,IssuerCA:p.entry.CAFile,ClientID:p.entry.Browser.ClientID,SecretFile:p.entry.Browser.ClientSecretFile,RolesClaim:p.entry.RoleClaim,IDToken:p.entry.AcceptIDToken})
  if err==nil{if target,_:=httpsURL(found.metadata.Authorization);cookieHost(target)==cookieHost(origin){found.close();err=errors.New("browser authorization requires a separate HTTPS cookie host")}}
  if err!=nil{
-  if now:=time.Now();now.Sub(p.told)>time.Minute{p.told=now;slog.WarnContext(ctx,"browser: a sign-in provider cannot be used, so nobody can add a sign-in of it","event","browser.sign_in_provider.away","provider",p.entry.Name,"error",err.Error())}
+  if now:=time.Now();now.Sub(p.told)>time.Minute{p.told=now;slog.WarnContext(ctx,"browser: a sign-in provider of the list cannot be used, so nobody can sign in there","event","browser.sign_in_provider.away","provider",p.entry.Name,"error",err.Error())}
   return nil,errBusy
  }
  p.opened.Store(found);return found,nil
@@ -66,6 +66,17 @@ func(p *signInProvider)open(ctx context.Context,origin *url.URL)(*oauthProvider,
 // close ends the use of the provider. It keeps the turn to open it, so that no request opens it again.
 func(p *signInProvider)close(){p.opening<-struct{}{};if found:=p.opened.Load();found!=nil{found.close()}}
 func(b *Backend)signInProvider(name string)*signInProvider{for _,p:=range b.providers{if p.entry.Name==name{return p}};return nil}
+// issuerProvider gives the provider of a session by its issuer. A name can go to another provider; an issuer cannot.
+func(b *Backend)issuerProvider(issuer string)*signInProvider{for _,p:=range b.providers{if p.entry.Issuer==issuer{return p}};return nil}
+// rolesOf gives the claim of the roles at a provider. A provider of the list with none gives nobody a role.
+func(b *Backend)rolesOf(p *oauthProvider)string{if p==b.provider{return b.config.RolesClaim};return p.options.RolesClaim}
+// revokeSession gives the token of a session back to its provider.
+func(b *Backend)revokeSession(ctx context.Context,value session)error{
+ if value.Issuer==""{return b.provider.revoke(ctx,value)}
+ // With the provider out of the list there is nobody to ask, and its token opens nothing here any more.
+ further:=b.issuerProvider(value.Issuer);if further==nil{return nil}
+ provider,err:=further.open(ctx,b.origin);if err!=nil{return err};return provider.revoke(ctx,value)
+}
 // signInNames answers with the names of the providers that a page can offer beside the main one. Each visitor of the
 // app sees them there, so it needs no session.
 func(b *Backend)signInNames(w http.ResponseWriter,r *http.Request){
@@ -80,7 +91,7 @@ func(b *Backend)attach(w http.ResponseWriter,r *http.Request){
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil||r.ContentLength!=0||len(query["provider"])!=1{failure(w,400);return}
  for key,values:=range query{if (key!="provider"&&key!="return_to")||len(values)!=1{failure(w,400);return}}
  id:=cookieID(r,SessionCookie);value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return}
- if value.Kind!="active"||!b.csrf(r,value){failure(w,403);return}
+ if !value.signedIn()||!b.csrf(r,value){failure(w,403);return}
  provider:=b.signInProvider(query.Get("provider"));if provider==nil{failure(w,404);return}
  value,err=b.active(r.Context(),id);if err!=nil{sessionError(w,err);return}
  // The API says whether the sign-in of the session may change the account, for long enough to come back. So the person
@@ -91,14 +102,21 @@ func(b *Backend)attach(w http.ResponseWriter,r *http.Request){
  if answer.StatusCode!=200||json.Unmarshal(answer.Body,&own)!=nil{failure(w,502);return}
  if own.Account==nil{response(w,409,map[string]string{"error":"no_account"});return}
  age:=min(max(own.MaxAge,0),maxSignInAge)
- if own.Until==nil||time.Until(*own.Until)<min(loginLifetime,time.Duration(age)*time.Second/2){signInAgain(w,strconv.Itoa(age));return}
+ if own.Until==nil||time.Until(*own.Until)<min(loginLifetime,time.Duration(age)*time.Second/2){b.signInAgain(w,r,id,strconv.Itoa(age));return}
  oauth,err:=provider.open(r.Context(),b.origin);if err!=nil{w.Header().Set("Retry-After","1");failure(w,503);return}
  state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
- pending:=session{Kind:"attach",Provider:provider.entry.Name,Expires:time.Now().Add(loginLifetime).Unix(),SignInAfter:time.Now().Add(-signInSkew).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:id,Subject:value.Subject}
+ pending:=session{Kind:"attach",Provider:provider.entry.Name,Expires:time.Now().Add(loginLifetime).Unix(),SignInAfter:time.Now().Add(-signInSkew).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:id,Subject:value.person()}
  sealed,err:=b.store.startLogin(pending);if err!=nil{failure(w,503);return}
  // The sign-in is an active one, so that the person sees which account of the provider they add.
  target,err:=oauth.authorization(pending,b.origin.String()+attachPrefix+provider.entry.Name,provider.scope,strconv.Itoa(age));if err!=nil{failure(w,503);return}
  setCookie(w,AttachCookie,sealed,int(loginLifetime/time.Second));response(w,200,map[string]string{"sign_in_url":target})
+}
+// returned is a return from the provider name: that of the addition of a sign-in when its cookie has the state, and else
+// that of a login. Each has its own cookie, so neither can stand for the other.
+func(b *Backend)returned(w http.ResponseWriter,r *http.Request,name string){
+ _,value,err:=b.store.pendingLogin(r.Context(),cookieValue(r,AttachCookie),"attach")
+ if err==nil&&!subtleDiffers(value.State,r.URL.Query().Get("state")){b.attached(w,r,name);return}
+ b.callback(w,r,name)
 }
 // attached is the return from the provider name. It takes only the return of an addition that this browser started, for
 // the session that started it, and leaves that session as it is. The second token goes to the API of the accounts and
@@ -117,7 +135,7 @@ func(b *Backend)attached(w http.ResponseWriter,r *http.Request,name string){
  // through the provider; when it is there, it must be that session.
  if now:=cookieValue(r,SessionCookie);now!=""&&now!=value.Previous{end("signed_out");return}
  active,err:=b.active(r.Context(),value.Previous);if errors.Is(err,errBusy)||errors.Is(err,errStore){busy();return}
- if err!=nil||active.Subject!=value.Subject{end("signed_out");return}
+ if err!=nil||active.person()!=value.Subject{end("signed_out");return}
  oauth,err:=provider.open(r.Context(),b.origin);if err!=nil{busy();return}
  if oauth.metadata.IssuerInAnswer&&!query.Has("iss"){failure(w,400);return}
  if err:=b.store.claimLogin(r.Context(),cookieValue(r,AttachCookie),id,value);errors.Is(err,errStore){busy();return}else if err!=nil{failure(w,400);return}
@@ -127,9 +145,8 @@ func(b *Backend)attached(w http.ResponseWriter,r *http.Request,name string){
  if errors.Is(err,errLost){end("unavailable");return}
  if err!=nil{end("sign_in_refused");return}
  defer func(){work,cancel:=context.WithTimeout(context.WithoutCancel(r.Context()),5*time.Second);defer cancel();_ = oauth.revoke(work,session{Access:token.Access,Refresh:token.Refresh})}()
- if _,err:=oauth.accept(r.Context(),token,value.Nonce,"",nil,value.SignInAfter);errors.Is(err,errSignInOld){end("second_sign_in_not_recent");return}else if err!=nil{end("sign_in_refused");return}
- credential:=token.Access;if provider.entry.AcceptIDToken{credential=token.ID}
- end(b.addSignIn(r.Context(),active,credential))
+ added,err:=oauth.accept(r.Context(),token,value.Nonce,"",nil,value.SignInAfter);if errors.Is(err,errSignInOld){end("second_sign_in_not_recent");return};if err!=nil{end("sign_in_refused");return}
+ end(b.addSignIn(r.Context(),active,added.Access))
 }
 // addSignIn gives the token of the second sign-in to the API with the token of the session, and gives the fixed code of
 // what came out. A text of the API never reaches the browser here.

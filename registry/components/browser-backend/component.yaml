@@ -31,7 +31,8 @@ name: browser-backend
 # Retry-After (ST-SUP-RC02-OC64), an instance exchanges at most 8 codes at one time (ST-SUP-RC02-OC65), and a sign-out
 # form that does not come in 5 seconds gives its place back.
 # The next version also has /auth/attach, with which a signed-in person adds a sign-in of another provider of the list of
-# STEGO_SIGN_IN_PROVIDERS_FILE to their account at the API of the setting accounts_api (ST-SUP-RC02-OC70), and it keeps
+# STEGO_SIGN_IN_PROVIDERS_FILE to their account at the API of the setting accounts_api (ST-SUP-RC02-OC70), a login at
+# each of these providers with /auth/login?provider=<name> (ST-SUP-RC02-OC71), and it keeps
 # the session when an API asks for a recent sign-in (ST-SUP-RC02-OC62).
 version: 4.25.0
 stage: ga
@@ -210,7 +211,7 @@ environment:
   - name: STEGO_SIGN_IN_PROVIDERS_FILE
     type: path
     required: false
-    description: "The YAML list of the sign-in providers of the API, from which a person can add a sign-in to their account. When it has no value, nobody can add a sign-in in the browser."
+    description: "The YAML list of the sign-in providers of the API, at which a person can sign in and from which they can add a sign-in. When it has no value, there is only the main provider."
     secret: false
     example: "/etc/stego/sign-in/providers.yaml"
   - name: STEGO_BROWSER_SESSION_KEY_FILE

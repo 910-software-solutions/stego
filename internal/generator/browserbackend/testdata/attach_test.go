@@ -320,7 +320,7 @@ func TestAttachAsksForRecentSignIn(t *testing.T) {
 		w := start()
 		require(t, w.Code == 409 && strings.TrimSpace(w.Body.String()) == `{"error":"no_account"}`, "a person with no account started an addition: "+w.Body.String())
 		// A short age of the API does not ask again and again.
-		f.account = strings.Replace(myAccount(50*time.Second), "900", "60", 1)
+		f.account = strings.Replace(myAccount(50*time.Second), `"sign_in_max_age":900`, `"sign_in_max_age":60`, 1)
 		require(t, start().Code == 200, "a fresh sign-in is too old for an API with a short age")
 	})
 }

@@ -32,12 +32,21 @@ type session struct {
  // SignInAfter is set only on a pending login that asks for an active sign-in: the earliest auth_time that its
  // callback takes, in seconds (ST-SUP-RC02-OC62).
  SignInAfter int64 `json:",omitempty"`
- // Provider is set only on the pending addition of a sign-in (Kind attach): the provider that it asks. Previous is then
- // the session that started it, and Subject its person (ST-SUP-RC02-OC70).
+ // Provider is set only on a pending sign-in: the name of the provider of the list that it asks. For the addition of a
+ // sign-in (Kind attach), Previous is the session that started it, and Subject its person (ST-SUP-RC02-OC70).
  Provider string `json:",omitempty"`
+ // Issuer is set only on a session of a provider of the list (Kind furtherSession). Held is then the access token that
+ // the backend gives back, when the API takes the identity token in Access (ST-SUP-RC02-OC71).
+ Issuer,Held string `json:",omitempty"`
  User map[string]string
  Roles []string
 }
+// furtherSession is the kind of a session of a provider of the list. A release before does not know it and asks for a new
+// login, so it never sends a token of that provider to the main one.
+const furtherSession="active at a further provider"
+func(s session)signedIn()bool{return s.Kind=="active"||s.Kind==furtherSession}
+// person is the key of the person of a session: one subject at two providers is two persons.
+func(s session)person()string{if s.Issuer==""{return s.Subject};return s.Issuer+"\x00"+s.Subject}
 // MaxSessionsPerPerson is the most sessions of one person, by the subject of the identity token, that the store keeps at
 // one time: the setting sessions_per_person.
 const MaxSessionsPerPerson={{.SessionsPerPerson}}
@@ -172,7 +181,7 @@ func(s *sessionStore)endOldest(ctx context.Context,tx *sql.Tx,hash []byte,value 
  var rows [][]byte;sessions:=[]string{}
  for i,secret:=range s.logins{
   // After a switch of the session key the list can be at the key before: it moves to the current one.
-  row,err:=hkdf.Expand(sha256.New,secret,personInfo+value.Subject,32);if err!=nil{return nil,errSession};rows=append(rows,row)
+  row,err:=hkdf.Expand(sha256.New,secret,personInfo+value.person(),32);if err!=nil{return nil,errSession};rows=append(rows,row)
   var payload []byte;query:="SELECT payload FROM public.stego_browser_sessions WHERE id_hash=$1";if i>0{query="DELETE FROM public.stego_browser_sessions WHERE id_hash=$1 RETURNING payload"}
   err=tx.QueryRowContext(ctx,query,row).Scan(&payload);if errors.Is(err,sql.ErrNoRows){continue};if err!=nil{return nil,errStore}
   var listed []string;if unseal(s.readers,row,payload,&listed)==nil{sessions=append(sessions,listed...)}
