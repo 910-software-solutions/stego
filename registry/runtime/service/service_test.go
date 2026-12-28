@@ -150,12 +150,28 @@ func relate(t *testing.T, endpoint, key, resourceType, resourceKey, relation, su
 		t.Fatal(err)
 	}
 	subjectType, subjectID, _ := strings.Cut(subject, ":")
-	if _, err := v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
-		Updates: []*v1.RelationshipUpdate{{Operation: v1.RelationshipUpdate_OPERATION_TOUCH, Relationship: &v1.Relationship{
-			Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}}); err != nil {
+	write := func(client v1.PermissionsServiceClient, operation v1.RelationshipUpdate_Operation) error {
+		_, err := client.WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
+			Updates: []*v1.RelationshipUpdate{{Operation: operation, Relationship: &v1.Relationship{
+				Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}})
+		return err
+	}
+	if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_TOUCH); err != nil {
 		t.Fatal(err)
 	}
+	// The tests of the package share one SpiceDB, so the tuple goes with its test.
+	t.Cleanup(func() {
+		conn, err := DialSpiceDB(SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_DELETE); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestNew(t *testing.T) {

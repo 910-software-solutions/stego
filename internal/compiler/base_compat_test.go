@@ -1489,3 +1489,31 @@ func TestBaseOfAnEarlierRelease(t *testing.T) {
 		}
 	})
 }
+
+func TestLostMemberRoles(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC24-T09 A role that leaves the declaration is named, the admin role too, and a role that comes or stays is not", func(t *testing.T) {
+		declared := func(admin, members string) string {
+			return "kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: " + admin + "}\n" + members
+		}
+		const roles = "  members: {permission: manage_members, admin_given_by: manage_admins, roles: {editor: {}, manager: {}}}\n"
+		for _, c := range []struct{ name, base, head, lost string }{
+			{"the same roles", declared("admin", roles), declared("admin", roles), ""},
+			{"one more role", declared("admin", roles), declared("admin", strings.Replace(roles, "{editor: {}", "{auditor: {}, editor: {}", 1)), ""},
+			{"a role that leaves", declared("admin", roles), declared("admin", strings.Replace(roles, "editor: {}, ", "", 1)), "editor"},
+			{"a role with another name", declared("admin", roles), declared("admin", strings.Replace(roles, "editor", "writer", 1)), "editor"},
+			{"another admin role", declared("admin", roles), declared("owner", roles), "admin"},
+			{"no members any more", declared("admin", roles), declared("admin", ""), "editor manager"},
+			{"no members before", declared("admin", ""), declared("admin", roles), ""},
+			{"a base with a setting that this release has no more", "kind: service\nname: notes\narchetype: rest-crud\ntenancy: {claim: sub}\n", declared("admin", roles), ""},
+		} {
+			head, err := parser.ParseServiceDeclarationFromBytes([]byte(c.head), "service.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lost, err := LostMemberRoles(BaseSource{Ref: "main", Declaration: []byte(c.base)}, head)
+			if err != nil || strings.Join(lost, " ") != c.lost {
+				t.Errorf("%s: %v, %v; want %q", c.name, lost, err, c.lost)
+			}
+		}
+	})
+}

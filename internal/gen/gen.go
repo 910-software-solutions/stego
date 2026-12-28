@@ -1117,6 +1117,9 @@ type Tenancy struct {
 	Key string
 	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
+	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
+	// declaration states none.
+	Members *types.TenantMembers
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).
