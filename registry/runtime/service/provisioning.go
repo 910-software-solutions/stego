@@ -135,6 +135,8 @@ type tenantProvisioning struct {
 	// mine is the list of the caller's own tenants, and admins the change of the administrators of a tenant
 	// (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	mine, admins http.Handler
+	// people are the routes of the members of a tenant, or nil for a service with no declared roles (ST-SUP-RC27-OC22).
+	people *command.MemberRoutes
 	// account serves the caller's own account (ST-SUP-RC27-OC34).
 	account *myAccount
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
@@ -167,6 +169,13 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 			tp.exempt.Handle(route, tp.marker)
 		}
 	}
+	if svc.parts.Members != nil {
+		// Who accepts an invitation belongs to no tenant yet, and the secret names the tenant (ST-SUP-RC27-OC23). Each
+		// other route of the members is one of the tenant of the request, behind the check.
+		accept := p.memberRoute(AcceptInvitationPath)
+		tp.patterns[accept] = true
+		tp.exempt.Handle(accept, tp.marker)
+	}
 	var err error
 	if tp.members, err = tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge); err != nil {
 		return nil, err
@@ -180,6 +189,10 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
 		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members, Accounts: svc.accounts}
+	if svc.parts.Members != nil {
+		// A Retire deletes the tuples of each role of the members (ST-SUP-RP04-LC15).
+		spec.Roles = svc.parts.Members.others()
+	}
 	if svc.parts.declaresTenant() {
 		// A Retire also deletes the tuples of undeclared workers, under the fence of the release identity row.
 		spec.Reader = svc.provider
@@ -449,7 +462,11 @@ func (svc *Service) CallTenant() func(context.Context) string {
 // RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
 // answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
-	verified, err := svc.verifier.Authenticate(ctx, credential)
+	var gate func(context.Context, authn.Identity) (context.Context, error)
+	if svc.door != nil {
+		gate = svc.door.callGate
+	}
+	verified, err := svc.verifier.GatedAuthenticate(ctx, credential, gate)
 	switch {
 	case errors.Is(err, authn.ErrKeysAway), errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
@@ -461,10 +478,10 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 	p := passage{}
 	if svc.door != nil {
 		var ok bool
-		if p, ok = callPassage(verified); !ok {
+		if p, ok = passageOf(verified); !ok {
 			return nil, errors.New("service: the call has no verified identity")
 		}
-		if refused := svc.door.caller(ctx, p); refused != nil {
+		if refused := svc.door.person(verified, p); refused != nil {
 			return nil, refused.rpcError()
 		}
 	}

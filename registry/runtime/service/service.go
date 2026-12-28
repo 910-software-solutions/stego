@@ -168,6 +168,10 @@ type Parts struct {
 	// does not name a tenant to which the verified person belongs, by the list of members in Workers.TenantSchema
 	// (ST-SUP-RC27-OC09, ST-SUP-RC27-OC11).
 	Provisioning *Provisioning
+	// Members is given for a service that declares tenancy.members (ST-DECL-EN29): its members then invite, give and take
+	// roles and remove each other, on the routes of MemberRoute. With none, no route of theirs exists and the database gets
+	// no table of roles.
+	Members *MemberRoles
 	// SchemaText is the authorization schema text of the release, the text that its migration job writes
 	// (Migration.Schema). New computes its canonical digest once, and the command runtimes decide a reference to a row
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
@@ -219,7 +223,10 @@ func (p Parts) check() error {
 		return fmt.Errorf("service: the parts name the schema steps %s but no release, the last migration of the release (Parts.Release), "+
 			"so the start check of the migration ledger %s cannot run; generate the service again with its PostgreSQL adapter", strings.Join(p.SchemaSteps, ", "), LedgerTable)
 	}
-	return p.Provisioning.check()
+	if err := p.Provisioning.check(); err != nil || p.Members == nil {
+		return err
+	}
+	return p.Members.check(p.Provisioning)
 }
 
 // declaresTenant tells whether the authorization schema of the parts declares the definition tenant.
@@ -325,7 +332,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := limits.forIssuers(s.issuers()); err != nil {
+	if err := limits.nameCallers(p.SubjectType, s.issuers()); err != nil {
 		return nil, err
 	}
 	svc := &Service{parts: p}
@@ -374,7 +381,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
 		return nil, err
 	}
-	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members != nil); err != nil {
 		return nil, err
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
@@ -462,13 +469,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	limits.log(ctx, declaredLimits)
-	svc.door, svc.single = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType), p.SingleTenant
-	svc.issuers = s.issuers()
+	svc.issuers, svc.single = s.issuers(), p.SingleTenant
 	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
 	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
 	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {
 		return nil, err
 	}
+	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType, svc.accounts)
 	trust := verifierSettings(s, p, svc.keys.of)
 	trust.Accounts = svc.accounts
 	if svc.verifier, err = authn.New(trust); err != nil {
@@ -589,6 +596,12 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		list := command.TenantListSpec{ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
 			Cursors: svc.queries}
 		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, list); err != nil {
+			return nil, err
+		}
+	}
+	// The routes of the members of a tenant, whose cursor is sealed as the query cursors are too (ST-SUP-RC27-OC25).
+	if p.Members != nil {
+		if svc.tenants.people, err = p.Members.serve(svc); err != nil {
 			return nil, err
 		}
 	}
@@ -1345,8 +1358,8 @@ func (svc *Service) Middleware(next http.Handler) http.Handler {
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
 // lets a request that names no tenant through only when router matches it to the pattern of a route of the provisioning,
 // so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no router, no request
-// is exempt. A request over a rate limit is answered 429: the caller counts after the verification and before the tenant
-// check, and the tenant after the tenant check (ST-SUP-RP14-LC19). Only router tells the limit of a route, so with no
+// is exempt. A request over a rate limit is answered 429: the sign-in counts after the verification and before the read
+// of its account, the account before the tenant check, and the tenant after it (ST-SUP-RP14-LC19, ST-SUP-RP14-LC25). Only router tells the limit of a route, so with no
 // router each request takes from the service budget.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
 	if svc.door != nil {
@@ -1354,7 +1367,7 @@ func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) h
 	}
 	next = svc.tenants.gated(router, next)
 	if svc.door != nil {
-		next = svc.door.callerLimited(router, svc.tenants.exempted, next)
+		return svc.verifier.GatedMiddleware(svc.door.callerGate(router, svc.tenants.exempted), svc.door.personLimited(next))
 	}
 	return svc.verifier.Middleware(next)
 }

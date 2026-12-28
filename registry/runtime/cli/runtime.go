@@ -451,7 +451,7 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		if c.Query || (c.Method != "POST" && c.Method != "PATCH" && c.Method != "PUT") || len(values) != 1 {
 			return errArguments
 		}
-		data, private, err := readBody(name)
+		data, private, err := readBody(ctx, name)
 		if err != nil {
 			return err
 		}
