@@ -58,8 +58,7 @@ error_type_base: https://errors.example.test/inventory/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -250,6 +249,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -507,11 +507,11 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision, Retire, the tenant list and the opening of a person's own tenant
+Provision, Retire, the tenant list and the opening of a tenant
 are decided on `service:<service name>`.
 
-SpiceDB knows a person by the user ID
-`<base64url of the issuer>|<base64url of the sub claim>`.
+SpiceDB knows a person by their account, a random UUID that the service makes
+(see [Accounts](tenant-members.md#accounts)).
 
 The first grant in a new tenant comes from Provision. Declare the relation
 with `admin` in `tenancy.provisioning`, such as
@@ -534,9 +534,9 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
-| `POST <base path>/stego/my-tenants` | Opens the tenant that the caller's own token names, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
-| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. Served only with `tenancy.source: membership` (see [Let several people share one tenant](tenant-members.md)). | `provision` |
-| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. Served only with `tenancy.source: membership`. | none: each signed-in person reads their own list |
+| `POST <base path>/stego/my-tenants` | Opens a new tenant, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let several people share one tenant](tenant-members.md)). | the permission of `self_service`, such as `open_tenant` |
+| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. See [Let several people share one tenant](tenant-members.md). | `provision` |
+| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. | none: each signed-in person reads their own list |
 
 For example, to retire the tenant `acme`:
 

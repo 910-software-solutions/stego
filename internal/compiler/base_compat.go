@@ -491,6 +491,38 @@ func before(applied *AppliedState, adapter, runtime string) bool {
 	return true
 }
 
+// LostMemberRoles gives the roles of the members of a tenant that the released declaration of base has and head has not,
+// the admin role too, in order (ST-DECL-EN29). The name of a role is its permanent ID: the people who hold a role that
+// leaves the declaration keep its row and its tuple, with each permission that the schema still gives it. base is a base
+// that CheckBase accepted as released.
+func LostMemberRoles(base BaseSource, head *types.ServiceDeclaration) ([]string, error) {
+	declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
+	if err != nil {
+		return nil, err
+	}
+	names := func(service *types.ServiceDeclaration) map[string]bool {
+		out := map[string]bool{}
+		if service.Tenancy != nil && service.Tenancy.Provisioning != nil {
+			out[service.Tenancy.Provisioning.Admin] = true
+			if service.Tenancy.Members != nil {
+				for name := range service.Tenancy.Members.Roles {
+					out[name] = true
+				}
+			}
+		}
+		return out
+	}
+	kept := names(head)
+	var lost []string
+	for name := range names(declared) {
+		if !kept[name] {
+			lost = append(lost, name)
+		}
+	}
+	slices.Sort(lost)
+	return lost, nil
+}
+
 // ReportAdapterVersion and ReportRuntimeVersion are the first postgres-adapter and runtime library versions whose
 // processes report their release in stego_schema.releases (ST-SUP-RP09-LC14). The seal job and the contract of a seal
 // see a release before the step only through those reports, so a seal needs a base that reports itself.

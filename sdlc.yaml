@@ -11,6 +11,11 @@
 # batch-test (.github/workflows/batch-test.yml) runs the rest on the same head; both must pass. The SDLC Worker's
 # self-review is the only review. .github/workflows/sdlc-nightly.yml runs every check on main once a night and fails on
 # drift.
+# The long suites are not checks of a batch (Product owner, 2026-12-27: ship first, and verify the rest after the
+# merge). They run after the merge, on each push to main: .github/workflows/proof-run.yml runs each test of
+# each Go module, and .github/workflows/checks.yml the examples and the PostgreSQL provisioning. release.yml waits for
+# both and publishes nothing when one of them fails (ST-ASR-UC02-R13-T03, T04). So main can hold a fault for a time, and
+# a release cannot.
 schema: sdlc.settings/1
 repo: 910-software-solutions/stego
 project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
@@ -43,6 +48,7 @@ runner_passes: true
 # Use the signed guest from the same build. It is based on this exact
 # CI image. Both images have the same read-only compiler and download
 # files. If the guest changes base, remove STEGO_IMAGE_CACHE below.
+# Conveyor refuses the pin when no check needs docker: go-test-core does.
 batch:
   # batch.image is required whenever batch is present (Cockpit sdlc.settings/1, as Conveyor): the same stego-ci image
   # as cluster.image, so the batch Job's image is unchanged (it reads batch.image first).
@@ -56,7 +62,7 @@ cluster:
   # between collections for the short-lived compilers that run at
   # the same time. Use two threads for each test process. Let up to six
   # packages or eight parallel command tests wait for services
-  # and child processes at a time. Keep the runtime command settings.
+  # and child processes at a time.
   cpu: "2330m"
   memory: 4Gi
   services: [postgres]
@@ -104,7 +110,7 @@ setup: |
       # These checks otherwise start several compilers for the same packages.
       # Prepare package archives, including each test variant. The checks
       # link the binaries, vet the packages and run the tests with -count=1.
-      go list -export -test -mod=readonly ./cmd/stego ./internal/compiler >/dev/null
+      go list -export -test -mod=readonly ./cmd/stego >/dev/null
       setup_time "test packages"
       # The generated projects use the test build of the command. The two
       # reproducibility builds have their own empty caches.
@@ -118,8 +124,6 @@ setup: |
       export GOWORK=off GOMAXPROCS=3 GOGC=800 GOMEMLIMIT=1024MiB
       go build -C registry/runtime -mod=readonly -trimpath -o /dev/null ./...
       setup_time "runtime packages"
-      go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
-      setup_time "runtime race packages"
     ) &
     runtime_build=$!
     (set -e; prepare_tools) &
@@ -149,13 +153,15 @@ setup: |
   else
     prepare_tools
   fi
-# Lint and typecheck first, then every test but end-to-end. The go test checks are the parts of proof-run.yml's tests
-# matrix. The checks group the tests by service and build requirements. A test that needs PostgreSQL gets the
-# checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.
+# Lint and typecheck first, then a few wide tests that start no container. The aim is a batch of less than 12 minutes.
+# Every other test runs after the merge, on each push to main (see Gate above).
+# What decides: a check that needs docker makes the hub load the 3.9 GB guest image and start a VM. On the hub on
+# 27 Dec 2026 the nine docker checks took 11 minutes, and then all the others together, two more than now, 4.5 minutes.
+# A test that needs PostgreSQL gets the checker's throwaway database (needs: postgres sets DATABASE_URL) as
+# STEGO_TEST_POSTGRES_DSN.
 # runs_in: batch (Cockpit's sdlc.settings/1, Request 01a26098, John 10 Dec 2026): a check the shared gateway can't run
 # runs only in the batch test. sdlc_check may skip exactly these; Cockpit records each skip in checked_locally with its
-# runs_in_reason, and refuses any other skipped or missing check. batch-test.yml still runs every one of them (with
-# docker on GitHub's runners), and the nightly too.
+# runs_in_reason, and refuses any other skipped or missing check. The nightly runs every one of them too.
 checks:
   # Cockpit's commit contract: every commit of base..HEAD names its work item (clean merges of main are exempt) and
   # the branch (SDLC_BRANCH) is wi/<id> or Conveyor's batch branch. The id in the subject passes until Conveyor's
@@ -218,127 +224,37 @@ checks:
       PYTHON
       python3 -B -c 'import json, sys; bad = [t["test"] for t in json.load(open(sys.argv[1]))["tests"] if t["result"] == "failed"]; print("\n".join(bad)); sys.exit(1 if bad else 0)' ../python-tests.json
     timeout: 10m
-  # The go test checks split the long packages by the names of their top-level tests, so each check runs in about
-  # ten minutes on a runner of four CPUs and the batch test (.github/workflows/batch-test.yml) ends in 15 minutes. In
-  # each package the checks that run the rest skip exactly the patterns of the others, so every top-level test runs in
-  # exactly one check and a new test always runs (scripts/test_sdlc_nightly.py, ST-ASR-UC02-R13-T03). A pattern has
-  # no slash, so it selects only by the name of a top-level test. The patterns of cmd/stego, internal/compiler and
-  # internal/assure are those of proof-run.yml's parts, split further.
+  # The go test checks run a part of the suites. .github/workflows/proof-run.yml runs each test of each Go module on
+  # each push to main, in exactly one of its parts, these tests too (scripts/test_sdlc_nightly.py, ST-ASR-UC02-R13-T04).
+  # A pattern has no slash, so it selects only by the name of a top-level test.
   # Keep Go build and test folders under the check's TMPDIR. The
   # test that refuses a module cache there must use the same folder.
-  # The reproducibility tests make their own independent builds. The record,
-  # image, policy and delivery checks use one more real application build
-  # and its image. Each provider test changes a separate copy of the image.
-  # Keep the Docker and PostgreSQL services for the delivery check.
-  # Schema evolution and the project and registry tests share the same
-  # command build. Each test keeps its own project. All get Docker and
-  # PostgreSQL. The apply, documentation,
-  # architecture and qualification tests share one build of the command.
-  # The five cmd/stego checks run without -race (John, 16 Dec 2026): races on the CLI's own code move from per-change to
-  # nightly, where .github/workflows/sdlc-nightly.yml's race-stego job runs go test -race over ./cmd/stego/... and
-  # opens or updates an issue (labels race, nightly) when it fails. The race detector multiplied the in-process build
-  # tests' time by up to eight.
-  # The compiler, generator and rest checks run without -race per change too (John, 18 Dec 2026): their packages are
-  # mostly generators, whose own code runs on one goroutine, and the race detector made them several times slower.
-  # The code they generate stays race-tested per change: each test that builds a generated module runs its tests with
-  # go test -race (the nested runs). The nightly runs these four checks with -race: its check job sets
-  # STEGO_TEST_RACE=-race, which each of them puts in its go test, and a failure there is drift. proof-run.yml's
-  # compiler, generators and rest parts keep -race on each push to main. registry/runtime,
-  # cmd/assure (go-test-assure) and each example's tests keep -race per change.
-  - id: go-test-stego-build
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=3 -json -mod=readonly -timeout=20m -run '^Test(Build|Dependencies)' -skip '^TestBuildRecordThroughTheCommand$' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
+  # The apply, scaffold, documentation, fill and architecture tests of the command share one build of it. They make
+  # and build services from each archetype, so they find many faults of the compiler and the generators too.
+  # The check runs without -race: races on the CLI's own code are found by the race-stego job of
+  # .github/workflows/sdlc-nightly.yml (John, 16 Dec 2026).
+  - id: go-test-stego-qualification
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
     env: &go-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-stego-artifacts
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -json -mod=readonly -timeout=20m -run '^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-stego-scaffold
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -json -mod=readonly -timeout=20m -parallel=4 -run '^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-stego-qualification
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-stego-commands
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=5 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  # Start the long wiring test and the service generators together.
-  # Each generator can run while the wiring test waits for a service.
-  # Give the two release builds priority when both need the CPU.
-  # The wiring test uses its own PostgreSQL server. Keep both exit
-  # codes and both result streams. The next compiler check takes all
-  # other tests of the compiler package.
-  - id: go-test-service-generators
-    run: |
-      prefix=github.com/910-software-solutions/stego
-      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
-        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/")"
-      test -n "$packages"
-      packages="$(printf '%s\n' "$packages" | awk '
-        /\/(oidcauth|postgresadapter|httpsdestination|restapi|worker)$/ { print; next }
-        { rest[++n]=$0 }
-        END { for (i=1; i<=n; ++i) print rest[i] }')"
-      logs="$(mktemp -d)"
-      trap 'rm -rf "$logs"' EXIT
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -json -mod=readonly -timeout=20m -run '^TestRuntimeWiring$' ./internal/compiler >"$logs/compiler" & compiler=$!
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" nice -n 3 python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=4 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
-      failed=0
-      wait "$compiler" || failed=1
-      wait "$generators" || failed=1
-      python3 -I scripts/sdlc-go-results.py <"$logs/compiler" || failed=1
-      python3 -I scripts/sdlc-go-results.py <"$logs/generators" || failed=1
-      exit "$failed"
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  - id: go-test-compiler
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^TestRuntimeWiring$' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  - id: go-test-generators
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m ./internal/generator/browserbackend ./internal/generator/keycloakprovider ./internal/generator/kubernetesclient | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
+    runs_in_reason: it stays in the batch test with the other go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
+  # Every package of the root module but cmd/stego, internal/compiler and the generators. proof-run.yml's rest part
+  # runs them with -race on each push to main. No test of them starts a container, but the check runs in the hub's VM,
+  # as before: the hub refuses a run under hub_max_host_vcpus (.github/queue.yml) that has no docker check. When that
+  # limit goes, take docker out here and the guest image out above, and a batch no longer loads the guest.
   - id: go-test-core
     run: |
       prefix=github.com/910-software-solutions/stego
-      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
-        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/")"
+      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" | grep -v -E "^$prefix/internal/generator/")"
       test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
+    runs_in_reason: it stays in the batch test with the other go test checks
   # Run all nine local pattern tests in one process. They share one checked workspace.
   # internal/assure runs without -race: its code starts no goroutine and shares no memory (no go statement, sync or
   # channel outside its tests), and its slowest tests, the local-pattern proofs, scan the repository's text, where the
@@ -357,77 +273,6 @@ checks:
     env: *go-test
     needs: [postgres]
     timeout: 35m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  # The provisioning lifecycle of the generated PostgreSQL client on a dedicated server: ST-SUP-RC19's
-  # TestDatabaseProvisioningLifecycle, in the runtime library's package pgconn/pgclient, which holds the client since it
-  # moved there (ST-STD-RUNTIME-R05). The test skips unless STEGO_REQUIRE_PROVISIONING_POSTGRES=1, because it revokes
-  # PUBLIC access and refuses a server that holds any database but the defaults: the checker's throwaway server is
-  # that, and no other check sets the variable, so this check alone runs it. The check fails when the test did not
-  # pass, so a skip is no pass. The version tests of the lifecycle need three more servers (15, 16, 19) and stay in
-  # e2e (postgres-versions). checks.yml's postgres-provisioning job and postgres-recovery.yml run it too, through
-  # internal/generator/postgresclient's nested run; the browser schema tests that the check ran before already run in
-  # go-test-generators.
-  - id: postgres-provisioning
-    run: |
-      out="$(STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -C registry/runtime -race -count=1 -mod=readonly -timeout=8m -json -run '^TestDatabaseProvisioningLifecycle$' ./pgconn/pgclient | python3 -I scripts/sdlc-go-results.py)" || { printf '%s\n' "$out"; exit 1; }
-      printf '%s\n' "$out"
-      printf '%s\n' "$out" | grep -q -- '^--- PASS: TestDatabaseProvisioningLifecycle '
-    env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
-    needs: [postgres]
-    timeout: 10m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  # Run the command package with its own PostgreSQL and CPU allowance.
-  # Its tests issue concurrent requests under a real lock timeout. Other
-  # packages must not share its database or throttle its test process.
-  # Keep a separate PostgreSQL server for the command, authorization
-  # and provisioning checks. The authorization tests need to read the
-  # revocation floor within the same SpiceDB quantization interval.
-  # Start the long packages first in the remaining runtime check.
-  - id: go-test-runtime-command
-    run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
-      test -n "$packages"
-      test "$(printf '%s\n' "$packages" | wc -l)" -eq 1
-      # Run the 12 concurrent PIN attempts after the other command
-      # tests. At the start of the VM many compilers also need CPU time.
-      # Keep the real locks, both read paths and every timeout.
-      failed=0
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -json -mod=readonly -timeout=11m -skip '^TestAttempts$' $packages | python3 -I scripts/sdlc-go-results.py || failed=1
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -json -mod=readonly -timeout=11m -run '^TestAttempts$' $packages | python3 -I scripts/sdlc-go-results.py || failed=1
-      exit "$failed"
-    env: &runtime-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB'}
-    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
-    needs: [postgres, docker]
-    timeout: 15m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  - id: go-test-runtime-authz
-    run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/authz$')"
-      test -n "$packages"
-      test "$(printf '%s\n' "$packages" | wc -l)" -eq 1
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -parallel=4 -json -mod=readonly -timeout=11m $packages | python3 -I scripts/sdlc-go-results.py
-    env: *runtime-test
-    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
-    needs: [postgres, docker]
-    timeout: 15m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  - id: go-test-runtime
-    run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/authz$')"
-      test -n "$packages"
-      packages="$(printf '%s\n' "$packages" | awk '
-        /\/(audit|manifest|service)$/ { print; next }
-        { rest[++n]=$0 }
-        END { for (i=1; i<=n; ++i) print rest[i] }')"
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=6 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages | python3 -I scripts/sdlc-go-results.py
-    env: *runtime-test
-    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
-    needs: [postgres, docker]
-    timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   # checks.yml's examples job: generate each example, check it is unchanged, and run its tests. --strict checks
