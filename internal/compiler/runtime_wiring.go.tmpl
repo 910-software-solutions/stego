@@ -382,7 +382,7 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 }
 
 // senders gives each destination of the service but authz, which the runtime adds, with the worker that consumes it
-// and the commands, the workers and the subscriptions that send to it, each with the permission that a consuming
+// and each command, worker and subscription that sends to it, each with the permission that a consuming
 // worker decides for it.
 func senders() []outbox.Declared {
 	declared := []outbox.Declared{
@@ -401,7 +401,7 @@ func senders() []outbox.Declared {
 	}
 {{- end}}
 	for _, name := range svcoutbox.Destinations {
-		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}, Runtime: {{.RuntimeSends}}})
+		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}, Runtime: name == "audit-sink"{{if .ChangeEvents}} || name == "kafka"{{end}}})
 	}
 	return declared
 }
