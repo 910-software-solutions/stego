@@ -135,6 +135,8 @@ type tenantProvisioning struct {
 	// mine is the list of the caller's own tenants, and admins the change of the administrators of a tenant
 	// (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	mine, admins http.Handler
+	// account serves the caller's own account (ST-SUP-RC27-OC34).
+	account *myAccount
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
 	// (ST-SUP-RC35-OC13).
 	rt *command.Runtime
@@ -145,7 +147,7 @@ type tenantProvisioning struct {
 
 // newProvisioning makes the handlers of the declared provisioning p on the command runtime rt, whose tenant list in
 // schema gate reads.
-func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema string, gate *tenant.Gate) (*tenantProvisioning, error) {
+func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provisioning, schema string, gate *tenant.Gate) (*tenantProvisioning, error) {
 	if err := p.check(); err != nil {
 		return nil, err
 	}
@@ -159,7 +161,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		subjectType: svc.parts.SubjectType, patterns: map[string]bool{}}
 	// The caller of each route of the provisioning may belong to no tenant: each is decided on the service-level resource,
 	// or gives only what is the caller's own (ST-SUP-RC27-OC11).
-	for _, route := range []string{p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.ListRoute, p.OpenRoute, p.RetiringRoute} {
+	for _, route := range append(accountRoutes(p.MyTenantsRoute), p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.ListRoute, p.OpenRoute, p.RetiringRoute) {
 		if route != "" {
 			tp.patterns[route] = true
 			tp.exempt.Handle(route, tp.marker)
@@ -216,6 +218,9 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		return nil, err
 	}
 	if tp.mine, err = command.ServeMyTenants(rt, command.MyTenantsSpec{SubjectType: svc.parts.SubjectType, Members: tp.members}); err != nil {
+		return nil, err
+	}
+	if tp.account, err = newMyAccount(svc, s, p); err != nil {
 		return nil, err
 	}
 	// A Retire takes no admins (ST-SUP-RC27-OC13), and deletes the tuples of the admin relation of the tenant
@@ -444,7 +449,11 @@ func (svc *Service) CallTenant() func(context.Context) string {
 // RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
 // answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
-	verified, err := svc.verifier.Authenticate(ctx, credential)
+	var gate func(context.Context, authn.Identity) (context.Context, error)
+	if svc.door != nil {
+		gate = svc.door.callGate
+	}
+	verified, err := svc.verifier.GatedAuthenticate(ctx, credential, gate)
 	switch {
 	case errors.Is(err, authn.ErrKeysAway), errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
@@ -456,10 +465,10 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 	p := passage{}
 	if svc.door != nil {
 		var ok bool
-		if p, ok = callPassage(verified); !ok {
+		if p, ok = passageOf(verified); !ok {
 			return nil, errors.New("service: the call has no verified identity")
 		}
-		if refused := svc.door.caller(ctx, p); refused != nil {
+		if refused := svc.door.person(verified, p); refused != nil {
 			return nil, refused.rpcError()
 		}
 	}

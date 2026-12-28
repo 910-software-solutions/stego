@@ -17,6 +17,7 @@ import (
 var declarationKeys = map[string]string{
 	"APIBreak.field":                               "id", // the entity and the field as the document of the API names them
 	"APIBreak.operation":                           "none",
+	"APIBreak.parameter":                           "none",
 	"APIBreak.reason":                              "none",
 	"ArgoCDDelivery.project":                       "none",
 	"Audit.level":                                  "none",
@@ -124,6 +125,10 @@ var declarationKeys = map[string]string{
 	"Field.writable":                               "none",
 	"FieldAttempts.unlock_after":                   "none",
 	"FileScan.keep_refused":                        "none",
+	"FileScan.too_large":                           "none",
+	"SelfService.permission":                       "none",
+	"TenantProvisioning.operator":                  "none",
+	"TenantProvisioning.opener":                    "none",
 	"FileScan.provider":                            "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
@@ -214,10 +219,6 @@ var declarationKeys = map[string]string{
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
-	"TenantProvisioning.opener":                    "none",
-	"TenantProvisioning.operator":                  "none",
-	"SelfService.permission":                       "none",
-	"FileScan.too_large":                           "none",
 	"TenantProvisioning.admin":                     "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",

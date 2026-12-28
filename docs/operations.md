@@ -82,6 +82,7 @@ the keys under `attributes`:
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
+| `account.sign_in.changed` | A person added a sign-in to their account or took one off. The row in `stego_sign_in_changes` is the record; the line is its copy outside of the database | `change` (`attached` or `detached`), `account` and `sign_in`, which are opaque IDs | INFO |
 | `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
 | `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
@@ -299,7 +300,8 @@ member is optional:
  "routes": {"commands.send-campaign": {"caller": {"rate": "20/h"}},
             "collections.invoices.list": {"tenant": {"rate": "100/s", "burst": 300}}},
  "tenants": {"acme": {"rate": "2000/s", "burst": 10000}},
- "callers": {"import-service": {"rate": "200/s", "burst": 2000}}}
+ "callers": {"user:01a2b8dc-6edc-7b2d-9ae0-5f273e098b67": {"rate": "200/s", "burst": 2000},
+             "https://sso.example.com import-service": {"rate": "50/s"}}}
 ```
 
 - `mode` is `enforce` or `report`. When the limits refuse real people, set
@@ -307,9 +309,15 @@ member is optional:
 - `caller` and `tenant` change the limits of the service.
 - `routes` changes a number that the declaration gives a route. It cannot give
   a limit to a route that has none.
-- `tenants` and `callers` give one tenant, by its ID, or one caller, by the
-  subject of its token, a number in place of the limit of the service. They do
-  not change the limit of a route.
+- `tenants` gives one tenant, by its ID, a number in place of the limit of the
+  service. `callers` does the same for one caller. Neither changes the limit of
+  a route.
+- Name a person in `callers` by their account, with the text that the event
+  `request.over_limit` shows, such as `user:01a2b8dc-…`. The number then holds
+  for all sign-ins of the person together. Name a program that has no account
+  by the issuer of its token, one space and the subject. The process does not
+  start with a subject alone, because two providers can give one subject to two
+  people.
 
 It cannot remove a limit, and a service whose declaration states the mode
 `none` refuses it. The process does not start with a value that it cannot read,
@@ -742,6 +750,12 @@ The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
 - No other user may read or write the file: mount it with the mode `0440`.
 - When a list of operators or openers leaves out the issuer, the migration job
   needs the file too.
+
+**To move people from one provider to another,** put both in the list. Each person
+then [adds their new sign-in](tenant-members.md#let-a-person-change-how-they-sign-in)
+to the account that they have. Take the old provider out of the list when they
+have done so. A person who did not add a new sign-in in time has an account that
+they cannot open; put the provider back to let them in.
 
 **To go from one provider to a list,** write the issuer and the audience that the
 service has now, character for character, as the first entry. Each person then
@@ -1876,6 +1890,86 @@ The WARN line `command.provisioning.open_busy` tells that the service has as
 many new tenants in the last hour as `per_hour` allows: look for an abuse of
 sign-up, or raise `per_hour` in the declaration and release. See
 [Let people open their own tenant](sign-up.md).
+
+## One SpiceDB for each service
+
+Give each service a SpiceDB of its own, and each SpiceDB a database of its own
+(decision ST-SUP-Q335 (b)). A schema write replaces the whole schema of
+SpiceDB. Thus, in a shared SpiceDB, the migration Job of one service would
+remove the definitions of the other one, also when the type names have a
+prefix.
+
+The SpiceDB servers can use one PostgreSQL server:
+
+1. Make one database and one login for each SpiceDB, apart from the database
+   of the service.
+2. Start each SpiceDB with `--datastore-engine postgres`,
+   `--datastore-conn-uri` for its own database, and a preshared key of its own.
+   A key opens a whole SpiceDB, so never use one key for two services.
+3. Put the address in `STEGO_SPICEDB_ENDPOINT` of the service and the key in
+   its Secret `<service>-spicedb`.
+4. Add the connections to `max_connections` of PostgreSQL. With its default
+   settings one SpiceDB process holds about 30 connections: 20 to read and 10
+   to write. For a small service, make the two pools smaller with the flags
+   `--datastore-conn-pool-read-max-open`, `--datastore-conn-pool-read-min-open`,
+   `--datastore-conn-pool-write-max-open` and
+   `--datastore-conn-pool-write-min-open`.
+
+One more SpiceDB process at rest used about 25 MiB of memory (measured on
+SpiceDB 1.57.1, 2026-12-27, two processes on one PostgreSQL server).
+
+### The migration Job refuses the SpiceDB of another service
+
+The schema of each release holds one empty definition that names the service by
+its permanent ID, such as `stego_service/sorders` for the service `orders`. The
+ID is the `id` of the declaration, or the `name` when it has no `id` (see [Give
+a field or an entity a new
+name](schema-changes.md#give-a-field-or-an-entity-a-new-name)). Before each of
+its two schema writes the migration Job reads the schema that SpiceDB serves
+(ST-SUP-RP14-LC21):
+
+| The served schema | The Job |
+|---|---|
+| is empty, or names this service | goes on |
+| names another service | fails, and writes nothing to SpiceDB |
+| names no service, and the migration Job of an earlier release came to its end on the database of the service | goes on, with one WARN line `migrate.schema.adopted`: this is the first upgrade to a release with the definition, and you do nothing |
+| names no service, and no release came to its end on the database | fails, and writes nothing to SpiceDB |
+
+A refused Job gives the fault `spicedb.schema_owner`. The line
+`migrate.step.refused` before it gives the ID of the other service. Correct
+`STEGO_SPICEDB_ENDPOINT` and the key, and run the Job again.
+
+The Job cannot find each error. Two Jobs that start at the same time on one
+empty SpiceDB can both pass the check, and a release from before the
+definition checks nothing. Thus give each service its own SpiceDB from the
+start. The definition holds the ID of the service only, so use a SpiceDB of
+its own for each environment too.
+
+### A new name of the service needs no step
+
+Change the `name`, and write the first name as `id`. The ID stays, and the
+schema holds no other name of the service, so it does not change. The migration
+Job goes on with the same SpiceDB, and the running pods go on too.
+The grants on the service-level resource, such as `service:orders`, the names
+of the database roles and the names of the Kubernetes objects also hold the ID:
+write no grant again, and make no new role.
+
+### Take over a SpiceDB
+
+Do this only when no other service uses the SpiceDB, such as for a SpiceDB that
+a removed service left:
+
+1. Read the value in the line `migrate.step.refused`: the ID of the other
+   service, or `no_service` when the schema names none.
+2. Set `STEGO_SPICEDB_TAKE_OVER` to that value in the ConfigMap
+   `<service>-config`.
+3. Run the migration Job again. It writes one WARN line
+   `migrate.schema.taken_over`.
+4. Remove `STEGO_SPICEDB_TAKE_OVER`. While it stays, the Job would take over
+   the SpiceDB of that service again.
+
+SpiceDB still refuses a schema that removes a definition or a relation that
+has relationships. The take-over changes no relationship.
 
 ## Write a grant in SpiceDB yourself
 

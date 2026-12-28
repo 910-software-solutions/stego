@@ -115,7 +115,7 @@ func (d identities) faults() []BaseFault {
 // They have one scope and no schema history, so no ID of theirs is used up. It refuses a name of the base with another
 // ID, an ID of the base on a thing of another kind, an ID that is not the name and that the base does not have, and an
 // ID of the base with no line in the head when a new thing of its kind can be the same one under a new name. A worker
-// that consumes a destination never goes in one release: its messages would wait for ever, and no one would know.
+// goes only after what sends to it: with a sender in the base, a message would wait with no worker (docs/workers.md).
 func (d identities) actionFaults() []BaseFault {
 	before, now := d.base.Actions(), d.head.Actions()
 	at := func(in []types.Action, id string) int {
@@ -173,12 +173,13 @@ func (d identities) actionFaults() []BaseFault {
 		if b.Name != b.ID {
 			thing += " (" + b.Name + " in the base)"
 		}
-		destination := ""
+		destination, sending := "", []string(nil)
 		if i := slices.IndexFunc(d.base.Workers, func(w types.Worker) bool { return w.Name == b.ID }); b.Kind == "worker" && i >= 0 {
 			destination = declaration.ConsumedDestination(d.base.Workers[i])
+			sending = sendersTo(d.base, destination)
 		}
 		fresh := lines(b.Kind, now, before)
-		if len(fresh) == 0 && destination == "" {
+		if len(fresh) == 0 && len(sending) == 0 {
 			continue
 		}
 		text := fmt.Sprintf("the head has no %s with the id %s. If you gave the %s a new name, write id: %s on the line of its new name", b.Kind, thing, b.Kind, b.ID)
@@ -191,8 +192,8 @@ func (d identities) actionFaults() []BaseFault {
 			text += fmt.Sprintf(" (the new ones are %s; STEGO does not guess which)", strings.Join(fresh, ", "))
 		}
 		text += ", and nothing is lost: " + actionHolds(b.Kind)
-		if destination != "" {
-			refuse("%s. Do not remove it in this release: it consumes %s, and a message that waits there would never be handled. Keep the %s until its queue is empty", text, destination, b.Kind)
+		if len(sending) > 0 {
+			refuse("%s. To remove it, first take out what sends to its destination %s, in a release of its own: in the base, %s", text, destination, strings.Join(sending, ", "))
 			continue
 		}
 		refuse("%s. To remove it, take it out in a release of its own, with no new %s", text, b.Kind)

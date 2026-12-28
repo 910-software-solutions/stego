@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
@@ -20,7 +23,8 @@ const RateLimitsSetting = "STEGO_RATE_LIMITS"
 const (
 	maxRateLimits    = 64 << 10
 	maxOwnRateLimits = 100
-	maxOwnID         = 1024
+	// maxOwnID is the longest name of one caller: an issuer, a space and a subject.
+	maxOwnID = 2*authn.MaxSubjectBytes + 1
 )
 
 // LimitMode is the mode of the rate limits of a service (ST-DECL-INV124). The zero value is LimitReport.
@@ -78,7 +82,10 @@ type limits struct {
 	caller, tenant limit.Rate
 	routes         map[string]*routeLimit
 	tenants        map[string]limit.Rate
-	callers        map[string]limit.Rate
+	// callers are the budgets of single callers by authn.Identity.Person, and accounts tells that one of them is that of
+	// an account (nameCallers).
+	callers  map[string]limit.Rate
+	accounts bool
 }
 
 // routeLimit is the limit of one route. The zero Rate takes from the service budget.
@@ -142,13 +149,39 @@ func newLimits(declared Limits, single bool, value *string) (*limits, error) {
 // limitsFault is a fault of the value of RateLimitsSetting. Its text holds fixed member names and never a value.
 func limitsFault(problem string) error { return settingError(RateLimitsSetting, problem) }
 
-// forIssuers refuses a budget of one caller, which the setting names by its subject alone, in a service that trusts more
-// than one issuer: each issuer gives its own subjects, so the budget could go to another person (ST-SUP-RP14-LC20).
-func (l *limits) forIssuers(issuers []string) error {
-	if len(l.callers) > 0 && len(issuers) > 1 {
-		return limitsFault("must not hold callers: the service has more than one sign-in provider")
+// nameCallers reads the names of the members of callers, and keys the budgets by authn.Identity.Person
+// (ST-SUP-RP14-LC20). A name is that of a person with an account, <subjectType>:<account>, which is the text that the event
+// request.over_limit gives, or the sign-in of a caller with none, <issuer> <subject>. A subject alone is refused: each
+// issuer gives its own subjects, so the budget could go to another person.
+func (l *limits) nameCallers(subjectType string, issuers []string) error {
+	named := make(map[string]limit.Rate, len(l.callers))
+	for name, rate := range l.callers {
+		if account, ok := strings.CutPrefix(name, subjectType+":"); ok && authn.ValidAccount(account) {
+			named[account] = rate
+			l.accounts = true
+			continue
+		}
+		// No issuer holds a space, so the first one ends it.
+		issuer, subject, _ := strings.Cut(name, " ")
+		if !slices.Contains(issuers, issuer) || !authn.ValidSubject(subject) {
+			return limitsFault("holds under callers a member that is not the subject type and the account of a person, such as user:<account>, or an issuer that the service trusts, a space and a subject")
+		}
+		named[authn.Principal{Issuer: issuer, Subject: subject}.Key()] = rate
 	}
+	l.callers = named
 	return nil
+}
+
+// callerRate is the number of one caller for the service, and whether the caller has one of its own: that of its account,
+// or of its sign-in, or that of each caller.
+func (l *limits) callerRate(identity authn.Identity) (rate limit.Rate, own bool) {
+	if rate, own = l.callers[identity.Person()]; own {
+		return rate, true
+	}
+	if rate, own = l.callers[identity.Principal().Key()]; own {
+		return rate, true
+	}
+	return l.caller, false
 }
 
 // deploy changes the limits by the value of RateLimitsSetting, and logs which parts it changed, by count.

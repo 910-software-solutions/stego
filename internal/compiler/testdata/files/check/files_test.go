@@ -32,9 +32,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -95,8 +97,8 @@ type service struct {
 	operator caller
 }
 
-// caller is one person with a token.
-type caller struct{ token, subject string }
+// caller is one person with a token, who uses one tenant.
+type caller struct{ token, subject, tenant string }
 
 type bearer string
 
@@ -268,23 +270,34 @@ func start(t *testing.T, extra ...string) *service {
 	return s
 }
 
-// as gives a person of a tenant with a token.
+// as gives a person with a token and an account, who uses a tenant.
 func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
-	return caller{token: token, subject: principal.Subject().ID}
+	return caller{token: token, subject: principal.Subject().ID, tenant: tenantID}
+}
+
+// provisioned provisions the tenant of the people as the operator and makes them members of it. The check proves no
+// contract of the members, so it writes their rows as the administrator.
+func (s *service) provisioned(t *testing.T, id string, people ...caller) {
+	t.Helper()
+	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`).want(t, "the provisioning of "+id, http.StatusCreated)
+	for _, c := range people {
+		_, err := s.admin.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", "user:"+c.subject, id)
+		must(t, err)
+	}
 }
 
 // reply is one answer of the service.
@@ -323,6 +336,7 @@ func (s *service) send(t *testing.T, c caller, method, path string, body io.Read
 	request, err := http.NewRequest(method, s.base+path, body)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant)
 	for i := 0; i < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
 	}
@@ -443,9 +457,8 @@ func (s *service) add(t *testing.T, c caller, album, key string, parts ...part) 
 func TestFiles(t *testing.T) {
 	s := start(t)
 	owner, stranger, foreign := s.as(t, "anna", "t1"), s.as(t, "ben", "t1"), s.as(t, "cleo", "t2")
-	for _, id := range []string{"t1", "t2"} {
-		s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`"}`).want(t, "the provisioning of "+id, http.StatusCreated)
-	}
+	s.provisioned(t, "t1", owner, stranger)
+	s.provisioned(t, "t2", foreign)
 	// create makes a row and waits until its relations are in SpiceDB, which the relay writes after the commit.
 	create := func(t *testing.T, path, body string) string {
 		t.Helper()

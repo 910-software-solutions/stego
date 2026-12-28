@@ -43,7 +43,7 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "6e156325c3836452872f1c03a64b83c55825dd354c34796ff91ef2e8c97636be"
+	DeclarationVersion = "3b74bac2eb47f2c92dffad1e4bfabb14df7e01eb05f8ad77a13cb32750b5d2fb"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
 	// tenantClaim is the dotted path of the claim that names the caller's tenant.
@@ -197,12 +197,6 @@ func parts(afterSlots *api.AfterSlots) service.Parts {
 		// The relations of the authorization schema: a relation service of the type tenant makes Provision relate the
 		// tenant resource to the service-level resource of the tenant (ST-SUP-RC27-OC18).
 		Relations: svcauthz.Relations,
-		// A collection serves the activity of its rows: the migration job gives the audit table the index that it reads
-		// (ST-SUP-RC28-OC10).
-		Activity: true,
-		// A collection serves the viewers of its rows: the time for which the entry of a person is kept after the latest
-		// view (ST-SUP-RP11-LC28).
-		ViewersKept: 90 * 24 * time.Hour,
 		// The grants of the runtime role that the migration job gives, which the manifest checks on the entity
 		// tables (ST-SUP-RP14-LC06).
 		Grants: grants,

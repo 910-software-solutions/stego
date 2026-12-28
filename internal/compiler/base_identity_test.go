@@ -49,7 +49,7 @@ func TestBaseIdentity(t *testing.T) {
 	}
 	t.Run("ST-GEN-INV44-T A new name with the id of the base is accepted, and the check names each name that is not its ID", func(t *testing.T) {
 		t.Parallel()
-		head := change(t, identityBase, "name: store", "name: market", "name: Client\n", "name: Buyer\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer",
+		head := change(t, identityBase, "name: store", "name: market", "name: Client\n", "name: Buyer\n    old_names: [{name: Client, last_version: 1}]\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer",
 			"{name: city,", "{name: town, id: city, old_names: [{name: city, last_version: 1}],",
 			"{name: surname, id: last_name,", "{name: family_name, id: last_name, old_names: [{name: surname, last_version: 1}],")
 		got := check(t, identityBase, head)
@@ -70,7 +70,7 @@ func TestBaseIdentity(t *testing.T) {
 			t.Errorf("the check names %d things, want 4:\n%s", len(got.Renamed), text)
 		}
 	})
-	t.Run("ST-SUP-RC20-OC73-T04 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73-T04 ST-SUP-RC20-OC77-T02 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
 		t.Parallel()
 		base := change(t, identityBase, "language: go\n", "language: go\nbase_path: /api/shop/v1\n",
 			"{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: [{name: last_name, last_version: 1}],")
@@ -78,10 +78,14 @@ func TestBaseIdentity(t *testing.T) {
 		for _, c := range []struct{ name, head, says string }{
 			{"an old name taken away", one, "old_names: [{name: last_name, last_version: 1}] on the line of surname"},
 			{"a new name with no old name", change(t, base, "{name: city,", "{name: town, id: city,"), "old_names: [{name: city, last_version: 1}] on the line of town"},
+			{"an entity with a new name and no old name", change(t, base, "name: Client\n", "name: Buyer\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer"), "old_names: [{name: Client, last_version: 1}] below the name Buyer"},
 			{"a second new name that drops the first", change(t, base, "name: surname,", "name: family_name,"), "old_names: [{name: surname, last_version: 1}, {name: last_name, last_version: 1}] on the line of family_name"},
 		} {
-			got := check(t, base, c.head)
-			if len(got.Faults) != 1 || got.Faults[0].Rule != APINamesRule || !strings.Contains(got.Faults[0].Message, c.says) {
+			got, rule := check(t, base, c.head), APINamesRule
+			if strings.HasPrefix(c.name, "an entity") {
+				rule = APIAddressRule
+			}
+			if len(got.Faults) != 1 || got.Faults[0].Rule != rule || !strings.Contains(got.Faults[0].Message, c.says) {
 				t.Errorf("%s: want one fault that says %q, got %+v", c.name, c.says, got.Faults)
 			}
 		}
@@ -150,7 +154,7 @@ func TestBaseIdentity(t *testing.T) {
 	})
 	actions := identityBase + `commands:
   - {name: reserve, id: book, writes: [Order]}
-  - {name: cancel, writes: [Order]}
+  - {name: cancel, writes: [Order], effects: [{name: tell, destination: mail}]}
 queries:
   - {name: open-orders, reads: [Order]}
 workers:
@@ -183,9 +187,9 @@ controllers:
 			says       []string
 		}{
 			{"a consuming worker with a new name and no id", change(t, actions, "{name: send-mail,", "{name: write-to-people,"),
-				[]string{"the head has no worker with the id send-mail", "write id: send-mail on the line of its new name", "the one new worker is write-to-people", "it consumes mail", "until its queue is empty"}},
+				[]string{"the head has no worker with the id send-mail", "write id: send-mail on the line of its new name", "the one new worker is write-to-people", "first take out what sends to its destination mail, in a release of its own: in the base, the command cancel"}},
 			{"a consuming worker that goes", change(t, actions, "  - {name: send-mail, trigger: consumes mail, writes: [Order]}\n", ""),
-				[]string{"the head has no worker with the id send-mail", "the head has no new worker now", "a message that waits there would never be handled"}},
+				[]string{"the head has no worker with the id send-mail", "the head has no new worker now", "first take out what sends to its destination mail"}},
 			{"a worker on a schedule with a new name and no id", change(t, actions, "{name: prices,", "{name: nightly-prices,"),
 				[]string{"write id: prices on the line of its new name", "take it out in a release of its own, with no new worker"}},
 			{"a command with a new name that lost its id", change(t, actions, "{name: reserve, id: book,", "{name: take,"),
@@ -196,7 +200,7 @@ controllers:
 				[]string{"the base has the name reserve for the command with the id book", "Write id: book on the line of reserve"}},
 			{"an id that the base does not have", change(t, actions, "{name: open-orders,", "{name: waiting, id: open-order,"),
 				[]string{"the query waiting states the id open-order, and the base has no such query", "the ids of the base with no line in the head are open-orders"}},
-			{"a command with the id of a query that goes", change(t, actions, "  - {name: open-orders, reads: [Order]}\n", "", "queries:\n", "", "{name: cancel, writes: [Order]}\n", "{name: cancel, writes: [Order]}\n  - {name: open-orders, writes: [Order]}\n"),
+			{"a command with the id of a query that goes", change(t, actions, "  - {name: open-orders, reads: [Order]}\n", "", "queries:\n", "", "destination: mail}]}\n", "destination: mail}]}\n  - {name: open-orders, writes: [Order]}\n"),
 				[]string{"the command open-orders has the id open-orders, which the base has for the query open-orders"}},
 			{"a controller with a new name and no id", change(t, actions, "{name: sweeper}", "{name: cleaner}"),
 				[]string{"write id: sweeper on the line of its new name", "its leases go by the id"}},
@@ -215,10 +219,27 @@ controllers:
 	})
 	t.Run("ST-GEN-INV44-T A command, a query, a worker on a schedule and a controller go in a release with no new one of their kind", func(t *testing.T) {
 		t.Parallel()
-		got := check(t, actions, change(t, actions, "  - {name: cancel, writes: [Order]}\n", "", "queries:\n  - {name: open-orders, reads: [Order]}\n", "",
+		got := check(t, actions, change(t, actions, "  - {name: reserve, id: book, writes: [Order]}\n", "", "queries:\n  - {name: open-orders, reads: [Order]}\n", "",
 			"  - {name: prices, trigger: every 1h, writes: [Order]}\n", "", "controllers:\n  - {name: sweeper}\n", ""))
 		if got.HasFaults() {
 			t.Errorf("want no fault, got %+v", got.Faults)
+		}
+	})
+	t.Run("ST-GEN-INV44-T A worker that consumes a destination goes once the base sends nothing to it", func(t *testing.T) {
+		t.Parallel()
+		retired := change(t, actions, ", effects: [{name: tell, destination: mail}]", "")
+		consuming := "  - {name: send-mail, trigger: consumes mail, writes: [Order]}\n"
+		for name, step := range map[string][2]string{
+			"the release that takes out what sends": {actions, retired},
+			"the release that takes out the worker": {retired, change(t, retired, consuming, "")},
+		} {
+			if got := check(t, step[0], step[1]); got.HasFaults() {
+				t.Errorf("%s: want no fault, got %+v", name, got.Faults)
+			}
+		}
+		got := check(t, retired, change(t, retired, "{name: send-mail,", "{name: write-to-people,"))
+		if len(got.Faults) != 1 || !strings.Contains(got.Faults[0].Message, "write id: send-mail on the line of its new name") || !strings.Contains(got.Faults[0].Message, "with no new worker") {
+			t.Errorf("a retiring worker with a new name and no id: want one fault that gives the id and the release of its own, got %+v", got.Faults)
 		}
 	})
 	t.Run("ST-GEN-INV44-T A first release may state an id, and has no base to hold it to", func(t *testing.T) {

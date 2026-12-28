@@ -50,10 +50,11 @@
 {"id":"ST-DECL-INV116-RL","title":"declaration.validateFileFields","invariant_id":"ST-DECL-INV116","file":"internal/declaration/file.go"}
 {"id":"ST-DECL-INV123-RL","title":"declaration.validateActivity","invariant_id":"ST-DECL-INV123","file":"internal/declaration/activity.go"}
 {"id":"ST-DECL-INV124-RL","title":"declaration.validateRateLimits","invariant_id":"ST-DECL-INV124","file":"internal/declaration/rate_limits.go"}
-{"id":"ST-DECL-INV125-RL","title":"types.identify","invariant_id":"ST-DECL-INV125","file":"internal/types/identity.go"}
+{"id":"ST-DECL-INV125-RL","title":"types.ServiceDeclaration.identify","invariant_id":"ST-DECL-INV125","file":"internal/types/identity.go"}
 {"id":"ST-DECL-INV126-RL","title":"declaration.validateIdentities","invariant_id":"ST-DECL-INV126","file":"internal/declaration/identity.go"}
 {"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
+{"id":"ST-DECL-INV132-RL","title":"declaration.validateUnbuiltSettings","invariant_id":"ST-DECL-INV132","file":"internal/declaration/refused_settings.go"}
 {"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV16-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV16","file":"internal/declaration/acceptance.go"}
@@ -72,8 +73,8 @@
 {"id":"ST-DECL-INV30-RL","title":"declaration.validateDeclaredInvariants","invariant_id":"ST-DECL-INV30","file":"internal/declaration/composition.go"}
 {"id":"ST-DECL-INV31-RL","title":"declaration.validateAuthorizationCoverage","invariant_id":"ST-DECL-INV31","file":"internal/declaration/authz_coverage.go"}
 {"id":"ST-DECL-INV32-RL","title":"gen.ValidateHTTPBasePath","invariant_id":"ST-DECL-INV32","file":"internal/gen/http_base_path.go"}
-{"id":"ST-DECL-INV33-RL","title":"types.ValidateLiveUnique","invariant_id":"ST-DECL-INV33","file":"internal/types/live_unique.go"}
-{"id":"ST-DECL-INV34-RL","title":"types.ValidateVersioned","invariant_id":"ST-DECL-INV34","file":"internal/types/versioned.go"}
+{"id":"ST-DECL-INV33-RL","title":"declaration.validateRemovedSettings","invariant_id":"ST-DECL-INV33","file":"internal/declaration/refused_settings.go"}
+{"id":"ST-DECL-INV34-RL","title":"declaration.validateRemovedSettings","invariant_id":"ST-DECL-INV34","file":"internal/declaration/refused_settings.go"}
 {"id":"ST-DECL-INV35-RL","title":"declaration.validateSlotBindingCollections","invariant_id":"ST-DECL-INV35","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV36-RL","title":"declaration.ValidateSettings","invariant_id":"ST-DECL-INV36","file":"internal/declaration/settings.go"}
 {"id":"ST-DECL-INV37-RL","title":"declaration.validateCommandNames","invariant_id":"ST-DECL-INV37","file":"internal/declaration/command.go"}

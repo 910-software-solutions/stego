@@ -151,8 +151,6 @@ func run() (stegoErr error) {
 	mux.HandleFunc("DELETE /api/user-mgmt/v1/organizations/{org_id}/users/{id}", orgUsersHandler.Delete)
 	mux.HandleFunc("GET /api/user-mgmt/v1/organizations/{org_id}/users", orgUsersHandler.List)
 	mux.HandleFunc("PATCH /api/user-mgmt/v1/organizations/{org_id}/users/{id}", orgUsersHandler.Patch)
-	mux.HandleFunc("GET /api/user-mgmt/v1/organizations/{org_id}/users/{id}/activity", orgUsersHandler.Activity)
-	mux.HandleFunc("GET /api/user-mgmt/v1/organizations/{org_id}/users/{id}/viewers", orgUsersHandler.Viewers)
 	mux.HandleFunc("GET /api/user-mgmt/v1/users", allUsersHandler.List)
 	mux.HandleFunc("GET /api/user-mgmt/v1/organizations/{org_id}/orgsettings", orgSettingsHandler.List)
 	mux.HandleFunc("PUT /api/user-mgmt/v1/organizations/{org_id}/orgsettings", orgSettingsHandler.Upsert)

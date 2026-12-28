@@ -58,8 +58,8 @@ The check also holds the permanent ID of the service, each entity, each field
 and each command, query, worker and controller (ST-GEN-INV44). It refuses an ID of the base that the head does not have
 or changed, an `id` that the base does not have, and a new thing with an ID
 that a drop or a schema change used up. A worker that consumes a destination
-cannot go in one release, because the messages that wait for it would never be
-handled.
+goes only when the base sends nothing to that destination any more. See
+[Remove a worker](workers.md#remove-a-worker).
 
 A new name with no `id` looks like a removal. So a fault that names a `drop`
 first gives the `id` line to write. Declare the `drop` only when the values can

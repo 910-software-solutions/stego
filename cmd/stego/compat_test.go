@@ -12,6 +12,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/compiler"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // compatResult is stego compat --json as the test reads it, with no STEGO code.
@@ -456,7 +459,7 @@ func TestCompat(t *testing.T) {
 			}
 		}
 		// The remedy of each fault is taken, and each run names what the new names show.
-		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title, old_names: [{name: title, last_version: 1}]", "name: token", "name: api_token, id: token, old_names: [{name: token, last_version: 1}]", "name: Tag\n", "name: Tag\n    id: Tag\n").Replace(notes)))
+		s.write(t, "service.yaml", label(strings.NewReplacer("name: title", "name: heading, id: title, old_names: [{name: title, last_version: 1}]", "name: token", "name: api_token, id: token, old_names: [{name: token, last_version: 1}]", "name: Tag\n", "name: Tag\n    id: Tag\n    old_names: [{name: Tag, last_version: 1}]\n").Replace(notes)))
 		for _, command := range []string{"compat", "plan"} {
 			stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
 			for _, want := range []string{"renamed: Note.heading has the id title", "renamed: Note.api_token has the id token", "renamed: Label has the id Tag"} {
@@ -605,6 +608,12 @@ func relaxNotes(fields string) string {
 const relaxBaseFields = "[{name: title, type: string, min_length: 1, max_length: 40}, {name: mood, type: enum, values: [calm, busy]}, {name: size, type: string, max_length: 8}, {name: shade, type: enum, optional: true, values: [a, b]}]"
 
 func TestCompatRateLimits(t *testing.T) {
+	t.Run("ST-DECL-INV124-T compat reads the limits of a base that holds a setting which this STEGO no longer has", func(t *testing.T) {
+		base := compiler.BaseSource{Ref: "main", Declaration: []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  claim: org_id\n")}
+		if err := warnRateLimits(compiler.BaseCheck{Released: true}, base, &types.ServiceDeclaration{Name: "notes"}, new(strings.Builder)); err != nil {
+			t.Error(err)
+		}
+	})
 	t.Run("ST-DECL-INV124-T F: stego compat warns of a head that enforces a limit or lowers one, with no fault", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)

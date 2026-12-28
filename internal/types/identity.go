@@ -568,6 +568,9 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 		c := &sd.Collections[i]
 		path, entity := "collections."+c.Name, c.Entity
 		c.Entity = r.entity(path+".entity", entity)
+		if c.Entity != entity {
+			c.EntityLabel = entity
+		}
 		c.Scope = byField(r, path+".scope", entity, c.Scope)
 		for field, parent := range c.Scope {
 			c.Scope[field] = r.entity(path+".scope", parent)

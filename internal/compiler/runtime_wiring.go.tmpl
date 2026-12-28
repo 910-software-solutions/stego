@@ -627,6 +627,7 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	// Provision and Retire, which the service serves itself, come from their entries of the operation-to-permission
 	// table only (ST-SUP-RC27-OC09, ST-SUP-RC29-OC15).
 	provision, retire := svc.TenantRoutes()
+	account, addSignIn, detachSignIn := svc.MyAccount()
 	for _, o := range svcauthz.Operations {
 		switch o.Tenant {
 		case "provision":
@@ -651,6 +652,13 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		case "mine":
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			rt.routes.Handle(o.Route, svc.MyTenants())
+		case "account":
+			// The own account of the caller and the changes of its sign-ins (ST-SUP-RC27-OC34).
+			rt.routes.Handle(o.Route, account)
+		case "add-sign-in":
+			rt.routes.Handle(o.Route, addSignIn)
+		case "detach-sign-in":
+			rt.routes.Handle(o.Route, detachSignIn)
 		}
 	}
 	// The failed messages of a job that retires, all at once, for the operator.
@@ -871,6 +879,8 @@ func Migrate(ctx context.Context) error {
 		// The job reads the schema back and fails when SpiceDB serves another one (ST-SUP-RP10-LC59).
 		Schema: svcauthz.Schema,
 {{- end}}
+		// The job refuses the SpiceDB of another service by it (ST-SUP-RP14-LC21).
+		ServiceMark: svcauthz.ServiceMark,
 		Definitions: svcauthz.Definitions,
 		Grants:      grants, TenantSchema: tenantSchema,
 		Service:     Service, Backfills: backfills, Parts: &declaredParts,
