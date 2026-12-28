@@ -22,11 +22,13 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // uploads is a filer with the upload routes of its two file fields on a server, behind the real verifier, and the
@@ -65,19 +67,25 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: set, TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
+	// tenants gives the tenant of each token, to which its person belongs.
+	var tenants sync.Map
 	u.as = func(tenant, subject string) string {
 		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
-		claims["tenant"] = tenant
-		return authntest.Mint(t, authntest.Header("k1"), claims, key)
+		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
+		tenants.Store("Bearer "+token, tenant)
+		return token
 	}
 	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {
-		server := httptest.NewServer(verifier.Middleware(h))
+		server := httptest.NewServer(verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, _ := tenants.Load(r.Header.Get("Authorization"))
+			tenanttest.Handler(t, "user", id.(string), h).ServeHTTP(w, r)
+		})))
 		t.Cleanup(server.Close)
 		return server
 	}
@@ -479,7 +487,7 @@ func TestFairPlaces(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T12 Callers with no permission get their answer before a byte of the body and take no place, with an upload and with a command that takes files", func(t *testing.T) {
 		u := start(t)
 		u.decision.setAllow(func(subject, _, _ string) bool {
-			return strings.HasSuffix(subject, "|"+base64.RawURLEncoding.EncodeToString([]byte("good")))
+			return subject == "user:"+accounttest.ID("https://issuer.example", "good")
 		})
 		spec := u.addSpec(1000, MaxRequestFileBytes)
 		spec.Command = u.command("add-pictures", func(s *CommandSpec[testProbe]) {

@@ -185,9 +185,8 @@ INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'user:a', now() -
 			t.Fatal(err)
 		}
 		declared.Workers.TenantSchema = ""
-		if bare, err := New(ctx, settings, declared); err != nil {
-			t.Fatal(err)
-		} else {
+		// The accounts need the schema too, so the service refuses it before its controller could.
+		if bare, err := New(ctx, settings, declared); err == nil {
 			if _, err := bare.Start(ctx, StartConfig{Selection: modes.Selection{modes.Controller}}); err == nil {
 				t.Error("a controller that serves viewers starts with no schema of the tenant list")
 			}

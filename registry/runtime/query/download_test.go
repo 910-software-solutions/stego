@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -30,6 +31,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // photo is an entity whose only pii field is its file.
@@ -123,17 +125,25 @@ func newDownloads(t *testing.T, places int) *downloads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP", Keys: set, TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "shop", ProblemCode: "SHOP", Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
 	for _, tenantID := range []string{"t1", "t2"} {
 		claims := authntest.Claims("https://issuer.example", "shop", "u-7", time.Now())
-		claims["tenant"] = tenantID
+		claims["jti"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}
-	served := verifier.Middleware(mux)
+	served := verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for id, token := range d.tokens {
+			if r.Header.Get("Authorization") == "Bearer "+token {
+				tenanttest.Handler(t, "user", id, mux).ServeHTTP(w, r)
+				return
+			}
+		}
+		t.Error("a request has the token of no tenant")
+	}))
 	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.busy.Add(1)
 		defer d.busy.Add(-1)
@@ -209,7 +219,7 @@ func (d *downloads) reads(t *testing.T, operation string) int {
 // person is the principal of the tokens of the test.
 func (d *downloads) person(t *testing.T) authz.Principal {
 	t.Helper()
-	subject, err := authz.PersonSubject("user", "https://issuer.example", "u-7")
+	subject, err := authz.AccountSubject("user", accounttest.ID("https://issuer.example", "u-7"))
 	if err != nil {
 		t.Fatal(err)
 	}
