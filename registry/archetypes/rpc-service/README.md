@@ -111,7 +111,7 @@ A service that does not declare `operator` in its provisioning gets the grant
 from the platform operator, who writes it to SpiceDB directly, one time:
 
 ```bash
-zed relationship create service:fulfilment operator "user:<user ID of the operator>"
+zed relationship create service:fulfilment operator "user:<account of the operator>"
 ```
 
 `zed` writes with the SpiceDB preshared key. This key can write every
@@ -120,19 +120,13 @@ only from a controlled host. A `zed` write gets no STEGO audit row.
 
 ### The user ID
 
-SpiceDB knows a person by a user ID that STEGO makes from the token:
-
-```text
-<base64url of the issuer>|<base64url of the sub claim>
-```
-
-base64url has no padding (`=`). For the issuer
-`https://idp.example/realms/stego` and the subject `dora`, the user ID is
-`aHR0cHM6Ly9pZHAuZXhhbXBsZS9yZWFsbXMvc3RlZ28|ZG9yYQ`. In a shell:
+SpiceDB knows a person by their account, a random UUID that the service makes
+(see [Accounts](../../../docs/tenant-members.md#accounts)). A person reads their
+own at `GET <base path>/stego/my-tenants`, and an administrator reads those of
+the members of a tenant in the list of members. In a shell, for the grants below:
 
 ```bash
 b64url() { printf %s "$1" | base64 -w0 | tr '+/' '-_' | tr -d '='; }
-echo "$(b64url https://idp.example/realms/stego)|$(b64url dora)"
 ```
 
 ### The first administrators
@@ -156,8 +150,9 @@ definition service {
 ```
 
 Then the operator provisions the tenant and names its first administrators,
-1 to 10 persons. Give the `sub` claim of each person. Give `issuer` only when
-the person's tokens come from another issuer than the operator's:
+1 to 10 persons. Give the `sub` claim of each person, or their `account`. Give
+`issuer` beside `subject` only when the service accepts the tokens of more than
+one issuer:
 
 ```bash
 curl -X POST https://<host>/api/fulfilment/v1/stego/tenants \
@@ -168,7 +163,7 @@ curl -X POST https://<host>/api/fulfilment/v1/stego/tenants \
 ```
 
 Provision writes, in its transaction, the grant
-`service:<base64url of the tenant>/<base64url of the service name>#admin@user:<user ID>`
+`service:<base64url of the tenant>/<base64url of the service name>#admin@user:<account>`
 for each person. The grant is in the new tenant only. It does not let the
 person provision or retire a tenant. The audit row of Provision names the
 relation and the number of persons.
@@ -181,7 +176,8 @@ with 400 and the field `admins`:
 - the same person two times,
 - an empty `subject` or `issuer`, one longer than 1024 bytes, or one with a
   control character,
-- an `issuer` that is not the issuer whose tokens the service accepts.
+- an `issuer` whose tokens the service does not accept, or an `account` that does
+  not exist.
 
 A replay with the same `Idempotency-Key` must send the same body: the same
 `admins` list, in the same order and in the same form. For example, an
@@ -230,7 +226,7 @@ the grant to SpiceDB directly, with the tenant-qualified ID:
 
 ```bash
 TENANT=$(b64url acme); SERVICE=$(b64url fulfilment)
-zed relationship create "service:$TENANT/$SERVICE" dispatcher "user:<user ID>"
+zed relationship create "service:$TENANT/$SERVICE" dispatcher "user:<account>"
 ```
 
 The rules of the operator's `zed` writes apply: only the platform operator

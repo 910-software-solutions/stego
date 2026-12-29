@@ -334,6 +334,14 @@ func read(ctx gen.Context) (plan, error) {
 		p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.AdminsOperation, ResourceType: provisioning.ResourceType,
 			Permission: provisioning.Provision, Route: tenancy.AdminsRoute(ctx.BasePath), Tenant: "admins"},
 			tenantPlan{Operation: tenancy.MyTenantsOperation, Route: tenancy.MyTenantsRoute(ctx.BasePath), Tenant: "mine"})
+		// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+		for _, o := range tenancy.MemberOperations(ctx.Tenancy.Members) {
+			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "members"}
+			if o.Permission != "" {
+				plan.ResourceType = provisioning.ResourceType
+			}
+			p.Tenants = append(p.Tenants, plan)
+		}
 		// The caller's own account, which needs no decision either: each route gives and changes only what is the caller's
 		// own (ST-SUP-RC27-OC34).
 		readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(ctx.BasePath)

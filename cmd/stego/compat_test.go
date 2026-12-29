@@ -759,6 +759,26 @@ func TestCompatRelax(t *testing.T) {
 	})
 }
 
+func TestWarnLostRoles(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC24-T10 compat warns of each role that the head takes out of the declaration, and says what to do before the release", func(t *testing.T) {
+		tenancy := func(roles map[string]types.MemberRole) *types.ServiceDeclaration {
+			return &types.ServiceDeclaration{Tenancy: &types.Tenancy{Provisioning: &types.TenantProvisioning{Admin: "admin"}, Members: &types.TenantMembers{Roles: roles}}}
+		}
+		base := compiler.BaseSource{Ref: "main", Declaration: []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n  members: {permission: manage_members, admin_given_by: manage_admins, roles: {editor: {}, manager: {}}}\n")}
+		var out strings.Builder
+		if err := warnLostRoles(base, tenancy(map[string]types.MemberRole{"manager": {}}), &out); err != nil {
+			t.Fatal(err)
+		}
+		if text := out.String(); strings.Count(text, "warning: ") != 1 || !strings.Contains(text, "the role editor out of") || !strings.Contains(text, "Take it from each person before this release") {
+			t.Errorf("the warning is %q", text)
+		}
+		out.Reset()
+		if err := warnLostRoles(base, tenancy(map[string]types.MemberRole{"manager": {}, "editor": {}, "auditor": {}}), &out); err != nil || out.Len() != 0 {
+			t.Errorf("with no lost role compat wrote %q (%v)", out.String(), err)
+		}
+	})
+}
+
 func TestCompatAPI(t *testing.T) {
 	t.Parallel()
 	// withColor is ST-GEN-TD03 with the optional field color of Note, which the release that runs has in its API.

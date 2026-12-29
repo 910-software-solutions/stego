@@ -170,6 +170,30 @@ test('ST-SUP-RC24-OC10-T01 The emitted client logs in through a fixed same-origi
   sdk.login(); assert.equal(new URL(destination).searchParams.get('return_to'), '/');
 });
 
+test('ST-SUP-RC24-OC07-T04 A 401 for an old sign-in gives the address of a new one, and no other text of an answer does', async () => {
+  const loginUrl = '/auth/login?max_age=900';
+  const old = (body, status = 401, headers = {}) => client(async () => json(body, status, headers)).getRecord({id: 'r1'});
+  const answer = {error: 'sign_in_not_recent', login_url: loginUrl, statusCode: 401};
+  let kept;
+  await assert.rejects(old(answer), e => { kept = e; return e instanceof SDKError && e.code === 'sign_in_not_recent' && e.status === 401 && e.loginUrl === loginUrl; });
+  for (const [body, status, headers] of [
+    [{error: 'reauth_required', login_url: loginUrl}], [{login_url: loginUrl}], [{error: 'sign_in_not_recent'}],
+    ...['/auth/login', '//evil.example/auth/login?max_age=1', 'https://evil.example/auth/login?max_age=1', 'javascript:alert(1)', loginUrl + '&return_to=//evil.example', loginUrl + '#x', '/auth/login?max_age=-1', ' ' + loginUrl, 900, null]
+      .map(login_url => [{error: 'sign_in_not_recent', login_url}]),
+    [answer, 401, {'Content-Type': 'text/html'}],
+  ]) await assert.rejects(old(body, status, headers), e => e instanceof SDKError && e.code === 'reauth_required' && e.loginUrl === undefined, JSON.stringify(body));
+  await assert.rejects(old(answer, 403), e => e.code === 'http_error' && e.loginUrl === undefined);
+  let destination;
+  const sdk = client(async () => json(record));
+  globalThis.location = {origin, pathname: '/people', search: '?tab=roles', assign: value => { destination = value; }};
+  sdk.login(kept.loginUrl);
+  const target = new URL(destination);
+  assert.equal(target.origin + target.pathname, origin + '/auth/login');
+  assert.equal(target.searchParams.get('max_age'), '900'); assert.equal(target.searchParams.get('return_to'), '/people?tab=roles');
+  destination = undefined;
+  for (const bad of ['https://evil.example/', '/auth/login', '', null, 1]) assert.throws(() => sdk.login(bad), error('invalid_input'));
+  assert.equal(destination, undefined);
+});
 
 test('ST-SUP-RC24-OC12-T01 A trace context of the emitted client stays with one operation', async () => {
   const parent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
