@@ -47,6 +47,13 @@ func (r *Repository[T]) CreateAll(ctx context.Context, values []T, parents ...Re
 		}
 		stored = append(stored, added...)
 	}
+	written := make([]T, len(out))
+	for i, row := range out {
+		written[i] = viewOf(row).value
+	}
+	if err := r.checkFollowed(ctx, nil, written...); err != nil {
+		return nil, err
+	}
 	kept := s.tuples
 	s.tuples = nil
 	ids := make([]string, len(out))

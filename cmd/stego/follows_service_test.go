@@ -1,0 +1,167 @@
+package main
+
+import "testing"
+
+// followsService is a service whose tasks, folders and papers go with their project, directly or through others
+// (ST-DECL-INV130): a folder is a row of a tree, and a paper is in a folder.
+const followsService = `kind: service
+name: todo-svc
+archetype: rest-crud
+language: go
+base_path: /api/todo/v1
+` + runtimeHeader + `entities:
+  - name: Project
+    resource_type: project
+    permissions: {create: public, read: view, list: view, patch: edit, delete: remove}
+    public_reasons: {create: a new project has no resource to decide on before it exists}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    fields:
+      - {name: name, type: string, min_length: 1, max_length: 255}
+  - name: Task
+    resource_type: task
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove}
+    public_reasons: {create: a new task is decided on add of its project through the reference}
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+    fields:
+      - {name: project_id, type: ref, to: Project}
+      - {name: name, type: string, min_length: 1, max_length: 255}
+      - {name: content, type: file, media_types: any, max_bytes: 4MiB, name_from: name, sensitivity: public}
+  - name: Comment
+    resource_type: comment
+    permissions: {create: public, read: view, list: view, patch: edit, delete: remove}
+    public_reasons: {create: a new comment is decided on add of its task through the reference}
+    references:
+      task_id: {relation: task, permission: add, follows: true}
+    fields:
+      - {name: task_id, type: ref, to: Task}
+      - {name: name, type: string, min_length: 1, max_length: 255}
+  - name: Folder
+    resource_type: folder
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: remove}
+    public_reasons: {create: a new folder is decided on add of its project and of its parent through the references}
+    tree: {parent: parent_id, max_depth: 4}
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+      parent_id: {relation: parent, permission: add, within: project_id}
+    fields:
+      - {name: project_id, type: ref, to: Project}
+      - {name: parent_id, type: ref, to: Folder, optional: true}
+      - {name: name, type: string, min_length: 1, max_length: 255}
+  - name: Paper
+    resource_type: paper
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: remove}
+    public_reasons: {create: a new paper is decided on add of its folder through the reference}
+    references:
+      folder_id: {relation: folder, permission: add, follows: true}
+    fields:
+      - {name: folder_id, type: ref, to: Folder}
+      - {name: name, type: string, min_length: 1, max_length: 255}
+collections:
+  projects:
+    entity: Project
+    operations: [create, read, list, patch, delete]
+    patchable: [name]
+  tasks:
+    entity: Task
+    scope: {project_id: Project}
+    operations: [create, read, update, patch, delete, list]
+    patchable: [name]
+  comments:
+    entity: Comment
+    scope: {task_id: Task}
+    operations: [create, read, patch, delete, list]
+    patchable: [name]
+  folders:
+    entity: Folder
+    scope: {project_id: Project}
+    operations: [create, read, update, patch, delete, list, children, path, size]
+    patchable: [name]
+  papers:
+    entity: Paper
+    operations: [create, read, update, patch, delete, list]
+    patchable: [name]
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+`
+
+// followsSchema is the schema of followsService: who may remove a project may remove each row that goes with it.
+const followsSchema = `definition user {}
+
+definition service {
+	relation operator: user
+	permission provision = operator
+	permission retire = operator
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition project {
+	relation owner: user
+	permission add = owner
+	permission view = owner
+	permission edit = owner
+	permission remove = owner
+}
+
+definition task {
+	relation project: project
+	relation viewer: user
+	permission add = edit
+	permission view = viewer + project->view
+	permission edit = project->edit
+	permission remove = project->remove
+}
+
+definition comment {
+	relation task: task
+	relation viewer: user
+	permission view = viewer + task->view
+	permission edit = task->edit
+	permission remove = task->remove
+}
+
+definition folder {
+	relation project: project
+	relation parent: folder
+	permission add = edit
+	permission view = project->view + parent->view
+	permission edit = project->edit + parent->edit
+	permission remove = project->remove + parent->remove
+}
+
+definition paper {
+	relation folder: folder
+	relation viewer: user
+	permission view = viewer + folder->view
+	permission edit = folder->edit
+	permission remove = folder->remove
+}
+`
+
+// The checks of testdata/generated_service/check/follows_test.go.
+const (
+	followsHidden = "ST-SUP-RP10-LC79-T01 A built service answers each read, list and write of a removed row and of each row that follows it with 404 or leaves it out, also for a caller with a relationship on that row itself"
+	followsWrites = "ST-SUP-RP10-LC79-T02 A built service creates no row below a removed row and moves none there, also when the row is removed while the request runs"
+)
+
+// TestFollows generates the service of followsService, builds it with the pinned Go SDK, and runs the checks of the rows
+// that go with another row against it over HTTP. A missing server fails the test: a missing result is not a pass.
+func TestFollows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := td02Project(t, followsService)
+	putFile(t, project, "authz/schema.zed", followsSchema)
+	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
+		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
+	}
+	output, runErr := runServiceCheck(t, project, "TestFollows", "fingerprint_test.go", "list_test.go", "tree_test.go", "follows_test.go")
+	t.Run(followsHidden, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsHidden) })
+	t.Run(followsWrites, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsWrites) })
+}

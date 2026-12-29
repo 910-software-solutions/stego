@@ -276,6 +276,9 @@ func renderSpec(w *writer, e *entity, load string) {
 		w.p("Collated: []string{%s},", strings.Join(collated, ", "))
 	}
 	renderTree(w, e)
+	if e.live != "" {
+		w.p("Live: %q,", e.live)
+	}
 	// Each entity declares the type of each column. The read audit of an entity with a pii field converts each column
 	// by it, so a jsonb column is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11),
 	// and the runtime takes a prefix condition of a filter only on a column of the type text (ST-SUP-RP11-LC25;
@@ -833,6 +836,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 		if err != nil {
 			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("query: the entity %s: %w", name, err)}
 		}
+		e.live = liveRows(entities, e)
 		if err := e.bindTree(trees); err != nil {
 			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("query: the entity %s: %w", name, err)}
 		}

@@ -621,6 +621,13 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(treeName(next.name, next.tree)), statement: concurrently(treeIndexSQL(next)),
 			definition: treeIndexDefinition(next)})
 	}
+	if next.removed != old.removed {
+		if next.removed == "" {
+			return fmt.Errorf("the step takes the index of the removed rows from the table %s, and an add step only adds", old.name)
+		}
+		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(markedName(next.name, next.removed)), statement: concurrently(markedIndexSQL(next)),
+			definition: markedIndexDefinition(next)})
+	}
 	for _, columns := range next.unique {
 		if !slices.ContainsFunc(old.unique, func(u []string) bool { return slices.Equal(u, columns) }) {
 			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(uniqueName(next.name, columns)), statement: concurrently(uniqueIndexSQL(next, columns)),

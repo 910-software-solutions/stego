@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -295,6 +295,10 @@ type EntitySpec[T any] struct {
 	// entity that has none. A create, a move and the work on a child take the loaded value of each reference that
 	// is set, and nothing else (ST-SUP-RP10-LC05).
 	Parent []Reference[T]
+	// Follows are the references by which a row follows another one: a delete of that row removes this one too
+	// (ST-DECL-INV130). A create and a move of the reference are not found while that row is removed, or is below one that
+	// is (ST-SUP-RP10-LC79).
+	Follows []Follow[T]
 	// Within reads each field of a value that a reference of this entity, or of another entity to this one, is held
 	// within (Reference.Within), by its declared name, such as project_id and value.ProjectID; an empty string is a
 	// field that is not set (ST-SUP-RP10-LC37).
@@ -857,6 +861,10 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 			return nil, fmt.Errorf("command: a schema relation of %s: %w", spec.Name, err)
 		}
 	}
+	if err := checkFollows(spec.Name, spec.Follows); err != nil {
+		return nil, err
+	}
+	spec.Follows = slices.Clone(spec.Follows)
 	tree, err := checkTree(spec)
 	if err != nil {
 		return nil, err
@@ -877,6 +885,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if !strings.Contains(spec.Select, "$1") || spec.Scan == nil || spec.Clone == nil || spec.ValidID == nil {
 		return nil, fmt.Errorf("command: the read-only entity %s needs a Select that takes the tenant as $1, Scan, Clone and ValidID", spec.Name)
+	}
+	if len(spec.Follows) > 0 {
+		return nil, fmt.Errorf("command: the read-only entity %s has Follows, which only a write reads", spec.Name)
 	}
 	if spec.SelectForUpdate != "" || spec.SelectForDelete != "" || spec.Insert != "" || spec.Update != "" || spec.Delete != "" ||
 		spec.Values != nil || spec.State != nil || spec.KeyChanged != nil || spec.Sealed || len(spec.Relationships) > 0 ||
@@ -3083,6 +3094,12 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	if err != nil {
 		return nil, nil, r.failWrite(ctx, "create "+e.spec.Name, scanFailed(err))
 	}
+	// A CreateAll looks at the rows that its new rows follow once, after the last one.
+	if decided == nil {
+		if err := r.checkFollowed(ctx, nil, written); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := r.clearRemoved(ctx, meta.ID); err != nil {
 		return nil, nil, err
 	}
@@ -3194,6 +3211,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	if err != nil {
 		return nil, r.failWrite(ctx, step, err)
+	}
+	if err := r.checkFollowed(ctx, &from2.value, stored); err != nil {
+		return nil, err
 	}
 	// A moved reference moves its relation: the old tuple goes and the new one is written.
 	var touch, drop []reference

@@ -76,6 +76,11 @@ func validateFollows(service *types.ServiceDeclaration) []ValidationError {
 		case !owned(f.From) || !owned(f.To):
 			fault("a delete takes only rows of one tenant with it, and both entities are not owned by a tenant; remove follows")
 		}
+		// A row below a removed row of its own tree goes by the tree. The two must agree, so each row of a tree names the row
+		// that its parent names.
+		if tree := f.From.Tree; tree != nil && (f.field.Optional || f.From.References[tree.Parent].WithinField() != f.field.Name) {
+			fault("%s is a tree whose rows need not name the same row of %s as the row above them; make %q required and give the reference %q within: %s, or remove follows", f.From.Name, f.To.Name, f.field.Name, tree.Parent, f.field.Name)
+		}
 		if way, circle := followsWay(all, f, nil); circle {
 			fault("the way %s comes back to an entity on it; remove follows from one of these references", strings.Join(way, " to "))
 		} else if len(way) > types.MaxFollows+1 {

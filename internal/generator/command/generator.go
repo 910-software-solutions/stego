@@ -234,6 +234,7 @@ type relationHelper struct {
 
 // resource is the resource of a command's permission: its type and the table of the entity that has it.
 type resource struct {
+	entity       string // the entity that the resource type is of
 	resourceType string
 	table        string
 	keyCast      string
@@ -712,7 +713,7 @@ func (m *model) planPermission(cmd *command, byName map[string]types.Entity) err
 	if owner.Tenant != "" && owner.Tenant != "owned" {
 		return fmt.Errorf("command: the resource of the command %s is the entity %s, which is not owned by a tenant", decl.Name, owner.Name)
 	}
-	cmd.resource = &resource{resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid"}
+	cmd.resource = &resource{entity: owner.Name, resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid"}
 	// The runtime checks the token statement at start against one form of plain identifiers (ST-SUP-RP10-LC31).
 	if !sqlName.MatchString(cmd.resource.table) {
 		return fmt.Errorf("command: the resource table %q of the command %s is not a plain SQL name", cmd.resource.table, decl.Name)

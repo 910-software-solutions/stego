@@ -355,5 +355,5 @@ func normalized(table tableModel) tableModel {
 // PR #423, L1), and the time of the delete of a row of a tree (ST-SUP-RC01-OC59).
 func fixedColumn(table tableModel, column string) bool {
 	return slices.Contains([]string{keyColumn, createdColumn, updatedColumn, versionColumn, tokenColumn}, column) || slices.Contains(table.lead, column) ||
-		(table.tree != "" && column == types.TreeRemovedColumn)
+		(table.tree != "" && column == types.TreeRemovedColumn) || (table.removed != "" && column == table.removed)
 }

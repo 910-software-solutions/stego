@@ -188,7 +188,7 @@ collections:
 			t.Errorf("a circle gives %+v", got)
 		}
 		self := change(t, change(t, followsService, "      - {name: text, type: string}\n  - name: Check", "      - {name: text, type: string}\n      - {name: answer_to, type: ref, to: Comment, optional: true}\n  - name: Check"),
-			"      task_id: {relation: task, permission: add, follows: true}\n", "      task_id: {relation: task, permission: add, follows: true}\n      answer_to: {relation: above, permission: add, follows: true}\n")
+			"      task_id: {relation: task, permission: add, follows: true}\n", "      task_id: {relation: task, permission: add, follows: true}\n      answer_to: {relation: above, permission: add, within: task_id, follows: true}\n")
 		schema := change(t, followsSchema, "	relation author: user\n", "	relation author: user\n	relation above: comment\n")
 		if got := faults(t, self, schema); len(got) != 1 || !strings.Contains(got[0].Message, "declare a tree with this reference") {
 			t.Errorf("a reference to itself gives %+v", got)
@@ -198,9 +198,13 @@ collections:
 			t.Errorf("the parent of a tree gives %+v", got)
 		}
 		// A tree whose rows follow another entity by another reference is accepted.
-		tree = change(t, tree, "answer_to: {relation: above, permission: add, follows: true}", "answer_to: {relation: above, permission: add}")
+		tree = change(t, tree, "answer_to: {relation: above, permission: add, within: task_id, follows: true}", "answer_to: {relation: above, permission: add, within: task_id}")
 		if got := faults(t, tree, schema); len(got) != 0 {
 			t.Errorf("a tree that follows its task gives %+v", got)
+		}
+		// A row of a tree with another task than the row above it would go with that row, and not be hidden with it.
+		if got := faults(t, change(t, tree, ", within: task_id", ""), schema); len(got) != 1 || !strings.Contains(got[0].Message, `the reference "answer_to" within: task_id`) {
+			t.Errorf("a tree whose rows may name another task than the row above them gives %+v", got)
 		}
 	})
 

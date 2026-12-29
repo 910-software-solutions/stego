@@ -12,6 +12,7 @@ import (
 
 	authzschema "github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/follows"
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -111,7 +112,9 @@ type entity struct {
 	// names (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	invariants []types.DeclaredInvariant
 	// entities are the entities of the service, among which a sum_limit finds its parent (ST-SUP-RC01-OC19).
-	entities     []types.Entity
+	entities []types.Entity
+	// follows gives the conditions that hide a removed row and the rows that follow it (ST-SUP-RP10-LC79).
+	follows      *follows.Rows
 	goName       string
 	table        string
 	fields       []*entityField
@@ -353,6 +356,10 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
 		witnessFields: relations.children, removable: relations.removable[e.Name], cleanup: relations.cleanup[e.Name], invariants: relations.invariants, entities: relations.entities}
+	// Each caller gives every entity of the service in byName, also one with no relations at hand, such as a list, so no
+	// statement misses a condition.
+	service := slices.Collect(maps.Values(byName))
+	p.follows = follows.New(service, tenantKey)
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
@@ -372,7 +379,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	var refs []*entityField
 	for _, f := range e.Fields {
-		if c := f.ColumnName(); !sqlName.MatchString(c) || !sqlName.MatchString(f.Name) || c == "id" || c == tenantKey || c == "version" || c == "authz_token" || c == "created_time" || c == "updated_time" || (e.Tree != nil && c == types.TreeRemovedColumn) {
+		if c := f.ColumnName(); !sqlName.MatchString(c) || !sqlName.MatchString(f.Name) || c == "id" || c == tenantKey || c == "version" || c == "authz_token" || c == "created_time" || c == "updated_time" || c == types.RemovedColumnOf(service, e) {
 			return nil, fmt.Errorf("the field name %s is not a plain column name of its own", f.Name)
 		}
 		goType, ok := goTypes[f.Type]
@@ -564,11 +571,52 @@ func (e *entity) statements(tenantKey string) (selectRow, forUpdate, forDelete, 
 
 // live is the condition of each statement that reads rows of an entity with a tree, after the condition of the tenant:
 // the row is not one whose tree is being deleted (ST-SUP-RP10-LC67). It is empty for every other entity.
+//
+// For an entity that follows rows of others, or that rows of others follow, it is also that the row is not removed and
+// that no row above it is (ST-SUP-RP10-LC79).
 func (e *entity) live() string {
-	if e.decl.Tree == nil {
+	tree := ""
+	if e.decl.Tree != nil {
+		tree = " AND " + quote(types.TreeRemovedColumn) + " IS NULL"
+	}
+	return tree + e.follows.Live(e.decl.Name, "")
+}
+
+// LiveSpec gives the member Live of the command.Resource of the entity with its comma, or nothing for an entity that
+// follows no row and that no row follows (ST-SUP-RP10-LC79).
+func LiveSpec(entities []types.Entity, entity, tenantKey string) string {
+	live := follows.New(entities, tenantKey).Live(entity, "r")
+	if live == "" {
 		return ""
 	}
-	return " AND " + quote(types.TreeRemovedColumn) + " IS NULL"
+	return fmt.Sprintf("Live: %q, ", fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM public.%s AS r WHERE r.%s = $1 AND r."id" = $2::uuid%s)`, quote(tableName(entity)), quote(tenantKey), live))
+}
+
+// renderFollows writes Follows of the entity: each reference by which its rows follow another one (ST-SUP-RP10-LC79).
+func renderFollows(w *writer, e *entity) {
+	open := false
+	for _, f := range e.fields {
+		held, ok := e.follows.Held(e.decl.Name, f.decl.Name)
+		if !ok {
+			continue
+		}
+		if !open {
+			w.f("\tFollows: []command.Follow[%s]{\n", e.goName)
+			open = true
+		}
+		w.f("\t\t{Entity: %q, ID: %s, Held: %q},\n", f.decl.To, idReader(e, f), held)
+	}
+	if open {
+		w.f("\t},\n")
+	}
+}
+
+// idReader gives the function that reads the ID in the reference f from a value of the entity.
+func idReader(e *entity, f *entityField) string {
+	if f.pointer {
+		return fmt.Sprintf("func(v %s) string {\n\t\tif v.%s == nil {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn *v.%s\n\t}", e.goName, f.goName, f.goName)
+	}
+	return fmt.Sprintf("func(v %s) string { return v.%s }", e.goName, f.goName)
 }
 
 // parentReference is the reference of a tree to the parent row.
@@ -947,7 +995,7 @@ func renderUnique(w *writer, e *entity) {
 // fields of e except the secret ones, under the Go name <Entity>View, and no write part.
 func (e *entity) view() *entity {
 	v := &entity{decl: e.decl, readOnly: true, goName: e.goName + "View", table: e.table, resourceType: e.resourceType, read: e.read,
-		list: e.list, references: e.references}
+		list: e.list, references: e.references, follows: e.follows}
 	for _, f := range e.fields {
 		if f.sealed || f.compared {
 			continue
@@ -966,8 +1014,9 @@ func (e *entity) view() *entity {
 // ViewColumns gives the columns of the table of the entity e that its read-only view reads, which the migration job
 // grants a consuming worker SELECT on and nothing more (ST-SUP-RC35-OC19, security review of PR #451, L4): the tenant
 // column, the ID, each field that is not secret, the version, for an entity with a resource type the token,
-// and for one with a tree the time of its removal, which each read tests.
-func ViewColumns(e types.Entity, tenantKey string) []string {
+// and for one with a tree, or whose rows other rows follow, the time of its removal, which each read tests. entities are
+// the entities of the service.
+func ViewColumns(entities []types.Entity, e types.Entity, tenantKey string) []string {
 	columns := []string{tenantKey, "id"}
 	for _, f := range e.Fields {
 		if !f.Secret() {
@@ -978,8 +1027,8 @@ func ViewColumns(e types.Entity, tenantKey string) []string {
 	if e.ResourceType != "" {
 		columns = append(columns, "authz_token")
 	}
-	if e.Tree != nil {
-		columns = append(columns, types.TreeRemovedColumn)
+	if removed := types.RemovedColumnOf(entities, e); removed != "" {
+		columns = append(columns, removed)
 	}
 	return columns
 }
@@ -1053,10 +1102,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 	if len(e.references) > 0 {
 		w.f("\tParent: []command.Reference[%s]{\n", e.goName)
 		for _, r := range e.references {
-			id := fmt.Sprintf("func(v %s) string { return v.%s }", e.goName, r.field.goName)
-			if r.field.pointer {
-				id = fmt.Sprintf("func(v %s) string {\n\t\tif v.%s == nil {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn *v.%s\n\t}", e.goName, r.field.goName, r.field.goName)
-			}
+			id := idReader(e, r.field)
 			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s", r.entity, r.resourceType, id)
 			if e.decl.Tree != nil && r.field == e.parentReference() {
 				w.f(", Field: %q", r.field.decl.Name)
@@ -1289,6 +1335,7 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 	}
 	renderAfterSeal(w, e, tenantKey)
 	renderCheck(w, e)
+	renderFollows(w, e)
 	if len(e.references) > 0 {
 		w.f("\tParent: []command.Reference[%s]{\n", e.goName)
 		for _, r := range e.references {

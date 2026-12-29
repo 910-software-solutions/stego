@@ -187,7 +187,7 @@ func TestTreeEntity(t *testing.T) {
 		if !strings.Contains(view, `AND \"tree_removed_at\" IS NULL",`) || strings.Count(view, `Field: "parent_id"`) != 2 {
 			t.Errorf("the view of Node reads a marked row, or its reference does not name the field of the parent:\n%s", view)
 		}
-		columns := strings.Join(ViewColumns(treeContext().Entities[1], "tenant_id"), " ")
+		columns := strings.Join(ViewColumns(nil, treeContext().Entities[1], "tenant_id"), " ")
 		if want := "tenant_id id space_id parent_id name made_by version authz_token tree_removed_at"; columns != want {
 			t.Errorf("a worker that reads Node may read the columns %s, want %s", columns, want)
 		}
