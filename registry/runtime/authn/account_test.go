@@ -57,6 +57,33 @@ func TestIdentityAccount(t *testing.T) {
 		return w, got
 	}
 
+	t.Run("ST-SUP-RP13-LC30-T01 Person is the account for each sign-in of it, and one text for each sign-in with none", func(t *testing.T) {
+		sign := func(issuer, subject, account string) Identity {
+			id := Identity{issuer: issuer, subject: subject}
+			if account == "" {
+				return id
+			}
+			with, err := id.WithAccount(seal.NewAccount(issuer, subject, account, testSignIn))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return with
+		}
+		first, second := sign("https://a.example", "ann", testAccount), sign("https://b.example", "ann two", testAccount)
+		if first.Person() != testAccount || second.Person() != testAccount {
+			t.Errorf("two sign-ins of one account are %q and %q", first.Person(), second.Person())
+		}
+		seen := map[string]bool{testAccount: true, "": true}
+		for _, id := range []Identity{sign("https://a.example", "ann", ""), sign("https://b.example", "ann", ""), sign("https://a.example", "ann two", ""), sign("https://a.example", testAccount, "")} {
+			if seen[id.Person()] {
+				t.Errorf("the sign-in %v has the text %q of another person", id.Principal(), id.Person())
+			}
+			seen[id.Person()] = true
+		}
+		if (Identity{}).Person() != "" {
+			t.Error("the zero Identity is a person")
+		}
+	})
 	t.Run("ST-SUP-RP33-LC03-T04 Middleware and Authenticate give the account and the sign-in, only after the token passes", func(t *testing.T) {
 		v := verifier(given)
 		_, viaHTTP := request(v, bearer)

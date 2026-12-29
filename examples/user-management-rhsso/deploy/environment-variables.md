@@ -206,15 +206,6 @@ shows its name only: give its value through a secret of the platform.
 | `STEGO_SPICEDB_INSECURE_LOOPBACK` | boolean | no | `0` | no | 0, 1 | - | Set to 1 to let a loopback SpiceDB address go without TLS, for a local test only. When it has no value, the connection needs TLS. |
 | `STEGO_SPICEDB_KEY_FILE` | path | yes | none | no | - | `/etc/stego/spicedb/key` | The file of the preshared key of SpiceDB. The service does not start when it has no value. |
 
-## tenancy
-
-| Variable | Type | Required | Default | Secret | Allowed values | Example | Description |
-|---|---|---|---|---|---|---|---|
-| `STEGO_PROVISIONING_OPENERS` | string | no | none | no | - | `everyone` | The people who may open a tenant, for tenancy.provisioning.opener: none, everyone, or a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are. |
-| `STEGO_PROVISIONING_OPENERS_FILE` | path | no | none | no | - | `/etc/stego/provisioning/openers` | The file that holds the value of STEGO_PROVISIONING_OPENERS. Give it or STEGO_PROVISIONING_OPENERS, not the two. |
-| `STEGO_PROVISIONING_OPERATORS` | string | no | none | no | - | `[{"subject": "ann"}]` | The operators of the service, for tenancy.provisioning.operator: a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are. |
-| `STEGO_PROVISIONING_OPERATORS_FILE` | path | no | none | no | - | `/etc/stego/provisioning/operators` | The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two. |
-
 ## Groups of one of
 
 The service needs exactly one variable of each group: it does not start when the group has no value, or

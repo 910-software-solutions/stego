@@ -862,7 +862,7 @@ func TestWiring(t *testing.T) {
 		if s.schemaBeforeMigration != codes.NotFound {
 			t.Fatalf("SpiceDB answered the schema read before the migration job with %v, want NotFound: it held a schema the job did not write, so the check needs a fresh SpiceDB", s.schemaBeforeMigration)
 		}
-		for _, want := range []string{"definition order", "definition note", "definition stego_floor"} {
+		for _, want := range []string{"definition order", "definition note", "definition stego_floor", "definition stego_service/swiring_shop {}"} {
 			if !strings.Contains(s.schemaBeforeNext, want) {
 				t.Errorf("SpiceDB holds no %q after the migration job:\n%s", want, s.schemaBeforeNext)
 			}

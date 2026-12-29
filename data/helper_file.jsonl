@@ -5,8 +5,12 @@
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_other.go"}
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
+{"record_id":"ST-DECL-INV121-RL","file":"internal/declaration/role_cover.go"}
+{"record_id":"ST-DECL-INV124-RL","file":"internal/declaration/rate_limit_changes.go"}
 {"record_id":"ST-DECL-INV22-RL","file":"internal/declaration/granted.go"}
 {"record_id":"ST-DECL-INV37-RL","file":"internal/declaration/operation.go"}
+{"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/api_version.go"}
+{"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/old_names.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/runtime_data.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/settings_report.go"}
 {"record_id":"ST-DIS-EN06-TB","file":"registry/lifecycle/README.md"}
@@ -66,7 +70,7 @@
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_windows.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"cmd/stego/compat_api.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_grpc.go"}
-{"record_id":"ST-GEN-INV46-RL","file":"internal/declaration/api_version.go"}
+{"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_names.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/build_target.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/declaration_version.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
@@ -77,7 +81,10 @@
 {"record_id":"ST-GL04","file":"internal/openapicontract/resume.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/member_wiring.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/rate_limits.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
+{"record_id":"ST-GL22","file":"internal/compiler/senders.go"}
 {"record_id":"ST-GL26","file":"internal/generator/httpclient/socket.go"}
 {"record_id":"ST-SUP-CMD01-H","file":"cmd/stego/registry_fixture_hook.go"}
 {"record_id":"ST-SUP-CMD05-H","file":"internal/registry/ladder_testhook.go"}
@@ -110,6 +117,7 @@
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/old_names.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
+{"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/members_openapi.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/resume.test.mjs"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/runtime.test.mjs"}
@@ -139,6 +147,7 @@
 {"record_id":"ST-SUP-TOOL16","file":"internal/localtest/testdata/modules/imports.go"}
 {"record_id":"ST-SUP-TOOL19","file":"scripts/runtime-bump-records.py"}
 {"record_id":"ST-SUP-TOOL22","file":"registry/runtime/internal/objecttest/real.go"}
+{"record_id":"ST-VO62-VT","file":"internal/gen/api_version.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/go_models.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/http_routes.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/input.go"}

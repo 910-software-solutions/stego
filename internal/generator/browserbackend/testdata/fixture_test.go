@@ -175,7 +175,9 @@ type fakeOIDC struct {
 	codes                         map[string]authorization
 	mode                          string
 	exchanges, refreshes, revokes int
-	entered, release              chan struct{}
+	// asked is the query of the last authorization request.
+	asked            url.Values
+	entered, release chan struct{}
 	// holdCodes, when it is set, keeps each exchange of a code until it is closed.
 	holdCodes chan struct{}
 	// holdRevokes, when it is set, keeps each revocation until it is closed, and revokeGot tells that one came. A
@@ -421,7 +423,7 @@ type fixture struct {
 	// limitCode, when set, is the problem code of a 429 that the API answers with Retry-After: 7, as its rate limit does.
 	limitCode string
 	// requireTenant, when it is not empty, is the one tenant whose requests the status route of the API takes, as the tenant
-	// check of a service whose tenancy source is membership does on each route.
+	// check of a service does on each route.
 	requireTenant string
 	// accounts, when set, answers the requests of the accounts under the API prefix.
 	accounts http.HandlerFunc

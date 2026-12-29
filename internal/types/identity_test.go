@@ -122,6 +122,10 @@ var declarationKeys = map[string]string{
 	"Field.writable":                               "none",
 	"FieldAttempts.unlock_after":                   "none",
 	"FileScan.keep_refused":                        "none",
+	"FileScan.too_large":                           "none",
+	"SelfService.permission":                       "none",
+	"TenantProvisioning.operator":                  "none",
+	"TenantProvisioning.opener":                    "none",
 	"FileScan.provider":                            "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
@@ -208,7 +212,6 @@ var declarationKeys = map[string]string{
 	"Subscription.events":                          "none", // kinds of another service
 	"Subscription.name":                            "none",
 	"Subscription.source":                          "none",
-	"Tenancy.claim":                                "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",

@@ -211,7 +211,8 @@ func checkProvisioningSchema(service *types.ServiceDeclaration, schema *AuthzSch
 	}
 	faults = append(faults, checkAdminRelation(service, schema, definition)...)
 	faults = append(faults, checkGrantRelations(service, schema, definition)...)
-	return append(faults, checkSelfServiceSchema(service, schema, definition)...)
+	faults = append(faults, checkSelfServiceSchema(service, schema, definition)...)
+	return append(faults, checkMembersSchema(service, schema, definition)...)
 }
 
 // checkDefaultProvisioning gives one fault when the schema lacks a name of the default tenant provisioning, which the

@@ -54,8 +54,7 @@ jobs:
   #   one (go test -skip with the three patterns). With the tests of STEGO_FILL_TESTS, stego ran cmd/stego in 1031 to
   #   1269 seconds (main, 15 and 16 Dec 2026): in run 49766277731 the inner go test of TestList started with 61
   #   seconds left before the package's deadline and got 1.24 seconds. The part that runs every other test of a
-  #   package skips at least the patterns that sdlc.yaml's check that runs every other test of it skips
-  #   (ST-ASR-UC01-R01-T05), so that part runs no more tests than that check, which is sized to about ten minutes;
+  #   package skips every pattern that another part of it runs (ST-ASR-UC01-R01-T05);
   # - internal/compiler: compiler-runtime runs the tests that match COMPILER_RUNTIME_TESTS, and compiler every
   #   other one;
   # - internal/assure: assure-local-a and assure-local-b run the tests that match ASSURE_LOCAL_A_TESTS and
@@ -66,7 +65,10 @@ jobs:
   # which builds the compiler twice with the pinned Go SDK and takes minutes, more than the assure part's Python step
   # holds. The test skips unless STEGO_RUN_COMPILER_BUILDS=1, which only this part (and the compiler-builds job of
   # sdlc-nightly.yml) sets, so the Python suites of the assure part leave it out, and the suites job joins the Python
-  # outputs of the two parts. It is not a per-change check of sdlc.yaml (John, 18 Dec 2026).
+  # outputs of the two parts. It is not a check of sdlc.yaml (John, 18 Dec 2026).
+  # Most of these tests run in no batch: sdlc.yaml's checks are the quick ones (Product owner, 27 Dec 2026). So this
+  # run is the first full run of a change, and release.yml publishes nothing unless its suites job passes
+  # (ST-ASR-UC02-R13-T03, T04).
   # The part that runs every other test skips exactly the patterns of the other parts of its package, so each test
   # runs in exactly one part, and a new test always runs; the suites job also refuses a top-level test that two parts
   # ran, and a top-level test that go test -list gives for the package and that none of its parts ran. A pattern has no slash, so it selects only by the name of a top-level test. generators is the six generator
@@ -306,8 +308,8 @@ jobs:
             *) echo "::error::Unknown part $PART"; exit 1 ;;
           esac
           select=()
-          # The cmd/stego parts run without -race, as sdlc.yaml's cmd/stego checks do: races on the CLI's own code are
-          # found by the nightly race-stego job of sdlc-nightly.yml, not per change. Every other part keeps -race.
+          # The cmd/stego parts run without -race, as sdlc.yaml's cmd/stego check does: races on the CLI's own code are
+          # found by the nightly race-stego job of sdlc-nightly.yml. Every other part keeps -race.
           race=(-race)
           case "$PART" in
             stego-build | stego-scaffold | stego-fill | stego) race=() ;;
