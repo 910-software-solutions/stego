@@ -78,9 +78,11 @@
 # Version 1.38.0 names the pii fields of the change events of an entity, which the event of a delete holds as null
 # (ST-SUP-RP10-LC55), and gives an entity with a pii field the statement that finds a changed row before an answer is
 # stored (ST-SUP-RP07-LC14). It needs runtime v0.268.0.
+# Version 1.39.0 takes the files of a request (ST-SUP-RC20-OC66), stores a file field, and refuses a row over the
+# at_most of its reference. It needs runtime v0.269.0.
 kind: component
 name: command
-version: 1.38.0
+version: 1.39.0
 stage: ga
 output_namespace: commands
 
