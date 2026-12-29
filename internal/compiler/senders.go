@@ -1,7 +1,6 @@
 package compiler
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -59,8 +58,5 @@ func (d *runtimeWiringData) senders(svc *types.ServiceDeclaration) {
 			d.Effects = append(d.Effects, sentDestination{Destination: destination, Senders: sent[destination]})
 		}
 	}
-	d.RuntimeSends = fmt.Sprintf("name == %q", "audit-sink")
-	if feeds {
-		d.RuntimeSends += fmt.Sprintf(" || name == %q", "kafka")
-	}
+	d.ChangeEvents = feeds
 }
