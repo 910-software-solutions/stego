@@ -28,7 +28,7 @@ type configuration struct {
 	OAuth        *oauthSession `json:"oauth,omitempty"`
 	Revocation   string        `json:"revocation,omitempty"`
 	RevocationAt time.Time     `json:"revocation_at,omitzero"`
-	// Tenant is the tenant of each request that names no other with --tenant, from login --tenant (ST-SUP-RC04-OC39).
+	// Tenant is the tenant of each request that names no other with --tenant, from login --tenant (ST-SUP-RC04-OC41).
 	Tenant string `json:"tenant,omitempty"`
 }
 

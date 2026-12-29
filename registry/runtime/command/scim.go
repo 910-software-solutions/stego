@@ -77,6 +77,11 @@ func (m *members) scim() http.Handler {
 			m.scimFailed(w, r, err)
 			return
 		}
+		if seconds, over := m.Directory.over(key.Directory); over {
+			w.Header().Set("Retry-After", seconds)
+			writeSCIM(w, http.StatusTooManyRequests, &scim.Error{Status: http.StatusTooManyRequests, Detail: "the directory sends too many requests"})
+			return
+		}
 		kind, id, one := strings.Cut(rest, "/")
 		method := r.Method
 		if method == http.MethodHead {
@@ -228,6 +233,11 @@ func (m *members) directoryToken(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		w.Header().Set("Retry-After", authz.RetryAfter())
 		refuse(http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	if seconds, over := m.Directory.over(key.Directory); over {
+		w.Header().Set("Retry-After", seconds)
+		refuse(http.StatusTooManyRequests, "temporarily_unavailable")
 		return
 	}
 	token, digest, err := opaqueSecret(DirectoryTokenPrefix)

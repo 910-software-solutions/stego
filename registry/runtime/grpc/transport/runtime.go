@@ -22,11 +22,39 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
+
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 )
 
 const RequestTimeout = 10 * time.Second
 const MaxRequestBytes = 64 << 10
 const MaxResponseBytes = 8 << 20
+
+// maxCalls and maxStreams are the calls and the streams that a process handles at one time, callWait the longest wait of
+// a call of a tenant that holds few for one of them, and streamsKept the default number of streams that a tenant with no
+// other one beside it leaves free (ST-SUP-RC07-OC22).
+const (
+	maxCalls    = 128
+	maxStreams  = 32
+	callWait    = 2 * time.Second
+	streamsKept = maxStreams / 8
+)
+
+// StreamsKeptSetting is the number of streams that a process keeps for a tenant that comes while another one holds the
+// rest, from 0 to a quarter of all streams.
+const StreamsKeptSetting = "STEGO_GRPC_STREAMS_KEPT"
+
+func keptStreams() (int, error) {
+	raw := os.Getenv(StreamsKeptSetting)
+	if raw == "" {
+		return streamsKept, nil
+	}
+	kept, err := strconv.Atoi(raw)
+	if err != nil || kept < 0 || kept > maxStreams/4 || strconv.Itoa(kept) != raw {
+		return 0, fmt.Errorf("invalid %s", StreamsKeptSetting)
+	}
+	return kept, nil
+}
 
 // ResourceVersion reads a canonical, positive revision precondition. Applications
 // must enforce it in the transaction that checks access and changes the row.
@@ -118,6 +146,9 @@ type Authenticate func(context.Context, string) (context.Context, error)
 // IdentityInfo reads only claims that Authenticate has verified.
 type Options struct {
 	IdentityInfo func(context.Context) (string, time.Time)
+	// Tenant gives the tenant of the identity that Authenticate verified. With it, the calls and the streams of one
+	// tenant leave places for those of the others (ST-SUP-RC07-OC22). Nil is for a service of one tenant.
+	Tenant func(context.Context) string
 	// TraceRPC observes a registered call before authentication. It must preserve
 	// cancellation and return a completion function that does not block.
 	TraceRPC func(context.Context, string) (context.Context, func(error))
@@ -142,7 +173,9 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	}
 	var info func(context.Context) (string, time.Time)
 	var traceRPC func(context.Context, string) (context.Context, func(error))
+	var tenantOf func(context.Context) string
 	if len(options) == 1 {
+		tenantOf = options[0].Tenant
 		info = options[0].IdentityInfo
 		traceRPC = options[0].TraceRPC
 	}
@@ -151,6 +184,10 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 		return nil, err
 	}
 	sendTimeout, err := durationSetting("STEGO_GRPC_STREAM_IO_TIMEOUT", RequestTimeout, RequestTimeout)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := keptStreams()
 	if err != nil {
 		return nil, err
 	}
@@ -168,8 +205,20 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	}
 	lifetime, cancelStreams := context.WithCancel(context.Background())
 	tracker := &trackingListener{connections: map[string]*trackedConnection{}}
-	unaryPermits := make(chan struct{}, 128)
-	streamPermits := make(chan struct{}, 32)
+	// The slots share the calls and the streams that the server handles among the tenants of the verified calls: a call
+	// holds a slot while it waits in the line of its tenant for the database, so without them one tenant fills the server
+	// (security review of 01a2b7e1, M1; ST-SUP-RC07-OC22). Calls end soon, so a tenant that is alone gets each of them, and
+	// the next tenant waits a moment. Streams stay for minutes, so some are kept for the next tenant.
+	var unarySlots, streamSlots *limit.Slots
+	if tenantOf == nil {
+		tenantOf = func(context.Context) string { return "" }
+	} else {
+		unarySlots, streamSlots = limit.NewSlots(maxCalls, 0, callWait), limit.NewSlots(maxStreams, kept, 0)
+	}
+	// The permits bound the calls and the streams of the process, also those before the verification and those that wait
+	// for a slot.
+	unaryPermits := make(chan struct{}, maxCalls+unarySlots.Room())
+	streamPermits := make(chan struct{}, maxStreams)
 	var streamMu sync.Mutex
 	identities := map[string]int{}
 	verify := func(ctx context.Context) (context.Context, error) {
@@ -186,7 +235,10 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			return nil, status.Error(codes.Unauthenticated, "authentication is required")
 		}
 		verified, err := authenticate(ctx, fields[1])
-		if code := status.Code(err); err != nil && (code == codes.PermissionDenied || code == codes.InvalidArgument || code == codes.Internal || code == codes.Unavailable) {
+		// A refusal of the rate limits keeps its status and its details, such as the time to wait: a client that got
+		// UNAUTHENTICATED would sign in again and again (ST-SUP-RC07-OC21).
+		switch status.Code(err) {
+		case codes.PermissionDenied, codes.InvalidArgument, codes.Internal, codes.Unavailable, codes.ResourceExhausted:
 			return nil, err
 		}
 		if err != nil || verified == nil {
@@ -223,6 +275,11 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			if err != nil {
 				return nil, err
 			}
+			give, ok := unarySlots.Take(verified, tenantOf(verified))
+			if !ok {
+				return nil, status.Error(codes.ResourceExhausted, "tenant request capacity exceeded")
+			}
+			defer give()
 			result, err = handler(verified, req)
 			if verified.Err() != nil {
 				return nil, status.FromContextError(verified.Err()).Err()
@@ -282,9 +339,18 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 				stop()
 				return status.Error(codes.ResourceExhausted, "identity stream capacity exceeded")
 			}
+			give, ok := streamSlots.Take(verified, tenantOf(verified))
+			if !ok {
+				streamMu.Unlock()
+				cancel(context.Canceled)
+				expire()
+				stop()
+				return status.Error(codes.ResourceExhausted, "tenant stream capacity exceeded")
+			}
 			identities[identity]++
 			streamMu.Unlock()
 			release := func() {
+				give()
 				streamMu.Lock()
 				identities[identity]--
 				if identities[identity] == 0 {

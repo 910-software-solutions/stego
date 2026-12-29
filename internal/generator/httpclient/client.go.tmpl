@@ -8,6 +8,7 @@ import (
  "crypto/tls"
  "crypto/x509"
  "errors"
+ "fmt"
  "io"
  "net"
  "net/http"
@@ -34,7 +35,9 @@ const MaxStreamBytes = 64 << 20
 // Streams have a separate limit so they cannot use ordinary request slots.
 // PeerCertificateSHA256 optionally requires one exact leaf certificate after
 // normal chain, hostname, purpose, and expiry checks. New copies its value.
-type Options struct { BaseURL, CAFile string; Timeout time.Duration; StreamLimit int; PeerCertificateSHA256 *[32]byte }
+// Options are the settings of a client. MaxRequests is the most requests at one time, 1 through 64; zero is
+// MaxConcurrentRequests.
+type Options struct { BaseURL, CAFile string; Timeout time.Duration; StreamLimit, MaxRequests int; PeerCertificateSHA256 *[32]byte }
 // ErrTransport is the error of a request whose exchange failed in transport: no answer, or an answer that stopped
 // before its end. The service can have done the request.
 var ErrTransport=errors.New("HTTP service request failed")
@@ -51,6 +54,11 @@ var ErrDeadline=errors.New("HTTP service request expired")
 // PR 458, L1).
 var ErrUntrusted=errors.New("HTTP service certificate is not trusted")
 var errPeerDiffers=errors.New("HTTP peer certificate differs")
+// ErrNotSent is the error of a request that found no free place of the client, got no connection to the service or came
+// after Close, so no byte of it was written and the service did not do it. It is an ErrTransport too.
+var ErrNotSent=fmt.Errorf("%w: it was not sent",ErrTransport)
+// ErrNoPlace is the ErrNotSent of a request that found no free place of the client: it tells nothing about the service.
+var ErrNoPlace=fmt.Errorf("%w: no free place",ErrNotSent)
 // Client sends bounded requests to one configured HTTPS origin and path prefix.
 // It does not follow redirects or use proxy settings from the environment.
 type Client struct {
@@ -67,6 +75,7 @@ type Client struct {
 
 func New(options Options)(*Client,error){
  streamLimit:=options.StreamLimit;if streamLimit==0{streamLimit=DefaultStreamLimit};if streamLimit<1||streamLimit>MaxStreamLimit{return nil,errors.New("HTTP stream limit must be one through 128")}
+ requests:=options.MaxRequests;if requests==0{requests=MaxConcurrentRequests};if requests<1||requests>64{return nil,errors.New("HTTP request limit must be one through 64")}
  timeout:=options.Timeout;if timeout==0{timeout=RequestTimeout};if timeout<time.Second||timeout>30*time.Second{return nil,errors.New("HTTP request timeout must be one through thirty seconds")}
  base,err:=url.Parse(options.BaseURL)
  if err!=nil || base.Scheme!="https" || base.Host=="" || base.User!=nil || base.RawQuery!="" || base.ForceQuery || base.Fragment!="" || !safePath(base.EscapedPath()) {return nil,errors.New("HTTP client requires a canonical HTTPS base URL")}
@@ -88,12 +97,12 @@ func New(options Options)(*Client,error){
    Proxy:nil, DialContext:(&net.Dialer{Timeout:RequestTimeout,KeepAlive:30*time.Second}).DialContext,
    TLSClientConfig:tlsConfig,
    TLSHandshakeTimeout:RequestTimeout,ResponseHeaderTimeout:timeout,
-   MaxResponseHeaderBytes:32<<10,MaxConnsPerHost:MaxConcurrentRequests+streamLimit,
-   MaxIdleConns:MaxConcurrentRequests+streamLimit,MaxIdleConnsPerHost:MaxConcurrentRequests+streamLimit,
+   MaxResponseHeaderBytes:32<<10,MaxConnsPerHost:requests+streamLimit,
+   MaxIdleConns:requests+streamLimit,MaxIdleConnsPerHost:requests+streamLimit,
    IdleConnTimeout:30*time.Second,DisableCompression:true,
  }
  lifetime,stop:=context.WithCancel(context.Background())
- return &Client{timeout:timeout,lifetime:lifetime,stop:stop,base:base,transport:transport,permits:make(chan struct{},MaxConcurrentRequests),streamPermits:make(chan struct{},streamLimit),http:&http.Client{Transport:transport,Timeout:timeout,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}},nil
+ return &Client{timeout:timeout,lifetime:lifetime,stop:stop,base:base,transport:transport,permits:make(chan struct{},requests),streamPermits:make(chan struct{},streamLimit),http:&http.Client{Transport:transport,Timeout:timeout,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}},nil
 }
 // StreamLimit returns the configured limit. A nil client has no capacity.
 func(c *Client)StreamLimit()int{if c==nil{return 0};return cap(c.streamPermits)}
@@ -140,7 +149,7 @@ func(c *Client)Stream(ctx context.Context,relative string,headers http.Header,co
 }
 func(c *Client)exchange(ctx context.Context,method,relative string,headers http.Header,body []byte,consume func(context.Context,[]byte)error)(Response,error){
  failure:=Response{}
- if c==nil || c.closed.Load() || ctx==nil{return failure,errors.New("HTTP client is unavailable")}
+ if c==nil||ctx==nil{return failure,errors.New("HTTP client is unavailable")};if c.closed.Load(){return failure,ErrNotSent}
  cancel:=func(){};defer func(){cancel()}()
  {{if .Tracing}}
  ctx,inject,finish:=tracing.TraceClientHTTP(ctx,method)
@@ -161,20 +170,22 @@ func(c *Client)exchange(ctx context.Context,method,relative string,headers http.
  headerBytes:=0
  for name,values:=range headers{headerBytes+=len(name);{{if .KeyWritesOnly}}if strings.EqualFold(name,"idempotency-key")&&method!=http.MethodPost&&method!=http.MethodPatch{return fail("invalid_request",errors.New("unsupported HTTP request header"))};{{end}}switch strings.ToLower(name){case "host","connection","transfer-encoding","content-length","trailer","upgrade","proxy-authorization",{{if not .KeyHeader}}"idempotency-key",{{end}}"x-idempotency-key":return fail("invalid_request",errors.New("unsupported HTTP request header"))};for _,value:=range values{headerBytes+=len(value);if headerBytes>32768 || len(value)>16384{return fail("invalid_request",errors.New("HTTP request header exceeds limit"))}}}
  permits:=c.permits;if consume!=nil{permits=c.streamPermits}
- select{case permits<-struct{}{}:defer func(){<-permits}();default:return fail("capacity",errors.New("HTTP client capacity exceeded"))}
+ select{case permits<-struct{}{}:defer func(){<-permits}();default:return fail("capacity",ErrNoPlace)}
  timeout:=c.timeout;if timeout==0{timeout=RequestTimeout};if consume!=nil{timeout=StreamTimeout}
  ctx,cancel=context.WithTimeout(ctx,timeout)
  stopClose:=context.AfterFunc(c.lifetime,cancel);defer stopClose()
  address:=strings.TrimRight(c.base.String(),"/")+relative
  // reused records whether the request went on a connection of the pool, on which an alert can come after the request.
  var reused atomic.Bool
- traced:=httptrace.WithClientTrace(ctx,&httptrace.ClientTrace{GotConn:func(info httptrace.GotConnInfo){reused.Store(info.Reused)}})
+ // connected records whether the request got a connection: only then can a byte of it reach the service.
+ var connected atomic.Bool
+ traced:=httptrace.WithClientTrace(ctx,&httptrace.ClientTrace{GotConn:func(info httptrace.GotConnInfo){reused.Store(info.Reused);connected.Store(true)}})
  request,err:=http.NewRequestWithContext(traced,method,address,bytes.NewReader(body));if err!=nil{return fail("invalid_request",errors.New("invalid HTTP request"))}
  request.Header=headers.Clone();request.GetBody=nil
  {{if .Tracing}}request.Header=inject(request.Header){{end}}
  client:=*c.http;client.Timeout=timeout
  response,err:=client.Do(request)
- if err!=nil{if untrusted(err,reused.Load()){return fail("transport",ErrUntrusted)};return fail("transport",ErrTransport)}
+ if err!=nil{if untrusted(err,reused.Load()){return fail("transport",ErrUntrusted)};if !connected.Load(){return fail("transport",ErrNotSent)};return fail("transport",ErrTransport)}
  {{if .Tracing}}status=response.StatusCode{{end}}
  defer response.Body.Close()
  if response.StatusCode==http.StatusNotModified && method!=http.MethodGet && method!=http.MethodHead{return fail("response",errors.New("unexpected HTTP cache response"))}

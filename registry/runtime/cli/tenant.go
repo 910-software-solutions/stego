@@ -42,7 +42,7 @@ func takesTenant(app Application) bool {
 
 // selectTenant puts in headers the tenant of a request that states it needs one: the one of the flag --tenant, or the
 // one that login --tenant kept in the configuration. With neither it refuses the request, and it never picks a tenant,
-// so a write does not go to a tenant that the person did not name (ST-SUP-RC04-OC39).
+// so a write does not go to a tenant that the person did not name (ST-SUP-RC04-OC41).
 func selectTenant(headers http.Header, flag string, cfg configuration) error {
 	id := flag
 	if id == "" {

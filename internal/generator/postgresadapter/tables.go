@@ -60,6 +60,10 @@ func storeOnly(entity types.Entity) string {
 		return "cleanup_owners"
 	case len(entity.CleanupTargets) > 0:
 		return "cleanup_targets"
+	case entity.Versioned:
+		return "versioned"
+	case slices.ContainsFunc(entity.Fields, func(f types.Field) bool { return f.UniqueWhenLive }):
+		return "unique_when_live"
 	}
 	return ""
 }
@@ -153,7 +157,9 @@ func columnType(field types.Field) (string, error) {
 		return "bytea", nil
 	case types.FieldTypeTimestamp:
 		return "timestamp with time zone", nil
-	case types.FieldTypeJsonb:
+	case types.FieldTypeJsonb, types.FieldTypeFile:
+		// The column of a file field holds what the rows and the lists need of the file: its ID, its state, its size,
+		// its type and its sums. The sealed bytes are in the table of the file runtime (ST-SUP-RC20-OC63).
 		return "jsonb", nil
 	}
 	return "", fmt.Errorf("field %s: the type %q has no column type", field.Name, field.Type)

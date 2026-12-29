@@ -953,11 +953,12 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		declare:  contrastService,
 	},
 	"browser-backend": {
-		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
+		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "sessions_per_person": {nil, 5}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "file_documents": {nil, []any{"api/tickets.json"}}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
 		peers:    append([]string{"otel-tracing", "health-check"}, contrastDataPath...),
 		inputs: [2]map[string]string{
 			{"web/index.html": "<!doctype html><html><head><title>Orders</title></head><body></body></html>"},
-			{"dist/index.html": "<!doctype html><html><head><title>Tickets</title><script src=\"/assets/app.js\"></script></head><body></body></html>", "dist/app.js": "console.log(\"tickets\")"},
+			{"dist/index.html": "<!doctype html><html><head><title>Tickets</title><script src=\"/assets/app.js\"></script></head><body></body></html>", "dist/app.js": "console.log(\"tickets\")",
+				"api/tickets.json": `{"openapi": "3.0.3", "info": {"title": "tickets", "version": "1"}, "paths": {"/backend/v2/tickets/{id}/photo": {"put": {"operationId": "uploadTicketsPhoto", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"image/png": {"schema": {"type": "string", "format": "binary", "maxLength": 1048576}}}}, "responses": {"201": {"description": "stored"}}}}}}`},
 		},
 		declare: contrastService,
 	},

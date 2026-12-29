@@ -226,16 +226,22 @@ type answer struct {
 	text string
 }
 
-// send sends a request of the person sub to the replica base.
-func (f *fixture) send(base, sub, method, path, body string, headers ...string) answer {
-	f.t.Helper()
+// token gives a token of the sign-in sub, which the person made now.
+func (f *fixture) token(sub string) string {
 	claims := authntest.Claims(f.issuer, audience, sub, time.Now())
+	claims["auth_time"] = time.Now().Unix()
 	if f.claims != nil {
 		f.claims(sub, claims)
 	}
+	return authntest.Mint(f.t, authntest.Header("k1"), claims, f.key)
+}
+
+// send sends a request of the person sub to the replica base.
+func (f *fixture) send(base, sub, method, path, body string, headers ...string) answer {
+	f.t.Helper()
 	request, err := http.NewRequest(method, base+basePath+path, strings.NewReader(body))
 	must(f.t, err)
-	request.Header.Set("Authorization", "Bearer "+authntest.Mint(f.t, authntest.Header("k1"), claims, f.key))
+	request.Header.Set("Authorization", "Bearer "+f.token(sub))
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}

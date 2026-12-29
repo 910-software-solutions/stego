@@ -18,5 +18,11 @@ const (
 // GORM store that served it before is removed (postgres-adapter, rest-api and grpc-application each name the
 // command and query components and ST-SUP-RC20-OC39).
 func runtimeDataPath(noData bool, names []string) bool {
-	return !noData && slices.Contains(names, commandComponent) && slices.Contains(names, queryComponent)
+	return !noData && countsRequests(names)
+}
+
+// countsRequests tells whether the components hold the two of the runtime data path, whose service runtime counts the
+// requests of each caller and tenant (ST-SUP-RP14-LC19).
+func countsRequests(names []string) bool {
+	return slices.Contains(names, commandComponent) && slices.Contains(names, queryComponent)
 }

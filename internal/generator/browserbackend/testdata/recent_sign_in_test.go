@@ -180,7 +180,7 @@ func TestRecentSignIn(t *testing.T) {
 		require(t, send(f.backend, "GET", "/auth/login?max_age=900", "", nil, http.Header{"Sec-Fetch-Site": {"cross-site"}}).Code == 403, "another site started a sign-in")
 		// The time that the callback asks for is the start of the login less the skew.
 		w := send(f.backend, "GET", "/auth/login?max_age=900", "", nil, http.Header{"Sec-Fetch-Site": {"same-origin"}})
-		value, _, _, err := f.backend.store.read(t.Context(), cookie(t, w, LoginCookie).Value)
+		_, value, err := f.backend.store.pendingLogin(t.Context(), cookie(t, w, LoginCookie).Value)
 		start := time.Now().Add(-signInSkew).Unix()
 		require(t, err == nil && value.SignInAfter <= start && value.SignInAfter >= start-5, "the login holds the wrong start")
 	})

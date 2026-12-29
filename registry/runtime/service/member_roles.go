@@ -11,6 +11,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -204,6 +205,22 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 		return people.RefuseClaim
 	}
 	return nil
+}
+
+// proofRate is how often one person asks for a proof of the domain of a company, or has one looked up: each one is a lookup
+// in the DNS that somebody else serves.
+const proofRate = "10/m"
+
+// fixLimits gives the routes of a proof their limit, which no setting changes.
+func (m *MemberRoles) fixLimits(d *door, p *Provisioning) error {
+	if m == nil || len(m.DomainRoles) == 0 {
+		return nil
+	}
+	rate, err := limit.ParseRate(proofRate, 0)
+	if err != nil {
+		return err
+	}
+	return d.fixCaller("company-proof", rate, p.memberRoute(CompanyProofPath), p.memberRoute(CheckCompanyProofPath))
 }
 
 // migration gives the statements that create the tables and the functions of the roles in schema, and those of each way to

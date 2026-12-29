@@ -271,7 +271,7 @@ func declaresVariables(component *Component) error {
 // joined by '/'.
 var runtimePackagePath = regexp.MustCompile(`^[a-z][a-z0-9]*(/[a-z][a-z0-9]*)*$`)
 
-// checkReadWith refuses a variable whose Read with names no package of the runtime library that holds Go code, when
+// checkReadWith refuses a variable or a need whose Read with names no package of the runtime library that holds Go code, when
 // the registry holds the runtime folder (ST-SUP-INV24, ST-SUP-Q161). A registry without that folder takes the runtime
 // from its pin, and the form check of declaresVariables holds alone.
 func (r *Registry) checkReadWith() error {
@@ -286,6 +286,11 @@ func (r *Registry) checkReadWith() error {
 			}
 			return &VariableError{Component: name, Variable: variableLabel(variable.Name), Fact: "read_with",
 				Reason: fmt.Sprintf("the runtime library has no package %s that holds Go code", variable.ReadWith)}
+		}
+		for _, need := range r.components[name].Needs {
+			if need.ReadWith != "" && !holdsGoCode(filepath.Join(folder, filepath.FromSlash(need.ReadWith))) {
+				return &NeedError{Component: name, Need: need.Name, Field: "read_with", Reason: fmt.Sprintf("the runtime library has no package %s that holds Go code", need.ReadWith)}
+			}
 		}
 	}
 	return nil

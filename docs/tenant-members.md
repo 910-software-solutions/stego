@@ -90,6 +90,9 @@ tenant, to list the tenants, or to add a tenant for somebody else. See
 | Route | Who | What it does |
 |---|---|---|
 | `GET <base path>/stego/my-tenants` | Each signed-in person | Gives the account and the tenants of the caller: `{"account":"…","items":[{"tenant_id":"…"}]}`, at most 100. |
+| `GET <base path>/stego/my-account` | Each signed-in person | Gives the account of the caller and its sign-ins. See [below](#let-a-person-change-how-they-sign-in). |
+| `POST <base path>/stego/my-account/sign-ins` | Each signed-in person | Adds one more sign-in to the account of the caller. |
+| `POST <base path>/stego/my-account/sign-ins/{signInId}/detach` | Each signed-in person | Takes a sign-in off the account of the caller. |
 | `POST <base path>/stego/my-tenants` | Who has the permission of `self_service` | Opens a new tenant. The service makes its ID, a random UUID. The caller is its first member and administrator. |
 | `POST <base path>/stego/tenants` | The operator | Adds a tenant with an ID of your choice and its first administrators. |
 | `POST <base path>/stego/tenants/{tenantId}/admins` | The operator | Sets the administrators of a tenant. |
@@ -272,6 +275,11 @@ it: `admin + manager + (editor - suspended)`. A person whom `suspended` holds
 back could otherwise invite a second account of their own, which it does not.
 A role with such a permission cannot give itself.
 
+A relation whose grants can have a condition or an end time, as in
+`user with expiration`, may not reach a permission that gives a role: a role has
+neither, so a person could give for good what they have for a time. Give a
+temporary right on the things themselves, not on giving roles.
+
 The service must use the runtime data path. The provider must tell the time of
 the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 
@@ -397,11 +405,74 @@ stranger with a good token gets no account, and 403 for each tenant.
 - **A person who left the company.** The provider can close their sign-in, and an
   administrator can remove them. The one does not do the other.
 
+## Let a person change how they sign in
+
+From the next stego release, an account can have up to 10 sign-ins, at any of
+the providers that the service trusts
+([the list of providers](operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth)).
+Each of them opens the same account, with the same tenants, rows and rights.
+A person moves from one provider to another in three steps:
+
+1. The person signs in as before. Your app keeps this token.
+2. Your app sends the person to the new provider and gets a second token. It
+   adds that sign-in to the account of the first one:
+
+   ```bash
+   curl -X POST https://<host>/api/notes/v1/stego/my-account/sign-ins \
+     -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+     -d "{\"token\":\"$SECOND_TOKEN\"}"
+   ```
+
+3. From then on, the person can use either one. To end the old one, take it
+   off with the new one:
+   `POST <base path>/stego/my-account/sign-ins/{signInId}/detach`.
+
+Each answer gives the account as it is then:
+
+```json
+{"account":"5f0c…","sign_ins":[
+  {"id":"91b2…","issuer":"https://login.example.com/6d1f/v2.0","name":"directory","attached_at":"2027-01-04T09:12:00Z","works":true,"this_one":true}]}
+```
+
+- **An email address joins nothing.** The person must sign in at both
+  providers. The service never looks at the address, because a person can have
+  an address at a provider that is not theirs.
+- **Both sign-ins must be recent,** at most 15 minutes old. The service reads
+  the claim `auth_time`. Send the person to the provider with `max_age=900`,
+  and ask for `auth_time` when your provider gives it only on request. A
+  provider that never signs `auth_time` cannot be used for a change.
+- **Two accounts are never merged.** When the second sign-in opens another
+  account that is in a tenant or holds a permission of the service, the answer
+  is 409. The person then leaves the tenants of that account first, and adds
+  the sign-in again. An account that has nothing gives its sign-in up.
+- **The last sign-in that works stays.** A sign-in at a provider that you took
+  out of the list does not count.
+- A sign-in that was taken off opens nothing on the replica that served the
+  call at once, and on the others within 5 seconds. An open gRPC stream can go
+  on until its limit, as for a person who is taken out of a tenant.
+- **An operator whom the deployment names** by a subject and an issuer must
+  change that list too, before they take the old sign-in off. The migration job
+  makes a new account for a sign-in in the list that opens none, and gives the
+  relation to that account.
+- The browser backend cannot add a second sign-in yet: its tokens never reach
+  the page, so an app needs its own sign-in to do step 2.
+
+| Answer | Meaning |
+|---|---|
+| 401 `auth.sign_in_not_recent` | The sign-in of the request is too old. Send the person to sign in again. |
+| 400 `account.sign_in_not_recent` | The sign-in of the second token is too old. |
+| 400 `account.sign_in_refused` | The second token is not one that the service would accept. |
+| 409 `account.sign_in_taken` | The sign-in opens another account that is in use. |
+| 409 `account.none` | The first sign-in opens no account. The person may have used the wrong one. |
+| 409 `account.sign_in_limit` | The account has 10 sign-ins. |
+| 409 `account.last_sign_in` | No other sign-in of the account works. |
+
 ## What the service keeps
 
-Four tables, `stego_accounts`, `stego_sign_ins`, `stego_members` and
-`stego_openings`, hold the accounts, their sign-ins, who belongs to which tenant
-and who opened it. They hold no name and no email address. With `members`, four
+Five tables, `stego_accounts`, `stego_sign_ins`, `stego_sign_in_changes`,
+`stego_members` and `stego_openings`, hold the accounts, their sign-ins and the
+changes of these, who belongs to which tenant and who opened it. They hold no name
+and no email address. With `members`, four
 more tables, `stego_member_roles`, `stego_invitations`, `stego_joins` and
 `stego_join_blocks`, hold the roles of each member, the invitations, how each
 person came in and who was removed. An invitation has the digest of its secret,
@@ -410,6 +481,10 @@ runtime role cannot read these tables: it calls functions that each answer for
 one person or one tenant. A service does not start on a database without them, and
 says so: run the migration job first. With `join` there are more tables: see
 [what the service keeps of a company](company-join.md#what-the-service-keeps).
+
+Each change of a sign-in writes one row of `stego_sign_in_changes` in the same
+step, and the log line `account.sign_in.changed`. Both hold IDs only. A person has
+no tenant of their own, so this is in no audit record of a tenant.
 
 Each change writes one audit row in the record of that tenant,
 `provision-tenant`, `open-tenant`, `set-admins` or `retire-tenant`, with the

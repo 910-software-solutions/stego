@@ -90,6 +90,60 @@ func (s *AuthzSchema) giversOf(typeName, permission string) (givers []giver, ok 
 	return givers, ok
 }
 
+// limitedGrant gives a relation by which a person holds the giver and whose grants can have a caveat or an expiration, as
+// type#relation, or "": the relation of the giver, that of its arrow, and each one that the arrow reaches.
+func (s *AuthzSchema) limitedGrant(typeName string, g giver) string {
+	seen := map[use]bool{}
+	var find func(at use) string
+	find = func(at use) string {
+		if seen[at] {
+			return ""
+		}
+		seen[at] = true
+		definition := s.definitions[at.typeName]
+		for _, subject := range definition.subjects[at.name] {
+			if subject.caveat != "" || subject.expiration {
+				return at.typeName + "#" + at.name
+			}
+			if subject.relation != "" && subject.relation != "..." {
+				if found := find(use{subject.namespace, subject.relation}); found != "" {
+					return found
+				}
+			}
+		}
+		if !definition.permissions[at.name] {
+			return ""
+		}
+		found := ""
+		eachChild(definition.rewrites[at.name], func(child *core.SetOperation_Child) {
+			if found == "" && child.GetComputedUserset() != nil {
+				found = find(use{at.typeName, child.GetComputedUserset().GetRelation()})
+			} else if tupleset, computed, _, ok := arrowOf(child); ok && found == "" {
+				found = s.limitedArrow(at.typeName, tupleset, computed, find)
+			}
+		})
+		return found
+	}
+	if g.relation != "" {
+		return find(use{typeName, g.relation})
+	}
+	return s.limitedArrow(typeName, g.tupleset, g.computed, find)
+}
+
+// limitedArrow is find for the arrow tupleset->computed of the type: its own relation, and the name on each type that it
+// leads to.
+func (s *AuthzSchema) limitedArrow(typeName, tupleset, computed string, find func(use) string) string {
+	if found := find(use{typeName, tupleset}); found != "" {
+		return found
+	}
+	for _, subject := range s.definitions[typeName].subjects[tupleset] {
+		if found := find(use{subject.namespace, computed}); found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
 // covers tells whether each holder of the giver holds the name of the type too, through unions only.
 func (s *AuthzSchema) covers(typeName string, g giver, name string) bool {
 	if g.relation != "" {

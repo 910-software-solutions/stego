@@ -22,6 +22,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/txhold"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -91,6 +92,11 @@ const (
 	// DirectoryCheckInterval how often it runs.
 	DirectoryCheckJob      = "directory-check"
 	DirectoryCheckInterval = time.Hour
+	// DirectoryRate and DirectoryBurst are how many requests one connection makes on each replica: 25 in a second, as
+	// Microsoft Entra sends at most, and 100 at one time. directoryConnections is how many connections are counted.
+	DirectoryRate        = "25/s"
+	DirectoryBurst       = 100
+	directoryConnections = 10_000
 	// settleBatch is the most members that one transaction sets right, and settleRounds the most transactions of a request.
 	settleBatch  = 200
 	settleRounds = 20
@@ -116,6 +122,24 @@ type DirectoryJoin struct {
 	Path, Address string
 
 	users, groups *query.Query
+	// calls counts the requests of each connection.
+	calls *limit.Rates
+}
+
+// directoryRate is DirectoryRate with its burst.
+var directoryRate = func() limit.Rate {
+	rate, err := limit.ParseRate(DirectoryRate, DirectoryBurst)
+	if err != nil {
+		panic(err)
+	}
+	return rate
+}()
+
+// over tells whether the connection directory made too many requests, and after how many seconds it may go on. A directory
+// waits and sends the request again (RFC 6585).
+func (j *DirectoryJoin) over(directory string) (seconds string, over bool) {
+	wait, outcome := j.calls.Take(directory, directoryRate)
+	return strconv.Itoa(max(1, int((wait+time.Second-1)/time.Second))), outcome == limit.Over
 }
 
 func (j *DirectoryJoin) address() string { return cmp.Or(j.Address, j.Path) }
@@ -129,6 +153,7 @@ func (j *DirectoryJoin) check(m *members) (err error) {
 			return fmt.Errorf("command: the join by a directory gives the role %q, which is not a declared role beside the admin role", role)
 		}
 	}
+	j.calls = limit.NewRates(directoryConnections)
 	if j.users, err = query.NewQuery(directoryUsersQuery); err != nil {
 		return err
 	}

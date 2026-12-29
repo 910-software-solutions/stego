@@ -40,8 +40,8 @@ func TestRoles(t *testing.T) {
 		switch {
 		case stale[sub]:
 			claims["auth_time"] = time.Now().Add(-time.Hour).Unix()
-		case !silent[sub]:
-			claims["auth_time"] = time.Now().Unix()
+		case silent[sub]:
+			delete(claims, "auth_time")
 		}
 		if company, ok := addresses[sub]; ok {
 			claims["email"], claims["email_verified"] = sub+"@"+company, true

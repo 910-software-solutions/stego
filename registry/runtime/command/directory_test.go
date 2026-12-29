@@ -520,3 +520,25 @@ func (d *directoryFixture) userID(t *testing.T, sub string) string {
 	}
 	return list.Resources[0].ID
 }
+
+func TestDirectoryRate(t *testing.T) {
+	d := connected(t)
+	codes, retry := map[int]int{}, ""
+	for range DirectoryBurst + 50 {
+		r := httptest.NewRequest(http.MethodGet, scimPath+"/ServiceProviderConfig", nil)
+		r.Header.Set("Authorization", "Bearer "+d.secret)
+		w := httptest.NewRecorder()
+		d.routes.SCIM.ServeHTTP(w, r)
+		if codes[w.Code]++; w.Code == http.StatusTooManyRequests {
+			retry = w.Header().Get("Retry-After")
+			if !strings.Contains(w.Body.String(), "urn:ietf:params:scim:api:messages:2.0:Error") {
+				t.Fatalf("the refusal is %s", w.Body)
+			}
+		}
+	}
+	if codes[http.StatusOK] < DirectoryBurst || codes[http.StatusTooManyRequests] == 0 || len(codes) != 2 || retry != "1" {
+		t.Errorf("the answers were %v with Retry-After %q, want %d and then refusals", codes, retry, DirectoryBurst)
+	}
+	// A wrong secret takes nothing from the budget of the connection, and the people keep theirs.
+	d.must(t, http.StatusOK, "", "ann", "GET /stego/directory", "", "")
+}

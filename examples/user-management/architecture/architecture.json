@@ -102,7 +102,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -226,7 +226,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -746,7 +746,7 @@
     {
       "id": "component:spicedb-authz",
       "name": "spicedb-authz",
-      "version": "1.8.0",
+      "version": "1.7.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Asks SpiceDB whether the caller holds the permission of the operation.",
@@ -774,7 +774,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "architecture"
         }
       }
@@ -782,7 +782,7 @@
     {
       "id": "component:tenancy",
       "name": "tenancy",
-      "version": "2.1.0",
+      "version": "2.0.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks that the caller's tenant is active and scopes the request to it.",
@@ -800,7 +800,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "2.1.0",
+          "version": "2.0.0",
           "field": "architecture"
         }
       }
@@ -895,7 +895,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "provides"
         }
       }
@@ -911,7 +911,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "provides"
         }
       }
@@ -1077,7 +1077,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "2.1.0",
+          "version": "2.0.0",
           "field": "provides"
         }
       }
@@ -1920,7 +1920,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -1936,7 +1936,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2064,7 +2064,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -2080,7 +2080,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2244,7 +2244,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -2260,7 +2260,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2388,7 +2388,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -2404,7 +2404,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2532,7 +2532,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -2548,7 +2548,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2731,7 +2731,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -2747,7 +2747,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2952,7 +2952,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -2968,7 +2968,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3149,7 +3149,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -3165,7 +3165,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3293,7 +3293,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -3309,7 +3309,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3503,7 +3503,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -3519,7 +3519,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3655,7 +3655,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -3671,7 +3671,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3865,7 +3865,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -3881,7 +3881,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4064,7 +4064,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -4080,7 +4080,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4269,7 +4269,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -4285,7 +4285,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4413,7 +4413,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -4429,7 +4429,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4565,7 +4565,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -4581,7 +4581,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4745,7 +4745,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.0",
               "field": "architecture"
             }
           }
@@ -4761,7 +4761,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4876,7 +4876,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -4892,7 +4892,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -4909,7 +4909,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -5061,7 +5061,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -5112,7 +5112,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -7445,78 +7445,6 @@
       }
     },
     {
-      "id": "variable:STEGO_PROVISIONING_OPENERS",
-      "name": "STEGO_PROVISIONING_OPENERS",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "string",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-      "name": "STEGO_PROVISIONING_OPENERS_FILE",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "path",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPERATORS",
-      "name": "STEGO_PROVISIONING_OPERATORS",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "string",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-      "name": "STEGO_PROVISIONING_OPERATORS_FILE",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "path",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
       "id": "variable:STEGO_QUERY_CURSOR_EXTRA_KEY_FILE",
       "name": "STEGO_QUERY_CURSOR_EXTRA_KEY_FILE",
       "read_by": [
@@ -7619,7 +7547,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7637,7 +7565,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7656,7 +7584,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7674,7 +7602,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -15450,186 +15378,6 @@
           }
         },
         {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPENERS",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/required",
-          "about": "variable:STEGO_PROVISIONING_OPENERS",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/secret",
-          "about": "variable:STEGO_PROVISIONING_OPENERS",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/required",
-          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/secret",
-          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/required",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/secret",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/required",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/secret",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
           "id": "fact:configuration/variable:STEGO_QUERY_CURSOR_EXTRA_KEY_FILE/read-by",
           "about": "variable:STEGO_QUERY_CURSOR_EXTRA_KEY_FILE",
           "name": "read by",
@@ -15864,7 +15612,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15879,7 +15627,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15894,7 +15642,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15909,7 +15657,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15924,7 +15672,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15939,7 +15687,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15954,7 +15702,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15969,7 +15717,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15984,7 +15732,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15999,7 +15747,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16014,7 +15762,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16029,7 +15777,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16044,7 +15792,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16349,7 +16097,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.0"
             }
           }
         },
@@ -16383,7 +16131,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.0"
             }
           }
         },
@@ -16417,7 +16165,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.0"
             }
           }
         },
@@ -16451,7 +16199,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.0"
             }
           }
         },

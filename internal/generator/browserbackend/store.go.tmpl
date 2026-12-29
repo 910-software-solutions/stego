@@ -4,13 +4,16 @@ import (
  "context"
  "crypto/aes"
  "crypto/cipher"
+ "crypto/hkdf"
  "crypto/rand"
  "crypto/sha256"
  "database/sql"
  "encoding/base64"
+ "encoding/hex"
  "encoding/json"
  "errors"
  "io"
+ "strings"
  "time"
  schema {{printf "%q" .Schema}}
 )
@@ -32,40 +35,100 @@ type session struct {
  User map[string]string
  Roles []string
 }
-type sessionStore struct{db *sql.DB; aead cipher.AEAD; readers []cipher.AEAD}
+// MaxSessionsPerPerson is the most sessions of one person, by the subject of the identity token, that the store keeps at
+// one time: the setting sessions_per_person.
+const MaxSessionsPerPerson={{.SessionsPerPerson}}
+type sessionStore struct{db *sql.DB; aead cipher.AEAD; readers []cipher.AEAD; logins [][]byte; perPerson int}
 func newStore(ctx context.Context,db *sql.DB,keys ...[]byte)(*sessionStore,error){
  if db==nil||len(keys)<1||len(keys)>maxSessionKeys{return nil,errSessionKeys}
- readers:=make([]cipher.AEAD,0,len(keys));seen:=map[[32]byte]bool{}
+ readers,logins:=make([]cipher.AEAD,0,len(keys)),make([][]byte,0,len(keys));seen:=map[[32]byte]bool{}
  for _,key:=range keys{
   if len(key)!=32{return nil,errSessionKeys};identity:=[32]byte(key);if seen[identity]{return nil,errSessionKeys};seen[identity]=true
   block,err:=aes.NewCipher(key);if err!=nil{return nil,errSessionKeys};aead,err:=cipher.NewGCM(block);if err!=nil{return nil,errSessionKeys};readers=append(readers,aead)
+  secret,err:=hkdf.Key(sha256.New,key,nil,loginSecret,32);if err!=nil{return nil,errSessionKeys};logins=append(logins,secret)
  }
  ctx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
  if err:=schema.Verify(ctx,db);err!=nil{return nil,errors.Join(errors.New("browser session schema or permissions differ"),err)}
- return &sessionStore{db:db,aead:readers[0],readers:readers},nil
+ return &sessionStore{db:db,aead:readers[0],readers:readers,logins:logins,perPerson:MaxSessionsPerPerson},nil
 }
 func randomValue()(string,error){b:=make([]byte,32);if _,err:=io.ReadFull(rand.Reader,b);err!=nil{return "",errSession};return base64.RawURLEncoding.EncodeToString(b),nil}
 func sessionHash(id string)([]byte,error){b,err:=base64.RawURLEncoding.DecodeString(id);if err!=nil||len(b)!=32||base64.RawURLEncoding.EncodeToString(b)!=id{return nil,errSession};hash:=sha256.Sum256(b);return hash[:],nil}
-func(s *sessionStore)seal(id string,value session)([]byte,error){hash,err:=sessionHash(id);if err!=nil{return nil,err};plain,err:=json.Marshal(value);if err!=nil||len(plain)>60000{return nil,errSession};nonce:=make([]byte,s.aead.NonceSize());if _,err:=io.ReadFull(rand.Reader,nonce);err!=nil{return nil,errSession};return s.aead.Seal(nonce,nonce,plain,hash),nil}
-func(s *sessionStore)open(id string,payload []byte)(session,error){
- var value session;hash,err:=sessionHash(id);size:=s.aead.NonceSize();if err!=nil||len(payload)<size+s.aead.Overhead()||len(payload)>65536{return value,errSession}
- for _,reader:=range s.readers{
-  plain,err:=reader.Open(nil,payload[:size],payload[size:],hash);if err!=nil{continue}
-  err=json.Unmarshal(plain,&value);clear(plain);if err!=nil||value.Expires<=time.Now().Unix(){return session{},errSession};return value,nil
+func(s *sessionStore)seal(id string,value session)([]byte,error){return sealWith(s.aead,id,value)}
+func sealWith(aead cipher.AEAD,id string,value session)([]byte,error){hash,err:=sessionHash(id);if err!=nil{return nil,err};return sealAs(aead,hash,value)}
+// sealAs seals the content of the row with the hash. unseal opens it with the first key that fits.
+func sealAs(aead cipher.AEAD,hash []byte,value any)([]byte,error){plain,err:=json.Marshal(value);if err!=nil||len(plain)>60000{return nil,errSession};nonce:=make([]byte,aead.NonceSize());if _,err:=io.ReadFull(rand.Reader,nonce);err!=nil{return nil,errSession};return aead.Seal(nonce,nonce,plain,hash),nil}
+func unseal(readers []cipher.AEAD,hash,payload []byte,value any)error{
+ size:=readers[0].NonceSize();if len(payload)<size+readers[0].Overhead()||len(payload)>65536{return errSession}
+ for _,reader:=range readers{plain,err:=reader.Open(nil,payload[:size],payload[size:],hash);if err!=nil{continue};err=json.Unmarshal(plain,value);clear(plain);if err!=nil{return errSession};return nil}
+ return errSession
+}
+func(s *sessionStore)open(id string,payload []byte)(session,error){return openWith(s.readers,id,payload)}
+func openWith(readers []cipher.AEAD,id string,payload []byte)(session,error){
+ var value session;hash,err:=sessionHash(id);if err!=nil||unseal(readers,hash,payload,&value)!=nil||value.Expires<=time.Now().Unix(){return session{},errSession};return value,nil
+}
+// loginSecret names the use of the keys that the store derives for logins. usedLogin is the content of the row of a
+// used login: it holds no secret, and no key opens it.
+const loginSecret="stego browser login v1"
+const usedLogin="the code of this login is used"
+// loginLifetime is the time that a person has to sign in at the provider. usedLoginSkew is how much longer the row of
+// a used login stays, so that a clock difference between the instances and the database cannot bring the login back.
+const loginLifetime=5*time.Minute
+const usedLoginSkew=5*time.Minute
+// maxLoginCookie is the longest value of the login cookie: with its name and attributes it stays under the 4,096 bytes
+// that each browser keeps (RFC 6265 section 6.1).
+const maxLoginCookie=4000
+// loginKeys gives the keys of one login, one for each session key and the current one first. Anyone can start a login,
+// so each one has a key of its own: no number of starts wears the key of the sessions, whose nonces are random.
+func(s *sessionStore)loginKeys(id string)([]cipher.AEAD,error){
+ keys:=make([]cipher.AEAD,0,len(s.logins))
+ for _,secret:=range s.logins{
+  key,err:=hkdf.Expand(sha256.New,secret,id,32);if err!=nil{return nil,errSession}
+  block,err:=aes.NewCipher(key);clear(key);if err!=nil{return nil,errSession};aead,err:=cipher.NewGCM(block);if err!=nil{return nil,errSession};keys=append(keys,aead)
  }
- return session{},errSession
+ return keys,nil
 }
-func(s *sessionStore)create(ctx context.Context,id string,value session)error{
- hash,err:=sessionHash(id);if err!=nil{return err};payload,err:=s.seal(id,value);if err!=nil{return err}
- tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return errStore};defer tx.Rollback()
- if err:=sessionCapacity(ctx,tx,true);err!=nil{return err}
- _,err=tx.ExecContext(ctx,"INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) VALUES($1,$2,$3,$4)",hash,payload,value.Kind,time.Unix(value.Expires,0));if err!=nil{return errStore};if tx.Commit()!=nil{return errStore};return nil
+// startLogin gives the value of the login cookie: the ID of the login and its sealed record. The start of a login
+// writes nothing to the database, so a stranger who starts logins takes no place from another person
+// (ST-SUP-RC02-OC33). A return path that makes the cookie too long gives the root route.
+func(s *sessionStore)startLogin(value session)(string,error){
+ id,err:=randomValue();if err!=nil{return "",err};keys,err:=s.loginKeys(id);if err!=nil{return "",err}
+ for{
+  payload,err:=sealWith(keys[0],id,value);if err!=nil{return "",err}
+  cookie:=id+"."+base64.RawURLEncoding.EncodeToString(payload);if len(cookie)<=maxLoginCookie{return cookie,nil}
+  if value.ReturnTo=="/"{return "",errSession};value.ReturnTo="/"
+ }
 }
-func sessionCapacity(ctx context.Context,tx *sql.Tx,login bool)error{
- if _,err:=tx.ExecContext(ctx,"SELECT pg_catalog.pg_advisory_xact_lock(1937007983,1651666807)");err!=nil{return errStore}
+// pendingLogin reads the login cookie and gives the ID and the record of the login. A cookie with no sealed record is
+// of a release before browser-backend 4.25.0, which kept the login in a row.
+func(s *sessionStore)pendingLogin(ctx context.Context,cookie string)(string,session,error){
+ if len(cookie)>maxLoginCookie{return "",session{},errSession}
+ id,sealed,ok:=strings.Cut(cookie,".")
+ if !ok{value,state,_,err:=s.read(ctx,id);if err==nil&&(state!="login"||value.Kind!="login"){err=errSession};return id,value,err}
+ payload,err:=base64.RawURLEncoding.Strict().DecodeString(sealed);if err!=nil{return "",session{},errSession}
+ keys,err:=s.loginKeys(id);if err!=nil{return "",session{},err}
+ value,err:=openWith(keys,id,payload);if err!=nil||value.Kind!="login"{return "",session{},errSession};return id,value,nil
+}
+// claimLogin records the use of a login. Only the first caller gets nil, on each instance; it then exchanges the code.
+// The write does not stop when the browser goes away, so that releaseLogin always follows a claim that failed later.
+func(s *sessionStore)claimLogin(ctx context.Context,cookie,id string,value session)error{
+ ctx,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
+ if cookie==id{return s.consumeLogin(ctx,id)}
+ hash,err:=sessionHash(id);if err!=nil{return err}
+ result,err:=s.db.ExecContext(ctx,"INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) VALUES($1,$2,'login',$3) ON CONFLICT (id_hash) DO NOTHING",hash,[]byte(usedLogin),time.Unix(value.Expires,0).Add(usedLoginSkew))
+ if err!=nil{return errStore};count,err:=result.RowsAffected();if err!=nil{return errStore};if count!=1{return errSession};return nil
+}
+// releaseLogin removes the row of a login whose code the provider refused. A stranger can call the callback with a
+// made-up code, so such a row must not stay; and a code that the provider refused gives nobody a session.
+func(s *sessionStore)releaseLogin(ctx context.Context,id string){
+ ctx,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
+ _ = s.remove(ctx,id)
+}
+// sessionCapacity bounds the sessions. The caller holds the lock of the new sessions. It does not count the rows of the
+// state login: each one is of a code that the provider accepted or looks at now, or the list of the sessions of one
+// person, and it must take no place from a session.
+func sessionCapacity(ctx context.Context,tx *sql.Tx)error{
  var count int
- if tx.QueryRowContext(ctx,"SELECT count(*) FROM (SELECT 1 FROM public.stego_browser_sessions LIMIT 10000) AS retained").Scan(&count)!=nil||count>=10000{return errStore}
- if login{if tx.QueryRowContext(ctx,"SELECT count(*) FROM (SELECT 1 FROM public.stego_browser_sessions WHERE state='login' LIMIT 1000) AS retained").Scan(&count)!=nil||count>=1000{return errStore}}
+ if tx.QueryRowContext(ctx,"SELECT count(*) FROM (SELECT 1 FROM public.stego_browser_sessions WHERE state<>'login' LIMIT 10000) AS retained").Scan(&count)!=nil||count>=10000{return errStore}
  return nil
 }
 func(s *sessionStore)read(ctx context.Context,id string)(session,string,time.Time,error){
@@ -74,18 +137,60 @@ func(s *sessionStore)read(ctx context.Context,id string)(session,string,time.Tim
  if errors.Is(err,sql.ErrNoRows){return session{},"",time.Time{},errSession};if err!=nil{return session{},"",time.Time{},errStore};value,err:=s.open(id,payload);return value,state,changed,err
 }
 func(s *sessionStore)remove(ctx context.Context,id string)error{hash,err:=sessionHash(id);if err!=nil{return err};_,err=s.db.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1",hash);if err!=nil{return errStore};return nil}
-func(s *sessionStore)consumeLogin(ctx context.Context,id string)(session,error){
- hash,err:=sessionHash(id);if err!=nil{return session{},err};var payload []byte
- err=s.db.QueryRowContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1 AND state='login' AND expires_at>CURRENT_TIMESTAMP RETURNING payload",hash).Scan(&payload)
- if errors.Is(err,sql.ErrNoRows){return session{},errSession};if err!=nil{return session{},errStore};value,err:=s.open(id,payload);if err!=nil||value.Kind!="login"{return session{},errSession};return value,nil
+// consumeLogin removes the row of a login that a release before browser-backend 4.25.0 started.
+func(s *sessionStore)consumeLogin(ctx context.Context,id string)error{
+ hash,err:=sessionHash(id);if err!=nil{return err}
+ result,err:=s.db.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1 AND state='login' AND expires_at>CURRENT_TIMESTAMP",hash)
+ if err!=nil{return errStore};count,err:=result.RowsAffected();if err!=nil{return errStore};if count!=1{return errSession};return nil
 }
-func(s *sessionStore)activate(ctx context.Context,id string,value session,previous string)error{
- hash,err:=sessionHash(id);if err!=nil{return err};payload,err:=s.seal(id,value);if err!=nil{return err}
- tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return errSession};defer tx.Rollback()
- if previous!=""{old,err:=sessionHash(previous);if err!=nil{return errSession};if _,err:=tx.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1",old);err!=nil{return errSession}}
- if err:=sessionCapacity(ctx,tx,false);err!=nil{return err}
- if _,err:=tx.ExecContext(ctx,"INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) VALUES($1,$2,'active',$3)",hash,payload,time.Unix(value.Expires,0));err!=nil{return errSession}
- if tx.Commit()!=nil{return errSession};return nil
+// activate stores a new session in place of the previous one of its browser. It also gives the oldest sessions of the
+// person, which it removed because the person had perPerson of them: the caller revokes their tokens.
+func(s *sessionStore)activate(ctx context.Context,id string,value session,previous string)([]session,error){
+ hash,err:=sessionHash(id);if err!=nil{return nil,err};payload,err:=s.seal(id,value);if err!=nil{return nil,err}
+ tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return nil,errSession};defer tx.Rollback()
+ // The lock of the new sessions keeps two sign-ins of one person apart too. It comes before each row that a sign-in
+ // removes: the previous session of one browser can be the oldest one that another sign-in of the person ends.
+ if _,err:=tx.ExecContext(ctx,"SELECT pg_catalog.pg_advisory_xact_lock(1937007983,1651666807)");err!=nil{return nil,errStore}
+ if previous!=""{old,err:=sessionHash(previous);if err!=nil{return nil,errSession};if _,err:=tx.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1",old);err!=nil{return nil,errSession}}
+ ended,err:=s.endOldest(ctx,tx,hash,value);if err!=nil{return nil,err}
+ if err:=sessionCapacity(ctx,tx);err!=nil{return nil,err}
+ if _,err:=tx.ExecContext(ctx,"INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) VALUES($1,$2,'active',$3)",hash,payload,time.Unix(value.Expires,0));err!=nil{return nil,errSession}
+ if tx.Commit()!=nil{return nil,errSession};return ended,nil
+}
+// personInfo names the use of a login key for the row of a person. No ID of a login holds a NUL.
+const personInfo="person\x00"
+// endOldest writes the new session, whose ID has the hash, into the list of the sessions of its person, and removes the
+// oldest ones that are more than perPerson with it. So one account cannot fill the session store.
+// The list is a row of the state login, which takes no place from a session. Its key is a keyed hash of the subject and
+// its content is sealed, so a reader of the database cannot tell which sessions are of one person. A session that is
+// not in the list, of a release before, counts for nobody until it ends.
+func(s *sessionStore)endOldest(ctx context.Context,tx *sql.Tx,hash []byte,value session)([]session,error){
+ var rows [][]byte;sessions:=[]string{}
+ for i,secret:=range s.logins{
+  // After a switch of the session key the list can be at the key before: it moves to the current one.
+  row,err:=hkdf.Expand(sha256.New,secret,personInfo+value.Subject,32);if err!=nil{return nil,errSession};rows=append(rows,row)
+  var payload []byte;query:="SELECT payload FROM public.stego_browser_sessions WHERE id_hash=$1";if i>0{query="DELETE FROM public.stego_browser_sessions WHERE id_hash=$1 RETURNING payload"}
+  err=tx.QueryRowContext(ctx,query,row).Scan(&payload);if errors.Is(err,sql.ErrNoRows){continue};if err!=nil{return nil,errStore}
+  var listed []string;if unseal(s.readers,row,payload,&listed)==nil{sessions=append(sessions,listed...)}
+ }
+ stored,err:=json.Marshal(sessions);if err!=nil{return nil,errSession}
+ const listed="id_hash IN (SELECT pg_catalog.decode(v,'hex') FROM pg_catalog.jsonb_array_elements_text($1::jsonb) AS t(v)) AND state<>'login'"
+ // A session ends at a fixed time after its login, so the oldest one ends first.
+ found,err:=tx.QueryContext(ctx,"SELECT id_hash,payload FROM public.stego_browser_sessions WHERE "+listed+" AND expires_at>CURRENT_TIMESTAMP ORDER BY expires_at,id_hash",string(stored));if err!=nil{return nil,errStore}
+ defer found.Close();type entry struct{hash,payload []byte};var live []entry
+ for found.Next(){var e entry;if found.Scan(&e.hash,&e.payload)!=nil{return nil,errStore};live=append(live,e)};if found.Err()!=nil||found.Close()!=nil{return nil,errStore}
+ excess:=max(0,len(live)+1-s.perPerson);var ended []session;gone,kept:=[]string{},[]string{hex.EncodeToString(hash)}
+ for i,e:=range live{
+  if i>=excess{kept=append(kept,hex.EncodeToString(e.hash));continue}
+  gone=append(gone,hex.EncodeToString(e.hash));var old session;if unseal(s.readers,e.hash,e.payload,&old)==nil{ended=append(ended,old)}
+ }
+ if len(gone)>0{
+  stored,err:=json.Marshal(gone);if err!=nil{return nil,errSession}
+  if _,err:=tx.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE "+listed,string(stored));err!=nil{return nil,errStore}
+ }
+ payload,err:=sealAs(s.aead,rows[0],kept);if err!=nil{return nil,err}
+ if _,err:=tx.ExecContext(ctx,"INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) VALUES($1,$2,'login',$3) ON CONFLICT (id_hash) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at,changed_at=CURRENT_TIMESTAMP",rows[0],payload,time.Unix(value.Expires,0));err!=nil{return nil,errStore}
+ return ended,nil
 }
 func(s *sessionStore)claimRefresh(ctx context.Context,id string)(session,error){
  hash,err:=sessionHash(id);if err!=nil{return session{},err};var payload []byte
@@ -107,6 +212,14 @@ func(s *sessionStore)finishRefresh(ctx context.Context,id string,value session)e
  hash,err:=sessionHash(id);if err!=nil{return err};payload,err:=s.seal(id,value);if err!=nil{return err}
  result,err:=s.db.ExecContext(ctx,"UPDATE public.stego_browser_sessions SET payload=$2,state='active',changed_at=CURRENT_TIMESTAMP WHERE id_hash=$1 AND state='refreshing' AND expires_at>CURRENT_TIMESTAMP",hash,payload)
  if err!=nil{return errSession};count,err:=result.RowsAffected();if err!=nil||count!=1{return errSession};return nil
+}
+// releaseRefresh gives a claimed session back as it was, for a renewal that the provider did not do. It brings no session
+// back that a sign-out removed (ST-SUP-RC02-OC11). It does not stop with the request, so that no claim stays.
+func(s *sessionStore)releaseRefresh(ctx context.Context,id string)error{
+ ctx,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
+ hash,err:=sessionHash(id);if err!=nil{return err}
+ result,err:=s.db.ExecContext(ctx,"UPDATE public.stego_browser_sessions SET state='active',changed_at=CURRENT_TIMESTAMP WHERE id_hash=$1 AND state='refreshing'",hash)
+ if err!=nil{return errStore};count,err:=result.RowsAffected();if err!=nil{return errStore};if count!=1{return errSession};return nil
 }
 func(s *sessionStore)sweep(ctx context.Context)error{
  _,err:=s.db.ExecContext(ctx,"WITH expired AS (SELECT id_hash FROM public.stego_browser_sessions WHERE expires_at<=CURRENT_TIMESTAMP ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED) DELETE FROM public.stego_browser_sessions WHERE id_hash IN (SELECT id_hash FROM expired)")

@@ -191,11 +191,48 @@ func TestTenantMembers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Join(FormerRoles(readTD03(t, declared(t, "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}")), compiled), " "); got != "crew manager support" {
+		if got := strings.Join(FormerRoles(readTD03(t, declared(t, "{permission: manage_members, roles: {editor: {}}, admin_given_by: manage_admins}")), compiled), " "); got != "crew manager opener operator support" {
 			t.Errorf("the former roles are %q", got)
 		}
 		if got := FormerRoles(readTD03(t, service), compiled); got != nil {
 			t.Errorf("a service with no members has the former roles %v", got)
+		}
+	})
+	t.Run("ST-DECL-INV121-T A giver whose grant can have a condition or an end time is refused, also through an arrow", func(t *testing.T) {
+		const head = "use expiration\ncaveat at_work(hour int) {\n\thour < 18\n}\ndefinition user {}\n"
+		for _, c := range []struct{ name, schema, want string }{
+			{"an end time", "definition service {\n\trelation admin: user\n\trelation manager: user with expiration\n}\n", "service#manager"},
+			{"a condition", "definition service {\n\trelation admin: user\n\trelation manager: user with at_work\n}\n", "service#manager"},
+			{"a plain grant beside one with an end time", "definition service {\n\trelation admin: user\n\trelation manager: user | user with expiration\n}\n", "service#manager"},
+			{"a group whose members have an end time", "definition group {\n\trelation member: user with expiration\n}\ndefinition service {\n\trelation admin: user\n\trelation manager: user | group#member\n}\n", "group#member"},
+			{"plain grants, beside a relation that gives nothing", "definition service {\n\trelation admin: user\n\trelation manager: user\n\trelation guest: user with expiration\n}\n", ""},
+		} {
+			compiled, err := CompileAuthzSchema("schema.zed", []byte(head+c.schema))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := compiled.limitedGrant("service", giver{relation: "manager"}); got != c.want {
+				t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+			}
+		}
+		const arrow = "definition service {\n\trelation above: group\n\trelation admin: user\n\tpermission manage = admin + above->head\n}\n"
+		for _, c := range []struct{ name, schema, want string }{
+			{"an end time behind the arrow", "definition group {\n\trelation lead: user with expiration\n\trelation parent: group\n\tpermission head = lead + parent->head\n}\n" + arrow, "group#lead"},
+			{"an end time on the arrow", "definition group {\n\trelation head: user\n}\n" + strings.Replace(arrow, "above: group", "above: group with expiration", 1), "service#above"},
+			{"plain grants", "definition group {\n\trelation lead: user\n\trelation parent: group\n\tpermission head = lead + parent->head\n}\n" + arrow, ""},
+		} {
+			compiled, err := CompileAuthzSchema("schema.zed", []byte(head+c.schema))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := compiled.limitedGrant("service", giver{tupleset: "above", computed: "head"}); got != c.want {
+				t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+			}
+		}
+		fault := expectOneFault(t, checkTD03(t, declared(t, goodMembers), "use expiration\n"+change(t, with(t, "\trelation deputy: user with expiration\n"), "manage_members = admin + manager", "manage_members = admin + manager + deputy")),
+			"tenant-members", "deputy", "service#deputy can have a condition or an end time", "on the things themselves")
+		if fault.Path != "tenancy.members.roles.editor.given_by" {
+			t.Errorf("the fault is at %s", fault.Path)
 		}
 	})
 	t.Run("ST-DECL-INV121-T The runtime learns which roles reach the permission that gives a role, and none when another way reaches it", func(t *testing.T) {

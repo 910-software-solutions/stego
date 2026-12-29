@@ -480,6 +480,11 @@ func TestPlanNamesEveryChange(t *testing.T) {
 	})
 }
 
+// withoutNotes is generatingDeclaration with no collection of Note: its release takes the two operations out of the API
+// at once (ST-GEN-INV46).
+var withoutNotes = strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1) +
+	"api_breaks:\n  - {operation: POST /notes, reason: a test of the plan}\n  - {operation: \"GET /notes/{id}\", reason: a test of the plan}\n"
+
 func TestStrictPlanRefusesPendingChanges(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-GEN-UC05-R02-T03 plan --strict refuses a plan that would change a generated file, names the counts and the remedy, and saves no plan", func(t *testing.T) {
@@ -493,7 +498,7 @@ func TestStrictPlanRefusesPendingChanges(t *testing.T) {
 			t.Fatalf("plan --strict on a current project shows a change:\n%s", printed)
 		}
 		// A branch that changes the declaration and does not run apply: its generated files are stale.
-		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
+		pmWrite(t, dir, "service.yaml", withoutNotes)
 		if err := os.Remove(filepath.Join(dir, ".stego", "plan.yaml")); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
@@ -526,7 +531,7 @@ func TestStrictPlanRefusesPendingChanges(t *testing.T) {
 		git(t, dir, "commit", "-q", "-m", "applied")
 		// A plan is saved for a declaration, and the declaration then changes, so the saved plan no longer applies
 		// (security review of PR #490, I4).
-		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
+		pmWrite(t, dir, "service.yaml", withoutNotes)
 		if printed := pmMustRun(t, dir, env, "plan", "--base", "HEAD"); !strings.Contains(printed, "Saved the plan") {
 			t.Fatalf("plan does not save the plan:\n%s", printed)
 		}

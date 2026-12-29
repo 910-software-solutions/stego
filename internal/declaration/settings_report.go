@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -79,6 +80,12 @@ func auditSettings(service *types.ServiceDeclaration) []Setting {
 			resolved("audit.pii", audit.PII, auditRedact),
 		)
 		settings = append(settings, stated("audit.retention", audit.Retention)...)
+		// How long the entries of the viewers stay is a setting of a service that serves them (ST-DECL-EN10).
+		if service.Serves(types.OpViewers) {
+			settings = append(settings, resolved("audit.viewers_kept", audit.ViewersKept, fmt.Sprintf("%d days", types.DefaultViewersKeptDays)))
+		} else {
+			settings = append(settings, stated("audit.viewers_kept", audit.ViewersKept)...)
+		}
 	}
 	return append(settings, stated("audit.reason", audit.Reason)...)
 }
@@ -90,6 +97,11 @@ func entitySettings(service *types.ServiceDeclaration) []Setting {
 	for i, entity := range service.Entities {
 		settings = append(settings, resolved(entityPath(i)+".tenant", entity.Tenant, tenantOwned))
 		for j, field := range entity.Fields {
+			if field.SensitivityOmitted {
+				// A file field with no sensitivity is pii (ST-DECL-EN03).
+				settings = append(settings, Setting{Path: fieldPath(i, j) + ".sensitivity", Value: field.Sensitivity, Default: true})
+				continue
+			}
 			settings = append(settings, resolved(fieldPath(i, j)+".sensitivity", field.Sensitivity, "public"))
 		}
 	}

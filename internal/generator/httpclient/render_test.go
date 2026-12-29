@@ -116,6 +116,12 @@ func TestServiceTLSAlertReused(t *testing.T) {
 	})
 }
 
+func TestNotSent(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC64-T04 Only a request that got no place and no connection is ErrNotSent", func(t *testing.T) {
+		runTrustTest(t, "TestNotSent")
+	})
+}
+
 // runTrustTest runs the test name of testdata/trust_test.go in a module that holds the client of RenderCLI.
 func runTrustTest(t *testing.T, name string) {
 	t.Helper()

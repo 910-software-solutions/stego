@@ -388,6 +388,17 @@ func prepareApply(app Application, documents []map[string]json.RawMessage) ([]ap
 			}
 			body[key] = value
 		}
+		seenOld := map[string]bool{}
+		for _, set := range [][]Field{r.CreateFields, r.PatchFields} {
+			for _, f := range set {
+				if !seenOld[f.Key] {
+					seenOld[f.Key] = true
+					if err := presentNames([]Field{f}, body); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 		// Check the union now. After lookup, check the selected operation before any write.
 		for key, value := range body {
 			valid := false
@@ -744,7 +755,7 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 				if !retried && response.StatusCode >= 400 && response.StatusCode < 500 {
 					results[i].Status = "failed"
 				}
-				outcomeErr = fmt.Errorf("apply request failed (HTTP %d)%s", response.StatusCode, problemFacts(response))
+				outcomeErr = fmt.Errorf("apply request failed (HTTP %d)%s%s", response.StatusCode, problemFacts(response), tryAgain(response))
 			} else {
 				row, decodeErr := object(response.Body)
 				var id, name string
