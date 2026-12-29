@@ -1,14 +1,12 @@
 # Let people open their own tenant
 
-A pooled service serves only the tenants of its tenant list. By default an
-operator adds each one (see
-[Tenants and the first grant](../registry/archetypes/rpc-service/README.md#tenants-and-the-first-grant)).
-A service that gives each person a tenant of their own can let a signed-in
-person open it (ST-SUP-RC27-OC19). Then sign-up needs no operator, and no
-program of yours holds a grant to provision tenants.
+A pooled service serves only the tenants of its tenant list. A signed-in person
+can open a new one (ST-SUP-RC27-OC19), and becomes its first member and its
+administrator. So sign-up needs no operator, and no program of yours holds a
+grant to provision tenants. A declaration that states no tenant provisioning has
+this already.
 
-This page is about a tenant that belongs to one person. For a tenant that many
-people share, such as a company, see
+For more people in one tenant, such as a company, see
 [Let several people share one tenant](tenant-members.md).
 
 ## Declare it
@@ -17,22 +15,21 @@ people share, such as a company, see
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: sub
   provisioning:
     resource_type: service
     provision: provision
     retire: retire
     admin: admin
-    self_service: {permission: open_tenant, per_hour: 100}
+    self_service: {permission: open_tenant, per_hour: 100, per_person: 1}
     opener: opener
 ```
 
 | Setting | Meaning |
 |---|---|
-| `claim` | The tenant claim must be the claim that names the person: `sub`, or `oid` when oidc-auth has `subject_claim: oid`. With another claim, such as `org_id`, the first person of a company would own the tenant of all of it. Thus `stego validate` refuses it. jwt-auth always takes the person from `sub`, and needs no setting for it. |
 | `admin` | The relation that the person gets in the new tenant. It is required. |
 | `self_service.permission` | The permission that decides who may open a tenant. |
 | `self_service.per_hour` | The most new tenants of the whole service in one hour, 1 to 10,000. The default is 100. |
+| `self_service.per_person` | The most open tenants that one person may have opened, 1 to 10. The default is 1. |
 | `opener` | The relation of the people who may open a tenant. The migration job gives it to the people that the deployment names. Leave it out to write the grants with `zed` yourself. |
 
 Add the permission to the resource type of the provisioning in
@@ -85,8 +82,8 @@ a tenant, to list the tenants, or to add a tenant for somebody else. See
 
 ## Call it from your app
 
-Make the call one time, when a person has signed in and the service answers
-403 with the code `tenant.not_provisioned`:
+After sign-in, read the tenants of the person with
+`GET <base path>/stego/my-tenants`. Make this call when the list is empty:
 
 ```bash
 curl -X POST https://<host>/api/notes/v1/stego/my-tenants \
@@ -95,20 +92,19 @@ curl -X POST https://<host>/api/notes/v1/stego/my-tenants \
   -H 'Prefer: wait=10'
 ```
 
-The request names no tenant and no person: the tenant is the one that the
-token names, and the caller becomes its administrator. Send no body, or `{}`.
+The request names no tenant and no person. The service makes the ID of the
+tenant, a random UUID, and the caller becomes its administrator. Send no body,
+or `{}`. Send the ID in the header `Stego-Tenant` with each other request.
 
-Make a new `Idempotency-Key` for each sign-up, and keep it only for the
-retries of that call. The service gives the stored answer to a key that it
-knows. Thus a fixed key could still answer 201 for a tenant that an operator
-retired after the first call.
+Make a new `Idempotency-Key` for each sign-up, and keep it for the retries of
+that call: a second call with the same key gives the same tenant.
 
 | Answer | Meaning | What the app does |
 |---|---|---|
-| 201 with `tenant_id` | The tenant is open. | Send the first request again. |
-| 409 `tenant.provisioned` | The tenant was open already, such as from another browser tab. | Send the first request again. |
-| 409 `tenant.retired` | An operator retired this tenant. It never opens again. | Show that the account is closed. |
-| 409 with no `code` | A call with the same key runs still. | Send it again with the same key after a second. |
+| 201 with `tenant_id` | The tenant is open. | Send the other requests with this ID. |
+| 409 `tenant.limit` | The person has opened as many tenants as `per_person` lets them, such as from another browser tab. | Read `my-tenants` again. |
+| 409 `member.limit` | The person belongs to 100 tenants. | Let the person choose one of them. |
+| 409 `tenant.retired` | An operator retired the tenant of this key. It never opens again. | Show that this tenant is closed. |
 | 404 `denied` | This person may not open a tenant, or sign-up is off. | Show that sign-up is closed. |
 | 503 `tenant.open_busy` | The service has `per_hour` new tenants in the last hour. | Try again after the seconds in `Retry-After`. |
 | 503 with another code | The database or SpiceDB cannot serve now. | Try again after the seconds in `Retry-After`. |
@@ -123,13 +119,12 @@ The person can use each replica at once after the 201.
 
 ## What it does not stop
 
-- **Many accounts.** A person who can make many accounts at the identity
-  provider can open many tenants. `per_hour` bounds how many the whole service
-  gets, so one abuser can also use up the hour of the others. Verify the email
-  address, or limit sign-ups, at the identity provider. Openings that run at
-  the same moment do not see each other, so a burst can pass the limit by the
-  number of openings in progress.
-- **A tenant that the operator retired.** It stays closed for its person too.
+- **Many sign-ins.** A person who can make many users at the identity provider
+  can open many tenants. `per_hour` bounds how many the whole service gets, so
+  one abuser can also use up the hour of the others. Verify the email address,
+  or limit sign-ups, at the identity provider.
+- **A new tenant after a retired one.** A tenant that the operator retired does
+  not count for `per_person`, so its person can open another one.
 
 When the limit holds a person back, the service writes the WARN line
 `command.provisioning.open_busy` with the limit, at most one in each 10
@@ -138,18 +133,14 @@ in its audit record.
 
 ## Keep the issuer and the subject the same
 
-The tenant is the `sub` of the person. The grants in SpiceDB name the issuer
-and the `sub` together. Plan these before the first sign-up:
+The account of a person belongs to one sign-in: the issuer and the `sub` of the
+token. No route of the service gives an account a second sign-in yet. Plan these
+before the first sign-up:
 
-- **A new issuer.** A person with the same `sub` from another issuer reaches
-  the same tenant, but has none of its grants. Kanidm puts the client ID in
-  the issuer, `https://<host>/oauth2/openid/<client ID>`, so a new client ID
-  is a new issuer. Move the grants before you change it.
+- **A new issuer.** A person with the same `sub` from another issuer is another
+  account, with no tenant and no grant. Kanidm puts the client ID in the issuer,
+  `https://<host>/oauth2/openid/<client ID>`, so a new client ID is a new
+  issuer.
 - **A new identity provider.** It gives other subjects, so each person gets a
-  new, empty tenant.
-- **A tenant ID that an operator chose.** With `claim: sub`, a person whose
-  `sub` equals the ID of a tenant that an operator added for somebody else
-  belongs to that tenant. Thus let the operator add only a tenant whose ID is
-  the `sub` of its person, never a name such as `acme`.
-- **One issuer for one service.** Never let a second issuer sign for the same
-  service: its `alice` would be the `alice` of the first.
+  new account. The operator can make that account an administrator of the tenant
+  (see [Add or remove a person](tenant-members.md#add-or-remove-a-person)).

@@ -1298,23 +1298,21 @@ definition organization {
 ```
 
 The field holds the subject ID of the user, as the authorization provider
-holds it for the caller: the base64url of the issuer (the `iss` claim byte
-for byte), a `|`, and the base64url of the `sub` claim, both with no `=`
-padding. The create permission is decided on the tenant-qualified ID of the
-service-level resource: the base64url of the tenant ID, a `/`, and the
-base64url of the service name. A grant on `service:<service name>` gives
-nothing, and each create of the user gets 404. For the service
-`organizations`, the tenant `acme`, the user `dora` of the issuer
-`https://idp.example.test` as the creator, and the user `erin` as the
-approver:
+holds it for the caller: the account ID, which `GET <base
+path>/stego/my-tenants` gives each person as `account`. The create permission is
+decided on the tenant-qualified ID of the service-level resource: the base64url
+of the tenant ID, a `/`, and the base64url of the service name, with no `=`
+padding. A grant on `service:<service name>` gives nothing, and each create of
+the user gets 404. For the service `organizations`, the tenant `acme` and the
+account of the creator:
 
 ```bash
 b64() { printf %s "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
-iss=$(b64 https://idp.example.test)
-zed relationship create "service:$(b64 acme)/$(b64 organizations)" organization_creator "user:$iss|$(b64 dora)"
-# The value of the field approver in the body of the create or in a stored row:
-printf '%s\n' "$iss|$(b64 erin)"
+zed relationship create "service:$(b64 acme)/$(b64 organizations)" organization_creator "user:$CREATOR_ACCOUNT"
 ```
+
+The value of the field `approver`, in the body of the create or in a stored row,
+is the account ID of the approver.
 
 The runtime sets the subject of a field at the
 create only: an update or a patch that changes the field gets 400 with the

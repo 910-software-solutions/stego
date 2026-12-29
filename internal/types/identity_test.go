@@ -208,11 +208,13 @@ var declarationKeys = map[string]string{
 	"Subscription.events":                          "none", // kinds of another service
 	"Subscription.name":                            "none",
 	"Subscription.source":                          "none",
-	"Tenancy.claim":                                "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
+	"SelfService.permission":                       "none",
 	"TenantProvisioning.admin":                     "none",
+	"TenantProvisioning.opener":                    "none", // a relation of the schema
+	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",

@@ -267,7 +267,7 @@ func TestCursor(t *testing.T) {
 		h := listOrders(t, rt, q, orders, &fills)
 		sealed := func(payload []byte) string {
 			nonce := make([]byte, rt.cursorAEAD.NonceSize())
-			text := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")))
+			text := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, "t1", mustPrincipal(t, "user:u-7")))
 			return base64.RawURLEncoding.EncodeToString(append([]byte{cursorVersion}, text...))
 		}
 		// The seal itself is good: a position of a kind that this runtime writes opens.

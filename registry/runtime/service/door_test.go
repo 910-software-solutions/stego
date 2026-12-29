@@ -3,15 +3,17 @@ package service
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
@@ -31,7 +34,8 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// doorFixture is a service with a verifier and a door, whose rates fill so slowly that no token comes back in a test.
+// doorFixture is a service with a verifier, a tenant check and a door, whose rates fill so slowly that no token comes back
+// in a test.
 type doorFixture struct {
 	t        *testing.T
 	svc      *Service
@@ -39,6 +43,60 @@ type doorFixture struct {
 	recorder *probe.Recorder
 	router   *http.ServeMux
 	served   map[string]int
+	members  *memberList
+}
+
+// credential is what a request carries: its bearer token, and the tenant that it names, which the token does not hold.
+type credential struct{ bearer, tenant string }
+
+// memberList is a database that answers the one read of tenant.Members from the tenants of each person, and refuses each
+// other statement. So the tenant check of a door test runs with no database.
+type memberList struct {
+	mu      sync.Mutex
+	tenants map[string][]string
+}
+
+var errMemberList = errors.New("the list of members answers its one read only")
+
+func (l *memberList) add(person, tenantID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !slices.Contains(l.tenants[person], tenantID) {
+		l.tenants[person] = append(l.tenants[person], tenantID)
+	}
+}
+
+func (l *memberList) Connect(context.Context) (driver.Conn, error) { return l, nil }
+func (l *memberList) Driver() driver.Driver                        { return l }
+func (l *memberList) Open(string) (driver.Conn, error)             { return l, nil }
+func (l *memberList) Prepare(string) (driver.Stmt, error)          { return nil, errMemberList }
+func (l *memberList) Close() error                                 { return nil }
+func (l *memberList) Begin() (driver.Tx, error)                    { return nil, errMemberList }
+
+func (l *memberList) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	person, ok := "", len(args) == 1
+	if ok {
+		person, ok = args[0].Value.(string)
+	}
+	if !ok || !strings.Contains(query, "stego_tenants_of($1)") {
+		return nil, errMemberList
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return &memberRows{ids: slices.Clone(l.tenants[person])}, nil
+}
+
+type memberRows struct{ ids []string }
+
+func (*memberRows) Columns() []string { return []string{"tenant_id"} }
+func (*memberRows) Close() error      { return nil }
+
+func (r *memberRows) Next(dest []driver.Value) error {
+	if len(r.ids) == 0 {
+		return io.EOF
+	}
+	dest[0], r.ids = r.ids[0], r.ids[1:]
+	return nil
 }
 
 func newDoorFixture(t *testing.T, l Limits, setting *string) *doorFixture {
@@ -47,44 +105,58 @@ func newDoorFixture(t *testing.T, l Limits, setting *string) *doorFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &doorFixture{t: t, key: authntest.NewKey(t, "k1"), recorder: probe.NewRecorder(nil), router: http.NewServeMux(), served: map[string]int{}}
+	f := &doorFixture{t: t, key: authntest.NewKey(t, "k1"), recorder: probe.NewRecorder(nil), router: http.NewServeMux(), served: map[string]int{},
+		members: &memberList{tenants: map[string][]string{}}}
 	keys, err := authn.ParseKeys(authntest.Document(f.key.JWK()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", TenantClaim: "tenant", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
-	f.svc = &Service{verifier: verifier, door: newDoor(applied, f.recorder, "user", "https://api.example/errors/")}
+	list := sql.OpenDB(f.members)
+	t.Cleanup(func() { _ = list.Close() })
+	tenants := gateFixture(t)
+	if tenants.members, err = tenant.NewMembers(list, "public", tenant.MaxMembersAge); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = &Service{verifier: verifier, tenants: tenants, parts: Parts{SubjectType: "user"}, door: newDoor(applied, f.recorder, "user", "https://api.example/errors/")}
 	for _, pattern := range []string{"GET /api/v1/orders", "POST /api/v1/orders", "POST /api/v1/campaigns", "GET /api/v1/free", "POST /api/v1/stego/tenants"} {
 		f.router.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) { f.served[pattern]++ })
 	}
 	return f
 }
 
-func (f *doorFixture) token(subject, tenantID string) string {
-	claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
-	if tenantID != "" {
-		claims["tenant"] = tenantID
-	}
-	return authntest.Mint(f.t, authntest.Header("k1"), claims, f.key)
+// token gives the credential of a member of the tenant tenantID, for a request that names that tenant.
+func (f *doorFixture) token(subject, tenantID string) credential {
+	f.members.add(memberSubject(subject), tenantID)
+	claims := authntest.Claims(memberIssuer, "orders", subject, time.Now())
+	return credential{bearer: authntest.Mint(f.t, authntest.Header("k1"), claims, f.key), tenant: tenantID}
 }
 
-func (f *doorFixture) send(method, path, bearer string) *httptest.ResponseRecorder {
+func (f *doorFixture) send(method, path string, c credential) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
-	r.Header.Set("Authorization", "Bearer "+bearer)
+	r.Header.Set("Authorization", "Bearer "+c.bearer)
+	r.Header.Set(tenant.Header, c.tenant)
 	w := httptest.NewRecorder()
 	f.svc.RoutedMiddleware(f.router, f.router).ServeHTTP(w, r)
 	return w
 }
 
+// call authenticates a gRPC call of method.
+func (f *doorFixture) call(method string, c credential) (context.Context, error) {
+	ctx := grpc.NewContextWithServerTransportStream(context.Background(), methodStream(method))
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(tenant.MetadataKey, c.tenant))
+	return f.svc.Authenticate(ctx, "Bearer "+c.bearer)
+}
+
 // codes sends n requests and gives their problem codes, or their status for an answer with none.
-func (f *doorFixture) codes(n int, method, path, bearer string) string {
+func (f *doorFixture) codes(n int, method, path string, c credential) string {
 	var out []string
 	for range n {
-		w := f.send(method, path, bearer)
+		w := f.send(method, path, c)
 		var problem struct {
 			Code string `json:"code"`
 		}
@@ -112,29 +184,15 @@ func TestDoor(t *testing.T) {
 		f := newDoorFixture(t, Limits{Mode: LimitEnforce, Caller: slow(2), Tenant: slow(3)}, nil)
 		ann, ben := f.token("ann", "t1"), f.token("ben", "t1")
 		// A token that does not verify takes no token of the subject that it names.
-		f.want("a token with a wrong signature", f.codes(5, "GET", "/api/v1/orders", ann[:len(ann)-8]+"AAAAAAAA"), strings.TrimSpace(strings.Repeat("ORDERS-AUT-001 ", 5)))
+		f.want("a token with a wrong signature", f.codes(5, "GET", "/api/v1/orders", credential{bearer: ann.bearer[:len(ann.bearer)-8] + "AAAAAAAA", tenant: "t1"}), strings.TrimSpace(strings.Repeat("ORDERS-AUT-001 ", 5)))
 		f.want("ann", f.codes(5, "GET", "/api/v1/orders", ann), "200 200 caller caller caller")
 		// The three refused requests of ann took nothing from the budget of the tenant, which has one request left.
 		f.want("ben", f.codes(3, "GET", "/api/v1/orders", ben), "200 tenant caller")
 
-		// A refused caller reads no tenant list: the list is on a closed port, so a request that reaches it is 503.
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		closed := listener.Addr().String()
-		_ = listener.Close()
-		db, err := sql.Open("pgx", "postgres://runtime:none@"+closed+"/app?sslmode=disable&connect_timeout=5")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
+		// A refused caller reads no list of members: the list is on a closed port, so a request that reaches it is 503.
 		f = newDoorFixture(t, Limits{Mode: LimitEnforce, Caller: slow(1), Tenant: slow(5)}, nil)
 		f.svc.tenants = gateFixture(t)
-		if f.svc.tenants.gate, err = tenant.NewGate(db, "public", time.Second); err != nil {
-			t.Fatal(err)
-		}
-		f.want("a caller at a tenant list that does not answer", f.codes(3, "GET", "/api/v1/orders", f.token("ann", "t1")), "unavailable caller caller")
+		f.want("a caller at a list of members that does not answer", f.codes(3, "GET", "/api/v1/orders", f.token("ann", "t1")), "unavailable caller caller")
 		if n := f.svc.door.tenants.Keys(); n != 0 {
 			t.Errorf("a tenant that the check did not prove has %d entries, want none", n)
 		}
@@ -188,8 +246,10 @@ func TestDoor(t *testing.T) {
 		if got := strings.Join(reported, ", "); got != strings.Join([]string{one, one, two, one, two}, ", ") {
 			t.Errorf("the counter holds %s", got)
 		}
-		if e := f.recorder.Emissions("request.over_limit"); len(e) != 2 || e[0].Tenant != "t1" || !strings.HasPrefix(e[0].Principal, "user:") || strings.Contains(e[0].Principal, "ann") {
-			t.Errorf("the events are %+v, want one of the caller and one of the tenant with opaque IDs", e)
+		if e := f.recorder.Emissions("request.over_limit"); len(e) != 2 || e[0].Tenant != "" || e[1].Tenant != "t1" ||
+			e[0].Principal != memberSubject("ann") || e[1].Principal != memberSubject("ann") {
+			// The limit of the caller stands before the tenant check, so its event names no tenant.
+			t.Errorf("the events are %+v, want one of the caller with no tenant and one of the tenant t1, with the account ID", e)
 		}
 		limits.Mode = LimitNone
 		f = newDoorFixture(t, limits, nil)
@@ -277,8 +337,7 @@ func TestDoor(t *testing.T) {
 		f := newDoorFixture(t, Limits{Mode: LimitReport}, nil)
 		name := f.svc.CallTenant()
 		for _, want := range []string{"t1", "t2"} {
-			ctx := grpc.NewContextWithServerTransportStream(context.Background(), methodStream("/orders.v1.Orders/Get"))
-			verified, err := f.svc.Authenticate(ctx, "Bearer "+f.token("ann", want))
+			verified, err := f.call("/orders.v1.Orders/Get", f.token("ann", want))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -289,6 +348,15 @@ func TestDoor(t *testing.T) {
 		if got := name(context.Background()); got != "" {
 			t.Errorf("a call with no identity has the tenant %q", got)
 		}
+		// The metadata of a call alone names no tenant: only the membership that the tenant check proved does.
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(tenant.MetadataKey, "t1"))
+		verified, err := f.svc.verifier.Authenticate(ctx, "Bearer "+f.token("ann", "t1").bearer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := name(verified); got != "" {
+			t.Errorf("a call that passed no tenant check has the tenant %q", got)
+		}
 		if (&Service{single: true}).CallTenant() != nil {
 			t.Error("a service of one tenant shares the places of the transport")
 		}
@@ -297,9 +365,8 @@ func TestDoor(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC19-T08 A gRPC call and a stream count one each, with the code and the time to wait", func(t *testing.T) {
 		f := newDoorFixture(t, Limits{Mode: LimitEnforce, Caller: slow(2), Tenant: slow(3), Routes: []RouteLimit{
 			{Name: "commands.send-campaign", Patterns: []string{"POST /api/v1/campaigns", "/orders.v1.Orders/SendCampaign"}, Caller: slow(1)}}}, nil)
-		call := func(method, bearer string) error {
-			ctx := grpc.NewContextWithServerTransportStream(context.Background(), methodStream(method))
-			_, err := f.svc.Authenticate(ctx, "Bearer "+bearer)
+		call := func(method string, c credential) error {
+			_, err := f.call(method, c)
 			return err
 		}
 		ann := f.token("ann", "t1")
@@ -322,6 +389,33 @@ func TestDoor(t *testing.T) {
 		if err := call("/orders.v1.Orders/Get", f.token("ben", "t1")); status.Convert(err).Message() != TenantLimitedCode {
 			t.Errorf("a call over the limit of the tenant gave %v", err)
 		}
+	})
+
+	t.Run("ST-SUP-RP14-LC19-T14 A request that names the tenant of another person takes nothing from the budget of that tenant", func(t *testing.T) {
+		f := newDoorFixture(t, Limits{Mode: LimitEnforce, Caller: slow(20), Tenant: slow(2), Routes: []RouteLimit{
+			{Name: "collections.orders.create", Patterns: []string{"POST /api/v1/orders", "/orders.v1.Orders/Create"}, Tenant: slow(2)}}}, nil)
+		ann, eve := f.token("ann", "t1"), f.token("eve", "t2")
+		eve.tenant = "t1"
+		refused := strings.TrimSpace(strings.Repeat("tenant.not_provisioned ", 4))
+		f.want("the service budget over HTTP", f.codes(4, "GET", "/api/v1/orders", eve), refused)
+		f.want("the budget of the route over HTTP", f.codes(4, "POST", "/api/v1/orders", eve), refused)
+		for _, method := range []string{"/orders.v1.Orders/Get", "/orders.v1.Orders/Create"} {
+			for range 4 {
+				if _, err := f.call(method, eve); status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "tenant.not_provisioned" {
+					t.Errorf("%s gave %v, want PERMISSION_DENIED", method, err)
+				}
+			}
+		}
+		if n, own := f.svc.door.tenants.Keys(), f.svc.door.routeTenants.Keys(); n != 0 || own != 0 {
+			t.Errorf("the refused requests made %d and %d entries of a tenant, want none", n, own)
+		}
+		// Each of the two budgets of the tenant is still full for its member.
+		f.want("the service budget of the member", f.codes(1, "GET", "/api/v1/orders", ann), "200")
+		if _, err := f.call("/orders.v1.Orders/Get", ann); err != nil {
+			t.Errorf("the second request of the member gave %v", err)
+		}
+		f.want("the service budget after its burst", f.codes(1, "GET", "/api/v1/orders", ann), "tenant")
+		f.want("the budget of the route for the member", f.codes(3, "POST", "/api/v1/orders", ann), "200 200 tenant")
 	})
 }
 
@@ -403,8 +497,7 @@ func TestRateLimitsSetting(t *testing.T) {
 		f.want("the tenant with its own number", f.codes(1, "GET", "/api/v1/orders", f.token("ann", "t2"))+" "+f.codes(1, "GET", "/api/v1/orders", f.token("ben", "t2")), "200 tenant")
 		// An issuer that is not the declared one gets no token past the verifier, so its subject import gets no number.
 		claims := authntest.Claims("https://other.example", "orders", "import", time.Now())
-		claims["tenant"] = "t1"
-		f.want("a subject of another issuer", f.codes(1, "GET", "/api/v1/orders", authntest.Mint(t, authntest.Header("k1"), claims, f.key)), "ORDERS-AUT-001")
+		f.want("a subject of another issuer", f.codes(1, "GET", "/api/v1/orders", credential{bearer: authntest.Mint(t, authntest.Header("k1"), claims, f.key), tenant: "t1"}), "ORDERS-AUT-001")
 	})
 }
 
@@ -418,7 +511,12 @@ func TestDoorWithDatabase(t *testing.T) {
 	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')`); err != nil {
 		t.Fatal(err)
 	}
-	relate(t, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
+	fixAccounts(t, f.admin)
+	newAccount(t, f.admin, "u-7")
+	if _, err := f.admin.Exec("INSERT INTO public.stego_members (person, tenant_id) VALUES ($1, 't1')", memberSubject("u-7")); err != nil {
+		t.Fatal(err)
+	}
+	relate(t, endpoint, key, "service", "todo-svc", "operator", memberSubject("u-7"))
 	signing := authntest.NewKey(t, "k1")
 	settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
 		KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice, CursorKey: []byte(strings.Repeat("k", 32))}
@@ -442,7 +540,7 @@ func TestDoorWithDatabase(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		result, err := command.Run(r.Context(), svc.Commands(), cmd, command.Request{Tenant: mustTenant(t, "t1"), Principal: mustPrincipal(t, "user:u-7"),
+		result, err := command.Run(r.Context(), svc.Commands(), cmd, command.Request{Tenant: mustTenant(t, "t1"), Principal: mustPrincipal(t, memberSubject("u-7")),
 			Key: r.Header.Get("Idempotency-Key"), Fingerprint: fingerprint, Body: []byte(`{}`)},
 			func([]byte) (struct{}, error) { return struct{}{}, nil },
 			func(ctx context.Context, _ struct{}, h *command.Handle[struct{}]) (idempotency.Response, error) {
@@ -463,7 +561,6 @@ func TestDoorWithDatabase(t *testing.T) {
 	server := httptest.NewServer(svc.RoutedMiddleware(router, router))
 	t.Cleanup(server.Close)
 	claims := authntest.Claims("https://issuer.example", "todo", "u-7", time.Now())
-	claims["tenant"] = "t1"
 	token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
 	send := func(key string) (int, string) {
 		r, err := http.NewRequest(http.MethodPost, server.URL+"/orders", strings.NewReader(`{}`))
@@ -471,6 +568,7 @@ func TestDoorWithDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set(tenant.Header, "t1")
 		r.Header.Set("Idempotency-Key", key)
 		answer, err := server.Client().Do(r)
 		if err != nil {
@@ -517,7 +615,8 @@ func TestDoorAccessCode(t *testing.T) {
 		ann := f.token("ann", "t1")
 		f.want("the first request", f.codes(1, "GET", "/api/v1/orders", ann), "200")
 		r := httptest.NewRequest("GET", "/api/v1/orders", nil)
-		r.Header.Set("Authorization", "Bearer "+ann)
+		r.Header.Set("Authorization", "Bearer "+ann.bearer)
+		r.Header.Set(tenant.Header, ann.tenant)
 		r = r.WithContext(otel.WithErrorCode(r.Context()))
 		f.svc.RoutedMiddleware(f.router, f.router).ServeHTTP(httptest.NewRecorder(), r)
 		if code, _ := otel.ErrorCode(r.Context()); code != CallerLimitedCode {
