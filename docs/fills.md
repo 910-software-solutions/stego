@@ -1198,7 +1198,9 @@ zed relationship create "tenant:$t/$t" auditor "user:<account of dora>"
 
 A grant on `tenant:acme` gives nothing. The ID of a user is their account, which
 `GET <base path>/stego/my-tenants` gives to that person (see
-[Accounts](tenant-members.md#accounts)).
+[Accounts](tenant-members.md#accounts)). A grant with the `sub` or the email of the
+token names nobody. A person who never got anything from the service has no account
+yet: make them a member of a tenant first.
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To

@@ -1332,6 +1332,9 @@ zed relationship create "service:$(b64 acme)/$(b64 organizations)" organization_
 printf '%s\n' "<account of erin>"
 ```
 
+The value of the field `approver`, in the body of the create or in a stored row,
+is the account ID of the approver.
+
 The runtime sets the subject of a field at the
 create only: an update or a patch that changes the field gets 400 with the
 name of the field. A pod of the release before can still change the field

@@ -2201,6 +2201,7 @@ want a shorter wait:
 ```bash
 curl -X POST https://<host>/api/projects/v1/projects/$PROJECT/tasks \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Stego-Tenant: $TENANT" \
   -H "Idempotency-Key: \"$KEY\"" \
   -H "Authz-Revocation-After: $LOCATION" \
   -d '{"title":"first task"}'
@@ -2294,6 +2295,7 @@ the tuples, in walkthrough 22 for 0.2 to 0.4 s):
 ```bash
 curl -X POST https://<host>/api/erp/v1/jobs/$JOB/convert \
   -H "Authorization: Bearer $SECOND_USER_TOKEN" \
+  -H "Stego-Tenant: $TENANT" \
   -H "Idempotency-Key: \"$KEY\"" \
   -H "Authz-Revocation-After: $LOCATION" \
   -H "Prefer: wait=5" \

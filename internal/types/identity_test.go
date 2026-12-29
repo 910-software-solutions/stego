@@ -216,6 +216,8 @@ var declarationKeys = map[string]string{
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
 	"TenantProvisioning.admin":                     "none",
+	"TenantProvisioning.opener":                    "none", // a relation of the schema
+	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",
