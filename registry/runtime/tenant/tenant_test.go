@@ -508,8 +508,25 @@ func TestTenantIdentity(t *testing.T) {
 				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Newcomer{}, []string{"editor"}, 1)
 				return err
 			},
-			"Admit": func() error { _, err := Admit(ctx, db, "public", zero, Admission{}); return err },
-			"Block": func() error { return Block(ctx, db, "public", zero, "user:a") },
+			"Admit":        func() error { _, err := Admit(ctx, db, "public", zero, Admission{}); return err },
+			"Block":        func() error { return Block(ctx, db, "public", zero, "user:a") },
+			"SettleShares": func() error { _, err := SettleShares(ctx, db, "public", zero); return err },
+			"EndShare":     func() error { _, err := EndShare(ctx, db, "public", zero, "user:a", SharedRow{}); return err },
+			"EndShares":    func() error { return EndShares(ctx, db, "public", zero) },
+			"InviteToRow": func() error {
+				_, err := InviteToRow(ctx, db, "public", zero, RowInvitation{})
+				return err
+			},
+			"WithdrawToRow":     func() error { return WithdrawToRow(ctx, db, "public", zero, "x") },
+			"OpenInvitationsTo": func() error { _, err := OpenInvitationsTo(ctx, db, "public", zero, "", "", ""); return err },
+			"AcceptToRow": func() error {
+				_, _, err := AcceptToRow(ctx, db, "public", zero, "x", newcomer("user:a", "a"), testLimits)
+				return err
+			},
+			"SharesIn": func() error {
+				_, _, err := SharesIn(ctx, db, "public", zero, ShareFilter{}, ShareRow{}, 1)
+				return err
+			},
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {

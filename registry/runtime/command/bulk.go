@@ -134,9 +134,6 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	if err := r.deleteFiles(ctx, values...); err != nil {
 		return 0, false, err
 	}
-	if err := r.endShares(ctx, ids...); err != nil {
-		return 0, false, err
-	}
 	s.tuples = &[]authz.TupleWrite{}
 	defer func() { s.tuples = nil }()
 	for _, row := range rows {

@@ -126,14 +126,22 @@ func (s *SharesSpec) settle(ctx context.Context, rt *Runtime, tx *sql.Tx, q tena
 	return revocation, true, nil
 }
 
-// endShares ends the shares and the open invitations of the deleted rows ids of the entity, in the transaction of their
-// delete. The delete of all tuples of each row, which deleted stages, takes the tuples of its shares.
-func (r *Repository[T]) endShares(ctx context.Context, ids ...string) error {
-	if r.entity.spec.EndShares == "" {
+// endShares ends the shares and the open invitations of the deleted rows ids by statement, the EndShares of their entity,
+// in the transaction of the delete. The delete of all tuples of a row, which the runtime stages for each, takes the tuples
+// of its shares. A call over many rows keeps the rows, and writeTuples ends their shares in one step.
+func (s *state) endShares(ctx context.Context, statement string, ids ...string) error {
+	if statement == "" {
 		return nil
 	}
-	if _, err := r.st.exec(ctx, r.entity.spec.EndShares, r.st.tenant.ID(), ids); err != nil {
-		return r.st.fail(ctx, "end the shares of "+r.entity.spec.Name, err)
+	if s.tuples != nil {
+		if s.unshared == nil {
+			s.unshared = map[string][]string{}
+		}
+		s.unshared[statement] = append(s.unshared[statement], ids...)
+		return nil
+	}
+	if _, err := s.exec(ctx, statement, s.tenant.ID(), ids); err != nil {
+		return s.fail(ctx, "end the shares of deleted rows", err)
 	}
 	return nil
 }

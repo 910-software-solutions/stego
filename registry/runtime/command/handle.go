@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -602,10 +603,16 @@ func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.
 	return nil
 }
 
-// writeTuples enqueues the kept tuple writes of a call over many rows in one step, and ends the keeping.
+// writeTuples enqueues the kept tuple writes of a call over many rows in one step, after it ended the shares of the rows
+// that the call deleted, and ends the keeping.
 func (s *state) writeTuples(ctx context.Context) error {
-	writes := *s.tuples
-	s.tuples = nil
+	writes, unshared := *s.tuples, s.unshared
+	s.tuples, s.unshared = nil, nil
+	for _, statement := range slices.Sorted(maps.Keys(unshared)) {
+		if err := s.endShares(ctx, statement, unshared[statement]...); err != nil {
+			return err
+		}
+	}
 	if len(writes) == 0 {
 		return nil
 	}
@@ -2077,6 +2084,8 @@ type state struct {
 	// tuples, when it is not nil, collects the tuple writes of a CreateAll or a DeleteAll, which writes them in one
 	// step at its end.
 	tuples *[]authz.TupleWrite
+	// unshared are the rows that such a call deleted, by the statement that ends their shares.
+	unshared map[string][]string
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
@@ -3347,9 +3356,6 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := r.deleteFiles(ctx, from2); err != nil {
 		return err
 	}
-	if err := r.endShares(ctx, from2.meta.ID); err != nil {
-		return err
-	}
 	return r.deleted(ctx, from2.value, from2.meta)
 }
 
@@ -3370,6 +3376,9 @@ func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta) error {
 		if err := query.ForgetViews(ctx, stepExec{s}, s.tenant, e.spec.ResourceType, meta.ID); err != nil {
 			return s.fail(ctx, "delete the viewers of "+e.spec.Name, err)
 		}
+	}
+	if err := s.endShares(ctx, e.spec.EndShares, meta.ID); err != nil {
+		return err
 	}
 	if err := r.unrelateAll(ctx, meta.ID); err != nil {
 		return err

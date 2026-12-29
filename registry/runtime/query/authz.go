@@ -60,8 +60,22 @@ func (a *Authz) Evaluate(ctx context.Context, action string, value LoadedValue) 
 	if err != nil {
 		return false, err
 	}
+	c.decide(result.Allowed)
 	return result.Allowed, nil
 }
+
+// decide records a decision that gives a guest an answer: an allow on a row, and a list or a search of a protected
+// entity, which is decided row by row also when it holds none.
+func (c *core) decide(gives bool) {
+	if gives {
+		c.decided.Store(true)
+	}
+}
+
+// nothingDecided reports whether the fill of a guest answers although no decision of the query gave it an answer, such as
+// from a read whose refusal it dropped, a cache or another service. The guest gets not found (ST-SUP-RP11-LC31), as in a
+// command (ST-SUP-RP10-LC78).
+func (c *core) nothingDecided() bool { return c.principal.IsGuest() && !c.decided.Load() }
 
 // resource is the resource at the provider of the row id of entity e in the handle's tenant: its ID is the
 // tenant-qualified form that the authorization runtime builds (ST-SUP-RP06-LC22, ST-SUP-RC29-OC22).
@@ -84,6 +98,7 @@ func (c *core) allowRead(ctx context.Context, e *entity, id string, token authz.
 	if err != nil {
 		return false, err
 	}
+	c.decide(result.Allowed)
 	return result.Allowed, nil
 }
 
@@ -487,7 +502,9 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 		}
 		keys = found
 	}
-	return r.tablePage(ctx, limit, request.After, request.Order, request.Where, keys)
+	page, err := r.tablePage(ctx, limit, request.After, request.Order, request.Where, keys)
+	c.decide(err == nil && e.spec.ResourceType != "")
+	return page, err
 }
 
 // MaxOrder is the most fields of the order of a list.

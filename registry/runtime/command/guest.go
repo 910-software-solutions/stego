@@ -36,6 +36,13 @@ func (s *state) guestWrite(entity, id string) error {
 	return fmt.Errorf("%w: %s", ErrNotFound, entity)
 }
 
+// guestDecided reports whether the command of a guest decided on the row what a change of it needs: the permission of the
+// command, which each locked read of it decides, or in one that declares none that of its upsert, or whether it created the row. The caller holds the lock of the
+// state.
+func (s *state) guestDecided(entity, row string) bool {
+	return s.commandPermission != "" && s.decidedRow(entity, row) || s.wrote(entity, row) || s.storedRows[rowKey{entity, row}]
+}
+
 // guestRead refuses, as not found, a read and a list of a guest that decided no permission: the entity has no resource
 // type, and the read allowed nothing on a row that it refers to, since allows is still the count of the decisions that
 // allowed before the read. The link of an entity passes, by which a generated handler checks the path of a row.

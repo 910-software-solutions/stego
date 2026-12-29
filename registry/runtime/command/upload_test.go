@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 	"io"
 	"net"
 	"net/http"
@@ -65,7 +67,7 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: set, TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +79,7 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 	}
 	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {
-		server := httptest.NewServer(verifier.Middleware(h))
+		server := httptest.NewServer(tenantInToken(t, verifier, h))
 		t.Cleanup(server.Close)
 		return server
 	}
@@ -575,4 +577,21 @@ func TestFairPlaces(t *testing.T) {
 
 func wrongHash(r *http.Request) {
 	r.Header.Set(ReprDigestHeader, "sha-256=:"+base64.StdEncoding.EncodeToString(make([]byte, sha256.Size))+":")
+}
+
+// tenantInToken serves next behind verifier and the tenant check of a person who belongs to the tenant that the claim
+// tenant of their token names, a claim that only this test reads.
+func tenantInToken(tb testing.TB, verifier *authn.Verifier, next http.Handler) http.Handler {
+	return verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var claims struct {
+			Tenant string `json:"tenant"`
+		}
+		parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil || json.Unmarshal(payload, &claims) != nil {
+			tb.Error("the token of the test has no claims")
+			return
+		}
+		tenanttest.Handler(tb, "user", claims.Tenant, next).ServeHTTP(w, r)
+	}))
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -659,7 +660,7 @@ func TestServeErasedAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -672,14 +673,14 @@ func TestServeErasedAnswer(t *testing.T) {
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set(idempotency.KeyHeader, `"k-serve"`)
 			w := httptest.NewRecorder()
-			verifier.Middleware(handler).ServeHTTP(w, r)
+			tenantInToken(t, verifier, handler).ServeHTTP(w, r)
 			return w
 		}
 		call := func() error {
 			var err error
 			r := httptest.NewRequest(http.MethodPost, "/", nil)
 			r.Header.Set("Authorization", "Bearer "+token)
-			verifier.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			tenantInToken(t, verifier, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				message, _ := structpb.NewStruct(map[string]any{"id": "serve-2"})
 				_, err = rpc(metadata.NewIncomingContext(r.Context(), metadata.Pairs(RPCKeyMetadata, `"k-rpc"`)), message)
 			})).ServeHTTP(httptest.NewRecorder(), r)

@@ -246,7 +246,7 @@ BEGIN
 		RETURN;
 	END IF;
 	-- The blocks are there only in a service whose members invite each other.
-	IF pg_catalog.to_regclass({{schema_text}} || '.stego_join_blocks') IS NOT NULL THEN
+	IF pg_catalog.to_regclass({{schema_quoted_text}} || '.stego_join_blocks') IS NOT NULL THEN
 		SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
 		IF v_blocked >= v.made_at THEN
 			RETURN QUERY SELECT 'blocked'::text, v_member;

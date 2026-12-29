@@ -129,6 +129,11 @@ func (l *landed) land(t *testing.T) {
 	}
 }
 
+// orderShares are the shares of a service whose orders can be shared for viewing.
+func orderShares() *SharesSpec {
+	return &SharesSpec{Schema: "public", Entities: map[string]SharedEntity{"ent-order": {ResourceType: "order", Relations: []string{"viewer"}}}}
+}
+
 // memberFixture is a command runtime with each route of the tenant provisioning.
 type memberFixture struct {
 	*env
@@ -156,14 +161,18 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 	if err != nil {
 		t.Fatal(err)
 	}
+	shares, err := tenant.SharesMigration("public", e.roles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.exec(list)
-	e.exec(members)
+	e.exec(members, shares)
 	accounts := e.accounts(t)
 	f := &memberFixture{env: e, logs: &logRecorder{}, provider: &landed{e: e, tuples: map[string]bool{}}, specs: map[tenant.RequestAction]TenantSpec{}}
 	f.rt = e.runtime(func(c *Config) {
 		c.Entities, c.Service, c.Logger = nil, memberService, sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(f.logs)))
 	})
-	if f.members, err = tenant.NewMembers(e.pool, "public", tenant.MaxMembersAge); err != nil {
+	if f.members, err = tenant.NewMembersAndGuests(e.pool, "public", tenant.MaxMembersAge); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -175,7 +184,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 		mux.Handle(route, h)
 	}
 	base := TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
-		Members: f.members, Accounts: accounts, Holders: f.provider, Roles: roles}
+		Members: f.members, Accounts: accounts, Holders: f.provider, Roles: roles, Shares: orderShares()}
 	for route, c := range map[string]struct {
 		action     tenant.RequestAction
 		permission string

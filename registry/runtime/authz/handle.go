@@ -742,9 +742,13 @@ var errGuestSubject = errors.New("authz: a relationship cannot name a guest, exc
 
 // isGuest reports whether s is a guest (GuestType). A resource type of a service can have the name guest too: its
 // subjects are rows, whose IDs are tenant-qualified (ST-SUP-RP06-LC22), which the ID of a person never is.
-func (s Subject) isGuest() bool {
+func (s Subject) isGuest() bool { return s.Type == GuestType && !s.IsRow() }
+
+// IsRow reports whether s is a row, whose ID is tenant-qualified (ST-SUP-RP06-LC22), and not a person, a guest or a
+// service account.
+func (s Subject) IsRow() bool {
 	_, _, row := splitResourceID(s.ID)
-	return s.Type == GuestType && !row
+	return row
 }
 
 // subjectIn checks that a subject that is a resource is of tenant t: a subject set always, a direct subject when

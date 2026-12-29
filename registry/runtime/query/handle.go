@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
@@ -635,6 +636,8 @@ type core struct {
 	authz     *authz.Handle
 	audit     *auditor
 	requestID string
+	// decided tells that a decision gave a guest an answer (core.decide).
+	decided atomic.Bool
 	// download is the entity whose file a download route gives, or nil for each other call, and personalFile tells that
 	// the file is personal data.
 	download     *entity

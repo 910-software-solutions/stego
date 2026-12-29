@@ -57,13 +57,13 @@ type place struct {
 	guest  bool
 }
 
-// membership gives the membership of person, the subject <person type>:<account>, at p.
-func (p place) membership(person string) Membership {
-	if p.guest {
-		_, account, _ := strings.Cut(person, ":")
-		person = GuestType + ":" + account
+// person gives the subject at p of person, the subject <person type>:<account>: for a guest the one of the type guest.
+func (p place) person(person string) string {
+	if !p.guest {
+		return person
 	}
-	return Membership{tenant: p.tenant, person: person, guest: p.guest}
+	_, account, _ := strings.Cut(person, ":")
+	return GuestType + ":" + account
 }
 
 // IsZero reports whether m is the zero value, which gives no tenant.
@@ -217,7 +217,7 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 			for _, p := range entry.places {
 				if p.tenant.id == id {
 					m.mu.Unlock()
-					return p.membership(person), nil
+					return Membership{tenant: p.tenant, person: p.person(person), guest: p.guest}, nil
 				}
 			}
 			// A read that started after this request came holds each change that this request could know of.
@@ -254,7 +254,7 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 		for _, p := range places {
 			if p.tenant.id == id {
 				m.mu.Unlock()
-				return p.membership(person), nil
+				return Membership{tenant: p.tenant, person: p.person(person), guest: p.guest}, nil
 			}
 		}
 		m.mu.Unlock()

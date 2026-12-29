@@ -11,7 +11,7 @@ import (
 // TestGuest proves that a guest reads no row of an entity whose read decides nothing. A member reads each of them, so the
 // refusal is the one of the guest.
 func TestGuest(t *testing.T) {
-	t.Run("ST-SUP-RP11-LC31-T01 A read, a list and a stream of an entity with no resource type give a guest nothing, and the link of a row stays readable", func(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC31-T01 A read, a list and a stream of an entity with no resource type give a guest nothing, and neither does a query in which no permission was decided", func(t *testing.T) {
 		e := newEnv(t)
 		e.insert(t, "INSERT INTO app.reservations (tenant_id, id, sku) VALUES ('t1', 'r-1', 'a')")
 		e.insert(t, "INSERT INTO app.orders (tenant_id, id, total, authz_token) VALUES ('t1', 'o-1', 1, 'r1'), ('t1', 'o-2', 2, 'r1')")
@@ -56,7 +56,31 @@ func TestGuest(t *testing.T) {
 			{"the list", list(), ErrNotFound},
 			// A list with no row is refused as one with rows is, so it does not tell that there is none.
 			{"the list that no row matches", list(Equal{Field: "sku", Value: "none"}), ErrNotFound},
-			{"the check of the path of a row", get(link), nil},
+			{"the check of the path of a row alone", get(link), ErrNotFound},
+			{"the check of the path of a row before the read of a row", func(ctx context.Context, h *Handle[noProbe]) error {
+				if err := get(link)(ctx, h); err != nil {
+					return err
+				}
+				r, err := Repo(h, orders)
+				if err != nil {
+					return err
+				}
+				_, err = r.Get(ctx, "o-1")
+				return err
+			}, nil},
+			{"an answer from another source", func(context.Context, *Handle[noProbe]) error { return nil }, ErrNotFound},
+			{"an answer after a dropped refusal", func(ctx context.Context, h *Handle[noProbe]) error {
+				_ = get(open)(ctx, h)
+				return nil
+			}, ErrNotFound},
+			{"an answer after a dropped denied row", func(ctx context.Context, h *Handle[noProbe]) error {
+				r, err := Repo(h, orders)
+				if err != nil {
+					return err
+				}
+				_, _ = r.Get(ctx, "o-2")
+				return nil
+			}, ErrNotFound},
 			{"the list of a protected entity", func(ctx context.Context, h *Handle[noProbe]) error {
 				r, err := Repo(h, orders)
 				if err != nil {

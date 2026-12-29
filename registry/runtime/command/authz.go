@@ -68,9 +68,10 @@ func (a *Authz) write(ctx context.Context, on Ref, tuple authz.Tuple,
 		return authz.Revocation{}, err
 	}
 	defer s.leave()
-	// A fill gives a guest no right and takes none, not even of the guest who calls (ST-SUP-RP06-LC07).
-	if s.principal.IsGuest() && tuple.Subject == s.principal.Subject() {
-		return authz.Revocation{}, errors.New("command: a fill cannot relate or unrelate a guest")
+	// The fill of a guest gives nobody a right and takes none, so it relates rows only: a tuple with the member type of the
+	// guest would wake up when they join (ST-SUP-RP10-LC78). A declared relationship of a create still names its caller.
+	if s.principal.IsGuest() && (tuple.SubjectRelation != "" || !tuple.Subject.IsRow()) {
+		return authz.Revocation{}, errors.New("command: the fill of a guest relates rows only, and no person and no group")
 	}
 	if on == nil {
 		return authz.Revocation{}, ErrNoResource

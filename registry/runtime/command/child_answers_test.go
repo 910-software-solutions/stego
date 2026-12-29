@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"fmt"
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -83,7 +84,7 @@ func newLockedReads(t *testing.T) *lockedReads {
 		t.Fatal(err)
 	}
 	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-		Keys: set, TenantClaim: "tenant"})
+		Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func newLockedReads(t *testing.T) *lockedReads {
 	claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
 	claims["tenant"] = "t1"
 	token := authntest.Mint(t, authntest.Header("k1"), claims, key)
-	identity, err := verifier.Verify(context.Background(), token)
+	identity, err := accounttest.Verified(t, verifier, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func newLockedReads(t *testing.T) *lockedReads {
 		r := httptest.NewRequest(http.MethodPost, "/orders/o7/cancel", strings.NewReader(`{"order_id":"o7"}`))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
-		verifier.Middleware(handler).ServeHTTP(w, r)
+		tenantInToken(t, verifier, handler).ServeHTTP(w, r)
 		if !reached || (w.Code == http.StatusOK) != (got != nil) {
 			t.Fatalf("the locked read of %s (reached: %t) gave the row %v and the answer %d %s", id, reached, got, w.Code, w.Body)
 		}

@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -300,6 +301,113 @@ func TestGuest(t *testing.T) {
 		linkSpec.ResourceType, linkSpec.ReadPermission, linkSpec.ListPermission = "reservation", "view", "view"
 		if _, err := NewEntity(linkSpec); err == nil {
 			t.Error("a link with a resource type passes")
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC78-T07 A guest uses up no attempt of a counted field of a row on which the permission of the command was not decided", func(t *testing.T) {
+		const id, right = "0198a1b2-0000-7000-8000-000000000001", "4711"
+		e := newEnv(t)
+		pinWallets(t, e, id, right)
+		s := pinWalletEntity(t).spec
+		s.ResourceType, s.ReadPermission = "wallet", "view"
+		wallets, err := NewEntity(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.decision.setAllow(func(subject, action, resource string) bool {
+			return subject == "user:owner" || action == "view" || action == "pay"
+		})
+		rt := e.runtime(func(c *Config) { c.Entities = []Declared{wallets} })
+		open := e.command("check", nil, wallets)
+		pay := e.command("pay", func(s *CommandSpec[testProbe]) {
+			s.Permission, s.Resource = "pay", &Resource{Type: "wallet", Token: "SELECT authz_token FROM pin_wallets WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: ValidUUID}
+		}, wallets)
+		n := 0
+		try := func(cmd *Command[testProbe], who, pin string) (matched bool, err error) {
+			n++
+			req := e.request("t1", person(t, who), fmt.Sprint("k-", n), `{}`)
+			req.Resource = id
+			_, err = e.runOn(rt, cmd, req, fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+				w, err := repo(t, h, wallets).Get(ctx, id)
+				if err != nil {
+					return err
+				}
+				v := w.Value()
+				matched = v.PIN.Matches(pin)
+				return nil
+			}))
+			return matched, err
+		}
+		for range 6 {
+			if matched, err := try(open, "guest:g-1", right); matched || !errors.Is(err, ErrNotFound) {
+				t.Fatalf("a guest who may only view the row checks its code: matched %t, %v", matched, err)
+			}
+		}
+		if n := e.count("SELECT count(*) FROM public.attempt_counts"); n != 0 {
+			t.Errorf("the refused guest left %d counts", n)
+		}
+		if matched, err := try(open, "user:owner", right); err != nil || !matched {
+			t.Errorf("the owner with the right code gets matched %t, %v", matched, err)
+		}
+		if matched, err := try(pay, "guest:g-1", right); err != nil || !matched {
+			t.Errorf("a guest with the permission of the command gets matched %t, %v", matched, err)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC78-T08 The fill of a guest gives no person, guest, service account or group a right and takes none, and relates rows", func(t *testing.T) {
+		e, guest, member := guestEnv(t)
+		cmd := e.command("comment", func(s *CommandSpec[testProbe]) {
+			s.Permission, s.Resource = "comment", orderResource()
+			s.Relations = []authz.Relation{{ResourceType: "order", Name: "viewer"}}
+		}, e.orders)
+		row := func(id string) authz.Subject {
+			r, err := authz.NewResource(mustTenant(t, "t1"), "folder", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return authz.Subject{Type: r.Type, ID: r.ID}
+		}
+		n := 0
+		relate := func(p authz.Principal, subject authz.Subject, relation string, take bool) error {
+			n++
+			req := e.request("t1", p, fmt.Sprint("relate-", n), `{}`)
+			req.Resource = "o1"
+			_, err := e.run(cmd, req, fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+				from, err := repo(t, h, e.orders).GetForUpdate(ctx, "o1")
+				if err != nil {
+					return err
+				}
+				resource, err := authz.NewResource(h.Tenant(), "order", "o1")
+				if err != nil {
+					return err
+				}
+				write := h.Authz().Relate
+				if take {
+					write = h.Authz().Unrelate
+				}
+				_, err = write(ctx, from, authz.Tuple{Resource: resource, Relation: "viewer", Subject: subject, SubjectRelation: relation})
+				return err
+			}))
+			return err
+		}
+		for _, take := range []bool{false, true} {
+			for _, c := range []struct {
+				subject  authz.Subject
+				relation string
+			}{{authz.Subject{Type: "user", ID: "g-1"}, ""}, {authz.Subject{Type: "user", ID: "friend"}, ""}, {authz.Subject{Type: "service_account", ID: "w"}, ""}, {row("team"), "member"}} {
+				if err := relate(member, c.subject, c.relation, take); err != nil {
+					t.Errorf("a member relates %s with %v", c.subject, err)
+				}
+				if err := relate(guest, c.subject, c.relation, take); err == nil {
+					t.Errorf("a guest relates %s#%s (take: %t)", c.subject, c.relation, take)
+				}
+			}
+			if err := relate(guest, guest.Subject(), "", take); err == nil {
+				t.Errorf("a guest relates themselves (take: %t)", take)
+			}
+		}
+		if err := relate(guest, row("f1"), "", false); err != nil {
+			t.Errorf("a guest with the permission of the command relates two rows with %v", err)
 		}
 	})
 
