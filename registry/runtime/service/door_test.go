@@ -491,11 +491,8 @@ func TestDoorWithDatabase(t *testing.T) {
 	if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')`,
-		`INSERT INTO public.stego_members (person, tenant_id) SELECT 'user:' || public.stego_ensure_account('https://issuer.example', 'u-7'), 't1'`} {
-		if _, err := f.admin.Exec(statement); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')`); err != nil {
+		t.Fatal(err)
 	}
 	fixAccounts(t, f.admin)
 	newAccount(t, f.admin, "u-7")
