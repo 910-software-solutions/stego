@@ -9,6 +9,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
@@ -173,7 +174,8 @@ func (o *Observation) Signal() string { return o.signal }
 // a name that is not well formed or that a built-in observation has, an unknown kind, severity or unit, more than
 // eight fields, a field that is not well formed, and a counter or a histogram with a field that is not an enum or a
 // bool or with more than 127 series (ST-DECL-INV48 to ST-DECL-INV54, ST-SUP-RP12-LC21, ST-SUP-RP12-LC23).
-func Declare(spec Spec) (*Observation, error) {
+func Declare(spec Spec) (_ *Observation, err error) {
+	defer func() { err = fault.Declared("observation", spec.Name, "", err) }()
 	if builtinName(spec.Name) {
 		return nil, errors.New("probe: the observation name " + spec.Name + " is reserved for a built-in observation")
 	}

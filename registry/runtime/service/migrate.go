@@ -18,7 +18,6 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
-	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
@@ -365,25 +364,9 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if _, err := otel.ParseLogLevel(os.Getenv(logLevelSetting)); err != nil {
 		return failed(StepSettings, err)
 	}
-	if m.OwnerRole == "" || m.RuntimeRole == "" || m.WorkerRole == "" || m.PurgeRole == "" || m.OutboxRelayRole == "" || m.TenantConfig == nil || m.LedgerCheck == nil || m.Ledger == nil ||
-		m.WriteSchema == nil || len(m.Definitions) == 0 || m.Outbox == "" || m.Audit == "" || m.Authorization == "" || m.Parts == nil {
-		return failed(StepSettings, errors.New("the migration job needs its roles, the adapter, the ledger, the migration texts, the schema writer with its definitions and the declared parts"))
-	}
-	for _, name := range m.SealLeases {
-		if !workerName.MatchString(name) {
-			return failed(StepSettings, fmt.Errorf("the seal change %q is not a change ID in lower kebab case", name))
-		}
-	}
-	for _, name := range m.WorkerLeases {
-		if !workerName.MatchString(name) {
-			return failed(StepSettings, fmt.Errorf("the worker lease %q is not a worker name in lower kebab case", name))
-		}
-	}
-	keys, err := idempotency.MigrationWithConsumers(m.PurgeRole, m.RuntimeRole, consumerRoles(m.Parts, m.WorkerRole))
-	if err != nil {
-		return failed(StepSettings, err)
-	}
-	workerText, floorText, err := workerGrants(m)
+	// Everything that the declaration alone decides is made and checked before the database is opened, so a fault of the
+	// declaration writes nothing, neither in the database nor in SpiceDB.
+	plan, err := m.plan()
 	if err != nil {
 		return failed(StepSettings, err)
 	}
@@ -477,24 +460,6 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
-	tenants := m.TenantSchema
-	if tenants == "" {
-		tenants = "public"
-	}
-	tenantList, err := tenant.Migration(tenants, m.RuntimeRole)
-	if err != nil {
-		return failed(StepSettings, err)
-	}
-	// The table of the release identity row, beside the tenant list, which the last step writes (ST-SUP-RP14-LC03).
-	identityTable, err := tenant.IdentityMigration(tenants, m.RuntimeRole)
-	if err != nil {
-		return failed(StepSettings, err)
-	}
-	tenantList += identityTable
-	sinkTable, err := auditsink.Migration(m.WorkerRole)
-	if err != nil {
-		return failed(StepSettings, err)
-	}
 	if err := step(StepTables, func() error {
 		if _, err := conn.ExecContext(ctx, asOwner); err != nil {
 			return err
@@ -504,37 +469,20 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 		// The tenant list is the same for every service, and its text runs again on a database that it made
 		// (ST-SUP-Q97).
-		return textStep(ctx, conn, m.OwnerRole, StepTables, tenantList)
+		return textStep(ctx, conn, m.OwnerRole, StepTables, plan.tenantList)
 	}); err != nil {
 		return err
 	}
 	// After the tenant list, the foreign key of each owned table to it: added NOT VALID, which scans no row under its
 	// short strong lock, and then validated, which blocks no write (decision on ST-SUP-Q124 (a), orchestrator under
 	// the owner's delegation, 2026-11-14).
-	listKeys, err := tenantKeys(*m.Parts, m.RuntimeRole)
-	if err != nil {
-		return failed(StepSettings, err)
-	}
-	if err := step(StepTenantKeys, func() error { return addTenantKeys(ctx, conn, m.OwnerRole, tenants, listKeys) }); err != nil {
+	if err := step(StepTenantKeys, func() error { return addTenantKeys(ctx, conn, m.OwnerRole, plan.tenants, plan.tenantKeys) }); err != nil {
 		return err
 	}
-	if err := step(StepTenantKeysValidate, func() error { return validateTenantKeys(ctx, conn, m.OwnerRole, tenants, listKeys) }); err != nil {
+	if err := step(StepTenantKeysValidate, func() error { return validateTenantKeys(ctx, conn, m.OwnerRole, plan.tenants, plan.tenantKeys) }); err != nil {
 		return err
 	}
-	texts := []struct{ name, text string }{
-		{StepOutboxQueue, m.Outbox},
-		{StepAuditTables, m.Audit + ";\n" + controllerLease(m.RuntimeRole, m.WorkerLeases, m.SealLeases)},
-		{StepAuditSink, sinkTable},
-		{StepInbox, inboxText(m.Inbox, tenants, m.WorkerRole)},
-		{StepIdempotencyKeys, keys},
-		// The grants of the worker role are in the one transaction of the authorization tables: a table-level REVOKE
-		// also takes back the column grants on the token of each protected table, which the authorization text gives
-		// again, and the floor exists only after that text. So no committed state lacks a grant that the running
-		// release needs (security review of PR #337, M2).
-		{StepAuthorizationTables, workerText + m.Authorization + ";\n" + floorText},
-		{StepRuntimeGrants, granted(m.Grants, m.RuntimeRole)},
-	}
-	for _, t := range texts {
+	for _, t := range plan.texts {
 		if t.text == "" && t.name == StepInbox {
 			continue
 		}
@@ -636,7 +584,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		ctx, cancel := context.WithTimeout(parent, manifest.Timeout)
 		defer cancel()
 		return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
-			return tenant.WriteIdentity(ctx, tx, tenants, m.Parts.Identity())
+			return tenant.WriteIdentity(ctx, tx, plan.tenants, m.Parts.Identity())
 		})
 	})
 }
@@ -697,21 +645,11 @@ func runBackfillsWithin(parent context.Context, db *sql.DB, m Migration, bound d
 	if holder == "" {
 		holder = defaultHolder()
 	}
-	var changes []probe.SchemaChange
-	for _, b := range m.Backfills {
-		changes = append(changes, probe.SchemaChange{ID: b.Change, Open: true})
-	}
-	builtins, err := probe.NewBuiltins(nil, changes)
+	want, err := m.backfilled()
 	if err != nil {
 		return err
 	}
-	if m.Service == "" {
-		return errors.New("the backfills need the service name")
-	}
-	if m.Parts == nil {
-		return errors.New("the backfills need the declared parts")
-	}
-	want, err := joinedManifest(*m.Parts, m.RuntimeRole)
+	builtins, err := m.observedChanges()
 	if err != nil {
 		return err
 	}
@@ -740,28 +678,7 @@ func runBackfillsWithin(parent context.Context, db *sql.DB, m Migration, bound d
 	}
 	release := func(conn endedTxConn) { releaseBackfillSession(ctx, conn) }
 	for _, b := range m.Backfills {
-		settings := b.Settings
-		if settings.Observer == nil {
-			settings.Observer = probes.Backfill()
-		}
-		// Each batch accepts on the table only the triggers that the manifest names for it, the sync trigger of the
-		// open change among them (decision on the #305 info, orchestrator under the owner's delegation, 2026-11-14).
-		settings.Schema, settings.Table, settings.Triggers = "public", b.Table, nil
-		found := false
-		for _, t := range want.Tables {
-			if t.Schema != "public" || t.Name != b.Table {
-				continue
-			}
-			found = true
-			settings.Triggers = map[string]string{}
-			for _, trigger := range slices.Concat(t.Triggers, t.OptionalTriggers) {
-				settings.Triggers[trigger.Name] = trigger.Function.Name
-			}
-		}
-		if !found {
-			return fmt.Errorf("backfill %s: the schema manifest has no table public.%s", b.Change, b.Table)
-		}
-		backfill, err := lease.NewBackfill(b.Change, b.Step, settings)
+		backfill, err := b.make(want, probes.Backfill())
 		if err != nil {
 			return err
 		}
@@ -1213,9 +1130,6 @@ type tenantKey struct {
 func tenantKeys(declared Parts, runtimeRole string) ([]tenantKey, error) {
 	want, err := joinedManifest(declared, runtimeRole)
 	if err != nil {
-		return nil, err
-	}
-	if err := want.Validate(); err != nil {
 		return nil, err
 	}
 	var keys []tenantKey

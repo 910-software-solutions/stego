@@ -419,7 +419,8 @@ func TestKubernetesBaseApply(t *testing.T) {
 			t.Errorf("the application build settings are not offline: %v", settings)
 		}
 		build := "go " + strings.Join(appbuild.BuildFlags(delivery.ImageExecutable, "out"), " ")
-		for _, part := range []string{"test \"$(go env GOVERSION)\" = " + appbuild.GoVersion + " ", "go mod verify && " + build + "'"} {
+		for _, part := range []string{"test \"$(go env GOVERSION)\" = " + appbuild.GoVersion + " ", "go mod verify && " + build + " && ",
+			"timeout 60 env -i " + delivery.ImageExecutable + " check;"} {
 			if !strings.Contains(run, part) {
 				t.Errorf("the build does not run %q: %s", part, run)
 			}

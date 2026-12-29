@@ -15,6 +15,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/compiler"
 	"github.com/910-software-solutions/stego/internal/fill"
 	"github.com/910-software-solutions/stego/internal/parser"
+	"github.com/910-software-solutions/stego/internal/startcheck"
 )
 
 func runBuild(args []string) error {
@@ -94,7 +95,7 @@ func runBuild(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	options.CheckSource = checkBuildFills
+	options.CheckSource, options.CheckStart = checkBuildFills, checkBuiltStart
 	if _, err := appbuild.Build(ctx, options); err != nil {
 		return err
 	}
@@ -105,6 +106,23 @@ func runBuild(args []string) error {
 		return err
 	}
 	return printEvent(event)
+}
+
+// checkBuiltStart runs the check of the start of the built executable binary, whose main package is the folder target:
+// a service that would stop at its start gives no build result. A binary of another platform and a program that is no
+// generated service are not run, and a line on the error output says so.
+func checkBuiltStart(ctx context.Context, target, binary string) error {
+	skipped := "its main package is not one that this version of stego generates"
+	if startcheck.Holds(target) {
+		var err error
+		if skipped, err = startcheck.Binary(ctx, binary, startcheck.Limit); err != nil {
+			return fmt.Errorf("build: %w", err)
+		}
+	}
+	if skipped != "" {
+		fmt.Fprintf(os.Stderr, "NOTE: the check of the start of the built executable did not run: %s. Run the executable with the argument check on its platform.\n", skipped)
+	}
+	return nil
 }
 
 // checkBuildFills refuses a build of the service in module, a copy of the source revision, when a fill that its

@@ -15,6 +15,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
@@ -172,7 +173,8 @@ type Query struct {
 
 // NewQuery makes the declaration of the query named name, which reads the entities reads. A list of one of them
 // decides the permission that the entity declares for list.
-func NewQuery(name string, reads ...Readable) (*Query, error) {
+func NewQuery(name string, reads ...Readable) (_ *Query, err error) {
+	defer func() { err = fault.Declared("query", name, "", err) }()
 	if name == "" {
 		return nil, errors.New("query: a query needs a name")
 	}
@@ -192,7 +194,8 @@ func NewQuery(name string, reads ...Readable) (*Query, error) {
 // NewListQuery makes the declaration of the list query named name, which lists the entity lists on its declared
 // permission and also reads the entities reads. A list of lists decides permission; a list of another entity decides
 // the permission that the entity declares for list (ST-SUP-RP11-LC07).
-func NewListQuery(name string, lists Readable, permission string, reads ...Readable) (*Query, error) {
+func NewListQuery(name string, lists Readable, permission string, reads ...Readable) (_ *Query, err error) {
+	defer func() { err = fault.Declared("query", name, "", err) }()
 	if lists == nil || lists.info() == nil || permission == "" {
 		return nil, fmt.Errorf("query: the list query %s needs the entity it lists and its permission", name)
 	}

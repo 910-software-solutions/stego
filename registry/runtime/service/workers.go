@@ -25,7 +25,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
-	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -277,22 +276,8 @@ func (svc *Service) Start(ctx context.Context, c StartConfig) (_ *Workers, err e
 			w.closePools()
 		}
 	}()
-	registry := modes.NewRegistry()
-	var workerSet, controllerSet []modes.Component
-	if c.Selection.Has(modes.Worker) {
-		if workerSet, err = svc.startWorker(ctx, c, w); err != nil {
-			return nil, err
-		}
-	}
-	if c.Selection.Has(modes.Controller) {
-		if controllerSet, err = svc.startController(c, w); err != nil {
-			return nil, err
-		}
-	}
-	if err := registry.Register(modes.Worker, workerSet...); err != nil {
-		return nil, err
-	}
-	if err := registry.Register(modes.Controller, controllerSet...); err != nil {
+	registry, err := svc.components(ctx, c, w)
+	if err != nil {
 		return nil, err
 	}
 	w.readiness = modes.NewReadiness(svc.pool)
@@ -347,6 +332,30 @@ func (svc *Service) Start(ctx context.Context, c StartConfig) (_ *Workers, err e
 		}(comp)
 	}
 	return w, nil
+}
+
+// components makes the components of the selected modes in w and registers them, and starts none. Start runs what it
+// gives, and Check only makes it.
+func (svc *Service) components(ctx context.Context, c StartConfig, w *Workers) (_ *modes.Registry, err error) {
+	registry := modes.NewRegistry()
+	var workerSet, controllerSet []modes.Component
+	if c.Selection.Has(modes.Worker) {
+		if workerSet, err = svc.startWorker(ctx, c, w); err != nil {
+			return nil, err
+		}
+	}
+	if c.Selection.Has(modes.Controller) {
+		if controllerSet, err = svc.startController(c, w); err != nil {
+			return nil, err
+		}
+	}
+	if err := registry.Register(modes.Worker, workerSet...); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(modes.Controller, controllerSet...); err != nil {
+		return nil, err
+	}
+	return registry, nil
 }
 
 // track gives the state of the component name and marks it running.
@@ -420,7 +429,7 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	}
 	// The worker role is the one role that runs the outbox relay functions (ST-SUP-RP01-LC19).
 	cfg.Claims = true
-	if w.workerDB, err = pgconn.Open(ctx, cfg); err != nil {
+	if w.workerDB, err = svc.openPool(ctx, cfg); err != nil {
 		return nil, err
 	}
 	// Each step in flight holds one connection, and the claims and the purge timer one more each.
@@ -526,10 +535,10 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		if err != nil {
 			return nil, err
 		}
-		if w.relayDB, err = pgconn.Open(ctx, relayCfg); err != nil {
+		if w.relayDB, err = svc.openPool(ctx, relayCfg); err != nil {
 			return nil, err
 		}
-		if w.relay, err = p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider()); err != nil {
+		if w.relay, err = p.NewRelay(ctx, w.relayDB, svc.relationships(), w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider()); err != nil {
 			return nil, err
 		}
 		worker, relay, interval := w.worker, w.relay, p.WatchInterval

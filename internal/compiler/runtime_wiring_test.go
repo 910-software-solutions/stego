@@ -880,6 +880,9 @@ func TestRuntimeWiring(t *testing.T) {
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
+	t.Run("P2-CHECK-T04 The binary of a generated service passes its start check with no setting read, and names the stage, the fault and the object of a planted fault", func(t *testing.T) {
+		checkGeneratedStart(t, p, binary)
+	})
 	t.Run("ST-SUP-RC18-OC31-T03 The generated service links no test support of the runtime library", func(t *testing.T) {
 		cmd := exec.Command(wiringPinnedGo(), "list", "-deps", "./out")
 		cmd.Dir = p.dir
@@ -1100,7 +1103,7 @@ func TestDuplicateCountWiring(t *testing.T) {
 		}
 		text := string(wiring)
 		loop := strings.Index(text, "range svcstorage.BackfillDuplicates")
-		migrate := strings.Index(text, "return service.Migrate(ctx, settings, service.Migration{")
+		migrate := strings.LastIndex(text, "return service.Migration{")
 		copies := strings.Index(text, "service.CopyBackfills(svcstorage.BackfillCopies, tenantSchema)")
 		if loop < 0 || copies < 0 || migrate < 0 || !(copies < loop && loop < migrate) {
 			t.Fatalf("the migration job of the wiring does not add the duplicate counts to its backfills after the copies and before the job runs:\n%s", text)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -399,7 +400,8 @@ type Entity[T any] struct {
 func (e *Entity[T]) info() *entity { return &e.e }
 
 // NewEntity checks spec and makes the declaration of an entity of type T, whose rows load gives as values of T.
-func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) {
+func NewEntity[T any](spec Spec, load func(Row) (T, error)) (_ *Entity[T], err error) {
+	defer func() { err = fault.Declared("entity", spec.Name, "", err) }()
 	if load == nil {
 		return nil, errors.New("query: an entity needs its load function")
 	}

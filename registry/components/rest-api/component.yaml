@@ -131,7 +131,7 @@ name: rest-api
 # more: a caller that sends the same upsert again at once gets 200 and the row, where it got 409 until the relay wrote
 # the relationship of the row (ST-SUP-RC20-OC13, decision ST-SUP-Q307 (a)). Its OpenAPI document describes the 409 and
 # the 503 of the upsert. It needs runtime v0.265.0.
-version: 4.54.0
+version: 4.55.0
 stage: ga
 output_namespace: internal/api
 

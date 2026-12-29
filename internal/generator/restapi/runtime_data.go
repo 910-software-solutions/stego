@@ -851,21 +851,14 @@ const MaxRequestBody = 1 << 20
 // noProbe is the typed probe of a collection operation, which emits no domain observation.
 func noProbe(*probe.Probe) struct{} { return struct{}{} }
 
-// mustCommand gives a checked command declaration. The generator checked each declaration, so it does not fail.
+// mustCommand gives a checked command declaration; one that the runtime refuses ends the process with its failure
+// record (command.Must).
 func mustCommand(c *command.Command[struct{}], err error) *command.Command[struct{}] {
-	if err != nil {
-		panic(err)
-	}
-	return c
+	return command.Must(c, err)
 }
 
-// mustQuery gives a checked query declaration.
-func mustQuery(q *query.Query, err error) *query.Query {
-	if err != nil {
-		panic(err)
-	}
-	return q
-}
+// mustQuery gives a checked query declaration, as mustCommand does.
+func mustQuery(q *query.Query, err error) *query.Query { return query.Must(q, err) }
 
 // slotRefusal is the refusal of a before slot fill: the handler answers it with the slot's status, and Run rolls the
 // command back, so nothing of it is written (ST-SUP-RC20-OC30).

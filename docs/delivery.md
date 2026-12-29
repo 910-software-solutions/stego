@@ -20,7 +20,8 @@ platform supplies those values.
   `/cachi2/output/deps/gomod/pkg/mod`, where the Go module prefetch of Konflux puts them. The build holds the modules
   to `go.sum` (`-mod=readonly`), and `go mod verify` checks the module cache. The file does not turn off the network
   itself: build it in the hermetic mode of Konflux, or locally with `--network=none`. The final image is `scratch`
-  with the executable `/service` and the CA certificates. It runs as the user `65532:65532`, so it starts with the
+  with the executable `/service` and the CA certificates. The build stage runs the start check of the executable
+  (see "Check the start before a release"), so a service that would stop at its start gives no image. The image runs as the user `65532:65532`, so it starts with the
   read-only root file system and the `/tmp` emptyDir of the base. For a local build, mount a writable copy of the
   module cache folder of `stego build download` at that path, for example
   `buildah build --network=none -v "$PWD/modules-copy:/cachi2/output/deps/gomod/pkg/mod" -f Containerfile .`.
@@ -483,6 +484,44 @@ The local tests run the migrate mode directly against the local PostgreSQL stand
 manifest of the Job with the kustomize library. To run the migration of a service by hand, run the binary with
 `migrate` and the variables of the Job, for example
 `STEGO_MIGRATION_DATABASE_URL=... STEGO_SPICEDB_ENDPOINT=... STEGO_SPICEDB_KEY_FILE=... ./service migrate`.
+
+## Check the start before a release
+
+A pod whose service stops at its start restarts again and again. The start check finds such a service before a
+release. Run the service binary with the one argument `check`, beside `migrate`:
+
+`./service check`
+
+The check makes each part of the start that comes from the declaration, the generated code and the fills: the verifier
+of the tokens, the schema manifest, the entities of the commands, the collections and the workers, the queries, the
+outbox queue and all its destinations, the consumers, the tickers, the steps of the migration job, the constructors of
+the fills and the routes. It reads no setting, opens no connection and no listener, and ends in less than a second. A
+sound service gives the exit status 0. Any other service gives the exit status 1 and one failure record on the error
+output, a JSON line with the event `service.failed`. It gives:
+
+- `stego.stage`: the stage of the start, such as `service.run`, or `process.init` for the package initialisation,
+  which runs before each other stage.
+- `stego.fault` and `stego.object`: the part of the declaration, such as `declaration.destinations`, and the generated
+  name, such as `outbox_worker` or `order.place`. The fault `panic` is a panic of a fill or of the generated code.
+- `stego.reason`: the reason. Only the check and the package initialisation give it, because they read no setting.
+- `stego.remedy`: what to do.
+
+These run the check:
+
+| Where | When the service would stop |
+|---|---|
+| `stego apply` | It builds the generated code from the module cache of the host, with no network. The code stays written, and the command fails with the reason. When the service cannot be built there, such as before the first `stego deps`, one line says that the check did not run. |
+| `stego build` | It fails with the reason and writes no result. |
+| The build of the `Containerfile`, such as on Konflux | The build fails, with the failure record in its log. |
+
+The check opens no database, so it cannot find a schema that PostgreSQL or SpiceDB refuses. Run the migration job on a
+new empty database before a release too. In a checkout of STEGO, `scripts/check-application-start.py` does both steps:
+it runs the check, starts a PostgreSQL and a SpiceDB container by their digests, and runs `migrate` on them:
+
+```
+python3 scripts/check-application-start.py --application <file> --project <folder> \
+  --postgres postgres@sha256:<digest> --spicedb authzed/spicedb@sha256:<digest>
+```
 
 ## Size the PostgreSQL server
 

@@ -7,9 +7,12 @@ on:
     paths:
       - .github/workflows/application-build.yml
       - internal/appbuild/**
+      - internal/startcheck/**
       - cmd/stego/build.go
       - cmd/stego/main.go
       - scripts/check-application-build.py
+      - scripts/check-application-start.py
+      - scripts/test_application_start.py
       - scripts/check-application-image.py
       - scripts/check-application-registry.py
       - scripts/registry-fixture.go
@@ -28,9 +31,12 @@ on:
     paths:
       - .github/workflows/application-build.yml
       - internal/appbuild/**
+      - internal/startcheck/**
       - cmd/stego/build.go
       - cmd/stego/main.go
       - scripts/check-application-build.py
+      - scripts/check-application-start.py
+      - scripts/test_application_start.py
       - scripts/check-application-image.py
       - scripts/check-application-registry.py
       - scripts/registry-fixture.go
@@ -104,6 +110,7 @@ jobs:
         run: |
           python3 -B scripts/test_application_records.py
           python3 -B scripts/test_application_delivery.py
+          python3 -B scripts/test_application_start.py
           python3 -B scripts/test_compiler_verification.py
       - name: Check input and process boundaries
         run: |
@@ -124,6 +131,15 @@ jobs:
           python3 scripts/check-application-build.py --compiler="$RUNNER_TEMP/stego" \
             --result="$RUNNER_TEMP/application-result" --evidence="$RUNNER_TEMP/application-evidence" \
             --source="$GITHUB_WORKSPACE" --revision="$GITHUB_SHA" --module-cache="$RUNNER_TEMP/module-cache"
+      # The migration job makes its schema on servers that hold nothing, so a table or an index that PostgreSQL
+      # refuses, and a schema that SpiceDB refuses, ends here and not in the cluster.
+      - name: Check the start of the example, then its migration job on a new empty database
+        timeout-minutes: 8
+        run: |
+          python3 -B scripts/check-application-start.py --application="$RUNNER_TEMP/application-result/application" \
+            --project=examples/user-management \
+            --postgres=postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 \
+            --spicedb=authzed/spicedb:v1.57.1@sha256:9ea6df2d3cca23ed63aa7205639cf6babaaf1dc9a264ffb1f50c6455658fd6ba
       - name: Prove a second offline build from the same module cache
         timeout-minutes: 30
         run: |

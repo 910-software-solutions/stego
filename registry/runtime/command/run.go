@@ -24,6 +24,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -422,7 +423,8 @@ type Command[P any] struct {
 }
 
 // NewCommand checks the declaration of one command.
-func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
+func NewCommand[P any](spec CommandSpec[P]) (_ *Command[P], err error) {
+	defer func() { err = fault.Declared("command", commandObject(spec.Name, spec.Writes), "", err) }()
 	if spec.Name == "" || spec.Probe == nil {
 		return nil, errors.New("command: a command needs a name and its probe")
 	}
@@ -469,6 +471,15 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 	bound, own := boundRelations(spec.Relations, spec.Writes)
 	return &Command[P]{spec: spec, writes: writes, reads: reads, destinations: destinations, bound: bound, own: own,
 		changeEvents: changeEvents, lists: lists, resets: resets, witnesses: witnesses}, nil
+}
+
+// commandObject names a command in a fault of the declaration: with the entity when it writes one, such as Todo.update,
+// since each collection has an operation of the same name.
+func commandObject(name string, writes []Declared) string {
+	if len(writes) == 1 && writes[0] != nil {
+		return writes[0].entityName() + "." + name
+	}
+	return name
 }
 
 // boundRelations gives the relations of an authorization handle: the declared ones, which the fill may write, and

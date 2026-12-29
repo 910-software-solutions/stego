@@ -18,6 +18,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -85,7 +86,8 @@ type Worker[P any] struct {
 }
 
 // NewWorker checks the declaration of one worker.
-func NewWorker[P any](spec WorkerSpec[P]) (*Worker[P], error) {
+func NewWorker[P any](spec WorkerSpec[P]) (_ *Worker[P], err error) {
+	defer func() { err = fault.Declared("worker", spec.Name, "", err) }()
 	if spec.Name == "" || spec.Permission == "" || spec.Probe == nil {
 		return nil, errors.New("command: a worker needs a name, its permission and its probe")
 	}

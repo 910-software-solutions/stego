@@ -457,13 +457,8 @@ func Declared(queryName string, err error) (int, string, bool) {
 }
 `)
 	w.raw(`
-// must gives v, and panics on a declaration that the runtime refuses, which the generator's checks rule out.
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
+// must gives v; a declaration that the runtime refuses ends the process with its failure record (query.Must).
+func must[T any](v T, err error) T { return query.Must(v, err) }
 `)
 }
 
@@ -757,13 +752,8 @@ func renderDecide(m *model) []byte {
 		w.p("func Decide%s(ctx context.Context, h *%s.%sHandle, id string) error {", q.goName, m.pkg, q.goName)
 		w.p("repo, err := query.Repo(h, %s)\nif err != nil {\nreturn err\n}\n_, err = repo.Get(ctx, id)\nreturn err\n}\n", e.variable)
 	}
-	w.raw(`// must gives v, and panics on a declaration that the runtime refuses, which the generator's checks rule out.
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
-}`)
+	w.raw(`// must gives v; a declaration that the runtime refuses ends the process with its failure record (query.Must).
+func must[T any](v T, err error) T { return query.Must(v, err) }`)
 	return w.Bytes()
 }
 
@@ -853,13 +843,8 @@ func optional[T any](r query.Row, column string, read func(string) (T, error)) (
 }
 `)
 	}
-	w.raw(`// must gives v, and panics on a declaration that the runtime refuses, which the generator's checks rule out.
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
+	w.raw(`// must gives v; a declaration that the runtime refuses ends the process with its failure record (query.Must).
+func must[T any](v T, err error) T { return query.Must(v, err) }
 `)
 	source, err := format.Source(w.Bytes())
 	if err != nil {

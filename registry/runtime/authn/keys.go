@@ -251,27 +251,36 @@ func NewKeySet(ctx context.Context, source KeySource) (*KeySet, error) {
 	return newKeySet(ctx, source, keyOptions{now: time.Now, roots: x509.SystemCertPool})
 }
 
-func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeySet, error) {
-	if ctx == nil {
-		return nil, setting("the context is missing")
-	}
+// Check refuses a source that NewKeySet refuses before it reads a file or the network: more than one source or none, a
+// CA file with no URL and no issuer, and a key ID that it does not take or that has no PEM file.
+func (k KeySource) Check() error {
 	sources := 0
-	for _, name := range []string{source.Issuer, source.URL, source.File, source.PEMFile} {
+	for _, name := range []string{k.Issuer, k.URL, k.File, k.PEMFile} {
 		if name != "" {
 			sources++
 		}
 	}
 	if sources != 1 {
-		return nil, setting("the key source needs exactly one of an issuer, a URL, a key document file and a PEM file")
+		return setting("the key source needs exactly one of an issuer, a URL, a key document file and a PEM file")
 	}
-	if source.CAFile != "" && source.URL == "" && source.Issuer == "" {
-		return nil, setting("a CA file is only for a URL or an issuer")
+	if k.CAFile != "" && k.URL == "" && k.Issuer == "" {
+		return setting("a CA file is only for a URL or an issuer")
 	}
-	if source.KeyID != "" && source.PEMFile == "" {
-		return nil, setting("a key ID is only for a PEM file")
+	if k.KeyID != "" && k.PEMFile == "" {
+		return setting("a key ID is only for a PEM file")
 	}
-	if len(source.KeyID) > maxKeyIDBytes || !clean(source.KeyID) {
-		return nil, setting("the key ID is longer than 255 bytes, holds a control character or starts or ends with a space")
+	if len(k.KeyID) > maxKeyIDBytes || !clean(k.KeyID) {
+		return setting("the key ID is longer than 255 bytes, holds a control character or starts or ends with a space")
+	}
+	return nil
+}
+
+func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeySet, error) {
+	if ctx == nil {
+		return nil, setting("the context is missing")
+	}
+	if err := source.Check(); err != nil {
+		return nil, err
 	}
 	if source.PEMFile != "" {
 		data, err := readFile(source.PEMFile)

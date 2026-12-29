@@ -221,27 +221,44 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	if modeSelection != "" && !fallible {
 		return gen.File{}, fmt.Errorf("the mode selection needs a service that can fail")
 	}
+	startCheck, err := startCheckExpressions(input, imports, consumedWirings)
+	if err != nil {
+		return gen.File{}, err
+	}
+	if !hasRoutes && !hasTasks {
+		// A main.go that starts nothing, such as the one of the contract of a fill, has no start to check.
+		startCheck = startCheckCalls{}
+	}
 	// The start of main, the end of the stage process.init of the start (startStagesSource).
 	mainStart := ""
 	if hasRoutes {
 		mainStart = "\tstegoMainStarted = time.Now()\n"
 	}
 	if fallible {
-		buf.WriteString("func main() {\n" + mainStart + "\tstegoRefuseEnvironment()\n")
+		parameter, argument := "", ""
+		if startCheck.begin != "" {
+			parameter, argument = "stegoCheck bool", "false"
+		}
+		buf.WriteString("func main() {\n" + mainStart)
+		writeStartCheck(&buf, startCheck.begin)
+		buf.WriteString("\tstegoRefuseEnvironment()\n")
 		writeMigrationJob(&buf, migration, migrationStage)
-		buf.WriteString("\tif err := run(); err != nil {\n\t\tstegoReportFailure(os.Stderr, err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc run() (stegoErr error) {\n\tstegoStage := \"startup\"\n")
+		fmt.Fprintf(&buf, "\tif err := run(%s); err != nil {\n\t\tstegoReportFailure(os.Stderr, err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc run(%s) (stegoErr error) {\n\tstegoStage := \"startup\"\n", argument, parameter)
 		if modeSelection != "" {
 			buf.WriteString("\tvar stegoModes []string\n")
 		}
-		buf.WriteString("\tdefer func() { if stegoErr != nil { stegoErr = &stegoServiceFailure{stage: stegoStage, cause: stegoErr")
+		buf.WriteString("\tdefer func() { if recover() != nil { stegoErr = stegoPanic{} }; if stegoErr != nil { stegoErr = &stegoServiceFailure{stage: stegoStage, cause: stegoErr")
 		if hasTasks {
 			buf.WriteString(", tasks: stegoTaskNames(stegoErr), abortedTasks: stegoAbortedTaskNames(stegoErr)")
 		}
 		if modeSelection != "" {
 			buf.WriteString(", modes: stegoModes")
 		}
+		if startCheck.begin != "" {
+			buf.WriteString(", check: stegoCheck")
+		}
 		buf.WriteString("} } }()\n")
-		writeModeSelection(&buf, modeSelection)
+		writeModeSelection(&buf, modeSelection, startCheck.begin != "")
 	} else {
 		buf.WriteString("func main() {\n" + mainStart + "\tstegoRefuseEnvironment()\n")
 	}
@@ -256,7 +273,8 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		if hasRoutes || hasTasks {
 			parent = "ctx"
 		}
-		writeDBSetup(&buf, opener, databaseOpenerComponent(input), parent)
+		writeStartCheckDatabase(&buf, startCheck.database)
+		writeDBSetup(&buf, opener, databaseOpenerComponent(input), parent, startCheck.begin != "")
 
 		check, err := schemaCheckCall(input, imports, consumedWirings, parent)
 		if err != nil {
@@ -269,6 +287,9 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 
 		// Emit post-DB-setup calls (e.g. migrations) from consumed wirings.
 		writePostDBCalls(&buf, input, consumedWirings, imports)
+		if startCheck.begin != "" {
+			buf.WriteString("\t}\n")
+		}
 	}
 
 	// Slot wiring — create operators before constructors so they can be
@@ -284,8 +305,9 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 
 	if hasRoutes {
 		writeRouteRegistration(&buf, input, wiringRenames)
-		writeServerStart(&buf, input, wiringRenames)
+		writeServerStart(&buf, input, wiringRenames, startCheck.begin)
 	} else if hasTasks {
+		writeStartCheckEnd(&buf, startCheck.begin)
 		writeBackgroundStart(&buf, input, wiringRenames, "")
 	}
 
@@ -304,6 +326,7 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	}
 	if fallible {
 		buf.WriteString(serviceFailureSource)
+		buf.WriteString(startPanicSource)
 	}
 	if hasRoutes {
 		buf.WriteString(httpLifecycleSource)
@@ -564,13 +587,17 @@ func writeMainImports(buf *bytes.Buffer, input AssemblerInput, hasRoutes, hasDB,
 	}
 }
 
-func writeDBSetup(buf *bytes.Buffer, opener, component, parent string) {
+func writeDBSetup(buf *bytes.Buffer, opener, component, parent string, declared bool) {
 	writeDatabaseConfiguration(buf, component)
 	buf.WriteString("\tstegoStage = \"database.open\"\n")
 	if opener == "" {
 		opener = "sql.Open(\"pgx\", dsn)"
 	}
-	fmt.Fprintf(buf, "\tdb, err := %s\n", opener)
+	assign := ":="
+	if declared {
+		assign = "="
+	}
+	fmt.Fprintf(buf, "\tdb, err %s %s\n", assign, opener)
 	buf.WriteString("\tif err != nil {\n")
 	buf.WriteString("\t\treturn &stegoDatabaseFault{cause: err}\n")
 	buf.WriteString("\t}\n")
@@ -641,7 +668,7 @@ func collectAllSlotVarNames(bindings []types.SlotDeclaration, hasSlots bool) map
 // variable disambiguation must reserve all of these to prevent collisions.
 func assemblerInternalVars(hasDB, hasRoutes, hasDiscovery, hasTasks bool) map[string]bool {
 	vars := make(map[string]bool)
-	for _, name := range []string{"stegoStage", "stegoErr", "stegoServiceFailure", "stegoServiceName", "stegoReportFailure",
+	for _, name := range []string{"stegoStage", "stegoErr", "stegoCheck", "stegoPanic", "stegoGuard", "stegoServiceFailure", "stegoServiceName", "stegoReportFailure",
 		"stegoMainStarted", "stegoStartMark", "stegoStartMarks", "stegoStartStage", "stegoLogStartStages", "stegoProcessAge"} {
 		vars[name] = true
 	}
@@ -1332,7 +1359,8 @@ func writeSlotWiring(buf *bytes.Buffer, input AssemblerInput, slotVarsByCollecti
 }
 
 func writeRouteRegistration(buf *bytes.Buffer, input AssemblerInput, wiringRenames map[int][]constructorRename) {
-	buf.WriteString("\tmux := http.NewServeMux()\n")
+	// A route pattern that two parts register stops here with a panic; the stage names the place.
+	buf.WriteString("\tstegoStage = \"http.handler\"\n\tstegoStartStage(stegoStage)\n\tmux := http.NewServeMux()\n")
 	for i, cw := range input.Wirings {
 		if cw.Wiring == nil {
 			continue
@@ -1426,7 +1454,7 @@ func containsBareIdent(s, name string) bool {
 	return false
 }
 
-func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map[int][]constructorRename) {
+func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map[int][]constructorRename, startCheck string) {
 	// Check if there's an auth middleware to wrap the mux.
 	middlewareVar, wrapExpr, wiringIdx, constructorIdx := findMiddlewareVar(input)
 	// Apply disambiguation renames to the middleware variable reference,
@@ -1528,6 +1556,7 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 		fmt.Fprintf(buf, "\ttopMux.Handle(\"/\", %s)\n", handlerExpr)
 		handlerExpr = "topMux"
 	}
+	writeStartCheckEnd(buf, startCheck)
 	buf.WriteString("\tstegoStage = \"http.configure\"\n\tstegoStartStage(stegoStage)\n")
 	buf.WriteString("\thttpTLS, err := stegoHTTPTransport()\n\tif err != nil { return err }\n")
 	buf.WriteString("\tstegoStage = \"http.listen\"\n\tstegoStartStage(stegoStage)\n")

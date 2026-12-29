@@ -745,7 +745,8 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 		plan.UseSavedPlan(saved)
 	} else if !plan.HasChanges() {
 		fmt.Println("No changes. Infrastructure is up-to-date.")
-		return false, nil
+		// A service that the last apply reported as one that stops at its start is reported again.
+		return false, checkAppliedStart(input.ProjectDir, input.OutDir, os.Stdout)
 	}
 
 	plan.ReplaceHandEdits = replaceHandEdits
@@ -762,6 +763,9 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 		}
 	}
 	if err := codelessFills(input); err != nil {
+		return true, err
+	}
+	if err := checkAppliedStart(input.ProjectDir, input.OutDir, os.Stdout); err != nil {
 		return true, err
 	}
 	fmt.Println("\nApply complete!")

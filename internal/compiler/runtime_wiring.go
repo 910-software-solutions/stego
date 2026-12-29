@@ -287,6 +287,8 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// The tenant check reads the pattern that the main router, mux, matches (ST-SUP-RC27-OC11).
 		MiddlewareWrapExpr: "%s.Middleware(mux, %s)",
 		MigrationJob:       &gen.MigrationJobSpec{Namespace: RuntimeWiringNamespace, Function: "Migrate", Stage: "MigrationStage"},
+		// The process with the one argument check makes the parts of the start on stand-ins and ends.
+		StartCheck: &gen.StartCheckSpec{Namespace: RuntimeWiringNamespace, Begin: "BeginCheck", Database: "CheckDatabase"},
 		// The modes of the process are read first, so a refused mode has its own stage (ST-GEN-INV26).
 		ModeSelection: &gen.ModeSelectionSpec{Namespace: RuntimeWiringNamespace, Function: "Modes"},
 		GoModRequires: map[string]string{
@@ -554,7 +556,7 @@ func writeMigrationJob(buf *bytes.Buffer, call, stage string) {
 	if call == "" {
 		return
 	}
-	fmt.Fprintf(buf, "\tif len(os.Args) == 2 && os.Args[1] == %q {\n\t\tif err := %s; err != nil {\n\t\t\tstegoReportFailure(os.Stderr, &stegoServiceFailure{stage: %s, cause: err})\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n", "migrate", call, stage)
+	fmt.Fprintf(buf, "\tif len(os.Args) == 2 && os.Args[1] == %q {\n\t\tif err := stegoGuard(func() error { return %s }); err != nil {\n\t\t\tstegoReportFailure(os.Stderr, &stegoServiceFailure{stage: %s, cause: err})\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n", "migrate", call, stage)
 }
 
 // jwtAuthComponent is the auth provider whose settings the verifier of the runtime data path takes.

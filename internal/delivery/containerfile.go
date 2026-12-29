@@ -49,9 +49,10 @@ const containerHeader = "# The offline Containerfile of the service. stego apply
 	"# build, mount a copy of the module cache folder that stego build download wrote at that path, writable,\n" +
 	"# because go extracts the modules from it.\n" +
 	"# The build has the settings and the arguments of stego build, with the Go SDK that it pins, so the executable is\n" +
-	"# the one that the build record names. The image is scratch with the executable and the CA certificates, and it\n" +
-	"# runs as the user " + ImageUser + ": it writes no file, so it runs with a read-only root file system and an\n" +
-	"# emptyDir at /tmp, as the Kubernetes base sets them.\n"
+	"# the one that the build record names. The build then runs the start check of the executable, which needs no\n" +
+	"# setting and no network, so a service that would stop at its start gives no image. The image is scratch with the\n" +
+	"# executable and the CA certificates, and it runs as the user " + ImageUser + ": it writes no file, so it runs\n" +
+	"# with a read-only root file system and an emptyDir at /tmp, as the Kubernetes base sets them.\n"
 
 // ContainerSource is what the build stage copies from the project folder: the folder of the generated output, the
 // entry point of the build, whether the fills folder holds a fill, which the generated code then imports, and the
@@ -130,6 +131,12 @@ func WriteContainerfile(service string, source ContainerSource) ([]byte, error) 
 	return data, nil
 }
 
+// startCheck runs the check of the start of the built executable, with an empty environment and a time limit, as stego
+// build does, so that an image build of a service that would stop at its start fails. The executable is for amd64, so a
+// build host of another architecture does not run it and says so.
+const startCheck = `if test "$(go env GOHOSTARCH)" = amd64; then timeout 60 env -i ` + ImageExecutable + ` check; ` +
+	`else echo "NOTE: the check of the start did not run: this build host is not amd64"; fi`
+
 // renderContainerfile gives the bytes of the offline Containerfile for the source folders. It is the one text that
 // WriteContainerfile writes and that LoadContainerfile accepts.
 func renderContainerfile(source ContainerSource) ([]byte, error) {
@@ -166,8 +173,8 @@ func renderContainerfile(source ContainerSource) ([]byte, error) {
 		}
 		fmt.Fprintf(&out, " \\\n    '%s'", setting)
 	}
-	fmt.Fprintf(&out, " \\\n    /bin/sh -ec 'test \"$(go env GOVERSION)\" = %s && go mod verify && go %s'\n",
-		appbuild.GoVersion, strings.Join(appbuild.BuildFlags(ImageExecutable, source.OutputDir), " "))
+	fmt.Fprintf(&out, " \\\n    /bin/sh -ec 'test \"$(go env GOVERSION)\" = %s && go mod verify && go %s && %s'\n",
+		appbuild.GoVersion, strings.Join(appbuild.BuildFlags(ImageExecutable, source.OutputDir), " "), startCheck)
 	fmt.Fprintf(&out, "FROM scratch\nCOPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt\n"+
 		"COPY --from=build --chmod=0555 %s %s\nUSER %s\nENTRYPOINT [%q]\n", ImageExecutable, ImageExecutable, ImageUser, ImageExecutable)
 	return []byte(out.String()), nil
@@ -276,6 +283,9 @@ func LoadContainerfile(data []byte) (Containerfile, error) {
 	}
 	if !strings.Contains(runs[0], "go mod verify && go build -mod=readonly -trimpath -buildvcs=false -pgo=off -p=2 -o "+ImageExecutable+" ./") {
 		return Containerfile{}, fmt.Errorf("the build does not verify the modules and build with the arguments of the application build")
+	}
+	if !strings.HasSuffix(runs[0], " && "+startCheck+"'") {
+		return Containerfile{}, fmt.Errorf("the build does not run the start check of the executable")
 	}
 	var user, entrypoint string
 	for _, instruction := range file.Final {
