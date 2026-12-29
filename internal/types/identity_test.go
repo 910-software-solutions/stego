@@ -17,6 +17,7 @@ import (
 var declarationKeys = map[string]string{
 	"APIBreak.field":                               "id", // the entity and the field as the document of the API names them
 	"APIBreak.operation":                           "none",
+	"APIBreak.parameter":                           "none",
 	"APIBreak.reason":                              "none",
 	"ArgoCDDelivery.project":                       "none",
 	"Audit.level":                                  "none",
@@ -215,9 +216,17 @@ var declarationKeys = map[string]string{
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
+	"MemberRole.given_by":                          "none",
+	"MemberRole.label":                             "none",
+	"RecentSignIn.proof":                           "none",
+	"RecentSignIn.reason":                          "none",
+	"RecentSignIn.within":                          "none",
+	"TenantMembers.admin_given_by":                 "none",
+	"TenantMembers.invitation_life":                "none",
+	"TenantMembers.permission":                     "none",
+	"TenantMembers.roles{key}":                     "none", // a relation of the schema
+	"TenantMembers.view":                           "none",
 	"TenantProvisioning.admin":                     "none",
-	"TenantProvisioning.opener":                    "none", // a relation of the schema
-	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",
