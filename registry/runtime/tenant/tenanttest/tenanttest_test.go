@@ -39,7 +39,7 @@ func TestTenantStandIn(t *testing.T) {
 			t.Errorf("the request of another principal has the tenant %q, want none", got.ID())
 		}
 	})
-	t.Run("ST-SUP-RP04-LC12-T14 One constructor gives the tenant and the principal of a request, a guest for a share and the person for a membership", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC12-T16 One constructor gives the tenant and the principal of a request, a guest for a share and the person for a membership", func(t *testing.T) {
 		key := authntest.NewKey(t, "k1")
 		keys, err := authn.ParseKeys(authntest.Document(key.JWK()))
 		if err != nil {
@@ -79,7 +79,7 @@ func TestTenantStandIn(t *testing.T) {
 			t.Fatal("the verifier refused the request of the test")
 		}
 	})
-	t.Run("ST-SUP-RP04-LC12-T15 No other code of the runtime takes the tenant of a request, so none can take a guest for a member", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC12-T17 No other code of the runtime takes the tenant of a request, so none can take a guest for a member", func(t *testing.T) {
 		found := map[string]bool{}
 		if err := filepath.WalkDir("../..", func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
