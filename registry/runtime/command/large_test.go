@@ -111,7 +111,7 @@ func TestLargeUpload(t *testing.T) {
 
 	t.Run("ST-SUP-RC20-OC63-T20 A file over the scanner is refused before its first byte, with the limit and the types that may be larger, and a video is taken only when it is one to its last byte", func(t *testing.T) {
 		s := newLarges(t, false)
-		refused := func(name string, a answer, words ...string) {
+		refused := func(name string, a fileAnswer, words ...string) {
 			t.Helper()
 			if a.status != http.StatusRequestEntityTooLarge || a.code() != CodeFileNotScannable {
 				t.Errorf("%s gave %d %v", name, a.status, a.body)

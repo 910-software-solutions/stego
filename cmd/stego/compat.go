@@ -154,7 +154,7 @@ func warnRateLimits(check compiler.BaseCheck, base compiler.BaseSource, head *ty
 	if !check.Released || base.Declaration == nil {
 		return nil
 	}
-	declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
+	declared, err := base.Read()
 	if err != nil {
 		return err
 	}

@@ -38,6 +38,10 @@ operator, see below.
 
 ## Declare it
 
+A service that binds authorization and states no `tenancy` has all of this: a
+signed-in person can open a tenant, and an operator can add one. State the
+provisioning to change a name or a number:
+
 ```yaml
 tenancy:
   kind: pooled

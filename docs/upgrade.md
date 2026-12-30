@@ -1065,7 +1065,7 @@ Do these steps:
    Write the header into a file that only you can read (curl 7.55 or later):
 
    ```sh
-   (umask 077; printf 'Authorization: Bearer %s\n' "$(cat <file of the token>)" > auth-header)
+   (umask 077; printf 'Authorization: Bearer %s\nStego-Tenant: %s\n' "$(cat <file of the token>)" "$TENANT" > auth-header)
    curl -sS -H @auth-header "https://<host><base path>/stego/outbox/<subscription>/parked"
    ```
 
