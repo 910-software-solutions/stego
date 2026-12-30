@@ -190,8 +190,6 @@ type fakeOIDC struct {
 	// callback is the return address that the provider knows, and scope what it is asked for. access is the access token
 	// that it gives for a code.
 	callback, scope, access string
-	// asked is the query of the last authorization request.
-	asked url.Values
 }
 
 func provider(t *testing.T) *fakeOIDC {
