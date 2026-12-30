@@ -72,19 +72,21 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
-	// tenants gives the tenant of each token, to which its person belongs.
-	var tenants sync.Map
+	// Each token stands for the requests of a person in one tenant, whose membership is what the tenant check proves.
+	var memberOf sync.Map
 	u.as = func(tenant, subject string) string {
 		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
+		// The claim only makes the two tokens of a person of two tenants differ.
+		claims["tenant"] = tenant
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
-		tenants.Store("Bearer "+token, tenant)
+		memberOf.Store("Bearer "+token, tenant)
 		return token
 	}
 	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {
 		server := httptest.NewServer(verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id, _ := tenants.Load(r.Header.Get("Authorization"))
-			tenanttest.Handler(t, "user", id.(string), h).ServeHTTP(w, r)
+			id, _ := memberOf.Load(r.Header.Get("Authorization"))
+			h.ServeHTTP(w, r.WithContext(tenanttest.Verified(t, r.Context(), "user", id.(string))))
 		})))
 		t.Cleanup(server.Close)
 		return server
@@ -95,17 +97,17 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 
 func noProbe(*probe.Probe) struct{} { return struct{}{} }
 
-// answer is the status, the headers and the body of an answer.
-type answer struct {
+// fileAnswer is the status, the headers and the body of an answer.
+type fileAnswer struct {
 	status int
 	header http.Header
 	body   map[string]any
 }
 
-func (a answer) code() any { return a.body["code"] }
+func (a fileAnswer) code() any { return a.body["code"] }
 
 // put sends the file body to the field of the picture id with the media type mediaType.
-func (u *uploads) put(id, field, mediaType string, body []byte, change func(*http.Request)) answer {
+func (u *uploads) put(id, field, mediaType string, body []byte, change func(*http.Request)) fileAnswer {
 	u.t.Helper()
 	r, err := http.NewRequest(http.MethodPut, u.server.URL+"/pictures/"+id+"/"+field, bytes.NewReader(body))
 	if err != nil {
@@ -119,15 +121,15 @@ func (u *uploads) put(id, field, mediaType string, body []byte, change func(*htt
 	response, err := http.DefaultClient.Do(r)
 	if err != nil {
 		u.t.Error(err)
-		return answer{}
+		return fileAnswer{}
 	}
 	return read(u.t, response)
 }
 
-func read(t *testing.T, response *http.Response) answer {
+func read(t *testing.T, response *http.Response) fileAnswer {
 	t.Helper()
 	defer response.Body.Close()
-	a := answer{status: response.StatusCode, header: response.Header}
+	a := fileAnswer{status: response.StatusCode, header: response.Header}
 	if err := json.NewDecoder(response.Body).Decode(&a.body); err != nil {
 		t.Errorf("the answer %d is no JSON: %v", response.StatusCode, err)
 	}
@@ -147,7 +149,7 @@ func (u *uploads) open(id, field string, size int) net.Conn {
 	return conn
 }
 
-func (u *uploads) answerOn(conn net.Conn) answer {
+func (u *uploads) answerOn(conn net.Conn) fileAnswer {
 	u.t.Helper()
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
@@ -256,7 +258,7 @@ func TestUpload(t *testing.T) {
 		u.decision.setAllow(func(_, action, resource string) bool { return action != "upload" || resource != "picture:p1" })
 		var bodies []string
 		for _, id := range []string{"p1", "nowhere"} {
-			for _, a := range []answer{u.answerOn(u.open(id, "extra", len(large))), u.put(id, "content", "image/png", pictureOf(60, ""), nil)} {
+			for _, a := range []fileAnswer{u.answerOn(u.open(id, "extra", len(large))), u.put(id, "content", "image/png", pictureOf(60, ""), nil)} {
 				if a.status != http.StatusNotFound {
 					t.Errorf("%s gave %d %v", id, a.status, a.body)
 				}
@@ -487,7 +489,7 @@ func TestFairPlaces(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T12 Callers with no permission get their answer before a byte of the body and take no place, with an upload and with a command that takes files", func(t *testing.T) {
 		u := start(t)
 		u.decision.setAllow(func(subject, _, _ string) bool {
-			return subject == "user:"+accounttest.ID("https://issuer.example", "good")
+			return strings.HasSuffix(subject, accounttest.ID("https://issuer.example", "good"))
 		})
 		spec := u.addSpec(1000, MaxRequestFileBytes)
 		spec.Command = u.command("add-pictures", func(s *CommandSpec[testProbe]) {

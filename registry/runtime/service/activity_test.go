@@ -185,12 +185,11 @@ INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'user:a', now() -
 			t.Fatal(err)
 		}
 		declared.Workers.TenantSchema = ""
-		// The accounts need the schema too, so the service refuses it before its controller could.
 		if bare, err := New(ctx, settings, declared); err == nil {
-			if _, err := bare.Start(ctx, StartConfig{Selection: modes.Selection{modes.Controller}}); err == nil {
-				t.Error("a controller that serves viewers starts with no schema of the tenant list")
-			}
 			_ = bare.Close()
+			t.Error("a service that serves viewers starts with no schema of the tenant list")
+		} else if !strings.Contains(err.Error(), "the schema of the tenant list") {
+			t.Errorf("a service with no schema of the tenant list gave %v", err)
 		}
 
 		// While a process that serves viewers reports itself, the job of a release that serves none keeps the table.

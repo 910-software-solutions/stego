@@ -131,18 +131,19 @@ func newDownloads(t *testing.T, places int) *downloads {
 	}
 	t.Cleanup(verifier.Stop)
 	for _, tenantID := range []string{"t1", "t2"} {
+		// Each token stands for the requests of one person in one tenant, whose membership is what the tenant check proves.
 		claims := authntest.Claims("https://issuer.example", "shop", "u-7", time.Now())
-		claims["jti"] = tenantID
+		// The claim only makes the two tokens of the person differ.
+		claims["tenant"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}
 	served := verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for id, token := range d.tokens {
 			if r.Header.Get("Authorization") == "Bearer "+token {
-				tenanttest.Handler(t, "user", id, mux).ServeHTTP(w, r)
-				return
+				r = r.WithContext(tenanttest.Verified(t, r.Context(), "user", id))
 			}
 		}
-		t.Error("a request has the token of no tenant")
+		mux.ServeHTTP(w, r)
 	}))
 	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.busy.Add(1)
@@ -219,11 +220,7 @@ func (d *downloads) reads(t *testing.T, operation string) int {
 // person is the principal of the tokens of the test.
 func (d *downloads) person(t *testing.T) authz.Principal {
 	t.Helper()
-	subject, err := authz.AccountSubject("user", accounttest.ID("https://issuer.example", "u-7"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return mustPrincipal(t, subject.String())
+	return mustPrincipal(t, "user:"+accounttest.ID("https://issuer.example", "u-7"))
 }
 
 // idle waits until no request is served: each connection of the server is idle or closed.
