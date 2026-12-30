@@ -254,6 +254,11 @@ var partsClassifiedFor = map[string]string{
 	// Parts has the new fields Activity and ViewersKept, which the migration job reads, so they are in no list below.
 	// WorkerParts are those of v0.267.0.
 	"v0.268.0": "h1:h651lE/XWsoHpvuGBYqGSSNzB2XJD3OExOUPjnuMBKA=",
+	// v0.269.0 is v0.268.0 with the list of the members of a tenant, accounts, file fields, object storage, rate limits
+	// and the record of the destinations. The new packages are account, files, limit and rowversion. Parts has the new
+	// fields Senders and Files, which the migration job reads, and Limits and SingleTenant, which it does not read and
+	// which partsNotRead holds, and it has no TenantClaim any more. WorkerParts are those of v0.268.0.
+	"v0.269.0": "h1:V7c+pIquMbY/e29KCZXcK0Zr6hY9EqEkz4xbzbDhxOA=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

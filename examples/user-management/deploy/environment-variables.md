@@ -29,6 +29,7 @@ shows its name only: give its value through a secret of the platform.
 | `SSL_CERT_DIR` | string | no | none | no | - | - | Read by the Go TLS library for folders of system certificate authorities. The service does not start when it has a value: give a certificate authority in the setting of each connection. |
 | `SSL_CERT_FILE` | path | no | none | no | - | - | Read by the Go TLS library for the system certificate authorities. The service does not start when it has a value: give a certificate authority in the setting of each connection. |
 | `STEGO_MODE` | list | no | `all` | no | api, worker, controller, all | `api,worker` | The modes that the process runs when no --mode option is given: some of the modes that the declaration states, or all. When it has no value, the process runs the declared modes. |
+| `STEGO_RATE_LIMITS` | string | no | none | no | - | `{"mode":"report","caller":{"rate":"50/s","burst":500}}` | One JSON object that changes the mode (enforce or report) and the numbers of the declared rate limits, and that can remove none. With no value, the declared limits hold. |
 | `STEGO_SERVICE_VERSION` | string | no | none | no | - | `1.4.2` | The version of the release, which each audit row and the controller lease carry. When it has no value, they carry an empty version. |
 | `TZ` | string | no | none | no | - | `UTC` | Read by the Go time library: the local time zone of the process. When it has no value, it uses the system time zone. |
 
@@ -170,6 +171,7 @@ shows its name only: give its value through a secret of the platform.
 | `STEGO_DATABASE_CONNECTION_MAX_LIFETIME` | duration | no | `30m` | no | 1s to 24h | `1h` | The longest time that the pool keeps one database connection. When it has no value, the limit is 30 minutes. |
 | `STEGO_DATABASE_MAX_IDLE_CONNECTIONS` | integer | no | none | no | 0 to 1024 | `8` | The largest number of idle connections in a database pool; a value bounds every pool, the worker pool too. With no value, it is 4, or the open limit if less; the worker pool keeps all open ones idle. |
 | `STEGO_DATABASE_MAX_OPEN_CONNECTIONS` | integer | no | `16` | no | 1 to 1024 | `32` | The largest number of open connections in the database pool. When it has no value, the pool opens at most 16 connections. |
+| `STEGO_DATABASE_TENANT_CONNECTIONS` | integer | no | none | no | 1 to 1024 | `12` | The most connections of the main pool that one tenant holds while another tenant is active; the size of the pool shares nothing. When it has no value, it is three quarters of the pool. |
 | `STEGO_LOG_LEVEL` | string | no | `info` | no | debug, info, warn, error | `warn` | The lowest severity of the log lines on standard output and standard error: debug, info, warn or error. When it has no value, the level is info. |
 | `STEGO_MIGRATION_DATABASE_URL` | string | one of `migration-database-url` | - | yes | - | - | The PostgreSQL connection string of the migration job, or STEGO_MIGRATION_DATABASE_URL_FILE in its place, not the two. The process does not start when the two have no value. |
 | `STEGO_MIGRATION_DATABASE_URL_FILE` | path | one of `migration-database-url` | none | no | - | `/etc/stego/database-owner/url` | The file that holds the PostgreSQL connection string of the migration job. Give it or STEGO_MIGRATION_DATABASE_URL, not the two. |
@@ -201,6 +203,15 @@ shows its name only: give its value through a secret of the platform.
 | `STEGO_SPICEDB_ENDPOINT` | address | yes | none | no | - | `spicedb.example.svc:50051` | The host and port of SpiceDB. The service does not start when it has no value. |
 | `STEGO_SPICEDB_INSECURE_LOOPBACK` | boolean | no | `0` | no | 0, 1 | - | Set to 1 to let a loopback SpiceDB address go without TLS, for a local test only. When it has no value, the connection needs TLS. |
 | `STEGO_SPICEDB_KEY_FILE` | path | yes | none | no | - | `/etc/stego/spicedb/key` | The file of the preshared key of SpiceDB. The service does not start when it has no value. |
+
+## tenancy
+
+| Variable | Type | Required | Default | Secret | Allowed values | Example | Description |
+|---|---|---|---|---|---|---|---|
+| `STEGO_PROVISIONING_OPENERS` | string | no | none | no | - | `everyone` | The people who may open a tenant, for tenancy.provisioning.opener: none, everyone, or a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are. |
+| `STEGO_PROVISIONING_OPENERS_FILE` | path | no | none | no | - | `/etc/stego/provisioning/openers` | The file that holds the value of STEGO_PROVISIONING_OPENERS. Give it or STEGO_PROVISIONING_OPENERS, not the two. |
+| `STEGO_PROVISIONING_OPERATORS` | string | no | none | no | - | `[{"subject": "ann"}]` | The operators of the service, for tenancy.provisioning.operator: a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are. |
+| `STEGO_PROVISIONING_OPERATORS_FILE` | path | no | none | no | - | `/etc/stego/provisioning/operators` | The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two. |
 
 ## Groups of one of
 

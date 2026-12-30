@@ -43,11 +43,9 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821"
+	DeclarationVersion = "7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
-	// tenantClaim is the dotted path of the claim that names the caller's tenant.
-	tenantClaim = "org_id"
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
 	problemType = "https://api.example.com/errors/"
 	problemCode = "USERMANAGEMENT"
@@ -173,11 +171,18 @@ func checkKafkaTopic() error {
 // afterSlotsRules are the rules of the destination of the after slots of the collections: idempotent and must land.
 var afterSlotsRules = outbox.Rules{Name: api.AfterSlotsDestination, Idempotent: true, MustLand: true}
 
+// limits are the rate limits of the declaration, which the service runtime counts each request against and which the
+// deployment may change with STEGO_RATE_LIMITS (ST-SUP-RP14-LC19, ST-SUP-RP14-LC20).
+var limits = service.Limits{Mode: service.LimitReport,
+	Caller: service.Budget{Rate: "20/s", Burst: 200},
+	Tenant: service.Budget{Rate: "200/s", Burst: 1000}}
+
 // parts are what varies with the declaration of the service, which service.New takes. The outbox worker gets the
 // destinations of the service's components and the after slots of the collections (ST-SUP-RC20-OC34).
 func parts(afterSlots *api.AfterSlots) service.Parts {
 	return service.Parts{
-		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType, TenantClaim: tenantClaim,
+		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,
+		Limits: limits,
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
 		// The start refuses a database whose ledger holds another body of a migration of the release
@@ -225,7 +230,22 @@ func parts(afterSlots *api.AfterSlots) service.Parts {
 		// The declared rules of the destinations that the outbox worker registers, which the resolver of the api mode
 		// applies to a parked message (ST-SUP-RP14-LC10).
 		Destinations: destinations(),
+		// Who sends to each destination: the migration job stops a release that takes a job out while messages wait for it.
+		Senders: senders(),
 	}
+}
+
+// senders gives each destination of the service but authz, which the runtime adds, with the worker that consumes it
+// and each command, worker and subscription that sends to it, each with the permission that a consuming
+// worker decides for it.
+func senders() []outbox.Declared {
+	declared := []outbox.Declared{
+		{Destination: afterSlotsRules.Name, Runtime: true},
+	}
+	for _, name := range svcoutbox.Destinations {
+		declared = append(declared, outbox.Declared{Destination: name, Runtime: name == "audit-sink" || name == "kafka"})
+	}
+	return declared
 }
 
 // destinations gives the declared rules of each destination that the outbox worker of the service registers: those
@@ -249,6 +269,16 @@ func provisioning() *service.Provisioning {
 			p.Retire, p.RetireRoute = o.Permission, o.Route
 		case "list":
 			p.List = o.Permission
+		case "open":
+			// A signed-in person opens a new tenant (ST-SUP-RC27-OC19).
+			p.Open, p.OpenRoute, p.OpenPerHour = o.Permission, o.Route, 100
+			p.OpenPerPerson = 1
+		case "admins":
+			// The change of the administrators of a tenant, which the Provision permission decides (ST-SUP-RC27-OC21).
+			p.AdminsRoute = o.Route
+		case "mine":
+			// The own tenants of the caller (ST-SUP-RC27-OC20).
+			p.MyTenantsRoute = o.Route
 		}
 	}
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
@@ -256,6 +286,10 @@ func provisioning() *service.Provisioning {
 	if p.List != "" {
 		p.ListRoute = "GET " + strings.TrimSuffix(basePath, "/") + "/stego/tenants"
 	}
+	// Provision gives each first administrator that its body names this relation in the new tenant (ST-SUP-RC27-OC13).
+	p.AdminRelation = "admin"
+	// The migration job gives the people who may open a tenant this relation (ST-SUP-RP14-LC15).
+	p.OpenerRelation, p.OpenersMayBeEveryone = "opener", true
 	return p
 }
 
@@ -378,6 +412,17 @@ func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err erro
 			if list := svc.TenantList(); list != nil {
 				rt.routes.Handle(o.Route, list)
 			}
+		case "open":
+			// The opening of a tenant by a signed-in person (ST-SUP-RC27-OC19).
+			if open := svc.OpenTenant(); open != nil {
+				rt.routes.Handle(o.Route, open)
+			}
+		case "admins":
+			// The change of the administrators of a tenant (ST-SUP-RC27-OC21).
+			rt.routes.Handle(o.Route, svc.TenantAdmins())
+		case "mine":
+			// The own tenants of the caller (ST-SUP-RC27-OC20).
+			rt.routes.Handle(o.Route, svc.MyTenants())
 		}
 	}
 	return rt, nil
@@ -551,6 +596,11 @@ func Migrate(ctx context.Context) error {
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts(nil)
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
 	return service.Migrate(ctx, settings, service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },

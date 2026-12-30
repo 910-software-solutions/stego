@@ -26,12 +26,16 @@ import (
 // job writes it to the provider with WriteSchema (ST-SUP-RC29-OC23); generation never does (ST-SUP-RC29-OC13).
 const Schema = `definition user {}
 
-// The service-level resource that an operator provisions and retires tenants on, whose ID is the service name.
+// The service-level resource, whose ID is the service name: an opener may open a tenant, and an operator provisions and
+// retires tenants. In a tenant, the same type holds its administrators.
 definition service {
 	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 	permission list_tenants = operator
+	permission open_tenant = opener
 }
 
 definition organization {
@@ -75,7 +79,7 @@ var Definitions = []string{"member", "org_setting", "organization", "outbox_dest
 
 // Relations are the relations of Schema but that of the floor marker: the allow list of the relay, which refuses
 // a delivered tuple of any other relation (ST-SUP-RP06-LC06).
-var Relations = []stegoauthz.Relation{{ResourceType: "member", Name: "organization"}, {ResourceType: "member", Name: "owner"}, {ResourceType: "org_setting", Name: "organization"}, {ResourceType: "organization", Name: "owner"}, {ResourceType: "organization", Name: "viewer"}, {ResourceType: "outbox_destination", Name: "operator"}, {ResourceType: "service", Name: "operator"}}
+var Relations = []stegoauthz.Relation{{ResourceType: "member", Name: "organization"}, {ResourceType: "member", Name: "owner"}, {ResourceType: "org_setting", Name: "organization"}, {ResourceType: "organization", Name: "owner"}, {ResourceType: "organization", Name: "viewer"}, {ResourceType: "outbox_destination", Name: "operator"}, {ResourceType: "service", Name: "admin"}, {ResourceType: "service", Name: "opener"}, {ResourceType: "service", Name: "operator"}}
 
 // DatabaseSchema is the SQL schema of the protected tables and of the authorization tables.
 const DatabaseSchema = "public"
@@ -137,6 +141,9 @@ var Operations = []Operation{
 	{Operation: "provision-tenant", ResourceType: "service", Permission: "provision", Route: "POST /api/user-mgmt/v1/stego/tenants", Tenant: "provision"},
 	{Operation: "retire-tenant", ResourceType: "service", Permission: "retire", Route: "POST /api/user-mgmt/v1/stego/tenants/{tenantId}/retire", Tenant: "retire"},
 	{Operation: "list-tenants", ResourceType: "service", Permission: "list_tenants", Route: "GET /api/user-mgmt/v1/stego/tenants", Tenant: "list"},
+	{Operation: "open-tenant", ResourceType: "service", Permission: "open_tenant", Route: "POST /api/user-mgmt/v1/stego/my-tenants", Tenant: "open"},
+	{Operation: "set-admins", ResourceType: "service", Permission: "provision", Route: "POST /api/user-mgmt/v1/stego/tenants/{tenantId}/admins", Tenant: "admins"},
+	{Operation: "my-tenants", ResourceType: "", Permission: "", Route: "GET /api/user-mgmt/v1/stego/my-tenants", Tenant: "mine"},
 	{Operation: "revocation-status", Route: "GET /authz/revocations/{id}", Writer: true},
 }
 

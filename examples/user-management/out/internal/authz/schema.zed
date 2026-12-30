@@ -1,11 +1,18 @@
 definition user {}
 
-// The service-level resource that an operator provisions and retires tenants on, whose ID is the service name.
+// The service-level resource, whose ID is the service name: an opener may open a tenant, and an operator provisions and
+// retires tenants. In a tenant, the same type holds its administrators.
 definition service {
 	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
+	relation auditor: user
 	permission provision = operator
 	permission retire = operator
 	permission list_tenants = operator
+	permission open_tenant = opener
+	// Who may see who changed a user that is deleted, in each organization of the tenant.
+	permission see_deleted_history = auditor
 }
 
 definition organization {
@@ -24,6 +31,9 @@ definition member {
 	// organization->view written short.
 	permission view = organization->view
 	permission edit = (owner + organization->edit) & organization->view
+	// Who changed a member and who viewed one name other people, so a view of the member is not enough.
+	permission see_history = organization->edit
+	permission see_viewers = organization->edit
 }
 
 definition org_setting {
