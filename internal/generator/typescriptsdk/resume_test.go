@@ -38,7 +38,7 @@ func resumable(t *testing.T) gen.Context {
   /api/records/{id}/anything:
 `,
 		"        '304': {description: The same file}\n":                       "        '304': {description: The same file}\n        '206': {description: A part, content: {application/pdf: {schema: {type: string, format: binary, maxLength: 31457280}}}}\n",
-		"        - {name: Repr-Digest, in: header, schema: {type: string}}\n": "        - {name: Repr-Digest, in: header, schema: {type: string}}\n        - {name: Upload-Complete, in: header, schema: {type: string}}\n        - {name: Upload-Length, in: header, schema: {type: integer}}\n",
+		"        - {name: Repr-Digest, in: header, schema: {type: string}}\n": "        - {name: Repr-Digest, in: header, schema: {type: string}}\n        - {name: Upload-Complete, in: header, schema: {type: string}}\n        - {name: Upload-Length, in: header, schema: {type: integer}}\n        - {name: Stego-Tenant, in: header, schema: {type: string}}\n",
 	} {
 		if !strings.Contains(text, old) {
 			t.Fatalf("the fixture has no %q", old)

@@ -112,3 +112,21 @@ schema_changes:
   - {id: organization-description-relax, kind: relax, entity: Organization, field: description, definition: searchable}
 schema_history:
   - {change: organization-description-relax, phase: expand}
+
+# The first release with the list of members takes no tenant from the token any more, so each operation needs a new
+# header. The entries count for that one release: take them out in the next one.
+api_breaks:
+  - {operation: "DELETE /api/user-mgmt/v1/organizations/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "DELETE /api/user-mgmt/v1/organizations/{org_id}/users/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /api/user-mgmt/v1/organizations", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /api/user-mgmt/v1/organizations/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /api/user-mgmt/v1/organizations/{org_id}/orgsettings", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /api/user-mgmt/v1/organizations/{org_id}/users", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /api/user-mgmt/v1/organizations/{org_id}/users/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /api/user-mgmt/v1/users", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "GET /authz/revocations/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "PATCH /api/user-mgmt/v1/organizations/{org_id}/users/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "POST /api/user-mgmt/v1/organizations", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "POST /api/user-mgmt/v1/organizations/{org_id}/users", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "PUT /api/user-mgmt/v1/organizations/{org_id}/orgsettings", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}
+  - {operation: "PUT /api/user-mgmt/v1/organizations/{org_id}/users/{id}", reason: "each request now names its tenant in the header Stego-Tenant, and no client of the example is in use"}

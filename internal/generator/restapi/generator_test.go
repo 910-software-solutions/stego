@@ -4838,8 +4838,8 @@ func TestRuntimeWrites(t *testing.T) {
 		if !strings.Contains(string(files["api/data/entities.go"]), `\"generation\" = $14, \"version\" = \"version\" + 1, \"updated_time\" = now()`) {
 			t.Error("the update of a todo does not set updated_time to the time of the change")
 		}
-		if !strings.Contains(string(files["api/runtime.go"]), "identity.Email()") {
-			t.Error("callerName does not read the verified identity")
+		if !strings.Contains(string(files["api/runtime.go"]), "if identity.EmailVerified() {\n\t\treturn identity.Email()\n\t}\n\taccount, _ := identity.Account()") {
+			t.Error("callerName does not give the verified email, and else the account")
 		}
 	})
 	t.Run("ST-SUP-RC20-OC17-T01 The emitted create handler discards client values for server-managed fields", func(t *testing.T) {

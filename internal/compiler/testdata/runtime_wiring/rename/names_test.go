@@ -12,8 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/google/uuid"
+
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // versionOf is the If-Match of a change of the row that an answer gave.

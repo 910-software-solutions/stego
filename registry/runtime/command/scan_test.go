@@ -229,7 +229,7 @@ func TestFileScan(t *testing.T) {
 
 	t.Run("ST-SUP-RP31-LC06-T01 A file of a field with a scan is checking on each way in, and becomes ready or refused only by the answer, with an audit row and a change event", func(t *testing.T) {
 		s := newScans(t)
-		for id, a := range map[string]answer{"p1": s.put("p1", "extra", "image/png", pictureOf(60, "small"), nil), "p2": s.put("p2", "extra", "image/png", clean, nil),
+		for id, a := range map[string]fileAnswer{"p1": s.put("p1", "extra", "image/png", pictureOf(60, "small"), nil), "p2": s.put("p2", "extra", "image/png", clean, nil),
 			"p3": s.patch(s.begin("p3", len(bad), bad[:70]), 70, bad[70:], true)} {
 			if a.status != http.StatusCreated || a.body["state"] != files.Checking {
 				t.Errorf("the upload of %s gave %d %v", id, a.status, a.body)

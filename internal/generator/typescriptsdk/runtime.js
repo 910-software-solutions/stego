@@ -262,6 +262,8 @@ export function createBrowserClient() {
   });
   const parts = async (op, path, file, csrf, signal, traceparent, extra, type, progress) => {
     let address, offset = 0, breaks = 0, lost = false;
+    // Each request of the upload is one of the tenant that the caller chose.
+    const tenant = own(extra, "Stego-Tenant") ? { "Stego-Tenant": extra["Stego-Tenant"] } : {};
     // A fault in the function of the caller is no break of the upload.
     const tell = () => { try { progress?.(offset, file.size); } catch {} };
     const place = value => {
@@ -281,7 +283,7 @@ export function createBrowserClient() {
       try {
         if (signal.aborted) fail("cancelled");
         if (lost) {
-          await request("HEAD", address, undefined, undefined, controller.signal, traceparent, undefined, undefined, undefined, see);
+          await request("HEAD", address, undefined, undefined, controller.signal, traceparent, tenant, undefined, undefined, see);
           place(answer.headers.get("Upload-Offset")); lost = false;
         } else if (address === undefined) {
           await request(op.method, path, part, csrf, controller.signal, traceparent, { ...extra, "Upload-Complete": "?0", "Upload-Length": String(file.size) }, type, undefined, see);
@@ -290,7 +292,7 @@ export function createBrowserClient() {
           address = path.split("?")[0].replace(/[^/]*$/, "") + location;
           place(answer.headers.get("Upload-Offset"));
         } else {
-          const result = await request("PATCH", address, part, csrf, controller.signal, traceparent, { "Upload-Offset": String(offset), "Upload-Complete": last ? "?1" : "?0" }, "application/partial-upload", undefined, see);
+          const result = await request("PATCH", address, part, csrf, controller.signal, traceparent, { ...tenant, "Upload-Offset": String(offset), "Upload-Complete": last ? "?1" : "?0" }, "application/partial-upload", undefined, see);
           if (last) { offset = file.size; tell(); return result; }
           place(answer.headers.get("Upload-Offset"));
         }

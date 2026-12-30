@@ -446,7 +446,7 @@ may hold only the patchable fields, `kind` (the name of the entity), and a
 field that a collection write cannot change with its stored value. The
 names must match in letter case. A patch refuses each other member with a
 400 validation problem that names the member (rest-api 4.24.0), such as a
-field that is not patchable or the new name of a renamed field, and changes
+field that is not patchable or the new name of a field that has an `id`, and changes
 nothing. The OpenAPI document gives the body of the patch as the schema
 `<Collection>PatchRequest`, with `additionalProperties: false`.
 
@@ -480,8 +480,8 @@ A create, an update and an upsert take in the body only the fields of the
 entity, by their API names, and `kind`. The names must match in letter case.
 The body may also give `id`, `href` and each field that the server sets, as a
 read gives them, so a client can send back a row that it read: the server
-ignores these values. Each other member, such as a typo, the declared name of
-a renamed field or `tenant_id`, gets a 400 validation problem that names the
+ignores these values. Each other member, such as a typo, the new name of
+a field that has an `id` or `tenant_id`, gets a 400 validation problem that names the
 member (rest-api 4.27.0), and the request changes nothing. An implicit field
 of the collection may only be left out or given with the value of the
 collection. The OpenAPI document gives the body as the schema

@@ -48,6 +48,14 @@ test('ST-SUP-RC24-OC20-T01 A large file goes in parts of 8 MiB and tells its pro
   await upload(bytes(8 * MiB), {onProgress: stored => small.push(stored)});
   assert.deepEqual(small, [undefined, 8 * MiB]);
 });
+test('ST-SUP-RC24-OC20-T05 Each request of an upload in parts names the tenant that the caller chose, and none names one that the caller did not', async () => {
+  const large = new Blob([bytes(20 * MiB + 5)], {type: 'application/pdf'});
+  for (const chosen of [{stegoTenant: 't1'}, {}]) {
+    const s = service(n => n === 2 ? 'after' : undefined);
+    await createBrowserClient().uploadScan({id: 'r1', file: large, ...chosen});
+    assert.deepEqual(s.requests.map(r => [r[0], r[2]['Stego-Tenant']]), ['PUT', 'PATCH', 'HEAD', 'PATCH'].map(method => [method, chosen.stegoTenant]));
+  }
+});
 test('ST-SUP-RC24-OC20-T02 An upload goes on after each kind of break, from the place that the service tells, with no byte lost or doubled', async () => {
   const data = bytes(20 * MiB + 5);
   // Lost: the answer of the start; a part before it came; the answer of a part; a part in its middle; the last answer.
