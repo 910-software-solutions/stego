@@ -703,7 +703,7 @@ func renderRunners(m *model) []byte {
 						e = d
 					}
 				}
-				cols := command.ViewColumns(e, m.tenantKey)
+				cols := m.relations.ViewColumns(e, m.tenantKey)
 				quoted := make([]string, len(cols))
 				for i, c := range cols {
 					quoted[i] = strconv.Quote(c)

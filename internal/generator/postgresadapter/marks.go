@@ -494,3 +494,54 @@ func generateMarkSteps(ctx gen.Context, steps []schemaStep) (gen.File, bool, err
 	}
 	return gen.File{Path: path.Join(ns, "mark_steps.go"), Content: code}, true, nil
 }
+
+// UniqueRule is one unique rule of a table as a statement tests it: its columns after the tenant column, and its own
+// condition as a migration writes it, without the condition on the marks, or empty.
+type UniqueRule struct {
+	Columns []RuleColumn
+	Where   string
+}
+
+// RuleColumn is a column of a unique rule, not quoted. Text tells that its index is in the C collation.
+type RuleColumn struct {
+	Name string
+	Text bool
+}
+
+// UniqueRules gives the unique rules of the table of each entity with trash, by the name of the entity, from which the
+// command generator writes the check that a restore finds no value taken (ST-SUP-RP10-LC74). The key that a foreign key
+// refers to is no rule.
+func UniqueRules(ctx gen.Context) (map[string][]UniqueRule, error) {
+	tables, err := tableModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]UniqueRule{}
+	for _, table := range tables {
+		if !table.marks.trash {
+			continue
+		}
+		text := map[string]bool{}
+		for _, c := range table.columns {
+			text[c.name] = c.typ == "text"
+		}
+		add := func(names []string, where string) {
+			rule := UniqueRule{Where: where}
+			for _, name := range names {
+				rule.Columns = append(rule.Columns, RuleColumn{name, text[name]})
+			}
+			out[table.entity] = append(out[table.entity], rule)
+		}
+		for _, columns := range table.unique {
+			if !slices.Contains(columns, keyColumn) {
+				add(columns, "")
+			}
+		}
+		for _, m := range table.invariants {
+			if m.kind == invariantUnique {
+				add(m.columns, m.own)
+			}
+		}
+	}
+	return out, nil
+}

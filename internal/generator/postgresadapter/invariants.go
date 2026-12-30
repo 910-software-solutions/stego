@@ -34,6 +34,8 @@ type invariantModel struct {
 	// as pg_get_expr writes it and as the migration writes it.
 	columns          []string
 	predicate, where string
+	// own is where without the condition on the marks.
+	own string
 	// index is the name of the unique index: the name of the invariant, or liveName of it with trash (ST-SUP-RC01-OC60).
 	index string
 	// function is the source of the trigger function of a sum_limit, which the manifest names whole, and restore the one
@@ -282,6 +284,7 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 			}
 		}
 		model.index = model.name
+		model.own = strings.Join(where, " AND ")
 		if live, terms := marks[entity.Name].live(""); len(live) > 0 {
 			model.index, where, predicate = liveName(model.name), append(where, live...), append(predicate, terms...)
 		}

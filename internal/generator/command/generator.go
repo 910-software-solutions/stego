@@ -237,6 +237,8 @@ type resource struct {
 	resourceType string
 	table        string
 	keyCast      string
+	// owner is the entity of the resource.
+	owner string
 	// entity is the entity of the resource when the command writes it, or empty: a request that changes the row names
 	// the version of it (ST-SUP-RP10-LC77).
 	entity string
@@ -715,7 +717,7 @@ func (m *model) planPermission(cmd *command, byName map[string]types.Entity) err
 	if owner.Tenant != "" && owner.Tenant != "owned" {
 		return fmt.Errorf("command: the resource of the command %s is the entity %s, which is not owned by a tenant", decl.Name, owner.Name)
 	}
-	cmd.resource = &resource{resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid"}
+	cmd.resource = &resource{resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid", owner: owner.Name}
 	if slices.Contains(decl.Writes, owner.Name) {
 		cmd.resource.entity = owner.Name
 	}

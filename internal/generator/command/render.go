@@ -541,8 +541,12 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 			// (ST-SUP-RP10-LC77).
 			columns, entity = "authz_token, version", fmt.Sprintf(", Entity: %q", r.entity)
 		}
+		marks := ""
+		if of := m.relations.MarksOf(r.owner, m.tenantKey); of != "" {
+			marks = fmt.Sprintf(", Marks: %q", of)
+		}
 		token := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND id = $2::%s FOR SHARE", columns, r.table, m.tenantKey, r.keyCast)
-		w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s, ValidID: command.ValidUUID},\n}))\n\n", c.decl.Permission, r.resourceType, token, entity)
+		w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s%s, ValidID: command.ValidUUID},\n}))\n\n", c.decl.Permission, r.resourceType, token, entity, marks)
 	}
 	spec := fmt.Sprintf("command.ServeSpec[*commands.%s, *commands.%s, %s]", c.request.name, c.response.name, probe)
 	w.f("// %sSpec is what varies with the declaration of %s.\nfunc %sSpec(fill commands.%sFill, options Options) %s {\n", lower, c.decl.Name, lower, c.goName, spec)
@@ -766,7 +770,7 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 		// the C collation, which leads the unique and search indexes of the C collation, so they serve the list.
 		// The collation is named with its schema, so no collation of another schema on the search path takes its place
 		// (security review sec-73, I1).
-		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1%s", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey), e.live())
+		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1%s", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey), e.live()+e.marks.notTrashed()+e.marks.notArchived())
 		read = from + filter + ` ORDER BY "id" LIMIT $2`
 		if list.Lock {
 			lock = from + ` AND "id" = ANY($2::text[]::uuid[])` + filter + ` ORDER BY "id" FOR NO KEY UPDATE`

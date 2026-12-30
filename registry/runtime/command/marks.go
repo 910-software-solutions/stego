@@ -590,6 +590,24 @@ func (t *times) declared(m *Marks) []any {
 	return out
 }
 
+// MarkAt is the target of the column of the time of a mark in a generated Scan: NULL gives the zero time, a row without
+// the mark.
+func MarkAt(at *time.Time) sql.Scanner { return markAt{at} }
+
+type markAt struct{ at *time.Time }
+
+func (m markAt) Scan(src any) error {
+	var value sql.NullTime
+	if err := value.Scan(src); err != nil {
+		return err
+	}
+	*m.at = value.Time
+	return nil
+}
+
+// Same tells whether two values of an entity are equal in each field, for a generated OnlyUnique.
+func Same[T any](before, after T) bool { return reflect.DeepEqual(before, after) }
+
 // readMarks runs a statement in the form of Marks.Of for the rows ids.
 func (s *state) readMarks(ctx context.Context, entity, statement string, ids []string) (*markRows, error) {
 	step := "read the marks of " + entity
