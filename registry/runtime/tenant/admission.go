@@ -140,6 +140,11 @@ const admissionText = `CREATE OR REPLACE FUNCTION {{schema}}.stego_admit(p_tenan
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
 	v_made timestamptz;
+	-- Each account that this sign-in opened, now or before: a person who was removed and then took a sign-in off their
+	-- account, or moved it, is the same person.
+	v_persons text[] := ARRAY(SELECT p_person UNION SELECT pg_catalog.split_part(p_person, ':', 1) || ':' || a.id
+		FROM {{schema}}.stego_sign_in_changes AS c CROSS JOIN LATERAL (VALUES (c.account_id), (c.from_account)) AS a (id)
+		WHERE c.sign_in = p_sign_in AND a.id IS NOT NULL);
 BEGIN
 	IF p_person IS NULL OR p_sign_in_id IS NULL OR p_sign_in IS NULL OR p_source IS NULL OR p_way IS NULL OR p_way NOT IN ('invitation', 'domain', 'directory')
 		OR p_max_members IS NULL OR p_max_members < 1 THEN
@@ -157,7 +162,7 @@ BEGIN
 	IF p_way = 'invitation' THEN
 		SELECT i.made_at INTO v_made FROM {{schema}}.stego_invitations AS i WHERE i.tenant_id = p_tenant AND i.invitation_id = p_source;
 	END IF;
-	IF EXISTS (SELECT 1 FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in)
+	IF EXISTS (SELECT 1 FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = ANY (v_persons) OR b.sign_in = p_sign_in)
 		AND (v_made IS NULL OR b.blocked_at >= v_made)) THEN
 		RETURN 'blocked';
 	END IF;
@@ -167,7 +172,7 @@ BEGIN
 	IF NOT {{schema}}.stego_member_room(p_person) THEN
 		RETURN 'member_limit';
 	END IF;
-	DELETE FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
+	DELETE FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = ANY (v_persons) OR b.sign_in = p_sign_in);
 	INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
 	INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) SELECT p_tenant, p_person, r.role FROM (SELECT DISTINCT pg_catalog.unnest(p_roles) AS role) AS r;
 	INSERT INTO {{schema}}.stego_joins (tenant_id, person, way, source_id, sign_in_id, sign_in) VALUES (p_tenant, p_person, p_way, p_source, p_sign_in_id, p_sign_in);
