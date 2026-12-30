@@ -370,7 +370,8 @@ is allowed to provision and retire tenants. The deployment names the operators
 (see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
 The service keeps the list of who belongs to which tenant, and a signed-in person
 can open a tenant and invite others (see
-[Let several people share one tenant](docs/tenant-members.md)).
+[Let several people share one tenant](docs/tenant-members.md)). For a person of
+another company who may see one row, see [Say what a guest of another company may see](docs/guests.md).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case

@@ -1,6 +1,9 @@
 package command
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // What a guest may do in a command (ST-SUP-RP10-LC78). A guest is no member of the tenant: only a relation on some rows
 // let the guest in. An app may leave a step open to each member of a tenant, as with a command that declares no
@@ -41,6 +44,21 @@ func (s *state) guestWrite(entity, id string) error {
 // state.
 func (s *state) guestDecided(entity, row string) bool {
 	return s.commandPermission != "" && s.decidedRow(entity, row) || s.wrote(entity, row) || s.storedRows[rowKey{entity, row}]
+}
+
+// guestMove refuses, as not found, an update of a guest that changes a reference through which rights come to the row: the
+// one of a child, whose reads and writes are decided on the row that it refers to, and each one that has a relation. The
+// guest would else give the row to the people of another row, or keep it after the share of the first one ended.
+func (r *Repository[T]) guestMove(from, value T) error {
+	if !r.st.guest() {
+		return nil
+	}
+	for _, ref := range r.entity.spec.Parent {
+		if (r.isChild() || ref.Relation != "") && !strings.EqualFold(ref.ID(from), ref.ID(value)) {
+			return fmt.Errorf("%w: %s", ErrNotFound, r.entity.spec.Name)
+		}
+	}
+	return nil
 }
 
 // guestRead refuses, as not found, a read and a list of a guest that decided no permission: the entity has no resource

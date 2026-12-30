@@ -97,6 +97,7 @@ var declarationKeys = map[string]string{
 	"EntityAuthorization.public_reasons{key}":      "none",
 	"EntityAuthorization.references{key}":          "reference",
 	"EntityAuthorization.resource_type":            "none",
+	"EntityAuthorization.shares{key}":              "none", // a relation of the authorization schema
 	"EntityEvents.fields":                          "reference",
 	"EntityEvents.pii_reasons":                     "none",
 	"EntityEvents.pii_reasons{key}":                "reference",
@@ -127,6 +128,7 @@ var declarationKeys = map[string]string{
 	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.opener":                    "none",
 	"FileScan.provider":                            "none",
+	"FileScan.too_large":                           "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
 	"Idempotency.fingerprint":                      "none",
@@ -142,7 +144,6 @@ var declarationKeys = map[string]string{
 	"ListTerm.op":                                  "none",
 	"ListTerm.param":                               "none",
 	"ListTerm.value":                               "none",
-	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Money.currency":                               "none",
 	"Observation.counts":                           "none",
 	"Observation.emitted_by":                       "none", // commands, queries, workers and slot bindings
@@ -153,6 +154,7 @@ var declarationKeys = map[string]string{
 	"Observation.value":                            "none",
 	"ObservationField.name":                        "none",
 	"ObservationField.type":                        "reference",
+	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Query.fill":                                   "none",
 	"Query.method":                                 "none",
 	"Query.name":                                   "none",
@@ -187,6 +189,7 @@ var declarationKeys = map[string]string{
 	"SchemaChange.relation":                        "none",
 	"SchemaStep.change":                            "none",
 	"SchemaStep.phase":                             "none",
+	"SelfService.permission":                       "none",
 	"ServiceDeclaration.archetype":                 "none",
 	"ServiceDeclaration.base_path":                 "none",
 	"ServiceDeclaration.component_namespaces":      "none",
@@ -201,6 +204,7 @@ var declarationKeys = map[string]string{
 	"ServiceDeclaration.name":                      "none", // the name itself, which reading replaces with the ID
 	"ServiceDeclaration.overrides":                 "id",   // a setting of the type entity-ref or field-ref
 	"ServiceDeclaration.overrides{key}":            "none",
+	"Share.given_by":                               "none",
 	"SlotAuthorization.relationships_written":      "none",
 	"SlotDeclaration.audit_annotations":            "none",
 	"SlotDeclaration.chain":                        "none",
@@ -215,7 +219,10 @@ var declarationKeys = map[string]string{
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
+	"TenantGuests.permission":                      "none",
 	"TenantProvisioning.admin":                     "none",
+	"TenantProvisioning.opener":                    "none",
+	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",

@@ -20,6 +20,17 @@ type Authorization struct {
 	SystemSubjectType string `yaml:"system_subject_type,omitempty" json:",omitempty"`
 }
 
+// ShareGivenByNobody is the GivenBy of a share relation that nobody gives any more: the first of the two releases that
+// take a share relation away (ST-DECL-INV133).
+const ShareGivenByNobody = "none"
+
+// Share is one relation of a row that a person can give to another person (ST-DECL-EN32).
+type Share struct {
+	// GivenBy is the permission of the resource type that gives the relation, decided on the row, or
+	// ShareGivenByNobody.
+	GivenBy string `yaml:"given_by"`
+}
+
 // Relationship is one relationship tuple that the generated code writes for an entity on create and removes on
 // delete, through the outbox (ST-DECL-EN12): the relation under the entity's resource type, where the subject comes
 // from, and the subject's type in the schema.
@@ -63,6 +74,9 @@ type EntityAuthorization struct {
 	ExpectedCardinality string `yaml:"expected_cardinality,omitempty" json:",omitempty"`
 	// Relationships are the tuples the generated code writes for each row.
 	Relationships []Relationship `yaml:"relationships,omitempty" json:",omitempty"`
+	// Shares maps each relation of the resource type that a person can give to another person, also to one outside the
+	// tenant, to the permission of the row that gives it (ST-DECL-EN32).
+	Shares map[string]Share `yaml:"shares,omitempty" json:",omitempty"`
 	// References maps each field that refers to an entity with a resource type to the relation of the service's
 	// schema that the runtime writes from this row to the referenced row, and the permission that a create and a move
 	// decide on the referenced row (ST-DECL-EN02, ST-DECL-INV85).

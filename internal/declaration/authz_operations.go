@@ -345,7 +345,8 @@ const (
 
 // RuntimeRelations gives the relations that the runtime writes alone for the rows of the entity, each with what
 // declares it: the relation of each declared relationship, of the subject source field or caller, the relation
-// of each reference (ST-DECL-EN02, ST-DECL-EN12), and the relation tenant of the row to its tenant (ST-SUP-Q132). No command lists one of them in Relationships written
+// of each reference (ST-DECL-EN02, ST-DECL-EN12), each share (ST-DECL-EN32), and the relation tenant of the row to its
+// tenant (ST-SUP-Q132). No command lists one of them in Relationships written
 // (ST-DECL-INV41).
 func RuntimeRelations(e types.Entity) map[string]string {
 	relations := map[string]string{}
@@ -362,6 +363,11 @@ func RuntimeRelations(e types.Entity) map[string]string {
 	for _, field := range sortedKeys(e.References) {
 		if ref := e.References[field]; ref.Relation != "" && relations[ref.Relation] == "" {
 			relations[ref.Relation] = fmt.Sprintf("the relation of the reference %s of the entity %s", field, e.Name)
+		}
+	}
+	for _, relation := range sortedKeys(e.Shares) {
+		if relation != "" && relations[relation] == "" {
+			relations[relation] = fmt.Sprintf("the share %s of the entity %s, which an invitation gives", relation, e.Name)
 		}
 	}
 	return relations

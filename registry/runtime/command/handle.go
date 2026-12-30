@@ -1514,6 +1514,9 @@ func (r *Repository[T]) decideParents(ctx context.Context, verb string, parents 
 // references and their new rows.
 func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, value T) ([]moved, error) {
 	s, e := r.st, r.entity
+	if err := r.guestMove(from, value); err != nil {
+		return nil, err
+	}
 	if r.isChild() || len(e.spec.Parent) == 0 {
 		if err := r.decideParents(ctx, "update", parents, from, value); err != nil {
 			return nil, err
