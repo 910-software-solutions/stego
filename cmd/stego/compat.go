@@ -260,7 +260,7 @@ func formatBaseCheck(check compiler.BaseCheck) string {
 	return out.String()
 }
 
-// formatRenamed gives one line for each entity and field whose name is not its ID (ST-GEN-INV44): when two new names
+// formatRenamed gives one line for each thing whose name is not its ID (ST-GEN-INV44): when two new names
 // have each other's ID, no check can see it, and only the author who reads these lines can.
 func formatRenamed(check compiler.BaseCheck) string {
 	var out strings.Builder
