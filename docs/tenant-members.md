@@ -23,11 +23,12 @@ that it lacks:
 
 ```text
 definition service {
+	relation operator: user
 	relation opener: user | user:*
 	relation admin: user
 	permission open_tenant = opener
-	permission provision = admin
-	permission retire = admin
+	permission provision = operator
+	permission retire = operator
 	permission create_note = admin
 }
 ```
@@ -37,6 +38,10 @@ relation `admin`. So nobody adds or retires a tenant for others until you name a
 operator, see below.
 
 ## Declare it
+
+A service that binds authorization and states no `tenancy` has all of this: a
+signed-in person can open a tenant, and an operator can add one. State the
+provisioning to change a name or a number:
 
 ```yaml
 tenancy:

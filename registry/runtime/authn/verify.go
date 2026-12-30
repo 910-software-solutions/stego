@@ -375,7 +375,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	}
 	domain, company := t.company.read(claims)
 	return Identity{issuer: issuer, subject: subject, roles: roles,
-		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
+		attributes: p.attributes, username: p.username, email: p.email, emailVerified: p.emailVerified, givenName: p.givenName,
 		familyName: p.familyName, companyDomain: domain, company: company, companyMissing: company == "" && len(t.company.idOf) > 0, expires: expires, issued: issued, authTime: authTime, hasAuthTime: hasAuthTime}, nil
 }
 

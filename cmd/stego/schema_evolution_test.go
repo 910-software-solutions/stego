@@ -46,6 +46,11 @@ func evolutionEnv(e *evolution, extra ...string) []string {
 // The declaration of v1 of ST-GEN-TD04, by the edit of the declaration of the example: the field OrgSetting.rank.
 var evolutionV1 = [2]string{"      - { name: generation, type: int64 }\n", "      - { name: generation, type: int64 }\n      - { name: rank, type: int64 }\n"}
 
+// evolutionV1Badge is the edit of v1 of ST-GEN-TD04 for the retype whose backfill moves the 10,000 users: the required
+// field User.badge, an int64, whose value names one user.
+var evolutionV1Badge = [2]string{"      - { name: email, type: string, unique: true, max_length: 255 }\n",
+	"      - { name: email, type: string, unique: true, max_length: 255 }\n      - { name: badge, type: int64 }\n"}
+
 // The edits of v1 of ST-GEN-TD04 for the relate of a field: the optional field Organization.approver, which the
 // public create and the update of v1 can set and change, as a release before the relationship does (walkthrough 25,
 // P2-F); and the field Organization.quota, an int32 with min 0 and no max that the collection patches, which v2
@@ -58,38 +63,42 @@ var evolutionV1Approver = [][2]string{
 	{"    operations: [create, read, delete, list]\n", "    operations: [create, read, update, delete, list, patch]\n    patchable: [quota]\n"},
 }
 
-// The declaration of v2 of ST-GEN-TD04, by the edits of the declaration of v1: the add of User.nickname, the rename
-// of User.email to contact_email, the retype of OrgSetting.rank from int64 to string, the require of User.locale and
-// the widening of the patchable Organization.quota from int32 to int64, each at expand. The drop and the unique of ST-GEN-TD04 v2 wait for their builds (interim scope of the
-// harness, accepted by the orchestrator, 2026-11-13).
+// The declaration of v2 of ST-GEN-TD04, by the edits of the declaration of v1: the add of User.nickname, the retypes
+// of User.badge and of OrgSetting.rank from int64 to string, the require of User.locale and the widening of the
+// patchable Organization.quota from int32 to int64, each at expand. The drop and the unique of ST-GEN-TD04 v2 wait for
+// their builds (interim scope of the harness, accepted by the orchestrator, 2026-11-13).
 var evolutionV2 = [][2]string{
 	{"      - { name: email, type: string, unique: true, max_length: 255 }\n",
-		"      - { name: contact_email, type: string, unique: true, max_length: 255 }\n      - { name: nickname, type: string, optional: true, max_length: 50 }\n" +
+		"      - { name: email, type: string, unique: true, max_length: 255 }\n      - { name: nickname, type: string, optional: true, max_length: 50 }\n" +
 			"      - { name: locale, type: string, max_length: 10 }\n"},
+	evolutionBadgeRetype,
 	{"      - { name: rank, type: int64 }\n", "      - { name: rank, type: string, pattern: \"^-?[0-9]{1,18}$\" }\n"},
 	{"      - { name: quota, type: int32, min: 0, default: 0 }\n", "      - { name: quota, type: int64, min: 0, default: 0 }\n"},
 	// The example ends with its schema changes and schema history: the relax of Organization.description at expand
 	// (decision ST-DECL-Q50), so the steps of v2 come after it.
 	{"  - {id: organization-description-relax, kind: relax, entity: Organization, field: description, definition: searchable}\nschema_history:\n  - {change: organization-description-relax, phase: expand}\n", "  - {id: organization-description-relax, kind: relax, entity: Organization, field: description, definition: searchable}\n  - {id: user-nickname-add, kind: add, entity: User, field: nickname}\n" +
-		"  - {id: user-email-rename, kind: rename, entity: User, field: contact_email, from: email}\n" +
+		"  - {id: user-badge-retype, kind: retype, entity: User, field: badge, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}\n" +
 		"  - {id: orgsetting-rank-retype, kind: retype, entity: OrgSetting, field: rank, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}\n" +
 		"  - {id: user-locale-require, kind: require, entity: User, field: locale, fill_value: en}\n" +
 		"  - {id: organization-quota-retype, kind: retype, entity: Organization, field: quota, from: int32, definition: \"int32, min 0, default 0\", conversion: integer_to_int64, inverse_conversion: int64_to_integer}\n" +
-		"schema_history:\n  - {change: organization-description-relax, phase: expand}\n  - {change: user-nickname-add, phase: expand}\n  - {change: user-email-rename, phase: expand}\n" +
+		"schema_history:\n  - {change: organization-description-relax, phase: expand}\n  - {change: user-nickname-add, phase: expand}\n  - {change: user-badge-retype, phase: expand}\n" +
 		"  - {change: orgsetting-rank-retype, phase: expand}\n  - {change: user-locale-require, phase: expand}\n  - {change: organization-quota-retype, phase: expand}\n"},
 }
 
-// The declaration of v3 of ST-GEN-TD04, by the edit of the declaration of v2: the contract steps of the rename, the
-// retype, the require and the widening at the end of the schema history (ST-GEN-UC15).
+// evolutionBadgeRetype is the edit of the field of the retype user-badge-retype alone, with no schema change.
+var evolutionBadgeRetype = [2]string{"      - { name: badge, type: int64 }\n", "      - { name: badge, type: string, pattern: \"^-?[0-9]{1,18}$\" }\n"}
+
+// The declaration of v3 of ST-GEN-TD04, by the edit of the declaration of v2: the contract steps of the two retypes,
+// the require and the widening at the end of the schema history (ST-GEN-UC15).
 var evolutionV3 = [2]string{"  - {change: organization-quota-retype, phase: expand}\n",
-	"  - {change: organization-quota-retype, phase: expand}\n  - {change: user-email-rename, phase: contract}\n" +
+	"  - {change: organization-quota-retype, phase: expand}\n  - {change: user-badge-retype, phase: contract}\n" +
 		"  - {change: orgsetting-rank-retype, phase: contract}\n  - {change: user-locale-require, phase: contract}\n  - {change: organization-quota-retype, phase: contract}\n"}
 
 // The api_breaks of v2 and of v3 (ST-GEN-INV46): ST-GEN-TD04 proves the steps of the stored shape, and its releases
-// change fields that the one version of the API shows, so each release states the fields that it breaks. The rename has no
-// entry, because the API keeps the first name of a field. The widening reaches a client at its contract step, in v3.
+// change fields that the one version of the API shows, so each release states the fields that it breaks. The widening
+// reaches a client at its contract step, in v3.
 const (
-	evolutionV2Breaks = "api_breaks:\n  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
+	evolutionV2Breaks = "api_breaks:\n  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.badge, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
 	evolutionV3Breaks = "  - {field: Organization.quota, reason: the widening of ST-GEN-TD04}\n"
 )
 
@@ -115,14 +124,14 @@ func newEvolution(t *testing.T) *evolution {
 		t.Fatalf("copy the example: %v\n%s", err, output)
 	}
 	e.git(t, "init", "-q")
-	// v1 is the example with the required field OrgSetting.rank, an int64, which v2 retypes: the example has no other
-	// stored integer, and its generation is the counter that the server keeps.
+	// v1 is the example with the required fields OrgSetting.rank and User.badge, each an int64, which v2 retypes: the
+	// example has no other stored integer, and its generation is the counter that the server keeps.
 	example, err := os.ReadFile(filepath.Join(e.repo, "service.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	v1 := string(example)
-	for _, edit := range append([][2]string{evolutionV1}, evolutionV1Approver...) {
+	for _, edit := range append([][2]string{evolutionV1, evolutionV1Badge}, evolutionV1Approver...) {
 		if !strings.Contains(v1, edit[0]) {
 			t.Fatalf("the declaration of the example has no %q to edit for v1", edit[0])
 		}
@@ -238,15 +247,15 @@ func newEvolution(t *testing.T) *evolution {
 	e.sameSpiceDBSchema(t, "v1", "v2", "v3")
 	// A head that removes the finished change and its steps: the check against v3 refuses it, as only a new
 	// baseline may fold a finished change (ST-GEN-UC15-R03).
-	removed := strings.Replace(strings.Replace(strings.Replace(v3, "  - {id: user-email-rename, kind: rename, entity: User, field: contact_email, from: email}\n", "", 1),
-		"  - {change: user-email-rename, phase: expand}\n", "", 1), "  - {change: user-email-rename, phase: contract}\n", "", 1)
+	removed := strings.Replace(strings.Replace(strings.Replace(v3, "  - {id: user-badge-retype, kind: retype, entity: User, field: badge, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}\n", "", 1),
+		"  - {change: user-badge-retype, phase: expand}\n", "", 1), "  - {change: user-badge-retype, phase: contract}\n", "", 1)
 	if err := os.WriteFile(filepath.Join(e.repo, "service.yaml"), []byte(removed), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e.plans["removed compat"], e.plans["removed compat error"] = e.stego(t, stego, "compat", "--base", "v3")
 	e.git(t, "checkout", "-q", "--", "service.yaml")
-	// A head that renames email with no schema change: plan refuses it and writes nothing.
-	head := strings.Replace(string(declaration), evolutionV2[0][0], strings.Replace(evolutionV2[0][0], "email", "contact_email", 1), 1)
+	// A head that retypes badge with no schema change: plan refuses it and writes nothing.
+	head := strings.Replace(string(declaration), evolutionBadgeRetype[0], evolutionBadgeRetype[1], 1)
 	if err := os.WriteFile(filepath.Join(e.repo, "service.yaml"), []byte(head), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -513,36 +522,46 @@ func TestSchemaEvolution(t *testing.T) {
 		}
 		result(t, "ST-GEN-UC12-R03-T05")
 	})
-	t.Run("ST-GEN-UC12-R04-T01 After the rename the API still names the field email", func(t *testing.T) {
+	t.Run("ST-GEN-UC12-R04-T01 After the retype the API still names the field badge", func(t *testing.T) {
 		result(t, "ST-GEN-UC12-R04-T01")
-		// The User schema of v2 is the one of v1 with the added field nickname, and holds email and no
-		// contact_email.
+		// The User schema of v2 is the one of v1 with the added field nickname, and holds badge, now a string, and no
+		// badge_string, the column of the new type.
 		before, after := e.userSchema(t, "v1"), e.userSchema(t, "v2")
 		properties := func(schema map[string]any) map[string]any {
 			p, _ := schema["properties"].(map[string]any)
 			return p
 		}
 		got := properties(after)
-		if _, ok := got["contact_email"]; ok || got["email"] == nil || got["nickname"] == nil {
-			t.Fatalf("the User schema of v2 has the properties %v, want email and nickname and no contact_email", got)
+		if _, ok := got["badge_string"]; ok || got["badge"] == nil || got["nickname"] == nil {
+			t.Fatalf("the User schema of v2 has the properties %v, want badge and nickname and no badge_string", got)
 		}
-		trimmed := map[string]any{}
-		for k, v := range got {
-			if k != "nickname" && k != "locale" {
-				trimmed[k] = v
+		badgeType := func(schema map[string]any) any {
+			badge, _ := properties(schema)["badge"].(map[string]any)
+			return badge["type"]
+		}
+		if was, is := badgeType(before), badgeType(after); was != "integer" || is != "string" {
+			t.Fatalf("the property badge has the type %v in v1 and %v in v2, want integer and string", was, is)
+		}
+		unchanged := func(schema map[string]any) map[string]any {
+			trimmed := map[string]any{}
+			for k, v := range properties(schema) {
+				if k != "nickname" && k != "locale" && k != "badge" {
+					trimmed[k] = v
+				}
 			}
+			return trimmed
 		}
 		// The require adds the required field locale (decision on ST-GEN-Q22 (a)).
 		required, _ := after["required"].([]any)
 		required = slices.DeleteFunc(slices.Clone(required), func(v any) bool { return v == "locale" })
-		if !reflect.DeepEqual(trimmed, properties(before)) || !reflect.DeepEqual(required, before["required"]) || got["locale"] == nil {
-			t.Fatalf("the User schema of v2 is not the one of v1 with nickname and the required locale:\n v1 %v\n v2 %v", before, after)
+		if !reflect.DeepEqual(unchanged(after), unchanged(before)) || !reflect.DeepEqual(required, before["required"]) || got["locale"] == nil {
+			t.Fatalf("the User schema of v2 is not the one of v1 with nickname, the required locale and the new type of badge:\n v1 %v\n v2 %v", before, after)
 		}
 	})
-	t.Run("ST-GEN-UC12-FL-T The email rename starts while v1 and v2 both run on a table with rows", func(t *testing.T) {
+	t.Run("ST-GEN-UC12-FL-T The badge retype starts while v1 and v2 both run on a table with rows", func(t *testing.T) {
 		plan := e.plans["v2 plan"]
-		if e.plans["v2 plan error"] != "" || !strings.Contains(plan, "user-email-rename: rename User.contact_email at expand; migration internal/storage/migrations/step_0003_user-email-rename_expand.sql; trigger users_contact_email_sync; backfill in the migration job under the lease stego.backfill.user-email-rename") {
-			t.Fatalf("stego plan --base v1 of v2 (%s) does not list the rename with its kind, phase, migration, trigger and backfill:\n%s", e.plans["v2 plan error"], plan)
+		if e.plans["v2 plan error"] != "" || !strings.Contains(plan, "user-badge-retype: retype User.badge at expand; migration internal/storage/migrations/step_0003_user-badge-retype_expand.sql; trigger users_badge_sync; backfill in the migration job under the lease stego.backfill.user-badge-retype") {
+			t.Fatalf("stego plan --base v1 of v2 (%s) does not list the retype with its kind, phase, migration, trigger and backfill:\n%s", e.plans["v2 plan error"], plan)
 		}
 		for _, line := range []string{"orgsetting-rank-retype: retype OrgSetting.rank at expand; migration internal/storage/migrations/step_0004_orgsetting-rank-retype_expand.sql; trigger org_settings_rank_sync; backfill in the migration job under the lease stego.backfill.orgsetting-rank-retype",
 			"user-locale-require: require User.locale at expand; migration internal/storage/migrations/step_0005_user-locale-require_expand.sql; trigger none; backfill none"} {
@@ -550,8 +569,8 @@ func TestSchemaEvolution(t *testing.T) {
 				t.Fatalf("stego plan --base v1 of v2 does not list %q:\n%s", line, plan)
 			}
 		}
-		if refused := e.plans["undeclared plan"]; e.plans["undeclared plan error"] == "" || !strings.Contains(refused, "write id: email on the line of its new name") || e.plans["undeclared status"] != " M service.yaml\n" {
-			t.Fatalf("the plan of a head that renames email with no schema change exits with %q, leaves %q, and says:\n%s\nwant a refusal that gives the id line to write, and nothing written",
+		if refused := e.plans["undeclared plan"]; e.plans["undeclared plan error"] == "" || !strings.Contains(refused, "retype") || e.plans["undeclared status"] != " M service.yaml\n" {
+			t.Fatalf("the plan of a head that retypes badge with no schema change exits with %q, leaves %q, and says:\n%s\nwant a refusal that names a schema change of kind retype, and nothing written",
 				e.plans["undeclared plan error"], e.plans["undeclared status"], refused)
 		}
 		result(t, "ST-GEN-UC12-FL-T")
@@ -568,7 +587,7 @@ func TestSchemaEvolution(t *testing.T) {
 	t.Run("ST-GEN-UC13-R06-T01 Progress is counts with no row value, and a stall is a probe signal", func(t *testing.T) {
 		result(t, "ST-GEN-UC13-R06-T01")
 	})
-	t.Run("ST-GEN-UC13-FL-T The email rename backfills 10,000 rows under the lease while v1 and v2 write", func(t *testing.T) {
+	t.Run("ST-GEN-UC13-FL-T The badge retype backfills 10,000 rows under the lease while v1 and v2 write", func(t *testing.T) {
 		result(t, "ST-GEN-UC13-FL-T")
 	})
 	t.Run("ST-GEN-UC15-R01-T01 The contract migration refuses while rows are left and writes no ledger row", func(t *testing.T) {
@@ -589,12 +608,12 @@ func TestSchemaEvolution(t *testing.T) {
 		}
 		result(t, "ST-SUP-RP10-LC58-T04")
 	})
-	t.Run("ST-GEN-UC15-FL-T The email rename finishes while v2 and v3 both run, and v1 can no longer start", func(t *testing.T) {
+	t.Run("ST-GEN-UC15-FL-T The badge retype finishes while v2 and v3 both run, and v1 can no longer start", func(t *testing.T) {
 		plan := e.plans["v3 plan"]
-		if e.plans["v3 plan error"] != "" || !strings.Contains(plan, "user-email-rename: rename User.contact_email at contract; migration internal/storage/migrations/step_0007_user-email-rename_contract.sql; trigger none; backfill none") {
-			t.Fatalf("stego plan --base v2 of v3 (%s) does not list the contract migration of the rename:\n%s", e.plans["v3 plan error"], plan)
+		if e.plans["v3 plan error"] != "" || !strings.Contains(plan, "user-badge-retype: retype User.badge at contract; migration internal/storage/migrations/step_0007_user-badge-retype_contract.sql; trigger none; backfill none") {
+			t.Fatalf("stego plan --base v2 of v3 (%s) does not list the contract migration of the retype:\n%s", e.plans["v3 plan error"], plan)
 		}
-		if e.plans["removed compat error"] == "" || !strings.Contains(e.plans["removed compat"], "user-email-rename") {
+		if e.plans["removed compat error"] == "" || !strings.Contains(e.plans["removed compat"], "user-badge-retype") {
 			t.Fatalf("stego compat --base v3 of a head that removes the finished change exits with %q and says:\n%s\nwant exit 1 and the change named",
 				e.plans["removed compat error"], e.plans["removed compat"])
 		}

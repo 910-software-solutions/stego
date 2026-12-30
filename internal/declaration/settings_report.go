@@ -51,7 +51,7 @@ func tenancySettings(service *types.ServiceDeclaration) []Setting {
 	settings = append(settings, stated("tenancy.reason", tenancy.Reason)...)
 	if p := tenancy.Provisioning; p != nil && p.Omitted {
 		for _, part := range [][2]string{{"resource_type", p.ResourceType}, {"provision", p.Provision}, {"retire", p.Retire}, {"admin", p.Admin},
-			{"opener", p.Opener}, {"self_service.permission", p.SelfService.Permission}} {
+			{"operator", p.Operator}, {"opener", p.Opener}, {"self_service.permission", p.SelfService.Permission}} {
 			settings = append(settings, Setting{Path: "tenancy.provisioning." + part[0], Value: part[1], Default: true})
 		}
 	}

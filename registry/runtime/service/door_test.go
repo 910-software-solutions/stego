@@ -66,7 +66,7 @@ func (a *doorAccounts) Cached(identity authn.Identity) (authn.Identity, bool) {
 	return with, err == nil
 }
 
-// twoTenants is a database that answers the read of the tenants of a person: t1 and t2 for each person.
+// twoTenants is a database that answers the read of the tenants of a person: t1 and t2 for each person, and t2 only for eve.
 type twoTenants struct{ next int }
 
 func (twoTenants) Connect(context.Context) (driver.Conn, error) { return twoTenants{}, nil }
@@ -77,7 +77,10 @@ func (twoTenants) Close() error                                 { return nil }
 func (twoTenants) Begin() (driver.Tx, error)                    { return nil, errors.ErrUnsupported }
 func (twoTenants) Columns() []string                            { return []string{"tenant_id"} }
 
-func (twoTenants) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (twoTenants) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
+	if len(args) == 1 && args[0].Value == "user:"+accounttest.ID("https://issuer.example", "eve") {
+		return &twoTenants{next: 1}, nil
+	}
 	return &twoTenants{}, nil
 }
 
@@ -149,7 +152,7 @@ func (f *doorFixture) call(method, bearer string) (context.Context, error) {
 	return f.svc.Authenticate(ctx, "Bearer "+bearer)
 }
 
-func (f *doorFixture) send(method, path, bearer string) *httptest.ResponseRecorder {
+func (f *doorFixture) send(method, path string, bearer string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
 	r.Header.Set("Authorization", "Bearer "+bearer)
 	r.Header.Set(tenant.Header, f.selects[bearer])
@@ -352,6 +355,15 @@ func TestDoor(t *testing.T) {
 		if got := name(context.Background()); got != "" {
 			t.Errorf("a call with no identity has the tenant %q", got)
 		}
+		// The metadata of a call alone names no tenant: only the membership that the tenant check proved does.
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(tenant.MetadataKey, "t1"))
+		verified, err := f.svc.verifier.Authenticate(ctx, "Bearer "+f.token("ann", "t1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := name(verified); got != "" {
+			t.Errorf("a call that passed no tenant check has the tenant %q", got)
+		}
 		if (&Service{single: true}).CallTenant() != nil {
 			t.Error("a service of one tenant shares the places of the transport")
 		}
@@ -384,6 +396,32 @@ func TestDoor(t *testing.T) {
 		if err := call("/orders.v1.Orders/Get", f.token("ben", "t1")); status.Convert(err).Message() != TenantLimitedCode {
 			t.Errorf("a call over the limit of the tenant gave %v", err)
 		}
+	})
+
+	t.Run("ST-SUP-RP14-LC19-T14 A request that names the tenant of another person takes nothing from the budget of that tenant", func(t *testing.T) {
+		f := newDoorFixture(t, Limits{Mode: LimitEnforce, Caller: slow(20), Tenant: slow(2), Routes: []RouteLimit{
+			{Name: "collections.orders.create", Patterns: []string{"POST /api/v1/orders", "/orders.v1.Orders/Create"}, Tenant: slow(2)}}}, nil)
+		ann, eve := f.token("ann", "t1"), f.token("eve", "t1")
+		refused := strings.TrimSpace(strings.Repeat("tenant.not_provisioned ", 4))
+		f.want("the service budget over HTTP", f.codes(4, "GET", "/api/v1/orders", eve), refused)
+		f.want("the budget of the route over HTTP", f.codes(4, "POST", "/api/v1/orders", eve), refused)
+		for _, method := range []string{"/orders.v1.Orders/Get", "/orders.v1.Orders/Create"} {
+			for range 4 {
+				if _, err := f.call(method, eve); status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "tenant.not_provisioned" {
+					t.Errorf("%s gave %v, want PERMISSION_DENIED", method, err)
+				}
+			}
+		}
+		if n, own := f.svc.door.tenants.Keys(), f.svc.door.routeTenants.Keys(); n != 0 || own != 0 {
+			t.Errorf("the refused requests made %d and %d entries of a tenant, want none", n, own)
+		}
+		// Each of the two budgets of the tenant is still full for its member.
+		f.want("the service budget of the member", f.codes(1, "GET", "/api/v1/orders", ann), "200")
+		if _, err := f.call("/orders.v1.Orders/Get", ann); err != nil {
+			t.Errorf("the second request of the member gave %v", err)
+		}
+		f.want("the service budget after its burst", f.codes(1, "GET", "/api/v1/orders", ann), "tenant")
+		f.want("the budget of the route for the member", f.codes(3, "POST", "/api/v1/orders", ann), "200 200 tenant")
 	})
 }
 
@@ -599,6 +637,7 @@ func TestDoorAccessCode(t *testing.T) {
 		f.want("the first request", f.codes(1, "GET", "/api/v1/orders", ann), "200")
 		r := httptest.NewRequest("GET", "/api/v1/orders", nil)
 		r.Header.Set("Authorization", "Bearer "+ann)
+		r.Header.Set(tenant.Header, f.selects[ann])
 		r = r.WithContext(otel.WithErrorCode(r.Context()))
 		f.svc.RoutedMiddleware(f.router, f.router).ServeHTTP(httptest.NewRecorder(), r)
 		if code, _ := otel.ErrorCode(r.Context()); code != CallerLimitedCode {
