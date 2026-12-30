@@ -17,11 +17,11 @@ func schemaChangePath(i int) string { return fmt.Sprintf("schema_changes[%d]", i
 func schemaStepPath(i int) string   { return fmt.Sprintf("schema_history[%d]", i) }
 
 // schemaChangeKinds are the kinds of schema change, in the order the specification gives them.
-var schemaChangeKinds = []string{"add", "rename", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index"}
+var schemaChangeKinds = []string{"add", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index"}
 
 // backfillKinds are the kinds of schema change whose expand step starts a backfill, which runs only in controller
 // mode.
-var backfillKinds = map[string]bool{"rename": true, "retype": true, "require": true, "unique": true, "seal": true}
+var backfillKinds = map[string]bool{"retype": true, "require": true, "unique": true, "seal": true}
 
 // maxOpenSchemaChanges is the most schema changes that may be open at one time, because the backfill observations
 // carry the change as an enum (ST-SUP-RP12-LC23).
@@ -40,8 +40,8 @@ const (
 // for add and drop, which may change a whole entity. A relax names its field and gives the field before the change
 // as its Definition (decision on finding F12, owner, 2026-11-13).
 var schemaValues = map[string]map[string]schemaValue{
-	"field":              {"add": valueOptional, "rename": valueRequired, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired},
-	"from":               {"rename": valueRequired, "retype": valueRequired, "seal": valueOptional},
+	"field":              {"add": valueOptional, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired},
+	"from":               {"retype": valueRequired, "seal": valueOptional},
 	"conversion":         {"retype": valueRequired},
 	"inverse_conversion": {"retype": valueRequired},
 	"fill_value":         {"require": valueRequired, "retype": valueOptional, "drop": valueOptional},
@@ -84,7 +84,7 @@ func validateSchemaChangeKind(changes []types.SchemaChange) []ValidationError {
 		}
 		seen[change.ID] = true
 		if !contains(schemaChangeKinds, change.Kind) {
-			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, rename, retype, require, drop, unique, relax, within, seal, relate or index", change.ID, change.Kind)})
+			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, retype, require, drop, unique, relax, within, seal, relate or index%s", change.ID, change.Kind, newNameHint(change))})
 			continue
 		}
 		for _, value := range []string{"field", "from", "conversion", "inverse_conversion", "fill_value", "definition", "relation"} {
@@ -106,6 +106,20 @@ func validateSchemaChangeKind(changes []types.SchemaChange) []ValidationError {
 		}
 	}
 	return faults
+}
+
+// newNameHint tells the author of a change of kind rename, which is no kind, how a field gets a new name: its present
+// name becomes its permanent ID, and nothing that is stored changes (ST-DECL-INV125). It gives empty text for each
+// other kind.
+func newNameHint(change types.SchemaChange) string {
+	if change.Kind != "rename" {
+		return ""
+	}
+	present := change.From
+	if present == "" {
+		present = "<its present name>"
+	}
+	return fmt.Sprintf(". A new name needs no schema change: remove this change and its steps, and write the new name and id: %s on the line of the field; a field that has an id keeps that id", present)
 }
 
 func schemaValueText(change types.SchemaChange, value string) string {
@@ -222,7 +236,7 @@ func (s stepShape) of(entity string, field types.Field) string {
 // change undone, the last first, as gen.Context.AtSchemaStep undoes them (decision on ST-DECL-Q17 (a), orchestrator
 // under the owner's delegation, 2026-11-14). So each change is checked against the shape of its field at its own
 // step, and a chain such as a retype from A to B and then a retype from B to C is checked step by step. An add or a
-// require is undone by removing its field, or its entity; a rename by giving the field the name From; a retype by
+// require is undone by removing its field, or its entity; a retype by
 // giving the field its type and constraints before the change (gen.RetypeField); a relax by giving the field what it
 // was before the change (types.SchemaChange.RelaxedFrom); and a drop of a field by giving the entity the field of
 // its Definition. A unique changes no field. A change with no step is checked against the declared shape, and is
@@ -265,10 +279,10 @@ func shapeAtStep(service *types.ServiceDeclaration, change types.SchemaChange) s
 			shape.reason = fmt.Sprintf("the later %s %q at %s cannot be undone: %s", other.Kind, other.ID, schemaStepPath(first[other.ID]), message)
 			return shape
 		}
-		// A rename, a retype and a relax need their field: one with no field cannot be undone, and its own check
+		// A retype and a relax need their field: one with no field cannot be undone, and its own check
 		// (ST-DECL-INV57) refuses it (security review of PR #372, M1). The index of a field is never read when the
 		// shape has no such field.
-		if other.Field == "" && (other.Kind == "rename" || other.Kind == "retype" || other.Kind == "relax") {
+		if other.Field == "" && (other.Kind == "retype" || other.Kind == "relax") {
 			return cannot("it names no field")
 		}
 		if found < 0 && other.Field != "" && other.Kind != "drop" {
@@ -281,11 +295,6 @@ func shapeAtStep(service *types.ServiceDeclaration, change types.SchemaChange) s
 				continue
 			}
 			shape.entity.Fields = slices.Delete(fields, found, found+1)
-		case "rename":
-			if _, taken := findField(shape.entity, other.From); taken {
-				return cannot(fmt.Sprintf("the entity %s after that step still has the field %s, the name before the rename", other.Entity, other.From))
-			}
-			fields[found].Name = other.From
 		case "retype":
 			before := gen.RetypeField(other)
 			before.Name, before.Optional, before.Sensitivity = fields[found].Name, fields[found].Optional, fields[found].Sensitivity
@@ -353,11 +362,10 @@ var fixedColumns = map[string]bool{"id": true, "created_time": true, "updated_ti
 
 // validateSchemaChangeEntity checks that the entity and the field of each schema change agree with the declaration
 // (ST-DECL-INV58), as the change's own step leaves the entity (shapeAtStep, decision on ST-DECL-Q17 (a)): for add,
-// rename, retype and require the entity declares the field, for rename it does not declare From, for retype From is
-// not the type of the field, for drop it does not declare the field, a drop with no field names an entity that the
-// declaration does not declare, and for unique the field names a declared invariant of kind unique on the entity.
-// A change whose shape is not known, because a later change cannot be undone, is not checked here: the check of the
-// later change refuses it.
+// retype and require the entity declares the field, for retype From is not the type of the field, for drop it does not
+// declare the field, a drop with no field names an entity that the declaration does not declare, and for unique the
+// field names a declared invariant of kind unique on the entity. A change whose shape is not known, because a later
+// change cannot be undone, is not checked here: the check of the later change refuses it.
 func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	for i, change := range service.SchemaChanges {
@@ -379,10 +387,8 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 		if change.Kind != "unique" && change.Kind != "within" && change.Kind != "relate" {
 			// A column that STEGO adds to each table itself is no declared field, and no schema change may name it
 			// (security review of PR #423, L1).
-			for _, name := range []string{change.Field, change.From} {
-				if name != "" && (fixedColumns[name] || (service.Tenancy != nil && name == service.Tenancy.Key)) {
-					fault(".field", fmt.Sprintf("the name %s is a column that STEGO adds to each table itself (the key, the tenant column, the times, the version or the authorization token); a schema change names only a declared field", name))
-				}
+			if name := change.Field; name != "" && (fixedColumns[name] || (service.Tenancy != nil && name == service.Tenancy.Key)) {
+				fault(".field", fmt.Sprintf("the name %s is a column that STEGO adds to each table itself (the key, the tenant column, the times, the version or the authorization token); a schema change names only a declared field", name))
 			}
 		}
 		entity, declared := shape.entity, shape.declared
@@ -412,15 +418,12 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 			if change.Field != "" && !hasField {
 				fault(".field", "the entity does not declare the field that the change adds")
 			}
-		case "rename", "retype", "require", "relax":
+		case "retype", "require", "relax":
 			if !hasField {
-				fault(".field", fmt.Sprintf("the entity does not declare the field, which a %s names by its name after the change", change.Kind))
+				fault(".field", fmt.Sprintf("the entity does not declare the field, which a %s names by its id", change.Kind))
 			}
 			if field, _ := findField(entity, change.Field); change.Kind == "retype" && hasField && change.From == string(field.Type) {
 				fault(".from", fmt.Sprintf("the retype is from %s, the type that the field has now; a retype changes the type, so name the type before the change", change.From))
-			}
-			if _, hasFrom := findField(entity, change.From); change.Kind == "rename" && change.From != "" && hasFrom {
-				fault(".from", fmt.Sprintf("the entity still declares %q, the name before the rename; remove it", change.From))
 			}
 		case "drop":
 			if hasField {
@@ -623,26 +626,23 @@ func openOnField(service *types.ServiceDeclaration) []types.SchemaChange {
 	return open
 }
 
-// validateSchemaChangeOpen checks that at most one open schema change names a given field of an entity, as Field or
-// as From, and that no relax has its step after the expand step of an open change that names its field: the two
-// columns of that change hold the field until its contract step (ST-DECL-INV60). An add is not open here
-// (openOnField).
+// validateSchemaChangeOpen checks that at most one open schema change names a given field of an entity, and that no
+// relax has its step after the expand step of an open change that names its field: the two columns of that change hold
+// the field until its contract step (ST-DECL-INV60). An add is not open here (openOnField).
 func validateSchemaChangeOpen(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	faults = append(faults, relaxOpenFaults(service)...)
 	owner := map[[2]string]string{}
 	for _, change := range openOnField(service) {
-		for _, field := range []string{change.Field, change.From} {
-			if field == "" || (change.Kind == "retype" && field == change.From) {
-				continue
-			}
-			key := [2]string{change.Entity, field}
-			if first, taken := owner[key]; taken && first != change.ID {
-				faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-open", Path: "schema_changes", Found: field, Message: fmt.Sprintf("the schema changes %q and %q are both open on the field %s.%s; finish %q with its contract step before %q moves the same column", first, change.ID, change.Entity, field, first, change.ID)})
-				continue
-			}
-			owner[key] = change.ID
+		if change.Field == "" {
+			continue
 		}
+		key := [2]string{change.Entity, change.Field}
+		if first, taken := owner[key]; taken && first != change.ID {
+			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-open", Path: "schema_changes", Found: change.Field, Message: fmt.Sprintf("the schema changes %q and %q are both open on the field %s.%s; finish %q with its contract step before %q moves the same column", first, change.ID, change.Entity, change.Field, first, change.ID)})
+			continue
+		}
+		owner[key] = change.ID
 	}
 	return faults
 }
@@ -848,9 +848,9 @@ func validateSchemaChangeValues(service *types.ServiceDeclaration) []ValidationE
 }
 
 // relaxOpenFaults refuses a relax or an add whose step comes after the expand step of an open schema change that
-// names the same field, as Field or, for a rename, as From (ST-DECL-INV60): the two columns of that change hold the field until its
-// contract step. An add is never open itself (openOnField), but an add of the field that an open rename renames
-// from, or that an open retype retypes, meets the old column, which still exists (security review of PR #372, L1).
+// names the same field (ST-DECL-INV60): the two columns of that change hold the field until its contract step. An add is
+// never open itself (openOnField), but an add of the field that an open retype retypes meets the old column, which
+// still exists (security review of PR #372, L1).
 func relaxOpenFaults(service *types.ServiceDeclaration) []ValidationError {
 	first := firstSteps(service.SchemaHistory)
 	open := openOnField(service)
@@ -861,7 +861,7 @@ func relaxOpenFaults(service *types.ServiceDeclaration) []ValidationError {
 			continue
 		}
 		for _, other := range open {
-			if other.Entity != change.Entity || (other.Field != change.Field && (other.Kind == "retype" || other.From != change.Field)) || first[other.ID] > at {
+			if other.Entity != change.Entity || other.Field != change.Field || first[other.ID] > at {
 				continue
 			}
 			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-open", Path: "schema_changes", Found: change.Field, Message: fmt.Sprintf("the %s %q of %s.%s comes after the expand step of %q, which is open on the same field; finish %q with its contract step first", change.Kind, change.ID, change.Entity, change.Field, other.ID, other.ID)})
@@ -902,11 +902,11 @@ func schemaChangeSettings(service *types.ServiceDeclaration) []Setting {
 var sealSensitivities = []string{"", "public", "pii", "secret"}
 
 // validateSealChanges enforces the rest of ST-DECL-INV102 (decision ST-DECL-Q44): From of a seal is public, pii,
-// secret or empty; a field has at most one seal change; and no other schema change names a sealed field, as Field or
-// as From, but an add or a relax whose step comes before the seal's, because the field before the seal is the field of
-// the head with the sensitivity From, in its clear column, and another change of the field has no one column before
-// the seal. The kind and the field are checked with the other
-// changes (validateSchemaChangeKind, validateSchemaChangeEntity). Each fault names the change.
+// secret or empty; a field has at most one seal change; and no other schema change names a sealed field, but an add or
+// a relax whose step comes before the seal's, because the field before the seal is the field of the head with the
+// sensitivity From, in its clear column, and another change of the field has no one column before the seal. The kind
+// and the field are checked with the other changes (validateSchemaChangeKind, validateSchemaChangeEntity). Each fault
+// names the change.
 func validateSealChanges(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	sealed := map[[2]string]string{}
@@ -935,19 +935,17 @@ func validateSealChanges(service *types.ServiceDeclaration) []ValidationError {
 		if change.Kind == "seal" {
 			continue
 		}
-		for _, name := range []string{change.Field, change.From} {
-			id, ok := sealed[[2]string{change.Entity, name}]
-			if !ok || name == "" {
-				continue
-			}
-			at, stepped := first[change.ID]
-			sealAt, sealStepped := first[id]
-			if (change.Kind == "add" || change.Kind == "relax") && stepped && sealStepped && at < sealAt {
-				continue
-			}
-			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-seal", Path: schemaChangePath(i), Found: change.ID,
-				Message: fmt.Sprintf("schema change %q of kind %s names %s.%s, which the seal %q moves; only an add or a relax before the seal may name a sealed field (ST-DECL-INV102)", change.ID, change.Kind, change.Entity, name, id)})
+		id, ok := sealed[[2]string{change.Entity, change.Field}]
+		if !ok || change.Field == "" {
+			continue
 		}
+		at, stepped := first[change.ID]
+		sealAt, sealStepped := first[id]
+		if (change.Kind == "add" || change.Kind == "relax") && stepped && sealStepped && at < sealAt {
+			continue
+		}
+		faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-seal", Path: schemaChangePath(i), Found: change.ID,
+			Message: fmt.Sprintf("schema change %q of kind %s names %s.%s, which the seal %q moves; only an add or a relax before the seal may name a sealed field (ST-DECL-INV102)", change.ID, change.Kind, change.Entity, change.Field, id)})
 	}
 	return faults
 }

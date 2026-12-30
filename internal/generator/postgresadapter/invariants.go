@@ -515,7 +515,7 @@ func uniqueInvariantOf(ctx gen.Context, change types.SchemaChange) (invariantMod
 
 // uniqueExpandSQL gives the migration of the expand step of a unique change of a declared invariant
 // (ST-SUP-RC01-OC35): it changes no table and enforces nothing, so no write of either release is refused before the
-// contract step; it makes the table of the backfill checkpoints with its two functions, as the expand step of a rename
+// contract step; it makes the table of the backfill checkpoints with its two functions, as the expand step of a retype
 // does, and the checkpoint row of the change, into which the backfill of the migration job writes the count of the
 // duplicate groups of the key of the invariant. Its index migration builds the lookup index of the duplicate count,
 // CONCURRENTLY (duplicateIndex), so each batch of the count finds the rows of a key through it.
@@ -641,7 +641,7 @@ const duplicatesFile = "backfill_duplicates.go"
 
 // generateDuplicateCounts gives backfill_duplicates.go, the variable BackfillDuplicates with the batch of the backfill
 // of each unique change of a declared invariant whose last step is expand (ST-SUP-RC01-OC35), which the migration
-// job of the runtime wiring runs with the backfills of the renames; and false when the schema history has none.
+// job of the runtime wiring runs with the backfills of the retypes; and false when the schema history has none.
 func generateDuplicateCounts(ctx gen.Context) (gen.File, bool, error) {
 	contracted := map[string]bool{}
 	for _, step := range ctx.SchemaHistory {
@@ -700,7 +700,7 @@ import (
 // group counts once, at its first row. It writes no row and changes no table, so it refuses no write. The key of the
 // batches is (TenantColumn, id) for an owned table, and id for a shared one. The batch runs as the owner role, which
 // row-level security binds to the tenant of the transaction, so a batch of an owned table reads the rows of one
-// tenant of the tenant list, as the copy of a rename does (lease.Copy). The checkpoint row of the change sums the
+// tenant of the tenant list, as the copy of a retype does (lease.Copy). The checkpoint row of the change sums the
 // counts, and the probe reports them as schema.backfill.duplicate_groups: counts only, never a row value.
 type DuplicateCount struct {
 	Change, Table, TenantColumn string

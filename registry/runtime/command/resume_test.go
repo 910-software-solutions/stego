@@ -52,7 +52,7 @@ func (u *resumes) routes(t *testing.T) {
 }
 
 // call sends one request with the headers, given as name and value in turn, and a body of the stated length.
-func (u *resumes) call(method, path string, body []byte, headers ...string) answer {
+func (u *resumes) call(method, path string, body []byte, headers ...string) fileAnswer {
 	u.t.Helper()
 	r, err := http.NewRequest(method, u.server.URL+path, bytes.NewReader(body))
 	if err != nil {
@@ -65,10 +65,10 @@ func (u *resumes) call(method, path string, body []byte, headers ...string) answ
 	response, err := http.DefaultClient.Do(r)
 	if err != nil {
 		u.t.Error(err)
-		return answer{}
+		return fileAnswer{}
 	}
 	defer response.Body.Close()
-	a := answer{status: response.StatusCode, header: response.Header}
+	a := fileAnswer{status: response.StatusCode, header: response.Header}
 	if data, err := io.ReadAll(response.Body); err != nil {
 		u.t.Error(err)
 	} else if len(data) > 0 {
@@ -90,7 +90,7 @@ func (u *resumes) begin(id string, size int, first []byte) string {
 	return "/pictures/" + id + "/" + a.header.Get("Location")
 }
 
-func (u *resumes) patch(address string, offset int, data []byte, complete bool, more ...string) answer {
+func (u *resumes) patch(address string, offset int, data []byte, complete bool, more ...string) fileAnswer {
 	u.t.Helper()
 	return u.call(http.MethodPatch, address, data, append([]string{"Content-Type", PartialUploadType, UploadOffsetHeader, strconv.Itoa(offset),
 		UploadCompleteHeader, map[bool]string{true: "?1", false: "?0"}[complete]}, more...)...)
@@ -255,14 +255,14 @@ func TestResumableUpload(t *testing.T) {
 		address := u.begin("p1", 1000, large[:100])
 		id := address[strings.LastIndex(address, "/")+1:]
 		for _, other := range []string{"/pictures/p2/extra/uploads/" + id, "/pictures/p1/content/uploads/" + id, "/pictures/p1/extra/uploads/x", "/pictures/p1/extra/uploads/" + NewID()} {
-			for _, a := range []answer{u.call(http.MethodHead, other, nil), u.patch(other, 100, large[100:200], false), u.call(http.MethodDelete, other, nil)} {
+			for _, a := range []fileAnswer{u.call(http.MethodHead, other, nil), u.patch(other, 100, large[100:200], false), u.call(http.MethodDelete, other, nil)} {
 				if a.status != http.StatusNotFound {
 					t.Errorf("%s gave %d", other, a.status)
 				}
 			}
 		}
 		u.decision.setAllow(func(_, action, _ string) bool { return action != "upload" })
-		for name, a := range map[string]answer{"HEAD": u.call(http.MethodHead, address, nil), "PATCH": u.patch(address, 100, large[100:1000], true),
+		for name, a := range map[string]fileAnswer{"HEAD": u.call(http.MethodHead, address, nil), "PATCH": u.patch(address, 100, large[100:1000], true),
 			"DELETE": u.call(http.MethodDelete, address, nil), "PUT": u.call(http.MethodPut, "/pictures/p2/extra", nil, "Content-Type", "image/png", UploadCompleteHeader, "?0", UploadLengthHeader, "9")} {
 			if a.status != http.StatusNotFound {
 				t.Errorf("%s with no permission gave %d", name, a.status)
@@ -290,8 +290,8 @@ func TestResumableUpload(t *testing.T) {
 			}
 			defer release()
 		}
-		requests := func() map[string]answer {
-			return map[string]answer{"the next bytes": u.patch(address, 100, large[100:200], false),
+		requests := func() map[string]fileAnswer {
+			return map[string]fileAnswer{"the next bytes": u.patch(address, 100, large[100:200], false),
 				"a start": u.call(http.MethodPut, "/pictures/p2/extra", large[:100], "Content-Type", "image/png", UploadCompleteHeader, "?0", UploadLengthHeader, "1000")}
 		}
 		for name, a := range requests() {

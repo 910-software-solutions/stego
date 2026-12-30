@@ -50,7 +50,7 @@ func liveThings(service *types.ServiceDeclaration, entity string) []identified {
 }
 
 // usedUp tells what took each ID of the scope that no new thing may have: a dropped entity or field, whose rows and
-// backups still hold its values, the name of a field before a rename, and a column that a retype or a seal of another
+// backups still hold its values, and a column that a retype or a seal of another
 // field has or had.
 func (d identities) usedUp(entity string) map[string]string {
 	used := map[string]string{}
@@ -74,8 +74,6 @@ func (d identities) usedUp(entity string) map[string]string {
 			case change.Entity != entity:
 			case change.Kind == "drop":
 				take(change.Field, "the drop "+change.ID+" removes the field "+change.Field)
-			case change.Kind == "rename":
-				take(change.From, "the rename "+change.ID+" gave the field "+change.From+" the name "+change.Field)
 			case change.Kind == "retype":
 				by := "the retype " + change.ID + " gives the field " + change.Field + " that column"
 				take(gen.RetypeColumn(change.Field, types.FieldType(change.From)), by)

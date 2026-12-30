@@ -345,6 +345,16 @@ func TestIdentityProfile(t *testing.T) {
 		if attributes := id.Attributes(); len(attributes) != 1 || attributes["department"] != "sales" {
 			t.Errorf("the attributes are %v, want only department", attributes)
 		}
+		// The email is the person's own only when the provider says so.
+		for value, want := range map[any]bool{true: true, "true": true, false: false, "false": false, 1: false, "TRUE": false, nil: false} {
+			claims["email_verified"] = value
+			if id := expectAccepted(t, v, authntest.Mint(t, header, claims, key)); id.EmailVerified() != want {
+				t.Errorf("with email_verified %v the email is verified %t", value, id.EmailVerified())
+			}
+		}
+		if id.EmailVerified() {
+			t.Error("the email is verified with no claim email_verified")
+		}
 		none := expectAccepted(t, v, authntest.Mint(t, header, goodClaims(), key))
 		if none.Username() != "" || none.Email() != "" || none.GivenName() != "" || none.FamilyName() != "" || none.Attributes() != nil {
 			t.Errorf("a token with no profile claims gave %+v", none)

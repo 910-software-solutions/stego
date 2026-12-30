@@ -33,9 +33,10 @@ func todoFields(fields []string, modes string, changes []string, steps ...string
 }
 
 var (
-	// renamed are the fields of Todo after the rename of title to summary.
-	renamed = []string{"{name: summary, type: string, min_length: 1, max_length: 255}", "{name: done, type: bool, default: false}"}
-	rename  = "{id: todo-title-rename, kind: rename, entity: Todo, field: summary, from: title}"
+	// summarized are the fields of Todo with summary in the place of title, and retyped is the retype of summary from
+	// int64 to the string that they declare.
+	summarized = []string{"{name: summary, type: string, min_length: 1, max_length: 255}", "{name: done, type: bool, default: false}"}
+	retyped    = "{id: todo-summary-retype, kind: retype, entity: Todo, field: summary, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}"
 )
 
 // changeOf gives the ID of the schema change written as change, in quotes, as a fault names it (ST-DECL-INV62).
@@ -60,34 +61,45 @@ func schemaFaults(t *testing.T, service string, rules ...string) []ValidationErr
 }
 
 func TestSchemaChangeKind(t *testing.T) {
-	t.Run("ST-DECL-INV57-T A rename with its expand step is accepted", func(t *testing.T) {
-		wantNoFault(t, schemaFaults(t, todoFields(renamed, "", []string{rename}, "todo-title-rename expand")))
+	t.Run("ST-DECL-INV57-T A retype with its expand step is accepted", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, todoFields(summarized, "", []string{retyped}, "todo-summary-retype expand")))
 	})
-	priority := append(append([]string(nil), renamed...), "{name: priority, type: int64}", "{name: owner, type: string}")
+	priority := append(append([]string(nil), summarized...), "{name: priority, type: int64}", "{name: owner, type: string}")
 	for _, c := range []struct{ name, change, names string }{
-		{"the kind move", "{id: todo-title-rename, kind: move, entity: Todo, field: summary, from: title}", `"move"`},
-		{"the ID TodoRename", "{id: TodoRename, kind: rename, entity: Todo, field: summary, from: title}", `"TodoRename"`},
-		{"a rename with no From", "{id: todo-title-rename, kind: rename, entity: Todo, field: summary}", "no from"},
-		{"a rename with a Fill value", "{id: todo-title-rename, kind: rename, entity: Todo, field: summary, from: title, fill_value: x}", "fill_value"},
-		{"a retype with no Inverse conversion", "{id: todo-title-rename, kind: retype, entity: Todo, field: priority, from: string, conversion: text_to_integer}", "no inverse_conversion"},
-		{"a require with no Fill value", "{id: todo-title-rename, kind: require, entity: Todo, field: owner}", "no fill_value"},
-		{"a drop with no Definition", "{id: todo-title-rename, kind: drop, entity: Todo, field: legacy}", "no definition"},
+		{"the kind move", "{id: todo-summary-retype, kind: move, entity: Todo, field: summary, from: title}", `"move"`},
+		{"the ID TodoRetype", "{id: TodoRetype, kind: retype, entity: Todo, field: summary, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}", `"TodoRetype"`},
+		{"a retype with no From", "{id: todo-summary-retype, kind: retype, entity: Todo, field: summary, conversion: int64_to_text, inverse_conversion: text_to_int64}", "no from"},
+		{"an add with a Fill value", "{id: todo-summary-retype, kind: add, entity: Todo, field: summary, fill_value: x}", "fill_value"},
+		{"a retype with no Inverse conversion", "{id: todo-summary-retype, kind: retype, entity: Todo, field: priority, from: string, conversion: text_to_integer}", "no inverse_conversion"},
+		{"a require with no Fill value", "{id: todo-summary-retype, kind: require, entity: Todo, field: owner}", "no fill_value"},
+		{"a drop with no Definition", "{id: todo-summary-retype, kind: drop, entity: Todo, field: legacy}", "no definition"},
 	} {
 		t.Run("ST-DECL-INV57-T A schema change with "+c.name+" is refused", func(t *testing.T) {
 			faults := schemaFaults(t, todoFields(priority, "", []string{c.change}, strings.SplitN(c.change, ",", 2)[0][5:]+" expand"), "schema-change-kind")
 			wantFault(t, faults, c.names)
 		})
 	}
-	t.Run("ST-DECL-INV57-T A second change with the ID todo-title-rename is refused", func(t *testing.T) {
-		service := todoFields(renamed, "", []string{rename, "{id: todo-title-rename, kind: add, entity: Todo, field: done}"}, "todo-title-rename expand")
-		wantFault(t, schemaFaults(t, service, "schema-change-kind"), `"todo-title-rename"`)
+	t.Run("ST-DECL-INV57-T A rename in schema_changes is refused, and the fault tells to write the new name with the present name as id", func(t *testing.T) {
+		service := todoFields(summarized, "", []string{"{id: todo-title-rename, kind: rename, entity: Todo, field: summary, from: title}"}, "todo-title-rename expand")
+		faults := schemaFaults(t, service)
+		wantFault(t, faults, `"todo-title-rename"`, `the kind "rename"`, "A new name needs no schema change", "write the new name and id: title on the line of the field")
+		if faults[0].Rule != "schema-change-kind" || slices.Contains(faults[0].Allowed, "rename") {
+			t.Errorf("the fault has the rule %s and allows the kinds %v", faults[0].Rule, faults[0].Allowed)
+		}
+		// With no from the fault has no present name to give, and says what to write there.
+		wantFault(t, schemaFaults(t, strings.Replace(service, ", from: title", "", 1)), "id: <its present name>")
+		// The way that the fault tells is accepted, with no schema change.
+		wantNoFault(t, schemaFaults(t, todoFields([]string{strings.Replace(summarized[0], "name: summary,", "name: summary, id: title,", 1), summarized[1]}, "", nil)))
+	})
+	t.Run("ST-DECL-INV57-T A second change with the ID todo-summary-retype is refused", func(t *testing.T) {
+		service := todoFields(summarized, "", []string{retyped, "{id: todo-summary-retype, kind: add, entity: Todo, field: done}"}, "todo-summary-retype expand")
+		wantFault(t, schemaFaults(t, service, "schema-change-kind"), `"todo-summary-retype"`)
 	})
 }
 
 func TestSchemaChangeEntity(t *testing.T) {
-	titled := []string{"{name: summary, type: string}", "{name: title, type: string}", "{name: done, type: bool, default: false}"}
-	t.Run("ST-DECL-INV58-T A rename that agrees with Todo is accepted", func(t *testing.T) {
-		wantNoFault(t, schemaFaults(t, todoFields(renamed, "", []string{rename}, "todo-title-rename expand")))
+	t.Run("ST-DECL-INV58-T A retype that agrees with Todo is accepted", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, todoFields(summarized, "", []string{retyped}, "todo-summary-retype expand")))
 	})
 	for _, c := range []struct {
 		name   string
@@ -95,22 +107,21 @@ func TestSchemaChangeEntity(t *testing.T) {
 		change string
 		field  string
 	}{
-		{"the rename while Todo still declares title", titled, rename, "summary"},
-		{"a rename to a field that Todo does not declare", renamed, "{id: todo-title-rename, kind: rename, entity: Todo, field: headline, from: title}", "headline"},
-		{"a drop of done while Todo still declares done", renamed, "{id: todo-title-rename, kind: drop, entity: Todo, field: done, definition: bool}", "done"},
-		{"a drop with no field of Todo", renamed, "{id: todo-title-rename, kind: drop, entity: Todo, definition: \"summary: string\"}", ""},
-		{"a unique that names no declared invariant", renamed, "{id: todo-title-rename, kind: unique, entity: Todo, field: unique_summary}", "unique_summary"},
-		{"a unique that names a declared invariant of kind no_overlap", renamed, "{id: todo-title-rename, kind: unique, entity: Todo, field: summary_window}", "summary_window"},
-		{"a retype from the type that the field has now", renamed, "{id: todo-title-rename, kind: retype, entity: Todo, field: summary, from: string, conversion: text_to_text, inverse_conversion: text_to_text}", "summary"},
+		{"a retype of a field that Todo does not declare", summarized, "{id: todo-summary-retype, kind: retype, entity: Todo, field: headline, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}", "headline"},
+		{"a drop of done while Todo still declares done", summarized, "{id: todo-summary-retype, kind: drop, entity: Todo, field: done, definition: bool}", "done"},
+		{"a drop with no field of Todo", summarized, "{id: todo-summary-retype, kind: drop, entity: Todo, definition: \"summary: string\"}", ""},
+		{"a unique that names no declared invariant", summarized, "{id: todo-summary-retype, kind: unique, entity: Todo, field: unique_summary}", "unique_summary"},
+		{"a unique that names a declared invariant of kind no_overlap", summarized, "{id: todo-summary-retype, kind: unique, entity: Todo, field: summary_window}", "summary_window"},
+		{"a retype from the type that the field has now", summarized, "{id: todo-summary-retype, kind: retype, entity: Todo, field: summary, from: string, conversion: text_to_text, inverse_conversion: text_to_text}", "summary"},
 	} {
 		t.Run("ST-DECL-INV58-T "+c.name+" is refused", func(t *testing.T) {
-			service := todoFields(c.fields, "", []string{c.change}, "todo-title-rename expand") + "invariants:\n  - {name: summary_window, kind: no_overlap, on: Todo, range: 'starts_at, ends_at', by: [summary]}\n"
+			service := todoFields(c.fields, "", []string{c.change}, "todo-summary-retype expand") + "invariants:\n  - {name: summary_window, kind: no_overlap, on: Todo, range: 'starts_at, ends_at', by: [summary]}\n"
 			faults := schemaFaults(t, service, "schema-change-entity")
-			wantFault(t, faults, `"todo-title-rename"`, `"Todo"`, `"`+c.field+`"`)
+			wantFault(t, faults, `"todo-summary-retype"`, `"Todo"`, `"`+c.field+`"`)
 		})
 	}
 	t.Run("ST-DECL-INV58-T A unique that names a declared invariant of kind unique is accepted", func(t *testing.T) {
-		service := todoFields(renamed, "", []string{"{id: todo-unique-summary, kind: unique, entity: Todo, field: unique_summary}"}, "todo-unique-summary expand") +
+		service := todoFields(summarized, "", []string{"{id: todo-unique-summary, kind: unique, entity: Todo, field: unique_summary}"}, "todo-unique-summary expand") +
 			"invariants:\n  - {name: unique_summary, kind: unique, on: Todo, by: [summary]}\n"
 		wantNoFault(t, schemaFaults(t, service))
 	})
@@ -118,9 +129,9 @@ func TestSchemaChangeEntity(t *testing.T) {
 
 func TestSchemaSteps(t *testing.T) {
 	note := "{id: note-add, kind: add, entity: Todo, field: note}"
-	noted := append(append([]string(nil), renamed...), "{name: note, type: string, optional: true}")
+	noted := append(append([]string(nil), summarized...), "{name: note, type: string, optional: true}")
 	t.Run("ST-DECL-INV59-T The steps expand then contract are accepted", func(t *testing.T) {
-		wantNoFault(t, schemaFaults(t, todoFields(renamed, "", []string{rename}, "todo-title-rename expand", "todo-title-rename contract")))
+		wantNoFault(t, schemaFaults(t, todoFields(summarized, "", []string{retyped}, "todo-summary-retype expand", "todo-summary-retype contract")))
 	})
 	for _, c := range []struct {
 		name    string
@@ -129,12 +140,12 @@ func TestSchemaSteps(t *testing.T) {
 		steps   []string
 		names   string
 	}{
-		{"a contract step alone", renamed, []string{rename}, []string{"todo-title-rename contract"}, `"todo-title-rename"`},
-		{"the steps contract then expand", renamed, []string{rename}, []string{"todo-title-rename contract", "todo-title-rename expand"}, `"todo-title-rename"`},
-		{"two expand steps", renamed, []string{rename}, []string{"todo-title-rename expand", "todo-title-rename expand"}, `"todo-title-rename"`},
-		{"two contract steps", renamed, []string{rename}, []string{"todo-title-rename expand", "todo-title-rename contract", "todo-title-rename contract"}, `"todo-title-rename"`},
-		{"a step for the change todo-unknown", renamed, []string{rename}, []string{"todo-title-rename expand", "todo-unknown expand"}, `"todo-unknown"`},
-		{"the change with no step", renamed, []string{rename}, nil, `"todo-title-rename"`},
+		{"a contract step alone", summarized, []string{retyped}, []string{"todo-summary-retype contract"}, `"todo-summary-retype"`},
+		{"the steps contract then expand", summarized, []string{retyped}, []string{"todo-summary-retype contract", "todo-summary-retype expand"}, `"todo-summary-retype"`},
+		{"two expand steps", summarized, []string{retyped}, []string{"todo-summary-retype expand", "todo-summary-retype expand"}, `"todo-summary-retype"`},
+		{"two contract steps", summarized, []string{retyped}, []string{"todo-summary-retype expand", "todo-summary-retype contract", "todo-summary-retype contract"}, `"todo-summary-retype"`},
+		{"a step for the change todo-unknown", summarized, []string{retyped}, []string{"todo-summary-retype expand", "todo-unknown expand"}, `"todo-unknown"`},
+		{"the change with no step", summarized, []string{retyped}, nil, `"todo-summary-retype"`},
 		{"an add change with an expand and a contract step", noted, []string{note}, []string{"note-add expand", "note-add contract"}, `"note-add"`},
 	} {
 		t.Run("ST-DECL-INV59-T "+c.name+" are refused", func(t *testing.T) {
@@ -147,20 +158,25 @@ func TestSchemaChangeOpen(t *testing.T) {
 	fields := []string{"{name: summary, type: int64}", "{name: done, type: bool, default: false}"}
 	retype := "{id: summary-retype, kind: retype, entity: Todo, field: summary, from: string, conversion: text_to_integer, inverse_conversion: integer_to_text}"
 	t.Run("ST-DECL-INV60-T A second open change on summary is refused", func(t *testing.T) {
-		faults := schemaFaults(t, todoFields(fields, "", []string{rename, retype}, "todo-title-rename expand", "summary-retype expand"), "schema-change-open")
-		wantFault(t, faults, `"todo-title-rename"`, `"summary-retype"`, "summary")
+		faults := schemaFaults(t, todoFields(fields, "", []string{retyped, retype}, "todo-summary-retype expand", "summary-retype expand"), "schema-change-open")
+		wantFault(t, faults, `"todo-summary-retype"`, `"summary-retype"`, "summary")
+	})
+	t.Run("ST-DECL-INV60-T Two open seals from public of two fields are accepted, as from of a seal names no field", func(t *testing.T) {
+		secrets := []string{"{name: summary, type: string, sensitivity: secret}", "{name: done, type: string, sensitivity: secret}"}
+		seals := []string{"{id: summary-seal, kind: seal, entity: Todo, field: summary, from: public}", "{id: done-seal, kind: seal, entity: Todo, field: done, from: public}"}
+		wantNoFault(t, schemaFaults(t, todoFields(secrets, "", seals, "summary-seal expand", "done-seal expand"), "schema-change-open"))
 	})
 	t.Run("ST-DECL-INV60-T A change after a finished one is accepted", func(t *testing.T) {
-		service := todoFields(fields, "", []string{rename, retype}, "todo-title-rename expand", "todo-title-rename contract", "summary-retype expand")
+		service := todoFields(fields, "", []string{retyped, retype}, "todo-summary-retype expand", "todo-summary-retype contract", "summary-retype expand")
 		wantNoFault(t, schemaFaults(t, service))
 	})
 }
 
 func TestSchemaChangeMode(t *testing.T) {
-	noted := append(append([]string(nil), renamed...), "{name: note, type: string, optional: true}")
-	t.Run("ST-DECL-INV61-T A rename at expand with the modes api is refused, and checking adds no mode", func(t *testing.T) {
-		service := todoFields(renamed, "[api]", []string{rename}, "todo-title-rename expand")
-		wantFault(t, schemaFaults(t, service, "schema-change-mode"), `"todo-title-rename"`, "controller")
+	noted := append(append([]string(nil), summarized...), "{name: note, type: string, optional: true}")
+	t.Run("ST-DECL-INV61-T A retype at expand with the modes api is refused, and checking adds no mode", func(t *testing.T) {
+		service := todoFields(summarized, "[api]", []string{retyped}, "todo-summary-retype expand")
+		wantFault(t, schemaFaults(t, service, "schema-change-mode"), `"todo-summary-retype"`, "controller")
 		declared := readDeclaration(t, service)
 		ValidateComposition(declared, Facts{})
 		if strings.Join(declared.Modes, ",") != "api" {
@@ -168,8 +184,8 @@ func TestSchemaChangeMode(t *testing.T) {
 		}
 	})
 	for _, c := range []struct{ name, service string }{
-		{"a rename at expand with no modes", todoFields(renamed, "", []string{rename}, "todo-title-rename expand")},
-		{"a rename at contract with the modes api", todoFields(renamed, "[api]", []string{rename}, "todo-title-rename expand", "todo-title-rename contract")},
+		{"a retype at expand with no modes", todoFields(summarized, "", []string{retyped}, "todo-summary-retype expand")},
+		{"a retype at contract with the modes api", todoFields(summarized, "[api]", []string{retyped}, "todo-summary-retype expand", "todo-summary-retype contract")},
 		{"only an add at expand with the modes api", todoFields(noted, "[api]", []string{"{id: note-add, kind: add, entity: Todo, field: note}"}, "note-add expand")},
 	} {
 		t.Run("ST-DECL-INV61-T "+c.name+" is accepted", func(t *testing.T) {
@@ -180,7 +196,7 @@ func TestSchemaChangeMode(t *testing.T) {
 
 func TestSchemaChangeValues(t *testing.T) {
 	with := func(owner, change string) string {
-		fields := append(append([]string(nil), renamed...), owner)
+		fields := append(append([]string(nil), summarized...), owner)
 		return todoFields(fields, "", []string{change}, strings.SplitN(change, ",", 2)[0][5:]+" expand")
 	}
 	required := "{name: owner, type: string, max_length: 20}"
@@ -223,11 +239,11 @@ func TestSchemaChangeValues(t *testing.T) {
 
 func TestSchemaChangeCount(t *testing.T) {
 	many := func(contract bool) string {
-		fields := append([]string(nil), renamed...)
-		changes := []string{rename}
-		steps := []string{"todo-title-rename expand"}
+		fields := append([]string(nil), summarized...)
+		changes := []string{retyped}
+		steps := []string{"todo-summary-retype expand"}
 		if contract {
-			steps = append(steps, "todo-title-rename contract")
+			steps = append(steps, "todo-summary-retype contract")
 		}
 		for i := 1; i <= 127; i++ {
 			fields = append(fields, fmt.Sprintf("{name: note_%d, type: string, optional: true}", i))
@@ -239,7 +255,7 @@ func TestSchemaChangeCount(t *testing.T) {
 	t.Run("ST-DECL-INV64-T 128 open schema changes are refused", func(t *testing.T) {
 		wantFault(t, schemaFaults(t, many(false), "schema-change-count"), "128")
 	})
-	t.Run("ST-DECL-INV64-T 127 open schema changes, with the rename at contract, are accepted", func(t *testing.T) {
+	t.Run("ST-DECL-INV64-T 127 open schema changes, with the retype at contract, are accepted", func(t *testing.T) {
 		wantNoFault(t, schemaFaults(t, many(true)))
 	})
 }
@@ -283,11 +299,11 @@ func TestSchemaRelax(t *testing.T) {
 		longest := []string{"{name: title, type: string, min_length: 1, max_length: 900}", "{name: done, type: bool, default: false}"}
 		again := "{id: todo-title-relax-2, kind: relax, entity: Todo, field: title, definition: max_length 500}"
 		wantNoFault(t, schemaFaults(t, todoFields(longest, "", []string{relax, again}, "todo-title-relax expand", "todo-title-relax-2 expand")))
-		renamedLonger := []string{"{name: summary, type: string, min_length: 1, max_length: 500}", "{name: done, type: bool, default: false}"}
+		summaryLonger := []string{"{name: summary, type: string, min_length: 1, max_length: 500}", "{name: done, type: bool, default: false}"}
 		summary := "{id: todo-summary-relax, kind: relax, entity: Todo, field: summary, definition: max_length 255}"
-		wantFault(t, schemaFaults(t, todoFields(renamedLonger, "", []string{rename, summary}, "todo-title-rename expand", "todo-summary-relax expand"), "schema-change-open"),
-			`"todo-summary-relax"`, `"todo-title-rename"`)
-		wantNoFault(t, schemaFaults(t, todoFields(renamedLonger, "", []string{rename, summary}, "todo-title-rename expand", "todo-title-rename contract", "todo-summary-relax expand")))
+		wantFault(t, schemaFaults(t, todoFields(summaryLonger, "", []string{retyped, summary}, "todo-summary-retype expand", "todo-summary-relax expand"), "schema-change-open"),
+			`"todo-summary-relax"`, `"todo-summary-retype"`)
+		wantNoFault(t, schemaFaults(t, todoFields(summaryLonger, "", []string{retyped, summary}, "todo-summary-retype expand", "todo-summary-retype contract", "todo-summary-relax expand")))
 	})
 	t.Run("ST-DECL-INV62-T Two relaxes of one field, the later one an enum made a string, are each checked against the field as it left them", func(t *testing.T) {
 		values := "{id: todo-title-relax, kind: relax, entity: Todo, field: title, definition: values a b}"
@@ -354,14 +370,14 @@ func TestSchemaStepShape(t *testing.T) {
 	t.Run("ST-DECL-INV58-T A retype and then a require of the same field are refused, as the require adds the field after the retype's step", func(t *testing.T) {
 		retype := "{id: owner-retype, kind: retype, entity: Todo, field: owner, from: int64, conversion: int64_to_text, inverse_conversion: text_to_int64}"
 		require := "{id: owner-require, kind: require, entity: Todo, field: owner, fill_value: x}"
-		service := todoFields(append(append([]string(nil), renamed...), "{name: owner, type: string}"), "", []string{retype, require},
+		service := todoFields(append(append([]string(nil), summarized...), "{name: owner, type: string}"), "", []string{retype, require},
 			"owner-retype expand", "owner-retype contract", "owner-require expand")
 		wantFault(t, schemaFaults(t, service, "schema-change-entity"), `"owner-retype"`, "does not declare the field", "after its step schema_history[0]")
 	})
 	t.Run("ST-DECL-INV62-T A require and then a retype of the same field: the fill value suits the field at the require's step", func(t *testing.T) {
 		require := "{id: owner-require, kind: require, entity: Todo, field: owner, fill_value: nobody}"
 		retype := "{id: owner-retype, kind: retype, entity: Todo, field: owner, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text, fill_value: 0}"
-		fields := append(append([]string(nil), renamed...), "{name: owner, type: int64}")
+		fields := append(append([]string(nil), summarized...), "{name: owner, type: int64}")
 		service := todoFields(fields, "", []string{require, retype}, "owner-require expand", "owner-require contract", "owner-retype expand")
 		wantNoFault(t, schemaFaults(t, service))
 		wrong := strings.Replace(service, "fill_value: nobody", "fill_value: 7", 1)
@@ -377,11 +393,6 @@ func TestSchemaStepShape(t *testing.T) {
 		wantFault(t, schemaFaults(t, todoFields(fields, "", []string{relax, retype("")}, "todo-title-relax expand", "title-retype expand"), "schema-change-value"),
 			`"todo-title-relax"`, "needs a retype", "after the step schema_history[0] is Todo.title: string,")
 	})
-	t.Run("ST-DECL-INV58-T A relax and then a rename of the same field: the relax names the field by its name at its own step", func(t *testing.T) {
-		relax := "{id: todo-title-relax, kind: relax, entity: Todo, field: title, definition: max_length 255}"
-		fields := []string{"{name: summary, type: string, min_length: 1, max_length: 500}", done}
-		wantNoFault(t, schemaFaults(t, todoFields(fields, "", []string{relax, rename}, "todo-title-relax expand", "todo-title-rename expand")))
-	})
 	t.Run("ST-DECL-INV62-T Two relaxes, the later one not a relax of the field that the earlier one leaves, refuse the later one only", func(t *testing.T) {
 		first := "{id: todo-title-relax, kind: relax, entity: Todo, field: title, definition: max_length 255}"
 		second := "{id: todo-title-relax-2, kind: relax, entity: Todo, field: title, definition: max_length 600}"
@@ -389,22 +400,21 @@ func TestSchemaStepShape(t *testing.T) {
 		wantFault(t, schemaFaults(t, todoFields(fields, "", []string{first, second}, "todo-title-relax expand", "todo-title-relax-2 expand"), "schema-change-value"),
 			`"todo-title-relax-2"`, "only makes a max_length longer")
 	})
-	t.Run("ST-DECL-INV60-T An add finishes at its expand step, so a later rename of the field that it adds is accepted", func(t *testing.T) {
+	t.Run("ST-DECL-INV60-T An add finishes at its expand step, so a later retype of the field that it adds is accepted", func(t *testing.T) {
 		add := "{id: note-add, kind: add, entity: Todo, field: note}"
-		memo := "{id: note-rename, kind: rename, entity: Todo, field: memo, from: note}"
-		fields := append(append([]string(nil), renamed...), "{name: memo, type: string, optional: true}")
-		wantNoFault(t, schemaFaults(t, todoFields(fields, "", []string{add, memo}, "note-add expand", "note-rename expand")))
+		again := "{id: note-retype, kind: retype, entity: Todo, field: note, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text}"
+		fields := append(append([]string(nil), summarized...), "{name: note, type: int64, optional: true}")
+		wantNoFault(t, schemaFaults(t, todoFields(fields, "", []string{add, again}, "note-add expand", "note-retype expand")))
 	})
 }
 
-// A later rename, retype or relax with no field cannot be undone; checking refuses it by its own check and does not
+// A later retype or relax with no field cannot be undone; checking refuses it by its own check and does not
 // stop (security review of PR #372, M1).
 func TestSchemaStepShapeNoField(t *testing.T) {
-	fields := append(append([]string(nil), renamed...), "{name: owner, type: string, optional: true}")
+	fields := append(append([]string(nil), summarized...), "{name: owner, type: string, optional: true}")
 	for _, later := range []string{
 		"{id: b, kind: retype, entity: Todo, from: int64, conversion: text_to_int64, inverse_conversion: int64_to_text}",
 		"{id: b, kind: relax, entity: Todo, definition: max_length 3}",
-		"{id: b, kind: rename, entity: Todo, from: zz}",
 	} {
 		t.Run("ST-DECL-INV58-T An add and then a "+strings.Fields(later)[3]+" with no field: the later change is refused for its missing field", func(t *testing.T) {
 			service := todoFields(fields, "", []string{"{id: a, kind: add, entity: Todo, field: owner}", later}, "a expand", "b expand")
@@ -429,17 +439,16 @@ func TestSchemaStepShapeNoField(t *testing.T) {
 	})
 }
 
-// An add of the field that an open rename renames from, after the rename's expand step, is refused: the old column
-// still holds the field (security review of PR #372, L1).
-func TestSchemaAddAfterOpenRename(t *testing.T) {
-	fields := append(append([]string(nil), renamed...), "{name: title, type: string, optional: true}")
-	add := "{id: title-add, kind: add, entity: Todo, field: title}"
-	t.Run("ST-DECL-INV60-T An add of title after the expand step of the open rename of title to summary is refused", func(t *testing.T) {
-		service := todoFields(fields, "", []string{rename, add}, "todo-title-rename expand", "title-add expand")
-		wantFault(t, schemaFaults(t, service, "schema-change-open"), `"title-add"`, `"todo-title-rename"`)
+// An add of the field that an open retype retypes, after the retype's expand step, is refused: the old column still
+// holds the field (security review of PR #372, L1).
+func TestSchemaAddAfterOpenRetype(t *testing.T) {
+	add := "{id: summary-add, kind: add, entity: Todo, field: summary}"
+	t.Run("ST-DECL-INV60-T An add of summary after the expand step of the open retype of summary is refused", func(t *testing.T) {
+		service := todoFields(summarized, "", []string{retyped, add}, "todo-summary-retype expand", "summary-add expand")
+		wantFault(t, schemaFaults(t, service, "schema-change-open"), `"summary-add"`, `"todo-summary-retype"`)
 	})
-	t.Run("ST-DECL-INV60-T The same add after the contract step of the rename is accepted", func(t *testing.T) {
-		service := todoFields(fields, "", []string{rename, add}, "todo-title-rename expand", "todo-title-rename contract", "title-add expand")
+	t.Run("ST-DECL-INV60-T The same add after the contract step of the retype is accepted", func(t *testing.T) {
+		service := todoFields(summarized, "", []string{retyped, add}, "todo-summary-retype expand", "todo-summary-retype contract", "summary-add expand")
 		wantNoFault(t, schemaFaults(t, service, "schema-change-open"))
 	})
 }
@@ -449,7 +458,7 @@ func TestSchemaAddAfterOpenRename(t *testing.T) {
 func TestSchemaStepShapeRandom(t *testing.T) {
 	t.Run("ST-DECL-INV58-T 3000 random short schema histories are checked with no panic", func(t *testing.T) {
 		random := rand.New(rand.NewSource(372))
-		kinds := []string{"add", "rename", "retype", "require", "drop", "unique", "relax", "move"}
+		kinds := []string{"add", "retype", "require", "drop", "unique", "relax", "move"}
 		names := []string{"", "title", "summary", "owner", "zz"}
 		values := []string{"", "string", "int64", "max_length 3", "required", "no default", "values a b", "string, max_length 500", "x: string"}
 		pick := func(list []string) string { return list[random.Intn(len(list))] }
@@ -642,7 +651,7 @@ func TestUniqueOfField(t *testing.T) {
 		wantNoFault(t, schemaFaults(t, todoFields(composite, "", []string{unique}, "todo-summary-unique expand")))
 	})
 	t.Run("ST-DECL-INV58-T A unique of a field that is not unique, or that is also the name of a unique invariant, is refused", func(t *testing.T) {
-		wantFault(t, schemaFaults(t, todoFields(renamed, "", []string{unique}, "todo-summary-unique expand"), "schema-change-entity"),
+		wantFault(t, schemaFaults(t, todoFields(summarized, "", []string{unique}, "todo-summary-unique expand"), "schema-change-entity"),
 			`"todo-summary-unique"`, `"Todo"`, `"summary"`, "is not unique and is in no unique_composite")
 		service := todoFields(uniqueSummary, "", []string{unique}, "todo-summary-unique expand") + "invariants:\n  - {name: summary, kind: unique, on: Todo, by: [summary]}\n"
 		wantFault(t, schemaFaults(t, service, "schema-change-entity"), `"todo-summary-unique"`, "both a field of the entity and a declared invariant")

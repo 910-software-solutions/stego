@@ -82,7 +82,8 @@ func noteFields(fields string) string {
 
 const (
 	renamedTitle = "[{name: heading, type: string}]"
-	titleRename  = "schema_changes:\n  - {id: note-title-rename, kind: rename, entity: Note, field: heading, from: title}\nschema_history:\n  - {change: note-title-rename, phase: expand}\n"
+	retypedTitle = "[{name: title, type: int32}]"
+	titleRetype  = "schema_changes:\n  - {id: note-title-retype, kind: retype, entity: Note, field: title, from: string, conversion: text_to_integer, inverse_conversion: integer_to_text, fill_value: 0}\nschema_history:\n  - {change: note-title-retype, phase: expand}\n"
 	titleUnique  = "invariants:\n  - {name: unique_title, kind: unique, on: Note, by: [title]}\nschema_changes:\n  - {id: note-title-unique, kind: unique, entity: Note, field: unique_title}\nschema_history:\n  - {change: note-title-unique, phase: expand}\n"
 )
 
@@ -349,8 +350,8 @@ func TestCompat(t *testing.T) {
 			name, declaration, field string
 			declare                  []string // kind, field, from, needs for each change to declare
 		}{
-			{"rename", noteFields(renamedTitle), "title", []string{"drop title  the Definition string, first", "require heading  a fill value"}},
-			{"retype", noteFields("[{name: title, type: int32}]"), "title", []string{"retype title string a conversion and an inverse conversion"}},
+			{"new name with no id", noteFields(renamedTitle), "title", []string{"drop title  the Definition string, first", "require heading  a fill value"}},
+			{"retype", noteFields(retypedTitle), "title", []string{"retype title string a conversion and an inverse conversion"}},
 			{"require", noteFields("[{name: title, type: string}, {name: owner, type: string}]"), "owner", []string{"require owner  a fill value"}},
 			{"unique", smallServiceDeclaration + "invariants:\n  - {name: unique_title, kind: unique, on: Note, by: [title]}\n", "unique_title", []string{"unique unique_title  "}},
 			{"drop and add", noteFields("[{name: body, type: string, optional: true}]"), "title", []string{"drop title  the Definition string, first", "add body  "}},
@@ -480,7 +481,7 @@ func TestCompat(t *testing.T) {
 		s.write(t, "service.yaml", noteFields(renamedTitle))
 		output, code = s.compat(t, "--base", "HEAD")
 		if code != 1 || !strings.Contains(output, "HEAD") || !strings.Contains(output, commit) {
-			t.Errorf("renamed: exit %d, want 1 and HEAD at %s:\n%s", code, commit, output)
+			t.Errorf("new name with no id: exit %d, want 1 and HEAD at %s:\n%s", code, commit, output)
 		}
 		result, code := s.compatJSON(t)
 		if code != 1 || result.BaseRef != "HEAD" || result.BaseCommit != commit {
@@ -569,11 +570,11 @@ func TestCompat(t *testing.T) {
 		s.write(t, "service.yaml", noteFields(renamedTitle))
 		output, code := s.compat(t, "--base", "HEAD")
 		if code != 1 {
-			t.Fatalf("undeclared rename: exit %d, want 1:\n%s", code, output)
+			t.Fatalf("new name with no id: exit %d, want 1:\n%s", code, output)
 		}
 		for _, want := range []string{"Note.title", "ST-GEN-INV33", "write id: title on the line of its new name", "HEAD", commit} {
 			if !strings.Contains(output, want) {
-				t.Errorf("undeclared rename: the output does not name %q:\n%s", want, output)
+				t.Errorf("new name with no id: the output does not name %q:\n%s", want, output)
 			}
 		}
 		s.write(t, "service.yaml", noteFields("[{name: heading, id: title, old_names: [{name: title, last_version: 1}], type: string}]"))
@@ -682,10 +683,13 @@ func TestCompatRelax(t *testing.T) {
 			t.Fatalf("plan: %v\n%s%s", err, stdout, stderr)
 		}
 		warned("plan", stdout, "profile")
-		// A field that is renamed in the same change is the field of its old name.
-		s.write(t, "service.yaml", fields("about", ", sensitivity: pii")+"schema_changes:\n  - {id: note-about-rename, kind: rename, entity: Note, field: about, from: profile}\nschema_history:\n  - {change: note-about-rename, phase: expand}\n")
+		// A field with a new name in the same change is the field of the base with its ID.
+		s.write(t, "service.yaml", fields("about", ", id: profile, sensitivity: pii"))
 		out, _ = s.compat(t, "--base", "HEAD")
-		warned("compat of a renamed field", out, "about")
+		warned("compat of a field with a new name", out, "profile")
+		if !strings.Contains(out, "Note.about has the id profile") {
+			t.Errorf("compat does not say that Note.about is profile:\n%s", out)
+		}
 	})
 	t.Run("ST-GEN-UC14-R03-T02 stego compat accepts each relax of a field of the base and refuses each narrowing", func(t *testing.T) {
 		t.Parallel()

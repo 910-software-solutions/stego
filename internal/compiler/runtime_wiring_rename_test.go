@@ -113,14 +113,15 @@ func TestRuntimeWiringRename(t *testing.T) {
 			}
 			changed = append(changed, name)
 			was, now := strings.Split(text, "\n"), strings.Split(after[name], "\n")
-			lines := 0
+			lines, differ := 0, ""
 			for i := range was {
 				if i >= len(now) || was[i] != now[i] {
 					lines++
+					differ += "\n" + was[i]
 				}
 			}
 			if lines != 1 || len(was) != len(now) {
-				t.Errorf("the new names change %d lines of %s, want the line of the digest only", lines, name)
+				t.Errorf("the new names change %d lines of %s, want the line of the digest only:%s", lines, name, differ)
 			}
 		}
 		slices.Sort(changed)

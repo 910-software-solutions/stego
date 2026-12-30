@@ -166,9 +166,9 @@ type Field struct {
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`
 	// SensitivityOmitted tells that the declaration states no sensitivity of a file field, which then is pii.
 	SensitivityOmitted bool `yaml:"-" json:"-"`
-	// Column is the stored column of the field when it is not Name: generation names a renamed field in the API by
-	// its name before its first rename, and stores it in the column of its declared name (ST-GEN-UC12-R04). The
-	// declaration never sets it.
+	// Column is the stored column of the field when it is not Name: the column of the type after the last retype of the
+	// field (gen.RetypeColumn), or the sealed column after its seal (gen.SealColumn). The API keeps Name
+	// (ST-GEN-UC12-R04). The declaration never sets it.
 	Column string `yaml:"-" json:"Column,omitempty"`
 	// SealedFrom is the clear column of a readable secret whose seal step is open: from its expand step to its
 	// contract step the field is in two columns, the clear one, which a release before writes, and Column, its

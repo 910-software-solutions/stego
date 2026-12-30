@@ -370,7 +370,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 		return Identity{}, errDeclaredKeyID
 	}
 	return Identity{issuer: issuer, subject: subject, roles: roles,
-		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
+		attributes: p.attributes, username: p.username, email: p.email, emailVerified: p.emailVerified, givenName: p.givenName,
 		familyName: p.familyName, expires: expires, issued: issued, authTime: authTime, hasAuthTime: hasAuthTime}, nil
 }
 

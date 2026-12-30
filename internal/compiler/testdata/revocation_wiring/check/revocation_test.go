@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -365,6 +366,33 @@ func (f *fakeSpiceDB) ReadSchema(ctx context.Context, _ *v1.ReadSchemaRequest) (
 		return nil, status.Error(codes.NotFound, "no schema is written")
 	}
 	return &v1.ReadSchemaResponse{SchemaText: f.schema, ReadAt: &v1.ZedToken{Token: f.token()}}, nil
+}
+
+var (
+	schemaDefinition = regexp.MustCompile(`(?s)definition (\w+) \{(.*?)\}`)
+	schemaRelation   = regexp.MustCompile(`(?m)^\s*relation (\w+):`)
+)
+
+// ReflectSchema gives the definitions of the written schema with the names of their relations, which the migration job
+// reads for the workers of each tenant.
+func (f *fakeSpiceDB) ReflectSchema(ctx context.Context, _ *v1.ReflectSchemaRequest) (*v1.ReflectSchemaResponse, error) {
+	if err := f.authorize(ctx); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.schema == "" {
+		return nil, status.Error(codes.NotFound, "no schema is written")
+	}
+	response := &v1.ReflectSchemaResponse{ReadAt: &v1.ZedToken{Token: f.token()}}
+	for _, definition := range schemaDefinition.FindAllStringSubmatch(f.schema, -1) {
+		reflected := &v1.ReflectionDefinition{Name: definition[1]}
+		for _, relation := range schemaRelation.FindAllStringSubmatch(definition[2], -1) {
+			reflected.Relations = append(reflected.Relations, &v1.ReflectionRelation{Name: relation[1], ParentDefinitionName: definition[1]})
+		}
+		response.Definitions = append(response.Definitions, reflected)
+	}
+	return response, nil
 }
 
 // ReadRelationships serves the probe of the migration job that waits for the schema (ST-SUP-Q140): a resource type
