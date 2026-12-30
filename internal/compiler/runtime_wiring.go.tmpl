@@ -899,7 +899,7 @@ func Migrate(ctx context.Context) error {
 	if err != nil {
 		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
-	// The backfill of each open rename, which the job runs last, before the rollout (ST-GEN-UC13).
+	// The backfill of each open retype, which the job runs last, before the rollout (ST-GEN-UC13).
 	backfills, err := service.CopyBackfills(svcstorage.BackfillCopies, tenantSchema)
 	if err != nil {
 		return &service.StepError{Step: service.StepSettings, Err: err}

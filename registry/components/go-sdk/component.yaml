@@ -25,7 +25,9 @@ name: go-sdk
 # internal/transport. The public API of the SDK does not change.
 # Version 3.3.0: ReferenceInUse and ReferenceInUseCode tell the answer 409 reference.in_use of a delete of a row that
 # other rows refer to (ST-SUP-RC06-OC14).
-version: 3.3.0
+# Version 3.4.0 uploads and downloads files, gives the tenant of a request as a parameter, and gives the answer 429 as
+# RateLimited. It needs runtime v0.269.0.
+version: 3.4.0
 stage: ga
 output_namespace: sdk
 config:

@@ -1356,24 +1356,18 @@ func TestIssuerVariableOfTheActiveAuthProvider(t *testing.T) {
 	t.Parallel()
 	const issuer, other = "https://sso.example.com/auth/realms/example", "https://sso.other.example.com/auth/realms/example"
 	registry := shippedRegistryCopy(t)
-	for _, provider := range []struct{ name, claim, settings, value string }{
-		{"jwt-auth", "tenant", "{audience: orders}", ""},
-		{"oidc-auth", "tenant", "{issuer: " + issuer + ", audience: orders}", issuer},
-		{"rh-sso-auth", "org_id", "{issuer: " + issuer + ", audience: orders}", issuer},
+	for _, provider := range []struct{ name, settings, value string }{
+		{"jwt-auth", "{audience: orders}", ""},
+		{"oidc-auth", "{issuer: " + issuer + ", audience: orders}", issuer},
+		{"rh-sso-auth", "{issuer: " + issuer + ", audience: orders}", issuer},
 	} {
 		t.Run("ST-DLV-UC02-R02-T09 The check compares the issuer with the variable that the verifier of the service reads: "+provider.name, func(t *testing.T) {
 			t.Parallel()
-			declaration := requirementsDeclaration
-			for _, change := range [][2]string{
-				{"claim: org_id", "claim: " + provider.claim},
-				{"  auth-provider: rh-sso-auth\n  rh-sso-auth: {issuer: " + issuer + ", audience: orders}\n",
-					"  auth-provider: " + provider.name + "\n  " + provider.name + ": " + provider.settings + "\n"},
-			} {
-				if strings.Count(declaration, change[0]) != 1 {
-					t.Fatalf("the declaration of ST-DLV-TD01 does not hold %q once", change[0])
-				}
-				declaration = strings.Replace(declaration, change[0], change[1], 1)
+			const old = "  auth-provider: rh-sso-auth\n  rh-sso-auth: {issuer: " + issuer + ", audience: orders}\n"
+			if strings.Count(requirementsDeclaration, old) != 1 {
+				t.Fatalf("the declaration of ST-DLV-TD01 does not hold %q once", old)
 			}
+			declaration := strings.Replace(requirementsDeclaration, old, "  auth-provider: "+provider.name+"\n  "+provider.name+": "+provider.settings+"\n", 1)
 			dir := filepath.Join(t.TempDir(), "orders")
 			writeRequirementsDeclaration(t, dir, declaration)
 			mustRunInProject(t, dir, requirementsEnv(registry), "apply")

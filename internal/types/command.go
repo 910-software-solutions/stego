@@ -12,6 +12,10 @@ import (
 type Command struct {
 	// Name is the command's name, unique in the declaration, such as reserve-and-charge.
 	Name string `yaml:"name"`
+	// ID is the permanent ID that the declaration states (ST-DECL-INV125), and Label the written name when it is not the
+	// ID. After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Writes names the entities that the command handle may read and write.
 	Writes []string `yaml:"writes"`
 	// Reads names the entities that the command handle may only read, through a read-only repository whose values hold

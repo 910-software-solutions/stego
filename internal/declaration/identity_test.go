@@ -8,7 +8,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// identityDeclaration has a service, an entity and two fields with an id that is not the name, and references by name.
+// identityDeclaration has a service, an entity, a field, a command and a worker with an id that is not the name, and
+// references by name.
 const identityDeclaration = `kind: service
 name: store
 id: shop
@@ -26,6 +27,16 @@ entities:
       - {name: client_id, type: ref, to: Client}
 collections:
   clients: {entity: Client, operations: [create, read, patch], patchable: [surname]}
+commands:
+  - {name: reserve, id: book, writes: [Order]}
+queries:
+  - {name: open-orders, reads: [Order]}
+workers:
+  - {name: nightly-prices, id: sync, trigger: every 1h, writes: [Order]}
+controllers:
+  - {name: sweeper}
+observations:
+  - {name: booked, kind: event, severity: info, emitted_by: [reserve, clients.after_create]}
 `
 
 func TestPermanentIDFaults(t *testing.T) {
@@ -49,7 +60,7 @@ func TestPermanentIDFaults(t *testing.T) {
 		for _, c := range []struct{ name, from, to, path, says string }{
 			{"two fields with one id", "{name: city, type", "{name: city, id: last_name, type", "entities[0].fields[1].id", "has the id last_name, and so has"},
 			{"two entities with one id", "  - name: Order\n", "  - name: Order\n    id: Customer\n", "entities[1].id", "has the id Customer, and so has"},
-			{"an id that is the name and the id of another field", "{name: surname, id: last_name", "{name: surname, id: city", "entities[0].fields[0].id", "has the id city, and so has city"},
+			{"an id that is the name and the id of another field", "{name: surname, id: last_name", "{name: surname, id: city", "entities[0].fields[0].id", "has the id city, and so has the field city"},
 			{"two fields with one name and two ids", "{name: city, type", "{name: surname, id: town, type", "entities[0].fields[1].name", "have the name surname, with the ids last_name and town"},
 			{"a name that is the id of another live field", "{name: city, type", "{name: last_name, id: city, type", "entities[0].fields[1].name", "is free for a new field only after a drop of surname"},
 			{"a service id with a wrong form", "id: shop\n", "id: Shop_1\n", "id", `the id "Shop_1" of the service store`},
@@ -58,6 +69,13 @@ func TestPermanentIDFaults(t *testing.T) {
 			{"a service name with a wrong form beside an id", "name: store\n", "name: Store\n", "name", `the service name "Store" does not match`},
 			{"a reference to an entity by its id", "to: Client", "to: Customer", "entities[1].fields[0].to", "names the entity Customer by its id; a reference takes the name, so write Client"},
 			{"a reference to a field by its id", "patchable: [surname]", "patchable: [last_name]", "", "names the field last_name by its id; a reference takes the name, so write surname"},
+			{"a worker with the id of a command", "id: sync, trigger", "id: book, trigger", "workers[0].id", "the worker nightly-prices of the declaration has the id book, and so has the command reserve"},
+			{"a worker with the id that is the name of a query", "id: sync, trigger", "id: open-orders, trigger", "workers[0].id", "has the id open-orders, and so has the query open-orders"},
+			{"a controller with the name that is the id of a worker", "{name: sweeper}", "{name: sync, id: sweeper}", "controllers[0].name", "the controller sync of the declaration has the name that is the id of the worker nightly-prices"},
+			{"a query and a command with one name and two ids", "{name: open-orders, reads", "{name: reserve, reads", "queries[0].name", "two of the commands, queries, workers and controllers of the declaration have the name reserve, with the ids book and reserve"},
+			{"a worker id with a wrong form", "id: sync, trigger", "id: Sync_1, trigger", "workers[0].id", `the id "Sync_1" of the worker nightly-prices`},
+			{"a worker name with a wrong form beside an id", "{name: nightly-prices,", "{name: Nightly,", "workers[0].name", `the worker name "Nightly" does not match`},
+			{"a reference to a command by its id", "emitted_by: [reserve,", "emitted_by: [book,", "observations[0].emitted_by[0]", "names the command, query or worker book by its id; a reference takes the name, so write reserve"},
 		} {
 			if !strings.Contains(identityDeclaration, c.from) {
 				t.Fatalf("%s: the declaration holds no %q", c.name, c.from)

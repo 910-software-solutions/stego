@@ -2235,7 +2235,7 @@ func validateEnvelopeMembers(collections []types.Collection, entities []types.En
 		}
 		for fi, f := range e.Fields {
 			if slices.Contains(envelopeMembers, f.Name) {
-				faults = append(faults, fmt.Sprintf("entities[%d].fields[%d].name: the entity %s, which the collection %s serves, has the field %q, and the API sets the member %s of each answer itself%s; give the field another name, and when the base stores it, add a field of another name and drop this one, because a rename keeps the API name",
+				faults = append(faults, fmt.Sprintf("entities[%d].fields[%d].name: the entity %s, which the collection %s serves, has the field %q, and the API sets the member %s of each answer itself%s; give the field another name, and when the base stores it, add a field of another name and drop this one, because a field that keeps its id keeps the API name",
 					ei, fi, e.Name, collection, f.Name, f.Name, envelopeEffect(f.Name, e.Name)))
 			}
 		}
