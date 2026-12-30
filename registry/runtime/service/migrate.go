@@ -1456,7 +1456,7 @@ func dropUnserved(ctx context.Context, conn *sql.Conn, owner, feature string, dr
 // quote quotes one SQL name.
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
-// CopyBackfills gives the backfill of each copy, the batch of a rename at expand, over the tenant list stego_tenants
+// CopyBackfills gives the backfill of each copy, the batch of a retype at expand, over the tenant list stego_tenants
 // in tenantSchema (empty is public), with the default batch settings of the lease runtime, a pause of
 // BackfillPause between batches, and the validation of the completeness CHECK of each before it is marked complete
 // (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).

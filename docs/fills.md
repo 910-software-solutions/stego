@@ -368,7 +368,7 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 A `secret` field cannot be `unique`, in a `unique_composite`, in an upsert key,
 `computed`, the subject of a relationship, or the field that a reference is
 held `within`. It cannot have a `default` or an implicit value. A schema change
-cannot rename it, retype it or give it a fill value. `stego validate` refuses
+cannot retype it or give it a fill value. `stego validate` refuses
 each of these: a key on a secret tells which rows hold the same value, and a
 default puts the secret in clear in the declaration.
 
@@ -1201,7 +1201,9 @@ zed relationship create "tenant:$t/$t" auditor "user:<account of dora>"
 
 A grant on `tenant:acme` gives nothing. The ID of a user is their account, which
 `GET <base path>/stego/my-tenants` gives to that person (see
-[Accounts](tenant-members.md#accounts)).
+[Accounts](tenant-members.md#accounts)). A grant with the `sub` or the email of the
+token names nobody. A person who never got anything from the service has no account
+yet: make them a member of a tenant first.
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To

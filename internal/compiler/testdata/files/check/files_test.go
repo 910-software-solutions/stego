@@ -261,7 +261,7 @@ func start(t *testing.T, extra ...string) *service {
 	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(bearer(spiceKey)))
 	must(t, err)
 	t.Cleanup(func() { conn.Close() })
-	s.operator = s.as(t, "operator", "ops")
+	s.operator = s.as(t, "operator", "")
 	_, err = v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: strings.ReplaceAll(strings.TrimSuffix(stegoruntime.RuntimeRole, "_runtime"), "_", "-")}, Relation: "operator",

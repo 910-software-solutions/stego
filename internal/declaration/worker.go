@@ -70,6 +70,11 @@ func consumedDestinations(workers []types.Worker) map[string]string {
 	return consumed
 }
 
+// ConsumedDestination gives the destination that the worker consumes, or empty for a worker that runs on a schedule.
+func ConsumedDestination(worker types.Worker) string {
+	return consumedDestinations([]types.Worker{worker})[worker.Name]
+}
+
 // validateWorkerNames checks that each worker's name is in lower kebab case, is unique in the declaration, and is
 // not the name of a command, a query or a controller (ST-DECL-INV65), nor in a service with a tree the name of the
 // worker that deletes the rows of a tree.

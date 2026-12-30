@@ -1328,13 +1328,13 @@ func jsonResponse(status int, body []byte) idempotency.Response {
 	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
-// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email, or the
-// ID of the caller's account when the identity has none, and never the subject, which two providers can give to two
-// people (ST-SUP-RP33-LC03).
+// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
+// provider verified, or the ID of the caller's account. An address that is not verified is what the person typed, so it
+// could name another one, and two providers can give one subject to two people (ST-SUP-RP33-LC03).
 func callerName(ctx context.Context) string {
 	identity, _ := authn.FromContext(ctx)
-	if email := identity.Email(); email != "" {
-		return email
+	if identity.EmailVerified() {
+		return identity.Email()
 	}
 	account, _ := identity.Account()
 	return account
@@ -1975,7 +1975,7 @@ func (w *runtimeHandlerWriter) nullMembers() {
 
 // patchMembers writes, in the decode of a patch body, the refusal of each member that is not kind or the API name of
 // a patchable field. The JSON decoder ignores an unknown member and matches a member name to a field with no regard
-// to case, so a patch that names a field it cannot change, or the declared name of a renamed field, would answer 200
+// to case, so a patch that names a field it cannot change, or the name of a field with another ID, would answer 200
 // and change nothing. The problem names the first such member in byte order and holds no value (ST-SUP-RC20-OC15,
 // security review of PR #461, M1).
 func (w *runtimeHandlerWriter) patchMembers() {
@@ -2027,8 +2027,8 @@ func (w *runtimeHandlerWriter) unknownMembers(zero string, quoted []string, mess
 
 // writeMembers writes, in the decode of a create, an update or an upsert body, the refusal of each member that is not
 // kind, id, href in the envelope format or the API name of a field of the entity. The JSON decoder ignores an unknown
-// member and matches a member name to a field with no regard to case, so a body that gives the declared name of a
-// renamed field, a typo, a tenant or a name in another letter case would answer 2xx and set nothing. A member that a
+// member and matches a member name to a field with no regard to case, so a body that gives the name of a field
+// with another ID, a typo, a tenant or a name in another letter case would answer 2xx and set nothing. A member that a
 // read gives and the server sets is taken, and the decode clears its value (ST-SUP-RC20-OC55, ST-SUP-RC20-OC17); a
 // field that a collection write cannot change, the scope field and each implicit field are taken and checked by their
 // own rules (ST-SUP-RC20-OC44, ST-SUP-RC20-OC45, ST-SUP-RC20-OC23).
@@ -3398,16 +3398,16 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 	if len(refs) > 0 {
 		w.f("\tif !searchRefs(where, map[string]bool{%s}) {\n\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", strings.Join(refs, ", "))
 	}
-	// A renamed field is named in the API by its first name and stored in the column of its declared name
-	// (ST-GEN-UC12-R04): the order and the search name it by the API name, and the query runtime reads columns.
-	var renamed []string
+	// A retyped field and a sealed field keep their name in the API and are stored in a column of another name
+	// (ST-GEN-UC12-R04): the order and the search name them by the API name, and the query runtime reads columns.
+	var stored []string
 	for _, f := range e.Fields {
 		if f.Column != "" {
-			renamed = append(renamed, fmt.Sprintf("%q: %q", f.Name, f.Column))
+			stored = append(stored, fmt.Sprintf("%q: %q", f.Name, f.Column))
 		}
 	}
-	if len(renamed) > 0 {
-		w.f("\tcolumns := map[string]string{%s}\n\tfor i := range order {\n\t\tif column, ok := columns[order[i].Field]; ok {\n\t\t\torder[i].Field = column\n\t\t}\n\t}\n\tfor i := range where {\n\t\tif column, ok := columns[where[i].Field]; ok {\n\t\t\twhere[i].Field = column\n\t\t}\n\t}\n", strings.Join(renamed, ", "))
+	if len(stored) > 0 {
+		w.f("\tcolumns := map[string]string{%s}\n\tfor i := range order {\n\t\tif column, ok := columns[order[i].Field]; ok {\n\t\t\torder[i].Field = column\n\t\t}\n\t}\n\tfor i := range where {\n\t\tif column, ok := columns[where[i].Field]; ok {\n\t\t\twhere[i].Field = column\n\t\t}\n\t}\n", strings.Join(stored, ", "))
 	}
 	if c.scope != "" {
 		w.f("\twhere = append(where, query.Equal{Field: %q, Value: scope})\n", c.scope)

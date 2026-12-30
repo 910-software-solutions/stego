@@ -271,7 +271,7 @@ func runtimeText(t *testing.T, path, head string) string {
 	return text
 }
 
-// TestSyncTemplateCopy proves that the copies that the generator writes into the migration of a rename are the
+// TestSyncTemplateCopy proves that the copies that the generator writes into the migration of a retype are the
 // runtime library's texts byte for byte: version 2 of the sync template, which the release before accepts only by
 // its text (ST-SUP-RP15-LC02), and the table and the functions of the backfill checkpoints (ST-SUP-RC01-OC25).
 func TestSyncTemplateCopy(t *testing.T) {

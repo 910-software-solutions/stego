@@ -78,10 +78,15 @@ func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[pic
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
+	// Each token stands for the requests of a person in one tenant, whose membership is what the tenant check proves.
+	var memberOf sync.Map
 	u.as = func(tenant, subject string) string {
 		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
+		// The claim only makes the two tokens of a person of two tenants differ.
 		claims["tenant"] = tenant
-		return authntest.Mint(t, authntest.Header("k1"), claims, key)
+		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
+		memberOf.Store("Bearer "+token, tenant)
+		return token
 	}
 	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {

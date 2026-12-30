@@ -144,7 +144,9 @@ func newDownloads(t *testing.T, places int) *downloads {
 	}
 	t.Cleanup(verifier.Stop)
 	for _, tenantID := range []string{"t1", "t2"} {
+		// Each token stands for the requests of one person in one tenant, whose membership is what the tenant check proves.
 		claims := authntest.Claims("https://issuer.example", "shop", "u-7", time.Now())
+		// The claim only makes the two tokens of the person differ.
 		claims["tenant"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}

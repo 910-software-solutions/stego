@@ -43,6 +43,13 @@ type BaseSource struct {
 	Manifest []byte
 }
 
+// Read reads the declaration of the base. The release that applied the base took it, so a field that this release has no
+// more is no fault of it: each check compares what both know.
+func (b BaseSource) Read() (*types.ServiceDeclaration, error) {
+	declared, _, err := parser.ReadServiceDeclaration(b.Declaration, "service.yaml at "+b.Ref)
+	return declared, err
+}
+
 // BaseManifestFile is the path of the generated schema manifest in the generated output of a service.
 const BaseManifestFile = "internal/storage/schema_manifest.go"
 
@@ -55,18 +62,21 @@ type BaseCheck struct {
 	// accepts any stored shape.
 	Released bool        `json:"base_released"`
 	Faults   []BaseFault `json:"faults"`
-	// Renamed is the service, each entity and each field of the head whose name is not its ID, so that the author sees whose stored
-	// values each new name shows (ST-GEN-INV44).
+	// Renamed is each thing of the head whose name is not its ID, so that the author sees whose stored values each new
+	// name shows (ST-GEN-INV44).
 	Renamed []RenamedThing `json:"renamed,omitempty"`
 	// Warnings are what the author must know about a head that the check does not refuse for it (ST-GEN-UC14-R06).
 	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
-// RenamedThing is the service, an entity, or a field of one, whose name is not its ID, by the names that the author wrote.
+// RenamedThing is the service, an entity, a field of one, or a command, a query, a worker or a controller, which Kind
+// tells, whose name is not its ID, by the names that the author wrote.
 type RenamedThing struct {
 	Service string `json:"service,omitempty"`
 	Entity  string `json:"entity,omitempty"`
 	Field   string `json:"field,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
 	ID      string `json:"id"`
 }
 
@@ -74,6 +84,9 @@ type RenamedThing struct {
 func (r RenamedThing) String() string {
 	if r.Service != "" {
 		return fmt.Sprintf("the service %s has the id %s, and keeps the permissions, the events and the addresses of it", r.Service, r.ID)
+	}
+	if r.Name != "" {
+		return fmt.Sprintf("the %s %s has the id %s, and goes on in its place: %s", r.Kind, r.Name, r.ID, actionHolds(r.Kind))
 	}
 	name := r.Entity
 	if r.Field != "" {
@@ -107,7 +120,7 @@ type SuggestedChange struct {
 	Phase  string `json:"phase"`
 }
 
-// String gives the change as a sentence part, such as rename note-title-rename (Note.heading from title) at expand.
+// String gives the change as a sentence part, such as retype note-size-retype (Note.size from string) at expand.
 func (c SuggestedChange) String() string {
 	target := c.Entity
 	if c.Field != "" {
@@ -159,7 +172,7 @@ func (c BaseCheck) HasFaults() bool { return len(c.Faults) > 0 }
 func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, error) {
 	check := BaseCheck{BaseRef: base.Ref, BaseCommit: base.Commit, Faults: []BaseFault{}}
 	for _, r := range head.Renamed() {
-		check.Renamed = append(check.Renamed, RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, ID: r.ID})
+		check.Renamed = append(check.Renamed, RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, Kind: r.Kind, Name: r.Action, ID: r.ID})
 	}
 	if base.Record == nil {
 		return check, nil
@@ -180,9 +193,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		check.Faults = append(check.Faults, BaseFault{Rule: BaseRecordRule, Message: fmt.Sprintf("the declaration at the base ref %s (commit %s) has the digest %s, and the record there names the declaration digest %s; the base was changed without stego apply, so it is not the version that runs. Run stego apply on the base and commit the record", base.Ref, base.Commit, digest, state.LastApplied.ServiceHash)})
 		return check, nil
 	}
-	// The release that applied the base took its declaration, so a field that this release has no more is no fault of it:
-	// the check compares what both know.
-	declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
+	declaration, err := base.Read()
 	if err != nil {
 		return check, err
 	}
@@ -692,9 +703,9 @@ func ledgerVersionFaults(applied *AppliedState, base, head *types.ServiceDeclara
 const SyncRuntimeVersion = "v0.95.0"
 
 // syncKinds are the kinds of schema change whose step at expand adds a sync trigger.
-var syncKinds = map[string]bool{"rename": true, "retype": true, "require": true}
+var syncKinds = map[string]bool{"retype": true, "require": true}
 
-// syncRuntimeFaults refuses a head with a new expand step of a rename, a retype or a require when the record at the
+// syncRuntimeFaults refuses a head with a new expand step of a retype or a require when the record at the
 // base pins a runtime library before SyncRuntimeVersion, or none: the schema check of that release refuses the sync
 // trigger of the step, so its pods cannot restart after the step's migration. The fault names the runtime version to
 // deploy first (ST-GEN-INV36; decision on finding F11, orchestrator under the owner's delegation, 2026-11-13). A
@@ -944,9 +955,9 @@ func generatedBaselines(applied *AppliedState, base, head *types.ServiceDeclarat
 				return nil, "", nil
 			}
 		}
-		return postgresadapter.Baseline(gen.Context{Entities: entities, Collections: gen.StoredCollections(service.Collections, service.SchemaChanges),
+		return postgresadapter.Baseline(gen.Context{Entities: entities, Collections: service.Collections,
 			SchemaChanges: service.SchemaChanges, SchemaHistory: service.SchemaHistory, Invariants: service.Invariants, Tenancy: pooledTenancy(service, components),
-			DroppedEntities: dropped, DroppedCollections: gen.StoredCollections(service.DroppedCollections, service.SchemaChanges), EntityOrder: service.EntityOrder, CollectionOrder: service.CollectionOrder})
+			DroppedEntities: dropped, DroppedCollections: service.DroppedCollections, EntityOrder: service.EntityOrder, CollectionOrder: service.CollectionOrder})
 	}
 	out := &baselineOutput{headChanges: head.SchemaChanges, baseInvariants: base.Invariants, headInvariants: head.Invariants}
 	var err error
@@ -1041,8 +1052,7 @@ func (o *baselineOutput) faults(earlier []BaseFault) []BaseFault {
 // entity of the base give: whether a collection lists the entity, the scope and implicit fields of a collection that
 // lists it, which have a search index (ST-SUP-RP11-LC20), or an upsert key, which has a unique index. No kind of
 // schema change builds such an index yet, so a change of it would change the indexes of 001_initial and fail the
-// migration job of a database with rows (decision on ST-GEN-Q13 part 1 (b), 2026-11-13). The field names of the
-// head go back through its renames to the names of the base, so a rename alone changes no index here.
+// migration job of a database with rows (decision on ST-GEN-Q13 part 1 (b), 2026-11-13).
 func collectionIndexFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	var faults []BaseFault
 	for _, entity := range base.Entities {
@@ -1059,14 +1069,11 @@ func collectionIndexFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	return faults
 }
 
-// collectionIndexes describes the indexes that the collections of the declaration give the entity, with the field
-// names of the declaration before its renames: whether a collection lists it, the fields with a search index when a
-// collection lists it, and each upsert key, each part in a fixed order. The fields with a search index are those
-// that 001_initial indexes, as the postgres-adapter's searchColumns gives them: the scope and implicit fields of each
-// collection that lists the entity, and each field that the search takes (postgresadapter.Searchable) and that no
-// add step adds, as the migration of that step builds its index. A field goes back through the renames of the entity
-// in the order of the schema history, the last step first, so renames of one field one after the other give the
-// name of the base whatever the order of their schema changes (review of PR #263, L11).
+// collectionIndexes describes the indexes that the collections of the declaration give the entity: whether a collection
+// lists it, the fields with a search index when a collection lists it, and each upsert key, each part in a fixed
+// order. The fields with a search index are those that 001_initial indexes, as the postgres-adapter's searchColumns
+// gives them: the scope and implicit fields of each collection that lists the entity, and each field that the search
+// takes (postgresadapter.Searchable) and that no add step adds, as the migration of that step builds its index.
 func collectionIndexes(service *types.ServiceDeclaration, entity string) string {
 	position := map[string]int{}
 	for i, step := range service.SchemaHistory {
@@ -1074,21 +1081,19 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 			position[step.Change] = i
 		}
 	}
-	// A rename with no step yet comes after each one with a step, in the order of the schema changes.
+	// A change with no step yet comes after each one with a step.
 	at := func(change types.SchemaChange) int {
 		if i, ok := position[change.ID]; ok {
 			return i
 		}
 		return len(service.SchemaHistory)
 	}
-	var renames []types.SchemaChange
 	added := map[string]bool{}
 	// first is the first retype of each field in the order of the schema history: the baseline has the field of its
 	// type From, so the search index of 001_initial follows that field, not the declared one (review of PR #314, L14).
 	first := map[string]types.SchemaChange{}
 	// sealedFrom is the sensitivity before its seal of each field that a seal names: 001_initial creates the clear
-	// column with the index of that sensitivity, so a seal from public keeps the search index of the field, also
-	// when another change of the same release, such as a rename, keeps generation from comparing the baselines
+	// column with the index of that sensitivity, so a seal from public keeps the search index of the field
 	// (walkthrough 17, W17-B2).
 	sealedFrom := map[string]string{}
 	searched := map[string]bool{}
@@ -1099,8 +1104,6 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 		switch change.Kind {
 		case "seal":
 			sealedFrom[change.Field] = change.From
-		case "rename":
-			renames = append(renames, change)
 		case "add", "require":
 			if change.Field != "" {
 				added[change.Field] = true
@@ -1116,15 +1119,6 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 			}
 		}
 	}
-	slices.SortStableFunc(renames, func(a, b types.SchemaChange) int { return at(a) - at(b) })
-	original := func(field string) string {
-		for i := len(renames) - 1; i >= 0; i-- {
-			if renames[i].Field == field {
-				field = renames[i].From
-			}
-		}
-		return field
-	}
 	listed := false
 	filtered := map[string]bool{}
 	var upserts []string
@@ -1135,18 +1129,14 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 		if collection.Lists() {
 			listed = true
 			for field := range collection.Scope {
-				filtered[original(field)] = true
+				filtered[field] = true
 			}
 			for field := range collection.Implicit {
-				filtered[original(field)] = true
+				filtered[field] = true
 			}
 		}
 		if len(collection.UpsertKey) > 0 {
-			var key []string
-			for _, field := range collection.UpsertLookup() {
-				key = append(key, original(field))
-			}
-			upserts = append(upserts, "("+strings.Join(key, ", ")+")")
+			upserts = append(upserts, "("+strings.Join(collection.UpsertLookup(), ", ")+")")
 		}
 	}
 	if declared, ok := findStoredEntity(service, entity); ok && listed {
@@ -1176,7 +1166,7 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 				field.Searchable = &yes
 			}
 			if !added[field.Name] && postgresadapter.Searchable(field) {
-				filtered[original(field.Name)] = true
+				filtered[field.Name] = true
 			}
 		}
 	}
@@ -1434,7 +1424,7 @@ func (e *storedEntity) field(name string) int {
 
 // shapeAt gives the stored shape of a declaration with each schema change undone whose expand step is at the
 // position from of the schema history or after it, last step first: from 0 gives the baseline, with every step
-// undone. An add removes its field or entity, a rename gives the field its From name, a retype gives it its From
+// undone. An add removes its field or entity, a retype gives its field its From
 // type, a require removes its field, a drop brings back its field or entity, a unique removes its invariant or takes
 // the unique off its field (types.WithoutUnique), a tree takes the tree off its entity, and a
 // relax gives its field what it was before the change (types.SchemaChange.RelaxedFrom). A relax that does not relax
@@ -1490,10 +1480,6 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 		case "add", "require":
 			if field >= 0 {
 				entity.Fields = slices.Delete(entity.Fields, field, field+1)
-			}
-		case "rename":
-			if field >= 0 {
-				entity.Fields[field].Name = change.From
 			}
 		case "retype":
 			if field >= 0 {
@@ -2317,7 +2303,7 @@ func commonOrder(base, head []string) map[string]bool {
 
 // createDifference tells how the CREATE TABLE of a table in the baseline of the head differs from the one of the base:
 // each column or constraint that differs, is missing or is new, with its line in the base and in the head, and the
-// schema change of the head that gives the field of the base, which a rename, a retype or a drop takes from its
+// schema change of the head that gives the field of the base, which a retype or a drop takes from its
 // definition (walkthrough 14, W14-B3). When the two tables have the same columns in another order, it names each
 // column out of place, its place in the base and the place that a drop gives it (placeDifference); else it gives the two
 // texts.
@@ -2400,28 +2386,24 @@ func createDifference(before, after postgresadapter.BaselineTable, changes []typ
 	}
 	table := strings.TrimPrefix(before.Table, "public.")
 	for _, change := range changes {
-		if change.Entity != before.Entity || (change.Kind != "rename" && change.Kind != "retype" && change.Kind != "drop") {
+		if change.Entity != before.Entity || (change.Kind != "retype" && change.Kind != "drop") {
 			continue
-		}
-		name := change.Field
-		if change.Kind == "rename" {
-			name = change.From
 		}
 		named := false
 		for key := range fields {
 			for _, suffix := range []string{"check", "fkey", "key", "not_null", "complete"} {
-				named = named || key == "constraint "+table+"_"+name+"_"+suffix
+				named = named || key == "constraint "+table+"_"+change.Field+"_"+suffix
 			}
-			named = named || key == "column "+name
+			named = named || key == "column "+change.Field
 		}
 		if !named {
 			continue
 		}
 		if change.Definition == "" {
-			fmt.Fprintf(&text, "Cause: the %s %s gives no definition, so the head takes the field %s before the change with its type alone. Give in definition the field as the base declares it, with each of its settings, such as its default and its limits.\n", change.Kind, change.ID, name)
+			fmt.Fprintf(&text, "Cause: the %s %s gives no definition, so the head takes the field %s before the change with its type alone. Give in definition the field as the base declares it, with each of its settings, such as its default and its limits.\n", change.Kind, change.ID, change.Field)
 			continue
 		}
-		fmt.Fprintf(&text, "Cause: the head takes the field %s before the change from the definition %q of the %s %s. Give in it each setting of the field as the base declares it, such as its default and its limits.\n", name, change.Definition, change.Kind, change.ID)
+		fmt.Fprintf(&text, "Cause: the head takes the field %s before the change from the definition %q of the %s %s. Give in it each setting of the field as the base declares it, such as its default and its limits.\n", change.Field, change.Definition, change.Kind, change.ID)
 	}
 	return text.String()
 }
@@ -2450,7 +2432,7 @@ func RelateFaults(check BaseCheck, base BaseSource, head *types.ServiceDeclarati
 	if !check.Released || headSchema == nil || base.Declaration == nil || slices.ContainsFunc(check.Faults, func(f BaseFault) bool { return f.Rule == BaseRecordRule }) {
 		return nil, nil
 	}
-	declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
+	declared, err := base.Read()
 	if err != nil {
 		return nil, err
 	}
@@ -2479,9 +2461,6 @@ func RelateFaults(check BaseCheck, base BaseSource, head *types.ServiceDeclarati
 			delete(written, declaration.TenantRelation)
 		}
 		callers := callerRelations(entity)
-		// baseName gives the name in the base of a field of the head, back through the renames that the base does not
-		// declare, so a new relation on a renamed field is found (security review of PR #497, L2).
-		baseName := newRenames(declared, head, entity.Name)
 		// The relations that the base writes for its rows, each with its source: none when it binds no schema or gives
 		// the entity another resource type. The caller relations of the base are a set of their own, which only the
 		// check of the caller relations of the head reads (security review of PR #497, L1).
@@ -2494,11 +2473,11 @@ func RelateFaults(check BaseCheck, base BaseSource, head *types.ServiceDeclarati
 		for _, relation := range slices.Sorted(maps.Keys(written)) {
 			source := written[relation]
 			// The base writes the relation already when it writes it from the same source: tenant, the same field or
-			// the same reference, by its name in the base.
-			if prior, ok := was[relation]; slices.Contains(callers, relation) || ok && prior.kind == source.kind && prior.field == baseName(source.field) {
+			// the same reference, each by its ID, so a field with a new name is found (security review of PR #497, L2).
+			if prior, ok := was[relation]; slices.Contains(callers, relation) || ok && prior.kind == source.kind && prior.field == source.field {
 				continue
 			}
-			if source.field != "" && !slices.ContainsFunc(before.Fields, func(f types.Field) bool { return f.Name == baseName(source.field) }) {
+			if source.field != "" && !slices.ContainsFunc(before.Fields, func(f types.Field) bool { return f.Name == source.field }) {
 				continue
 			}
 			if !owned {
@@ -2568,42 +2547,4 @@ func writtenRelations(service *types.ServiceDeclaration, entity types.Entity, sc
 		written["tenant"] = writtenRelation{kind: "tenant"}
 	}
 	return written
-}
-
-// newRenames gives the function that maps the name of a field of the entity in the head to its name in the base: back
-// through each rename of the entity that the head declares and the base does not, the last in the schema history
-// first, as collectionIndexes undoes renames. A rename with no step yet comes after each one with a step. Empty stays
-// empty.
-func newRenames(base, head *types.ServiceDeclaration, entity string) func(string) string {
-	known := map[string]bool{}
-	for _, change := range base.SchemaChanges {
-		known[change.ID] = true
-	}
-	position := map[string]int{}
-	for i, step := range head.SchemaHistory {
-		if _, seen := position[step.Change]; !seen {
-			position[step.Change] = i
-		}
-	}
-	at := func(change types.SchemaChange) int {
-		if i, ok := position[change.ID]; ok {
-			return i
-		}
-		return len(head.SchemaHistory)
-	}
-	var renames []types.SchemaChange
-	for _, change := range head.SchemaChanges {
-		if change.Kind == "rename" && change.Entity == entity && !known[change.ID] {
-			renames = append(renames, change)
-		}
-	}
-	slices.SortStableFunc(renames, func(a, b types.SchemaChange) int { return at(a) - at(b) })
-	return func(field string) string {
-		for i := len(renames) - 1; i >= 0 && field != ""; i-- {
-			if renames[i].Field == field {
-				field = renames[i].From
-			}
-		}
-		return field
-	}
 }

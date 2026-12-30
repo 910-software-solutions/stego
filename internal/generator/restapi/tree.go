@@ -373,9 +373,10 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 	if counts {
 		count := treeCountSchema(files, fmt.Sprintf("The number of the rows directly below the row, at most %d; more tells that there are more", treeChildrenMost))
 		if e.Tree.CountBy != "" {
-			by := openAPISchema{Type: "object", Description: "The number of them for each " + e.Tree.CountBy + "; a value that is not there has none", Properties: map[string]openAPISchema{}}
+			by := openAPISchema{Type: "object", Properties: map[string]openAPISchema{}}
 			for _, f := range e.Fields {
 				if f.Name == e.Tree.CountBy {
+					by.Description = "The number of them for each " + f.WrittenName() + "; a value that is not there has none"
 					for _, value := range f.Values {
 						by.Properties[value] = openAPISchema{Type: "integer"}
 					}

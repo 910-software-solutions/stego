@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	rtledger "github.com/910-software-solutions/stego/registry/runtime/ledger"
 	"github.com/910-software-solutions/stego/registry/runtime/money"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -64,7 +66,8 @@ var owners = map[string]map[string]string{
 // Routes registers on mux the endpoints of the declared operations of each collection over a ledger, and no other
 // (ST-SUP-RC31-OC09): create posts or pends a transfer, post posts a pending transfer, void voids one, reverse reverses
 // a posted transfer, read reads one transfer and list lists the transfers of the ledger. No endpoint updates or
-// deletes. db is the runtime role's pool; the tenant of each request is the one of its context. Each endpoint first
+// deletes. db is the runtime role's pool; the tenant of each request is the one that the
+// tenant check of the service proved for its verified caller, so mount mux behind that check. Each endpoint first
 // decides with auth the permission of its operation and, for a write, each account it moves money out of
 // (ST-SUP-RC31-OC13); without auth Routes registers nothing and returns ErrNoAuthorizer.
 func Routes(mux *http.ServeMux, db *sql.DB, auth Authorizer) error {
@@ -263,12 +266,26 @@ func debitedBy(transferID string, side rtledger.Side) func(context.Context, *sql
 	}
 }
 
+// tenantOf gives the tenant of a request: the one of the membership that the tenant check of the service proved for the
+// verified caller (ST-SUP-RP04-LC01). A request that passed no such check has none.
+func tenantOf(r *http.Request) (tenant.Tenant, error) {
+	identity, ok := authn.FromContext(r.Context())
+	if !ok {
+		return tenant.Tenant{}, tenant.ErrNoTenant
+	}
+	person, err := authz.Person({{printf "%q" .SubjectType}}, identity)
+	if err != nil {
+		return tenant.Tenant{}, err
+	}
+	return tenant.OfRequest(r.Context(), person)
+}
+
 // run decides the rule of the endpoint and each account that debited gives, then runs fn with the port of the ledger
 // id, all in one transaction of the request's tenant, and answers its transfer. A deny or a refusal rolls the
 // transaction back, so nothing is written.
 func run(w http.ResponseWriter, r *http.Request, db *sql.DB, auth Authorizer, id string, rl rule, status int,
 	debited func(context.Context, *sql.Tx, tenant.Tenant, string) ([]string, error), fn func(context.Context, Port) (rtledger.Transfer, error)) {
-	t, err := tenant.FromContext(r.Context())
+	t, err := tenantOf(r)
 	if err != nil {
 		problem(w, http.StatusUnauthorized, "the request has no tenant")
 		return
@@ -428,7 +445,7 @@ func reverseHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.Handle
 // readHandler reads the transfer of the path with its entries.
 func readHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		t, err := tenant.FromContext(r.Context())
+		t, err := tenantOf(r)
 		if err != nil {
 			problem(w, http.StatusUnauthorized, "the request has no tenant")
 			return
@@ -474,7 +491,7 @@ const selectPage = `SELECT id::text FROM ` + Schema + `.transfers WHERE tenant_i
 // parameter after.
 func listHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		t, err := tenant.FromContext(r.Context())
+		t, err := tenantOf(r)
 		if err != nil {
 			problem(w, http.StatusUnauthorized, "the request has no tenant")
 			return

@@ -473,8 +473,8 @@ func TestTreeOpenAPI(t *testing.T) {
 		if got := treeDocumentOf(t, treeContext(false)).Paths["/api/v1/spaces/{space_id}/nodes"]["get"]; strings.Contains(got.answer(t), "created_time") || got.parameters() != "path space_id, "+list {
 			t.Errorf("the list of a tree is another one: %s, %s", got.parameters(), got.answer(t))
 		}
-		// With no proof that a caller who reads a row reads the rows below it, the items hold no count. A renamed field
-		// keeps its name in the API, and the counts name its values.
+		// With no proof that a caller who reads a row reads the rows below it, the items hold no count. The counts name the
+		// field by its new name.
 		unproved := treeContext(false)
 		unproved.Entities[1].Tree.CountBy = ""
 		unproved.Inputs = map[string][]byte{"authz/schema.zed": []byte(strings.Replace(treeSchema, "permission view = viewer + edit + space->view + parent->view", "permission view = viewer + edit + space->view", 1))}
@@ -482,11 +482,11 @@ func TestTreeOpenAPI(t *testing.T) {
 			t.Errorf("a tree with no counts answers %s", got)
 		}
 		renamed := treeContext(false)
-		entities, err := gen.StoredNames(renamed.Entities, nil, renamed.Collections, []types.SchemaChange{{ID: "node-variant", Kind: "rename", Entity: "Node", Field: "variant", From: "form"}})
-		if err != nil {
-			t.Fatal(err)
+		for i, f := range renamed.Entities[1].Fields {
+			if f.Name == "variant" {
+				renamed.Entities[1].Fields[i].Label = "form"
+			}
 		}
-		renamed.Entities = entities
 		if got := treeDocumentOf(t, renamed).treeItem(t, "AllNodes"); !strings.Contains(got, `"by":{"description":"The number of them for each form; a value that is not there has none","properties":{"folder":{"type":"integer"},"leaf":{"type":"integer"}}`) {
 			t.Errorf("a tree that counts by a renamed field answers %s", got)
 		}
