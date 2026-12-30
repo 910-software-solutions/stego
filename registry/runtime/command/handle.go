@@ -2253,6 +2253,17 @@ func (e stepExec) ExecContext(ctx context.Context, query string, args ...any) (s
 	return e.s.exec(ctx, query, args...)
 }
 
+// stepQuery is stepExec for a function that reads too.
+type stepQuery struct{ stepExec }
+
+func (q stepQuery) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return q.s.query(ctx, query, args...)
+}
+
+func (q stepQuery) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return q.s.queryRow(ctx, query, args...)
+}
+
 func (s *state) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
 	s.rt.record(query, args)
 	return s.tx.QueryRowContext(ctx, query, args...)

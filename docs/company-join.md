@@ -279,11 +279,26 @@ answer for one tenant or one person.
   back. Everything else that it sends, such as a phone number, is dropped. The
   application cannot read this table, only an administrator sees the user name and the
   name in the list, and no log holds them. A delete by the directory, the end of the
-  connection and the retirement of the tenant delete the row.
+  connection, the retirement of the tenant and `ForgetPerson` delete the row.
 - **Of a claim or another sign-in:** the account, the domain and the time, for 30 days.
 - **Of a person who was taken out:** a digest of the sign-in, so that they stay out.
   It holds no name.
 - **Of a secret:** its digest.
+
+**When a person asks you to erase their data,** call `ForgetPerson` in the command that
+erases them, in each tenant that they were in:
+
+```go
+err := h.ForgetPerson(ctx, person) // an authz.Subject, such as {Type: "user", ID: "<account>"}
+```
+
+It deletes what the directory sent of them, also when they never signed in, and does what
+[`ForgetViewer`](activity.md#when-a-person-is-erased) does. Take them out of the tenant
+first: for a member it gives `tenant.ErrStillMember` and changes nothing. The company takes
+them out of the app in its directory too, or the directory sends them again.
+
+A connection may send 25 requests in a second and 100 at one time to each replica. Above
+that it gets 429 with `Retry-After`, and a directory waits and sends the request again.
 
 Each change writes an audit row in the record of the tenant. Its actor is the
 account of the caller, or the connection of the directory.

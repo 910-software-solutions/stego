@@ -334,6 +334,25 @@ BEGIN
 END
 $$;
 
+-- The erasure of a person: their record goes as with a delete by the directory, also when they never came in.
+CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_forget(p_tenant text, p_person text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	v_directory uuid := {{schema}}.stego_hold_directory(p_tenant);
+	v_user uuid;
+BEGIN
+	IF EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.tenant_id = p_tenant AND m.person = p_person) THEN
+		RETURN false;
+	END IF;
+	FOR v_user IN SELECT u.user_id FROM {{schema}}.stego_directory_users AS u JOIN {{schema}}.stego_directories AS d ON d.directory_id = u.directory_id
+			WHERE d.directory_id = v_directory AND (u.person = p_person OR u.person IS NULL AND EXISTS (SELECT 1 FROM {{schema}}.stego_account_of(d.issuer, u.external_id) AS a
+				WHERE u.external_id <> '' AND pg_catalog.right(p_person, 37) = ':' || a.o_account)) LOOP
+		PERFORM {{schema}}.stego_directory_drop_user(p_tenant, v_directory, v_user);
+	END LOOP;
+	RETURN true;
+END
+$$;
+
 -- The groups.
 CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_groups_page(p_tenant text, p_directory uuid, p_id uuid, p_external text, p_name text, p_member uuid, p_offset bigint, p_limit integer)
 RETURNS TABLE (o_total bigint, o_id uuid, o_external text, o_name text, o_roles text, o_members bigint, o_made_at timestamptz, o_changed_at timestamptz, o_version bigint)
@@ -665,7 +684,7 @@ $$;
 var directoryFunctions = []string{"stego_directory_connect(text, uuid, text, text, text, text)", "stego_directory(text)", "stego_directory_set(text, text, boolean, boolean)",
 	"stego_directory_secret_add(text, uuid, bytea, text)", "stego_directory_secrets_of(text)", "stego_directory_secret_end(text, uuid)", "stego_directory_of_secret(bytea)",
 	"stego_directory_token_add(text, uuid, uuid, bytea, double precision)", "stego_directory_users_page(text, uuid, uuid, text, text, text, boolean, bigint, integer)",
-	"stego_directory_put_user(text, uuid, uuid, boolean, text, text, text, text, boolean, jsonb, bytea, text, integer)", "stego_directory_drop_user(text, uuid, uuid)",
+	"stego_directory_put_user(text, uuid, uuid, boolean, text, text, text, text, boolean, jsonb, bytea, text, integer)", "stego_directory_drop_user(text, uuid, uuid)", "stego_directory_forget(text, text)",
 	"stego_directory_bind(text, uuid, uuid, text)",
 	"stego_directory_groups_page(text, uuid, uuid, text, text, uuid, bigint, integer)", "stego_directory_members_of(text, uuid, uuid[])",
 	"stego_directory_put_group(text, uuid, uuid, boolean, text, text, boolean, uuid[], uuid[], integer)", "stego_directory_drop_group(text, uuid, uuid)",
@@ -1024,6 +1043,19 @@ func BindDirectoryUser(ctx context.Context, q Querier, schema string, t Tenant, 
 // transaction of a hook of ChangeMembers. The caller takes a bound member out before, with EndByDirectory.
 func DropDirectoryUser(ctx context.Context, q Querier, schema string, t Tenant, directory, id string) error {
 	return directoryFound(ctx, q, schema, t, "stego_directory_drop_user($1, $2::uuid, $3::uuid)", directory, id)
+}
+
+// ErrStillMember is the error of an erasure of a person who is a member of the tenant.
+var ErrStillMember = errors.New("tenant: the person is a member of the tenant: take them out before the erasure")
+
+// ForgetDirectoryUser deletes the record that the directory of t sent of person, with each attribute, for an erasure
+// through q. It keeps the person out by the digest alone, as DropDirectoryUser does. A person with no record is no error.
+func ForgetDirectoryUser(ctx context.Context, q Querier, schema string, t Tenant, person string) error {
+	gone, err := directoryCall[bool](ctx, q, schema, t, "stego_directory_forget($1, $2)", person)
+	if err == nil && !gone {
+		return ErrStillMember
+	}
+	return err
 }
 
 // DirectoryGroup is one group as the directory sent it, with the roles that an administrator of the tenant gave it.

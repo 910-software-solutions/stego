@@ -499,6 +499,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		Logger: svc.telemetry.LoggerProvider(),
 		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
 		Viewers: p.ViewersKept > 0}
+	if p.Members != nil && len(p.Members.DirectoryRoles) > 0 {
+		config.DirectorySchema = p.Workers.TenantSchema
+	}
 	// The requests of the tenants share the main pool, so that one tenant cannot hold each connection of it. Each
 	// command and query runtime of the requests takes from this one share (ST-SUP-RP10-LC68, ST-SUP-RP11-LC29).
 	var share limit.Places

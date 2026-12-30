@@ -120,6 +120,9 @@ type Config struct {
 	// Viewers tells that a collection of the service serves the viewers of a row: a delete of a row then removes the
 	// entries of the row from the table of the viewers in its transaction (ST-SUP-RP11-LC28).
 	Viewers bool
+	// DirectorySchema is the schema of the tenant list in a service whose people join by the directory of a tenant, so that
+	// ForgetPerson deletes what a directory sent of a person. Empty: the service has no directory.
+	DirectorySchema string
 	// Tenants, when it is not nil, tells whether a tenant is an active tenant of the tenant list, such as the tenant
 	// gate of a service that declares its provisioning. RunConsumer refuses a message of a tenant that it does not
 	// hold as active with a permanent refusal before the fill, so the outbox parks it (ST-SUP-RC27-OC12). Nil checks
