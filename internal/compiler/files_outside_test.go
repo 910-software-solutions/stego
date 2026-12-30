@@ -24,11 +24,11 @@ func newFilesOutsideProject(t *testing.T) *wiringProject {
 	for old, new := range map[string]string{
 		"name: files-example\n":       "name: files-outside\n",
 		"files: {tenant_bytes: 2GiB}": "files: {tenant_bytes: 2GiB, object_storage: true}",
-		"        max_bytes: 25MiB\n":  "        max_bytes: 5GiB\n        scan: {provider: clamav, keep_refused: 72h, too_large: accept_video_not_scanned}\n",
-		"[audio/flac, audio/wav]":     "[audio/flac, audio/wav, video/mp4]",
-		// The album of this service has no file, so that the sound of a clip is the last file field of the drops.
+		// The albums have no preview here, so the sound of the clips is the last file field.
 		"      # A list of albums shows the preview of each one, and nobody opened the album.\n      - { name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false }\n": "",
 		"upload: edit, delete: edit, viewers: edit}\n    public_reasons: {create: a new album": "delete: edit, viewers: edit}\n    public_reasons: {create: a new album",
+		"        max_bytes: 25MiB\n": "        max_bytes: 5GiB\n        scan: {provider: clamav, keep_refused: 72h, too_large: accept_video_not_scanned}\n",
+		"[audio/flac, audio/wav]":    "[audio/flac, audio/wav, video/mp4]",
 		// The file of a document keeps its versions, and has a new name beside its old one in the same version of the API.
 		"{ name: content, type: file, ": "{ name: paper, id: content, old_names: [{name: content, last_version: 1}], type: file, versions: keep, ",
 		"      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n": "      album_id: {relation: album, permission: edit, at_most: 5}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n",

@@ -22,7 +22,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Trees}}
+{{- if or .API .Commands .Members .Trees}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -241,6 +241,23 @@ var limits = service.Limits{Mode: service.Limit{{if eq .Limits.Mode "enforce"}}E
 func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 	return service.Parts{
 		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,
+{{- if .Members}}
+		// The roles of the members and the limits of the invitations, and who may give each role (ST-DECL-EN29,
+		// ST-DECL-INV121).
+		Members: &service.MemberRoles{
+			Permission: {{printf "%q" .Members.Permission}}, View: {{printf "%q" .Members.View}}, Admin: {{printf "%q" .AdminRelation}},
+			Roles: map[string]command.MemberRole{
+{{- range .Members.Roles}}
+				{{printf "%q" .Name}}: {GivenBy: {{printf "%q" .GivenBy}}{{if .Givers}}, Givers: []string{{"{"}}{{range $i, $g := .Givers}}{{if $i}}, {{end}}{{printf "%q" $g}}{{end}}{{"}"}}{{end}}{{if .Label}}, Label: {{printf "%q" .Label}}{{end}}},
+{{- end}}
+			},
+{{- if .Members.Former}}
+			Former: []string{ {{- range $i, $r := .Members.Former}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+{{- end}}
+			SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
+			Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+		},
+{{- end}}
 		Limits: limits,
 {{- if .SingleTenant}}
 		// One tenant holds the whole service, so there are no connections to share among tenants.
@@ -671,6 +688,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		case "mine":
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			rt.routes.Handle(o.Route, svc.MyTenants())
+{{- if .Members}}
+		case "members":
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
+{{- end}}
 		case "account":
 			// The own account of the caller and the changes of its sign-ins (ST-SUP-RC27-OC34).
 			rt.routes.Handle(o.Route, account)
@@ -898,6 +920,8 @@ func Migrate(ctx context.Context) error {
 		// The job reads the schema back and fails when SpiceDB serves another one (ST-SUP-RP10-LC59).
 		Schema: svcauthz.Schema,
 {{- end}}
+		// The job refuses the SpiceDB of another service by it (ST-SUP-RP14-LC21).
+		ServiceMark: svcauthz.ServiceMark,
 		Definitions: svcauthz.Definitions,
 		Grants:      grants, TenantSchema: tenantSchema,
 		Service:     Service, Backfills: backfills, Parts: &declaredParts,

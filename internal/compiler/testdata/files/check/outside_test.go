@@ -77,8 +77,8 @@ func TestFilesOutside(t *testing.T) {
 	store := []string{"STEGO_FILES_STORE_URL=" + bucket.URL, "STEGO_FILES_STORE_REGION=" + objecttest.Region, "STEGO_FILES_STORE_CREDENTIAL_FILE=" + bucket.CredentialFile,
 		"STEGO_FILES_STORE_CA_FILE=" + bucket.CAFile, "STEGO_FILES_CLAMAV_ADDRESS=" + clamd(t), "STEGO_FILES_TENANT_BYTES=" + fmt.Sprint(200<<20)}
 	s := start(t, store...)
-	s.provision(t, "t1")
 	owner, stranger := s.as(t, "anna", "t1"), s.as(t, "ben", "t1")
+	s.provisioned(t, "t1", owner, stranger)
 	create := func(t *testing.T, path, body string) string {
 		t.Helper()
 		id := s.post(t, owner, path, body).want(t, "a create at "+path, http.StatusCreated).text(t, "id")

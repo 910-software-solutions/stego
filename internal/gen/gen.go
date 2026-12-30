@@ -273,9 +273,9 @@ type Context struct {
 	// "/api/hyperfleet/v1"). Empty string means paths are served from root.
 	BasePath string
 
-	// ServiceName is the service declaration's name (e.g. "hyperfleet-api").
-	// Generators use this to derive error code prefixes and other
-	// service-scoped identifiers.
+	// ServiceName is the permanent ID of the service, its first name (e.g.
+	// "hyperfleet-api", ST-DECL-INV125). Generators use this to derive error
+	// code prefixes and other service-scoped identifiers.
 	ServiceName string
 
 	// ErrorTypeBase is an optional URI prefix for RFC 9457 error type URIs
@@ -1226,6 +1226,9 @@ type Tenancy struct {
 	Key string
 	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
+	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
+	// declaration states none.
+	Members *types.TenantMembers
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

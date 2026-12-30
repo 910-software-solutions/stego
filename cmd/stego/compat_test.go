@@ -12,6 +12,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/compiler"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // compatResult is stego compat --json as the test reads it, with no STEGO code.
@@ -605,6 +608,12 @@ func relaxNotes(fields string) string {
 const relaxBaseFields = "[{name: title, type: string, min_length: 1, max_length: 40}, {name: mood, type: enum, values: [calm, busy]}, {name: size, type: string, max_length: 8}, {name: shade, type: enum, optional: true, values: [a, b]}]"
 
 func TestCompatRateLimits(t *testing.T) {
+	t.Run("ST-DECL-INV124-T compat reads the limits of a base that holds a setting which this STEGO no longer has", func(t *testing.T) {
+		base := compiler.BaseSource{Ref: "main", Declaration: []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  claim: org_id\n")}
+		if err := warnRateLimits(compiler.BaseCheck{Released: true}, base, &types.ServiceDeclaration{Name: "notes"}, new(strings.Builder)); err != nil {
+			t.Error(err)
+		}
+	})
 	t.Run("ST-DECL-INV124-T F: stego compat warns of a head that enforces a limit or lowers one, with no fault", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)
@@ -745,6 +754,26 @@ func TestCompatRelax(t *testing.T) {
 		result, code := s.compatJSON(t)
 		if code != 1 || len(result.Faults) != 1 || len(result.Faults[0].Declare) != 1 || result.Faults[0].Declare[0].Kind != "relax" || result.Faults[0].Declare[0].Needs != "the definition max_length 40" {
 			t.Errorf("an undeclared longer max_length: exit %d, faults %+v; want one that declares a relax with the definition max_length 40", code, result.Faults)
+		}
+	})
+}
+
+func TestWarnLostRoles(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC24-T10 compat warns of each role that the head takes out of the declaration, and says what to do before the release", func(t *testing.T) {
+		tenancy := func(roles map[string]types.MemberRole) *types.ServiceDeclaration {
+			return &types.ServiceDeclaration{Tenancy: &types.Tenancy{Provisioning: &types.TenantProvisioning{Admin: "admin"}, Members: &types.TenantMembers{Roles: roles}}}
+		}
+		base := compiler.BaseSource{Ref: "main", Declaration: []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n  members: {permission: manage_members, admin_given_by: manage_admins, roles: {editor: {}, manager: {}}}\n")}
+		var out strings.Builder
+		if err := warnLostRoles(base, tenancy(map[string]types.MemberRole{"manager": {}}), &out); err != nil {
+			t.Fatal(err)
+		}
+		if text := out.String(); strings.Count(text, "warning: ") != 1 || !strings.Contains(text, "the role editor out of") || !strings.Contains(text, "Take it from each person before this release") {
+			t.Errorf("the warning is %q", text)
+		}
+		out.Reset()
+		if err := warnLostRoles(base, tenancy(map[string]types.MemberRole{"manager": {}, "editor": {}, "auditor": {}}), &out); err != nil || out.Len() != 0 {
+			t.Errorf("with no lost role compat wrote %q (%v)", out.String(), err)
 		}
 	})
 }

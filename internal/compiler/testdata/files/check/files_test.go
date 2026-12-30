@@ -97,7 +97,7 @@ type service struct {
 	operator caller
 }
 
-// caller is one person with a token.
+// caller is one person with a token, who uses one tenant.
 type caller struct{ token, subject, tenant string }
 
 type bearer string
@@ -270,7 +270,7 @@ func start(t *testing.T, extra ...string) *service {
 	return s
 }
 
-// as gives a person of a tenant with a token.
+// as gives a person with a token and an account, who uses a tenant.
 func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
@@ -286,13 +286,18 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	accounttest.Give(t, s.admin, "public", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
-	c := caller{token: token, subject: principal.Subject().ID, tenant: tenantID}
-	// The administrator of the database makes the tenant and its members, because this check proves the files.
-	_, err = s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID)
-	must(t, err)
-	_, err = s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID)
-	must(t, err)
-	return c
+	return caller{token: token, subject: principal.Subject().ID, tenant: tenantID}
+}
+
+// provisioned provisions the tenant of the people as the operator and makes them members of it. The check proves no
+// contract of the members, so it writes their rows as the administrator.
+func (s *service) provisioned(t *testing.T, id string, people ...caller) {
+	t.Helper()
+	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`).want(t, "the provisioning of "+id, http.StatusCreated)
+	for _, c := range people {
+		_, err := s.admin.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", "user:"+c.subject, id)
+		must(t, err)
+	}
 }
 
 // reply is one answer of the service.
@@ -350,12 +355,6 @@ func (s *service) send(t *testing.T, c caller, method, path string, body io.Read
 func (s *service) post(t *testing.T, c caller, path, body string) reply {
 	t.Helper()
 	return s.send(t, c, http.MethodPost, path, strings.NewReader(body), "Content-Type", "application/json", "Idempotency-Key", `"`+uuid.NewString()+`"`)
-}
-
-// provision makes the tenant id with one first administrator, as the operator.
-func (s *service) provision(t *testing.T, id string) {
-	t.Helper()
-	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`).want(t, "the provisioning of "+id, http.StatusCreated)
 }
 
 func (s *service) put(t *testing.T, c caller, path, mediaType string, data []byte) reply {
@@ -457,10 +456,9 @@ func (s *service) add(t *testing.T, c caller, album, key string, parts ...part) 
 
 func TestFiles(t *testing.T) {
 	s := start(t)
-	for _, id := range []string{"t1", "t2"} {
-		s.provision(t, id)
-	}
 	owner, stranger, foreign := s.as(t, "anna", "t1"), s.as(t, "ben", "t1"), s.as(t, "cleo", "t2")
+	s.provisioned(t, "t1", owner, stranger)
+	s.provisioned(t, "t2", foreign)
 	// create makes a row and waits until its relations are in SpiceDB, which the relay writes after the commit.
 	create := func(t *testing.T, path, body string) string {
 		t.Helper()

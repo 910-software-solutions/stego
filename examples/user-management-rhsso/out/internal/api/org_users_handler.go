@@ -14,7 +14,6 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
-	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 
 	data "github.com/example/service/out/internal/api/data"
@@ -96,14 +95,14 @@ func NewOrgUsersHandler(rt *Runtime, beforeCreateGate slots.BeforeCreateSlot, on
 }
 
 // deliverAfter runs one after slot of org-users that the outbox worker delivers (ST-SUP-RC20-OC34).
-func (h *OrgUsersHandler) deliverAfter(ctx context.Context, slot string, d outbox.Delivery) error {
+func (h *OrgUsersHandler) deliverAfter(ctx context.Context, slot string, payload []byte) error {
 	switch slot {
 	case "on_entity_changed":
 		if h.onEntityChangedFanOut == nil {
 			return nil
 		}
 		var request slots.OnEntityChangedRequest
-		if err := json.Unmarshal(d.Payload, &request); err != nil {
+		if err := json.Unmarshal(payload, &request); err != nil {
 			return err
 		}
 		_, err := h.onEntityChangedFanOut.Evaluate(ctx, &request)
