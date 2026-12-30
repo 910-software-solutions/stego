@@ -1545,9 +1545,9 @@ func TestWriterMarker(t *testing.T) {
 		if got := read(e.rt, "k-marker-none"); got != "" {
 			t.Errorf("a release with no open change sets the writer marker %q", got)
 		}
-		marked := e.runtime(func(c *Config) { c.SchemaSteps = []string{"user-email-rename", "board-title-rename"} })
-		if got := read(marked, "k-marker-two"); got != "user-email-rename,board-title-rename" {
-			t.Errorf("the writer marker is %q, want user-email-rename,board-title-rename", got)
+		marked := e.runtime(func(c *Config) { c.SchemaSteps = []string{"user-age-retype", "board-code-retype"} })
+		if got := read(marked, "k-marker-two"); got != "user-age-retype,board-code-retype" {
+			t.Errorf("the writer marker is %q, want user-age-retype,board-code-retype", got)
 		}
 		// The marker is transaction-local: the next transaction on the pool does not hold it.
 		var after string

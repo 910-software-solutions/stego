@@ -296,6 +296,6 @@ Two things go later than the row:
   uploads that did not end and the files of deleted rows, and gives their space
   back. The last file field of a service with object storage has [one more
   condition](object-storage.md#change-the-storage).
-- **Rename, retype and seal:** a file field takes none of these schema changes. Each
-  of them makes a new column, and the value of a file field only points to bytes that
+- **Retype and seal:** a file field takes none of these schema changes. Each of them
+  makes a new column, and the value of a file field only points to bytes that
   are sealed already. Add another field and drop the old one.

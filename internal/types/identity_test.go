@@ -223,6 +223,16 @@ var declarationKeys = map[string]string{
 	"Subscription.events":                          "none", // kinds of another service
 	"Subscription.name":                            "none",
 	"Subscription.source":                          "none",
+	"MemberRole.given_by":                          "none",
+	"MemberRole.label":                             "none",
+	"RecentSignIn.proof":                           "none",
+	"RecentSignIn.reason":                          "none",
+	"RecentSignIn.within":                          "none",
+	"TenantMembers.admin_given_by":                 "none",
+	"TenantMembers.invitation_life":                "none",
+	"TenantMembers.permission":                     "none",
+	"TenantMembers.roles{key}":                     "none",
+	"TenantMembers.view":                           "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",

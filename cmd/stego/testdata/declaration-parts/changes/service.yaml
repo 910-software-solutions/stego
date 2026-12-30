@@ -15,7 +15,7 @@ entities:
     relationships:
       - {relation: approver, subject_source: field, subject_field: approver, subject_type: user}
     fields:
-      - {name: summary, type: string, max_length: 100}
+      - {name: summary, id: title, old_names: [{name: title, last_version: 1}], type: string, max_length: 100}
       - {name: owner, type: string, max_length: 100}
       - {name: approver, type: string, max_length: 100}
   - name: Note
@@ -35,14 +35,12 @@ collections:
   notes: {entity: Note, operations: [create, read, list]}
   todos: {entity: Todo, operations: [create, read, list]}
 schema_changes:
-  - {id: summary-rename, kind: rename, entity: Todo, field: summary, from: title}
   - {id: priority-retype, kind: retype, entity: Note, field: priority, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text, fill_value: 0}
   - {id: owner-require, kind: require, entity: Todo, field: owner, fill_value: nobody}
   - {id: approver-relate, kind: relate, entity: Todo, relation: approver}
   - {id: legacy-drop, kind: drop, entity: Todo, field: legacy, definition: "legacy: string, max_length 64, after owner"}
   - {id: memo-drop, kind: drop, entity: Memo}
 schema_history:
-  - {change: summary-rename, phase: expand}
   - {change: priority-retype, phase: expand}
   - {change: owner-require, phase: expand}
   - {change: approver-relate, phase: expand}

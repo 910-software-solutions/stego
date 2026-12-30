@@ -895,7 +895,7 @@ stock, err := items.List(ctx, commands.PlaceOrderStockOfWarehouseWith(order.Valu
 ```
 
 The generator builds the statements of the list from the entity of the
-release. When a schema change adds or renames a field, the next release
+release. When a schema change adds or retypes a field, the next release
 writes the list again with the new columns. The handle binds each parameter as
 a SQL parameter, never as text. A parameter of a reference field is a key: a
 value that the key check of the entity refuses gives an empty list. A command

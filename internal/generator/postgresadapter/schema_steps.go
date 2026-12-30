@@ -20,9 +20,9 @@ import (
 // first release, and each step of the schema history is one SQL migration after the component's own migrations,
 // named step_<position>_<change ID>_<phase>, from the declaration alone. A database that the migrations of each
 // release made in turn and a new one that the migrations of the last release made get the same schema
-// (ST-GEN-INV35). Generation carries out the add, rename, retype, require, relax, within, drop and seal kinds (the
+// (ST-GEN-INV35). Generation carries out the add, retype, require, relax, within, drop and seal kinds (the
 // last three in schema_relax.go, schema_drop.go and schema_seal.go): an add at expand creates the table of a new entity, with its row-level security in a pooled service, or adds the column of a new field, and changes
-// nothing that is there (ST-GEN-UC12-R02); a rename and a retype add a new column with a sync trigger and a backfill,
+// nothing that is there (ST-GEN-UC12-R02); a retype adds a new column with a sync trigger and a backfill,
 // and a require adds its column with the fill value as its default (decision on ST-GEN-Q22 (a), orchestrator under the
 // owner's delegation, 2026-11-14); each but the add has a contract step (ST-GEN-UC15).
 
@@ -53,7 +53,7 @@ type schemaStep struct {
 	// Validations are the constraints that the migration of a step that validates, Validate, validates in the order
 	// of its body: a foreign key through the helper of the tenant runtime, past row-level security (ST-SUP-RP04-LC10).
 	Validations []validation
-	// Contract is the contract step of a rename, which runs each statement in its own short transaction after its
+	// Contract is the contract step of a change, which runs each statement in its own short transaction after its
 	// check (ST-SUP-RC01-OC24, ST-SUP-RC01-OC39); Expand is the migration of the expand step of its change.
 	Contract *contractStep
 	Expand   string
@@ -65,7 +65,7 @@ type schemaStep struct {
 	Earlier []string
 }
 
-// contractStep is what the contract migration of a rename checks and runs: the change, the qualified table, and its
+// contractStep is what the contract migration of a retype checks and runs: the change, the qualified table, and its
 // schema and its name with no quotes, the completeness CHECK, its definition as pg_get_constraintdef gives it and the
 // sync trigger of the expand step, the name of the old column, the old and the new column as quoted identifiers, the
 // tenant column of an owned table and the schema of the tenant list stego_tenants, and its statements in their order.
@@ -99,7 +99,7 @@ type contractStatement struct {
 }
 
 // stepAddition is what an add step gives: the SQL of its own migration, each index that it builds on a table with
-// rows, the SQL of the migration after those indexes that adds the sync trigger of a rename, and the constraints that
+// rows, the SQL of the migration after those indexes that adds the sync trigger of a retype, and the constraints that
 // it validates.
 type stepAddition struct {
 	body    strings.Builder
@@ -218,7 +218,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		if models, err = requiredAt(ctx, models, steps); err != nil {
 			return nil, err
 		}
-		// The old column of a rename or a retype stays in the table from its expand step until its contract step, so
+		// The old column of a retype stays in the table from its expand step until its contract step, so
 		// the models after each step between keep it, with its CHECK and its indexes.
 		expand, contract := map[string]int{}, map[string]int{}
 		for i, step := range ctx.SchemaHistory {
@@ -230,7 +230,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		}
 		for _, change := range ctx.SchemaChanges {
 			e, c := expand[change.ID], contract[change.ID]
-			if (change.Kind != "rename" && change.Kind != "retype") || e == 0 || e > steps || (c != 0 && c <= steps) {
+			if change.Kind != "retype" || e == 0 || e > steps || (c != 0 && c <= steps) {
 				continue
 			}
 			pair, err := pairOf(ctx, change)
@@ -298,9 +298,9 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		invariantUnique := change.UniqueOfInvariant(ctx.Entities, ctx.Invariants)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || fieldUnique) && step.Phase == "expand")
+		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {
@@ -422,16 +422,16 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			before = after
 			continue
 		}
-		if change.Kind == "rename" || change.Kind == "retype" {
+		if change.Kind == "retype" {
 			// The schema check of the release before accepts at most one sync trigger on a table (ST-SUP-RP15-LC02
-			// rule 1), so a second rename or retype on the table waits for the contract step of the first.
+			// rule 1), so a second retype on the table waits for the contract step of the first.
 			for j, earlier := range ctx.SchemaHistory[:i] {
 				other := changes[earlier.Change]
-				if earlier.Phase != "expand" || other.ID == change.ID || other.Entity != change.Entity || (other.Kind != "rename" && other.Kind != "retype") {
+				if earlier.Phase != "expand" || other.ID == change.ID || other.Entity != change.Entity || other.Kind != "retype" {
 					continue
 				}
 				if !slices.ContainsFunc(ctx.SchemaHistory[j+1:i], func(s types.SchemaStep) bool { return s.Change == other.ID && s.Phase == "contract" }) {
-					return nil, changeFault(change, ": the %s %s on the entity %s is still at expand; the schema check of the release before accepts one sync trigger on a table, so put the contract step of %s first", other.Kind, other.ID, change.Entity, other.ID)
+					return nil, changeFault(change, ": the retype %s on the entity %s is still at expand; the schema check of the release before accepts one sync trigger on a table, so put the contract step of %s first", other.ID, change.Entity, other.ID)
 				}
 			}
 		}
@@ -443,8 +443,8 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 		}
 		var added *stepAddition
-		if change.Kind == "rename" || change.Kind == "retype" {
-			added, err = renameSQL(ctx, before, after, change)
+		if change.Kind == "retype" {
+			added, err = retypeSQL(ctx, before, after, change)
 		} else {
 			added, err = addedSQL(before, after, key, security != "")
 		}
@@ -632,7 +632,7 @@ func concurrently(statement string) string {
 }
 
 // SyncTriggerName gives the name of the sync trigger, and of its function in the schema StepSchema, of the expand
-// step of a rename, a retype or a require that adds the column column to the table of the entity:
+// step of a retype that adds the column column to the table of the entity:
 // <table>_<column>_sync, cut as sqlName cuts a name (ST-SUP-RC01-OC23).
 func SyncTriggerName(entity, column string) string { return sqlName(tableName(entity), column, "sync") }
 
@@ -641,10 +641,10 @@ func SyncTriggerName(entity, column string) string { return sqlName(tableName(en
 func BackfillLease(change string) string { return "stego.backfill." + change }
 
 // StepTrigger and StepBackfill give the sync trigger and the backfill lease that the step of a change at expand
-// adds, or empty when the kind adds none: a rename and a retype add them, and an add and a require add none
+// adds, or empty when the kind adds none: a retype adds them, and an add and a require add none
 // (ST-GEN-UC12-R01, decision on ST-GEN-Q22 (a), orchestrator under the owner's delegation, 2026-11-14).
 func StepTrigger(change types.SchemaChange, phase string) string {
-	if (change.Kind == "rename" || change.Kind == "retype") && phase == "expand" {
+	if change.Kind == "retype" && phase == "expand" {
 		return SyncTriggerName(change.Entity, change.Field)
 	}
 	return ""
@@ -652,7 +652,7 @@ func StepTrigger(change types.SchemaChange, phase string) string {
 
 // StepBackfill gives the backfill lease of the step, or empty.
 func StepBackfill(change types.SchemaChange, phase string) string {
-	if (change.Kind == "rename" || change.Kind == "retype") && phase == "expand" {
+	if change.Kind == "retype" && phase == "expand" {
 		return BackfillLease(change.ID)
 	}
 	return ""
@@ -663,7 +663,7 @@ func StepBackfill(change types.SchemaChange, phase string) string {
 // %[3]s the conversion of NEW.K to the type of U and %[4]s the conversion of NEW.U to the type of K, %[5]s the change
 // ID and %[6]s the backfill role, each as a string literal. The compiler does not depend on the runtime module, so
 // this is a copy: the release before a step accepts the trigger only when its source is byte for byte the runtime's
-// text. TestSyncTemplateCopy compares the two texts, and the generated test of a rename proves the release before
+// text. TestSyncTemplateCopy compares the two texts, and the generated test of a retype proves the release before
 // accepts the trigger with the runtime's Check (ST-GEN-UC12-R03).
 const syncTemplate = `
 BEGIN
@@ -695,13 +695,6 @@ BEGIN
   RETURN NEW;
 END;
 `
-
-// syncSource gives the source of the sync function of a rename of k to u, with the identity conversion, for the
-// change and the backfill role owner, as registry/runtime/manifest.SyncSource gives it for version 2.
-func syncSource(change, owner, k, u string) string {
-	qk, qu := deparsedName(k), deparsedName(u)
-	return fmt.Sprintf(syncTemplate, qk, qu, "NEW."+qk, "NEW."+qu, sqlString(change), sqlString(owner))
-}
 
 // syncFunction gives the CREATE FUNCTION statement of the sync function StepSchema.<function>, as
 // registry/runtime/manifest.SyncFunction gives it.
@@ -751,7 +744,7 @@ REVOKE ALL ON FUNCTION stego_schema.backfill_checkpoint(text, bytea, bigint, big
 
 // releasesText is the text of the table of the release reports and its two functions of the runtime library
 // (registry/runtime/lease.Releases, ST-SUP-RP09-LC14), with %[1]s the runtime role, quoted; a copy, as the template
-// is, which TestSyncTemplateCopy compares with the runtime's text. The migration of a rename at expand runs it, so a
+// is, which TestSyncTemplateCopy compares with the runtime's text. The migration of a retype at expand runs it, so a
 // release before the step reports itself from then on, and the contract step can refuse while it runs (decision on
 // finding F8 of the schema-change research, owner, 2026-11-13).
 const releasesText = `CREATE TABLE IF NOT EXISTS stego_schema.releases (
@@ -785,18 +778,17 @@ GRANT EXECUTE ON FUNCTION stego_schema.release_beat(text, text, text, integer) T
 GRANT EXECUTE ON FUNCTION stego_schema.release_stop(text) TO %[1]s;
 `
 
-// renameSQL gives the migrations of the expand step of a rename, and of a retype by the pair of pairOf with its
-// conversion (ST-GEN-UC12-R02, ST-GEN-UC12-R03,
-// ST-SUP-RC01-OC23, ST-SUP-RC01-OC25): its own migration adds the new column U nullable and with no default, and the
-// CHECK of its field after the change NOT VALID, which a later migration validates; it changes nothing that is
-// there, so the old column K keeps its type, NOT NULL, CHECK and indexes. It makes the schema StepSchema, the sync
-// function of the fixed template with the identity, which the release before accepts by its text
-// (ST-SUP-RP15-LC02), and the BEFORE row trigger on INSERT OR UPDATE that runs it. Then it makes the table of the
-// backfill checkpoints, its two SECURITY DEFINER functions, through which the backfill alone reads and changes a
-// row, with EXECUTE for no role other than the owner, and the row of the change. The search index and the unique indexes of U are built CONCURRENTLY by
-// migrations of their own (decision on finding F2, orchestrator under the owner's delegation, 2026-11-13). The
-// migration job runs it as the owner role, which owns each object it makes.
-func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaChange) (*stepAddition, error) {
+// retypeSQL gives the migrations of the expand step of a retype, by the pair of pairOf with its conversion
+// (ST-GEN-UC12-R02, ST-GEN-UC12-R03, ST-SUP-RC01-OC23, ST-SUP-RC01-OC25): its own migration adds the new column U
+// nullable and with no default, and the CHECK of its field after the change NOT VALID, which a later migration
+// validates; it changes nothing that is there, so the old column K keeps its type, NOT NULL, CHECK and indexes. It
+// makes the schema StepSchema, the sync function of the fixed template with that conversion, which the release before
+// accepts by its text (ST-SUP-RP15-LC02), and the BEFORE row trigger on INSERT OR UPDATE that runs it. Then it makes
+// the table of the backfill checkpoints, its two SECURITY DEFINER functions, through which the backfill alone reads and
+// changes a row, with EXECUTE for no role other than the owner, and the row of the change. The search index and the
+// prefix index of U are built CONCURRENTLY by migrations of their own (decision on finding F2, orchestrator under the
+// owner's delegation, 2026-11-13). The migration job runs it as the owner role, which owns each object it makes.
+func retypeSQL(ctx gen.Context, before, after []tableModel, change types.SchemaChange) (*stepAddition, error) {
 	runtime, owner, err := serviceRoles(ctx)
 	if err != nil {
 		return nil, err
@@ -809,41 +801,35 @@ func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaC
 	old, okOld := findTable(before, name)
 	next, okNext := findTable(after, name)
 	if !okOld || !okNext {
-		return nil, fmt.Errorf("the %s names the entity %s, whose table is not there", change.Kind, change.Entity)
+		return nil, fmt.Errorf("the retype names the entity %s, whose table is not there", change.Entity)
 	}
-	k, okK := findColumn(old, pair.k)
+	_, okK := findColumn(old, pair.k)
 	u, okU := findColumn(next, pair.u)
 	if !okK || !okU {
-		return nil, fmt.Errorf("the %s of %s.%s finds no column %s before the step or %s after it", change.Kind, change.Entity, change.Field, pair.k, pair.u)
+		return nil, fmt.Errorf("the retype of %s.%s finds no column %s before the step or %s after it", change.Entity, change.Field, pair.k, pair.u)
 	}
 	if _, clash := findColumn(old, pair.u); clash {
-		return nil, fmt.Errorf("the table %s has a column %s already, so the %s cannot add it", name, pair.u, change.Kind)
+		return nil, fmt.Errorf("the table %s has a column %s already, so the retype cannot add it", name, pair.u)
 	}
-	// The schema check of the release before accepts the sync trigger for a column K in a unique key only when the
-	// key is K alone after the tenant column, and the step gives U the same unique key by CREATE UNIQUE INDEX
-	// CONCURRENTLY before the trigger (ST-SUP-RP15-LC02 rule 2, decision on ST-GEN-Q18 (a), orchestrator under the
-	// owner's delegation, 2026-11-13). A retype of a field in a unique key is not built: two values of the old type
-	// that differ can convert to one value of the new type.
+	// The schema check of the release before accepts no sync trigger for a column K in a unique key (ST-SUP-RP15-LC02
+	// rule 2): two values of the old type that differ can convert to one value of the new type.
 	for _, columns := range old.unique {
-		if slices.Contains(columns, pair.k) && (len(columns) != 1 || change.Kind == "retype") {
-			return nil, fmt.Errorf("the %s of %s.%s is of a field in a unique key that its sync trigger cannot carry (ST-SUP-RP15-LC02); it is not built", change.Kind, change.Entity, change.Field)
+		if slices.Contains(columns, pair.k) {
+			return nil, fmt.Errorf("the retype of %s.%s is of a field in a unique key that its sync trigger cannot carry (ST-SUP-RP15-LC02); it is not built", change.Entity, change.Field)
 		}
 	}
 	// A retype that also makes its field unique has no unique change, and two old values can convert to one new value,
 	// so its unique index could not be built (security review of PR #335, L2, orchestrator under the owner's
 	// delegation, 2026-11-14).
 	for _, columns := range next.unique {
-		if change.Kind == "retype" && slices.Contains(columns, pair.u) {
+		if slices.Contains(columns, pair.u) {
 			return nil, fmt.Errorf("the retype of %s.%s is of a field that is unique after it, which a retype does not carry; it is not built", change.Entity, change.Field)
 		}
 	}
 	for _, fk := range old.foreign {
 		if slices.Contains(fk.from, pair.k) {
-			return nil, fmt.Errorf("the %s of %s.%s is of a reference, whose foreign key a %s does not carry yet", change.Kind, change.Entity, change.Field, change.Kind)
+			return nil, fmt.Errorf("the retype of %s.%s is of a reference, whose foreign key a retype does not carry yet", change.Entity, change.Field)
 		}
-	}
-	if change.Kind == "rename" && k.typ != u.typ {
-		return nil, fmt.Errorf("the rename of %s.%s changes the column type from %s to %s; a rename keeps the type, and a retype changes it", change.Entity, change.From, k.typ, u.typ)
 	}
 	trigger := SyncTriggerName(change.Entity, change.Field)
 	complete := CompleteCheckName(change.Entity, pair.u)
@@ -863,8 +849,7 @@ func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaC
 			out.validates = append(out.validates, validation{table: table, schema: "public", tableName: name, name: check.name})
 		}
 	}
-	// The sync function, its trigger and the backfill row come in a migration of their own after the indexes, so
-	// that U has its unique key, valid, before the trigger moves K into it (ST-SUP-RP15-LC02 rule 2).
+	// The sync function, its trigger and the backfill row come in a migration of their own after the indexes.
 	fmt.Fprintf(&out.sync, "CREATE SCHEMA IF NOT EXISTS %s;\n", StepSchema)
 	out.sync.WriteString(syncFunction(trigger, syncSourceOf(change.ID, owner, pair)) + ";\n")
 	// The completeness CHECK comes NOT VALID in the transaction of the trigger, and before it, so that its ACCESS
@@ -890,29 +875,23 @@ func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaC
 		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(prefixName(next.name, pair.u)),
 			statement: concurrently(prefixIndexSQL(next, pair.u)), definition: prefixIndexDefinition(next, pair.u)})
 	}
-	for _, columns := range next.unique {
-		if slices.Contains(columns, pair.u) {
-			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(uniqueName(next.name, columns)),
-				statement: concurrently(uniqueIndexSQL(next, columns)), definition: uniqueIndexDefinition(next, columns)})
-		}
-	}
 	return out, nil
 }
 
-// contractSQL gives the contract step of a rename or a retype, by the pair of pairOf (ST-GEN-UC15-R02, ST-SUP-RC01-OC24, ST-SUP-RC01-OC39): before is
-// the tables of the expand step, with the old column K, and after the tables of the declaration after the step, with
-// the new column U alone. A required field makes U NOT NULL with a CHECK (U IS NOT NULL) NOT VALID, which a later
-// statement validates, then SET NOT NULL and the drop of the CHECK; then K becomes nullable, so a write of the
-// release of the rename, which leaves K out, meets no NOT NULL once the trigger stops filling K; then the step drops
-// the sync trigger, after its check again, the completeness CHECK and K with its CHECK and its indexes, all in that
-// one transaction, so that no write of the release before changes K alone after the trigger is gone (security review
-// of PR #316, H1); then the function of the trigger. Each statement is IF EXISTS or has a query that tells whether it
-// still has to run, so a rerun after a failure part way recovers. For a field with a default, the first statement
-// gives U the default, which the expand step did not give it so that the backfill finds each row that it has to
-// fill, and in the same transaction the comment of a relaxed form that states the default and names the expand
-// migration expand: the manifest of the release of the change states no default for U, and its schema check accepts
-// the default of such a comment while that release still runs (ST-SUP-RC01-OC39, ST-SUP-RP15-LC04, walkthrough 14
-// W14-B3).
+// contractSQL gives the contract step of a retype, by the pair of pairOf (ST-GEN-UC15-R02, ST-SUP-RC01-OC24,
+// ST-SUP-RC01-OC39): before is the tables of the expand step, with the old column K, and after the tables of the
+// declaration after the step, with the new column U alone. A required field makes U NOT NULL with a CHECK (U IS NOT
+// NULL) NOT VALID, which a later statement validates, then SET NOT NULL and the drop of the CHECK; then K becomes
+// nullable, so a write of the release of the change, which leaves K out, meets no NOT NULL once the trigger stops
+// filling K; then the step drops the sync trigger, after its check again, the completeness CHECK and K with its CHECK
+// and its indexes, all in that one transaction, so that no write of the release before changes K alone after the
+// trigger is gone (security review of PR #316, H1); then the function of the trigger. Each statement is IF EXISTS or
+// has a query that tells whether it still has to run, so a rerun after a failure part way recovers. For a field with a
+// default, the first statement gives U the default, which the expand step did not give it so that the backfill finds
+// each row that it has to fill, and in the same transaction the comment of a relaxed form that states the default and
+// names the expand migration expand: the manifest of the release of the change states no default for U, and its schema
+// check accepts the default of such a comment while that release still runs (ST-SUP-RC01-OC39, ST-SUP-RP15-LC04,
+// walkthrough 14 W14-B3).
 func contractSQL(ctx gen.Context, before, after []tableModel, change types.SchemaChange, expand string) (*contractStep, error) {
 	pair, err := pairOf(ctx, change)
 	if err != nil {
@@ -922,22 +901,22 @@ func contractSQL(ctx gen.Context, before, after []tableModel, change types.Schem
 	old, okOld := findTable(before, name)
 	next, okNext := findTable(after, name)
 	if !okOld || !okNext {
-		return nil, fmt.Errorf("the %s names the entity %s, whose table is not there", change.Kind, change.Entity)
+		return nil, fmt.Errorf("the retype names the entity %s, whose table is not there", change.Entity)
 	}
 	k, okK := findColumn(old, pair.k)
 	u, okU := findColumn(next, pair.u)
 	if !okK || !okU {
-		return nil, fmt.Errorf("the contract of the %s finds no column %s before the step or %s after it", changeText(change), pair.k, pair.u)
+		return nil, fmt.Errorf("the contract of the %s finds no column %s before the step or %s after it", retypeText(change), pair.k, pair.u)
 	}
 	if _, kept := findColumn(next, pair.k); kept {
-		return nil, fmt.Errorf("the table %s keeps the column %s after the contract of its %s", name, pair.k, change.Kind)
+		return nil, fmt.Errorf("the table %s keeps the column %s after the contract of its retype", name, pair.k)
 	}
 	if u.defaultClause != "" {
 		if !strings.HasPrefix(u.manifestDefault, "'") {
-			return nil, fmt.Errorf("the contract of the %s is of a field whose default %s is no constant, which the schema check of the release of the change cannot accept on the new column; it is not built", changeText(change), u.manifestDefault)
+			return nil, fmt.Errorf("the contract of the %s is of a field whose default %s is no constant, which the schema check of the release of the change cannot accept on the new column; it is not built", retypeText(change), u.manifestDefault)
 		}
 		if expand == "" {
-			return nil, fmt.Errorf("the contract of the %s has no expand step before it", changeText(change))
+			return nil, fmt.Errorf("the contract of the %s has no expand step before it", retypeText(change))
 		}
 	}
 	table := "public." + sqlIdentifier(name)
@@ -991,36 +970,31 @@ func dropColumnSQL(table string, old tableModel, column string) string {
 	return fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s", table, sqlIdentifier(column))
 }
 
-// changeText names a rename or a retype as a fault text names it: the rename of Board.title to heading, or the retype
-// of Board.revision from string.
-func changeText(change types.SchemaChange) string {
-	if change.Kind == "retype" {
-		return fmt.Sprintf("retype of %s.%s from %s", change.Entity, change.Field, change.From)
-	}
-	return fmt.Sprintf("%s of %s.%s to %s", change.Kind, change.Entity, change.From, change.Field)
+// retypeText names a retype as a fault text names it, such as the retype of Board.revision from string.
+func retypeText(change types.SchemaChange) string {
+	return fmt.Sprintf("retype of %s.%s from %s", change.Entity, change.Field, change.From)
 }
 
-// NotNullCheckName gives the name of the CHECK (U IS NOT NULL) that the contract step of a rename of a required field
+// NotNullCheckName gives the name of the CHECK (U IS NOT NULL) that the contract step of a change to a required field
 // adds NOT VALID, validates and drops after SET NOT NULL: <table>_<column>_not_null, cut as sqlName cuts a name.
 func NotNullCheckName(entity, column string) string {
 	return sqlName(tableName(entity), column, "not_null")
 }
 
-// CompleteCheckName gives the name of the completeness CHECK of the expand step of a rename that adds the column
-// column to the table of the entity: <table>_<column>_complete, cut as sqlName cuts a name
+// CompleteCheckName gives the name of the completeness CHECK of a retype or a seal that adds the column column to the
+// table of the entity: <table>_<column>_complete, cut as sqlName cuts a name
 // (registry/runtime/manifest.CompleteName).
 func CompleteCheckName(entity, column string) string {
 	return sqlName(tableName(entity), column, "complete")
 }
 
-// completeExpression gives the expression of the completeness CHECK of a rename of k to u, with the identity
-// conversion, as registry/runtime/manifest.CompleteExpression gives it: u is set wherever k is set.
+// completeExpression gives the expression of a completeness CHECK that u is set wherever k is set, as the contract step
+// of a seal adds it for its clear column k and its sealed column u, and completeExpressionOf starts with it.
 func completeExpression(k, u string) string {
 	return "(" + deparsedName(u) + " IS NOT NULL) OR (" + deparsedName(k) + " IS NULL)"
 }
 
-// completeDefinition gives the completeness CHECK of a rename of k to u as pg_get_constraintdef writes it, as
-// registry/runtime/manifest.CompleteDefinition gives it.
+// completeDefinition gives the CHECK of completeExpression as pg_get_constraintdef writes it.
 func completeDefinition(k, u string) string { return "CHECK ((" + completeExpression(k, u) + "))" }
 
 // validTriggerName tells whether a trigger name has 63 bytes at most and no control character.
@@ -1028,7 +1002,7 @@ func validTriggerName(name string) bool {
 	return len(name) > 0 && len(name) <= 63 && !strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 })
 }
 
-// withColumnOf gives the tables after a rename with the old column of the change, its CHECK and its indexes from
+// withColumnOf gives the tables after a retype with the old column of the change, its CHECK and its indexes from
 // the tables before, which stay in the database until the contract step.
 func withColumnOf(after, before []tableModel, change types.SchemaChange, k string) []tableModel {
 	name := tableName(change.Entity)
@@ -1111,7 +1085,6 @@ type syncConversion struct{ name, from, to, forward, back, guard, deparsed strin
 // syncConversions is the copy of registry/runtime/manifest.SyncConversions.
 var syncConversions = func() []syncConversion {
 	list := []syncConversion{
-		{name: "identity", forward: "%s", back: "%s"},
 		{name: "integer-bigint", from: "integer", to: "bigint", forward: "CAST(%s AS pg_catalog.int8)", back: "CAST(%s AS pg_catalog.int4)"},
 		{name: "bigint-integer", from: "bigint", to: "integer", forward: "CAST(%s AS pg_catalog.int4)", back: "CAST(%s AS pg_catalog.int8)",
 			guard: "%s BETWEEN -2147483648 AND 2147483647", deparsed: "((%[1]s >= '-2147483648'::integer) AND (%[1]s <= 2147483647))"},
@@ -1177,15 +1150,11 @@ func retypeColumns(ctx gen.Context, change types.SchemaChange) (k, u string, bef
 	return k, gen.RetypeColumn(change.Field, after), before, after, nil
 }
 
-// pairOf gives the pair of a rename or a retype: for a rename, K is From and U the declared name, with the identity;
-// for a retype, the columns of retypeColumns and the conversion of the template from the column type of K to that of
-// U, with the change's fill value where the conversion can fail. It refuses a retype of a column type that the
-// template has no conversion for, such as a string with a max_length, and a fill value that the sync function cannot
-// hold as a constant.
+// pairOf gives the pair of a retype: the columns of retypeColumns and the conversion of the template from the column
+// type of K to that of U, with the change's fill value where the conversion can fail. It refuses a retype of a column
+// type that the template has no conversion for, such as a string with a max_length, and a fill value that the sync
+// function cannot hold as a constant.
 func pairOf(ctx gen.Context, change types.SchemaChange) (stepPair, error) {
-	if change.Kind == "rename" {
-		return stepPair{k: change.From, u: change.Field, conv: syncConversions[0]}, nil
-	}
 	if change.Field == "generation" {
 		// The field generation is the version counter that the server keeps (restapi), whose type stays an integer.
 		return stepPair{}, fmt.Errorf("the retype of %s.generation is of the version counter that the server keeps; it is not built", change.Entity)
@@ -1259,7 +1228,7 @@ func syncSourceOf(change, owner string, p stepPair) string {
 // completeExpressionOf and completeDefinitionOf give the completeness CHECK of the pair, as
 // registry/runtime/manifest.CompleteExpression and CompleteDefinition give it.
 func completeExpressionOf(p stepPair) string {
-	expression := "(" + deparsedName(p.u) + " IS NOT NULL) OR (" + deparsedName(p.k) + " IS NULL)"
+	expression := completeExpression(p.k, p.u)
 	if guard := p.failGuard(deparsedName(p.k)); guard != "" {
 		expression += " OR (NOT " + guard + ")"
 	}
@@ -1267,7 +1236,7 @@ func completeExpressionOf(p stepPair) string {
 }
 
 func completeDefinitionOf(p stepPair) string {
-	definition := "(" + deparsedName(p.u) + " IS NOT NULL) OR (" + deparsedName(p.k) + " IS NULL)"
+	definition := completeExpression(p.k, p.u)
 	if p.failGuard("x") != "" {
 		definition += " OR (NOT " + fmt.Sprintf(p.conv.deparsed, deparsedName(p.k)) + ")"
 	}

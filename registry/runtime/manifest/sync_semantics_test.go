@@ -129,8 +129,8 @@ func TestSyncSemantics(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP15-LC02-T06 the backfill bypass holds for the owner role only", func(t *testing.T) {
-		admin, owner, runtime := formSync(t, "text", "text", "", "identity", "", false)
-		if _, _, err := formRow(t, admin, "SET LOCAL ROLE "+runtime, "INSERT INTO public.v (id, k) VALUES (1, 'a')", 1); err != nil {
+		admin, owner, runtime := formSync(t, "integer", "text", "", "int4-text", "", false)
+		if _, _, err := formRow(t, admin, "SET LOCAL ROLE "+runtime, "INSERT INTO public.v (id, k) VALUES (1, 5)", 1); err != nil {
 			t.Fatal(err)
 		}
 		backfill := "; SET LOCAL stego.backfill_change = 'v-k'"
@@ -147,7 +147,7 @@ func TestSyncSemantics(t *testing.T) {
 			{"the runtime role with the session setting", "SET LOCAL ROLE " + runtime + "; SET stego.backfill_change = 'v-k'", false},
 		}
 		for i, c := range cases {
-			want := fmt.Sprintf("b%d", i)
+			want := fmt.Sprintf("%d", 100+i)
 			k, u, err := formRow(t, admin, c.prelude, "UPDATE public.v SET u = '"+want+"' WHERE id = 1", 1)
 			if err != nil {
 				t.Errorf("%s: %v", c.name, err)
@@ -158,7 +158,7 @@ func TestSyncSemantics(t *testing.T) {
 				t.Errorf("%s: k %v u %v, bypass %v, want bypass %v", c.name, k, u, bypassed, c.bypass)
 			}
 			// Put K and U equal again as the release before.
-			mustExec(t, admin, "SET app.tenant = 't'; UPDATE public.v SET k = 'a' WHERE id = 1; RESET app.tenant; RESET stego.backfill_change")
+			mustExec(t, admin, "SET app.tenant = 't'; UPDATE public.v SET k = 5 WHERE id = 1; RESET app.tenant; RESET stego.backfill_change")
 		}
 	})
 
