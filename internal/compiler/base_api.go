@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -1001,7 +1000,7 @@ func baseRelease(base BaseSource) (*AppliedState, *types.ServiceDeclaration, err
 	if state.LastApplied == nil || HashBytes(base.Declaration) != state.LastApplied.ServiceHash {
 		return nil, nil, nil
 	}
-	declared, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
+	declared, err := base.Read()
 	if err != nil {
 		return nil, nil, err
 	}

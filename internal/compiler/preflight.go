@@ -153,26 +153,22 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	if input.CheckOnly {
 		invariants = nil
 	}
-	// A renamed field keeps its API name, the name before its first rename, and is stored in the column of its
-	// declared name (ST-GEN-UC12-R04).
+	// A retyped field and a sealed field keep their name in the API, and are stored in a column of another name
+	// (ST-GEN-UC12-R04).
 	entities, dropped, err := storedEntities(svcDecl, schemaChanges)
 	if err != nil {
 		return nil, err
 	}
-	// The patchable fields of a collection name a renamed field by its declared name; the generators read its API
-	// name.
-	collections := gen.StoredCollections(svcDecl.Collections, schemaChanges)
-	droppedCollections := gen.StoredCollections(svcDecl.DroppedCollections, schemaChanges)
 	// The ledger component alone serves the entities of kind ledger and the collections over them: the other
 	// components get the data entities only, so no plain table, CRUD route or command of a ledger is made
 	// (ST-SUP-RC31-OC14).
-	dataEntities, dataCollections := withoutLedgers(entities, collections)
+	dataEntities, dataCollections := withoutLedgers(entities, svcDecl.Collections)
 	for _, compName := range componentNames {
 		comp := components[compName]
 		generator := input.Generators[compName]
 		componentEntities, componentCollections := dataEntities, dataCollections
 		if compName == ledgerComponent {
-			componentEntities, componentCollections = entities, collections
+			componentEntities, componentCollections = entities, svcDecl.Collections
 		}
 		ctx := gen.Context{
 			Conventions:     conventions,
@@ -215,7 +211,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			// The entities with dropped_by and their collections only give back the stored shape of the steps
 			// before their drop (ST-GEN-Q47).
 			DroppedEntities:    dropped,
-			DroppedCollections: droppedCollections,
+			DroppedCollections: svcDecl.DroppedCollections,
 			EntityOrder:        svcDecl.EntityOrder,
 			CollectionOrder:    svcDecl.CollectionOrder,
 		}
@@ -507,9 +503,9 @@ func withoutLedgers(entities []types.Entity, collections []types.Collection) ([]
 }
 
 // storedEntities gives the live entities and the entities with dropped_by of the declaration with the stored names of
-// their fields (gen.StoredNames, gen.SealedNames), read together, so that a rename names a field of either.
+// their fields (gen.RetypedNames, gen.SealedNames), read together, so that a change names a field of either.
 func storedEntities(svcDecl *types.ServiceDeclaration, changes []types.SchemaChange) (live, dropped []types.Entity, err error) {
-	all, err := gen.StoredNames(svcDecl.AllEntities(), svcDecl.Invariants, svcDecl.AllCollections(), changes)
+	all, err := gen.RetypedNames(svcDecl.AllEntities(), svcDecl.Invariants, svcDecl.AllCollections(), changes)
 	if err != nil {
 		return nil, nil, err
 	}

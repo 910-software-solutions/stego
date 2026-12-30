@@ -1,7 +1,6 @@
 package compiler
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -59,8 +58,28 @@ func (d *runtimeWiringData) senders(svc *types.ServiceDeclaration) {
 			d.Effects = append(d.Effects, sentDestination{Destination: destination, Senders: sent[destination]})
 		}
 	}
-	d.RuntimeSends = fmt.Sprintf("name == %q", "audit-sink")
-	if feeds {
-		d.RuntimeSends += fmt.Sprintf(" || name == %q", "kafka")
+	d.ChangeEvents = feeds
+}
+
+// sendersTo gives what sends to a destination, as an author reads it: each command and each worker that stages an
+// effect for it, and the subscription that it is.
+func sendersTo(svc *types.ServiceDeclaration, destination string) []string {
+	var out []string
+	add := func(kind, name string, effects []types.Effect) {
+		if slices.ContainsFunc(effects, func(e types.Effect) bool { return e.Destination == destination }) {
+			out = append(out, fmt.Sprintf("the %s %s", kind, name))
+		}
 	}
+	for _, c := range svc.Commands {
+		add("command", c.WrittenName(), c.Effects)
+	}
+	for _, w := range svc.Workers {
+		add("worker", w.WrittenName(), w.Effects)
+	}
+	for _, s := range svc.Subscriptions {
+		if s.Name == destination {
+			out = append(out, "the subscription "+s.Name)
+		}
+	}
+	return out
 }

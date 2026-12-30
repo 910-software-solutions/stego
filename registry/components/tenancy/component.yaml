@@ -14,7 +14,10 @@ name: tenancy
 # IsolationReport, ErrIsolation and ErrIsolationRole are the runtime's (docs/upgrade.md).
 # Version 2.0.1 keeps the login of a role: the role migration makes each role with no login and no longer takes away a
 # login that a deployment gave (ST-SUP-RC27-OC04). To switch a login off, use ALTER ROLE ... NOLOGIN.
-version: 2.0.1
+# Version 2.1.0 gives the migration job the settings STEGO_PROVISIONING_OPERATORS and STEGO_PROVISIONING_OPENERS, and
+# the service the list of its members, the opening of a tenant by a person and the change of its administrators (ST-
+# SUP-RC27-OC19 to ST-SUP-RC27-OC21). It needs runtime v0.269.0.
+version: 2.1.0
 stage: ga
 output_namespace: internal/tenancy
 
