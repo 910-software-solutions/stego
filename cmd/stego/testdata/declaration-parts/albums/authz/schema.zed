@@ -14,6 +14,7 @@ definition service {
 	permission see_history = auditor
 	permission see_viewers = auditor
 	permission manage_admins = admin
+	permission name_admins = admin
 	permission manage_members = admin + manager
 	permission see_members = admin + manager + editor
 }
