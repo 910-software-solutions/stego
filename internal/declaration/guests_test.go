@@ -134,6 +134,9 @@ func TestGuests(t *testing.T) {
 		noteView   = "\tpermission view = engagement->view\n"
 		noteEdit   = "permission edit = (author + engagement->manage) & engagement->contribute"
 		shares     = "    shares:\n      partner: {given_by: manage}\n      reader: {given_by: manage}\n"
+		noteRoutes = "  notes: {entity: Note, scope: {engagement_id: Engagement}, operations: [create, read, list, update, delete]}"
+		noteRights = "    permissions: {create: public, read: view, list: view, update: edit, delete: edit}\n"
+		noteUpsert = "    permissions: {create: public, read: view, list: view, update: edit, delete: edit, upsert: edit}\n"
 		updateNote = "relationships:\n      - {relation: author, subject_source: caller, subject_type: user}\n"
 	)
 	t.Run("ST-DECL-INV133-T A service in which a guest reaches the shared row and the rows below it is accepted", func(t *testing.T) {
@@ -196,6 +199,12 @@ func TestGuests(t *testing.T) {
 		{"a field of a guest that names a person", ruleGuestReach, "entities[1].relationships[1]", "a guest can set the field text", []string{updateNote, updateNote + "      - {relation: watcher, subject_source: field, subject_field: text, subject_type: user}\n", noteView, "\trelation watcher: user\n" + noteView}},
 		{"a unique field that a guest writes", ruleGuestReach, "entities[1].fields[1].unique", "unique over the whole tenant", []string{"- {name: text, type: string}", "- {name: text, type: string, unique: true}"}},
 		{"a unique key that a guest writes", ruleGuestReach, "entities[1].fields[2].unique_composite", "unique over the whole tenant", []string{"[engagement_id, label]", "[text, label]"}},
+		{"an upsert key that a guest writes", ruleGuestReach, "collections.notes.upsert_key", "unique over the whole tenant", []string{noteRights, noteUpsert, noteRoutes, "  notes: {entity: Note, operations: [create, read, list, upsert], upsert_key: [text]}"}},
+		{"an upsert that leaves a note open, beside a create on the service", ruleGuestReach, "entities[1].permissions.upsert", "keeps the permission edit", []string{noteRights, strings.Replace(noteUpsert, "create: public", "create: add_note", 1), "permission see_guests = admin", "permission see_guests = admin\n\tpermission add_note = admin",
+			noteRoutes, "  notes: {entity: Note, operations: [create, read, list, upsert], upsert_key: [engagement_id, label]}", noteEdit, "permission edit = author"}},
+		{"a note that only a query reads and that stays open", ruleGuestReach, "queries[0].permission", "keeps the permission view", []string{noteRoutes, "  notes: {entity: Note, scope: {engagement_id: Engagement}, operations: [create]}", noteView, "\tpermission view = author + engagement->view\n"}},
+		{"a permission of a command that stays on a note", ruleGuestReach, "commands[0].permission", "keeps the permission contribute", []string{"permission: manage, resource_member: id, fill: close", "permission: contribute, resource_member: id, fill: close", "writes: [Engagement]", "writes: [Engagement, Note]", "name: title, type: string, unique: true", "name: title, type: string", noteView, noteView + "\tpermission contribute = author\n"}},
+		{"a field of a guest that names another row", ruleGuestReach, "entities[1].relationships[1]", "a guest can set the field text", []string{updateNote, updateNote + "      - {relation: also, subject_source: field, subject_field: text, subject_type: engagement}\n", noteView, "\trelation also: engagement\n\tpermission view = engagement->view + also->view\n"}},
 		{"the address of a member", ruleGuestReach, "entities[0].fields[1]", "e-mail address", []string{"name: owner_id", "name: created_by"}},
 	} {
 		rule := map[string]string{ruleGuests: "ST-DECL-INV133-T", "command-relations": "ST-DECL-INV133-T", ruleGuestReach: "ST-DECL-INV134-T"}[c.rule]
@@ -238,6 +247,22 @@ func TestGuests(t *testing.T) {
 	t.Run("ST-DECL-INV133-T A share that nobody gives any more is accepted", func(t *testing.T) {
 		if faults := guestsFaults(t, "partner: {given_by: manage}", "partner: {given_by: none}"); len(faults) != 0 {
 			t.Errorf("want no fault, got %+v", faults)
+		}
+	})
+	t.Run("ST-DECL-INV133-T The type guest is no person type and no person of a field, also in a service with no guests, and a row can have it", func(t *testing.T) {
+		service := func(person, subject, row string) *types.ServiceDeclaration {
+			return &types.ServiceDeclaration{Authorization: &types.Authorization{SubjectFromIdentity: person}, Entities: []types.Entity{
+				{Name: "Stay", EntityAuthorization: types.EntityAuthorization{ResourceType: "stay",
+					Relationships: []types.Relationship{{Relation: "sleeper", SubjectSource: types.SubjectSourceField, SubjectField: "who", SubjectType: subject}}}},
+				{Name: "Row", EntityAuthorization: types.EntityAuthorization{ResourceType: row}}}}
+		}
+		for _, c := range []struct {
+			person, subject, row, path string
+		}{{"guest", "user", "room", "authorization.subject_from_identity"}, {"user", "guest", "room", "entities[0].relationships[0].subject_type"}, {"user", "guest", "guest", ""}, {"user", "user", "room", ""}} {
+			faults := validateGuests(service(c.person, c.subject, c.row))
+			if c.path == "" && len(faults) != 0 || c.path != "" && (len(faults) != 1 || faults[0].Path != c.path) {
+				t.Errorf("the members %s, the field %s and the rows %s give %+v, want a fault at %q", c.person, c.subject, c.row, faults, c.path)
+			}
 		}
 	})
 	t.Run("ST-DECL-EN32 Guests are refused as long as no part of the service serves them, and the numbers have defaults", func(t *testing.T) {

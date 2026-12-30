@@ -63,6 +63,27 @@ func declaredShares(service *types.ServiceDeclaration) []share {
 	return shares
 }
 
+// guestTypeFaults refuses the subject type guest for the members, and for a person whom a field names, in each service: the
+// runtime takes that type for a guest alone, so it would refuse each such request (ST-SUP-RP06-LC07). A resource type of
+// that name stays good in a service with no guests, because the ID of a row holds its tenant.
+func guestTypeFaults(service *types.ServiceDeclaration) []ValidationError {
+	var faults []ValidationError
+	if subjectTypeOf(service) == types.GuestSubjectType {
+		faults = append(faults, guestsFault("service", "authorization.subject_from_identity", types.GuestSubjectType, "the members are the subject type %s, which is the type of the guests; a guest would then hold each right that the person has as a member. Name another type, such as user", types.GuestSubjectType))
+	}
+	if declaredGuests(service) != nil || slices.ContainsFunc(service.Entities, func(e types.Entity) bool { return e.ResourceType == types.GuestSubjectType }) {
+		return faults // The check with the schema refuses each relationship that names a guest.
+	}
+	for i, e := range service.Entities {
+		for j, r := range e.Relationships {
+			if r.SubjectType == types.GuestSubjectType {
+				faults = append(faults, guestsFault("service", fmt.Sprintf("entities[%d].relationships[%d].subject_type", i, j), r.SubjectType, "the relationship %s of %s names the subject type %s, which the runtime keeps for a guest of another tenant and refuses here; give these people another type in the schema, such as visitor", r.Relation, e.Name, types.GuestSubjectType))
+			}
+		}
+	}
+	return faults
+}
+
 // validateGuests holds the guests and the shares to the parts of ST-DECL-INV133 that need no schema.
 func validateGuests(service *types.ServiceDeclaration) []ValidationError {
 	shares := declaredShares(service)
@@ -70,13 +91,13 @@ func validateGuests(service *types.ServiceDeclaration) []ValidationError {
 	if service.Tenancy != nil {
 		guests = service.Tenancy.Guests
 	}
+	faults := guestTypeFaults(service)
 	if guests == nil {
 		if len(shares) == 0 {
-			return nil
+			return faults
 		}
-		return []ValidationError{guestsFault("service", shares[0].path(), shares[0].relation, "the entity %s has shares, and the service declares no guests, so nobody could give one; add %s with the permission that lists the guests, such as {permission: see_guests}, or remove shares", shares[0].entity.Name, guestsPath)}
+		return append(faults, guestsFault("service", shares[0].path(), shares[0].relation, "the entity %s has shares, and the service declares no guests, so nobody could give one; add %s with the permission that lists the guests, such as {permission: see_guests}, or remove shares", shares[0].entity.Name, guestsPath))
 	}
-	var faults []ValidationError
 	fault := func(path, found, format string, args ...any) {
 		faults = append(faults, guestsFault("service", path, found, format, args...))
 	}
@@ -86,9 +107,6 @@ func validateGuests(service *types.ServiceDeclaration) []ValidationError {
 	}
 	if len(shares) == 0 {
 		fault(guestsPath, "", "the service declares guests, and no entity has shares, so nobody could become one; add shares to the entity whose rows people share, such as shares: {reader: {given_by: manage}}, or remove %s", guestsPath)
-	}
-	if subjectTypeOf(service) == types.GuestSubjectType {
-		fault("authorization.subject_from_identity", types.GuestSubjectType, "the members are the subject type %s, which is the type of the guests; a guest would then hold each right that the person has as a member. Name another type, such as user", types.GuestSubjectType)
 	}
 	switch guests.Permission {
 	case "":

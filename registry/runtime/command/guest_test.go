@@ -411,6 +411,64 @@ func TestGuest(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC78-T09 A guest changes no reference through which rights come to a row, and a member and another field of a guest pass", func(t *testing.T) {
+		e := newEnv(t)
+		products, _, nodes := referenceEntities(e)
+		e.exec(`INSERT INTO nodes (tenant_id, id, parent_id) VALUES ('t1', 'x', ''), ('t1', 'y', ''), ('t1', 'n', 'x')`, `INSERT INTO products (tenant_id, id, name) VALUES ('t1', 'p', 'old')`)
+		e.decision.setAllow(func(string, string, string) bool { return true })
+		cmd := e.command("move", func(s *CommandSpec[testProbe]) {
+			s.Permission, s.Resource = "edit", &Resource{Type: "node", Token: "SELECT authz_token FROM nodes WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}
+		}, nodes, products)
+		n := 0
+		move := func(who, to string) error {
+			n++
+			req := e.request("t1", person(t, who), fmt.Sprint("m-", n), `{}`)
+			req.Resource = "n"
+			_, err := e.run(cmd, req, fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+				from, err := repo(t, h, nodes).GetForUpdate(ctx, "n")
+				if err != nil {
+					return err
+				}
+				if to == "" {
+					_, err = repo(t, h, nodes).Update(ctx, from, node{ID: "n"})
+					return err
+				}
+				parent, err := repo(t, h, nodes).Get(ctx, to)
+				if err != nil {
+					return err
+				}
+				_, err = repo(t, h, nodes).Update(ctx, from, node{ID: "n", ParentID: to}, parent)
+				return err
+			}))
+			return err
+		}
+		at := func() string {
+			var parent string
+			if err := e.admin.QueryRowContext(e.ctx, "SELECT parent_id FROM nodes WHERE tenant_id = 't1' AND id = 'n'").Scan(&parent); err != nil {
+				t.Fatal(err)
+			}
+			return parent
+		}
+		for _, to := range []string{"y", ""} {
+			if err := move("guest:g-1", to); !errors.Is(err, ErrNotFound) || at() != "x" {
+				t.Errorf("a guest moves the row to %q: %v, and it is at %q", to, err, at())
+			}
+		}
+		if err := move("user:g-1", "y"); err != nil || at() != "y" {
+			t.Errorf("a member moves the row: %v, and it is at %q", err, at())
+		}
+		if _, err := e.run(cmd, func() Request { r := e.request("t1", person(t, "guest:g-1"), "p-1", `{}`); r.Resource = "n"; return r }(), fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+			from, err := repo(t, h, products).GetForUpdate(ctx, "p")
+			if err != nil {
+				return err
+			}
+			_, err = repo(t, h, products).Update(ctx, from, product{ID: "p", Name: "new"})
+			return err
+		})); err != nil {
+			t.Errorf("a guest with the permission changes a name with %v", err)
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC05-T30 The caller relationship of a create is written for a guest as guest, and only when its relation admits a guest", func(t *testing.T) {
 		e := newEnv(t)
 		guest := person(t, "guest:g-1")
