@@ -82,7 +82,10 @@
 # at_most of its reference. It needs runtime v0.269.0.
 kind: component
 name: command
-version: 1.39.0
+# Version 1.40.0 reads the settings of the large files, STEGO_FILES_LARGE_TRANSFERS,
+# STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL and STEGO_FILES_ROW_GONE_WAIT, and names each entity by its permanent
+# ID. It needs runtime v0.269.0.
+version: 1.40.0
 stage: ga
 output_namespace: commands
 

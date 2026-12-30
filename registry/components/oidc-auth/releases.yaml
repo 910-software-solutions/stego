@@ -5,3 +5,5 @@ component: oidc-auth
 releases:
     - version: 0.3.0
       emitted: {}
+    - version: 0.4.0
+      emitted: {}

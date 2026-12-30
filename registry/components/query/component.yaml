@@ -20,7 +20,8 @@ name: query
 # so the runtime compares them in it. It needs the runtime with query.Spec CodePoint and Collated.
 # Version 1.13.0 takes the tenant of a stream from the membership of its caller and not from a claim, and reads a file
 # field as files.File. It needs runtime v0.269.0.
-version: 1.13.0
+# Version 1.14.0 names each entity and field by its permanent ID. It needs runtime v0.269.0.
+version: 1.14.0
 stage: ga
 output_namespace: queries
 
