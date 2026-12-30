@@ -340,6 +340,13 @@ func (s *service) send(t *testing.T, c caller, method, path string, body io.Read
 	for i := 0; i < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
 	}
+	// A patch and a delete of a row name its version, as a client that read it does. The part of an upload names none.
+	if row := request.Header; (method == http.MethodDelete || method == http.MethodPatch && row.Get("Upload-Offset") == "") && row.Get("If-Match") == "" {
+		row.Set("If-Match", `"1"`)
+		if tag := s.get(t, c, path).header.Get("ETag"); tag != "" {
+			row.Set("If-Match", tag)
+		}
+	}
 	if request.Header.Get("Content-Length") == "none" {
 		request.Header.Del("Content-Length")
 		request.ContentLength = -1
