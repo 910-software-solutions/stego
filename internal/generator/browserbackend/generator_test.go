@@ -353,6 +353,11 @@ func testLocalApplicationRuntime(t *testing.T, captured, declared bool, pattern 
 				w.WriteHeader(403)
 				return
 			}
+			if r.URL.Query().Get("denied") == "old" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age="900"`)
+				w.WriteHeader(401)
+				return
+			}
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {
 				return

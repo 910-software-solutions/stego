@@ -16,6 +16,17 @@ tenancy:
     self_service: {permission: open_tenant, per_hour: 40, per_person: 2}
     operator: operator
     opener: opener
+  members:
+    permission: manage_members
+    view: see_members
+    admin_given_by: manage_admins
+    roles:
+      manager: {given_by: manage_admins, label: Manager}
+      editor: {label: Can write}
+    recent_sign_in: {within: 20m, proof: issued_at, reason: the provider gives no time of the sign-in}
+    invitation_life: 48h
+    open_invitations: 60
+    max_members: 400
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change, viewers_kept: 60 days}
 files: {tenant_bytes: 20GiB, object_storage: true}

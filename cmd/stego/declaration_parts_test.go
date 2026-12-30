@@ -57,7 +57,7 @@ func declarationParts() []string {
 }
 
 // namedMaps are the parts whose keys the author names.
-var namedMaps = []string{"collections", "collections.rate_limits", "entities.references"}
+var namedMaps = []string{"collections", "collections.rate_limits", "entities.references", "tenancy.members.roles"}
 
 // partPlace is one value of a part in a declaration: the item at of the mapping node.
 type partPlace struct {
