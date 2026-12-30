@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,10 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
+	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/scim"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 const scimPath = "/stego/scim/v2"
@@ -541,4 +545,47 @@ func TestDirectoryRate(t *testing.T) {
 	}
 	// A wrong secret takes nothing from the budget of the connection, and the people keep theirs.
 	d.must(t, http.StatusOK, "", "ann", "GET /stego/directory", "", "")
+}
+
+func TestForgetPerson(t *testing.T) {
+	d := connected(t)
+	d.joined(t, "bob")
+	d.add(t, "cat") // cat never comes in here, and has an account from elsewhere.
+	cat, bob, bobID := memberSubject("cat"), memberSubject("bob"), d.userID(t, "bob")
+	if _, err := d.admin.Exec("SELECT stego_ensure_account($1, 'cat')", memberIssuer); err != nil {
+		t.Fatal(err)
+	}
+	d.rt.cfg.DirectorySchema = "public"
+	cmd := d.command("forget-person", nil, d.orders)
+	held := func() (n int) {
+		t.Helper()
+		if err := d.admin.QueryRow("SELECT count(*) FROM stego_directory_users").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	runs := 0
+	forget := func(person string) error {
+		t.Helper()
+		runs++
+		kind, id, _ := strings.Cut(person, ":")
+		_, err := d.runOn(d.rt, cmd, d.env.request("team", u7(t), fmt.Sprintf("forget-%d", runs), `{}`), func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			return ok, h.ForgetPerson(ctx, authz.Subject{Type: kind, ID: id})
+		})
+		return err
+	}
+	if err := forget(bob); !errors.Is(err, tenant.ErrStillMember) || held() != 2 {
+		t.Fatalf("the erasure of a member gave %v and left %d records, want a refusal and 2", err, held())
+	}
+	d.off(t, bobID)
+	for _, person := range []string{bob, cat, bob, "user:nobody"} {
+		if err := forget(person); err != nil {
+			t.Fatalf("the erasure of %s gave %v", person, err)
+		}
+	}
+	if held() != 0 {
+		t.Errorf("%d records are left, want none", held())
+	}
+	// The digest keeps them out, also by the domain, until the directory sends them again.
+	d.must(t, http.StatusNotFound, "", "bob", joinRoute, "", joinTeam)
 }
