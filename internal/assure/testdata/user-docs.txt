@@ -3,6 +3,7 @@
 README.md
 docs/compat.md
 docs/schema-changes.md
+docs/tenant-members.md
 docs/environment-file.md
 docs/commands-queries-workers.md
 registry/archetypes/rpc-service/README.md

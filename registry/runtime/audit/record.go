@@ -173,12 +173,12 @@ func (w *Writer) RecordOutcome(ctx context.Context, db *sql.DB, t tenant.Tenant,
 		w.failedOutcomes.Add(1)
 		return Event{}, errors.New("audit: an outcome row needs an error_code")
 	}
-	stored, err := w.alone(ctx, db, t, e)
+	stored, err := w.alone(ctx, db, t, []Event{e})
 	if err != nil {
 		w.failedOutcomes.Add(1)
 		return Event{}, err
 	}
-	return stored, nil
+	return stored[0], nil
 }
 
 // RecordRead writes the audit row of a read of an entity that holds a pii field in its own short transaction,
@@ -188,30 +188,49 @@ func (w *Writer) RecordOutcome(ctx context.Context, db *sql.DB, t tenant.Tenant,
 // refused. The event always gets a new ID. It fails at once with ErrReadAfterRecord, and waits on no lock, when
 // the event's request already called Record. It opens its transaction on db as RecordOutcome does.
 func (w *Writer) RecordRead(ctx context.Context, db *sql.DB, t tenant.Tenant, e Event) (Event, error) {
-	if w.hasRecorded(clean(e.RequestID), w.now()) {
-		return Event{}, ErrReadAfterRecord
+	stored, err := w.RecordReads(ctx, db, t, []Event{e})
+	if err != nil {
+		return Event{}, err
 	}
-	switch e.ErrorCode {
-	case "":
-		e.Outcome = OutcomeOK
-	case ErrorCodeUndecided:
-		e.Outcome = OutcomeFailed
-	default:
-		return Event{}, errors.New("audit: a read row carries no error code but a fixed read error code")
+	return stored[0], nil
+}
+
+// RecordReads is RecordRead for the rows of one page of a list: it writes the audit rows of all of them in one short
+// transaction, or none (ST-SUP-RP11-LC08). It writes nothing for no event.
+func (w *Writer) RecordReads(ctx context.Context, db *sql.DB, t tenant.Tenant, events []Event) ([]Event, error) {
+	reads := make([]Event, len(events))
+	for i, e := range events {
+		if w.hasRecorded(clean(e.RequestID), w.now()) {
+			return nil, ErrReadAfterRecord
+		}
+		switch e.ErrorCode {
+		case "":
+			e.Outcome = OutcomeOK
+		case ErrorCodeUndecided:
+			e.Outcome = OutcomeFailed
+		default:
+			return nil, errors.New("audit: a read row carries no error code but a fixed read error code")
+		}
+		e.Action = ActionRead
+		reads[i] = e
 	}
-	e.Action = ActionRead
-	return w.alone(ctx, db, t, e)
+	if len(reads) == 0 {
+		return nil, nil
+	}
+	return w.alone(ctx, db, t, reads)
 }
 
 // ownTimeouts are the timeouts of each short audit transaction (ST-SUP-RP10-LC29): both at most 2 s, and the lock
 // timeout shorter, so a wait on the chain lock fails as a lock timeout.
 var ownTimeouts = []string{`SET LOCAL lock_timeout = '1500ms'`, `SET LOCAL statement_timeout = '2s'`}
 
-func (w *Writer) alone(ctx context.Context, db *sql.DB, t tenant.Tenant, e Event) (Event, error) {
+func (w *Writer) alone(ctx context.Context, db *sql.DB, t tenant.Tenant, events []Event) ([]Event, error) {
 	if db == nil {
-		return Event{}, errors.New("audit: an own transaction needs the audit connections")
+		return nil, errors.New("audit: an own transaction needs the audit connections")
 	}
-	e.ID = UUID{}
+	for i := range events {
+		events[i].ID = UUID{}
+	}
 	stored, err := func() ([]Event, error) {
 		tx, err := tenant.Begin(ctx, db, t, nil)
 		if err != nil {
@@ -223,7 +242,7 @@ func (w *Writer) alone(ctx context.Context, db *sql.DB, t tenant.Tenant, e Event
 				return nil, stmtError(ctx, "timeout setting", err)
 			}
 		}
-		stored, err := w.write(ctx, tx, t, []Event{e})
+		stored, err := w.write(ctx, tx, t, events)
 		if err != nil {
 			_ = tx.Rollback()
 			return nil, err
@@ -233,11 +252,11 @@ func (w *Writer) alone(ctx context.Context, db *sql.DB, t tenant.Tenant, e Event
 	if err != nil {
 		var se *StatementError
 		if errors.As(err, &se) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return Event{}, err
+			return nil, err
 		}
-		return Event{}, &StatementError{Step: "own transaction", Code: sqlState(err)}
+		return nil, &StatementError{Step: "own transaction", Code: sqlState(err)}
 	}
-	return stored[0], nil
+	return stored, nil
 }
 
 const (
@@ -255,6 +274,34 @@ const (
  $20::jsonb, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29)`
 	moveHead = `UPDATE ` + RecordSchema + "." + HeadsTable + ` SET seq = $2, head = $3, last_recorded_at = $4 WHERE tenant_id = $1`
 )
+
+// CheckSize gives ErrTooLarge for an event that Record would refuse for its size, so a caller can refuse a change
+// before it writes the row. It sends no statement. Record checks each event again.
+func CheckSize(e Event, now time.Time) error {
+	e.RecordedAt = time.Time{}
+	p, err := New(e, now)
+	if err != nil {
+		return err
+	}
+	return fits(p, now)
+}
+
+// fits gives ErrTooLarge for an event of New whose sink message is larger than MaxSinkMessage.
+func fits(sized Event, now time.Time) error {
+	sized.RecordedAt = now
+	sized, err := Link(sized, ZeroHash())
+	if err != nil {
+		return err
+	}
+	payload, err := eventMessage(sized)
+	if err != nil {
+		return err
+	}
+	if len(payload)+sinkMessageMargin > MaxSinkMessage {
+		return ErrTooLarge
+	}
+	return nil
+}
 
 // write links the events to the head of their tenant's chain and stores them. The head row lock orders the
 // writers of one chain: the next writer waits until this transaction ends.
@@ -283,18 +330,8 @@ func (w *Writer) write(ctx context.Context, tx Tx, t tenant.Tenant, events []Eve
 	// is sent, with the hash, the previous hash and the recorded time at their full size, so a command whose event
 	// is too large fails before its first write and never half-way (ST-SUP-RP05-LC14).
 	for _, p := range prepared {
-		sized := p
-		sized.RecordedAt = now
-		sized, err := Link(sized, ZeroHash())
-		if err != nil {
+		if err := fits(p, now); err != nil {
 			return nil, err
-		}
-		payload, err := eventMessage(sized)
-		if err != nil {
-			return nil, err
-		}
-		if len(payload)+sinkMessageMargin > MaxSinkMessage {
-			return nil, ErrTooLarge
 		}
 	}
 	tid := t.ID()

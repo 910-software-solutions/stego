@@ -25,10 +25,12 @@ The browser supplies cookies. Application code does not supply OAuth tokens.
 Methods use the contract's `operationId`. Each method accepts an input object
 with path and query fields and, where declared, `body`. A header parameter
 of the operation is a field too, in lower camel case: `idempotencyKey`,
-`ifMatch`, `ifNoneMatch`, `authzRevocationAfter` and `prefer`. These are the
-headers that the API proxy of the browser backend forwards; a document with
-another header parameter is refused. Each value is at most 1024 visible ASCII
-characters. A command requires `idempotencyKey`, such as
+`ifMatch`, `ifNoneMatch`, `authzRevocationAfter`, `prefer` and `stegoTenant`.
+These are the headers that the API proxy of the browser backend forwards; a
+document with another header parameter is refused. Each value is at most 1024
+visible ASCII characters. Each operation requires `stegoTenant`,
+except those of the caller alone: `listMyTenants`, `openMyTenant`, `getMyAccount`,
+`addMySignIn`, `detachMySignIn` and `acceptTenantInvitation`. A command requires `idempotencyKey`, such as
 `{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. The client never makes
 a key and never sends a request again: to send a write again after an unknown
 outcome, send it with the same key. The optional second
@@ -92,10 +94,26 @@ overrides:
     error_codes: [shipment.not_draft, shipment.not_found]
 ```
 
-`SDKError.apiCode` contains only a declared code. The client reads the member
+`SDKError.apiCode` contains only a declared code, or a code that each service
+can give: `revocation_pending`, `reference.in_use`, `rate.caller_limited` and
+`rate.tenant_limited`. For the last two, the status is 429, and
+`SDKError.retryAfter` gives the seconds after which to send the same request
+again. The client reads the member
 `code` of an error answer of the media type `application/json` or
 `application/problem+json`, as a command refusal gives it. Error bodies and
-private diagnostic fields stay hidden.
+private diagnostic fields stay hidden. A service with several people in one
+tenant gives codes of its own, such as `tenant.required`, `member.last_admin` and
+`invitation.not_valid`; the client names them with no setting.
+
+A `401` has two causes, and `SDKError.code` tells them apart:
+
+- `reauth_required`: the session ended. Call `client.login()`.
+- `sign_in_not_recent`: the session is good, but the operation asks for a recent
+  sign-in, such as an invitation. Tell the person, keep what they typed, and call
+  `client.login(error.loginUrl)`: the person signs in again and comes back to the
+  same page. Then compare `user.sub` of `client.session()` with the one of before,
+  and send the request again only for the same person. When the service refuses
+  again, show it and do not sign in again by itself.
 
 See the contract and test record (a retired record, in git history) for limits
 and open work. Browser telemetry and the full Hypershell UI migration remain
@@ -108,3 +126,12 @@ The value must use W3C version `00`, nonzero lowercase trace and span IDs, and
 flags `00` or `01`. Invalid values fail before a network request. The client
 does not accept arbitrary headers, `tracestate`, or `baggage`. A trace context
 does not grant API access.
+
+An operation with a file takes and gives a `Blob`. An upload has the members
+`file` and `mediaType` in its input. With no `mediaType`, the client sends the
+type of the `Blob`. A download gives the bytes in `body` and the name of the file
+in `fileName`, or `null` when the answer gives no safe name. A command with files
+takes `files`, an object with a `Blob` for each name that the body gives. The
+largest size comes from the document, and a file that does not fit makes no
+request. These operations end after 40 seconds and 1 second for each 64 KiB. See
+[Files](../../../docs/files.md).

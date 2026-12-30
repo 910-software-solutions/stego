@@ -1130,3 +1130,31 @@ func TestBlocking(t *testing.T) {
 		}
 	})
 }
+
+func TestOptionalIndex(t *testing.T) {
+	t.Run("ST-SUP-RC28-OC10-T06 An index that a table may lack is no fault when it is missing or not valid, and a fault when it is another index", func(t *testing.T) {
+		optional := func() Manifest {
+			m := want()
+			m.Tables[1].OptionalIndexes = []Index{{Name: "books_activity", Columns: []string{"tenant_id", "title"}, Predicate: "(note IS NOT NULL)", Lookup: true}}
+			return m
+		}
+		const right = "CREATE INDEX books_activity ON public.books (tenant_id, title DESC) WHERE note IS NOT NULL;\n"
+		stepCase(t, "missing", "", optional(), false)
+		stepCase(t, "there", right, optional(), false)
+		stepCase(t, "there and not named", right, want(), true)
+		stepCase(t, "not valid", right+"UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'public.books_activity'::regclass;\n", optional(), false)
+		stepCase(t, "with a function in its predicate", hostileFunctions+"CREATE INDEX books_activity ON public.books (tenant_id, title) WHERE public.evil(title);\n", optional(), true)
+		stepCase(t, "with another column", "CREATE INDEX books_activity ON public.books (tenant_id, note) WHERE note IS NOT NULL;\n", optional(), true)
+		stepCase(t, "unique", "CREATE UNIQUE INDEX books_activity ON public.books (tenant_id, title) WHERE note IS NOT NULL;\n", optional(), true)
+		named := optional()
+		named.Tables[1].OptionalIndexes[0].Name = ""
+		if err := named.Validate(); err == nil {
+			t.Error("a manifest with an optional index of no name is valid")
+		}
+		twice := optional()
+		twice.Tables[1].OptionalIndexes[0].Name = "books_pkey"
+		if err := twice.Validate(); err == nil {
+			t.Error("a manifest that names an index as needed and as optional is valid")
+		}
+	})
+}

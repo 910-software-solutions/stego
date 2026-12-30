@@ -11,10 +11,12 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 func TestServeKeptHeader(t *testing.T) {
@@ -55,15 +57,14 @@ func TestServeKeptHeader(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://issuer.example", "orders", "u-8", time.Now())
-		claims["tenant"] = "t1"
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
-		identity, err := verifier.Verify(context.Background(), token)
+		identity, err := accounttest.Verified(t, verifier, token)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +119,7 @@ func TestServeKeptHeader(t *testing.T) {
 				r.Header.Set(idempotency.KeyHeader, c.key)
 			}
 			w := httptest.NewRecorder()
-			verifier.Middleware(c.handler).ServeHTTP(w, r)
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", c.handler)).ServeHTTP(w, r)
 			if w.Code != c.status {
 				t.Fatalf("%s gave %d %s, want %d", c.name, w.Code, w.Body.String(), c.status)
 			}

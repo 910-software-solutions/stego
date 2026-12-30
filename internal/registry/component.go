@@ -307,6 +307,9 @@ type Need struct {
 	// Access is the direction of a topic need: read for a component that consumes the topic, write for one that
 	// produces to it, so the platform grants the service only that access (security review of PR #418, M3).
 	Access string `yaml:"access,omitempty"`
+	// ReadWith is the package of the runtime library that has the need, as Read with of a variable: a service whose
+	// generated code does not import it does not have the need (ST-SUP-EN09 field Platform needs).
+	ReadWith string `yaml:"read_with,omitempty"`
 }
 
 // Mixin adds components and slots to an archetype. A mixin with AliasOf is a deprecated alias: binding it binds

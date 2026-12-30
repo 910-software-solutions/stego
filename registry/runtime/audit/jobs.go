@@ -53,6 +53,10 @@ type Config struct {
 	// RetentionMonths is the audit-log retention when the migration runs: audit_maintain drops each partition
 	// whose whole month ends before the start of the current month minus this many months.
 	RetentionMonths int
+	// Activity tells that a collection of the service serves the activity of a row: Manifest then needs the index of
+	// it (ActivityIndex), which BuildActivityIndex builds apart from the DDL text. Without it, Manifest accepts the
+	// index of an earlier release, which stays while a process of that release runs (ST-SUP-RC28-OC10).
+	Activity bool
 
 	// clock is the SQL expression of the current time in audit_maintain; tests set a fixed date.
 	clock string
@@ -189,7 +193,7 @@ func Manifest(c Config) (manifest.Manifest, error) {
 	granted := func(privileges ...string) []manifest.Grant {
 		return []manifest.Grant{{Role: c.RuntimeRole, Privileges: privileges}}
 	}
-	return manifest.Manifest{Functions: []manifest.Function{maintain}, Tables: []manifest.Table{
+	m := manifest.Manifest{Functions: []manifest.Function{maintain}, Tables: []manifest.Table{
 		{Schema: s, Name: EventsTable, Partitioned: true, RowSecurity: true, Policies: wall, Triggers: rejecting(EventsTable),
 			CheckGrants: true, Grants: granted("SELECT", "INSERT"),
 			// The primary key of the DDL: on a table with row-level security, each unique index is the manifest's.
@@ -218,7 +222,13 @@ func Manifest(c Config) (manifest.Manifest, error) {
 		{Schema: s, Name: CheckpointsTable, RowSecurity: true, Policies: wall, Triggers: rejecting(CheckpointsTable), CheckGrants: true, Grants: granted("SELECT"),
 			Indexes: []manifest.Index{{Name: CheckpointsTable + "_pkey", Columns: []string{"tenant_id", "seq"}}},
 			Columns: []manifest.Column{{Name: "written_at", Type: "timestamp with time zone", Default: "now()"}}},
-	}}, nil
+	}}
+	if c.Activity {
+		m.Tables[0].Indexes = append(m.Tables[0].Indexes, activityIndex)
+	} else {
+		m.Tables[0].OptionalIndexes = []manifest.Index{activityIndex}
+	}
+	return m, nil
 }
 
 var ddlText = `CREATE TABLE IF NOT EXISTS {s}.{events} (

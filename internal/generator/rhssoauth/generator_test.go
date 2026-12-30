@@ -103,7 +103,7 @@ func TestRuntimeAuth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if auth.Issuer != "https://sso.redhat.com/auth/realms/redhat-external" || auth.SubjectClaim != "sub" || auth.TenantClaim != "org_id" ||
+		if auth.Issuer != "https://sso.redhat.com/auth/realms/redhat-external" || auth.SubjectClaim != "sub" ||
 			len(auth.Algorithms) != 1 || auth.Algorithms[0] != "RS256" || auth.CAFile != "/etc/sso/ca.pem" || auth.Audience != "orders-api" {
 			t.Fatalf("the settings are %+v", auth)
 		}

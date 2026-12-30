@@ -32,12 +32,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 
 	"github.com/example/service/out/internal/stegoruntime"
@@ -274,14 +276,28 @@ func (s *service) as(subject, tenantID string, roles ...string) caller {
 	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		s.t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
+	s.join(&c)
 	return c
+}
+
+// join makes the caller a member of its tenant when the tenant list holds the tenant as active, so the tenant check of the
+// generated service lets its requests through (ST-SUP-RC27-OC11). The checks of this file prove other contracts, so the
+// fixture writes the row as the administrator.
+func (s *service) join(c *caller) {
+	s.t.Helper()
+	if c == nil || c.subject == "" {
+		return
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+ WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
+		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
+	}
 }
 
 // mint mints a token for subject in tenantID with the roles given, and does not provision the tenant.
 func (s *service) mint(subject, tenantID string, roles ...string) caller {
 	t := s.t
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	if len(roles) > 0 {
 		claims["roles"] = roles
 	}
@@ -289,14 +305,14 @@ func (s *service) mint(subject, tenantID string, roles ...string) caller {
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(s.ctx, token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
@@ -383,6 +399,7 @@ func (s *service) do(c caller, request *http.Request) reply {
 	t := s.t
 	t.Helper()
 	request.Header.Set("X-Internal-Token", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant.ID())
 	begin := time.Now()
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
@@ -959,11 +976,12 @@ func TestProvisionRetire(t *testing.T) {
 		s.grantOperator(operator)
 		s.awaitAllowed(operator, "service", stegoruntime.Service, "provision")
 		id := "acme-" + short()
-		if got := s.sendKeyed(operator, http.MethodPost, "/stego/tenants", "k-"+short(), `{"tenant_id":"`+id+`"}`); got.status != http.StatusCreated || got.member(t, "tenant_id") != id {
+		if got := s.sendKeyed(operator, http.MethodPost, "/stego/tenants", "k-"+short(), `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`); got.status != http.StatusCreated || got.member(t, "tenant_id") != id {
 			t.Fatalf("the provision of %s answered %d %s, want 201", id, got.status, got.body)
 		}
 
 		user := s.mint("u-"+short(), id)
+		s.join(&user)
 		created := s.sendKeyed(user, http.MethodPost, "/organizations", "k-"+short(), `{"name":"Acme `+short()+`"}`)
 		if created.status != http.StatusCreated {
 			t.Fatalf("the create of an organization answered %d %s, want 201", created.status, created.body)

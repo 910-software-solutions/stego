@@ -13,6 +13,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -24,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/browseridentity"
 	"github.com/910-software-solutions/stego/internal/generator/httpclient"
 	"github.com/910-software-solutions/stego/internal/generator/typescriptsdk"
+	"github.com/910-software-solutions/stego/internal/openapicontract"
 )
 
 //go:embed *.tmpl
@@ -46,17 +48,19 @@ type asset struct{ Source, Path, Hash string }
 // STEGO_BROWSER_API_URLS gives for its name at start (ST-SUP-RC02-OC58).
 type api struct{ Name, Prefix string }
 
-// MaxAPIs is the most entries of the setting apis (decision ST-SUP-Q213). The bound is the pool of the backend, not
-// a header or the CSP: the backend has MaxConcurrentRequests (16) permits for all APIs together, and each of the
-// 1+MaxAPIs APIs, api_prefix included, keeps at least one permit of its own, so 1+MaxAPIs is at most 16. The CSP
-// does not grow with apis (connect-src 'self': each API is under the origin of the console), and the table of the
-// APIs is read once at start. The cost of more APIs is a smaller share for each: from 8 APIs in apis, each API has
-// one permit and one waiting read, so its second request at one time gets 503 with Retry-After: 1.
-const MaxAPIs = maxConcurrentRequests - 1
+// MaxAPIs is the most entries of the setting apis (decision ST-SUP-Q213). Each of the 1+MaxAPIs APIs, api_prefix
+// included, keeps requests of its own of the pool of the backend (MaxRequests in backend.go.tmpl, 32), two at least. The
+// CSP does not grow with apis (connect-src 'self': each API is under the origin of the console), and the table of the
+// APIs is read once at start. The cost of more APIs is a smaller share for each: from 10 APIs in apis, each API has two
+// requests and one waiting read, so its third request at one time gets 503 with Retry-After: 1.
+const MaxAPIs = 15
 
-// maxConcurrentRequests is client.MaxConcurrentRequests of the generated HTTP client (httpclient), the bound of the
-// permits of the backend that the APIs share.
-const maxConcurrentRequests = 16
+// The sessions of one person that the session store keeps at one time, of 10,000 for all persons. Each one ends one hour
+// after its login, so 50 are more than a person with some browsers needs (ST-SUP-RC02-OC68).
+const (
+	defaultSessionsPerPerson = 50
+	maxSessionsPerPerson     = 500
+)
 
 var apiName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
@@ -67,7 +71,9 @@ type settings struct {
 	Routes                                                        []string
 	APIs                                                          []api
 	Assets                                                        []asset
-	Bundle                                                        string `json:"-"`
+	Bundle                                                        string   `json:"-"`
+	FileDocuments                                                 []string `json:"-"`
+	SessionsPerPerson                                             int      `json:"-"`
 	ScriptHashes                                                  []string
 }
 
@@ -90,7 +96,7 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 		return s, fmt.Errorf("local application port must be 1024 through 65535")
 	}
 	for key := range values {
-		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "apis" {
+		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "sessions_per_person" && key != "apis" && key != "file_documents" {
 			return s, fault(key, key, "unknown browser-backend setting %q", key)
 		}
 	}
@@ -138,6 +144,14 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 			return s, fault("logout_scope", value, "browser logout_scope must be console or identity_provider")
 		}
 	}
+	s.SessionsPerPerson = defaultSessionsPerPerson
+	if value, present := values["sessions_per_person"]; present {
+		var ok bool
+		s.SessionsPerPerson, ok = value.(int)
+		if !ok || s.SessionsPerPerson < 1 || s.SessionsPerPerson > maxSessionsPerPerson {
+			return s, fault("sessions_per_person", value, "browser sessions_per_person must be a whole number of 1 through %d", maxSessionsPerPerson)
+		}
+	}
 	s.RolesClaim = "roles"
 	if value, present := values["roles_claim"]; present {
 		var ok bool
@@ -151,6 +165,22 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 	}
 	if err := g.apis(values, &s); err != nil {
 		return s, err
+	}
+	if raw, present := values["file_documents"]; present {
+		names, ok := raw.([]any)
+		if !ok || len(names) == 0 || len(names) > 1+MaxAPIs {
+			return s, fault("file_documents", raw, "browser-backend file_documents requires one through %d OpenAPI documents", 1+MaxAPIs)
+		}
+		if g.LocalApplicationPort != 0 {
+			return s, fault("file_documents", raw, "browser-backend file_documents is not available with a local application")
+		}
+		for i, item := range names {
+			name, ok := item.(string)
+			if !ok || name == "" || gen.ValidatePath(name) != nil || slices.Contains(s.FileDocuments, name) {
+				return s, fault(fmt.Sprintf("file_documents[%d]", i), item, "browser-backend file_documents[%d] requires a project-relative path of its own", i)
+			}
+			s.FileDocuments = append(s.FileDocuments, name)
+		}
 	}
 	routes, ok := values["routes"].([]any)
 	if !ok || len(routes) == 0 || len(routes) > 64 {
@@ -275,6 +305,41 @@ func (g *Generator) apis(values map[string]any, s *settings) error {
 	return nil
 }
 
+// fileRoutes gives the routes with files of the documents of file_documents (ST-SUP-RC02-OC61). Each document must hold
+// one, and each route must be under the prefix of an API and be in one document alone.
+func (s settings) fileRoutes(inputs map[string][]byte) ([]openapicontract.FileRoute, error) {
+	var out []openapicontract.FileRoute
+	for i, name := range s.FileDocuments {
+		at := fmt.Sprintf("file_documents[%d]", i)
+		data, present := inputs[name]
+		if !present {
+			return nil, fault(at, name, "browser-backend cannot read the OpenAPI document %s", name)
+		}
+		routes, err := openapicontract.FileRoutes(name, data)
+		if err != nil {
+			return nil, fault(at, name, "the OpenAPI document %s: %v", name, err)
+		}
+		if len(routes) == 0 {
+			return nil, fault(at, name, "the OpenAPI document %s holds no route with a file; take it off file_documents", name)
+		}
+		for _, r := range routes {
+			if !s.proxied(r.Path) {
+				return nil, fault(at, name, "the OpenAPI document %s holds the route %s, which is under no api_prefix and no prefix of apis", name, r.Path)
+			}
+			if slices.ContainsFunc(out, func(o openapicontract.FileRoute) bool { return o.Method == r.Method && o.Path == r.Path }) {
+				return nil, fault(at, name, "the OpenAPI document %s holds the route %s %s, which another document holds too", name, r.Method, r.Path)
+			}
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// proxied tells whether the proxy sends a path to an API: it is under api_prefix or a prefix of apis, at a whole segment.
+func (s settings) proxied(value string) bool {
+	return strings.HasPrefix(value, s.Prefix+"/") || slices.ContainsFunc(s.APIs, func(a api) bool { return strings.HasPrefix(value, a.Prefix+"/") })
+}
+
 // segmentPrefix tells whether prefix is value or a prefix of value at a whole path segment.
 func segmentPrefix(prefix, value string) bool {
 	return value == prefix || strings.HasPrefix(value, prefix+"/")
@@ -310,8 +375,12 @@ func (g *Generator) InputFiles(values map[string]any) ([]gen.InputFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	var documents []gen.InputFile
+	for _, name := range s.FileDocuments {
+		documents = append(documents, gen.InputFile{Path: name, MaxBytes: openapicontract.MaxDocument})
+	}
 	if s.Bundle != "" {
-		return []gen.InputFile{{Path: s.Bundle, MaxBytes: browserassets.MaxBundle}}, nil
+		return append(documents, gen.InputFile{Path: s.Bundle, MaxBytes: browserassets.MaxBundle}), nil
 	}
 	seen := map[string]bool{}
 	var names []string
@@ -326,7 +395,7 @@ func (g *Generator) InputFiles(values map[string]any) ([]gen.InputFile, error) {
 	for i := range result {
 		result[i].MaxBytes = browserassets.MaxFile
 	}
-	return result, nil
+	return append(result, documents...), nil
 }
 func (g *Generator) configured(ctx gen.Context) (*Generator, error) {
 	application, err := browserapplication.Resolve(ctx, ctx.PeerConfigs["kubernetes-service"])
@@ -366,7 +435,11 @@ func (g *Generator) validateContext(ctx gen.Context) error {
 	if role := strings.ReplaceAll(ctx.ServiceName, "-", "_") + "_migrator"; len(role) > 63 {
 		return fmt.Errorf("the service name %q gives the database login %s, which is longer than the 63 bytes of a PostgreSQL name; give the service a name of at most 54 bytes", ctx.ServiceName, role)
 	}
-	_, _, err := g.resolveAssets(ctx)
+	s, _, err := g.resolveAssets(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = s.fileRoutes(ctx.Inputs)
 	return err
 }
 func (g *Generator) resolveAssets(ctx gen.Context) (settings, map[string][]byte, error) {
@@ -466,10 +539,16 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "public", strings.TrimPrefix(a.Path, "/")), Content: append([]byte(nil), content...)})
 	}
 	configuration, _ := json.Marshal(s)
+	routes, err := s.fileRoutes(ctx.Inputs)
+	if err != nil {
+		return nil, nil, err
+	}
+	fileRoutes, _ := json.Marshal(routes)
 	data := struct {
-		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage string
-		LocalApplication, EmbeddedAssets                                                  bool
-	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), g.LocalApplicationPort != 0, len(s.Assets) != 0}
+		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage, Runtime, FileRoutes string
+		LocalApplication, EmbeddedAssets, Files, Uploads                                                       bool
+		SessionsPerPerson                                                                                      int
+	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), path.Dir(gen.TracingRuntimePackage), string(fileRoutes), g.LocalApplicationPort != 0, len(s.Assets) != 0, len(routes) != 0, slices.ContainsFunc(routes, func(r openapicontract.FileRoute) bool { return r.Uploads != "" }), s.SessionsPerPerson}
 	schemaSQL, err := sources.ReadFile("schema.sql.tmpl")
 	if err != nil {
 		return nil, nil, err
@@ -477,7 +556,7 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	data.SchemaSQL = string(schemaSQL)
 	entries, _ := sources.ReadDir(".")
 	for _, entry := range entries {
-		if entry.Name() == "socket.go.tmpl" && g.LocalApplicationPort == 0 {
+		if entry.Name() == "socket.go.tmpl" && g.LocalApplicationPort == 0 || entry.Name() == "files.go.tmpl" && len(routes) == 0 {
 			continue
 		}
 		source, err := sources.ReadFile(entry.Name())

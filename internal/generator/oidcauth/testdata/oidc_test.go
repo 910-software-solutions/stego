@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -30,10 +31,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -42,6 +44,8 @@ import (
 const (
 	audience = "orders-api"
 	password = "oidc-check"
+	// deploymentForm is the form of oidc-auth whose declaration states no issuer and no audience.
+	deploymentForm = "oidc-auth-deployment"
 )
 
 func must(t testing.TB, err error) {
@@ -91,6 +95,7 @@ type service struct {
 	rsa, ec  *authntest.Key
 	es       *authntest.ECKey
 	spice    *grpc.ClientConn
+	admin    *sql.DB
 	base     string
 	env      []string
 	binary   string
@@ -98,8 +103,8 @@ type service struct {
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job, and starts the
-// service in the api mode with the CA file of the provider, until it answers /readyz. The declaration states the
-// issuer, on the address of STEGO_OIDC_ADDRESS, where the provider listens.
+// service in the api mode with the CA file of the provider, until it answers /readyz. The declaration, or the
+// deployment in the form that states no issuer, names the issuer on the address of STEGO_OIDC_ADDRESS, where the provider listens.
 func start(t *testing.T) *service {
 	dsn, endpoint, key := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY")
 	binary, address, issuerPath := os.Getenv("STEGO_OIDC_BINARY"), os.Getenv("STEGO_OIDC_ADDRESS"), os.Getenv("STEGO_OIDC_ISSUER_PATH")
@@ -132,6 +137,7 @@ func start(t *testing.T) *service {
 	admin, err := sql.Open("pgx", server.String())
 	must(t, err)
 	t.Cleanup(func() { admin.Close() })
+	s.admin = admin
 	execAll(t, admin, tenancy.Roles)
 	for _, role := range []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole} {
 		execAll(t, admin, "ALTER ROLE "+quote(role)+" LOGIN PASSWORD '"+password+"'")
@@ -154,15 +160,23 @@ func start(t *testing.T) *service {
 	if r := run(binary, append(common, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole)), "migrate"); r.err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", r.err, r.output)
 	}
-	// The tenants of the tokens of the check are provisioned, so the tenant check of the generated service lets their
-	// requests through (ST-SUP-RC27-OC11); this check proves the verifier, so the fixture adds them to the tenant list as
-	// the administrator, not through Provision.
-	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('org-1'), ('org-2') ON CONFLICT DO NOTHING`)
+	// The person u1 belongs to org-1 and org-2, and u2 to org-1, so the tenant check of the generated service lets their
+	// requests through (ST-SUP-RC27-OC11); this check proves the verifier, so the fixture writes the tenant list and the
+	// list of members as the administrator, not through Provision.
+	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('org-1'), ('org-2'), ('org-3') ON CONFLICT DO NOTHING`)
+	for _, member := range [][2]string{{"u1", "org-1"}, {"u1", "org-2"}, {"u2", "org-1"}} {
+		_, err := admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)`, "user:"+s.subject(s.token("RS256", "r1", s.claims(member[0]), s.rsa)), member[1])
+		must(t, err)
+	}
 	cursor := make([]byte, 32)
 	_, _ = rand.Read(cursor)
 	s.env = append(common, "DATABASE_URL="+as(stegoruntime.RuntimeRole), "STEGO_MODE=api",
 		"STEGO_AUTHN_CA_FILE="+s.provider.CAFile(t), "STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor),
 		"STEGO_SERVICE_VERSION=1.0.0", "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", throwawayRing(t)))
+	// The declaration of this form states no issuer and no audience, so the deployment gives both (ST-SUP-RC37-OC01).
+	if os.Getenv("STEGO_OIDC_FORM") == deploymentForm {
+		s.env = append(s.env, "STEGO_AUTHN_ISSUER="+s.issuer, "STEGO_AUTHN_AUDIENCE="+audience)
+	}
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
 	process := exec.Command(binary)
@@ -215,11 +229,12 @@ func run(binary string, env []string, args ...string) runResult {
 	return runResult{err: err, output: string(output)}
 }
 
-// claims are valid claims of the provider for the subject in the organization org, in the claim org_id.
-func (s *service) claims(subject, org string) map[string]any {
+// claims are valid claims of the provider for the subject. The claim org_id names org-3, a tenant to which nobody of the
+// check belongs: no claim gives the tenant of a request (ST-SUP-RP13-LC13).
+func (s *service) claims(subject string) map[string]any {
 	c := authntest.Claims(s.issuer, audience, subject, time.Now())
 	c["exp"] = time.Now().Add(time.Hour).Unix()
-	c["org_id"] = org
+	c["org_id"] = "org-3"
 	c["preferred_username"] = "user-" + subject
 	c["email"] = subject + "@example.com"
 	return c
@@ -236,8 +251,14 @@ type reply struct {
 	body   []byte
 }
 
-// send sends one request with the bearer token, when it is not empty.
+// send sends one request in the tenant org-1 with the bearer token, when it is not empty.
 func (s *service) send(token, method, path, body string) reply {
+	s.t.Helper()
+	return s.sendIn("org-1", token, method, path, body)
+}
+
+// sendIn is send in the tenant given, or with no tenant when it is empty.
+func (s *service) sendIn(tenantID, token, method, path, body string) reply {
 	t := s.t
 	t.Helper()
 	var reader io.Reader
@@ -248,6 +269,9 @@ func (s *service) send(token, method, path, body string) reply {
 	must(t, err)
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	if tenantID != "" {
+		request.Header.Set("Stego-Tenant", tenantID)
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
@@ -274,10 +298,10 @@ func (s *service) accepted(token string) bool {
 	return r.status == http.StatusNotFound
 }
 
-// identity creates an order with the token, makes the subject of the token its owner in SpiceDB in the tenant of
-// org, and reads it with the token and with the tokens of another tenant and another subject: only the first sees
-// the order, so the verified identity holds the subject and the tenant of the token's claims.
-func (s *service) identity(org, own, otherTenant, otherSubject string) {
+// identity creates an order in org-1 with the token of u1, makes the subject of the token its owner in SpiceDB in that
+// tenant, and reads it with the token in org-1, in org-2 and with the token of another member of org-1: only the first
+// sees the order, so the verified identity holds the subject of the token, and the request gives the tenant.
+func (s *service) identity(own, otherSubject string) {
 	t := s.t
 	t.Helper()
 	created := s.send(own, http.MethodPost, "/orders", `{"sku":"a-1","qty":1}`)
@@ -290,10 +314,8 @@ func (s *service) identity(org, own, otherTenant, otherSubject string) {
 	if id == "" {
 		t.Fatalf("the create gave no id: %s", created.body)
 	}
-	tn, subject := s.principal(own)
-	if tn.ID() != org {
-		t.Fatalf("the token's tenant is %s, want %s", tn.ID(), org)
-	}
+	tn := tenanttest.Tenant(t, "org-1")
+	subject := s.subject(own)
 	resourceID, err := authz.ResourceID(tn, id)
 	must(t, err)
 	_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
@@ -310,39 +332,46 @@ func (s *service) identity(org, own, otherTenant, otherSubject string) {
 	if got.status != http.StatusOK {
 		t.Fatalf("the owner's read gave %d %s, want 200", got.status, got.body)
 	}
-	for name, token := range map[string]string{"another tenant": otherTenant, "another subject": otherSubject} {
-		if r := s.send(token, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusNotFound {
-			t.Errorf("the read with the token of %s gave %d %s, want 404", name, r.status, r.body)
-		}
+	if r := s.sendIn("org-2", own, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusNotFound {
+		t.Errorf("the read in another tenant of the person gave %d %s, want 404", r.status, r.body)
+	}
+	if r := s.send(otherSubject, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusNotFound {
+		t.Errorf("the read of another member of the tenant gave %d %s, want 404", r.status, r.body)
+	}
+	// The token names org-3 in its claim org_id, and that gives the person nothing there.
+	if r := s.sendIn("org-3", own, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusForbidden || !strings.Contains(string(r.body), "tenant.not_provisioned") {
+		t.Errorf("the read in the tenant of a claim gave %d %s, want 403 with tenant.not_provisioned", r.status, r.body)
+	}
+	if r := s.sendIn("", own, http.MethodGet, "/orders/"+id, ""); r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "tenant.required") {
+		t.Errorf("the read with no tenant gave %d %s, want 400 with tenant.required", r.status, r.body)
 	}
 }
 
-// principal is the tenant and the SpiceDB subject of the verified identity of the token, as the tenant and the
-// authorization runtimes map it: the identity that a verifier of the same issuer and the provider's keys gives.
-func (s *service) principal(token string) (tenant.Tenant, string) {
+// subject is the SpiceDB subject, with an account of the check in the database, of the verified identity of the token, as the authorization runtime maps it: the
+// identity that a verifier of the same issuer and the provider's keys gives.
+func (s *service) subject(token string) string {
 	t := s.t
 	t.Helper()
 	keys, err := authn.ParseKeys(authntest.Document(s.rsa.JWK(), s.es.JWK()))
 	must(t, err)
 	// The opt-in to an ID token changes no access token, so it maps the ID tokens of ST-SUP-RC37-OC02-T04 too.
-	verifier, err := authn.New(authn.Settings{Issuer: s.issuer, Audience: audience, TenantClaim: "org_id", ProblemCode: "CHECK",
-		Algorithms: []string{authn.AlgorithmRS256, authn.AlgorithmES256}, AcceptIDToken: true, Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: s.issuer, Audience: audience, ProblemCode: "CHECK",
+		Algorithms: []string{authn.AlgorithmRS256, authn.AlgorithmES256}, AcceptIDToken: true, Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	tn, err := tenant.New(tenant.Claim(id))
-	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
-	return tn, principal.Subject().ID
+	return principal.Subject().ID
 }
 
-// idToken mints an ID token of the shape of tsidp for the subject in the organization org: RS256, the header typ JWT,
+// idToken mints an ID token of the shape of tsidp for the subject: RS256, the header typ JWT,
 // aud an array of the one audience, the nonce of a sign-in and a tailnet claim, and no at_hash or c_hash
 // (ST-SUP-Q218).
-func (s *service) idToken(subject, org string) string {
-	c := s.claims(subject, org)
+func (s *service) idToken(subject string) string {
+	c := s.claims(subject)
 	c["aud"], c["nonce"], c["tailnet"] = []string{audience}, "n-"+subject, "example.ts.net"
 	return s.token("RS256", "r1", c, s.rsa)
 }
@@ -356,6 +385,18 @@ func (s *service) startFails(document []byte) runResult {
 	return r
 }
 
+// settingFails runs the binary with the settings given after those of the service, so a later value of a name wins,
+// and fails the test unless the start is refused at the stage of the setting variable of oidc-auth with no value of a
+// setting in the output.
+func (s *service) settingFails(name, variable string, settings ...string) {
+	s.t.Helper()
+	r := run(s.binary, append(append(append([]string{}, s.env...), "PORT="+freePort(s.t)), settings...))
+	if r.err == nil || !strings.Contains(r.output, `"stego.stage":"service.start.setting.oidc-auth.`+variable+`"`) ||
+		strings.Contains(r.output, s.provider.Addr()) || strings.Contains(r.output, audience) || strings.Contains(r.output, "other.example.com") {
+		s.t.Errorf("the start with %s gave %v, want a refusal at the stage of %s with no value:\n%s", name, r.err, variable, r.output)
+	}
+}
+
 // refusals checks what every configuration of oidc-auth refuses: a token of another issuer, an expired token, a
 // token of an unknown key, a token for another audience, PS256 and alg none; that a rotated key of the provider is
 // taken after the cooldown of the key set with no second discovery fetch; and that a start with a discovery document
@@ -364,11 +405,11 @@ func (s *service) startFails(document []byte) runResult {
 func (s *service) refusals(good map[string]any) {
 	t := s.t
 	t.Helper()
-	other := s.claims("u1", "org-1")
+	other := s.claims("u1")
 	other["iss"] = "https://127.0.0.1:1/realms/shop"
-	expired := s.claims("u1", "org-1")
+	expired := s.claims("u1")
 	expired["iat"], expired["exp"] = time.Now().Add(-2*time.Hour).Unix(), time.Now().Add(-time.Hour).Unix()
-	foreign := s.claims("u1", "org-1")
+	foreign := s.claims("u1")
 	foreign["aud"] = "billing-api"
 	unknown := authntest.NewKey(t, "k9")
 	if s.accepted(s.token("RS256", "k9", good, unknown)) {
@@ -407,11 +448,54 @@ func (s *service) refusals(good map[string]any) {
 	}
 }
 
+// signIn reads the public document that names the provider with no token: 404 with no public URL, and the document at
+// its one path with one; the 401 of a request with no token is the same in both cases.
+func (s *service) signIn() {
+	t := s.t
+	t.Helper()
+	const public = "https://api.example.com/api/shop/v1"
+	get := func(path string) (int, http.Header, string) {
+		request, err := http.NewRequest(http.MethodGet, s.base+path, nil)
+		must(t, err)
+		request.Host = "evil.example"
+		response, err := http.DefaultClient.Do(request)
+		must(t, err)
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		must(t, err)
+		return response.StatusCode, response.Header, string(body)
+	}
+	const well = "/.well-known/oauth-protected-resource"
+	if status, _, body := get(well + "/api/shop/v1"); status != http.StatusNotFound || strings.Contains(body, s.issuer) {
+		t.Errorf("the document with no public URL gave %d %s, want 404", status, body)
+	}
+	before, header, problem := get("/api/shop/v1/orders")
+	s.settingFails("a public URL with a slash at its end", "STEGO_PUBLIC_URL", "STEGO_PUBLIC_URL="+public+"/")
+	s.stop()
+
+	s.serve("STEGO_PUBLIC_URL=" + public)
+	status, headers, body := get(well + "/api/shop/v1")
+	if want := `{"resource":"` + public + `","authorization_servers":["` + s.issuer + `"],"bearer_methods_supported":["header"]}`; status != http.StatusOK || body != want ||
+		headers.Get("Access-Control-Allow-Origin") != "*" || headers.Get("Cache-Control") != "public, max-age=300" {
+		t.Errorf("the document gave %d %v %s, want %s", status, headers, body, want)
+	}
+	if status, _, body := get(well); status != http.StatusNotFound {
+		t.Errorf("the name with no path gave %d %s, want 404", status, body)
+	}
+	after, now, text := get("/api/shop/v1/orders")
+	// The time of the answer is the one part of the problem that differs.
+	stamp := regexp.MustCompile(`"timestamp":"[^"]*"`)
+	if before != http.StatusUnauthorized || after != before || now.Get("WWW-Authenticate") != header.Get("WWW-Authenticate") ||
+		len(stamp.FindAllString(text, -1)) != 1 || stamp.ReplaceAllString(text, "") != stamp.ReplaceAllString(problem, "") {
+		t.Errorf("a request with no token gave %d %q %s, want %d %q %s", after, now.Get("WWW-Authenticate"), text, before, header.Get("WWW-Authenticate"), problem)
+	}
+}
+
 func TestOIDC(t *testing.T) {
 	s := start(t)
 	form := os.Getenv("STEGO_OIDC_FORM")
 	t.Logf("the provider %s serves the form %s", s.issuer, form)
-	good := s.claims("u1", "org-1")
+	good := s.claims("u1")
 	switch form {
 	case "oidc-auth":
 		t.Run("ST-SUP-RC37-OC01-T01 A provider is found through its discovery document, and a mismatched document is refused", func(t *testing.T) {
@@ -426,49 +510,71 @@ func TestOIDC(t *testing.T) {
 			if !s.accepted(s.token("RS256", "r1", good, s.rsa)) || !s.accepted(s.token("ES256", "e1", good, s.es)) {
 				t.Fatal("an RS256 or ES256 token for orders-api was refused")
 			}
-			foreign := s.claims("u1", "org-1")
+			foreign := s.claims("u1")
 			foreign["aud"] = "billing-api"
 			if s.accepted(s.token("RS256", "r1", foreign, s.rsa)) || s.accepted(s.token("PS256", "r1", good, s.rsa)) ||
 				s.accepted(s.token("none", "r1", good, nil)) {
 				t.Error("a token for another audience, with PS256 or with alg none was accepted")
 			}
 		})
-		t.Run("ST-SUP-RC37-OC03-T01 The subject and the tenant come only from the declared claims", func(t *testing.T) {
+		t.Run("ST-SUP-RC37-OC03-T01 The subject comes only from the declared claim, and no claim gives a tenant", func(t *testing.T) {
 			s.t = t
-			missing := s.claims("u1", "org-1")
-			delete(missing, "org_id")
-			elsewhere := s.claims("u1", "org-1")
-			delete(elsewhere, "org_id")
-			elsewhere["tenant"] = "org-1"
-			for name, token := range map[string]string{"no org_id": s.token("RS256", "r1", missing, s.rsa),
-				"the tenant in another claim": s.token("RS256", "r1", elsewhere, s.rsa)} {
-				if r := s.send(token, http.MethodGet, "/orders/00000000-0000-4000-8000-000000000000", ""); r.status != http.StatusUnauthorized {
-					t.Errorf("the token with %s gave %d, want 401", name, r.status)
+			for name, value := range map[string]any{"no org_id": nil, "another tenant of the person in org_id": "org-2", "a list in org_id": []string{"org-2"}} {
+				claims := s.claims("u1")
+				delete(claims, "org_id")
+				if value != nil {
+					claims["org_id"] = value
+				}
+				if !s.accepted(s.token("RS256", "r1", claims, s.rsa)) {
+					t.Errorf("the token with %s was refused", name)
 				}
 			}
-			s.identity("org-1", s.token("ES256", "e1", good, s.es), s.token("RS256", "r1", s.claims("u1", "org-2"), s.rsa),
-				s.token("RS256", "r1", s.claims("u2", "org-1"), s.rsa))
+			missing := s.claims("u1")
+			delete(missing, "sub")
+			if s.accepted(s.token("RS256", "r1", missing, s.rsa)) {
+				t.Error("a token with no subject was accepted")
+			}
+			s.identity(s.token("ES256", "e1", good, s.es), s.token("RS256", "r1", s.claims("u2"), s.rsa))
 		})
 		t.Run("ST-SUP-RC37-OC02-T04 An ID token is refused with 401 when the declaration does not opt in", func(t *testing.T) {
 			s.t = t
-			if r := s.send(s.idToken("u1", "org-1"), http.MethodGet, "/orders/00000000-0000-4000-8000-000000000000", ""); r.status != http.StatusUnauthorized {
+			if r := s.send(s.idToken("u1"), http.MethodGet, "/orders/00000000-0000-4000-8000-000000000000", ""); r.status != http.StatusUnauthorized {
 				t.Fatalf("the ID token gave %d %s, want 401", r.status, r.body)
 			}
 			if !s.accepted(s.token("RS256", "r1", good, s.rsa)) {
 				t.Fatal("the access token was refused")
 			}
 		})
+		t.Run("ST-SUP-RC37-OC01-T04 A setting that differs from a stated issuer or audience refuses the start", func(t *testing.T) {
+			s.t = t
+			s.settingFails("another issuer", "STEGO_AUTHN_ISSUER", "STEGO_AUTHN_ISSUER=https://other.example.com/realms/shop")
+			s.settingFails("another audience", "STEGO_AUTHN_AUDIENCE", "STEGO_AUTHN_AUDIENCE=other.example.com")
+		})
+	case deploymentForm:
+		t.Run("ST-SUP-RC37-OC01-T03 The service finds the provider that the deployment names, and refuses to start without the setting", func(t *testing.T) {
+			s.t = t
+			if !s.accepted(s.token("RS256", "r1", good, s.rsa)) || !s.accepted(s.token("ES256", "e1", good, s.es)) || s.provider.Discoveries() != 1 {
+				t.Fatalf("a token of the provider of the setting was not accepted after one discovery fetch (%d fetches)", s.provider.Discoveries())
+			}
+			s.settingFails("no issuer", "STEGO_AUTHN_ISSUER", "STEGO_AUTHN_ISSUER=")
+			s.settingFails("no audience", "STEGO_AUTHN_AUDIENCE", "STEGO_AUTHN_AUDIENCE=")
+			s.refusals(good)
+		})
+		t.Run("ST-SUP-RP14-LC16-T06 An app with no token finds the provider of the service, and the 401 stays as it is", func(t *testing.T) {
+			s.t = t
+			s.signIn()
+		})
 	case "oidc-auth-id-token":
 		t.Run("ST-SUP-RC37-OC02-T04 An ID token with a nonce passes with 200 when the declaration states accept_id_token, and an ID token of two audiences is refused with 401", func(t *testing.T) {
 			s.t = t
-			// The owner creates and reads an order with an ID token: 201, then 200 (identity checks the tenant and
-			// the subject of the token as well).
-			s.identity("org-1", s.idToken("u1", "org-1"), s.idToken("u1", "org-2"), s.idToken("u2", "org-1"))
-			two := s.claims("u1", "org-1")
+			// The owner creates and reads an order with an ID token: 201, then 200 (identity checks the subject of the
+			// token as well).
+			s.identity(s.idToken("u1"), s.idToken("u2"))
+			two := s.claims("u1")
 			two["aud"], two["nonce"] = []string{audience, "billing-api"}, "n-u1"
-			other := s.claims("u1", "org-1")
+			other := s.claims("u1")
 			other["azp"], other["nonce"] = "billing-web", "n-u1"
-			logout := s.claims("u1", "org-1")
+			logout := s.claims("u1")
 			logout["events"] = map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}
 			for name, claims := range map[string]map[string]any{"two audiences": two, "an azp of another client": other, "a logout token": logout} {
 				if r := s.send(s.token("RS256", "r1", claims, s.rsa), http.MethodGet, "/orders/00000000-0000-4000-8000-000000000000", ""); r.status != http.StatusUnauthorized {
@@ -488,20 +594,14 @@ func TestOIDC(t *testing.T) {
 			if !s.accepted(s.token("RS256", "r1", good, s.rsa)) || s.provider.Discoveries() != 1 {
 				t.Fatalf("the Red Hat SSO token was not accepted after one discovery fetch (%d fetches)", s.provider.Discoveries())
 			}
-			missing := s.claims("u1", "org-1")
-			delete(missing, "org_id")
-			for name, token := range map[string]string{"ES256, which Red Hat SSO does not sign with": s.token("ES256", "e1", good, s.es),
-				"no org_id": s.token("RS256", "r1", missing, s.rsa)} {
-				if s.accepted(token) {
-					t.Errorf("the token with %s was accepted", name)
-				}
+			if s.accepted(s.token("ES256", "e1", good, s.es)) {
+				t.Error("the token with ES256, which Red Hat SSO does not sign with, was accepted")
 			}
-			s.identity("org-1", s.token("RS256", "r1", good, s.rsa), s.token("RS256", "r1", s.claims("u1", "org-2"), s.rsa),
-				s.token("RS256", "r1", s.claims("u2", "org-1"), s.rsa))
+			s.identity(s.token("RS256", "r1", good, s.rsa), s.token("RS256", "r1", s.claims("u2"), s.rsa))
 			s.refusals(good)
 		})
 	default:
-		t.Fatalf("STEGO_OIDC_FORM is %q, want oidc-auth, oidc-auth-id-token or rh-sso-auth", form)
+		t.Fatalf("STEGO_OIDC_FORM is %q, want oidc-auth, oidc-auth-deployment, oidc-auth-id-token or rh-sso-auth", form)
 	}
 }
 

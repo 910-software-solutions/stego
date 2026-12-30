@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -70,12 +71,9 @@ func ask(ctx context.Context, s Settings, p Parts, last error) error {
 		}
 		return err
 	case errors.Is(last, authn.ErrKeys):
-		keys, err := authn.NewKeySet(ctx, keySource(s))
-		if err != nil {
-			return err
-		}
-		keys.Stop()
-		return nil
+		keys, err := loadKeys(ctx, s, func(string, time.Duration) {})
+		keys.stop()
+		return err
 	}
 	pools, err := p.TenantConfig(s.DatabaseURL)
 	if err != nil {
@@ -86,10 +84,7 @@ func ask(ctx context.Context, s Settings, p Parts, last error) error {
 		return &databaseError{err: err}
 	}
 	defer db.Close()
-	if p.Release == "" {
-		return nil
-	}
-	return databaseFault(checkRelease(ctx, db, p.Service, p.Release, p.Migrations, p.EarlierMigrations))
+	return checkMigrations(ctx, db, p)
 }
 
 // checkRelay builds the relay of the worker mode, whose check writes one marker to SpiceDB, and waits while SpiceDB

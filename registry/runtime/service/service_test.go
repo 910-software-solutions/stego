@@ -93,7 +93,7 @@ func orderEntity(t *testing.T) *command.Entity[order] {
 // parts are the declared parts of the test service.
 func parts(entities []command.Declared, calls *int) Parts {
 	return Parts{
-		Service: "todo-svc", DeclarationVersion: "d1", SubjectType: "user", TenantClaim: "tenant", ProblemCode: "TODO",
+		Service: "todo-svc", DeclarationVersion: "d1", SubjectType: "user", ProblemCode: "TODO", Provisioning: memberProvisioning(),
 		TenantConfig: tenantConfig(calls), OwnerRole: fixtureOwner, WorkerRole: fixtureWorker, OutboxRelayRole: fixtureOutboxRelay, RelayRole: fixtureRelay, AuthzSchema: "public", PurgeRole: fixturePurge,
 		NewQueue: func(db *sql.DB) (*outbox.Queue, error) {
 			return outbox.New(db, outbox.Options{PayloadLimits: auditoutbox.PayloadLimits()})
@@ -107,7 +107,7 @@ func parts(entities []command.Declared, calls *int) Parts {
 		Grants:   fixtureGrants,
 		Commands: entities,
 		// The anchor period of the audit DDL of the migration job of the fixture.
-		Workers: WorkerParts{AnchorPeriod: time.Hour, RetentionMonths: 12},
+		Workers: WorkerParts{AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public"},
 	}
 }
 
@@ -150,12 +150,28 @@ func relate(t *testing.T, endpoint, key, resourceType, resourceKey, relation, su
 		t.Fatal(err)
 	}
 	subjectType, subjectID, _ := strings.Cut(subject, ":")
-	if _, err := v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
-		Updates: []*v1.RelationshipUpdate{{Operation: v1.RelationshipUpdate_OPERATION_TOUCH, Relationship: &v1.Relationship{
-			Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}}); err != nil {
+	write := func(client v1.PermissionsServiceClient, operation v1.RelationshipUpdate_Operation) error {
+		_, err := client.WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
+			Updates: []*v1.RelationshipUpdate{{Operation: operation, Relationship: &v1.Relationship{
+				Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}})
+		return err
+	}
+	if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_TOUCH); err != nil {
 		t.Fatal(err)
 	}
+	// The tests of the package share one SpiceDB, so the tuple goes with its test.
+	t.Cleanup(func() {
+		conn, err := DialSpiceDB(SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_DELETE); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestNew(t *testing.T) {
@@ -294,7 +310,7 @@ func TestNew(t *testing.T) {
 			}
 			defer func() { _ = svc.Close() }()
 			claims := authntest.Claims(issuer, "todo", "user-1", time.Now())
-			claims["oid"], claims["tenant"] = "object-7", "t1"
+			claims["oid"] = "object-7"
 			id, err := svc.Verifier().Verify(context.Background(), authntest.Mint(t, authntest.HeaderOf("ES256", "e1"), claims, es))
 			if err != nil || id.UserID() != "object-7" || provider.Discoveries() != 1 {
 				t.Fatalf("the verifier gave %q, %v after %d discovery requests, want object-7 after one", id.UserID(), err, provider.Discoveries())
