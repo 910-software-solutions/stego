@@ -51,6 +51,8 @@ type Identity struct {
 	familyName string
 	expires    time.Time
 	issued     time.Time
+	// emailVerified tells whether the token says that the provider verified the email.
+	emailVerified bool
 	// authTime is the time of the active sign-in, and hasAuthTime whether the token holds it (ST-SUP-RP13-LC27).
 	authTime    time.Time
 	hasAuthTime bool
@@ -129,6 +131,10 @@ func (id Identity) Username() string { return id.username }
 
 // Email is the email claim, empty when absent.
 func (id Identity) Email() string { return id.email }
+
+// EmailVerified tells whether the provider says that the email is the person's own: the claim email_verified is true, or the
+// text "true", as some providers write it. An address that is not verified is what the person typed, so it names nobody.
+func (id Identity) EmailVerified() bool { return id.email != "" && id.emailVerified }
 
 // GivenName is the given_name claim, empty when absent.
 func (id Identity) GivenName() string { return id.givenName }
@@ -218,6 +224,8 @@ type profile struct {
 	email      string
 	givenName  string
 	familyName string
+	// emailVerified is email_verified: true, or the text "true".
+	emailVerified bool
 }
 
 // readProfile reads preferred_username, email, given_name, family_name and the configured attribute claims. Each is
@@ -235,6 +243,8 @@ func readProfile(claims map[string]json.RawMessage, attributes []string) (profil
 			*field = value
 		}
 	}
+	verified := string(claims["email_verified"])
+	p.emailVerified = verified == "true" || verified == `"true"`
 	for _, name := range attributes {
 		value, present, err := profileClaim(claims, name)
 		if err != nil {

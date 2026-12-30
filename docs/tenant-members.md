@@ -23,11 +23,12 @@ that it lacks:
 
 ```text
 definition service {
+	relation operator: user
 	relation opener: user | user:*
 	relation admin: user
 	permission open_tenant = opener
-	permission provision = admin
-	permission retire = admin
+	permission provision = operator
+	permission retire = operator
 	permission create_note = admin
 }
 ```
