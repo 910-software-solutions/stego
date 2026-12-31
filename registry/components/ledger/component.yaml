@@ -5,7 +5,9 @@
 # tables, the owner functions, the posting and the jobs are the runtime ledger's (ST-SUP-RP08).
 kind: component
 name: ledger
-version: 0.1.0
+# Version 0.2.0 takes the tenant of a request only from the membership that the service proved (ST-SUP-RP04-LC01).
+# It needs runtime v0.269.0.
+version: 0.2.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/ledger

@@ -36,7 +36,10 @@ name: browser-backend
 # The next version also has /auth/attach, with which a signed-in person adds a sign-in of another provider of the list of
 # STEGO_SIGN_IN_PROVIDERS_FILE to their account at the API of the setting accounts_api (ST-SUP-RC02-OC70), and a login at
 # each of these providers with /auth/login?provider=<name> (ST-SUP-RC02-OC71).
-version: 4.26.0
+# Version 4.27.0 keeps at most sessions_per_person sessions of one person (ST-SUP-RC02-OC68), leads a person to a
+# new sign-in when the API asks for a recent one (ST-SUP-RC02-OC62), and passes on files of up to 5 GiB. It needs
+# runtime v0.269.0.
+version: 4.27.0
 stage: ga
 output_namespace: browser
 config:

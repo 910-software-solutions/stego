@@ -11,7 +11,9 @@ name: rh-sso-auth
 # package (docs/upgrade.md).
 # Version 3.1.0 reads no claim org_id any more: no claim of a token names a tenant (ST-SUP-RP13-LC13). It needs
 # runtime v0.269.0.
-version: 3.1.0
+# Version 3.2.0 takes the setting STEGO_PUBLIC_URL, with which a public document tells apps where to sign in
+# (ST-SUP-Q312). It needs runtime v0.269.0.
+version: 3.2.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).

@@ -21,7 +21,8 @@
 # of its caller and its tenant, and takes the tenant from the metadata stego-tenant. It needs runtime v0.269.0.
 kind: component
 name: grpc-application
-version: 3.1.0
+# Version 3.2.0 names each entity by its permanent ID. It needs runtime v0.269.0.
+version: 3.2.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).

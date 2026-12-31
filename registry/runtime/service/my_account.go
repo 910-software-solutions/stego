@@ -37,6 +37,8 @@ const (
 	ErrorCodeSignInTaken = "account.sign_in_taken"
 	// ErrorCodeSignInLimit refuses one more sign-in than account.MaxPerAccount.
 	ErrorCodeSignInLimit = "account.sign_in_limit"
+	// ErrorCodeSignInOften refuses more than account.MaxPerDay additions in a day.
+	ErrorCodeSignInOften = "account.sign_in_changes_limit"
 	// ErrorCodeLastSignIn refuses to take off the last sign-in that works.
 	ErrorCodeLastSignIn = "account.last_sign_in"
 	// ErrorCodeSignInRefused refuses a second token that is not one of a sign-in of the service.
@@ -46,7 +48,8 @@ const (
 	ErrorCodeSignInOld = "account.sign_in_not_recent"
 )
 
-// DefaultSignInAge is the most age of a sign-in that changes the account of its person, when Parts state none.
+// DefaultSignInAge is the most age of a sign-in that changes the account of its person, in a service that declares no
+// members of a tenant.
 const DefaultSignInAge = 15 * time.Minute
 
 // SignInChangedEvent is the event name of the line of a sign-in that a person added to their account or took from it.
@@ -66,12 +69,18 @@ type myAccount struct {
 	free func(ctx context.Context, account string) (bool, error)
 }
 
-func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error) {
-	within := svc.parts.SignInWithin
-	if within == 0 {
-		within = DefaultSignInAge
+// signInDemand is how recent a sign-in must be that changes the account of its person, and the claim that proves it: the
+// demand that the declaration makes for the changes of the members, or else 15 minutes by auth_time.
+func signInDemand(m *MemberRoles) (time.Duration, authn.SignInProof) {
+	if m == nil {
+		return DefaultSignInAge, authn.SignInByAuthTime
 	}
-	recent, err := authn.NewRecentSignIn(within, svc.parts.SignInProof, svc.parts.ProblemType)
+	return m.SignInWithin, m.SignInProof
+}
+
+func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error) {
+	within, proof := signInDemand(svc.parts.Members)
+	recent, err := authn.NewRecentSignIn(within, proof, svc.parts.ProblemType)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +179,7 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 }
 
 // changes gives the identity of a request that may change the account: it opens one, and its sign-in is recent, so a
-// stolen token alone changes nothing.
+// stolen token changes nothing when the sign-in that gave it is older.
 func (m *myAccount) changes(w http.ResponseWriter, r *http.Request) (authn.Identity, bool) {
 	id, ok := authn.FromContext(r.Context())
 	if !ok {
@@ -263,9 +272,12 @@ func (m *myAccount) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, account.ErrNone):
 		m.refuse(w, r, http.StatusConflict, ErrorCodeNoAccount, "This sign-in opens no account. Sign in with the one that opens yours, and add this one there.")
 	case errors.Is(err, account.ErrTaken):
-		m.refuse(w, r, http.StatusConflict, ErrorCodeSignInTaken, "This sign-in opens another account. To use it for this account, sign in with it, leave the tenants that it is in, and add it again.")
+		m.refuse(w, r, http.StatusConflict, ErrorCodeSignInTaken, "This sign-in opens another account. To use it for this account, sign in with it, leave the tenants that it is in, and add it again. When it still opens another account, that one holds a permission of the service, which only the operator can take away.")
 	case errors.Is(err, account.ErrFull):
 		m.refuse(w, r, http.StatusConflict, ErrorCodeSignInLimit, fmt.Sprintf("An account has at most %d sign-ins.", account.MaxPerAccount))
+	case errors.Is(err, account.ErrOften):
+		w.Header().Set("Retry-After", "3600")
+		m.refuse(w, r, http.StatusTooManyRequests, ErrorCodeSignInOften, fmt.Sprintf("An account adds at most %d sign-ins in a day.", account.MaxPerDay))
 	case errors.Is(err, account.ErrLast):
 		m.refuse(w, r, http.StatusConflict, ErrorCodeLastSignIn, "This is the last sign-in of the account that works. Add another one first.")
 	case errors.Is(err, account.ErrUnknown):

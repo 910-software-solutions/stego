@@ -21,7 +21,9 @@ import (
 //
 // stego_attach_sign_in and stego_detach_sign_in take the ID of the sign-in that the caller used, and check under the lock
 // of the account that it still opens the account: another replica may hold a sign-in that was taken off for MaxAge. Each
-// writes one row of stego_sign_in_changes with the change, so no code of the service changes a sign-in without a trace.
+// writes one row of stego_sign_in_changes with the change, so no code of the service changes a sign-in without a trace. The
+// row holds the digest of the sign-in, as stego_joins does, so stego_admit knows a person whom an administrator removed
+// also when their sign-in opens another account now (ST-SUP-RP04-LC22).
 // The locks come in one order: the sign-in, the accounts by ID, and the person of the list of members (tenant.Migration,
 // which makes stego_members in the same run of the job).
 //
@@ -46,10 +48,11 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_sign_in_changes (
 	account_id uuid NOT NULL REFERENCES {{schema}}.stego_accounts (account_id),
 	sign_in_id uuid NOT NULL,
 	issuer text NOT NULL,
+	sign_in bytea NOT NULL CHECK (octet_length(sign_in) = 32),
 	from_account uuid REFERENCES {{schema}}.stego_accounts (account_id),
 	by_sign_in uuid
 );
-{{row_security}}REVOKE ALL ON {{schema}}.stego_accounts, {{schema}}.stego_sign_ins, {{schema}}.stego_sign_in_changes FROM PUBLIC, {{runtime_role}};
+{{indexes}}{{row_security}}REVOKE ALL ON {{schema}}.stego_accounts, {{schema}}.stego_sign_ins, {{schema}}.stego_sign_in_changes FROM PUBLIC, {{runtime_role}};
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -108,9 +111,13 @@ BEGIN
 		RETURN QUERY SELECT 'again'::text, v_sign_in;
 	ELSIF (SELECT count(*) FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = p_account) >= {{max_sign_ins}} THEN
 		RETURN QUERY SELECT 'full'::text, NULL::uuid;
+	ELSIF (SELECT count(*) FROM {{schema}}.stego_sign_in_changes AS c WHERE c.account_id = p_account AND c.change <> 'detached'
+		AND c.changed_at > pg_catalog.now() - interval '1 day') >= {{max_changes}} THEN
+		RETURN QUERY SELECT 'often'::text, NULL::uuid;
 	ELSIF v_other IS NULL THEN
 		INSERT INTO {{schema}}.stego_sign_ins (issuer, subject, account_id) VALUES (p_issuer, p_subject, p_account) RETURNING sign_in_id INTO v_sign_in;
-		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, by_sign_in) VALUES ('attached', p_account, v_sign_in, p_issuer, p_via);
+		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, by_sign_in)
+			VALUES ('attached', p_account, v_sign_in, p_issuer, pg_catalog.sha256(pg_catalog.convert_to(p_issuer, 'UTF8') || '\x00'::bytea || pg_catalog.convert_to(p_subject, 'UTF8')), p_via);
 		RETURN QUERY SELECT 'attached'::text, v_sign_in;
 	ELSE
 		-- The lock of the person that stego_member_room takes, so no membership comes while the sign-in moves.
@@ -121,8 +128,8 @@ BEGIN
 			RETURN;
 		END IF;
 		UPDATE {{schema}}.stego_sign_ins AS s SET account_id = p_account, attached_at = pg_catalog.now() WHERE s.sign_in_id = v_sign_in;
-		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, from_account, by_sign_in)
-			VALUES ('moved', p_account, v_sign_in, p_issuer, v_other, p_via);
+		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, from_account, by_sign_in)
+			VALUES ('moved', p_account, v_sign_in, p_issuer, pg_catalog.sha256(pg_catalog.convert_to(p_issuer, 'UTF8') || '\x00'::bytea || pg_catalog.convert_to(p_subject, 'UTF8')), v_other, p_via);
 		RETURN QUERY SELECT 'moved'::text, v_sign_in;
 	END IF;
 END
@@ -147,7 +154,8 @@ BEGIN
 		RETURN QUERY SELECT 'last'::text, NULL::text, NULL::text;
 	ELSE
 		DELETE FROM {{schema}}.stego_sign_ins AS s WHERE s.sign_in_id = p_sign_in;
-		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, by_sign_in) VALUES ('detached', p_account, p_sign_in, v_issuer, p_via);
+		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, by_sign_in)
+			VALUES ('detached', p_account, p_sign_in, v_issuer, pg_catalog.sha256(pg_catalog.convert_to(v_issuer, 'UTF8') || '\x00'::bytea || pg_catalog.convert_to(v_subject, 'UTF8')), p_via);
 		RETURN QUERY SELECT 'detached'::text, v_issuer, v_subject;
 	END IF;
 END
@@ -185,6 +193,13 @@ func rowSecurity(quotedSchema, table string) string {
 		catalogfirst.Text(quotedSchema+"."+table)+"::pg_catalog.regclass", "ALTER TABLE "+quotedSchema+"."+table+" ENABLE ROW LEVEL SECURITY;")
 }
 
+// index makes the index table_column, and takes no lock on the table when it is there.
+func index(quotedSchema, table, column string) string {
+	name := table + "_" + column
+	return catalogfirst.Unless(catalogfirst.Exists(catalogfirst.Text(quotedSchema)+" || '."+name+"'"),
+		"CREATE INDEX IF NOT EXISTS "+name+" ON "+quotedSchema+"."+table+" ("+column+");")
+}
+
 // Migration returns the SQL text that creates the accounts in schema, for the migration job to run as the owner role. It
 // needs no other table to run; the attach of a sign-in reads the list of members. The text runs again with no error on a database that it made.
 func Migration(schema, runtimeRole string) (string, error) {
@@ -198,6 +213,8 @@ func Migration(schema, runtimeRole string) (string, error) {
 	}
 	return strings.NewReplacer("{{schema}}", quotedSchema, "{{runtime_role}}", quotedRole,
 		"{{max_bytes}}", strconv.Itoa(authn.MaxSubjectBytes), "{{max_sign_ins}}", strconv.Itoa(MaxPerAccount),
+		"{{max_changes}}", strconv.Itoa(MaxPerDay), "{{indexes}}", index(quotedSchema, "stego_sign_ins", "account_id")+index(quotedSchema, "stego_sign_in_changes", "sign_in")+
+			index(quotedSchema, "stego_sign_in_changes", "account_id")+index(quotedSchema, "stego_sign_in_changes", "from_account"),
 		"{{row_security}}", rowSecurity(quotedSchema, "stego_accounts")+rowSecurity(quotedSchema, "stego_sign_ins")+
 			rowSecurity(quotedSchema, "stego_sign_in_changes")).Replace(migrationText), nil
 }
