@@ -924,6 +924,14 @@ environment:
     description: The largest number of open connections in the database pool. When it has no value, the pool opens at most 16 connections.
     secret: false
     allowed: 1 to 1024
+  - name: STEGO_DATABASE_TENANT_CONNECTIONS
+    read_by:
+      - postgres-adapter
+    type: integer
+    required: false
+    description: The most connections of the main pool that one tenant holds while another tenant is active; the size of the pool shares nothing. When it has no value, it is three quarters of the pool.
+    secret: false
+    allowed: 1 to 1024
   - name: STEGO_HTTP_REQUIRE_TLS
     read_by:
       - health-check
@@ -1137,6 +1145,46 @@ environment:
     description: The format of the domain probe values on standard output. When it has no value, the probes write nothing to standard output.
     secret: false
     allowed: json, logfmt, off
+  - name: STEGO_PROVISIONING_OPENERS
+    read_by:
+      - tenancy
+    type: string
+    required: false
+    description: 'The people who may open a tenant, for tenancy.provisioning.opener: none, everyone, or a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are.'
+    secret: false
+    read_by_mode: migrate
+  - name: STEGO_PROVISIONING_OPENERS_FILE
+    read_by:
+      - tenancy
+    type: path
+    required: false
+    description: The file that holds the value of STEGO_PROVISIONING_OPENERS. Give it or STEGO_PROVISIONING_OPENERS, not the two.
+    secret: false
+    read_by_mode: migrate
+  - name: STEGO_PROVISIONING_OPERATORS
+    read_by:
+      - tenancy
+    type: string
+    required: false
+    description: 'The operators of the service, for tenancy.provisioning.operator: a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are.'
+    secret: false
+    read_by_mode: migrate
+  - name: STEGO_PROVISIONING_OPERATORS_FILE
+    read_by:
+      - tenancy
+    type: path
+    required: false
+    description: The file that holds the list of STEGO_PROVISIONING_OPERATORS. Give it or STEGO_PROVISIONING_OPERATORS, not the two.
+    secret: false
+    read_by_mode: migrate
+  - name: STEGO_PUBLIC_URL
+    read_by:
+      - jwt-auth
+    type: url
+    required: false
+    description: The HTTPS URL of the service as apps see it, with no slash at its end. With it, a public document tells apps where to sign in; when it has no value, there is no document.
+    secret: false
+    read_by_mode: api
   - name: STEGO_QUERY_CURSOR_EXTRA_KEY_FILE
     read_by:
       - query
@@ -1156,6 +1204,13 @@ environment:
       name: user-management-query-cursor
       key: key
     read_by_mode: api
+  - name: STEGO_RATE_LIMITS
+    read_by:
+      - command
+    type: string
+    required: false
+    description: One JSON object that changes the mode (enforce or report) and the numbers of the declared rate limits, and that can remove none. With no value, the declared limits hold.
+    secret: false
   - name: STEGO_RELAY_DATABASE_URL
     read_by:
       - postgres-adapter
@@ -1217,6 +1272,14 @@ environment:
     secret_source:
       name: user-management-spicedb
       key: preshared-key
+  - name: STEGO_SPICEDB_TAKE_OVER
+    read_by:
+      - spicedb-authz
+    type: string
+    required: false
+    description: The permanent ID of the service whose SpiceDB the migration job takes over once, or no_service for a schema that names none. When it has no value, the job refuses the SpiceDB of another service.
+    secret: false
+    read_by_mode: migrate
   - name: STEGO_WORKER_DATABASE_URL
     read_by:
       - postgres-adapter

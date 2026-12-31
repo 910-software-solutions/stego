@@ -98,7 +98,7 @@ var evolutionV3 = [2]string{"  - {change: organization-quota-retype, phase: expa
 // change fields that the one version of the API shows, so each release states the fields that it breaks. The widening
 // reaches a client at its contract step, in v3.
 const (
-	evolutionV2Breaks = "api_breaks:\n  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.badge, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
+	evolutionV2Breaks = "  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.badge, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
 	evolutionV3Breaks = "  - {field: Organization.quota, reason: the widening of ST-GEN-TD04}\n"
 )
 
@@ -209,7 +209,7 @@ func newEvolution(t *testing.T) *evolution {
 		}
 		v2 = strings.Replace(v2, edit[0], edit[1], 1)
 	}
-	v2 += evolutionV2Breaks
+	v2 = strings.Replace(v2, "api_breaks:\n", "api_breaks:\n"+evolutionV2Breaks, 1)
 	if err := os.WriteFile(filepath.Join(e.repo, "service.yaml"), []byte(v2), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func newEvolution(t *testing.T) *evolution {
 	if !strings.Contains(string(committed), evolutionV3[0]) {
 		t.Fatalf("the declaration of v2 has no %q to edit for v3", evolutionV3[0])
 	}
-	v3 := strings.Replace(string(committed), evolutionV3[0], evolutionV3[1], 1) + evolutionV3Breaks
+	v3 := strings.Replace(strings.Replace(string(committed), evolutionV3[0], evolutionV3[1], 1), "api_breaks:\n", "api_breaks:\n"+evolutionV3Breaks, 1)
 	if err := os.WriteFile(filepath.Join(e.repo, "service.yaml"), []byte(v3), 0o644); err != nil {
 		t.Fatal(err)
 	}
