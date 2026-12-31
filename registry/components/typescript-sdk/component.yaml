@@ -24,7 +24,9 @@
 # an answer 429 tells. It needs runtime v0.269.0.
 kind: component
 name: typescript-sdk
-version: 1.10.0
+# Version 1.11.0 uploads files of up to 5 GiB in parts, and starts a new sign-in when the service asks for a recent
+# one. It needs runtime v0.269.0.
+version: 1.11.0
 stage: ga
 output_namespace: tssdk
 config:

@@ -145,6 +145,38 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("the operator gave %v, or left the block", err)
 		}
 	})
+	t.Run("ST-SUP-RP04-LC22-T06 A person whom an administrator removed is known by each account that their sign-in opened", func(t *testing.T) {
+		env := newRolesPG(t)
+		env.admins(t, "t1", "user:a")
+		account := func(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }
+		// b came with one sign-in, and two others opened the account too: b took one off, and moved one to the account c.
+		b, c := "user:"+account("b"), "user:"+account("c")
+		if _, err := env.admit(t, "t1", admission(b)); err != nil {
+			t.Fatal(err)
+		}
+		env.remove(t, "t1", b)
+		for signIn, accounts := range map[string][2]any{"taken off": {account("b"), nil}, "moved": {account("c"), account("b")}, "of another": {account("d"), nil}} {
+			digest := sha256.Sum256([]byte(signIn))
+			if _, err := env.ownerDB.Exec("INSERT INTO public.stego_sign_in_changes (account_id, from_account, sign_in) VALUES ($1, $2, $3)", accounts[0], accounts[1], digest[:]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		by := func(who, signIn string) Admission { a := admission(who); a.Newcomer = newcomer(who, signIn); return a }
+		for name, a := range map[string]Admission{"the sign-in that was taken off": by("user:"+account("new"), "taken off"), "the sign-in that moved": by(c, "moved")} {
+			if _, err := env.admit(t, "t1", a); !errors.Is(err, ErrBlocked) {
+				t.Errorf("%s gave %v, want ErrBlocked", name, err)
+			}
+		}
+		if _, err := env.admit(t, "t1", by("user:"+account("d"), "of another")); err != nil {
+			t.Errorf("a person with another history gave %v", err)
+		}
+		// A later invitation admits them, and ends the block of the account that they had.
+		invited := by(c, "moved")
+		invited.Way, invited.Source = ByInvitation, env.invite(t, "t1", "user:a", "new", "manager")
+		if _, err := env.admit(t, "t1", invited); err != nil || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 0 {
+			t.Errorf("an invitation after the removal gave %v, or left the block", err)
+		}
+	})
 	t.Run("ST-SUP-RP04-LC22-T03 A full tenant, a full person, a retired tenant and an admission with a wrong part change nothing", func(t *testing.T) {
 		env := newRolesPG(t)
 		env.admins(t, "t1", "user:a")
