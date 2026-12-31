@@ -578,7 +578,7 @@ func checkWrites(owner string, declared []Declared) (map[Declared]bool, error) {
 //
 // with plain identifiers only, so it reads one row of the tenant by its key and locks it FOR SHARE, which makes the
 // revocation's UPDATE of the row's token wait until the command's transaction ends (ST-SUP-RP10-LC31). Quotes,
-// dollar quotes, comments, parentheses, WITH, TABLE and VALUES are refused, and FOR KEY SHARE, which does not block
+// dollar quotes, comments, parentheses are refused, and the form leaves no place for WITH, TABLE or VALUES but as the name of a table, such as public.values of an entity Value, and FOR KEY SHARE, which does not block
 // that UPDATE, does not match.
 func checkResource(owner, permission string, r *Resource) error {
 	switch {
@@ -594,8 +594,8 @@ func checkResource(owner, permission string, r *Resource) error {
 		return fmt.Errorf("command: the resource of %s needs its type and ValidID", owner)
 	}
 	if strings.ContainsAny(r.Token, `'"()`) || strings.Contains(r.Token, "$$") || strings.Contains(r.Token, "--") ||
-		strings.Contains(r.Token, "/*") || refusedWord.MatchString(r.Token) {
-		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment, a parenthesis, WITH, TABLE or VALUES", owner)
+		strings.Contains(r.Token, "/*") {
+		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment or a parenthesis", owner)
 	}
 	if !tokenStatement.MatchString(r.Token) {
 		return fmt.Errorf("command: the token statement of the resource of %s is not SELECT <column> FROM <table> WHERE tenant_id = $1 AND <key> = $2 FOR SHARE", owner)
@@ -603,13 +603,9 @@ func checkResource(owner, permission string, r *Resource) error {
 	return nil
 }
 
-// tokenStatement is the one form of the token statement of a resource, and refusedWord the words that it never
-// holds.
-var (
-	tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
-		`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+SHARE\s*;?\s*$`)
-	refusedWord = regexp.MustCompile(`(?i)\b(WITH|TABLE|VALUES)\b`)
-)
+// tokenStatement is the one form of the token statement of a resource.
+var tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
+	`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+SHARE\s*;?\s*$`)
 
 // Request is what Run knows of one command request, from the generated handler.
 type Request struct {

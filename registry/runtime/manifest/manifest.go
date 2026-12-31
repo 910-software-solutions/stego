@@ -130,9 +130,10 @@ type TenantKey struct {
 	Name, Column string
 }
 
-// runtimeTable is the grammar of the names of the tables of the runtime library, which are never the table of a
-// declared entity (ST-SUP-RP15-LC02 rule 1).
-var runtimeTable = regexp.MustCompile(`^(?:messages|idempotency_keys|idempotency_rows|attempt_counts|leases|audit_.*|authz_.*)$`)
+// runtimeTable is the grammar of the names of the tables that the runtime library makes in the schema of the entities,
+// which are never the table of a declared entity (ST-SUP-RP15-LC02 rule 1). The runtime holds its other schemas, such as
+// stego_outbox, whole, and no entity has its table there.
+var runtimeTable = regexp.MustCompile(`^(?:idempotency_keys|idempotency_rows|attempt_counts|leases|audit_event(?:_p[0-9]{6})?|audit_chain_heads|audit_anchor_boundaries|audit_retention_checkpoints|authz_floor|authz_revocations|authz_revocation_tuples|stego_.*)$`)
 
 // Column is one column: its name, its type as format_type gives it, such as character varying(255), and whether
 // the code needs it NOT NULL. A column that the code takes as nullable may be NOT NULL in the database. A column of a
@@ -511,7 +512,7 @@ func (m Manifest) Validate() error {
 				return fmt.Errorf("manifest: table %s: the partition trigger %q is not complete", id, tr.Name)
 			}
 		}
-		if t.Entity && (t.Partitioned || runtimeTable.MatchString(t.Name)) {
+		if t.Entity && (t.Partitioned || strings.HasPrefix(t.Schema, "stego_") || runtimeTable.MatchString(t.Name)) {
 			return fmt.Errorf("manifest: table %s is partitioned or a runtime table, so it is not the table of a declared entity", id)
 		}
 		if t.Partitioned && len(t.OptionalTriggers) > 0 {

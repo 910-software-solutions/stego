@@ -51,6 +51,7 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateCommandWrites(service.Commands, service.Entities)...)
 	faults = append(faults, validateCommandFill(service.Commands, facts)...)
 	faults = append(faults, validateCommandEffects(service, stagingFacts(service.Workers, facts))...)
+	faults = append(faults, validateDestinationCount(service, facts)...)
 	faults = append(faults, validateQueryNames(service.Queries, service.Commands)...)
 	faults = append(faults, validateQueryReads(service.Queries, service.Entities)...)
 	faults = append(faults, validateQueryFill(service.Queries, facts)...)
