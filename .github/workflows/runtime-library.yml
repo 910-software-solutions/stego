@@ -65,15 +65,11 @@ jobs:
       - name: Scan the module for vulnerabilities
         working-directory: registry/runtime
         run: go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./...
-      - name: Fetch the module graph
+      - name: Fetch the modules of the local workspace
         # In workspace mode the go command loads the whole module graph, with the go.mod files of requirements
-        # that no test builds. Fetch them here, so that the next step reads them from the module cache.
-        working-directory: registry/runtime
-        run: go list -m all > /dev/null
-      - name: Resolve the module from the local folder with no network
-        env:
-          GOPROXY: 'off'
-          GOFLAGS: -mod=readonly
+        # that no test builds, and looks for a package in each module of the graph that can hold it. Fetch them here,
+        # through a work file of its own, so that the next step finds them in the module cache. That step uses another
+        # work file, so it takes no checksum from this one.
         run: |
           probe="$RUNNER_TEMP/runtime-probe"
           mkdir -p "$probe"
@@ -83,6 +79,15 @@ jobs:
             (cd registry/runtime && go list ./...) | grep -v '/internal/' | sed 's/.*/\t_ "&"/'
             printf ')\n\nfunc main() {}\n'
           } > "$probe/main.go"
+          mkdir -p "$RUNNER_TEMP/fetch"
+          work="$(scripts/runtime-workspace.sh "$probe" "$RUNNER_TEMP/fetch/runtime.work")"
+          (cd "$probe" && GOWORK="$work" go list -deps . > /dev/null)
+      - name: Resolve the module from the local folder with no network
+        env:
+          GOPROXY: 'off'
+          GOFLAGS: -mod=readonly
+        run: |
+          probe="$RUNNER_TEMP/runtime-probe"
           work="$(scripts/runtime-workspace.sh "$probe" "$RUNNER_TEMP/runtime.work")"
           (cd "$probe" && GOWORK="$work" go build -o /dev/null .)
       - name: Compare the API with the last tag
