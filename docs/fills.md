@@ -367,7 +367,7 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 A `secret` field cannot be `unique`, in a `unique_composite`, in an upsert key,
 `computed`, the subject of a relationship, or the field that a reference is
 held `within`. It cannot have a `default` or an implicit value. A schema change
-cannot rename it, retype it or give it a fill value. `stego validate` refuses
+cannot retype it or give it a fill value. `stego validate` refuses
 each of these: a key on a secret tells which rows hold the same value, and a
 default puts the secret in clear in the declaration.
 
@@ -1188,20 +1188,19 @@ provisioning resource type. A schema with no relation `service` on the type
 No route and no declaration writes the relation `auditor` of a person on the
 tenant resource. To give the rows to a person who is not an admin of the
 Provision, an operator writes the grant in SpiceDB, on the tenant-qualified ID
-of the tenant resource. For the tenant `acme` and a person, whose account ID is
-the `account` that `GET <base path>/stego/my-tenants` gives them:
+of the tenant resource. For the tenant `acme` and the user `dora`:
 
 ```bash
 b64() { printf %s "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
 t=$(b64 acme)
-zed relationship create "tenant:$t/$t" auditor "user:$ACCOUNT"
+zed relationship create "tenant:$t/$t" auditor "user:<account of dora>"
 ```
 
-A grant on `tenant:acme` gives nothing. The ID of a user is their account ID,
-never the `sub` or the email of the token: a grant with another text names
-nobody and gives nothing. A person who has never got anything from the service
-has no account yet. Make them a member of a tenant first (see [Add or remove a
-person](tenant-members.md#add-or-remove-a-person)).
+A grant on `tenant:acme` gives nothing. The ID of a user is their account, which
+`GET <base path>/stego/my-tenants` gives to that person (see
+[Accounts](tenant-members.md#accounts)). A grant with the `sub` or the email of the
+token names nobody. A person who never got anything from the service has no account
+yet: make them a member of a tenant first.
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To

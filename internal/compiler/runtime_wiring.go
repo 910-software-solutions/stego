@@ -101,14 +101,15 @@ type runtimeWiringData struct {
 	Workers            string
 	Tickers, Consumers bool
 	// Jobs are the destinations that the workers consume, and Effects those of the components that a command or a
-	// worker has an effect for, each with its senders. RuntimeSends is the Go expression that tells whether the runtime
-	// itself sends to the destination name of a component: the audit trail and, while an entity feeds them, the change
-	// events.
+	// worker has an effect for, each with its senders. ChangeEvents tells that an entity feeds the change
+	// events: the runtime itself then sends to their destination, as it always sends to that of the audit trail.
 	Jobs, Effects []sentDestination
-	RuntimeSends  string
+	ChangeEvents  bool
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
-	Inbox                                                              string
+	Inbox string
+	// Members are the declared roles of the members and the limits of the invitations, or nil (ST-DECL-EN29).
+	Members                                                            *wiredMembers
 	Service, DeclarationVersion, SubjectType, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -126,6 +127,8 @@ type runtimeWiringData struct {
 	Algorithms           []string
 	// AcceptIDToken is the declared opt-in of the auth provider to an ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
+	// ProviderList is the declared list of sign-in providers that the deployment gives (ST-SUP-RP14-LC24).
+	ProviderList bool
 	// CreatesWithChildren is true when a command or a worker declares creates_with_children: the parts give the
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads
 	// the schema back (ST-SUP-RP10-LC59). A service with no opt-in keeps its generated wiring.
@@ -299,6 +302,13 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		data.EveryoneMayOpen = everyone
 	}
+	if svc.Tenancy.Members != nil {
+		members, err := wireMembers(svc, in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		data.Members = members
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	data.SingleTenant = svc.SingleTenant()
@@ -333,7 +343,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// Run starts the workers of the selected modes and stops them when the process stops (ST-SUP-RP14-LC04).
 		BackgroundTasks: []int{0},
 		// The readiness of the modes, outside the request wrappers (ST-SUP-RP09-LC05).
-		DiscoveryRoutes:       []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`},
+		// The public document that names the sign-in provider: its path holds the path of the public URL of the
+		// deployment, so the runtime answers each path under the name, and 404 at all but one (ST-SUP-RP14-LC16).
+		DiscoveryRoutes: []string{`topMux.Handle("GET /readyz/modes", service.Readiness())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource", service.SignIn())`,
+			`topMux.Handle("GET /.well-known/oauth-protected-resource/", service.SignIn())`},
 		MiddlewareConstructor: new(int),
 		// The tenant check reads the pattern that the main router, mux, matches (ST-SUP-RC27-OC11).
 		MiddlewareWrapExpr: "%s.Middleware(mux, %s)",
@@ -368,7 +382,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
 	// operation-to-permission table, to Routes, which registers their handlers from those entries.
 	provisionRoute, retireRoute := tenancy.ProvisioningRoutes(svc.BasePath)
-	tenantRoutes := []string{provisionRoute, retireRoute}
+	tenantRoutes := []string{provisionRoute, retireRoute, tenancy.RetiringRoute(svc.BasePath)}
 	// The tenant list of the operator: main.go forwards its pattern only when the table holds its entry, which it
 	// holds when the schema declares list_tenants; else the router holds no such route and answers 404
 	// (ST-SUP-RC27-OC16, ST-SUP-RC29-OC15, decision ST-SUP-Q234 (a)).
@@ -385,6 +399,13 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	// The caller's own tenants and the change of the administrators (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
+	// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+	for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
+	}
+	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).
+	readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(svc.BasePath)
+	tenantRoutes = append(tenantRoutes, readAccount, addSignIn, detachSignIn)
 	for _, route := range tenantRoutes {
 		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
 	}
@@ -711,7 +732,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			}
 			data.Issuer, data.Audience, data.Header, data.RoleClaim = auth.Issuer, auth.Audience, auth.Header, auth.RoleClaim
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms
-			data.AcceptIDToken = auth.AcceptIDToken
+			data.AcceptIDToken, data.ProviderList = auth.AcceptIDToken, auth.ProviderList
 			continue
 		}
 		if name != jwtAuthComponent {

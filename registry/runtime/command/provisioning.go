@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
@@ -117,6 +115,9 @@ type TenantSpec struct {
 	// is made with none (ST-SUP-RP06-LC17), and each refused or failed call writes the counted log line, which names the
 	// principal, and no audit row (ST-SUP-RC27-OC10).
 	Members *tenant.Members
+	// Roles are the declared roles of the members beside the admin relation. A Retire deletes the tuples of each on the
+	// service-level resource of the tenant (ST-DECL-EN29).
+	Roles []string
 	// Holders reads who holds the admin relation on the service-level resource of a tenant. The change of the
 	// administrators needs it (ST-SUP-RC27-OC21).
 	Holders AdminReader
@@ -136,9 +137,8 @@ const TenantServiceRelation = "service"
 
 // The members of the body of a Provision that name the first administrators, and their bounds (ST-SUP-RC27-OC13).
 const (
-	AdminsField     = "admins"
-	MaxAdmins       = 10
-	maxAdminPartLen = 1024
+	AdminsField = "admins"
+	MaxAdmins   = 10
 )
 
 // Admin is one administrator that the body of a Provision or of a change of the administrators names: the account of the
@@ -158,8 +158,8 @@ type persons func(ctx context.Context, q tenant.Querier) ([]authz.Subject, error
 
 // adminsOf checks the admins of a body against the spec, and gives the read of their subjects, in order: a Provision and
 // a change of the administrators need 1 to MaxAdmins persons, each once, also when a body names one person by two
-// sign-ins. Each is an account that exists, or a sign-in whose subject and issuer are not empty, are at most 1024 bytes
-// and hold no control character, of an issuer that the service trusts. A Retire takes no admins (ST-SUP-RC27-OC13).
+// sign-ins. Each is an account that exists, or a sign-in with a subject that a verified token can hold (authn.ValidSubject),
+// of an issuer that the service trusts. A Retire takes no admins (ST-SUP-RC27-OC13).
 func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 	if s.Action == tenant.RetireAction {
 		if given {
@@ -182,7 +182,7 @@ func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 		if issuer == "" && len(s.TrustedIssuers) == 1 {
 			issuer = s.TrustedIssuers[0]
 		}
-		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
+		if !authn.ValidSubject(admin.Subject) || !slices.Contains(s.TrustedIssuers, issuer) {
 			return nil, errAdmins
 		}
 		signIns = append(signIns, account.SignIn{Issuer: issuer, Subject: admin.Subject})
@@ -213,20 +213,6 @@ func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 		}
 		return subjects, nil
 	}, nil
-}
-
-// adminPart tells whether a subject or an issuer of an admin is not empty, is at most 1024 bytes, is valid UTF-8 and
-// holds no control character.
-func adminPart(value string) bool {
-	if value == "" || len(value) > maxAdminPartLen || !utf8.ValidString(value) {
-		return false
-	}
-	for _, r := range value {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
 }
 
 // adminTuples gives the tuple of each first administrator on the tenant-qualified service-level resource of t:
@@ -270,7 +256,7 @@ func relateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.Tx,
 // unrelateAdmins stages, for a Retire of t with a declared admin relation, the delete of every tuple of the admin
 // relation on the tenant-qualified service-level resource of t, whatever its subject, through an authorization handle
 // bound to the caller in the transaction tx of the Retire, so a retired tenant keeps no administrator (security
-// review of PR #414, L4).
+// review of PR #414, L4). In a service with roles it does the same for the relation of each role.
 func unrelateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.Tx, req Request, t tenant.Tenant) error {
 	if spec.Action != tenant.RetireAction || spec.AdminRelation == "" {
 		return nil
@@ -279,12 +265,18 @@ func unrelateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.T
 	if err != nil {
 		return err
 	}
-	handle, err := rt.cfg.Authz.Bind(tx, t, req.Principal, []authz.Relation{{ResourceType: spec.ResourceType, Name: spec.AdminRelation}})
+	relations := []authz.Relation{{ResourceType: spec.ResourceType, Name: spec.AdminRelation}}
+	for _, role := range spec.Roles {
+		relations = append(relations, authz.Relation{ResourceType: spec.ResourceType, Name: role})
+	}
+	handle, err := rt.cfg.Authz.Bind(tx, t, req.Principal, relations)
 	if err != nil {
 		return fmt.Errorf("command: the authorization handle of the admin tuples was not bound: %w", err)
 	}
-	if _, err := handle.UnrelateAll(ctx, resource, spec.AdminRelation); err != nil {
-		return fmt.Errorf("command: the delete of the admin relation %s#%s of the retired tenant was not staged: %w", spec.ResourceType, spec.AdminRelation, err)
+	for _, relation := range relations {
+		if _, err := handle.UnrelateAll(ctx, resource, relation.Name); err != nil {
+			return fmt.Errorf("command: the delete of the relation %s of the retired tenant was not staged: %w", relation, err)
+		}
 	}
 	return nil
 }
@@ -641,6 +633,12 @@ func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec Ten
 		rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
+	rt.answerChange(w, r, result, made)
+}
+
+// answerChange sends the answer of a committed change of the tenant list or of the members of a tenant, or the
+// stored one of an earlier call.
+func (rt *Runtime) answerChange(w http.ResponseWriter, r *http.Request, result Result, made tenantRevocation) {
 	if result.Problem != "" {
 		rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		return
@@ -716,12 +714,18 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 		record.SetSeverity(otellog.SeverityInfo)
 	}
 	record.SetBody(attribute.StringValue("a provisioning call wrote no audit row, because its caller has no tenant"))
+	if command == AcceptCommand {
+		record.SetBody(attribute.StringValue("a refused acceptance of an invitation wrote no audit row, because it names no tenant"))
+	}
 	record.AddAttributes(
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
 		attribute.String("stego.error_code", o.Code),
-		attribute.String("stego.principal", principal),
 	)
+	// An act that names no person in its line, such as a refused acceptance of an invitation, gives the zero caller.
+	if caller.NoAccount || !caller.Principal.Subject().IsZero() {
+		record.AddAttributes(attribute.String("stego.principal", principal))
+	}
 	rt.logger.Emit(ctx, record)
 }
 
@@ -1033,7 +1037,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
-	case !hooked && sqlState(err) == "55P03":
+	case startAgain(err), !hooked && sqlState(err) == "55P03":
 		// Another call holds the lock of the tenant, of the person or of the openings: nothing committed, and a retry
 		// gets the answer of the tenant list.
 		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")
@@ -1057,6 +1061,11 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 func unavailableDB(err error) bool {
 	return tenant.Unavailable(err) || errors.Is(err, ErrUnavailable)
 }
+
+// startAgain tells whether the database ended the transaction and asks for the same call again (SQLSTATE 40001), such as an
+// opening of a tenant by a person whose sign-in moved to another account at that moment (stego_member_room). Nothing
+// committed, whatever ran before.
+func startAgain(err error) bool { return sqlState(err) == "40001" }
 
 // decidedTenant gives the outcome of the decision of a tenant permission: the Decision of an allow, ErrDenied, or the
 // error of a provider that did not decide.
@@ -1329,9 +1338,5 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 // decideTenantList decides list_tenants on the service-level resource for the caller at the floor, with no tenant
 // (ST-SUP-RC27-OC16).
 func decideTenantList(ctx context.Context, rt *Runtime, spec TenantListSpec, caller authz.Principal) (bool, error) {
-	resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
-	if err != nil {
-		return false, err
-	}
-	return rt.cfg.Authz.DecideServiceFor(ctx, caller, ListTenantsPermission, resource)
+	return decideService(ctx, rt, spec.ResourceType, ListTenantsPermission, caller)
 }

@@ -166,9 +166,9 @@ type Field struct {
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`
 	// SensitivityOmitted tells that the declaration states no sensitivity of a file field, which then is pii.
 	SensitivityOmitted bool `yaml:"-" json:"-"`
-	// Column is the stored column of the field when it is not Name: generation names a renamed field in the API by
-	// its name before its first rename, and stores it in the column of its declared name (ST-GEN-UC12-R04). The
-	// declaration never sets it.
+	// Column is the stored column of the field when it is not Name: the column of the type after the last retype of the
+	// field (gen.RetypeColumn), or the sealed column after its seal (gen.SealColumn). The API keeps Name
+	// (ST-GEN-UC12-R04). The declaration never sets it.
 	Column string `yaml:"-" json:"Column,omitempty"`
 	// SealedFrom is the clear column of a readable secret whose seal step is open: from its expand step to its
 	// contract step the field is in two columns, the clear one, which a release before writes, and Column, its
@@ -326,8 +326,11 @@ type Entity struct {
 	Name string `yaml:"name"`
 	// ID is the permanent ID of the entity as the author wrote it, or empty when it is the name. Reading puts the ID
 	// in Name, and in Label the written name when it is another (ST-DECL-EN02, ST-DECL-INV125).
-	ID               string              `yaml:"id,omitempty" json:"-"`
-	Label            string              `yaml:"-" json:"-"`
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
+	// OldNames are the earlier names of the entity that the API still serves: the address of its collections and the
+	// kind of its rows (ST-SUP-RC20-OC77).
+	OldNames         []OldName           `yaml:"old_names,omitempty" json:"-"`
 	Fields           []Field             `yaml:"fields"`
 	Versioned        bool                `yaml:"versioned,omitempty"`
 	GenerationFields []string            `yaml:"generation_fields,omitempty"`
@@ -464,8 +467,10 @@ var ValidConcurrencyModes = map[ConcurrencyMode]bool{
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
-	Name        string            `yaml:"-"`
-	Entity      string            `yaml:"entity"`
+	Name   string `yaml:"-"`
+	Entity string `yaml:"entity"`
+	// EntityLabel is the written name of the entity, only when it is not its ID (Entity.Label).
+	EntityLabel string            `yaml:"-" json:"-"`
 	Operations  []Operation       `yaml:"operations"`
 	Scope       map[string]string `yaml:"scope,omitempty"`
 	Implicit    map[string]string `yaml:"implicit,omitempty"`

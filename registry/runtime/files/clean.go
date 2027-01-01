@@ -222,7 +222,7 @@ func clean(ctx context.Context, tx *sql.Tx, tenantID string, leave Leave) (int64
 ), pieces AS (
 	DELETE FROM stego_files.chunks AS c USING old WHERE c.tenant_id = $1 AND c.file_id = old.id
 )
-SELECT pg_catalog.count(*), coalesce(pg_catalog.sum(bytes), 0)::bigint, `+objectsOf("gone")+` FROM gone`, tenantID, StagedFor.Seconds(), CleanBatch, ResumableFor.Seconds(), leave != nil).Scan(&n, &freed, &found)
+SELECT pg_catalog.count(*), coalesce(pg_catalog.sum(bytes), 0)::bigint, `+goneObjects+` FROM gone`, tenantID, StagedFor.Seconds(), CleanBatch, ResumableFor.Seconds(), leave != nil).Scan(&n, &freed, &found)
 	if err != nil {
 		return 0, err
 	}

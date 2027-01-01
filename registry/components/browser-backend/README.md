@@ -68,7 +68,7 @@ comma-separated list of `name=origin`, such as
   lenient API server can read such a path as another path.
 - A `Location` of an answer must be under the prefix of the same API, with no
   `.` or `..` segment, plain or encoded, and no other encoded character.
-- Each API has a bounded client of its own, and its own share of the 16
+- Each API has a bounded client of its own, and its own share of the 32
   requests and of the 4 waiting reads that the backend runs at one time, at
   least one of each. When an API uses all of its share, its next request gets
   503 with `Retry-After: 1`, and the other APIs keep their shares. The same access token goes to
@@ -76,12 +76,12 @@ comma-separated list of `name=origin`, such as
   audience of each API.
 - The limit of 15 entries comes from this pool, not from a header or the
   Content Security Policy. The policy stays `connect-src 'self'`, because
-  each API is under the origin of the console. The 16 requests of the pool
+  each API is under the origin of the console. The 32 requests of the pool
   are for `api_prefix` and all entries of `apis` together, and each API keeps
-  at least one. Thus more APIs give a smaller share to each API: with 1
-  entry each API has 8 requests and 2 waiting reads, with 3 entries 4 and 1,
-  with 7 entries 2 and 1, and with 8 to 15 entries 1 and 1. With a share of
-  1, a second request to the same API at the same time gets 503 with
+  at least two. Thus more APIs give a smaller share to each API: with 1
+  entry each API has 16 requests and 2 waiting reads, with 3 entries 8 and 1,
+  with 7 entries 4 and 1, and with 10 to 15 entries 2 and 1. With a share of
+  2, a third request to the same API at the same time gets 503 with
   `Retry-After: 1`. For more APIs, or for more requests to one API at one
   time, put an API gateway behind one entry.
 - A local application cannot declare `apis`.
@@ -321,6 +321,18 @@ the provider does not accept the code, the backend removes the row. Thus
 made-up codes do not fill the table. These rows do not count against the limit
 of 10,000 sessions.
 
+The session table holds at most 10,000 sessions, and each session ends one
+hour after its login. One person has at most 50 sessions at one time, by the
+subject of the identity token; set `sessions_per_person` to 1 to 500 for
+another number. A sign-in above it ends the oldest session of the person and
+revokes its token at the identity provider. The sign-in does not wait for
+that, and a provider that does not answer in 5 seconds revokes nothing: the
+token then ends at its own time. An account that many people share loses its
+oldest session at the 51st sign-in: give each person an account of their own,
+or set a higher number. One sealed row for each person lists their sessions.
+It does not count against the 10,000 sessions, and a reader of the database
+cannot tell whose it is.
+
 - The login cookie is at most about 4 KB. It holds the return path, so a long
   `return_to` makes it long; with a short one it is less than 1 KB. A proxy
   or an ingress in front of the service must accept response headers of 8 KB.
@@ -331,7 +343,7 @@ of 10,000 sessions.
   first one, as before. The callback of the first one gets 400.
 - A change of the session key keeps the pending logins while the old key stays
   in the key file, as it keeps the sessions.
-- At most 8 callbacks exchange a code at one time in each instance. At most 16
+- At most 8 callbacks exchange a code at one time in each instance. At most 32
   renewals of sessions have places of their own at the identity provider, so
   made-up codes do not sign people out, and renewals do not stop a login. A
   callback that finds no place gets 503 with `Retry-After: 1` and keeps the
@@ -398,10 +410,16 @@ session. The body of a POST to `/auth/logout` is at most 4 KB and must come in
 gives its place back before its bytes go out. An ingress in front of the
 service must still limit the connections of each address.
 
-One person, in all their sessions together, never takes each of the 16 requests
+An instance runs at most 32 requests at one time, and 8 more for its own routes
+under `/auth` and the assets. A request above that gets 503 with
+`Retry-After: 1`. A request holds at most its body of 1 MiB and the answer of
+the API of 4 MiB in memory, so 32 requests hold at most 160 MiB of the 512 MiB
+of the container. Before, an instance ran 16 requests.
+
+One person, in all their sessions together, never takes each of the 32 requests
 that an instance runs at one time, or each request of one API when it has two or
 more. While other persons use the instance (in the last 5 minutes), one person
-takes at most three quarters of them. A person who is alone takes 14 of the 16;
+takes at most three quarters of them. A person who is alone takes 28 of the 32;
 the others stay free for the next person. So a slow line, a slow API or a
 program of one person does not shut out the others. A request above that gets
 503 with `Retry-After: 1`, for a write before the backend reads its body. The backend
@@ -421,10 +439,59 @@ The console confirmation page permits form navigation to this provider origin.
 Other pages retain the same-origin form policy. A return to the console confirms
 only local sign-out; it does not assert that the provider completed sign-out.
 
+A confirmed sign-out ends also when the browser goes away, such as a tab that
+closes: the backend still removes the session and revokes its token at the
+provider, in the time limit of the request.
+
 An invalid or rejected API session returns HTTP 401 with `error: reauth_required`,
 `login_url: /auth/login`, and `statusCode: 401`. The browser can restart login
 and set a permitted `return_to` route. Storage failure remains HTTP 503. API
 permission denial remains HTTP 403 and does not remove a valid session.
+
+An API can refuse a request because the person signed in too long ago. It then
+answers 401 with the challenge
+`Bearer error="insufficient_user_authentication", max_age="900"` (RFC 9470), as
+the runtime library does. The session stays, because the token is good. The
+browser gets HTTP 401 with `error: sign_in_not_recent`,
+`login_url: /auth/login?max_age=900` and `statusCode: 401`. To go on:
+
+1. Tell the person that they must sign in again, and let them start it. Open
+   `login_url` in the page. Do not build the address of the login yourself: a
+   login with no `max_age` can sign the person in silently with the old time,
+   and the API then refuses again.
+2. To come back to a route, add `return_to` to the query of `login_url`, such
+   as with `URLSearchParams`. The address has a query already, so a text
+   `?return_to=` at its end is wrong.
+3. Send the request again after the return. The page was left, so keep what the
+   person typed. If the API refuses again, show it and do not open `login_url`
+   again by itself.
+
+When another person signs in at that link, the browser comes to `/` and not to
+`return_to`, with the session of that person. So set a `return_to` other than
+`/`, send the kept request only on that route, and drop it on each other one.
+Else the request that the first person prepared goes out in the name of the
+second. When the session of the first person has already ended as the link opens,
+the backend cannot tell that another person signed in, and that person comes to
+`return_to` too. So compare `user.sub` of `GET /auth/session` with the person who
+prepared the request before you send it.
+
+That login sends `prompt=login` and `max_age` to the identity provider. When the
+provider signs the person in silently all the same, its `auth_time` is older
+than the start of the login: the callback answers 502 with
+`error: sign_in_not_recent`, revokes the new tokens and keeps the session of
+before, so there is no loop. The callback takes an identity token with no
+`auth_time`, and the API decides. The session of before can still end at its next
+renewal: when the provider gave the new tokens in the same session of its own, as
+Keycloak does, to revoke them can end the older ones too. The person then signs in
+again.
+
+Two browser backends can share one session of the provider, such as two consoles
+in one browser. An active sign-in in one gives that session a new `auth_time`. The
+other backend ends its session at the next renewal, because a renewed identity
+token with another `auth_time` is refused. The person signs in there again.
+
+See "Let the provider tell when a person signed in" in `docs/operations.md` for
+what each provider needs.
 
 For a production browser build, run this command from the service project:
 

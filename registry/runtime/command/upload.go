@@ -251,9 +251,9 @@ func (u *upload[T]) transfer(w http.ResponseWriter, r *http.Request, req Request
 	tenant, principal := req.Tenant.ID(), req.Principal.Subject().String()
 	var release func()
 	if bytes > largeBytes {
-		release = u.rt.transfers.TakeLarge(r.Context(), tenant, principal)
+		release = u.rt.transfers.TakeLarge(ctx, tenant, principal)
 	} else {
-		release = u.rt.transfers.Take(r.Context(), tenant, principal, min(r.ContentLength, files.SmallBytes))
+		release = u.rt.transfers.Take(ctx, tenant, principal, min(r.ContentLength, files.SmallBytes))
 	}
 	if release == nil {
 		refuseUnread(w)

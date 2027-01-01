@@ -52,7 +52,7 @@ const (
 type Transfers struct {
 	// one tells that the service has one tenant.
 	one bool
-	// all are the places, and each is the most places of one principal.
+	// all are the places, and each is the most of them of one principal.
 	all, each int
 	// pool holds the places, shared among the tenants, or among the principals in a service with one tenant.
 	pool *limit.Share

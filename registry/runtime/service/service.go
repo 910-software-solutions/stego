@@ -164,6 +164,10 @@ type Parts struct {
 	// does not name a tenant to which the verified person belongs, by the list of members in Workers.TenantSchema
 	// (ST-SUP-RC27-OC09, ST-SUP-RC27-OC11).
 	Provisioning *Provisioning
+	// Members is given for a service that declares tenancy.members (ST-DECL-EN29): its members then invite, give and take
+	// roles and remove each other, on the routes of MemberRoute. With none, no route of theirs exists and the database gets
+	// no table of roles.
+	Members *MemberRoles
 	// SchemaText is the authorization schema text of the release, the text that its migration job writes
 	// (Migration.Schema). New computes its canonical digest once, and the command runtimes decide a reference to a row
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
@@ -215,7 +219,10 @@ func (p Parts) check() error {
 		return fmt.Errorf("service: the parts name the schema steps %s but no release, the last migration of the release (Parts.Release), "+
 			"so the start check of the migration ledger %s cannot run; generate the service again with its PostgreSQL adapter", strings.Join(p.SchemaSteps, ", "), LedgerTable)
 	}
-	return p.Provisioning.check()
+	if err := p.Provisioning.check(); err != nil || p.Members == nil {
+		return err
+	}
+	return p.Members.check(p.Provisioning)
 }
 
 // declaresTenant tells whether the authorization schema of the parts declares the definition tenant.
@@ -246,12 +253,15 @@ type Service struct {
 	pool, auditDB   *sql.DB
 	// chargeDB is the small pool of the charges of checks of counted values (ST-SUP-RP10-LC54).
 	chargeDB *sql.DB
-	keys     *authn.KeySet
+	keys     *keySets
 	verifier *authn.Verifier
 	accounts *account.Accounts
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
-	issuer      string
+	// signIn is the public document that names the sign-in providers (ST-SUP-RP14-LC16).
+	signIn signInDocument
+	// issuers are the issuers of the sign-in providers that the service trusts.
+	issuers     []string
 	spice       *grpc.ClientConn
 	telemetry   *otel.Runtime
 	probes      *probe.Runtime
@@ -275,13 +285,20 @@ type Service struct {
 	blocked string
 }
 
-// verifierSettings are the settings of the verifier of the service: the issuer, the audience, the algorithms, the
+// verifierSettings are the settings of the verifier of the service: the list of the providers, or the issuer, the audience, the algorithms, the
 // subject claim, the header, the role claim and the opt-in to an ID token of the settings, the
-// problem type and code of the parts, and the key set (ST-SUP-RP14-LC02, ST-SUP-Q218).
-func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
+// problem type and code of the parts, and the key set of each provider (ST-SUP-RP14-LC02, ST-SUP-RP14-LC24, ST-SUP-Q218).
+func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings {
+	if len(s.Providers) > 0 {
+		trusted := authn.Settings{Header: s.Header, ProblemType: p.ProblemType, ProblemCode: p.ProblemCode}
+		for i, provider := range s.Providers {
+			trusted.Providers = append(trusted.Providers, provider.trust(keys[i]))
+		}
+		return trusted
+	}
 	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
 		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
-		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys}
+		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys[0]}
 }
 
 // New wires the runtimes of one service from its settings and its declared parts (ST-SUP-RP14-LC02): it opens the
@@ -313,7 +330,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := limits.nameCallers(p.SubjectType, s.issuers()); err != nil {
+		return nil, err
+	}
 	svc := &Service{parts: p}
+	if svc.signIn, err = newSignInDocument(s.PublicURL, s.issuers(), s.Header); err != nil {
+		return nil, err
+	}
 	identifyLog(p.Service, "")
 	stages := newStartStages()
 	var running []abandoner
@@ -333,10 +356,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	// The key set loads at the same time as the steps of the database, as a key URL or a discovery document is a
 	// fetch over the network that does not depend on them; New takes it at its place below.
-	keys := keySource(s)
-	keys.Timed = stages.timed(ctx)
-	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*authn.KeySet, error) { return authn.NewKeySet(ctx, keys) },
-		func(keys *authn.KeySet) { keys.Stop() })
+	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*keySets, error) { return loadKeys(ctx, s, stages.timed(ctx)) }, (*keySets).stop)
 	running = append(running, keysLoad)
 	stage := stages.begin(StageMainPool)
 	if svc.pool, err = pgconn.Open(ctx, pools); err != nil {
@@ -359,7 +379,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
 		return nil, err
 	}
-	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members != nil); err != nil {
 		return nil, err
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
@@ -447,14 +467,14 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	limits.log(ctx, declaredLimits)
-	svc.door, svc.single = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType), p.SingleTenant
-	svc.issuer = s.Issuer
+	svc.issuers, svc.single = s.issuers(), p.SingleTenant
 	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
 	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
-	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, []string{s.Issuer}); err != nil {
+	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {
 		return nil, err
 	}
-	trust := verifierSettings(s, p, svc.keys)
+	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType, svc.accounts)
+	trust := verifierSettings(s, p, svc.keys.of)
 	trust.Accounts = svc.accounts
 	if svc.verifier, err = authn.New(trust); err != nil {
 		return nil, err
@@ -554,7 +574,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if svc.tenants, err = newProvisioning(svc, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
+	if svc.tenants, err = newProvisioning(svc, s, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
 		return nil, err
 	}
 	activityMonths := 0
@@ -577,11 +597,22 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
+	// The routes of the members of a tenant, whose cursor is sealed as the query cursors are too (ST-SUP-RC27-OC25).
+	if p.Members != nil {
+		if svc.tenants.people, err = p.Members.serve(svc); err != nil {
+			return nil, err
+		}
+	}
 	// The parked-message list and resolve of an operator, which the generated code serves in the api mode only
 	// (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
 	svc.version = s.ServiceVersion
 	if svc.parked, err = newParked(svc); err != nil {
 		return nil, err
+	}
+	if p.Provisioning.RetiringRoute != "" {
+		if svc.tenants.retiring, err = newRetiring(svc, p.Provisioning, p.Workers.TenantSchema); err != nil {
+			return nil, err
+		}
 	}
 	stages.total(ctx)
 	return svc, nil
@@ -1325,8 +1356,8 @@ func (svc *Service) Middleware(next http.Handler) http.Handler {
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
 // lets a request that names no tenant through only when router matches it to the pattern of a route of the provisioning,
 // so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no router, no request
-// is exempt. A request over a rate limit is answered 429: the caller counts after the verification and before the tenant
-// check, and the tenant after the tenant check (ST-SUP-RP14-LC19). Only router tells the limit of a route, so with no
+// is exempt. A request over a rate limit is answered 429: the sign-in counts after the verification and before the read
+// of its account, the account before the tenant check, and the tenant after it (ST-SUP-RP14-LC19, ST-SUP-RP14-LC25). Only router tells the limit of a route, so with no
 // router each request takes from the service budget.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
 	if svc.door != nil {
@@ -1334,7 +1365,7 @@ func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) h
 	}
 	next = svc.tenants.gated(router, next)
 	if svc.door != nil {
-		next = svc.door.callerLimited(router, svc.tenants.exempted, next)
+		return svc.verifier.GatedMiddleware(svc.door.callerGate(router, svc.tenants.exempted), svc.door.personLimited(next))
 	}
 	return svc.verifier.Middleware(next)
 }
@@ -1372,9 +1403,7 @@ func (svc *Service) Close() error {
 	if svc.verifier != nil {
 		svc.verifier.Stop()
 	}
-	if svc.keys != nil {
-		svc.keys.Stop()
-	}
+	svc.keys.stop()
 	if svc.spice != nil {
 		errs = append(errs, svc.spice.Close())
 	}

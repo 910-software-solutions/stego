@@ -290,6 +290,8 @@ func TestWaitingRequestsOfAnAPI(t *testing.T) {
 		first := person(t, f)
 		second := person(t, f)
 		other := person(t, f)
+		// The share of an API with more APIs beside it, whose limit is under MaxReadsPerWait.
+		poolAPIs(8*(1+len(f.backend.apis)), &f.backend.main, f.backend.apis)
 		permits, waits := cap(f.backend.main.permits), cap(f.backend.main.waits)
 		limit := max(1, permits/2)
 		// The reads of one session for one revocation share one slot, so they keep a waiting place for each other

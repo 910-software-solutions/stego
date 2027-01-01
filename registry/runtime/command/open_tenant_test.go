@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -18,6 +19,27 @@ import (
 )
 
 const openPermission = "open_tenant"
+
+func TestOpenByMovedAccount(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC19-T16 An opening by a person whose sign-in moved at that moment is 503, and makes no tenant", func(t *testing.T) {
+		f := newMemberFixture(t, 1, 100)
+		// The account of the token is read before the sign-in moves away from it.
+		id := accounttest.ID(memberIssuer, "ann")
+		f.exec(`INSERT INTO public.stego_accounts (account_id) VALUES ('` + id + `') ON CONFLICT DO NOTHING`)
+		f.exec(`INSERT INTO public.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, from_account)
+			VALUES ('moved', '` + id + `', gen_random_uuid(), 'x', sha256(''), '` + id + `')`)
+		f.exec(`CREATE OR REPLACE FUNCTION public.stego_ensure_account(p_issuer text, p_subject text) RETURNS uuid LANGUAGE sql AS $$ SELECT '` + id + `'::uuid $$`)
+		f.exec(`CREATE OR REPLACE FUNCTION public.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid) LANGUAGE sql AS $$
+			SELECT '` + id + `'::uuid, '` + id + `'::uuid $$`)
+		w := f.open(t, "ann", "k-1")
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Errorf("the opening gave %d %s", w.Code, w.Body)
+		}
+		if n := f.count(`SELECT (SELECT count(*) FROM public.stego_members) + (SELECT count(*) FROM public.stego_tenants)`); n != 0 {
+			t.Errorf("%d rows are left", n)
+		}
+	})
+}
 
 // open makes an opening as the person sub, whose token also holds claims that name a tenant, and gives the whole answer.
 func (f *memberFixture) open(t *testing.T, sub, key string) *httptest.ResponseRecorder {
@@ -34,8 +56,8 @@ func (f *memberFixture) open(t *testing.T, sub, key string) *httptest.ResponseRe
 	return w
 }
 
-// answer gives the status, the code and the tenant ID of an answer.
-func answer(t *testing.T, w *httptest.ResponseRecorder) (int, string, string) {
+// openAnswer gives the status, the code and the tenant ID of an answer.
+func openAnswer(t *testing.T, w *httptest.ResponseRecorder) (int, string, string) {
 	t.Helper()
 	var body struct {
 		Code     string `json:"code"`
@@ -88,7 +110,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		before := f.left()
 		f.exec(`UPDATE public.stego_tenants SET provisioned_at = now() - interval '45 minutes' WHERE tenant_id = '` + first + `'`)
 		w := f.open(t, "mallory", "k-1")
-		status, code, _ := answer(t, w)
+		status, code, _ := openAnswer(t, w)
 		after, _ := strconv.Atoi(w.Header().Get("Retry-After"))
 		if status != http.StatusServiceUnavailable || code != ErrorCodeOpenBusy || after < 14*60 || after > 15*60 {
 			t.Fatalf("the third opening of the hour answered %d %s with Retry-After %d, want 503 %s and about 900", status, code, after, ErrorCodeOpenBusy)
@@ -160,7 +182,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 			if w.Code != want {
 				t.Errorf("with %s locked, the opening answered %d %s, want %d", table, w.Code, w.Body, want)
 			}
-			if _, code, _ := answer(t, w); want == http.StatusServiceUnavailable && (code != ErrorCodeUnavailable || w.Header().Get("Retry-After") == "") {
+			if _, code, _ := openAnswer(t, w); want == http.StatusServiceUnavailable && (code != ErrorCodeUnavailable || w.Header().Get("Retry-After") == "") {
 				t.Errorf("with %s locked, the opening answered the code %q with Retry-After %q, want %s and a time", table, code, w.Header().Get("Retry-After"), ErrorCodeUnavailable)
 			}
 			if f.left() != [6]int{} {

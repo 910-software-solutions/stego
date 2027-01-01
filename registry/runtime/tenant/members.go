@@ -54,7 +54,7 @@ const maxMembershipsPlaceholder = "{{max_memberships}}"
 // The locks come in one order: the lock of a tenant in the tenant list, then the lock of each person in byte order, then
 // the lock of the openings of the service. An opening takes no lock of its tenant, which no other transaction can name
 // yet. stego_member_room holds the limit of MaxMemberships in one place, under the lock of the person, so two writers at
-// one time cannot pass it; only the other functions call it and stego_add_member.
+// one time cannot pass it, and gives no place to an account whose last sign-in moved away; only the other functions call it and stego_add_member.
 var membersText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_members (
 	person text NOT NULL CHECK (octet_length(person) BETWEEN 1 AND 255),
 	tenant_id text NOT NULL REFERENCES {{schema}}.stego_tenants (tenant_id),
@@ -80,8 +80,16 @@ $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_member_room(p_person text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	v_account uuid := pg_catalog.substring(p_person, ':([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid;
 BEGIN
 	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.member:' || p_person, 0));
+	-- stego_attach_sign_in moves a sign-in under this lock. A person whose sign-in moved after the call read their account
+	-- would get a place that nobody can open, so the call starts again and reads the account of the sign-in anew.
+	IF EXISTS (SELECT 1 FROM {{schema}}.stego_sign_in_changes AS c WHERE c.change = 'moved' AND c.from_account = v_account)
+		AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = v_account) THEN
+		RAISE EXCEPTION 'stego_member_room: the sign-in of the person opens another account now' USING ERRCODE = '40001';
+	END IF;
 	RETURN (SELECT count(*) FROM {{schema}}.stego_members AS m JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = m.tenant_id
 		WHERE m.person = p_person AND t.retired_at IS NULL) < {{max_memberships}};
 END
@@ -230,6 +238,11 @@ func MembersMigration(schema, runtimeRole string) (string, error) {
 // MembersReady reports whether schema holds the list of members that this release reads: each function of it, which the
 // role of db may call. A service does not start before it does.
 func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) {
+	return functionsReady(ctx, db, schema, memberFunctions)
+}
+
+// functionsReady reports whether schema holds each of functions, which the role of db may call.
+func functionsReady(ctx context.Context, db *sql.DB, schema string, functions []string) (bool, error) {
 	if db == nil {
 		return false, errors.New("tenant: no database")
 	}
@@ -237,7 +250,7 @@ func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	for _, function := range memberFunctions {
+	for _, function := range functions {
 		var ready bool
 		if err := db.QueryRowContext(ctx, "SELECT coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure($1), 'EXECUTE'), false)",
 			quotedSchema+"."+function).Scan(&ready); err != nil {

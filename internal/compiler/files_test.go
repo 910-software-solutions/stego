@@ -217,7 +217,7 @@ func TestFileParts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			source, err := renderRuntimeWiring(runtimeWiringData{Service: "s", ProblemCode: "s", RuntimeSends: "false", Ring: true, Files: parts})
+			source, err := renderRuntimeWiring(runtimeWiringData{Service: "s", ProblemCode: "s", Ring: true, Files: parts})
 			if err != nil {
 				t.Fatal(err)
 			}

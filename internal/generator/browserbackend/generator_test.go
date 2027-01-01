@@ -163,6 +163,9 @@ func TestInvalidConfig(t *testing.T) {
 		"telemetry service":  func(c *gen.Context) { c.ComponentConfig["telemetry_service_name"] = "invalid service" },
 		"reserved telemetry": func(c *gen.Context) { c.ComponentConfig["routes"] = []any{"/", "/telemetry/v1/traces"} },
 		"logout scope":       func(c *gen.Context) { c.ComponentConfig["logout_scope"] = "all" },
+		"no sessions":        func(c *gen.Context) { c.ComponentConfig["sessions_per_person"] = 0 },
+		"many sessions":      func(c *gen.Context) { c.ComponentConfig["sessions_per_person"] = 501 },
+		"sessions as text":   func(c *gen.Context) { c.ComponentConfig["sessions_per_person"] = "50" },
 		"unknown":            func(c *gen.Context) { c.ComponentConfig["tokens_in_cookie"] = true },
 		"no database":        func(c *gen.Context) { delete(c.PeerNamespaces, "postgres-adapter") },
 		"no telemetry":       func(c *gen.Context) { delete(c.PeerNamespaces, "otel-tracing") },
@@ -348,6 +351,11 @@ func testLocalApplicationRuntime(t *testing.T, captured, declared bool, pattern 
 			}
 			if r.URL.Query().Get("denied") == "1" {
 				w.WriteHeader(403)
+				return
+			}
+			if r.URL.Query().Get("denied") == "old" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age="900"`)
+				w.WriteHeader(401)
 				return
 			}
 			conn, err := websocket.Accept(w, r, nil)

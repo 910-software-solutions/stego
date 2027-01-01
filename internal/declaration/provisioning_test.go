@@ -25,7 +25,7 @@ func TestTenantProvisioning(t *testing.T) {
 		expectAccepted(t, checkTD03(t, unstated, withDefaultProvisioning(t, schema)))
 		decl := readTD03(t, unstated)
 		p := decl.Tenancy.Provisioning
-		if p == nil || p.ResourceType != "service" || p.Provision != "provision" || p.Retire != "retire" || p.Admin != "admin" || p.Opener != "opener" || p.Operator != "" ||
+		if p == nil || p.ResourceType != "service" || p.Provision != "provision" || p.Retire != "retire" || p.Admin != "admin" || p.Opener != "opener" || p.Operator != "operator" ||
 			p.SelfService == nil || p.SelfService.Permission != "open_tenant" {
 			t.Fatalf("want the default tenant provisioning, got %+v", p)
 		}
@@ -33,16 +33,16 @@ func TestTenantProvisioning(t *testing.T) {
 		for _, setting := range ResolvedSettings(decl) {
 			got[setting.Path] = setting
 		}
-		for path, value := range map[string]string{"resource_type": "service", "provision": "provision", "retire": "retire", "admin": "admin", "opener": "opener", "self_service.permission": "open_tenant"} {
+		for path, value := range map[string]string{"resource_type": "service", "provision": "provision", "retire": "retire", "admin": "admin", "operator": "operator", "opener": "opener", "self_service.permission": "open_tenant"} {
 			if setting := got["tenancy.provisioning."+path]; setting.Value != value || !setting.Default {
 				t.Errorf("want tenancy.provisioning.%s %s marked as a default, got %+v", path, value, setting)
 			}
 		}
 	})
 	t.Run(inv78+": a schema that lacks every name of the default provisioning gets one fault that names each of them", func(t *testing.T) {
-		bare := change(t, schema, "\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n", "")
+		bare := change(t, change(t, schema, "\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n", ""), "\trelation operator: user\n", "")
 		expectOneFault(t, checkTD03(t, change(t, service, line, ""), bare), "tenant-provisioning",
-			"the relation admin", "the relation opener", "the permission provision", "the permission retire", "the permission open_tenant", "authz/schema.zed")
+			"the relation admin", "the relation operator", "the relation opener", "the permission provision", "the permission retire", "the permission open_tenant", "authz/schema.zed")
 	})
 	for _, c := range []struct {
 		name, provisioning, path string

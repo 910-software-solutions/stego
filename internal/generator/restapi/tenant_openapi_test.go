@@ -38,7 +38,7 @@ func TestTenantDocument(t *testing.T) {
 		doc, operations := document(t, pooled(nil)), 0
 		for path, item := range doc.Paths.Map() {
 			for method, op := range item.Operations() {
-				if path == "/api/todo/v1/stego/my-tenants" {
+				if strings.HasPrefix(path, "/api/todo/v1/stego/my-") {
 					continue
 				}
 				operations++
@@ -80,6 +80,36 @@ func TestTenantDocument(t *testing.T) {
 		for _, code := range []string{"201", "400", "404", "409", "503"} {
 			if item.Post.Responses.Value(code) == nil {
 				t.Errorf("the opening has no answer %s", code)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC20-OC35-T10 The document gives the caller's own account and the changes of its sign-ins, with no Stego-Tenant and the token as a secret", func(t *testing.T) {
+		doc := document(t, pooled(nil))
+		for route, want := range map[string]struct{ id, codes string }{
+			"GET /my-account":                             {"getMyAccount", "200 401 429 500 503"},
+			"POST /my-account/sign-ins":                   {"addMySignIn", "200 201 400 401 409 429 500 503"},
+			"POST /my-account/sign-ins/{signInId}/detach": {"detachMySignIn", "200 401 404 409 429 500 503"},
+		} {
+			method, path, _ := strings.Cut(route, " ")
+			item := doc.Paths.Value("/api/todo/v1/stego" + path)
+			if item == nil || item.GetOperation(method) == nil {
+				t.Fatalf("the document has no %s", route)
+			}
+			op := item.GetOperation(method)
+			var codes []string
+			for code := range op.Responses.Map() {
+				codes = append(codes, code)
+			}
+			if slices.Sort(codes); op.OperationID != want.id || strings.Join(codes, " ") != want.codes {
+				t.Errorf("%s is %s with the answers %v, want %s with %s", route, op.OperationID, codes, want.id, want.codes)
+			}
+			for _, p := range op.Parameters {
+				if p.Value.Name == "Stego-Tenant" {
+					t.Errorf("%s takes the header Stego-Tenant", route)
+				}
+			}
+			if op.RequestBody != nil && !op.RequestBody.Value.Content.Get("application/json").Schema.Value.Properties["token"].Value.WriteOnly {
+				t.Errorf("%s does not mark the token as a secret", route)
 			}
 		}
 	})

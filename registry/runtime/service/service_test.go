@@ -150,12 +150,28 @@ func relate(t *testing.T, endpoint, key, resourceType, resourceKey, relation, su
 		t.Fatal(err)
 	}
 	subjectType, subjectID, _ := strings.Cut(subject, ":")
-	if _, err := v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
-		Updates: []*v1.RelationshipUpdate{{Operation: v1.RelationshipUpdate_OPERATION_TOUCH, Relationship: &v1.Relationship{
-			Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}}); err != nil {
+	write := func(client v1.PermissionsServiceClient, operation v1.RelationshipUpdate_Operation) error {
+		_, err := client.WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
+			Updates: []*v1.RelationshipUpdate{{Operation: operation, Relationship: &v1.Relationship{
+				Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}})
+		return err
+	}
+	if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_TOUCH); err != nil {
 		t.Fatal(err)
 	}
+	// The tests of the package share one SpiceDB, so the tuple goes with its test.
+	t.Cleanup(func() {
+		conn, err := DialSpiceDB(SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_DELETE); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestNew(t *testing.T) {
@@ -779,7 +795,7 @@ func TestStartRelease(t *testing.T) {
 
 		// Parts with schema steps and no release fail closed before the database opens (#373 security review L3).
 		stepped := parts(nil, nil)
-		stepped.SchemaSteps = []string{"orders-status-rename"}
+		stepped.SchemaSteps = []string{"orders-status-retype"}
 		if _, err := New(ctx, settings, stepped); err == nil || !strings.Contains(err.Error(), "no release") || !strings.Contains(err.Error(), LedgerTable) {
 			t.Errorf("New with schema steps and no release gave %v, want a refusal that names the release and the ledger", err)
 		}
@@ -891,12 +907,12 @@ CREATE TABLE IF NOT EXISTS stego_schema.migrations (version text PRIMARY KEY, di
 		})
 		t.Run("ST-SUP-RC01-OC28-T02 The service start accepts ledger rows of a later release only within their compatible_with sets", func(t *testing.T) {
 			// The ledger of the job above holds 001_initial and 002_release, the migrations of this release, with the
-			// digest d. A later release adds the rename of Board.title: its step at expand, then its step at contract,
+			// digest d. A later release adds the retype of Board.code: its step at expand, then its step at contract,
 			// whose compatible_with set names the expand step. The rows of the later release hold a digest that no
 			// refusal may show.
 			const (
-				expand   = "step_0001_board-title-rename_expand"
-				contract = "step_0002_board-title-rename_contract"
+				expand   = "step_0001_board-code-retype_expand"
+				contract = "step_0002_board-code-retype_contract"
 				digest   = "dg-ahead-7f3c"
 			)
 			declared.Migrations = map[string]string{"001_initial": "d", "002_release": "d"}
@@ -957,11 +973,11 @@ CREATE TABLE IF NOT EXISTS stego_schema.migrations (version text PRIMARY KEY, di
 			refusedLater("a row ahead in a ledger with no column compatible_with", expand, "no compatible_with set")
 
 			// The migration job of the later release adds the column, and records the expand step with an empty set:
-			// this release, the release before the rename, runs on the schema at expand.
+			// this release, the release before the retype, runs on the schema at expand.
 			admin("ALTER TABLE stego_schema.migrations ADD COLUMN compatible_with pg_catalog.text[]")
 			admin("UPDATE stego_schema.migrations SET compatible_with = '{}' WHERE version = $1", expand)
 			if logs, err := start(); err != nil {
-				t.Fatalf("New of the release before the rename on the schema at expand gave %v:\n%s", err, logs)
+				t.Fatalf("New of the release before the retype on the schema at expand gave %v:\n%s", err, logs)
 			}
 			// A row ahead with no set fails the start.
 			admin("UPDATE stego_schema.migrations SET compatible_with = NULL WHERE version = $1", expand)
@@ -973,7 +989,7 @@ CREATE TABLE IF NOT EXISTS stego_schema.migrations (version text PRIMARY KEY, di
 			admin("INSERT INTO stego_schema.migrations (version, digest, compatible_with) VALUES ($1, $2, $3)", contract, digest, "{"+expand+"}")
 			refusedLater("the rollback after the contract step", contract, expand)
 
-			// The release of the rename at expand holds the expand step, so it runs after the contract step.
+			// The release of the retype at expand holds the expand step, so it runs after the contract step.
 			declared.Release = expand
 			declared.Migrations = map[string]string{"001_initial": "d", "002_release": "d", expand: digest}
 			if logs, err := start(); err != nil {

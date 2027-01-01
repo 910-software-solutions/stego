@@ -82,6 +82,11 @@ func runCompat(args []string, stdout io.Writer) error {
 	if err := relateFaults(&check, base, head); err != nil {
 		return err
 	}
+	if check.Released && base.Declaration != nil {
+		if err := warnLostRoles(base, head, os.Stderr); err != nil {
+			return err
+		}
+	}
 	// compat runs the declaration checks of stego validate on the head too, so a head that plan and apply refuse,
 	// such as a retype whose conversion is not total, is never "No fault" (walkthrough 26, P3-CMP).
 	validated, err := declarationFaults(&check, os.Stderr)
@@ -125,6 +130,19 @@ func runCompat(args []string, stdout io.Writer) error {
 	}
 	if check.HasFaults() {
 		return exitStatus{1, fmt.Sprintf("the head declaration has %d fault(s) against the base ref %s", len(check.Faults), check.BaseRef)}
+	}
+	return nil
+}
+
+// warnLostRoles writes a warning for each role of the members of a tenant that the head takes out of the declaration
+// (compiler.LostMemberRoles). It changes no fault and no exit status, because the app can have emptied the role.
+func warnLostRoles(base compiler.BaseSource, head *types.ServiceDeclaration, stderr io.Writer) error {
+	lost, err := compiler.LostMemberRoles(base, head)
+	if err != nil {
+		return err
+	}
+	for _, role := range lost {
+		fmt.Fprintf(stderr, "warning: the head takes the role %s out of the roles of the members of a tenant. Each person who has it keeps it, with each permission that the authorization schema gives it, and after this release only an administrator of the tenant can take it from them. Take it from each person before this release, or give the new role its own name and move the people to it first\n", role)
 	}
 	return nil
 }
@@ -242,7 +260,7 @@ func formatBaseCheck(check compiler.BaseCheck) string {
 	return out.String()
 }
 
-// formatRenamed gives one line for each entity and field whose name is not its ID (ST-GEN-INV44): when two new names
+// formatRenamed gives one line for each thing whose name is not its ID (ST-GEN-INV44): when two new names
 // have each other's ID, no check can see it, and only the author who reads these lines can.
 func formatRenamed(check compiler.BaseCheck) string {
 	var out strings.Builder
@@ -1116,7 +1134,7 @@ func firstRelease(stdout io.Writer) error {
 
 // printNewSchemaSteps lists each schema step of the declaration that the base does not hold, with its change, its
 // kind, its phase, and the migration, the trigger and the backfill that it adds (ST-GEN-UC12-R01). The migration is
-// the file of the plan that holds the step's SQL. An add adds no trigger and no backfill; a rename at expand adds the
+// the file of the plan that holds the step's SQL. An add adds no trigger and no backfill; a retype at expand adds the
 // sync trigger and the backfill, which the migration job runs under its lease before the rollout (decision on finding
 // F5 of the schema-change research, owner, 2026-11-13).
 func printNewSchemaSteps(stdout io.Writer, gate baseGate, plan *compiler.Plan) {

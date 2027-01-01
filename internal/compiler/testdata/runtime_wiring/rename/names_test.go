@@ -221,4 +221,46 @@ func TestNames(t *testing.T) {
 			t.Errorf("there are %d orders after the refusals, and %d before", got, orders)
 		}
 	})
+	t.Run("ST-SUP-RC20-OC77-T01 The present and the old address of an entity with a new name serve the same rows, each with its own kind and links", func(t *testing.T) {
+		for _, at := range []struct{ path, kind string }{{"/purchases", "Purchase"}, {"/orders", "Order"}} {
+			status, row, text := send(http.MethodGet, at.path+"/"+id, "")
+			if status != http.StatusOK || row["kind"] != at.kind || row["href"] != "/api/shop/v1"+at.path+"/"+id || row["id"] != id {
+				t.Errorf("the read at %s: %d %s", at.path, status, text)
+			}
+			status, page, text := send(http.MethodGet, at.path, "")
+			items, _ := page["items"].([]any)
+			if status != http.StatusOK || page["kind"] != at.kind+"List" || len(items) == 0 || items[0].(map[string]any)["kind"] != at.kind {
+				t.Errorf("the list at %s: %d %s", at.path, status, text)
+			}
+			for _, kind := range []string{"Purchase", "Order"} {
+				if status, row, text := send(http.MethodPatch, at.path+"/"+id, `{"kind":"`+kind+`","area":"`+at.kind+kind+`"}`); status != http.StatusOK || row["area"] != at.kind+kind || row["kind"] != at.kind {
+					t.Errorf("a patch at %s with the kind %s: %d %s", at.path, kind, status, text)
+				}
+			}
+			if status, body, text := send(http.MethodPatch, at.path+"/"+id, `{"kind":"Note"}`); status != http.StatusBadRequest || body["instance"] != "/api/shop/v1"+at.path+"/"+id {
+				t.Errorf("a patch at %s with another kind: %d %s", at.path, status, text)
+			}
+			if status, _, text := send(http.MethodGet, at.path+"/"+uuid.NewString(), ""); status != http.StatusNotFound {
+				t.Errorf("a row that is not there at %s: %d %s", at.path, status, text)
+			}
+			request, err := http.NewRequest(http.MethodGet, s.base+"/api/shop/v1"+at.path+"/"+id, nil)
+			must(t, err)
+			response, err := http.DefaultClient.Do(request)
+			must(t, err)
+			response.Body.Close()
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Errorf("a read at %s with no token: %d", at.path, response.StatusCode)
+			}
+			if link := response.Header.Get("Link"); (link != "") != (at.kind == "Order") {
+				t.Errorf("the Link header at %s is %q", at.path, link)
+			}
+		}
+		// A create that the client sends again at the address that it knows is the same request.
+		key := "k-" + uuid.NewString()
+		body := `{"sku":"again-` + key + `","qty":1}`
+		first, second := s.send(&owner, http.MethodPost, "/orders", key, body), s.send(&owner, http.MethodPost, "/orders", key, body)
+		if first.status != http.StatusCreated || second.status != http.StatusCreated || first.member(t, "id") != second.member(t, "id") {
+			t.Errorf("a create sent twice at the old address: %d %s, then %d %s", first.status, first.body, second.status, second.body)
+		}
+	})
 }

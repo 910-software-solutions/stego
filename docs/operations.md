@@ -82,6 +82,11 @@ the keys under `attributes`:
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
+| `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time` that is a whole number of seconds, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
+| `account.sign_in.changed` | A person added a sign-in to their account or took one off. The row in `stego_sign_in_changes` is the record; the line is its copy outside of the database | `change` (`attached` or `detached`), `account` and `sign_in`, which are opaque IDs | INFO |
+| `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
+| `migrate.provisioning.sign_in_taken_off` | The migration job, for a person in the list of the operators or the openers whose sign-in was taken off an account. The job makes a new account for it and gives that one the relation | `relation`, `place` (in the list) and `stego.remedy` | WARN |
+| `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
@@ -136,14 +141,16 @@ reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
-| `issuer` | The `iss` of the token is not the declared issuer, character for character. |
-| `audience` | The `aud` of the token does not hold the declared audience; or, for an ID token, it holds another one too, or `azp` is not the audience. |
+| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, `STEGO_AUTHN_ISSUER`, or an entry of [the list of providers](#let-one-service-trust-several-sign-in-providers-oidc-auth)), character for character. From the next stego release this is the first check after the form of the token. |
+| `audience` | The `aud` of the token does not hold the audience of the service; or, for an ID token, it holds another one too, or `azp` is not the audience. |
 | `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
 | `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
+| `the key set has no keys yet`, `the key set is out of date` | The service cannot load the keys of the provider, for the whole time since the start or for 15 minutes. From the next stego release the answer is 503 with `Retry-After`, or `UNAVAILABLE` over gRPC, and not 401, so nobody is signed out. |
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
 | `subject`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
+| `sign-in time` | The token holds an `auth_time` that is in the future: the clock of the provider or of the pod is wrong. |
 | `format` | The credential is not a JWT, such as an opaque access token. |
 
 The line holds no token, claim, key ID, path, method or argument, so it does
@@ -296,7 +303,8 @@ member is optional:
  "routes": {"commands.send-campaign": {"caller": {"rate": "20/h"}},
             "collections.invoices.list": {"tenant": {"rate": "100/s", "burst": 300}}},
  "tenants": {"acme": {"rate": "2000/s", "burst": 10000}},
- "callers": {"import-service": {"rate": "200/s", "burst": 2000}}}
+ "callers": {"user:01a2b8dc-6edc-7b2d-9ae0-5f273e098b67": {"rate": "200/s", "burst": 2000},
+             "https://sso.example.com import-service": {"rate": "50/s"}}}
 ```
 
 - `mode` is `enforce` or `report`. When the limits refuse real people, set
@@ -304,9 +312,15 @@ member is optional:
 - `caller` and `tenant` change the limits of the service.
 - `routes` changes a number that the declaration gives a route. It cannot give
   a limit to a route that has none.
-- `tenants` and `callers` give one tenant, by its ID, or one caller, by the
-  subject of its token, a number in place of the limit of the service. They do
-  not change the limit of a route.
+- `tenants` gives one tenant, by its ID, a number in place of the limit of the
+  service. `callers` does the same for one caller. Neither changes the limit of
+  a route.
+- Name a person in `callers` by their account, with the text that the event
+  `request.over_limit` shows, such as `user:01a2b8dc-…`. The number then holds
+  for all sign-ins of the person together. Name a program that has no account
+  by the issuer of its token, one space and the subject. The process does not
+  start with a subject alone, because two providers can give one subject to two
+  people.
 
 It cannot remove a limit, and a service whose declaration states the mode
 `none` refuses it. The process does not start with a value that it cannot read,
@@ -627,6 +641,184 @@ revocation. When a key leaked:
 When the service reads the key set from the file `STEGO_AUTHN_KEYS_FILE`, it
 reads the file only at start. Restart the pods after step 1 and after step 5.
 
+## Name the sign-in provider in the deployment (oidc-auth)
+
+From the next stego release, `oidc-auth` does not need the issuer and the
+audience in `service.yaml`. State neither when the repository is public, or
+when one release runs in more than one environment:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    algorithms: [ES256]
+```
+
+Then the deployment gives both, for example in the ConfigMap of the service:
+
+```
+STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_AUDIENCE=tasks
+```
+
+- The service finds the key set through the discovery document of the issuer,
+  as with an issuer in the declaration.
+- Without one of the two settings the service refuses to start. The failure
+  record names the setting, such as
+  `service.start.setting.oidc-auth.STEGO_AUTHN_ISSUER`.
+- A value that the declaration states wins. A setting that differs from it
+  refuses the start.
+- The algorithms, the subject claim, the role claim and `accept_id_token` stay
+  in the declaration.
+
+**Who can change the ConfigMap can then name the provider whose people the
+service lets in.** Give that right only to those who may deploy the service.
+To close it, state the issuer in the declaration.
+
+### Go from jwt-auth to oidc-auth
+
+A service that uses `jwt-auth` only because its declaration names no provider
+can go to `oidc-auth` in one release:
+
+1. In `service.yaml`, change `auth-provider: jwt-auth` to
+   `auth-provider: oidc-auth`, and move `algorithms`, `header` and
+   `roles_claim` under `oidc-auth`. `oidc-auth` has no `public_key_file` and
+   no `key_id`.
+2. Remove `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE` from the
+   deployment. The service refuses to start while one of them is set. Remove
+   it in the same rollout, because the release before needs it.
+3. Keep `STEGO_AUTHN_ISSUER` and `STEGO_AUTHN_AUDIENCE` as they are.
+
+The issuer does not change, so each person keeps their grants. The pods must
+reach the discovery document at `<issuer>/.well-known/openid-configuration`.
+
+## Let one service trust several sign-in providers (oidc-auth)
+
+From the next stego release, one service can let in the people of 1 to 10
+OpenID Connect providers, such as a company's directory and a public one. Say in
+`service.yaml` that the deployment gives the list:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    provider_list: true
+```
+
+The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
+
+```yaml
+- name: directory
+  issuer: https://login.example.com/6d1f/v2.0
+  audience: api://tasks
+  subject_claim: oid
+- name: public
+  issuer: https://accounts.example.net
+  audience: 1234.apps.example.net
+  accept_id_token: true
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | A label for the logs: 1 to 32 lower-case letters, digits and hyphens. You can change it. |
+| `issuer`, `audience` | What each token of the provider must name. The issuer is the identity of the provider: another issuer is another provider. |
+| `algorithms`, `subject_claim`, `roles_claim`, `accept_id_token`, `ca_file` | As the settings of oidc-auth with these names, for this provider only. An entry with no `roles_claim` gives nobody a role. |
+| `keys_url` or `keys_file` | Only for a provider with no discovery document. |
+
+- **Each provider speaks only for its own people.** The service reads the
+  issuer of a token to choose the entry, and then checks the token with the
+  keys, the audience and the algorithms of that entry only.
+- **The same `sub` at two providers is two people.** Name an operator or a
+  first administrator with the subject and the issuer. With more than one
+  provider, a subject alone is refused.
+- **Choose `subject_claim` on the first day.** Another claim makes each person
+  a new one. Use only a claim that the provider never gives to a second person.
+  `sub` and `oid` are such claims; an e-mail address is not, and is refused.
+- **A provider that is away stops nobody else.** Its people get 503 until it is
+  back, and the start writes the line `authn.provider.away`. The service refuses
+  to start only when no provider in the list works.
+- **Do not roll out while a provider is down.** A pod that runs has the keys of
+  the provider for 15 minutes more, but a pod that starts has none. The people of
+  that provider then get 503 from the new pod until the provider is back.
+- **`everyone` as the openers means everyone of every provider.** When anybody can
+  make an account at one of them, any stranger can then open a tenant. Name the
+  openers when you do not want that. The migration job writes the line
+  `migrate.provisioning.open_to_everyone`.
+- To add or remove a provider, change the file and restart the pods. The people
+  of a provider that you remove cannot come in. Their accounts stay, so they have
+  what they had when you put it back.
+- `STEGO_AUTHN_ISSUER`, `STEGO_AUTHN_AUDIENCE`, `STEGO_AUTHN_KEYS_URL`,
+  `STEGO_AUTHN_KEYS_FILE` and `STEGO_AUTHN_CA_FILE` must have no value beside the
+  list, and the declaration states none of the settings of one provider.
+- No other user may read or write the file: mount it with the mode `0440`.
+- When a list of operators or openers leaves out the issuer, the migration job
+  needs the file too.
+
+**To move people from one provider to another,** put both in the list. Each person
+then [adds their new sign-in](tenant-members.md#let-a-person-change-how-they-sign-in)
+to the account that they have. Take the old provider out of the list when they
+have done so. A person who did not add a new sign-in in time has an account that
+they cannot open; put the provider back to let them in.
+
+**To go from one provider to a list,** write the issuer and the audience that the
+service has now, character for character, as the first entry. Each person then
+keeps their account. Who can change the file decides whose people the service
+lets in, so give that right only to those who may deploy the service.
+
+## Tell apps where to sign in
+
+An installed app needs the address of the sign-in provider before it has a
+token. From the next stego release, a service can give it in a public
+document, the protected resource metadata of
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html). So the app needs only
+the address of the service.
+
+Set `STEGO_PUBLIC_URL` to the URL of the service as apps see it: the host that
+apps call and the base path, with no slash at its end.
+
+```
+STEGO_PUBLIC_URL=https://api.example.com/api/tasks/v1
+```
+
+The service then answers, with no token:
+
+```
+$ curl https://api.example.com/.well-known/oauth-protected-resource/api/tasks/v1
+{"resource":"https://api.example.com/api/tasks/v1",
+ "authorization_servers":["https://idm.example.com/oauth2/openid/tasks"],
+ "bearer_methods_supported":["header"]}
+```
+
+- **The path starts with `/.well-known/`, before the base path.** An ingress
+  that passes on only `/api/...` must also pass on
+  `/.well-known/oauth-protected-resource`.
+- The document names the issuer, or each issuer of a list of providers in its
+  order, and no other setting. Each token and
+  each sign-in page shows that address too. To keep the service silent, do not
+  set `STEGO_PUBLIC_URL`: the path then answers 404.
+- The service takes the URL only from the setting, never from the `Host` of a
+  request. Each page may read the document, and a cache keeps it for up to
+  5 minutes.
+- A value that is not an HTTPS URL, or that has a user, a query, a fragment or
+  a slash at its end, refuses the start at
+  `service.start.setting.<auth provider>.STEGO_PUBLIC_URL`.
+- A gRPC API has no such document.
+
+What an app does:
+
+1. It gets the document from the address of the service that it has, over
+   HTTPS and with no redirect to another host.
+2. It checks that `resource` is that address, character for character, and
+   stops when it is not.
+3. It gives `authorization_servers[0]`, or the one that the person chooses when
+   there are more, to its OpenID Connect library as the issuer. It signs the
+   person in through the browser of the system, where the person sees the address
+   of the provider.
+
+An app that a person points at a false service signs in at a false provider.
+The document does not change that, so show the person which service the app
+uses.
+
 ## Accept an ID token as the bearer (oidc-auth)
 
 From runtime v0.204.0 (rest-crud 3.273.0, rpc-service and browser-service
@@ -829,29 +1021,122 @@ connectors:
 - `expiry.idTokens` of Dex is the lifetime of both tokens. Its default is 24
   hours, and a token cannot be revoked, so set a shorter time.
 
-### The person and the tenant
+### The tenant
 
-Dex sends no claim for a tenant, and the service needs none: its own list says
-who belongs to which tenant (see [Let several people share one
-tenant](tenant-members.md)). Each request names its tenant in the header
-`Stego-Tenant` or the gRPC metadata key `stego-tenant`. A proxy of your own must
-send that header, and must never drop it.
+Dex names no tenant, and STEGO needs none from it: the service keeps the list of
+who belongs to which tenant (see
+[Let several people share one tenant](tenant-members.md)). `sub` of Dex is made
+from the connector ID and the ID of the user at the connector, so a person who
+signs in through two connectors has two accounts. An `id` of a connector that you
+change gives each of its users a new account, with no tenant: do not change it, and
+do not give an old `id` to another connector.
 
-Dex makes the `sub` from the connector ID and the ID of the user at the
-connector. So a person who signs in through two connectors is two accounts, and
-an `id` of a connector that you change gives each of its users a new account,
-with no tenant. Do not change the `id` of a connector, and do not give an old
-`id` to another connector.
-
-A connector that lets in each account of its provider lets in each of them as a
-caller. They belong to no tenant until they open one or an operator adds them.
-To keep strangers out, limit the connector, such as with `orgs` of the GitHub
-connector, `hostedDomains` of the Google connector, or `tenant` of the Microsoft
-connector, or say who may open a tenant (see [Let people open their own tenant,
-or stop it](#let-people-open-their-own-tenant-or-stop-it)).
+Limit each connector to the people that you want to let in, such as with `orgs`
+of the GitHub connector, `hostedDomains` of the Google connector, or `tenant` of
+the Microsoft connector. Without them, these connectors can let in any account of
+that provider. Such a person belongs to no tenant, but can open one when
+`STEGO_PROVISIONING_OPENERS` is `everyone`.
 
 When a user of Dex gets 401, read [Find why a token gets
 401](#find-why-a-token-gets-401).
+
+## Let the provider tell when a person signed in
+
+Some operations give lasting access to others, so they need a person who signed
+in a short time ago. A thief who has an old token, or who can renew one, is then
+refused. A service whose people invite each other asks for it when a person
+invites, changes roles or removes a member (see
+[The recent sign-in](tenant-members.md#the-recent-sign-in)). A service with no
+`tenancy.members` needs nothing from this section.
+
+The proof is the claim `auth_time` of the access token: the time when the person
+last signed in actively. A renewed token should keep the first value (RFC 9470,
+section 6.1), but the provider decides: read the limits below. When the sign-in
+is too old, the service answers 401 with the code `auth.sign_in_not_recent` and
+this challenge, in which `max_age` is the age that the operation takes, in
+seconds:
+
+```
+WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="900"
+```
+
+The token is good, so do not end the session of the person. Send them to the
+sign-in provider with `prompt=login` and `max_age`, and then send the request
+again with the new token. The browser backend does this through its `login_url`.
+
+**A token with no `auth_time` is never recent.** Each such request is refused,
+also straight after a sign-in, and the service writes the WARN line
+`auth.auth_time_missing`. The same is true for an `auth_time` that is not a whole
+number of seconds, such as a text or a number of milliseconds. The other
+operations take that token. Set the provider first. The weaker proof takes the age
+of the token (`iat`) and works with each provider, but a thief who can renew a
+token passes it, because each renewed token is young.
+
+### What each provider needs
+
+STEGO ran none of these. The table is from the pages of each provider, and for
+Keycloak from its source too, read on 2026-12-27. "Not found" means that those pages do not tell it. So do the check
+below before you depend on it.
+
+| Provider | `auth_time` in the access token | A new sign-in on request |
+|---|---|---|
+| Keycloak | From version 25 a mapper of the client scope `basic` gives it. The scope is a default one of each new client, and an upgrade adds it to each client, but not in a realm that has a scope `basic` of its own. Its source makes the mapper with the access token on. | `prompt=login` shows the login page also to a person who is signed in, and `max_age` does so when the sign-in is older. When Keycloak passes the sign-in to another provider, read the limit below. |
+| Kanidm | The source of its development version puts `auth_time` in the access token and in the ID token. Not found: the first release that has it. | `prompt=login` works, as its developers wrote on 2026-07-17. Not found: `max_age`. |
+| Dex | From 2.46.0. It needs the sessions of Dex: `DEX_SESSIONS_ENABLED=true` in its environment, and the block `sessions` in its configuration. Not found: whether the access token holds the claim; Dex makes it as it makes the ID token. | `prompt=login` with the sessions on. With them off, each login goes to the connector: read the limit below. |
+| Entra ID | An optional claim. In the app registration **of the API**, not of the web client, open "Token configuration" and add `auth_time` for the token type "Access". | `prompt=login` makes the person enter their credentials. Not found: `max_age`. |
+
+**A limit of Dex 2.46.0:** an open report
+([dexidp/dex#4962](https://github.com/dexidp/dex/pull/4962)) says that
+`auth_time` is the last login of the person in any browser, and not that of this
+session. A thief in an old session then looks recent when the person signs in
+elsewhere. Do not depend on `auth_time` of Dex until that is closed.
+
+**A limit of Keycloak:** its source keeps `auth_time` with the session of the
+person at Keycloak, and not with the token. An active sign-in in that browser,
+for any app, changes it, and each token that is renewed in that session then has
+the new time. So a thief with a stolen refresh token of that session looks recent
+when the person signs in again in that browser. An app that holds its own tokens
+has this limit. The browser backend does not give its tokens to the browser, and
+a new sign-in there ends the session of before.
+
+**A limit of a provider behind a provider:** the time can be new although the
+person typed nothing, and the check then passes. Keycloak writes the time of its
+own clock when the other provider gives none, and also when "Pass max_age" is off
+for that provider. Keycloak passes `prompt=login` on, unless the settings of that
+provider have a prompt of their own. If the other provider takes no notice of it
+and answers from its own session, nobody signed in actively. The same is true for
+a connector of Dex that answers from its own session. Set "Pass max_age" on, and
+do the check below with that provider.
+
+**A direct grant of Keycloak** (the password grant) gives `auth_time` 0. That is
+an old sign-in, and it is refused.
+
+### Check the provider
+
+1. Sign in, and read the payload of the **access** token, not of the ID token:
+
+   ```sh
+   cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null
+   ```
+
+   Paste the token when the command waits, and press Enter and Ctrl-D. Do not
+   put a real token in a web page that decodes it. Look for `auth_time`.
+2. Renew the token, and make sure that `auth_time` is the same.
+3. Send the browser to the authorization address again with `prompt=login` and
+   `max_age=900`. Make sure that the provider asks for the credentials, and that
+   the new `auth_time` is now.
+
+Sources: [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html);
+[Keycloak 25](https://github.com/keycloak/keycloak/blob/main/docs/documentation/upgrading/topics/changes/changes-25_0_0.adoc)
+and [its application guide](https://www.keycloak.org/docs/24.0.5/securing_apps/),
+and its source: [the session](https://github.com/keycloak/keycloak/blob/main/services/src/main/java/org/keycloak/services/managers/AuthenticationManager.java),
+[the mapper](https://github.com/keycloak/keycloak/blob/main/services/src/main/java/org/keycloak/protocol/oidc/OIDCLoginProtocolFactory.java)
+and [the other provider](https://github.com/keycloak/keycloak/blob/main/services/src/main/java/org/keycloak/broker/oidc/OIDCIdentityProvider.java);
+[Kanidm](https://github.com/kanidm/kanidm/issues/3206) and
+[its source](https://kanidm.github.io/kanidm/master/rustdoc/src/kanidmd_lib/idm/oauth2.rs.html);
+[Dex 2.46.0](https://github.com/dexidp/dex/releases/tag/v2.46.0); Entra ID
+[claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims)
+and [sign-in](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow).
 
 ## Rotate the cursor key
 
@@ -1062,8 +1347,9 @@ before you remove its key. If you remove a key too early, a read of a value of
 that key fails with 500, and the job logs the column and the row that do not
 open. Put the old key back to repair it.
 
-A secret field cannot be renamed or retyped, because each sealed value is
-bound to its column. Checking refuses such a schema change (ST-DECL-INV101).
+A secret field cannot be retyped, because each sealed value is bound to its
+column. Checking refuses such a schema change (ST-DECL-INV101). A new name that
+keeps the `id` of the field keeps the column, so each sealed value still opens.
 
 ### When the key ring leaked
 
@@ -1588,7 +1874,7 @@ preshared key on their own machine (ST-SUP-RP14-LC15).
 1. Name the relation in the declaration, and release:
 
    ```yaml
-   provisioning: {resource_type: service, provision: provision, retire: retire, operator: operator}
+   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin, operator: operator}
    ```
 
 2. Set the list in the ConfigMap `<service>-config`. `subject` is the `sub`
@@ -1637,8 +1923,8 @@ A service needs no operator to start, or to let people open their own tenants.
 
 ## Let people open their own tenant, or stop it
 
-A service that declares `self_service` in its tenant provisioning, or no
-provisioning at all, lets a signed-in person open a new tenant. You decide who. Name
+A service that declares `self_service` in its tenant provisioning lets a
+signed-in person open a tenant. You decide who. Name
 the relation with `opener: opener` in the provisioning, then set
 `STEGO_PROVISIONING_OPENERS` as the list of the operators above. It takes a
 list of persons, or one of two words:
@@ -1659,7 +1945,87 @@ zed relationship delete service:<service name> opener "user:*"
 The WARN line `command.provisioning.open_busy` tells that the service has as
 many new tenants in the last hour as `per_hour` allows: look for an abuse of
 sign-up, or raise `per_hour` in the declaration and release. See
-[Let people open their own tenant](sign-up.md).
+[Let several people share one tenant](tenant-members.md).
+
+## One SpiceDB for each service
+
+Give each service a SpiceDB of its own, and each SpiceDB a database of its own
+(decision ST-SUP-Q335 (b)). A schema write replaces the whole schema of
+SpiceDB. Thus, in a shared SpiceDB, the migration Job of one service would
+remove the definitions of the other one, also when the type names have a
+prefix.
+
+The SpiceDB servers can use one PostgreSQL server:
+
+1. Make one database and one login for each SpiceDB, apart from the database
+   of the service.
+2. Start each SpiceDB with `--datastore-engine postgres`,
+   `--datastore-conn-uri` for its own database, and a preshared key of its own.
+   A key opens a whole SpiceDB, so never use one key for two services.
+3. Put the address in `STEGO_SPICEDB_ENDPOINT` of the service and the key in
+   its Secret `<service>-spicedb`.
+4. Add the connections to `max_connections` of PostgreSQL. With its default
+   settings one SpiceDB process holds about 30 connections: 20 to read and 10
+   to write. For a small service, make the two pools smaller with the flags
+   `--datastore-conn-pool-read-max-open`, `--datastore-conn-pool-read-min-open`,
+   `--datastore-conn-pool-write-max-open` and
+   `--datastore-conn-pool-write-min-open`.
+
+One more SpiceDB process at rest used about 25 MiB of memory (measured on
+SpiceDB 1.57.1, 2026-12-27, two processes on one PostgreSQL server).
+
+### The migration Job refuses the SpiceDB of another service
+
+The schema of each release holds one empty definition that names the service by
+its permanent ID, such as `stego_service/sorders` for the service `orders`. The
+ID is the `id` of the declaration, or the `name` when it has no `id` (see [Give
+a field or an entity a new
+name](schema-changes.md#give-a-field-or-an-entity-a-new-name)). Before each of
+its two schema writes the migration Job reads the schema that SpiceDB serves
+(ST-SUP-RP14-LC21):
+
+| The served schema | The Job |
+|---|---|
+| is empty, or names this service | goes on |
+| names another service | fails, and writes nothing to SpiceDB |
+| names no service, and the migration Job of an earlier release came to its end on the database of the service | goes on, with one WARN line `migrate.schema.adopted`: this is the first upgrade to a release with the definition, and you do nothing |
+| names no service, and no release came to its end on the database | fails, and writes nothing to SpiceDB |
+
+A refused Job gives the fault `spicedb.schema_owner`. The line
+`migrate.step.refused` before it gives the ID of the other service. Correct
+`STEGO_SPICEDB_ENDPOINT` and the key, and run the Job again.
+
+The Job cannot find each error. Two Jobs that start at the same time on one
+empty SpiceDB can both pass the check, and a release from before the
+definition checks nothing. Thus give each service its own SpiceDB from the
+start. The definition holds the ID of the service only, so use a SpiceDB of
+its own for each environment too.
+
+### A new name of the service needs no step
+
+Change the `name`, and write the first name as `id`. The ID stays, and the
+schema holds no other name of the service, so it does not change. The migration
+Job goes on with the same SpiceDB, and the running pods go on too.
+The grants on the service-level resource, such as `service:orders`, the names
+of the database roles and the names of the Kubernetes objects also hold the ID:
+write no grant again, and make no new role.
+
+### Take over a SpiceDB
+
+Do this only when no other service uses the SpiceDB, such as for a SpiceDB that
+a removed service left:
+
+1. Read the value in the line `migrate.step.refused`: the ID of the other
+   service, or `no_service` when the schema names none.
+2. Set `STEGO_SPICEDB_TAKE_OVER` to that value in the ConfigMap
+   `<service>-config`.
+3. Run the migration Job again. It writes one WARN line
+   `migrate.schema.taken_over`.
+4. Remove `STEGO_SPICEDB_TAKE_OVER`. While it stays, the Job would take over
+   the SpiceDB of that service again.
+
+SpiceDB still refuses a schema that removes a definition or a relation that
+has relationships. The take-over changes no relationship.
 
 ## Write a grant in SpiceDB yourself
 

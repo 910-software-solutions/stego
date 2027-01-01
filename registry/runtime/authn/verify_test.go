@@ -86,7 +86,7 @@ func goodClaims() map[string]any {
 
 func isZero(id Identity) bool {
 	return id.issuer == "" && id.subject == "" && id.roles == nil && id.attributes == nil &&
-		id.username == "" && id.email == "" && id.givenName == "" && id.familyName == "" && id.expires.IsZero()
+		id.username == "" && id.email == "" && id.givenName == "" && id.familyName == "" && id.expires.IsZero() && id.issued.IsZero() && id.authTime.IsZero() && !id.hasAuthTime
 }
 
 // expectRefused fails unless the error is the refusal want and the identity is zero.

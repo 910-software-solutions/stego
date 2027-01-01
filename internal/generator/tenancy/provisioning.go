@@ -17,6 +17,20 @@ const (
 	OpenPath = "/stego/my-tenants"
 	// AdminsPath is the path of the change of the administrators of a tenant (ST-SUP-RC27-OC21).
 	AdminsPath = ProvisionPath + "/{tenantId}/admins"
+	// The paths of the routes of the members of a tenant (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25). The path value id is the
+	// one that the command runtime reads.
+	InvitationsPath        = "/stego/invitations"
+	WithdrawInvitationPath = InvitationsPath + "/{id}/withdraw"
+	AcceptInvitationPath   = InvitationsPath + "/accept"
+	MembersPath            = "/stego/members"
+	SetMemberRolesPath     = MembersPath + "/roles"
+	RemoveMemberPath       = MembersPath + "/remove"
+	LeaveTenantPath        = MembersPath + "/leave"
+	// MyAccountPath is the path of the caller's own account, AddSignInPath of the addition of a sign-in to it, and
+	// DetachSignInPath of the end of one (ST-SUP-RC27-OC34). The path value signInId is the one that the service runtime reads.
+	MyAccountPath    = "/stego/my-account"
+	AddSignInPath    = MyAccountPath + "/sign-ins"
+	DetachSignInPath = AddSignInPath + "/{signInId}/detach"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -35,7 +49,51 @@ const (
 	// a tenant (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	MyTenantsOperation = "my-tenants"
 	AdminsOperation    = "set-admins"
+	// The operations of the members of a tenant, which only a service that declares tenancy.members has.
+	InviteOperation             = "invite-member"
+	ListInvitationsOperation    = "list-invitations"
+	WithdrawInvitationOperation = "withdraw-invitation"
+	AcceptInvitationOperation   = "accept-invitation"
+	ListMembersOperation        = "list-members"
+	SetMemberRolesOperation     = "set-member-roles"
+	RemoveMemberOperation       = "remove-member"
+	LeaveTenantOperation        = "leave-tenant"
+	// MyAccountOperation is the caller's own account, and the two others the changes of its sign-ins (ST-SUP-RC27-OC34).
+	MyAccountOperation    = "my-account"
+	AddSignInOperation    = "add-sign-in"
+	DetachSignInOperation = "detach-sign-in"
 )
+
+// MemberOperation is one operation of the members of a tenant: its name in the operation-to-permission table, its route
+// and the permission of the service-level resource of the tenant that decides it, or "" for an operation that only the
+// caller's own membership or secret decides. A change of a role is decided on the permission that gives that role too
+// (ST-SUP-RC27-OC24).
+type MemberOperation struct {
+	Name, Method, Path, Permission string
+}
+
+// MemberOperations gives the operations of the members m of a tenant, or none when the declaration states no members
+// (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+func MemberOperations(m *types.TenantMembers) []MemberOperation {
+	if m == nil {
+		return nil
+	}
+	return []MemberOperation{
+		{InviteOperation, "POST", InvitationsPath, m.Permission},
+		{ListInvitationsOperation, "GET", InvitationsPath, m.Permission},
+		{WithdrawInvitationOperation, "POST", WithdrawInvitationPath, m.Permission},
+		{AcceptInvitationOperation, "POST", AcceptInvitationPath, ""},
+		{ListMembersOperation, "GET", MembersPath, m.ViewPermission()},
+		{SetMemberRolesOperation, "POST", SetMemberRolesPath, m.Permission},
+		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
+		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
+	}
+}
+
+// Route gives the route of the operation in a service whose base path is basePath.
+func (o MemberOperation) Route(basePath string) string {
+	return o.Method + " " + strings.TrimSuffix(basePath, "/") + o.Path
+}
 
 // OpenRoute gives the route of the opening of a tenant of a service whose base path is basePath: POST <base
 // path>/stego/my-tenants (ST-SUP-RC27-OC19).
@@ -47,6 +105,13 @@ func OpenRoute(basePath string) string {
 // (ST-SUP-RC27-OC20).
 func MyTenantsRoute(basePath string) string {
 	return "GET " + strings.TrimSuffix(basePath, "/") + OpenPath
+}
+
+// AccountRoutes gives the routes of the caller's own account: GET <base path>/stego/my-account, POST <base
+// path>/stego/my-account/sign-ins and POST <base path>/stego/my-account/sign-ins/{signInId}/detach (ST-SUP-RC27-OC34).
+func AccountRoutes(basePath string) (read, add, detach string) {
+	base := strings.TrimSuffix(basePath, "/")
+	return "GET " + base + MyAccountPath, "POST " + base + AddSignInPath, "POST " + base + DetachSignInPath
 }
 
 // AdminsRoute gives the route of the change of the administrators of a tenant: POST <base
@@ -68,6 +133,13 @@ func SelfService(p *types.TenantProvisioning) *types.SelfService {
 // path>/stego/tenants (ST-SUP-RC27-OC16).
 func ListRoute(basePath string) string {
 	return "GET " + strings.TrimSuffix(basePath, "/") + ProvisionPath
+}
+
+// RetiringRoute gives the route by which the operator resolves the failed messages of a job that retires, all at once,
+// of a service whose base path is basePath: POST <base path>/stego/retiring/{action}, where action is
+// <destination>:resolve.
+func RetiringRoute(basePath string) string {
+	return "POST " + strings.TrimSuffix(basePath, "/") + "/stego/retiring/{action}"
 }
 
 // ownPrefix is the path under the base path that the generated service keeps for its own routes.

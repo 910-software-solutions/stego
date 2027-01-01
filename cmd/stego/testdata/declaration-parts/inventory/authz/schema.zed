@@ -1,0 +1,62 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+}
+
+definition warehouse {
+	relation manager: user
+	relation clerk: user
+	permission view = manager + clerk
+	permission edit = manager + clerk
+	permission manage = manager
+}
+
+definition stock_item {
+	relation warehouse: warehouse
+	permission view = warehouse->view
+	permission edit = warehouse->edit
+	permission manage = warehouse->manage
+
+	relation tenant: tenant
+	permission fulfill = tenant->worker_fulfill_orders
+	permission scan = tenant->worker_low_stock_scan
+	permission ship = tenant->worker_ship_orders
+}
+
+definition order {
+	relation warehouse: warehouse
+	permission view = warehouse->view
+	permission edit = warehouse->edit
+	permission manage = warehouse->manage
+
+	relation tenant: tenant
+	permission fulfill = tenant->worker_fulfill_orders
+	permission ship = tenant->worker_ship_orders
+}
+
+definition shipment {
+	relation order: order
+	permission view = order->view
+	permission edit = order->edit
+	permission manage = order->manage
+
+	relation tenant: tenant
+	permission ship = tenant->worker_ship_orders
+}
+
+definition service_account {}
+
+definition tenant {
+	relation worker_fulfill_orders: service_account
+	relation worker_low_stock_scan: service_account
+	relation worker_ship_orders: service_account
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}

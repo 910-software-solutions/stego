@@ -1,5 +1,7 @@
 package types
 
+import "cmp"
+
 // Tenancy is the tenancy setting of a declaration (ST-DECL-EN09): how the service keeps tenants apart. A
 // declaration that omits it gets pooled tenancy. The tenant of a request is one that the verified person belongs to, by
 // the list of members of the service, and no setting takes it from another place (ST-SUP-RP04-LC12).
@@ -12,6 +14,9 @@ type Tenancy struct {
 	Reason string `yaml:"reason,omitempty"`
 	// Provisioning is how an operator adds and retires a tenant of a pooled service (ST-DECL-EN27).
 	Provisioning *TenantProvisioning `yaml:"provisioning,omitempty" json:"Provisioning,omitempty"`
+	// Members is what the people of a tenant may do with each other (ST-DECL-EN29). Nil means that
+	// only the opening and the operator make members, and that each member is an administrator.
+	Members *TenantMembers `yaml:"members,omitempty" json:"Members,omitempty"`
 	// Omitted is true for the default tenancy of a declaration that states none (FillTenancy).
 	Omitted bool `yaml:"-" json:"-"`
 }
@@ -19,6 +24,89 @@ type Tenancy struct {
 // DefaultTenantKey is the field that holds the tenant identifier when a declaration omits its tenancy: the column name
 // that the runtime library uses (ST-DECL-INV18).
 const DefaultTenantKey = "tenant_id"
+
+// TenantMembers is the people of a tenant and what they may do with each other (ST-DECL-EN29): invite, give and take
+// roles, and remove. Each permission is one of the resource type of the provisioning, decided on the service-level
+// resource of the tenant.
+type TenantMembers struct {
+	// Permission lets a member see the open invitations, and gives each role that names no other permission.
+	Permission string `yaml:"permission,omitempty" json:"Permission,omitempty"`
+	// View lets a member see the list of members. Empty means Permission.
+	View string `yaml:"view,omitempty" json:"View,omitempty"`
+	// Roles are the roles that a member can hold beside the admin role, by their relation.
+	Roles map[string]MemberRole `yaml:"roles,omitempty" json:"Roles,omitempty"`
+	// AdminGivenBy is the permission that gives the admin role, which only the admin relation reaches.
+	AdminGivenBy string `yaml:"admin_given_by,omitempty" json:"AdminGivenBy,omitempty"`
+	// RecentSignIn is how recent the sign-in of a person must be who invites, changes roles or removes a member.
+	RecentSignIn RecentSignIn `yaml:"recent_sign_in,omitempty" json:"RecentSignIn,omitempty"`
+	// InvitationLife is how long an invitation is good, from 1h to 168h. Empty means DefaultInvitationLife.
+	InvitationLife string `yaml:"invitation_life,omitempty" json:"InvitationLife,omitempty"`
+	// OpenInvitations is the most open invitations of a tenant, from 1 to 1,000. Nil means DefaultOpenInvitations.
+	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
+	// MaxMembers is the most members of a tenant, from 1 to 10,000. Nil means DefaultMaxMembers.
+	MaxMembers *int `yaml:"max_members,omitempty" json:"MaxMembers,omitempty"`
+}
+
+// MemberRole is one role of the members of a tenant. Its key, the relation, is its permanent ID: the authorization
+// provider stores no other one.
+type MemberRole struct {
+	// GivenBy is the permission that gives the role and takes it. Empty means the permission of the members.
+	GivenBy string `yaml:"given_by,omitempty" json:"GivenBy,omitempty"`
+	// Label is the name of the role for people. The routes give it beside the role, and nothing stores it.
+	Label string `yaml:"label,omitempty" json:"Label,omitempty"`
+}
+
+// RecentSignIn is the demand of a recent sign-in (ST-DECL-INV122).
+type RecentSignIn struct {
+	// Within is the most age of the sign-in, from 1m to 24h. Empty means DefaultSignInWithin.
+	Within string `yaml:"within,omitempty" json:"Within,omitempty"`
+	// Proof is auth_time, the default, or issued_at, the age of the token, which needs a Reason: a renewed token passes it.
+	Proof  string `yaml:"proof,omitempty" json:"Proof,omitempty"`
+	Reason string `yaml:"reason,omitempty" json:"Reason,omitempty"`
+}
+
+// The defaults of TenantMembers and the proofs of a recent sign-in.
+const (
+	DefaultSignInWithin    = "15m"
+	DefaultInvitationLife  = "168h"
+	DefaultOpenInvitations = 100
+	DefaultMaxMembers      = 1000
+	SignInByAuthTime       = "auth_time"
+	SignInByIssuedAt       = "issued_at"
+)
+
+// ViewPermission gives the permission that lets a member see the members.
+func (m TenantMembers) ViewPermission() string { return cmp.Or(m.View, m.Permission) }
+
+// GivenBy gives the permission that gives the role name, which is one of Roles.
+func (m TenantMembers) GivenBy(name string) string {
+	return cmp.Or(m.Roles[name].GivenBy, m.Permission)
+}
+
+// Life gives the stated life of an invitation, or the default.
+func (m TenantMembers) Life() string { return cmp.Or(m.InvitationLife, DefaultInvitationLife) }
+
+// Open gives the stated most open invitations of a tenant, or the default.
+func (m TenantMembers) Open() int {
+	if m.OpenInvitations == nil {
+		return DefaultOpenInvitations
+	}
+	return *m.OpenInvitations
+}
+
+// Most gives the stated most members of a tenant, or the default.
+func (m TenantMembers) Most() int {
+	if m.MaxMembers == nil {
+		return DefaultMaxMembers
+	}
+	return *m.MaxMembers
+}
+
+// Age gives the stated most age of the sign-in, or the default.
+func (r RecentSignIn) Age() string { return cmp.Or(r.Within, DefaultSignInWithin) }
+
+// ProofClaim gives the stated proof, or the default.
+func (r RecentSignIn) ProofClaim() string { return cmp.Or(r.Proof, SignInByAuthTime) }
 
 // FillTenancy gives a declaration that binds authorization the parts of its tenancy that it leaves out: the pooled
 // tenancy with the key tenant_id when it states none, and the default tenant provisioning when a pooled tenancy states
@@ -33,7 +121,7 @@ func (s *ServiceDeclaration) FillTenancy() {
 	}
 	if (s.Tenancy.Kind == "" || s.Tenancy.Kind == "pooled") && s.Tenancy.Provisioning == nil {
 		s.Tenancy.Provisioning = &TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "admin",
-			Opener: "opener", SelfService: &SelfService{Permission: "open_tenant"}, Omitted: true}
+			Operator: "operator", Opener: "opener", SelfService: &SelfService{Permission: "open_tenant"}, Omitted: true}
 	}
 }
 

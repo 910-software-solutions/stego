@@ -513,8 +513,8 @@ func renderServer(ctx gen.Context, p *rpcPlan) ([]byte, error) {
 	}
 	f("\t\treturn nil\n\t}, transport.Options{IdentityInfo: identityInfo, Tenant: rt.CallTenant()})\n\tif err != nil {\n\t\treturn nil, err\n\t}\n")
 	f("\treturn &Runtime{transport: server}, nil\n}\n\n")
-	f("// identityInfo gives the subject and the expiry of the verified identity of a stream, which the transport ends the\n// stream at.\n")
-	f("func identityInfo(ctx context.Context) (string, time.Time) {\n\tid, ok := authn.FromContext(ctx)\n\tif !ok {\n\t\treturn \"\", time.Time{}\n\t}\n\treturn id.UserID(), id.ExpiresAt()\n}\n\n")
+	f("// identityInfo gives the person and the expiry of the verified identity of a stream. The transport counts the streams\n// of one person over each of their sign-ins, and ends the stream at the expiry.\n")
+	f("func identityInfo(ctx context.Context) (string, time.Time) {\n\tid, ok := authn.FromContext(ctx)\n\tif !ok {\n\t\treturn \"\", time.Time{}\n\t}\n\treturn id.Person(), id.ExpiresAt()\n}\n\n")
 	f("// Run serves the declared methods until ctx ends; a process that does not run the api mode waits for the end.\n")
 	f("func (r *Runtime) Run(ctx context.Context) error {\n\tif r.transport == nil {\n\t\t<-ctx.Done()\n\t\treturn nil\n\t}\n\treturn r.transport.Run(ctx)\n}\n\n")
 	f("// Close stops the transport runtime.\nfunc (r *Runtime) Close() {\n\tif r.transport != nil {\n\t\tr.transport.Close()\n\t}\n}\n\n")

@@ -507,12 +507,11 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision, Retire, the tenant list and the opening of a new tenant
+Provision, Retire, the tenant list and the opening of a tenant
 are decided on `service:<service name>`.
 
-SpiceDB knows a person by their account, a random ID that the service makes:
-`user:<account ID>`. `GET <base path>/stego/my-tenants` gives the caller their
-own `account`.
+SpiceDB knows a person by their account, a random UUID that the service makes
+(see [Accounts](tenant-members.md#accounts)).
 
 The first grant in a new tenant comes from Provision. Declare the relation
 with `admin` in `tenancy.provisioning`, such as
@@ -535,9 +534,9 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
-| `POST <base path>/stego/my-tenants` | Opens a new tenant, with the caller as its first member and administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
+| `POST <base path>/stego/my-tenants` | Opens a new tenant, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let several people share one tenant](tenant-members.md)). | the permission of `self_service`, such as `open_tenant` |
 | `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. See [Let several people share one tenant](tenant-members.md). | `provision` |
-| `GET <base path>/stego/my-tenants` | Gives the account of the caller and the tenants that they belong to. | none: each signed-in person reads their own list |
+| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. | none: each signed-in person reads their own list |
 
 For example, to retire the tenant `acme`:
 
@@ -896,7 +895,7 @@ stock, err := items.List(ctx, commands.PlaceOrderStockOfWarehouseWith(order.Valu
 ```
 
 The generator builds the statements of the list from the entity of the
-release. When a schema change adds or renames a field, the next release
+release. When a schema change adds or retypes a field, the next release
 writes the list again with the new columns. The handle binds each parameter as
 a SQL parameter, never as text. A parameter of a reference field is a key: a
 value that the key check of the entity refuses gives an empty list. A command
@@ -1315,7 +1314,12 @@ Each generated client knows the answer:
 
 ### What the limits count
 
-- A caller is the person of a verified token, never an address. A program that calls with a token of its own is a caller too.
+- A caller is a person, by their account: two sign-ins of one person have one
+  limit. A sign-in with no account, such as a program with a token of its own,
+  is a caller too, by the issuer and the subject of its token. An address never
+  counts.
+- The service counts the sign-in first, before it reads the account, so a
+  refused caller costs no query.
 - Each request after the sign-in check counts one: a request to a path that
   no route has, and a stream or a request with `Prefer: wait`, however long
   it lasts. The health routes and the API document do not count, and neither
@@ -1407,6 +1411,7 @@ workers:
 | Key | What it is |
 |---|---|
 | `name` | The name, in lower case with hyphens. |
+| `id` | The first name, when you give the worker a new name. Its waiting messages, its lease and its permissions go by it. See [Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name). Optional. |
 | `trigger` | `every <interval>`, in whole seconds, minutes or hours (`s`, `m`, `h`) from `10s` to `24h`, or `consumes <destination>`. |
 | `writes` | The entities that the fill can read and write. |
 | `resource_type` | A SpiceDB type of the rows that the worker reads and writes. |

@@ -181,7 +181,8 @@ var collectionPaths = map[string]string{"create": "POST /%s", "read": "GET /%s/{
 var parkedPatterns = []string{"GET /stego/outbox/{destination}/parked", "POST /stego/outbox/{destination}/parked/{action}"}
 
 // topPatterns are the fixed discovery and health routes of the top router, which reach no data.
-var topPatterns = []string{"GET /openapi", "GET /openapi.html", "GET /{$}", "GET /livez", "GET /readyz", "GET /readyz/modes"}
+var topPatterns = []string{"GET /openapi", "GET /openapi.html", "GET /{$}", "GET /livez", "GET /readyz", "GET /readyz/modes",
+	"GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/"}
 
 // checkRouter checks the routes of the emitted service in out against the narrowed ST-SUP-RC29-OC15 (decision
 // ST-SUP-Q234 (a)), and gives the table routes.

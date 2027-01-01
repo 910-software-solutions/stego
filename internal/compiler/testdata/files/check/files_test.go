@@ -97,7 +97,7 @@ type service struct {
 	operator caller
 }
 
-// caller is one person with a token, who names the tenant of each request in its header.
+// caller is one person with a token, who uses one tenant.
 type caller struct{ token, subject, tenant string }
 
 type bearer string
@@ -270,7 +270,7 @@ func start(t *testing.T, extra ...string) *service {
 	return s
 }
 
-// as gives a person with a token and an account who works in the tenant. The person is no member yet: see provision.
+// as gives a person with a token and an account, who uses a tenant.
 func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
@@ -289,12 +289,13 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	return caller{token: token, subject: principal.Subject().ID, tenant: tenantID}
 }
 
-// provision makes the tenant with the public route of the operator, and puts the people on its list of members.
-func (s *service) provision(t *testing.T, tenantID string, people ...caller) {
+// provisioned provisions the tenant of the people as the operator and makes them members of it. The check proves no
+// contract of the members, so it writes their rows as the administrator.
+func (s *service) provisioned(t *testing.T, id string, people ...caller) {
 	t.Helper()
-	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+tenantID+`","admins":[{"subject":"admin-of-`+tenantID+`"}]}`).want(t, "the provisioning of "+tenantID, http.StatusCreated)
+	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`).want(t, "the provisioning of "+id, http.StatusCreated)
 	for _, c := range people {
-		_, err := s.admin.Exec("INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants WHERE tenant_id = $2 AND retired_at IS NULL", "user:"+c.subject, tenantID)
+		_, err := s.admin.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", "user:"+c.subject, id)
 		must(t, err)
 	}
 }
@@ -335,9 +336,7 @@ func (s *service) send(t *testing.T, c caller, method, path string, body io.Read
 	request, err := http.NewRequest(method, s.base+path, body)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
-	if c.tenant != "" {
-		request.Header.Set(tenant.Header, c.tenant)
-	}
+	request.Header.Set(tenant.Header, c.tenant)
 	for i := 0; i < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
 	}
@@ -458,8 +457,8 @@ func (s *service) add(t *testing.T, c caller, album, key string, parts ...part) 
 func TestFiles(t *testing.T) {
 	s := start(t)
 	owner, stranger, foreign := s.as(t, "anna", "t1"), s.as(t, "ben", "t1"), s.as(t, "cleo", "t2")
-	s.provision(t, "t1", owner, stranger)
-	s.provision(t, "t2", foreign)
+	s.provisioned(t, "t1", owner, stranger)
+	s.provisioned(t, "t2", foreign)
 	// create makes a row and waits until its relations are in SpiceDB, which the relay writes after the commit.
 	create := func(t *testing.T, path, body string) string {
 		t.Helper()

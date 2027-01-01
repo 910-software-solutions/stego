@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -70,13 +71,17 @@ type grantList struct {
 	everyone string
 }
 
+// OpenToEveryoneEvent is the event name of the line of a migration job whose deployment lets everyone open a tenant.
+// docs/operations.md describes it.
+const OpenToEveryoneEvent = "migrate.provisioning.open_to_everyone"
+
 // ReadProvisioningGrants reads the operators and the openers that the deployment names, for the relations that the
 // tenant provisioning of parts declares (ST-SUP-RP14-LC15). The generated migration job of a service that declares one
 // calls it before it opens the database, so a refused list changes nothing. It refuses a list that does not parse, one
 // with no person, more than MaxGrantPersons persons or the same person twice, a list for a relation that the
 // declaration does not name, a list of operators that is not a list of persons, and everyone when the schema admits no
 // wildcard on the relation. A person with no issuer gets the issuer of the service: the one that the declaration
-// states, or IssuerSetting. Each refusal is a *SettingError that names the setting and no person.
+// states, IssuerSetting, or the one of a list with one provider (soleIssuer). Each refusal is a *SettingError that names the setting and no person.
 func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, error) {
 	p := parts.Provisioning
 	if p == nil {
@@ -119,6 +124,9 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, erro
 			return nil, settingError(openers.setting, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+p.OpenerRelation+"; declare it as relation "+p.OpenerRelation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
 		case openers.text == OpenersEveryone:
 			wanted.everyone = parts.SubjectType
+			// A provider that anybody can join makes everyone a stranger too. An app may want that, so it is no refusal.
+			slog.Warn("service: each person of each sign-in provider may open a tenant; name the persons when a provider lets anybody make an account",
+				otel.SlogEventKey, OpenToEveryoneEvent, "setting", openers.setting)
 		default:
 			if wanted.persons, err = grantPersons(openers, stated, true); err != nil {
 				return nil, err
@@ -192,9 +200,12 @@ func grantPersons(list listText, stated Auth, openers bool) ([]account.SignIn, e
 	for i, person := range persons {
 		at := fmt.Sprintf("the person %d of the list", i+1)
 		if person.Issuer == "" {
-			issuer, err := declared(IssuerSetting, stated.Issuer)
+			issuer, err := soleIssuer(stated)
+			if errors.Is(err, errManyIssuers) {
+				return nil, settingError(name, "has no issuer at "+at+": the service has more than one sign-in provider, so name the issuer of each person")
+			}
 			if err != nil {
-				return nil, ofComponent(err, stated)
+				return nil, err
 			}
 			person.Issuer = issuer
 		}
@@ -241,6 +252,9 @@ func (g *ProvisioningGrants) subjects(ctx context.Context, db *sql.Conn, owner, 
 	if _, err := tx.ExecContext(ctx, "SET LOCAL ROLE "+quote(owner)); err != nil {
 		return nil, err
 	}
+	if err := tellTakenOff(ctx, tx, schema, list); err != nil {
+		return nil, err
+	}
 	ids, err := accounts.EnsureAll(ctx, tx, list.persons)
 	if err != nil {
 		return nil, err
@@ -258,6 +272,30 @@ func (g *ProvisioningGrants) subjects(ctx context.Context, db *sql.Conn, owner, 
 	return subjects, tx.Commit()
 }
 
+// SignInTakenOffEvent is the event name of the line of a listed person whose sign-in was taken off an account. docs/operations.md
+// describes it.
+const SignInTakenOffEvent = "migrate.provisioning.sign_in_taken_off"
+
+// tellTakenOff writes a line for each person of list whose sign-in opens no account and was taken off one. The job makes a
+// new account for it and gives that one the relation, as the list says. This is wrong when the person took the sign-in off
+// because somebody else has it, and only the operator can know.
+func tellTakenOff(ctx context.Context, tx *sql.Tx, schema string, list grantList) error {
+	for i, in := range list.persons {
+		digest := sha256.Sum256([]byte(in.Issuer + "\x00" + in.Subject))
+		var off bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+quote(schema)+".stego_sign_in_changes WHERE sign_in = $1 AND change = 'detached') AND NOT EXISTS (SELECT 1 FROM "+
+			quote(schema)+".stego_sign_ins WHERE issuer = $2 AND subject = $3)", digest[:], in.Issuer, in.Subject).Scan(&off); err != nil {
+			return err
+		}
+		if off {
+			slog.WarnContext(ctx, "the migration job gives a relation to a sign-in that a person took off their account", otel.SlogEventKey, SignInTakenOffEvent,
+				"relation", list.relation, "place", i+1, "stego.remedy",
+				"put the sign-in that the person uses now in the list, and run the job again")
+		}
+	}
+	return nil
+}
+
 // apply makes each relation hold exactly its list, and writes one line for each with the relation and the counts and
 // no person.
 func (g *ProvisioningGrants) apply(ctx context.Context, conn grpc.ClientConnInterface, db *sql.Conn, owner, schema string) error {
@@ -266,9 +304,23 @@ func (g *ProvisioningGrants) apply(ctx context.Context, conn grpc.ClientConnInte
 		if err != nil {
 			return fmt.Errorf("the accounts of the relation %s: %w", list.relation, err)
 		}
-		added, removed, err := list.set(ctx, v1.NewPermissionsServiceClient(conn), g.resource, persons)
-		if err != nil {
-			return fmt.Errorf("the relation %s: %w", list.relation, err)
+		added, removed := 0, 0
+		// A person can move their sign-in to another account between the read of the accounts and the write of the grants:
+		// the accounts are read again after the write, and the grants follow them.
+		for range 3 {
+			more, less, err := list.set(ctx, v1.NewPermissionsServiceClient(conn), g.resource, persons)
+			if err != nil {
+				return fmt.Errorf("the relation %s: %w", list.relation, err)
+			}
+			added, removed = added+more, removed+less
+			now, err := g.subjects(ctx, db, owner, schema, list)
+			if err != nil {
+				return fmt.Errorf("the accounts of the relation %s: %w", list.relation, err)
+			}
+			if slices.Equal(now, persons) {
+				break
+			}
+			persons = now
 		}
 		slog.InfoContext(ctx, "the migration job set the persons of a relation of the tenant provisioning", otel.SlogEventKey, GrantsEvent,
 			"relation", list.relation, "added", added, "removed", removed, "everyone", list.everyone != "")

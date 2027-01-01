@@ -50,6 +50,12 @@ type Identity struct {
 	givenName  string
 	familyName string
 	expires    time.Time
+	issued     time.Time
+	// emailVerified tells whether the token says that the provider verified the email.
+	emailVerified bool
+	// authTime is the time of the active sign-in, and hasAuthTime whether the token holds it (ST-SUP-RP13-LC27).
+	authTime    time.Time
+	hasAuthTime bool
 }
 
 // Principal is the verified issuer and subject pair that names the caller (ST-SUP-RP13-LC13).
@@ -58,6 +64,10 @@ type Principal struct {
 	Subject string
 }
 
+// Key is one text for the sign-in, and another one for each other sign-in and for each account: no verified issuer, no
+// subject and no account holds the character that joins its parts.
+func (p Principal) Key() string { return p.Issuer + "\x00" + p.Subject }
+
 // Account is the ID of the account of the sign-in, and false for a sign-in that has none.
 func (id Identity) Account() (string, bool) { return id.account, id.account != "" }
 
@@ -65,6 +75,19 @@ func (id Identity) Account() (string, bool) { return id.account, id.account != "
 // account may have more than one sign-in. It tells which one this request came in by, for a rule that lets only some of
 // them in.
 func (id Identity) SignIn() (string, bool) { return id.signIn, id.signIn != "" }
+
+// Person is the key by which a limit counts the caller as one person: the account, so that each sign-in of one account
+// takes from one budget, or the issuer and the subject of a sign-in that has none. It is empty for the zero Identity. It
+// is for a count in memory, and not for an ID that a log line, an answer or a row holds.
+func (id Identity) Person() string {
+	switch {
+	case id.account != "":
+		return id.account
+	case id.subject == "":
+		return ""
+	}
+	return id.Principal().Key()
+}
 
 // WithAccount gives id with the account of its sign-in, for the account runtime only: no other package can make an
 // Account that is not zero. It refuses the account of another sign-in.
@@ -108,6 +131,10 @@ func (id Identity) Username() string { return id.username }
 
 // Email is the email claim, empty when absent.
 func (id Identity) Email() string { return id.email }
+
+// EmailVerified tells whether the provider says that the email is the person's own: the claim email_verified is true, or the
+// text "true", as some providers write it. An address that is not verified is what the person typed, so it names nobody.
+func (id Identity) EmailVerified() bool { return id.email != "" && id.emailVerified }
 
 // GivenName is the given_name claim, empty when absent.
 func (id Identity) GivenName() string { return id.givenName }
@@ -197,6 +224,8 @@ type profile struct {
 	email      string
 	givenName  string
 	familyName string
+	// emailVerified is email_verified: true, or the text "true".
+	emailVerified bool
 }
 
 // readProfile reads preferred_username, email, given_name, family_name and the configured attribute claims. Each is
@@ -214,6 +243,8 @@ func readProfile(claims map[string]json.RawMessage, attributes []string) (profil
 			*field = value
 		}
 	}
+	verified := string(claims["email_verified"])
+	p.emailVerified = verified == "true" || verified == `"true"`
 	for _, name := range attributes {
 		value, present, err := profileClaim(claims, name)
 		if err != nil {
