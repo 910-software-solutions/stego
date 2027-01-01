@@ -285,6 +285,17 @@ func TestProvisioningGrants(t *testing.T) {
 		if strings.Count(text, SignInTakenOffEvent) != 1 || !strings.Contains(text, `"place":2`) || strings.Contains(text, "leaver") {
 			t.Errorf("the lines of the job are %s", text)
 		}
+		// A recovery that ended the sign-in gives the same line.
+		exec("UPDATE public.stego_sign_in_changes SET change = 'ended' WHERE change = 'detached'")
+		exec("DELETE FROM public.stego_sign_ins WHERE subject = 'leaver'")
+		text = logged(func() {
+			if err := grants.apply(context.Background(), g.conn, conn, g.migration(nil).OwnerRole, "public"); err != nil {
+				t.Error(err)
+			}
+		})
+		if strings.Count(text, SignInTakenOffEvent) != 1 || !strings.Contains(text, `"place":2`) {
+			t.Errorf("the lines of the job after a recovery are %s", text)
+		}
 	})
 
 	t.Run("ST-SUP-RP14-LC15-T04 The job changes no other relation and no other resource", func(t *testing.T) {
