@@ -148,7 +148,7 @@ func TestFilesOutsideService(t *testing.T) {
 	if err := built(); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("ST-SUP-RP14-LC05-T33 The binary of a service with object storage, a scan and a secret key ring passes its start check with no setting read", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC27-T11 The binary of a service with object storage, a scan and a secret key ring passes its start check with no setting read", func(t *testing.T) {
 		if records, output, err := runStart(binary, hostSettings, "check"); err != nil || len(records) != 0 {
 			t.Errorf("the start check of the service with files: %v\n%s", err, output)
 		}

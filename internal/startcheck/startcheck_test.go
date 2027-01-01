@@ -48,7 +48,7 @@ func binary(t *testing.T, source string, env ...string) string {
 
 func TestBinary(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://setting-of-the-host")
-	t.Run("ST-BLD-UC03-R01-T03 The check of a built binary gives the stage, the fault, the object, the reason and the remedy of its failure record, and the binary sees no setting of the caller", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T01 The check of a built binary gives the stage, the fault, the object, the reason and the remedy of its failure record, and the binary sees no setting of the caller", func(t *testing.T) {
 		name := binary(t, branch+`		if len(os.Environ()) != 0 || len(os.Args) != 2 {
 			os.Stderr.WriteString(os.Getenv("DATABASE_URL"))
 			os.Exit(3)
@@ -74,7 +74,7 @@ func TestBinary(t *testing.T) {
 			t.Errorf("the refusal reads %q, want %q", err, want)
 		}
 	})
-	t.Run("ST-BLD-UC03-R01-T04 A panic that no part of the start takes, an end with no record and a check that waits each give an error with no Go stack", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T02 A panic that no part of the start takes, an end with no record and a check that waits each give an error with no Go stack", func(t *testing.T) {
 		for _, c := range []struct{ name, source, want string }{
 			{"a panic of the package initialisation", branch + "\t\treturn\n\t}\n}\n\nvar _ = func() int { panic(\"the fill has no table\") }()\n", "panic: the fill has no table"},
 			{"no record", branch + "\t\tos.Stderr.WriteString(\"no record\")\n\t\tos.Exit(7)\n\t}\n}\n", "exit status 7 and wrote no failure record"},
@@ -99,7 +99,7 @@ func TestBinary(t *testing.T) {
 			t.Errorf("a stopped caller gave %v", err)
 		}
 	})
-	t.Run("ST-BLD-UC03-R01-T05 A sound service passes, and a binary of another platform is not run and gives the reason", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T03 A sound service passes, and a binary of another platform is not run and gives the reason", func(t *testing.T) {
 		if answer, err := Binary(t.Context(), binary(t, branch+"\t\treturn\n\t}\n\tos.Exit(1)\n}\n"), Limit); answer.Skipped != "" || err != nil {
 			t.Errorf("a sound service gave %q, %v", answer.Skipped, err)
 		}
@@ -205,7 +205,7 @@ func main() {
 
 func TestProject(t *testing.T) {
 	refusing := branch + "\t\tos.Exit(1)\n\t}\n}\n"
-	t.Run("ST-BLD-UC03-R01-T06 The check of a project builds its service offline, writes nothing in the project and refuses a service that stops", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T04 The check of a project builds its service offline, writes nothing in the project and refuses a service that stops", func(t *testing.T) {
 		root := module(t, map[string]string{"out/main.go": refusing})
 		before := names(t, root)
 		answer, err := Project(t.Context(), root, "out", "")
@@ -216,7 +216,7 @@ func TestProject(t *testing.T) {
 			t.Errorf("the check changed the files of the project:\n%s\nwant\n%s", after, before)
 		}
 	})
-	t.Run("ST-BLD-UC03-R01-T07 The check of a project keeps its compiled packages in the build cache of the user for the next check, and writes nothing in the home folder", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T07 The check of a project keeps its compiled packages in the build cache of the user for the next check, and writes nothing in the home folder", func(t *testing.T) {
 		home, cache := t.TempDir(), t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CONFIG_HOME", "")
@@ -237,7 +237,7 @@ func TestProject(t *testing.T) {
 			t.Errorf("the check wrote in the home folder:\n%s", files)
 		}
 	})
-	t.Run("ST-BLD-UC03-R01-T08 A project that cannot be built offline, or whose main package takes no argument check, is not checked and gives the reason", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T08 A project that cannot be built offline, or whose main package takes no argument check, is not checked and gives the reason", func(t *testing.T) {
 		for _, c := range []struct {
 			name  string
 			files map[string]string

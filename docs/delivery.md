@@ -568,6 +568,14 @@ These run the check:
 | `stego build` | It fails with the reason and writes no result. |
 | The build of the `Containerfile`, such as on Konflux | The build fails, with the failure record in its log. |
 
+`stego apply` and `stego build` run code that STEGO did not write: the fills and each Go module of the service. So they
+start the check with no environment, in an empty folder, in a process group of its own that ends with the check. On
+Linux the check also has a user, a network and a process namespace of its own, so it has no network. A host that refuses
+these namespaces, as many containers do, and a host that is not Linux run the check with their network, and one NOTE line
+says so. The check can still read each file that the user of the command can read. So give a CI job that runs
+`stego build` no signing key and no token that can publish: sign and publish in another job, which takes the result by
+its digest, as `.github/workflows/application-build.yml` does.
+
 The check makes the HTTP service and the gRPC service of a declaration. The binary of a browser-service takes the
 argument too, but only its package initialisation is checked. The processes of `grpc-processes` and the workloads of
 `controller` have a main of their own and do not take the argument.

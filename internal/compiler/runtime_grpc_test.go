@@ -112,7 +112,7 @@ func TestRuntimeGRPC(t *testing.T) {
 	p.goCommand("vet", "-trimpath", "./out/...")
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
-	t.Run("ST-SUP-RP14-LC05-T26 The binary of a generated gRPC service passes its start check with no setting read", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC27-T08 The binary of a generated gRPC service passes its start check with no setting read", func(t *testing.T) {
 		if records, output, err := runStart(binary, hostSettings, "check"); err != nil || len(records) != 0 {
 			t.Fatalf("the start check of the gRPC service: %v\n%s", err, output)
 		}

@@ -1462,7 +1462,7 @@ func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
 }
 
 func TestBuildChecksTheStart(t *testing.T) {
-	t.Run("ST-BLD-UC03-R01-T10 stego build runs the start check of the executable, and gives the reason and no result for a service that would stop at its start", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T09 stego build runs the start check of the executable, and gives the reason and no result for a service that would stop at its start", func(t *testing.T) {
 		localModuleSources(t, tinyModule+"@"+tinyVersion)
 		goTool := pinnedGo(t)
 		root := t.TempDir()
