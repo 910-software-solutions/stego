@@ -64,7 +64,11 @@ name: cli-application
 # with the policy of the CLI (ST-STD-RUNTIME-R05). The component emits only cmd/main.go and, with no factory_package,
 # the definitions in app/commands.go: no out/cli/command, out/cli/client or out/cli/buildidentity, so a factory that
 # imports out/cli/command must import registry/runtime/cli (docs/upgrade.md).
-version: 2.0.0
+# Version 2.1.0 takes --tenant and sends it as the header Stego-Tenant for each operation that names a tenant (ST-SUP-
+# RC04-OC41), and takes the old name of a renamed field as a flag (ST-SUP-RC20-OC73). It needs runtime v0.269.0.
+# Version 2.2.0 takes the present names of a renamed entity and field, and keeps the old ones as aliases. It needs
+# runtime v0.269.0.
+version: 2.2.0
 stage: ga
 output_namespace: cli
 config:

@@ -115,10 +115,10 @@ func TestFeedGeneration(t *testing.T) {
 			change func(*gen.Context)
 			want   string
 		}{
-			"an activity with no permission": {func(c *gen.Context) { delete(mark(c).Permissions, types.OpActivity) }, "never public"},
-			"a public activity":              {func(c *gen.Context) { mark(c).Permissions[types.OpActivity] = types.PermissionPublic }, "never public"},
-			"viewers with no permission":     {func(c *gen.Context) { delete(mark(c).Permissions, types.OpViewers) }, "never public"},
-			"public viewers":                 {func(c *gen.Context) { mark(c).Permissions[types.OpViewers] = types.PermissionPublic }, "never public"},
+			"an activity with no permission":                           {func(c *gen.Context) { delete(mark(c).Permissions, types.OpActivity) }, "never public"},
+			"a public activity":                                        {func(c *gen.Context) { mark(c).Permissions[types.OpActivity] = types.PermissionPublic }, "never public"},
+			"viewers with no permission":                               {func(c *gen.Context) { delete(mark(c).Permissions, types.OpViewers) }, "never public"},
+			"public viewers":                                           {func(c *gen.Context) { mark(c).Permissions[types.OpViewers] = types.PermissionPublic }, "never public"},
 			"an activity of a deleted row with no tenant provisioning": {func(c *gen.Context) { mark(c).ActivityAfterDelete = "see_deleted" }, "ST-SUP-RC29-OC01"},
 			"erased viewers with no tenant provisioning":               {func(c *gen.Context) { mark(c).ViewersAfterErasure = "see_erased" }, "ST-SUP-RC29-OC01"},
 		} {
