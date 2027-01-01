@@ -28,6 +28,7 @@ collections:
   todos:
     entity: Todo
     operations: [create, read, update, delete, list]
+rate_limits: {mode: enforce}
 `
 
 // TestModesAndMixinsAreKnown proves ST-DECL-INV28 in process, on the declaration as a value: checking refuses an

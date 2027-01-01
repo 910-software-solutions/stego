@@ -100,6 +100,9 @@ type WorkerConfig struct {
 	// Tenants is the tenant list that a destination registered with ActiveTenants checks, such as the tenant gate of
 	// a service that declares its provisioning (ST-SUP-RC27-OC12). Nil checks no tenant.
 	Tenants TenantList
+	// Retired gives the retired tenants of the service, whose open messages nobody can work off: the gauge outbox.open
+	// and the line worker.retiring count them apart. Nil: the service retires no tenant.
+	Retired func(ctx context.Context) ([]string, error)
 }
 
 // MaxNotUnderstoodBound is the longest not-understood bound of a destination (ST-SUP-RP01-LC40).
@@ -159,14 +162,16 @@ type Worker struct {
 	// reserved are the connections of the pool that others hold (Reserve).
 	reserved int
 	// wakes wakes the extra slots of each destination that has some. Run sets it before a slot starts.
-	wakes     map[string]chan struct{}
-	running   atomic.Bool
-	started   atomic.Bool
-	stop      chan struct{}
-	stopOnce  sync.Once
-	drain     chan struct{}
-	drainOnce sync.Once
-	finished  chan struct{}
+	wakes map[string]chan struct{}
+	// drainLines are the last lines of the destinations that retire. Only the purge timer uses them.
+	drainLines map[string]drainLine
+	running    atomic.Bool
+	started    atomic.Bool
+	stop       chan struct{}
+	stopOnce   sync.Once
+	drain      chan struct{}
+	drainOnce  sync.Once
+	finished   chan struct{}
 
 	delivered           atomic.Uint64
 	retried             atomic.Uint64
@@ -620,6 +625,9 @@ func (w *Worker) purgeTimer(ctx context.Context) {
 			if err := w.purgeAdded(ctx); err != nil && ctx.Err() == nil {
 				w.databaseFailures.Add(1)
 			}
+			if err := w.logDrain(ctx); err != nil && ctx.Err() == nil {
+				w.databaseFailures.Add(1)
+			}
 		}
 	}
 }
@@ -756,6 +764,7 @@ type metrics struct {
 	frees   metric.Int64Counter
 	logger  otellog.Logger
 	gauge   metric.Registration
+	open    metric.Registration
 	enabled bool
 }
 
@@ -817,6 +826,9 @@ func newMetrics(provider metric.MeterProvider, logs otellog.LoggerProvider, w *W
 		return nil
 	}, oldest)
 	if err != nil {
+		return nil, err
+	}
+	if m.open, err = openGauge(meter, w); err != nil {
 		return nil, err
 	}
 	m.enabled = true

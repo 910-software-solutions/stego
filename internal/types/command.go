@@ -12,6 +12,10 @@ import (
 type Command struct {
 	// Name is the command's name, unique in the declaration, such as reserve-and-charge.
 	Name string `yaml:"name"`
+	// ID is the permanent ID that the declaration states (ST-DECL-INV125), and Label the written name when it is not the
+	// ID. After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Writes names the entities that the command handle may read and write.
 	Writes []string `yaml:"writes"`
 	// Reads names the entities that the command handle may only read, through a read-only repository whose values hold
@@ -58,6 +62,11 @@ type Command struct {
 	// caller's own earlier writes in its tenant, so it sees each row that the caller wrote before the relay wrote its
 	// relationships (ST-DECL-EN18, decision ST-SUP-Q256 (a)). False when it is not given.
 	WaitsForOwnWrites bool `yaml:"waits_for_own_writes,omitempty"`
+	// Files states that the command takes files with its request, as multipart/form-data (ST-DECL-EN18,
+	// ST-SUP-RC20-OC66). Nil is a command with a JSON request.
+	Files *CommandFiles `yaml:"files,omitempty"`
+	// RateLimit is the limit of the route of the command, or nil when it takes from the service budget (ST-DECL-EN30).
+	RateLimit *RouteLimit `yaml:"rate_limit,omitempty"`
 }
 
 // Effect is one effect that a command or a worker may stage: the outbox destination and the effect name, which is

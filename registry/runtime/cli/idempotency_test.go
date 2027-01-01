@@ -30,6 +30,8 @@ type keyFixture struct {
 	// kept makes each answer to a POST or a PATCH with a key carry Idempotency-Kept: 1, as a service of this release
 	// that keeps the key does (ST-SUP-RC04-OC34).
 	kept bool
+	// limit answers a request itself, as a rate limit of the service does, and then tells true. Nil answers none.
+	limit func(http.ResponseWriter, *http.Request) bool
 }
 
 // keep sets whether each answer to a write with a key carries Idempotency-Kept: 1.
@@ -57,6 +59,12 @@ func keySetup(t *testing.T, app Application) *keyFixture {
 	t.Setenv("TEST_CLI_CONFIG", filepath.Join(f.directory, "config.json"))
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if f.limit != nil && f.limit(w, r) {
+			f.mu.Lock()
+			f.requests = append(f.requests, keyRequest{r.Method, r.URL.Path, strings.Join(r.Header.Values("Idempotency-Key"), ","), string(body)})
+			f.mu.Unlock()
+			return
+		}
 		if r.Method == "GET" && r.URL.RawQuery != "" {
 			// The apply lookup finds no resource.
 			w.Header().Set("Content-Type", "application/json")
@@ -103,8 +111,8 @@ func keySetup(t *testing.T, app Application) *keyFixture {
 			return
 		}
 		name := "first"
-		if strings.Contains(string(body), "second") {
-			name = "second"
+		if _, rest, ok := strings.Cut(string(body), `"name":"`); ok {
+			name, _, _ = strings.Cut(rest, `"`)
 		}
 		id := "one"
 		if r.Method != "POST" {
@@ -519,7 +527,7 @@ func TestOwnedPrivateFiles(t *testing.T) {
 			t.Fatalf("a private body file of the user that holds the pin gave %v", err)
 		}
 		asOtherUser(t)
-		data, private, err := readBody(secret)
+		data, private, err := readBody(context.Background(), secret)
 		if err != nil || private || len(data) == 0 {
 			t.Errorf("readBody of a file of another user gave private %t and %v, want the file read and not private", private, err)
 		}
@@ -564,6 +572,63 @@ func TestOwnedPrivateFiles(t *testing.T) {
 		}
 		if got := f.got(); len(got) != 0 {
 			t.Errorf("a refused command reached the server: %+v", got)
+		}
+	})
+}
+
+func TestStandardInputBody(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC32-T08 --body - reads a secret member from standard input, and refuses a shared file that is redirected to it", func(t *testing.T) {
+		app := applyDefinition()
+		app.Commands = append(app.Commands, Command{Name: []string{"accept", "invitation"}, Method: "POST", Path: "/invitations/accept",
+			BodyFields: []Field{{Key: "secret", Type: "string", Required: true}}, Success: []int{201}})
+		f := keySetup(t, app)
+		stdin := os.Stdin
+		t.Cleanup(func() { os.Stdin = stdin })
+		piped := func(text string) error {
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			go func() { _, _ = write.WriteString(text); _ = write.Close() }()
+			os.Stdin = read
+			return run2(app, "accept", "invitation", "--body", "-")
+		}
+		if err := piped(`{"secret":"stgi_x"}`); err != nil {
+			t.Fatalf("a secret on standard input gave %v", err)
+		}
+		if got := f.got(); len(got) != 1 || !strings.Contains(got[0].body, "stgi_x") {
+			t.Fatalf("the server got %+v, want the secret in the body", got)
+		}
+		f.next()
+		for name, text := range map[string]string{"nothing": "", "no JSON": "stgi_x", "a body over the limit": `{"secret":"` + strings.Repeat("a", maxBodyFile) + `"}`} {
+			if err := piped(text); err == nil || strings.Contains(err.Error(), "stgi_x") {
+				t.Errorf("%s on standard input gave %v, want a refusal that does not hold it", name, err)
+			}
+		}
+		for mode, taken := range map[os.FileMode]bool{0600: true, 0644: false} {
+			path := filepath.Join(f.directory, "redirected.json")
+			if err := os.WriteFile(path, []byte(`{"secret":"stgi_x"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.Stdin = file
+			if err := run2(app, "accept", "invitation", "--body", "-"); (err == nil) != taken {
+				t.Errorf("a file of mode %o as standard input gave %v", mode, err)
+			}
+			_ = file.Close()
+		}
+		if got := f.got(); len(got) != 1 {
+			t.Errorf("the server got %d more requests, want the one of the private file", len(got))
+		}
+		if err := run2(app, "accept", "invitation", "--secret", "stgi_x"); err == nil {
+			t.Error("the secret was taken from a flag")
 		}
 	})
 }

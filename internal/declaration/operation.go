@@ -21,12 +21,18 @@ type Facts struct {
 	// RuntimeData is true for a service on the runtime data path, whose outbox relay and audit sink run in the worker
 	// mode and whose audit jobs run in the controller mode (ST-DECL-INV89).
 	RuntimeData bool
+	// RateLimitsUnserved is true when the active component set is known and does not hold the components of the runtime
+	// data path, whose service runtime counts the requests (ST-SUP-RP14-LC19).
+	RateLimitsUnserved bool
 	// CollectionsUnserved is true when the active component set is known and has no component that serves
 	// collections (ST-DECL-INV92).
 	CollectionsUnserved bool
 	// ComponentsUnresolved is true when the active component set is not known, because its ports did not resolve.
 	// A check that needs a component then reports no fault of its own: the resolution fault names the cause.
 	ComponentsUnresolved bool
+	// AuthProvider is the name of the active auth provider, and SubjectClaim the token claim that it takes the subject
+	// of the caller from (ST-DECL-INV113). Both are empty when no auth provider is active.
+	AuthProvider, SubjectClaim string
 }
 
 // The slots that the fills of commands, queries and workers implement. Each capability component (ST-SUP-RC32,
@@ -52,6 +58,8 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateGRPCServed(service, facts)...)
 	faults = append(faults, validateOperationRoutes(service, facts)...)
 	faults = append(faults, validateOwnRoutes(service)...)
+	faults = append(faults, validateSelfServiceProvider(service, facts)...)
+	faults = append(faults, validateMembersServed(service, facts)...)
 	faults = append(faults, validateOperationRefusals(service)...)
 	faults = append(faults, validateCommandRetry(service.Commands)...)
 	faults = append(faults, validateWorkerNames(service)...)
@@ -86,6 +94,7 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateObservationCounts(service.Observations)...)
 	faults = append(faults, validateFillModules(service.FillModules)...)
 	faults = append(faults, validateRuntimeData(service, facts)...)
+	faults = append(faults, validateRateLimitsServed(service, facts)...)
 	return faults
 }
 

@@ -10,8 +10,9 @@ import (
 const personalID = "The ID of the subject, as the authorization of the service has it. It is personal data: it names one person or one program, and it can hold the identifier that the sign-in provider gave them"
 
 // feedOperation describes GET {collection}/{id}/activity or GET {collection}/{id}/viewers of the collection
-// (ST-SUP-RC20-OC70). parents are the path parameters of the ancestors.
-func feedOperation(c types.Collection, op types.Operation, tag, pascal string, parents []openAPIParam) openAPIOperation {
+// (ST-SUP-RC20-OC70). parents are the path parameters of the ancestors. The viewers of an entity with Viewers after
+// erasure also give the erased persons, and those of one with a file field that is no preview the latest download.
+func feedOperation(c types.Collection, e types.Entity, op types.Operation, tag, pascal string, parents []openAPIParam) openAPIOperation {
 	summary, name, kind := "Who created, changed and deleted "+c.Entity+" via "+c.Name+", the latest first", "activityOf"+pascal, c.Entity+"ActivityList"
 	item, since := activityItemSchema(), "The time from which changes are kept: an earlier change is not in the list"
 	if op == types.OpViewers {
@@ -19,14 +20,24 @@ func feedOperation(c types.Collection, op types.Operation, tag, pascal string, p
 		item, since = viewerItemSchema(), "The time from which views are kept: a person whose latest view is earlier is not in the list"
 	}
 	most, least := 100.0, 1.0
+	missing := "Not found: the row does not exist, or the caller does not hold the permission " + string(op) + " on it"
+	var also []openAPIParam
+	if op == types.OpViewers && slices.ContainsFunc(e.FileFields(), func(f types.Field) bool { return !f.Preview() }) {
+		item.Properties["last_downloaded"] = openAPISchema{Type: "string", Format: "date-time", Description: "The latest time when the person downloaded a file of the row, which is also a view; absent when they downloaded none"}
+	}
+	if op == types.OpViewers && e.ViewersAfterErasure != "" {
+		item.Properties["erased"] = openAPISchema{Type: "string", Format: "date-time", Description: "The time when the person was erased; there only with erased=true"}
+		also = []openAPIParam{{Name: "erased", In: "query", Description: "true gives, in place of the others, the persons who were erased after they viewed the row, by ID; it needs a permission of its own for the whole tenant", Schema: openAPISchema{Type: "boolean", Default: false}}}
+		missing += "; with erased=true, the permission for the erased viewers of the tenant"
+	}
 	return openAPIOperation{
 		Summary:     summary,
 		OperationID: name,
 		Tags:        []string{tag},
-		Parameters: append(slices.Clone(parents),
+		Parameters: append(append(slices.Clone(parents),
 			openAPIParam{Name: "id", In: "path", Required: true, Schema: openAPISchema{Type: "string"}},
 			openAPIParam{Name: "pageSize", In: "query", Description: "The most entries of the page; a larger number than 100 gives 100", Schema: openAPISchema{Type: "integer", Default: 50, Minimum: &least}},
-			openAPIParam{Name: "cursor", In: "query", Description: "The next value of the previous page", Schema: openAPISchema{Type: "string"}}),
+			openAPIParam{Name: "cursor", In: "query", Description: "The next value of the previous page", Schema: openAPISchema{Type: "string"}}), also...),
 		Responses: map[string]openAPIResponse{
 			"200": {Description: "Successful response", Content: jsonContent(openAPISchema{
 				Type: "object",
@@ -39,7 +50,7 @@ func feedOperation(c types.Collection, op types.Operation, tag, pascal string, p
 				},
 				Required: []string{"kind", "size", "since", "items"},
 			})},
-			"404": {Description: "Not found: the row does not exist, or the caller does not hold the permission " + string(op) + " on it"},
+			"404": {Description: missing},
 		},
 	}
 }

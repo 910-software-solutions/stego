@@ -56,17 +56,21 @@ authorities that verify a SpiceDB whose certificate a private authority signs, a
 the system roots), `STEGO_QUERY_CURSOR_KEY_FILE` for the key
 of the list cursors, and `STEGO_SERVICE_VERSION` for the release that each audit
 row names. It takes the issuer and the audience that the declaration states for
-jwt-auth; when the declaration states none, it reads `STEGO_AUTHN_ISSUER` and
-`STEGO_AUTHN_AUDIENCE`. When the declaration states no public key file, it reads
+jwt-auth or oidc-auth; when the declaration states none, it reads `STEGO_AUTHN_ISSUER` and
+`STEGO_AUTHN_AUDIENCE`. With oidc-auth it finds the key document through the discovery
+document of the issuer. With jwt-auth, when the declaration states no public key file, it reads
 the key document of the issuer from `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE`.
 With rh-sso-auth it finds the key document through the discovery document of the
-declared issuer, a Red Hat SSO realm, takes the tenant from the claim `org_id`, and
+declared issuer, a Red Hat SSO realm, and
 reads no key document setting. `STEGO_AUTHN_CA_FILE` adds certificate authorities
 for the key document or the discovery document.
+With `provider_list: true` of oidc-auth, the service trusts the 1 to 10 providers of the
+file `STEGO_SIGN_IN_PROVIDERS_FILE`, each with its own settings and keys. See
+[Let one service trust several sign-in providers](docs/operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth).
 With oidc-auth, `accept_id_token: true` in the declaration lets the verifier accept
 an OpenID Connect ID token as the bearer, for a web client and an API that share one
 client ID at a provider with no JWT access token, such as tsidp. No environment
-variable turns it on. The ID token rules apply to a token with a `nonce`, `at_hash`, `c_hash`
+variable turns it on for the one provider of a declaration. The ID token rules apply to a token with a `nonce`, `at_hash`, `c_hash`
 or the payload `typ` `ID`, so the web client must send a `nonce` in every authorization
 request. See [Accept an ID token as the bearer](docs/operations.md#accept-an-id-token-as-the-bearer-oidc-auth).
 The binary runs the modes that the `--mode` option or `STEGO_MODE` selects: api,
@@ -325,8 +329,7 @@ error_type_base: https://api.example.com/errors/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -363,7 +366,11 @@ with no parent is then decided on the service-level resource of the tenant
 A create under a parent is decided on the parent through its reference, so it
 stays `public`. A pooled service also names its tenant
 provisioning: the resource type, with a definition of its own, on which an operator
-is allowed to provision and retire tenants.
+is allowed to provision and retire tenants. The deployment names the operators
+(see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
+The service keeps the list of who belongs to which tenant, and a signed-in person
+can open a tenant and invite others (see
+[Let several people share one tenant](docs/tenant-members.md)).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case
@@ -439,7 +446,7 @@ may hold only the patchable fields, `kind` (the name of the entity), and a
 field that a collection write cannot change with its stored value. The
 names must match in letter case. A patch refuses each other member with a
 400 validation problem that names the member (rest-api 4.24.0), such as a
-field that is not patchable or the new name of a renamed field, and changes
+field that is not patchable or the new name of a field that has an `id`, and changes
 nothing. The OpenAPI document gives the body of the patch as the schema
 `<Collection>PatchRequest`, with `additionalProperties: false`.
 
@@ -473,8 +480,8 @@ A create, an update and an upsert take in the body only the fields of the
 entity, by their API names, and `kind`. The names must match in letter case.
 The body may also give `id`, `href` and each field that the server sets, as a
 read gives them, so a client can send back a row that it read: the server
-ignores these values. Each other member, such as a typo, the declared name of
-a renamed field or `tenant_id`, gets a 400 validation problem that names the
+ignores these values. Each other member, such as a typo, the new name of
+a field that has an `id` or `tenant_id`, gets a 400 validation problem that names the
 member (rest-api 4.27.0), and the request changes nothing. An implicit field
 of the collection may only be left out or given with the value of the
 collection. The OpenAPI document gives the body as the schema
@@ -516,6 +523,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -646,7 +654,9 @@ To declare commands, queries, workers and observations, and to write their
 fills, see [docs/commands-queries-workers.md](docs/commands-queries-workers.md). For the settings of a
 field, the secret fields, the methods of a handle and the decision of each, the change events and the
 tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To take the change events
-of another service, see [docs/subscriptions.md](docs/subscriptions.md).
+of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give a row a photo, a PDF or
+another file, see [docs/files.md](docs/files.md), and for object storage and a malware scan
+[docs/object-storage.md](docs/object-storage.md).
 
 New fill methods return an error until you implement them. They use the generated
 slot types and include a constructor and an interface check. STEGO does not

@@ -11,10 +11,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// declarationKeys marks each key of the declaration that holds a text of the author: whether the text names an entity
-// or a field by its written name (reference), names one by its permanent ID (id), or names none (none). A key of a map
+// declarationKeys marks each key of the declaration that holds a text of the author: whether the text names an entity,
+// a field or an action by its written name (reference), names one by its permanent ID (id), or names none (none). A key of a map
 // is <Type>.<key>{key}, and its value <Type>.<key>.
 var declarationKeys = map[string]string{
+	"APIBreak.field":                               "id", // the entity and the field as the document of the API names them
+	"APIBreak.operation":                           "none",
+	"APIBreak.parameter":                           "none",
+	"APIBreak.reason":                              "none",
 	"ArgoCDDelivery.project":                       "none",
 	"Audit.level":                                  "none",
 	"Audit.pii":                                    "none",
@@ -33,13 +37,15 @@ var declarationKeys = map[string]string{
 	"Collection.operations":                        "none",
 	"Collection.patchable":                         "reference",
 	"Collection.path_prefix":                       "none",
+	"Collection.rate_limits{key}":                  "none",
 	"Collection.scope":                             "reference",
 	"Collection.scope{key}":                        "reference",
 	"Collection.upsert_key":                        "reference",
 	"Command.fill":                                 "none",
 	"Command.lock_timeout":                         "none",
 	"Command.method":                               "none",
-	"Command.name":                                 "none",
+	"Command.id":                                   "id",
+	"Command.name":                                 "reference", // the name itself, which reading replaces with the ID
 	"Command.permission":                           "none",
 	"Command.reads":                                "reference",
 	"Command.relationships_written":                "none",
@@ -49,8 +55,10 @@ var declarationKeys = map[string]string{
 	"Command.retry_on_conflict":                    "none",
 	"Command.route":                                "none",
 	"Command.writes":                               "reference",
+	"CommandFiles.members":                         "none", // members of the request message
 	"Controller.lease_ttl":                         "none",
-	"Controller.name":                              "none",
+	"Controller.id":                                "id",
+	"Controller.name":                              "reference", // the name itself, which reading replaces with the ID
 	"Controller.resync":                            "none",
 	"Controller.sources":                           "none",
 	"Controller.tenants":                           "none",
@@ -83,14 +91,15 @@ var declarationKeys = map[string]string{
 	"Entity.observations":                          "reference",
 	"Entity.observations{key}":                     "none",
 	"Entity.tenant":                                "none",
+	"Entity.viewers_after_erasure":                 "none",
 	"EntityAuthorization.context_fields":           "none", // request.<caveat parameter>
+	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityAuthorization.permissions":              "none",
 	"EntityAuthorization.permissions{key}":         "none",
 	"EntityAuthorization.public_reasons":           "none",
 	"EntityAuthorization.public_reasons{key}":      "none",
 	"EntityAuthorization.references{key}":          "reference",
 	"EntityAuthorization.resource_type":            "none",
-	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityEvents.fields":                          "reference",
 	"EntityEvents.pii_reasons":                     "none",
 	"EntityEvents.pii_reasons{key}":                "reference",
@@ -101,8 +110,11 @@ var declarationKeys = map[string]string{
 	"Field.default":                                "none",
 	"Field.deleting":                               "none",
 	"Field.filled_by":                              "none", // a fill
+	"Field.format":                                 "none",
 	"Field.id":                                     "id",
+	"Field.media_types":                            "none",
 	"Field.name":                                   "reference", // the name itself, which reading replaces with the ID
+	"Field.name_from":                              "reference",
 	"Field.pattern":                                "none",
 	"Field.sensitivity":                            "none",
 	"Field.to":                                     "reference",
@@ -112,6 +124,22 @@ var declarationKeys = map[string]string{
 	"Field.values":                                 "none",
 	"Field.writable":                               "none",
 	"FieldAttempts.unlock_after":                   "none",
+	"FileScan.keep_refused":                        "none",
+	"FileScan.too_large":                           "none",
+	"SelfService.permission":                       "none",
+	"MemberRole.given_by":                          "none",
+	"MemberRole.label":                             "none",
+	"RecentSignIn.proof":                           "none",
+	"RecentSignIn.reason":                          "none",
+	"RecentSignIn.within":                          "none",
+	"TenantMembers.admin_given_by":                 "none",
+	"TenantMembers.invitation_life":                "none",
+	"TenantMembers.permission":                     "none",
+	"TenantMembers.roles{key}":                     "none",
+	"TenantMembers.view":                           "none",
+	"TenantProvisioning.operator":                  "none",
+	"TenantProvisioning.opener":                    "none",
+	"FileScan.provider":                            "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
 	"Idempotency.fingerprint":                      "none",
@@ -127,9 +155,10 @@ var declarationKeys = map[string]string{
 	"ListTerm.op":                                  "none",
 	"ListTerm.param":                               "none",
 	"ListTerm.value":                               "none",
+	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Money.currency":                               "none",
 	"Observation.counts":                           "none",
-	"Observation.emitted_by":                       "none", // commands, queries, workers and slot bindings
+	"Observation.emitted_by":                       "reference", // a command, a query or a worker; or a slot binding, which stays
 	"Observation.kind":                             "none",
 	"Observation.name":                             "none",
 	"Observation.outcome_measured":                 "none",
@@ -139,12 +168,17 @@ var declarationKeys = map[string]string{
 	"ObservationField.type":                        "reference",
 	"Query.fill":                                   "none",
 	"Query.method":                                 "none",
-	"Query.name":                                   "none",
+	"Query.id":                                     "id",
+	"Query.name":                                   "reference", // the name itself, which reading replaces with the ID
 	"Query.permission":                             "none",
 	"Query.reads":                                  "reference",
 	"Query.resource_member":                        "none",
 	"Query.resource_type":                          "none",
 	"Query.route":                                  "none",
+	"RateLimit.burst":                              "none",
+	"RateLimit.rate":                               "none",
+	"RateLimits.mode":                              "none",
+	"RateLimits.reason":                            "none",
 	"Reference.permission":                         "none",
 	"Reference.relation":                           "none",
 	"Reference.within":                             "reference",
@@ -154,6 +188,7 @@ var declarationKeys = map[string]string{
 	"Relationship.subject_field":                   "reference",
 	"Relationship.subject_source":                  "none",
 	"Relationship.subject_type":                    "none",
+	"RouteLimit.reason":                            "none",
 	"SchemaChange.conversion":                      "none",
 	"SchemaChange.definition":                      "id", // after F
 	"SchemaChange.entity":                          "id",
@@ -172,11 +207,11 @@ var declarationKeys = map[string]string{
 	"ServiceDeclaration.component_namespaces{key}": "none",
 	"ServiceDeclaration.declaration_version":       "none",
 	"ServiceDeclaration.error_type_base":           "none",
+	"ServiceDeclaration.id":                        "id",
 	"ServiceDeclaration.kind":                      "none",
 	"ServiceDeclaration.language":                  "none",
 	"ServiceDeclaration.mixins":                    "none",
 	"ServiceDeclaration.modes":                     "none",
-	"ServiceDeclaration.id":                        "id",
 	"ServiceDeclaration.name":                      "none", // the name itself, which reading replaces with the ID
 	"ServiceDeclaration.overrides":                 "id",   // a setting of the type entity-ref or field-ref
 	"ServiceDeclaration.overrides{key}":            "none",
@@ -191,7 +226,6 @@ var declarationKeys = map[string]string{
 	"Subscription.events":                          "none", // kinds of another service
 	"Subscription.name":                            "none",
 	"Subscription.source":                          "none",
-	"Tenancy.claim":                                "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
@@ -201,7 +235,8 @@ var declarationKeys = map[string]string{
 	"TenantProvisioning.retire":                    "none",
 	"Worker.fill":                                  "none",
 	"Worker.lease_ttl":                             "none",
-	"Worker.name":                                  "none",
+	"Worker.id":                                    "id",
+	"Worker.name":                                  "reference", // the name itself, which reading replaces with the ID
 	"Worker.permission":                            "none",
 	"Worker.reads":                                 "reference",
 	"Worker.resource_type":                         "none",
@@ -249,7 +284,7 @@ func declarationTexts(t *testing.T, value reflect.Value, typ reflect.Type, key s
 			}
 		}
 	case reflect.Struct:
-		if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[MinorUnits]() {
+		if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[MinorUnits]() || typ == reflect.TypeFor[ByteSize]() {
 			return
 		}
 		for i := range typ.NumField() {
@@ -277,8 +312,8 @@ func declarationTexts(t *testing.T, value reflect.Value, typ reflect.Type, key s
 	}
 }
 
-// renamedDeclaration names an entity or a field in every key that takes a reference. Each written name starts with New
-// or new_, and each ID with Old or old_.
+// renamedDeclaration names an entity, a field or an action in every key that takes a reference. Each written name
+// starts with New, new_ or new-, and each ID with Old, old_ or old-.
 const renamedDeclaration = `
 kind: service
 name: new-shop
@@ -307,10 +342,11 @@ entities:
     fields:
       - {name: new_buyer, id: old_buyer, type: ref, to: NewCustomer}
       - {name: new_group, id: old_group, type: string}
-      - {name: new_total, id: old_total, type: int64}
+      - {name: new_total, id: old_total, type: int64, old_names: [{name: total_before, last_version: 1}]}
       - {name: new_state, id: old_state, type: string}
       - {name: new_start, id: old_start, type: timestamp}
       - {name: new_end, id: old_end, type: timestamp}
+      - {name: new_paper, id: old_paper, type: file, sensitivity: pii, name_from: new_state}
   - name: NewNote
     id: OldNote
     dropped_by: drop-note
@@ -335,21 +371,25 @@ invariants:
   - {name: within_limit, kind: sum_limit, on: NewOrder.new_total, parent: newcustomer.new_limit}
   - {name: by_reference, kind: sum_limit, on: NewOrder.new_total, parent: new_buyer.new_limit}
 commands:
-  - name: pay
+  - name: new-pay
+    id: old-pay
     writes: [NewOrder]
     reads: [NewCustomer]
     resets_attempts: [NewCustomer.new_name]
     lists: [{name: open, entity: NewOrder, filter: [{field: new_state, op: equals, value: new_state}]}]
 queries:
-  - {name: find, reads: [NewOrder]}
+  - {name: new-find, id: old-find, reads: [NewOrder]}
 workers:
-  - name: sweep
+  - name: new-sweep
+    id: old-sweep
     trigger: every 1m
     writes: [NewOrder]
     reads: [NewCustomer]
     lists: [{name: open, entity: NewOrder, filter: [{field: new_state, op: is_set}]}]
+controllers:
+  - {name: new-loop, id: old-loop}
 observations:
-  - {name: paid, kind: event, severity: info, emitted_by: [pay], fields: [{name: total, type: NewOrder.new_total}, {name: how, type: enum(new_state | other)}]}
+  - {name: paid, kind: event, severity: info, emitted_by: [new-pay, new-find, new-sweep], fields: [{name: total, type: NewOrder.new_total}, {name: how, type: enum(new_state | other)}]}
 schema_changes:
   - {id: drop-note, kind: drop, entity: OldNote}
 schema_history:
@@ -365,8 +405,7 @@ func readRenamed(t *testing.T, text string) ServiceDeclaration {
 	return sd
 }
 
-// Each key of the declaration is marked as one that names an entity or a field or as one that does
-// not, and reading puts the ID in each that does. A new key fails this test until somebody marks it.
+// Each key of the declaration is marked as one that names an entity, a field or an action or as one that does not, and reading puts the ID in each that does. A new key fails this test until somebody marks it.
 func testEachReferenceOfTheDeclarationIsResolved(t *testing.T) {
 	sd := readRenamed(t, renamedDeclaration)
 	for _, f := range sd.IdentityFaults {
@@ -377,7 +416,7 @@ func testEachReferenceOfTheDeclarationIsResolved(t *testing.T) {
 	for key, held := range texts {
 		mark, marked := declarationKeys[key]
 		if !marked {
-			t.Errorf("the key %s is new: mark in declarationKeys whether it names an entity or a field, and resolve it in references.rewrite when it does", key)
+			t.Errorf("the key %s is new: mark in declarationKeys whether it names an entity, a field or an action, and resolve it in references.rewrite when it does", key)
 			continue
 		}
 		if mark != "reference" {
@@ -438,15 +477,28 @@ func testDeclarationIsWrittenBackByItsNames(t *testing.T) {
 	if !reflect.DeepEqual(sd.AllEntities(), again.AllEntities()) || !reflect.DeepEqual(sd.AllCollections(), again.AllCollections()) {
 		t.Errorf("the entities or the collections changed on the way:\n%s", data)
 	}
+	// The marshaled text leaves the actions out, so the copy that it writes shows them.
+	if want := []Action{{"command", "old-pay", "new-pay"}, {"query", "old-find", "new-find"}, {"worker", "old-sweep", "new-sweep"}, {"controller", "old-loop", "new-loop"}}; !slices.Equal(sd.Actions(), want) {
+		t.Errorf("the actions are %v, want %v", sd.Actions(), want)
+	}
+	written := sd.asWritten()
+	for i, name := range []string{"new-pay", "new-find", "new-sweep", "new-loop"} {
+		if got := written.Actions()[i]; got.ID != name || got.Name != name {
+			t.Errorf("the action %d is written as %v, want the name %s", i, got, name)
+		}
+	}
+	if got := written.Observations[0].EmittedBy; !slices.Equal(got, []string{"new-pay", "new-find", "new-sweep"}) || written.Workers[0].ID != "old-sweep" {
+		t.Errorf("the emitters are written as %v and the worker with the id %s", got, written.Workers[0].ID)
+	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(strings.ToLower(line), "old") && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
+		if strings.Contains(strings.ToLower(line), "old") && strings.TrimSpace(line) != "old_names:" && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
 			t.Errorf("the line %q holds an ID outside an id", line)
 		}
 	}
 	if again.Name != "old-shop" || again.Label != "new-shop" {
 		t.Errorf("the service came back with the ID %s and the name %s", again.Name, again.Label)
 	}
-	if sd.Entities[0].Name != "OldCustomer" || sd.Name != "old-shop" || sd.Collections[0].UpsertKey[0] != "old_total" {
+	if sd.Entities[0].Name != "OldCustomer" || sd.Name != "old-shop" || sd.Workers[0].Name != "old-sweep" || sd.Controllers[0].Name != "old-loop" || sd.Collections[0].UpsertKey[0] != "old_total" {
 		t.Error("writing the declaration back changed the one in memory")
 	}
 }
@@ -460,9 +512,10 @@ func testDeclarationWithNoIDStaysAsWritten(t *testing.T) {
 		}
 	}
 	text := strings.Join(lines, "\n")
-	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "body", "order"} {
+	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "paper", "body", "order"} {
 		text = strings.ReplaceAll(text, ", id: old_"+name, "")
 	}
+	text = strings.NewReplacer(", id: old-find", "", ", id: old-loop", "").Replace(text)
 	sd := readRenamed(t, strings.ReplaceAll(text, "OldNote", "NewNote"))
 	if len(sd.IdentityFaults) != 0 || len(sd.Renamed()) != 0 {
 		t.Fatalf("a declaration with no id has the faults %v and the renamed things %v", sd.IdentityFaults, sd.Renamed())

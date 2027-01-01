@@ -238,7 +238,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"subject type":              changed(t, base, wiring, "subjectType        = \"user\"", "subjectType        = \"person\""),
 			"generated test file":       changed(t, base, "out/internal/storage/migrate_test.go", "", "package storage\n"),
 			"service declaration":       changed(t, base, "service.yaml", "", "description: more\n"),
-			"go.mod of other modules":   changed(t, base, "go.mod", "", "\nrequire golang.org/x/text v0.30.0\n"),
+			"go.mod of other modules":   changed(t, base, "go.mod", "", "\nrequire golang.org/x/sys v0.30.0\n"),
 		}
 		for name, files := range cases {
 			if got := mustIdentity(t, files); got.Digest != want.Digest {
@@ -660,10 +660,15 @@ func TestComputeMigrationIdentity(t *testing.T) {
 	t.Run("ST-DLV-DS03-T06 Each field of the Parts of the runtime library is classified as read or not read by the job", func(t *testing.T) {
 		read := map[string][]string{
 			"Parts": {"Release", "WorkerNames", "Workers", "OwnerRole", "WorkerRole", "OutboxRelayRole", "RelayRole",
-				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Activity", "ViewersKept"},
+				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Activity", "ViewersKept", "Files", "Senders", "Members"},
 			"WorkerParts": {"AnchorPeriod", "RetentionMonths", "TenantSchema", "Consumers", "ConsumerTables", "ConsumerReadTables"},
 		}
 		notRead := map[string][]string{"Parts": partsNotRead, "WorkerParts": workerPartsNotRead}
+		for _, f := range partsReadForGrants {
+			if !slices.Contains(partsNotRead, f) {
+				t.Errorf("the field service.Parts.%s, which only a job that writes the grants reads, is not in partsNotRead", f)
+			}
+		}
 		fields := runtimeStructFields(t, filepath.Join("..", "..", "registry", "runtime", "service"))
 		for _, typ := range []string{"Parts", "WorkerParts"} {
 			if len(fields[typ]) == 0 {
@@ -682,6 +687,32 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DLV-DS03-T12 The service name, the subject type and the provisioning are inputs of a job that writes the operators and the openers", func(t *testing.T) {
+		const wiring = "out/internal/stegoruntime/runtime.go"
+		plain := changed(t, identityProject(), wiring, "Release: svcstorage.SchemaRelease,",
+			"Release: svcstorage.SchemaRelease, Provisioning: &service.Provisioning{ResourceType: \"service\", OperatorRelation: \"operator\", OpenersMayBeEveryone: true},")
+		granting := changed(t, plain, wiring, "	declaredParts := parts(nil)\n",
+			"	declaredParts := parts(nil)\n	if _, err := service.ReadProvisioningGrants(service.Auth{}, declaredParts); err != nil {\n		return err\n	}\n")
+		for name, edit := range map[string][2]string{
+			"the service name":          {"Service            = \"svc\"", "Service            = \"svc2\""},
+			"the subject type":          {"subjectType        = \"user\"", "subjectType        = \"person\""},
+			"the resource type":         {"ResourceType: \"service\"", "ResourceType: \"platform\""},
+			"the operator relation":     {"OperatorRelation: \"operator\"", "OperatorRelation: \"admin\""},
+			"whether everyone may open": {"OpenersMayBeEveryone: true", "OpenersMayBeEveryone: false"},
+		} {
+			if a, b := mustIdentity(t, granting), mustIdentity(t, changed(t, granting, wiring, edit[0], edit[1])); a.Digest == b.Digest {
+				t.Errorf("a change of %s left the identity %s of a job that writes the grants", name, a.Digest)
+			}
+			if a, b := mustIdentity(t, plain), mustIdentity(t, changed(t, plain, wiring, edit[0], edit[1])); a.Digest != b.Digest {
+				t.Errorf("a change of %s changed the identity of a job that writes no such grant", name)
+			}
+		}
+		// The declaration version stays out of the identity of each job.
+		if a, b := mustIdentity(t, granting), mustIdentity(t, changed(t, granting, wiring, "DeclarationVersion = \"3b", "DeclarationVersion = \"4b")); a.Digest != b.Digest {
+			t.Errorf("a change of the declaration version changed the identity of a job that writes the grants")
+		}
+	})
+
 	t.Run("ST-DLV-DS03-T09 The fields that the job does not read are left out only for a runtime library whose job they were checked against", func(t *testing.T) {
 		base := identityProject()
 		unread := func(files map[string]string) map[string]string {
@@ -696,7 +727,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		// A module that the checked runtime library does not require (sec-97 K5): not a part with the checked runtime
 		// library, a part with any other, which may require it.
 		otherModule := func(files map[string]string, version string) map[string]string {
-			return changed(t, changed(t, files, "go.mod", "", "\nrequire golang.org/x/text "+version+" // indirect\n"), "go.sum", "", "golang.org/x/text "+version+" h1:FOO=\n")
+			return changed(t, changed(t, files, "go.mod", "", "\nrequire golang.org/x/sys "+version+" // indirect\n"), "go.sum", "", "golang.org/x/sys "+version+" h1:FOO=\n")
 		}
 		if a, b := mustIdentity(t, otherModule(base, "v0.30.0")), mustIdentity(t, otherModule(base, "v0.31.0")); a.Digest != b.Digest {
 			t.Errorf("with the checked runtime library a module that it does not require changed the identity")

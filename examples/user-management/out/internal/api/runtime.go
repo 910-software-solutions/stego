@@ -457,14 +457,16 @@ func jsonResponse(status int, body []byte) idempotency.Response {
 	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
-// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email, or the
-// user ID when the identity has none.
+// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
+// provider verified, or the ID of the caller's account. An address that is not verified is what the person typed, so it
+// could name another one, and two providers can give one subject to two people (ST-SUP-RP33-LC03).
 func callerName(ctx context.Context) string {
 	identity, _ := authn.FromContext(ctx)
-	if email := identity.Email(); email != "" {
-		return email
+	if identity.EmailVerified() {
+		return identity.Email()
 	}
-	return identity.UserID()
+	account, _ := identity.Account()
+	return account
 }
 
 // ptrOf gives a pointer to a copy of v.
@@ -746,12 +748,13 @@ func mustFeed(f *query.Feed, err error) *query.Feed {
 	return f
 }
 
-// callerIdentity is the caller of a slot request: the verified identity of the request.
+// callerIdentity is the caller of a slot request: the account, the first role and the attributes of the verified identity.
 func callerIdentity(ctx context.Context) *slots.Identity {
 	identity, _ := authn.FromContext(ctx)
 	role := ""
 	if roles := identity.Roles(); len(roles) > 0 {
 		role = roles[0]
 	}
-	return &slots.Identity{UserID: identity.UserID(), Role: role, Attributes: identity.Attributes()}
+	account, _ := identity.Account()
+	return &slots.Identity{UserID: account, Role: role, Attributes: identity.Attributes()}
 }

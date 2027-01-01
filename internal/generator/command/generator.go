@@ -201,6 +201,9 @@ type command struct {
 	// service-level resource, which a caller of the reset may not hold on the row (ST-SUP-RP10-LC54).
 	resets      []resetHelper
 	resetGuards []string
+	// files are the paths of the getters of the request message that give the names of the files of the request, each
+	// with whether its last one gives a list (ST-SUP-RC20-OC66).
+	files []fileMember
 }
 
 // resetHelper is the typed helper of one declared reset of attempts: the written entity, its counted field, and the
@@ -502,6 +505,9 @@ func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, plann
 		return nil, err
 	}
 	if err := planResets(cmd); err != nil {
+		return nil, err
+	}
+	if err := planFiles(cmd); err != nil {
 		return nil, err
 	}
 	if decl.CreatesWithChildren {

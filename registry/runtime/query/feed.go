@@ -36,6 +36,9 @@ type FeedSpec struct {
 	// AfterDelete is the permission that decides who may read the activity of a row that is gone, on the service-level
 	// resource ServiceType:ServiceName in the tenant of the caller (ST-SUP-RC29-OC01). Empty means nobody.
 	AfterDelete, ServiceType, ServiceName string
+	// ViewersAfterErasure is the permission on the same service-level resource that decides who may read the entries of
+	// the viewers of a row whose person was erased (ForgetViewer). Empty means nobody.
+	ViewersAfterErasure string
 	// Fields are the declared fields whose names an entry may show, in the declared order: no secret field and no
 	// field that the service fills by itself.
 	Fields []FeedField
@@ -51,7 +54,8 @@ type Feed struct {
 }
 
 // NewFeed makes the feed of the entity r. It refuses an entity with no resource type, a feed with no permission,
-// AfterDelete with no Activity or no service-level resource, and a field that is named twice or that is secret.
+// AfterDelete with no Activity or no service-level resource, ViewersAfterErasure with no Viewers or no such resource,
+// and a field that is named twice or that is secret.
 func NewFeed(r Readable, spec FeedSpec) (*Feed, error) {
 	if r == nil || r.info() == nil {
 		return nil, errors.New("query: a feed needs an entity")
@@ -64,6 +68,8 @@ func NewFeed(r Readable, spec FeedSpec) (*Feed, error) {
 		return nil, fmt.Errorf("query: the feed of %s names no permission", e.spec.Name)
 	case spec.AfterDelete != "" && (spec.Activity == "" || spec.ServiceType == "" || spec.ServiceName == ""):
 		return nil, fmt.Errorf("query: the activity of the deleted rows of %s needs the permission of the activity and the service-level resource", e.spec.Name)
+	case spec.ViewersAfterErasure != "" && (spec.Viewers == "" || spec.ServiceType == "" || spec.ServiceName == ""):
+		return nil, fmt.Errorf("query: the erased viewers of %s need the permission of the viewers and the service-level resource", e.spec.Name)
 	}
 	f := &Feed{e: e, spec: spec, names: map[string]string{}}
 	for _, field := range spec.Fields {
@@ -88,6 +94,8 @@ type FeedRequest struct {
 	// Ancestors, when it is not nil, checks the other ancestors that the path names. It runs after the decision on the
 	// row and before any entry is read (ST-SUP-RC20-OC24).
 	Ancestors func(ctx context.Context) error
+	// Erased asks ReadViewers for the entries of erased persons in place of the others, on ViewersAfterErasure.
+	Erased bool
 }
 
 // FeedPage is one page of a feed: its entries, the latest first, the time from which the service keeps entries, and
@@ -118,11 +126,14 @@ type ActivityItem struct {
 	Fields     []string   `json:"fields,omitzero"`
 }
 
-// ViewerItem is one person who viewed a row as the API gives it (ST-SUP-RP11-LC28).
+// ViewerItem is one person who viewed a row as the API gives it (ST-SUP-RP11-LC28). LastDownloaded is there only for a
+// person who downloaded a file of the row, and Erased only for the entry of an erased person.
 type ViewerItem struct {
-	Actor       FeedActor `json:"actor"`
-	FirstViewed time.Time `json:"first_viewed"`
-	LastViewed  time.Time `json:"last_viewed"`
+	Actor          FeedActor  `json:"actor"`
+	FirstViewed    time.Time  `json:"first_viewed"`
+	LastViewed     time.Time  `json:"last_viewed"`
+	LastDownloaded *time.Time `json:"last_downloaded,omitempty"`
+	Erased         *time.Time `json:"erased,omitempty"`
 }
 
 // ReadActivity gives one page of the activity of a row through the query handle h (ST-SUP-RC20-OC70). It decides
@@ -144,7 +155,7 @@ func ReadActivity[P any](ctx context.Context, h *Handle[P], f *Feed, request Fee
 	if f.spec.Activity == "" || c.audit == nil || c.audit.rt.activityMonths == 0 {
 		return none, fmt.Errorf("query: the service does not serve the activity of %s", f.e.spec.Name)
 	}
-	found, err := c.decideFeed(ctx, f, f.spec.Activity, request)
+	found, err := c.decideFeed(ctx, f, f.spec.Activity, f.spec.AfterDelete, request)
 	if err != nil {
 		return none, err
 	}
@@ -200,7 +211,8 @@ func ReadActivity[P any](ctx context.Context, h *Handle[P], f *Feed, request Fee
 
 // ReadViewers gives one page of the persons who viewed a row through the query handle h (ST-SUP-RC20-OC70). It
 // decides the permission Viewers on the row before it reads an entry, as ReadActivity does; a missing row is decided
-// too and is ErrNotFound.
+// too and is ErrNotFound. For a request with Erased it decides ViewersAfterErasure on the service-level resource in the
+// tenant instead, also for a row that is there, and gives the entries of the erased persons alone.
 func ReadViewers[P any](ctx context.Context, h *Handle[P], f *Feed, request FeedRequest) (FeedPage[ViewerItem], error) {
 	var none FeedPage[ViewerItem]
 	c, position, err := openFeed(h, f, request)
@@ -212,10 +224,14 @@ func ReadViewers[P any](ctx context.Context, h *Handle[P], f *Feed, request Feed
 	if err != nil {
 		return none, ErrBadCursor
 	}
-	if f.spec.Viewers == "" || c.audit == nil || c.audit.rt.viewersKept == 0 {
+	if f.spec.Viewers == "" || request.Erased && f.spec.ViewersAfterErasure == "" || c.audit == nil || c.audit.rt.viewersKept == 0 {
 		return none, fmt.Errorf("query: the service does not serve the viewers of %s", f.e.spec.Name)
 	}
-	found, err := c.decideFeed(ctx, &Feed{e: f.e}, f.spec.Viewers, request)
+	onRow, onService, read := f.spec.Viewers, "", Viewers
+	if request.Erased {
+		onRow, onService, read = "", f.spec.ViewersAfterErasure, ErasedViewers
+	}
+	found, err := c.decideFeed(ctx, f, onRow, onService, request)
 	if err != nil {
 		return none, err
 	}
@@ -228,13 +244,20 @@ func ReadViewers[P any](ctx context.Context, h *Handle[P], f *Feed, request Feed
 		}
 	}
 	since := ViewersSince(time.Now(), c.audit.rt.viewersKept)
-	viewers, next, err := Viewers(ctx, c.tx, c.tenant, f.e.spec.ResourceType, request.ID, since, after, request.Limit)
+	viewers, next, err := read(ctx, c.tx, c.tenant, f.e.spec.ResourceType, request.ID, since, after, request.Limit)
 	if err != nil {
 		return none, err
 	}
 	page := FeedPage[ViewerItem]{Since: since, Items: make([]ViewerItem, 0, len(viewers))}
 	for _, v := range viewers {
-		page.Items = append(page.Items, ViewerItem{Actor: FeedActor(v.Actor), FirstViewed: v.FirstViewed, LastViewed: v.LastViewed})
+		item := ViewerItem{Actor: FeedActor(v.Actor), FirstViewed: v.FirstViewed, LastViewed: v.LastViewed}
+		if !v.LastDownloaded.IsZero() {
+			item.LastDownloaded = &v.LastDownloaded
+		}
+		if !v.Erased.IsZero() {
+			item.Erased = &v.Erased
+		}
+		page.Items = append(page.Items, item)
 	}
 	if !next.IsZero() {
 		page.Next, page.More = f.cursor(request.ID, next.Text()), true
@@ -280,10 +303,10 @@ func (f *Feed) prefix(id string) string { return f.e.spec.ResourceType + " " + i
 func (f *Feed) cursor(id, position string) Cursor { return KeyCursor(f.prefix(id) + position) }
 
 // decideFeed reads whether the row is there and has the values of Within, and makes the one decision of the request:
-// the permission on the row, or on the ID of a row that is not there; or, for a row that is not there of a feed with
-// AfterDelete, that permission on the service-level resource in the tenant. It gives whether the row is there, and
-// ErrNotFound for a deny and for a row that lacks a value of Within.
-func (c *core) decideFeed(ctx context.Context, f *Feed, permission string, request FeedRequest) (bool, error) {
+// the permission onRow on the row, or on the ID of a row that is not there; or onService on the service-level resource
+// in the tenant, when onRow is empty, or when the row is not there and onService is not empty. It gives whether the
+// row is there, and ErrNotFound for a deny and for a row that lacks a value of Within.
+func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string, request FeedRequest) (bool, error) {
 	e := f.e
 	found, within := false, true
 	var token authz.Token
@@ -318,9 +341,10 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, permission string, reque
 			return false, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}
 	}
+	permission := onRow
 	resource, err := c.resource(e, request.ID)
-	if !found && f.spec.AfterDelete != "" {
-		permission = f.spec.AfterDelete
+	if onRow == "" || !found && onService != "" {
+		permission = onService
 		resource, err = authz.NewResource(c.tenant, f.spec.ServiceType, f.spec.ServiceName)
 	}
 	if err != nil {
@@ -357,13 +381,37 @@ func (c *core) auditFeed(ctx context.Context, e *entity, id string) error {
 // string that does not parse and each parameter other than pageSize and cursor is refused; the detail names each such
 // parameter once, in byte order, at most 10 of them, each cut to 64 bytes, and quotes no value (ST-SUP-RC20-OC51).
 func FeedParameters(r *http.Request) (limit int, cursor, detail string) {
+	limit, values, detail := feedParameters(r, "pageSize and cursor")
+	return limit, values.Get("cursor"), detail
+}
+
+// ViewersParameters is FeedParameters for the viewers of an entity with ViewersAfterErasure, whose request can also have
+// erased, true or false: whether it asks for the entries of the erased persons.
+func ViewersParameters(r *http.Request) (limit int, cursor string, erased bool, detail string) {
+	limit, values, detail := feedParameters(r, "pageSize, cursor and erased", "erased")
+	if detail != "" {
+		return 0, "", false, detail
+	}
+	switch texts := values["erased"]; {
+	case len(texts) == 0 || len(texts) == 1 && texts[0] == "false":
+	case len(texts) == 1 && texts[0] == "true":
+		erased = true
+	default:
+		return 0, "", false, "erased must be true or false"
+	}
+	return limit, values.Get("cursor"), erased, ""
+}
+
+// feedParameters reads the query string for FeedParameters: the page size, all values, and the detail of a 400. names
+// are the parameters that it takes beside pageSize and cursor, and reads the words that name all of them.
+func feedParameters(r *http.Request, reads string, names ...string) (limit int, values url.Values, detail string) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return 0, "", "the query string is not valid"
+		return 0, nil, "the query string is not valid"
 	}
 	var unread []string
 	for name := range values {
-		if name == "pageSize" || name == "cursor" {
+		if name == "pageSize" || name == "cursor" || slices.Contains(names, name) {
 			continue
 		}
 		if len(name) > 64 {
@@ -385,17 +433,17 @@ func FeedParameters(r *http.Request) (limit int, cursor, detail string) {
 		if n := len(unread) - 10; n > 0 {
 			unread, more = unread[:10], " and "+strconv.Itoa(n)+" more"
 		}
-		return 0, "", "the request does not read the query parameter " + strings.Join(unread, ", ") + more + "; it reads only pageSize and cursor"
+		return 0, nil, "the request does not read the query parameter " + strings.Join(unread, ", ") + more + "; it reads only " + reads
 	}
 	limit = DefaultFeedPage
 	if text := values.Get("pageSize"); text != "" {
 		n, err := strconv.Atoi(text)
 		if err != nil || n < 1 {
-			return 0, "", "pageSize must be a whole number of at least 1"
+			return 0, nil, "pageSize must be a whole number of at least 1"
 		}
 		limit = min(n, MaxFeedPage)
 	}
-	return limit, values.Get("cursor"), ""
+	return limit, values, ""
 }
 
 // FeedBody gives the JSON body of a page of a feed of the query q: the cursor envelope of a list with its kind, size

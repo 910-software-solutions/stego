@@ -35,7 +35,9 @@ const MaxStreamBytes = 64 << 20
 // Streams have a separate limit so they cannot use ordinary request slots.
 // PeerCertificateSHA256 optionally requires one exact leaf certificate after
 // normal chain, hostname, purpose, and expiry checks. New copies its value.
-type Options struct { BaseURL, CAFile string; Timeout time.Duration; StreamLimit int; PeerCertificateSHA256 *[32]byte }
+// Options are the settings of a client. MaxRequests is the most requests at one time, 1 through 64; zero is
+// MaxConcurrentRequests.
+type Options struct { BaseURL, CAFile string; Timeout time.Duration; StreamLimit, MaxRequests int; PeerCertificateSHA256 *[32]byte }
 // ErrTransport is the error of a request whose exchange failed in transport: no answer, or an answer that stopped
 // before its end. The service can have done the request.
 var ErrTransport=errors.New("HTTP service request failed")
@@ -73,6 +75,7 @@ type Client struct {
 
 func New(options Options)(*Client,error){
  streamLimit:=options.StreamLimit;if streamLimit==0{streamLimit=DefaultStreamLimit};if streamLimit<1||streamLimit>MaxStreamLimit{return nil,errors.New("HTTP stream limit must be one through 128")}
+ requests:=options.MaxRequests;if requests==0{requests=MaxConcurrentRequests};if requests<1||requests>64{return nil,errors.New("HTTP request limit must be one through 64")}
  timeout:=options.Timeout;if timeout==0{timeout=RequestTimeout};if timeout<time.Second||timeout>30*time.Second{return nil,errors.New("HTTP request timeout must be one through thirty seconds")}
  base,err:=url.Parse(options.BaseURL)
  if err!=nil || base.Scheme!="https" || base.Host=="" || base.User!=nil || base.RawQuery!="" || base.ForceQuery || base.Fragment!="" || !safePath(base.EscapedPath()) {return nil,errors.New("HTTP client requires a canonical HTTPS base URL")}
@@ -94,12 +97,12 @@ func New(options Options)(*Client,error){
    Proxy:nil, DialContext:(&net.Dialer{Timeout:RequestTimeout,KeepAlive:30*time.Second}).DialContext,
    TLSClientConfig:tlsConfig,
    TLSHandshakeTimeout:RequestTimeout,ResponseHeaderTimeout:timeout,
-   MaxResponseHeaderBytes:32<<10,MaxConnsPerHost:MaxConcurrentRequests+streamLimit,
-   MaxIdleConns:MaxConcurrentRequests+streamLimit,MaxIdleConnsPerHost:MaxConcurrentRequests+streamLimit,
+   MaxResponseHeaderBytes:32<<10,MaxConnsPerHost:requests+streamLimit,
+   MaxIdleConns:requests+streamLimit,MaxIdleConnsPerHost:requests+streamLimit,
    IdleConnTimeout:30*time.Second,DisableCompression:true,
  }
  lifetime,stop:=context.WithCancel(context.Background())
- return &Client{timeout:timeout,lifetime:lifetime,stop:stop,base:base,transport:transport,permits:make(chan struct{},MaxConcurrentRequests),streamPermits:make(chan struct{},streamLimit),http:&http.Client{Transport:transport,Timeout:timeout,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}},nil
+ return &Client{timeout:timeout,lifetime:lifetime,stop:stop,base:base,transport:transport,permits:make(chan struct{},requests),streamPermits:make(chan struct{},streamLimit),http:&http.Client{Transport:transport,Timeout:timeout,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}},nil
 }
 // StreamLimit returns the configured limit. A nil client has no capacity.
 func(c *Client)StreamLimit()int{if c==nil{return 0};return cap(c.streamPermits)}

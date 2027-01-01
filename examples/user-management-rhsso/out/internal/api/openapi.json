@@ -75,6 +75,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -140,7 +149,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -195,6 +218,15 @@
             "in": "header",
             "required": false,
             "description": "A structured string of 1 to 255 characters, such as a quoted UUID. A second request with the same key and body gets the stored response with Idempotent-Replayed: true; with no key, the request runs once.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
             "schema": {
               "type": "string"
             }
@@ -266,7 +298,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid",
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant",
             "headers": {
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
@@ -289,6 +335,26 @@
                   "enum": [
                     "1"
                   ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "Absent for the codes rate.caller_limited and rate.tenant_limited, because the service kept no key; 1 on a refusal of the operation itself with this status",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -359,6 +425,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -383,10 +458,24 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
           },
           "409": {
             "description": "Conflict. With the problem code reference.in_use: something still refers to the row, so nothing was deleted; remove what refers to it first. With another code, the row changed during the request"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -443,6 +532,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -491,10 +589,24 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
           },
           "404": {
             "description": "Not found"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -598,6 +710,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -663,7 +784,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -717,6 +852,15 @@
             "in": "header",
             "required": false,
             "description": "wait=N: wait at most N seconds for the revocation (RFC 7240)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
             "schema": {
               "type": "string"
             }
@@ -824,10 +968,24 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
           },
           "409": {
             "description": "Conflict — the row of the key changed during the request, or a row that the caller cannot see holds the key"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: a row that the caller cannot see holds the key, a write of the caller was still pending, and the upsert did not wait for it because the service already waits for as many revocations as its waiter limits let it. Nothing was written, so the answer is not final: send the upsert again after Retry-After; or Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -931,6 +1089,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -996,7 +1163,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -1059,6 +1240,15 @@
             "in": "header",
             "required": false,
             "description": "A structured string of 1 to 255 characters, such as a quoted UUID. A second request with the same key and body gets the stored response with Idempotent-Replayed: true; with no key, the request runs once.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
             "schema": {
               "type": "string"
             }
@@ -1130,7 +1320,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid",
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant",
             "headers": {
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
@@ -1153,6 +1357,26 @@
                   "enum": [
                     "1"
                   ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "Absent for the codes rate.caller_limited and rate.tenant_limited, because the service kept no key; 1 on a refusal of the operation itself with this status",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -1231,6 +1455,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1255,7 +1488,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -1320,6 +1567,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1368,10 +1624,24 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
           },
           "404": {
             "description": "Not found"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -1445,6 +1715,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -1513,7 +1792,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid",
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant",
             "headers": {
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
@@ -1550,6 +1843,26 @@
                   "enum": [
                     "1"
                   ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "Absent for the codes rate.caller_limited and rate.tenant_limited, because the service kept no key; 1 on a refusal of the operation itself with this status",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -1626,6 +1939,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -1685,7 +2007,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -1702,6 +2038,557 @@
               },
               "Retry-After": {
                 "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-mgmt/v1/stego/my-account": {
+      "get": {
+        "summary": "Give the account of the caller and its sign-ins",
+        "operationId": "getMyAccount",
+        "tags": [
+          "account"
+        ],
+        "responses": {
+          "200": {
+            "description": "The account of the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "The account of the caller, or null for a person who has none yet",
+                      "nullable": true
+                    },
+                    "sign_ins": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attached_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "issuer": {
+                            "type": "string",
+                            "description": "The issuer of the provider of the sign-in"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The name of the provider in the list of the service, when the service has a list"
+                          },
+                          "this_one": {
+                            "type": "boolean",
+                            "description": "True for the sign-in of the request"
+                          },
+                          "works": {
+                            "type": "boolean",
+                            "description": "False for a provider that the service does not trust now"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "issuer",
+                          "attached_at",
+                          "works",
+                          "this_one"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "sign_ins"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          },
+          "503": {
+            "description": "Service unavailable: send the request again after Retry-After",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-mgmt/v1/stego/my-account/sign-ins": {
+      "post": {
+        "summary": "Add one more sign-in to the account of the caller",
+        "operationId": "addMySignIn",
+        "tags": [
+          "account"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "description": "A token of the sign-in to add, from a sign-in that the person made just now",
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "token"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account, which had the sign-in already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "The account of the caller, or null for a person who has none yet",
+                      "nullable": true
+                    },
+                    "sign_ins": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attached_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "issuer": {
+                            "type": "string",
+                            "description": "The issuer of the provider of the sign-in"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The name of the provider in the list of the service, when the service has a list"
+                          },
+                          "this_one": {
+                            "type": "boolean",
+                            "description": "True for the sign-in of the request"
+                          },
+                          "works": {
+                            "type": "boolean",
+                            "description": "False for a provider that the service does not trust now"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "issuer",
+                          "attached_at",
+                          "works",
+                          "this_one"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "sign_ins"
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The account with the new sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "The account of the caller, or null for a person who has none yet",
+                      "nullable": true
+                    },
+                    "sign_ins": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attached_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "issuer": {
+                            "type": "string",
+                            "description": "The issuer of the provider of the sign-in"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The name of the provider in the list of the service, when the service has a list"
+                          },
+                          "this_one": {
+                            "type": "boolean",
+                            "description": "True for the sign-in of the request"
+                          },
+                          "works": {
+                            "type": "boolean",
+                            "description": "False for a provider that the service does not trust now"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "issuer",
+                          "attached_at",
+                          "works",
+                          "this_one"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "sign_ins"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: problem code account.sign_in_refused, the token of the body is not one of a sign-in of the service; account.sign_in_not_recent, that sign-in is too old; or invalid, the body is not valid"
+          },
+          "401": {
+            "description": "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
+          },
+          "409": {
+            "description": "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use; account.none, the caller has no account; or account.sign_in_limit, the account has as many sign-ins as an account may"
+          },
+          "429": {
+            "description": "Too many requests: problem code account.sign_in_changes_limit, the account added as many sign-ins in a day as it may; or Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          },
+          "503": {
+            "description": "Service unavailable: send the request again after Retry-After",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-mgmt/v1/stego/my-account/sign-ins/{signInId}/detach": {
+      "post": {
+        "summary": "Take a sign-in off the account of the caller",
+        "operationId": "detachMySignIn",
+        "tags": [
+          "account"
+        ],
+        "parameters": [
+          {
+            "name": "signInId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account without the sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "The account of the caller, or null for a person who has none yet",
+                      "nullable": true
+                    },
+                    "sign_ins": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attached_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "issuer": {
+                            "type": "string",
+                            "description": "The issuer of the provider of the sign-in"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The name of the provider in the list of the service, when the service has a list"
+                          },
+                          "this_one": {
+                            "type": "boolean",
+                            "description": "True for the sign-in of the request"
+                          },
+                          "works": {
+                            "type": "boolean",
+                            "description": "False for a provider that the service does not trust now"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "issuer",
+                          "attached_at",
+                          "works",
+                          "this_one"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "sign_ins"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
+          },
+          "404": {
+            "description": "Not found: the account has no such sign-in"
+          },
+          "409": {
+            "description": "Conflict: problem code account.last_sign_in, no other sign-in of the account works; or account.none, the caller has no account"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          },
+          "503": {
+            "description": "Service unavailable: send the request again after Retry-After",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/user-mgmt/v1/stego/my-tenants": {
+      "get": {
+        "summary": "List the tenants that the caller belongs to",
+        "operationId": "listMyTenants",
+        "tags": [
+          "tenants"
+        ],
+        "responses": {
+          "200": {
+            "description": "The active tenants of the caller, at most 100, each one a value of the header Stego-Tenant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "The account of the caller, or null for a person who has none yet",
+                      "nullable": true
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tenant_id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "tenant_id"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      },
+      "post": {
+        "summary": "Open a new tenant, whose first member and administrator the caller is",
+        "operationId": "openMyTenant",
+        "tags": [
+          "tenants"
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "A structured string that holds a key, such as a quoted UUID; a second request with the same key gives the same tenant",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Prefer",
+            "in": "header",
+            "required": false,
+            "description": "wait=N: wait at most N seconds until the caller's grant in the new tenant is written (RFC 7240)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The new tenant, whose ID the service made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tenant_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tenant_id"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: the Idempotency-Key header is absent or not valid, or the body holds a member"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Not found: the caller may not open a tenant"
+          },
+          "409": {
+            "description": "Conflict: problem code tenant.limit, the caller has opened as many tenants as one person may; tenant.retired, the tenant of this key is retired; or member.limit, the caller belongs to 100 tenants"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          },
+          "503": {
+            "description": "Service unavailable: problem code tenant.open_busy, the service has as many new tenants in this hour as it takes; send the request again after Retry-After",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again",
                 "schema": {
                   "type": "integer"
                 }
@@ -1781,6 +2668,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1846,7 +2742,21 @@
             }
           },
           "400": {
-            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+            "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid; problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait, at most 16 of them). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
@@ -1895,6 +2805,15 @@
             "in": "header",
             "required": false,
             "description": "wait=N: wait at most N seconds, and at most the wait cap, while the revocation is pending (RFC 7240)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Stego-Tenant",
+            "in": "header",
+            "required": true,
+            "description": "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller",
             "schema": {
               "type": "string"
             }
@@ -1952,11 +2871,28 @@
               }
             }
           },
+          "400": {
+            "description": "problem code tenant.required: the header Stego-Tenant is absent, given more than once or not 1 to 255 visible ASCII characters"
+          },
           "401": {
             "description": "Unauthorized"
           },
+          "403": {
+            "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
           "404": {
             "description": "Not found: no revocation of the caller has the identity"
+          },
+          "429": {
+            "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
+            "headers": {
+              "Retry-After": {
+                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }

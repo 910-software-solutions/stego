@@ -21,7 +21,7 @@ func TestProviderAway(t *testing.T) {
 		defer silent.Close()
 		good, _ := login(t, f)
 		var due []*http.Cookie
-		for range 16 {
+		for range MaxRenewals {
 			due = append(due, dueSession(t, f))
 		}
 		token := f.backend.provider.metadata.Token

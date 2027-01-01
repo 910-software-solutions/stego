@@ -119,8 +119,7 @@ Deployments:
   `STEGO_RELAY_DATABASE_URL`, the audit sink settings and the Kafka settings, is only in the worker Deployment.
   Thus the API pod holds no credential of the worker role, the relay role or Kafka.
   A variable that only the api mode reads (`read_by_mode: api`), such as the CORS settings `CORS_ALLOWED_*` and
-  the gRPC settings `STEGO_GRPC_ADDR`, `STEGO_GRPC_STREAM_TIMEOUT` and `STEGO_GRPC_STREAM_IO_TIMEOUT`, is only in
-  the api Deployment. The worker Deployment and the migration Job do not get it. From grpc-application 2.4.0, the
+  the gRPC settings, such as `STEGO_GRPC_ADDR` and `STEGO_GRPC_STREAM_TIMEOUT`, is only in the api Deployment. The worker Deployment and the migration Job do not get it. From grpc-application 2.4.0, the
   gRPC TLS files `STEGO_GRPC_TLS_CERT` and `STEGO_GRPC_TLS_KEY` are read by the api mode too, so only the api
   Deployment mounts the Secret `<service>-grpc-tls`, which holds the private key of the gRPC server. The worker
   modes serve no gRPC call. The two variables are required when the process runs the api mode.
@@ -359,9 +358,11 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | `migrate.open` | `database.connection` | `database` | The job cannot open the database, such as with the cause `connection_refused`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.connection` | `spicedb` | The job cannot reach SpiceDB, such as with the cause `unavailable`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_refused` | `spicedb` | SpiceDB refuses the schema, such as with the cause `invalid_argument.relationships_exist`. |
+  | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_owner` | `spicedb` | The SpiceDB belongs to another service, so the Job wrote nothing to it (cause `refused`, ST-SUP-RP14-LC21). The line `migrate.step.refused` gives the ID of the other service. See [One SpiceDB for each service](operations.md#one-spicedb-for-each-service). |
   | `migrate.authorization_schema_served` | `spicedb.schema_not_served` | `spicedb` | SpiceDB does not serve each definition before the time limit of the job. |
   | `migrate.authorization_schema_read_back` | `spicedb.schema_read_back` | `spicedb` | After the write, SpiceDB serves another schema than the schema of the release, such as one that another job or an operator wrote at the same time (runtime v0.209.0, a service that declares `creates_with_children`, ST-SUP-RP10-LC59). |
   | `migrate.tables` | `schema_change.unique_duplicates` | the unique index | Two or more rows hold one value of the key of a unique step (cause `constraint_violation`, SQLSTATE 23505). |
+  | `migrate.tables` | - | - | A step drops a file field, or an entity with one, while a file of it is left (SQLSTATE 23001). The message of the database names the field. Delete these rows with the release before, or keep the field (see [Change a file field](files.md#change-a-file-field)). |
   | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step (SQLSTATE 23503). |
 
 A start of the service whose database pool did not open gives the stage `service.start.database`, the fault
@@ -591,6 +592,27 @@ When the server cannot get the memory of the rule:
   `pg_stat_activity` by `state`, and the memory of the server or its
   container. Keep free memory for the count of active statements times
   `work_mem`.
+
+### The connections of one tenant
+
+A tenant that is alone uses the whole main pool of a process. While another
+tenant is active, the requests of one tenant hold at most three quarters of it:
+12 connections of a pool of 16. The rest stays free for the others. A tenant is
+active while a request of it runs or waits, and for 5 minutes after its last
+one. Each process decides this for itself.
+
+The process ends no request to take a connection back. So the first request of
+a tenant that comes back can wait until a running one ends, and it is the first
+to get that connection. A request that gets none waits in the line of its
+tenant, at most 5 seconds, and then gets 503 with `Retry-After: 1`. The process
+then writes the warn line `database.share.busy`, at most one in each 10 seconds.
+
+`STEGO_DATABASE_TENANT_CONNECTIONS` changes the 12, from 1 to the size of
+the pool. For a service with one large tenant, set it higher or raise the pool.
+The size of the pool shares nothing. The process does not start with a value
+over the size of the pool. A service with `tenancy: {kind: single}` has no
+such part. Workers, the check of the tenant and the audit take their
+connections outside it.
 
 ## Secrets as files
 

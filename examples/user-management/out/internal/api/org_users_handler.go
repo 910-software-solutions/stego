@@ -80,7 +80,8 @@ var orgUsersFeed = mustFeed(query.NewFeed(data.EntityUserView(), query.FeedSpec{
 	Activity: "see_history",
 	Viewers:  "see_viewers",
 	// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).
-	AfterDelete: "see_deleted_history", ServiceType: "service", ServiceName: "user-management",
+	AfterDelete: "see_deleted_history",
+	ServiceType: "service", ServiceName: "user-management",
 	Fields: []query.FeedField{{Column: "email", Name: "email"}, {Column: "display_name", Name: "display_name"}, {Column: "role", Name: "role"}, {Column: "org_id", Name: "org_id"}, {Column: "metadata", Name: "metadata"}},
 }))
 

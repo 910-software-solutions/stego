@@ -403,12 +403,15 @@ func crudPinnedGo() string {
 }
 
 // afterDelete gives the service a tenant provisioning, and names the permission on its service-level resource that
-// gives the activity of a deleted Customer (ST-SUP-RC20-OC70).
+// gives the activity of a deleted Customer, and the one that gives the erased viewers of a Mark (ST-SUP-RC20-OC70).
 func afterDelete(c *gen.Context) {
 	c.Tenancy.Provisioning = &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire"}
 	for i := range c.Entities {
-		if c.Entities[i].Name == "Customer" {
+		switch c.Entities[i].Name {
+		case "Customer":
 			c.Entities[i].ActivityAfterDelete = "see_deleted"
+		case "Mark":
+			c.Entities[i].ViewersAfterErasure = "see_erased"
 		}
 	}
 }
@@ -878,6 +881,7 @@ func TestFieldRelationship(t *testing.T) {
 var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC70-T08 The generated routes give who changed and who viewed a row under its ancestors, each on its own permission, and a caller who may only read the row gets 404",
 	"ST-SUP-RC20-OC70-T09 The activity of a deleted row is given on the tenant-wide permission alone, and no answer holds a value of a field",
+	"ST-SUP-RC20-OC70-T21 An erased viewer is off the list of the generated route at once, and only the tenant-wide permission gives the entry, with erased=true",
 	"ST-SUP-RC20-OC70-T10 A read in each collection of the entity counts as a view, and a list, a write, a refused read and a read of a feed do not",
 	"ST-SUP-RC20-OC70-T11 The generated routes page with a cursor of their own, and refuse another parameter, another cursor and a wrong page size with 400",
 	"ST-SUP-RC20-OC44-T01 An update refuses a changed create or never field, names each, changes nothing, and keeps a field that the body leaves out or repeats",
@@ -1692,6 +1696,16 @@ func TestCORSUnset(t *testing.T) {
 	}
 }
 
+func TestCORSExposed(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example")
+	for origin, want := range map[string]string{"https://app.example": "Retry-After", "https://evil.example": "", "": ""} {
+		w, _ := serve(t, http.MethodGet, origin)
+		if got := w.Header().Get("Access-Control-Expose-Headers"); got != want {
+			t.Errorf("the origin %q may read the headers %q, want %q", origin, got, want)
+		}
+	}
+}
+
 func TestCORSSet(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example, https://admin.example")
 	w, called := serve(t, http.MethodGet, "https://admin.example")
@@ -1717,7 +1731,7 @@ func TestCORSSet(t *testing.T) {
 `
 
 func TestCORSOrigins(t *testing.T) {
-	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
+	corsRun := func(t *testing.T, run string) {
 		ctx := basicContext()
 		ctx.Conventions.CORS = "enabled"
 		files, _, err := new(Generator).Generate(onRuntime(ctx))
@@ -1732,9 +1746,15 @@ func TestCORSOrigins(t *testing.T) {
 		}
 		p.write("api/cors_test.go", []byte(corsCheck))
 		p.write("go.mod", []byte("module example.com/cors\n\ngo 1.26.12\n"))
-		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "./api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", run, "-v", "./api"); err != nil || !strings.Contains(string(output), "--- PASS") {
 			t.Fatalf("the CORS check failed: %v\n%s", err, output)
 		}
+	}
+	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
+		corsRun(t, "TestCORSUnset|TestCORSSet")
+	})
+	t.Run("ST-SUP-RC20-OC27-T03 A script of a listed origin may read Retry-After, and one of another origin nothing", func(t *testing.T) {
+		corsRun(t, "TestCORSExposed")
 	})
 }
 

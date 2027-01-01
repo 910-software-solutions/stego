@@ -35,7 +35,6 @@ error_type_base: https://errors.example.test/wallets/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
@@ -328,7 +327,7 @@ Each field of an entity is one item of `fields`:
 | Key | What it is |
 |---|---|
 | `name` | The name, in lower snake case. |
-| `type` | `string`, `int32`, `int64`, `float`, `double`, `bool`, `bytes`, `timestamp`, `enum`, `ref`, `jsonb` or `money`. |
+| `type` | `string`, `int32`, `int64`, `float`, `double`, `bool`, `bytes`, `timestamp`, `enum`, `ref`, `jsonb`, `money` or `file`. |
 | `optional` | `true` when a row can have no value. The default is `false`. |
 | `default` | The value that a create stores when the request gives none. |
 | `min_length`, `max_length`, `pattern` | The bounds of a string. Each write checks them, and the answer of a broken bound is 400 `invalid`. |
@@ -343,6 +342,8 @@ Each field of an entity is one item of `fields`:
 | `compare_only` | `true` for a `secret` that the service only checks and never reads back, such as a PIN. See below. |
 | `writable` | `always`, `create` or `never`: which collection writes can set the field. The default is `always`. See below. |
 | `searchable` | For a `string`, and for a `ref` (equality only): `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
+| `max_bytes`, `media_types`, `name_from`, `counts_as_view` | For a `file`: its largest size, the types that an upload may have, the field that gives its name at a download, and `false` for a preview, whose download is no view. See [Files](files.md). |
+| `format` | For a string: `file_name` refuses a value that is no safe name of a file, such as a path or `..`. |
 | `attempts` | For a compare-only secret only: `{limit: <1 to 100>, unlock_after: <1m to 24h>}`, the limit of wrong checks and, when you give it, the time after which a locked row opens again. See [Limit the wrong attempts](#limit-the-wrong-attempts). |
 
 An entity can also declare `events`, the fields that its change events carry.
@@ -366,7 +367,7 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 A `secret` field cannot be `unique`, in a `unique_composite`, in an upsert key,
 `computed`, the subject of a relationship, or the field that a reference is
 held `within`. It cannot have a `default` or an implicit value. A schema change
-cannot rename it, retype it or give it a fill value. `stego validate` refuses
+cannot retype it or give it a fill value. `stego validate` refuses
 each of these: a key on a secret tells which rows hold the same value, and a
 default puts the secret in clear in the declaration.
 
@@ -944,6 +945,11 @@ the row. A fill that returns this error gets the answer 404 with the code
 matches `command.ErrRefused`, so a worker fill can tell a deny from a missing
 row.
 
+In a service with the operation `viewers`, a command that erases a person takes
+them off each list of who viewed a row with `h.ForgetViewer(ctx, person)` (see
+[When a person is erased](activity.md#when-a-person-is-erased)). It decides no
+permission of its own: the permission of the command covers it.
+
 Other errors of the handle:
 
 | Error | When |
@@ -1182,19 +1188,19 @@ provisioning resource type. A schema with no relation `service` on the type
 No route and no declaration writes the relation `auditor` of a person on the
 tenant resource. To give the rows to a person who is not an admin of the
 Provision, an operator writes the grant in SpiceDB, on the tenant-qualified ID
-of the tenant resource. For the tenant `acme` and the user `dora` of the
-issuer `https://idp.example.test`:
+of the tenant resource. For the tenant `acme` and the user `dora`:
 
 ```bash
 b64() { printf %s "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
 t=$(b64 acme)
-zed relationship create "tenant:$t/$t" auditor "user:$(b64 https://idp.example.test)|$(b64 dora)"
+zed relationship create "tenant:$t/$t" auditor "user:<account of dora>"
 ```
 
-A grant on `tenant:acme` gives nothing. The ID of a user is the base64url of
-the issuer, a `|`, and the base64url of the `sub` claim. The issuer must be
-the `iss` claim of the token byte for byte: with another text, such as one
-with a `/` at the end, the grant names another user and gives nothing.
+A grant on `tenant:acme` gives nothing. The ID of a user is their account, which
+`GET <base path>/stego/my-tenants` gives to that person (see
+[Accounts](tenant-members.md#accounts)). A grant with the `sub` or the email of the
+token names nobody. A person who never got anything from the service has no account
+yet: make them a member of a tenant first.
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To

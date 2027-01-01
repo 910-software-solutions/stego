@@ -13,9 +13,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // ownServe gives the HTTP and the gRPC handler of the command amend of amendServe, declared with
@@ -294,24 +296,24 @@ func TestAwaitOwnWrites(t *testing.T) {
 		r := newRevocationEnv(t, 2*time.Second, 0)
 		h, _ := r.ownServe()
 		r.placed("u-7@t1", "ow8")
-		// u-7 of t1, verified by a second issuer: the same sub and tenant claims, another principal.
+		// u-7 of t1, verified by a second issuer: the same sub, another principal.
 		key := authntest.NewKey(t, "k2")
 		set, err := authn.ParseKeys(authntest.Document(key.JWK()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://other.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://other.example", "orders", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		other, err := verifier.Authenticate(context.Background(), "Bearer "+authntest.Mint(t, authntest.Header("k2"), claims, key))
 		if err != nil {
 			t.Fatal(err)
 		}
+		other = tenanttest.Verified(t, other, "user", "t1")
 		if b, err := BindIdentity(other, "user"); err != nil || b.Tenant.ID() != "t1" ||
 			b.Principal.Subject().String() == r.bound("u-7@t1").Principal.Subject().String() {
 			t.Fatalf("the identity of the second issuer binds %v %v, want tenant t1 and another principal", b.Principal.Subject(), err)

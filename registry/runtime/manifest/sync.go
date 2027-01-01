@@ -13,9 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-// The sync trigger of a schema step (ST-SUP-RP15-LC02): the expand step of a rename, a retype or a require adds a
-// column U beside the column K that the release before reads and writes, and a BEFORE row trigger on INSERT OR
-// UPDATE keeps the two equal. Its function is a fixed template, so the release before can accept it by its text: the
+// The sync trigger of a schema step (ST-SUP-RP15-LC02): the expand step of a retype adds a column U beside the column K
+// that the release before reads and writes, and a BEFORE row trigger on INSERT OR UPDATE keeps the two equal, each by
+// the conversion of the other. Its function is a fixed template, so the release before can accept it by its text: the
 // generator of the step renders the function with SyncSource, and Check accepts a trigger that the manifest does not
 // name only when its function is byte for byte what SyncSource gives for one of its columns, a new column, one
 // conversion of SyncConversions and a version of SyncVersions.
@@ -129,12 +129,11 @@ BEGIN
 END;
 `}
 
-// Conversion is one conversion of the fixed list: its name, the types of K and U as format_type gives them (both
-// empty for the identity, which needs the same type), and the expressions of each direction, each a pg_catalog
-// cast of its one argument %s. Guard, for a conversion that can fail, is the condition, of its one argument %s, under
-// which Forward converts; where it does not hold, the forward conversion gives the fill value of the change, or NULL,
-// and never raises, so no write of the release before fails (ST-SUP-RC01-OC33). Back is the inverse, which
-// ST-DECL-INV63 makes total.
+// Conversion is one conversion of the fixed list: its name, the types of K and U as format_type gives them, and
+// the expressions of each direction, each a pg_catalog cast of its one argument %s. Guard, for a conversion that can
+// fail, is the condition, of its one argument %s, under which Forward converts; where it does not hold, the forward
+// conversion gives the fill value of the change, or NULL, and never raises, so no write of the release before fails
+// (ST-SUP-RC01-OC33). Back is the inverse, which ST-DECL-INV63 makes total.
 type Conversion struct {
 	Name, From, To, Forward, Back, Guard string
 	// Deparsed is the Guard as pg_get_constraintdef writes it with the search path pg_catalog, with %[1]s for the
@@ -147,7 +146,6 @@ type Conversion struct {
 // TimeZone and DateStyle, are not in the list (decision on finding F4 (c)).
 var SyncConversions = func() []Conversion {
 	list := []Conversion{
-		{Name: "identity", Forward: "%s", Back: "%s"},
 		{Name: "integer-bigint", From: "integer", To: "bigint", Forward: "CAST(%s AS pg_catalog.int8)", Back: "CAST(%s AS pg_catalog.int4)"},
 		{Name: "bigint-integer", From: "bigint", To: "integer", Forward: "CAST(%s AS pg_catalog.int4)", Back: "CAST(%s AS pg_catalog.int8)",
 			Guard: "%s BETWEEN -2147483648 AND 2147483647", Deparsed: "((%[1]s >= '-2147483648'::integer) AND (%[1]s <= 2147483647))"},
@@ -173,12 +171,7 @@ func SyncConversion(name string) (Conversion, bool) {
 }
 
 // fits tells whether the conversion takes K of the type from to U of the type to.
-func (c Conversion) fits(from, to string) bool {
-	if c.From == "" && c.To == "" {
-		return from == to
-	}
-	return c.From == from && c.To == to
-}
+func (c Conversion) fits(from, to string) bool { return c.From == from && c.To == to }
 
 // Sync is what a sync function is rendered from: the change ID, the backfill role (the owner of the manifest), the
 // columns K and U, the conversion, and, for a conversion with a guard, the fill value of the change as the text of
@@ -371,51 +364,11 @@ func stepColumns(rows []catalogRow) map[string]tableColumn {
 	return columns
 }
 
-// stepKey is one primary key or unique index of a table, as the step rules read it: its name, its key columns in
-// order (an expression is an empty name), and exact, which tells that it is valid and ready, not deferrable, treats
-// nulls as distinct, has no expression and no predicate, and has the default operator classes and collations.
-type stepKey struct {
-	name           string
-	columns        []string
-	primary, exact bool
-}
-
-// keyedPair tells whether the keys of the table t let a sync trigger move K into U (ST-SUP-RP15-LC02 rule 2). K is
-// in no primary key. K is in no unique key, or in exactly one: a unique index that the manifest names, in the exact
-// form, whose key is the columns of the primary key but its last, the key id, and then K alone; and then U has the
-// same unique key, and no other, in the exact form, named as UniqueName names it, so that both columns stay unique
-// while both releases run (decision on ST-GEN-Q18 (a), orchestrator under the owner's delegation, 2026-11-13).
-func keyedPair(t Table, keys []stepKey, k, u string) bool {
-	var primary []string
-	var withK, withU []stepKey
-	for _, key := range keys {
-		if key.primary {
-			primary = key.columns
-		}
-		if slices.Contains(key.columns, k) {
-			if key.primary {
-				return false
-			}
-			withK = append(withK, key)
-		}
-		if slices.Contains(key.columns, u) {
-			withU = append(withU, key)
-		}
-	}
-	if len(withK) == 0 {
-		return true
-	}
-	if len(withK) != 1 || len(withU) != 1 || len(primary) == 0 || primary[len(primary)-1] != "id" {
-		return false
-	}
-	lead := primary[:len(primary)-1]
-	kKey, uKey := withK[0], withU[0]
-	named := slices.ContainsFunc(t.Indexes, func(i Index) bool {
-		return i.Name == kKey.name && !i.Lookup && i.Predicate == "" && slices.Equal(i.Columns, kKey.columns)
-	})
-	return named && kKey.exact && uKey.exact && !uKey.primary &&
-		slices.Equal(kKey.columns, append(slices.Clone(lead), k)) && slices.Equal(uKey.columns, append(slices.Clone(lead), u)) &&
-		uKey.name == UniqueName(t.Name, []string{u})
+// keyed tells whether the column is in one of the keys, each the key columns of the primary key or of a unique index of
+// a table (an expression is an empty name). A sync trigger never moves such a column (ST-SUP-RP15-LC02 rule 2), because
+// two values that differ can convert to one value.
+func keyed(keys [][]string, column string) bool {
+	return slices.ContainsFunc(keys, func(key []string) bool { return slices.Contains(key, column) })
 }
 
 // fixedColumns are the columns that the runtime library writes on each entity table, which a sync trigger never
@@ -481,10 +434,10 @@ type syncTrigger struct {
 
 // acceptSync tells whether the trigger n of the entity table t (rel) is the sync trigger of a later step in its strict
 // template form (ST-SUP-RP15-LC02 rules 2 to 6), and gives the oid of its function and what syncPair finds of it. Rule 1,
-// the scope, and rule 7 are the caller's. keys are the primary key and the unique indexes of the table, and used the
-// columns that another sync trigger of the table moves.
+// the scope, and rule 7 are the caller's. keys are the key columns of the primary key and of each unique index of the
+// table, and used the columns that another sync trigger of the table moves.
 func acceptSync(ctx context.Context, tx *sql.Tx, t Table, rel uint32, n string, steps *stepState, columns map[string]tableColumn,
-	keys []stepKey, used map[string]bool) (uint32, syncMatch, bool, error) {
+	keys [][]string, used map[string]bool) (uint32, syncMatch, bool, error) {
 	var tr syncTrigger
 	err := tx.QueryRowContext(ctx, `SELECT t.tgtype, t.tgenabled::text, t.tgparentid,
   t.tgqual IS NULL AND t.tgnargs = 0,
@@ -540,7 +493,7 @@ func acceptSync(ctx context.Context, tx *sql.Tx, t Table, rel uint32, n string, 
 		k, u := pair[0], pair[1]
 		kc, kok := columns[k]
 		uc, uok := columns[u]
-		if !kok || !uok || !listed[k] || listed[u] || !keyedPair(t, keys, k, u) || fixedColumns[k] || used[k] || used[u] || uc.derived || uc.hasDefault || kc.derived {
+		if !kok || !uok || !listed[k] || listed[u] || keyed(keys, k) || fixedColumns[k] || used[k] || used[u] || uc.derived || uc.hasDefault || kc.derived {
 			continue
 		}
 		candidates = append(candidates, pair)

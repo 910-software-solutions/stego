@@ -628,7 +628,7 @@ type Job struct {
 	// orchestrator under the owner's delegation, 2026-11-14). Empty checks no role.
 	RuntimeRole string
 	// BeforeBackfill is set for the check before the backfills: an optional constraint of a table, such as the
-	// completeness CHECK of an open rename of this release, may then be NOT VALID in its exact form when Open names
+	// completeness CHECK of an open retype of this release, may then be NOT VALID in its exact form when Open names
 	// it. Else, as at the end of the job and at the start of a pod, it must be validated (review of PR #305, M1,
 	// orchestrator under the owner's delegation, 2026-11-14).
 	BeforeBackfill bool
@@ -1898,11 +1898,10 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		accepted := map[string]uint32{}
 		matches := map[string]syncMatch{}
 		if t.Entity && plainTable {
-			var keys []stepKey
-			for n, i := range indexes {
+			var keys [][]string
+			for _, i := range indexes {
 				if i.unique || i.primary {
-					keys = append(keys, stepKey{name: n, columns: i.columns, primary: i.primary,
-						exact: i.valid && i.ready && i.immediate && i.distinct && !i.expressions && i.predicate == "" && i.plainKeys})
+					keys = append(keys, i.columns)
 				}
 			}
 			for _, n := range extra {

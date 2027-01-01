@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
+	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -331,8 +332,8 @@ func (d *deriver) access() error {
 		entities[e.Name] = i
 	}
 	first := types.FirstCollections(svc.Collections)
-	// afterDelete names, by the check of an operation activity, the permission of the activity of a deleted row
-	// (ST-SUP-RC20-OC70).
+	// afterDelete names, by the check of an operation activity or viewers, the permission of the activity of a deleted
+	// row or of the erased viewers (ST-SUP-RC20-OC70).
 	afterDelete := map[string]string{}
 	for _, c := range svc.Collections {
 		i, ok := entities[c.Entity]
@@ -358,6 +359,8 @@ func (d *deriver) access() error {
 			check.Ancestors = ancestors
 			if p := tenantProvisioning(svc); p != nil && op == types.OpActivity && e.ActivityAfterDelete != "" {
 				afterDelete[check.ID] = fmt.Sprintf(" When the row does not exist, it decides the permission %s on the %s of the service in the tenant of the caller.", e.ActivityAfterDelete, p.ResourceType)
+			} else if p != nil && op == types.OpViewers && e.ViewersAfterErasure != "" {
+				afterDelete[check.ID] = fmt.Sprintf(" For the erased persons, it decides the permission %s on the %s of the service in the tenant of the caller instead.", e.ViewersAfterErasure, p.ResourceType)
 			}
 			d.checks[subject] = check
 			m.Access.Checks[len(m.Access.Checks)-1] = check
@@ -375,6 +378,15 @@ func (d *deriver) access() error {
 	if p := tenantProvisioning(svc); p != nil {
 		add("command:tenant-provision", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
 		add("command:tenant-retire", p.ResourceType, p.Retire, "tenancy.provisioning.retire")
+		if p.SelfService != nil {
+			add("command:tenant-open", p.ResourceType, p.SelfService.Permission, "tenancy.provisioning.self_service.permission")
+		}
+		add("command:tenant-admins", p.ResourceType, p.Provision, "tenancy.provisioning.provision")
+		for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+			if o.Permission != "" {
+				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.members")
+			}
+		}
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}
@@ -710,8 +722,9 @@ func (d *deriver) trust() {
 				scope.Contains = append(scope.Contains, e.ID)
 			}
 		}
-		if _, ok := settings["tenancy.claim"]; ok {
-			scope.CrossedBy = append(scope.CrossedBy, "setting:tenancy.claim")
+		if tenantProvisioning(svc) != nil {
+			// A request crosses it only as a member of the tenant, whom these make (ST-SUP-RP04-LC12).
+			scope.CrossedBy = append(scope.CrossedBy, "command:tenant-provision", "command:tenant-admins")
 		}
 		m.Boundaries = append(m.Boundaries, scope)
 	}

@@ -1,6 +1,7 @@
 package servicecheck
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,12 +9,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
+	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // The methods of the SpiceDB API that a list calls: the resource search of a small collection and the batch
@@ -165,7 +170,46 @@ func (r reply) member(t *testing.T, name string) string {
 
 func TestList(t *testing.T) {
 	proxy := startCalls(t, os.Getenv("STEGO_TEST_SPICEDB"))
+	// Before its first migration job, the SpiceDB of the service belongs to the service back-office: it serves that mark
+	// beside what an earlier check on a running server left. The job runs once on it, and the mark then goes away.
+	var refused struct {
+		output        string
+		err           error
+		before, after string
+	}
+	beforeMigration = func(s *service, migrate func() ([]byte, error)) {
+		schemas := v1.NewSchemaServiceClient(s.spice)
+		read := func() string {
+			response, err := schemas.ReadSchema(context.Background(), &v1.ReadSchemaRequest{})
+			if status.Code(err) == codes.NotFound {
+				return ""
+			}
+			must(t, err)
+			return response.GetSchemaText()
+		}
+		write := func(schema string) {
+			_, err := schemas.WriteSchema(context.Background(), &v1.WriteSchemaRequest{Schema: schema})
+			must(t, err)
+		}
+		held := read()
+		write(held + "\n\ndefinition stego_service/sback_office {}\n")
+		refused.before = read()
+		output, err := migrate()
+		refused.output, refused.err, refused.after = string(output), err, read()
+		write(held)
+	}
 	s := startWith(t, proxy.addr)
+	beforeMigration = nil
+	t.Run("ST-SUP-RC29-OC23-T04 The generated migration job refuses the SpiceDB of another service and writes nothing to it", func(t *testing.T) {
+		for _, want := range []string{`"stego.stage":"migrate.authorization_schema"`, `"stego.fault":"spicedb.schema_owner"`, "belongs to the service back-office;", "STEGO_SPICEDB_TAKE_OVER to back-office "} {
+			if refused.err == nil || !strings.Contains(refused.output, want) {
+				t.Errorf("the migration job on the SpiceDB of another service gave %v, want a refusal with %s:\n%s", refused.err, want, refused.output)
+			}
+		}
+		if refused.after != refused.before {
+			t.Errorf("the refused migration job left the schema\n%s\nwant\n%s", refused.after, refused.before)
+		}
+	})
 	u1 := s.as("u1", "tenant-list")
 	for i := range 6 {
 		s.create(u1, "todos", "todo", fmt.Sprintf(`{"title":"todo %d"}`, i))

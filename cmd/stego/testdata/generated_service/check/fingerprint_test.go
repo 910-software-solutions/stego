@@ -29,10 +29,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/fills/out/internal/stegoruntime"
 	"example.com/fills/out/internal/tenancy"
@@ -96,6 +98,9 @@ type service struct {
 func start(t *testing.T) *service {
 	return startWith(t, os.Getenv("STEGO_TEST_SPICEDB"))
 }
+
+// beforeMigration, when a check sets it, runs before the first migration job of startWith, with the job to run.
+var beforeMigration func(s *service, migrate func() ([]byte, error))
 
 // startWith is start with the service and the check reaching SpiceDB at endpoint, such as a proxy in front of the
 // server of STEGO_TEST_SPICEDB.
@@ -174,9 +179,15 @@ func startWith(t *testing.T, endpoint string) *service {
 		"STEGO_SPICEDB_KEY_FILE="+writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	migrate := exec.CommandContext(ctx, binary, "migrate")
-	migrate.Env = append(env, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole))
-	if output, err := migrate.CombinedOutput(); err != nil {
+	migrate := func() ([]byte, error) {
+		job := exec.CommandContext(ctx, binary, "migrate")
+		job.Env = append(env, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole))
+		return job.CombinedOutput()
+	}
+	if beforeMigration != nil {
+		beforeMigration(s, migrate)
+	}
+	if output, err := migrate(); err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", err, output)
 	}
 	cursor := make([]byte, 32)
@@ -270,21 +281,23 @@ func (s *service) as(subject, tenantID string) caller {
 		t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	c := caller{token: authntest.Mint(t, authntest.Header("k1"), claims, s.key)}
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), c.token)
+	id, err := accounttest.Verified(t, verifier, c.token)
 	must(t, err)
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
+	}
 	return c
 }
 
@@ -320,6 +333,7 @@ func (s *service) send(c caller, method, path, key, body string) reply {
 	request, err := http.NewRequest(method, s.base+base+path, reader)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant.ID())
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
 	}

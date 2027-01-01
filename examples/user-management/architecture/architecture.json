@@ -7,7 +7,7 @@
     "id": "system:user-management",
     "name": "user-management",
     "archetype": "rest-crud",
-    "archetype_version": "3.363.0",
+    "archetype_version": "3.364.0",
     "language": "go",
     "base_path": "/api/user-mgmt/v1",
     "source": {
@@ -57,7 +57,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -102,7 +102,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -116,7 +116,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -130,7 +130,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "needs"
         }
       }
@@ -158,7 +158,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "needs"
         }
       }
@@ -186,7 +186,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "config.issuer"
         }
       }
@@ -226,7 +226,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -242,7 +242,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -258,7 +258,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "needs"
         }
       }
@@ -290,7 +290,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "needs"
         }
       }
@@ -322,7 +322,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "config.issuer"
         }
       }
@@ -338,7 +338,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -390,7 +390,7 @@
     {
       "id": "component:command",
       "name": "command",
-      "version": "1.38.0",
+      "version": "1.40.0",
       "stage": "ga",
       "layer": "handler",
       "flow_part": "Runs the declared command in the transaction of the caller's tenant.",
@@ -413,7 +413,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "architecture"
         }
       }
@@ -447,7 +447,7 @@
     {
       "id": "component:health-check",
       "name": "health-check",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "stage": "ga",
       "layer": "edge",
       "flow_part": "Answers /livez and /readyz for the platform.",
@@ -465,7 +465,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "architecture"
         }
       }
@@ -473,7 +473,7 @@
     {
       "id": "component:jwt-auth",
       "name": "jwt-auth",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks the token of the request and puts the caller's identity on it.",
@@ -491,7 +491,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "architecture"
         }
       }
@@ -556,7 +556,7 @@
     {
       "id": "component:outbox",
       "name": "outbox",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "stage": "ga",
       "layer": "repository",
       "flow_part": "Writes each change message to the outbox in the transaction of the write.",
@@ -574,7 +574,7 @@
         "registry": {
           "part": "component",
           "name": "outbox",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "architecture"
         }
       }
@@ -582,7 +582,7 @@
     {
       "id": "component:postgres-adapter",
       "name": "postgres-adapter",
-      "version": "7.0.0",
+      "version": "7.2.0",
       "stage": "ga",
       "layer": "repository",
       "flow_part": "Reads and writes the rows of each entity in PostgreSQL in one transaction.",
@@ -600,7 +600,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "architecture"
         }
       }
@@ -608,7 +608,7 @@
     {
       "id": "component:query",
       "name": "query",
-      "version": "1.12.0",
+      "version": "1.14.0",
       "stage": "ga",
       "layer": "handler",
       "flow_part": "Runs the declared query for the caller and gives back its rows.",
@@ -631,7 +631,7 @@
         "registry": {
           "part": "component",
           "name": "query",
-          "version": "1.12.0",
+          "version": "1.14.0",
           "field": "architecture"
         }
       }
@@ -639,7 +639,7 @@
     {
       "id": "component:rest-api",
       "name": "rest-api",
-      "version": "4.55.0",
+      "version": "4.57.0",
       "stage": "ga",
       "layer": "handler",
       "flow_part": "Decodes the request of a collection operation and calls its command or query.",
@@ -738,7 +738,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "architecture"
         }
       }
@@ -746,7 +746,7 @@
     {
       "id": "component:spicedb-authz",
       "name": "spicedb-authz",
-      "version": "1.7.0",
+      "version": "1.9.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Asks SpiceDB whether the caller holds the permission of the operation.",
@@ -774,7 +774,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "architecture"
         }
       }
@@ -782,7 +782,7 @@
     {
       "id": "component:tenancy",
       "name": "tenancy",
-      "version": "2.0.1",
+      "version": "2.2.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks that the caller's tenant is active and scopes the request to it.",
@@ -800,7 +800,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "2.0.1",
+          "version": "2.2.0",
           "field": "architecture"
         }
       }
@@ -879,7 +879,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "requires"
         }
       }
@@ -895,7 +895,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "provides"
         }
       }
@@ -911,7 +911,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "provides"
         }
       }
@@ -927,7 +927,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "provides"
         }
       }
@@ -961,7 +961,7 @@
         "registry": {
           "part": "component",
           "name": "outbox",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "provides"
         }
       }
@@ -993,7 +993,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "provides"
         }
       }
@@ -1009,7 +1009,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "provides"
         }
       }
@@ -1025,7 +1025,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "provides"
         }
       }
@@ -1041,7 +1041,7 @@
         "registry": {
           "part": "component",
           "name": "query",
-          "version": "1.12.0",
+          "version": "1.14.0",
           "field": "provides"
         }
       }
@@ -1061,7 +1061,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "requires"
         }
       }
@@ -1077,7 +1077,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "2.0.1",
+          "version": "2.2.0",
           "field": "provides"
         }
       }
@@ -1109,7 +1109,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.363.0",
+          "version": "3.364.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1123,7 +1123,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.363.0",
+          "version": "3.364.0",
           "field": "bindings.durable-outbox"
         }
       }
@@ -1137,7 +1137,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.363.0",
+          "version": "3.364.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1151,7 +1151,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.363.0",
+          "version": "3.364.0",
           "field": "bindings.auth-provider"
         }
       }
@@ -1165,7 +1165,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.363.0",
+          "version": "3.364.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1179,7 +1179,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.363.0",
+          "version": "3.364.0",
           "field": "bindings.auth-provider"
         }
       }
@@ -1882,6 +1882,42 @@
   ],
   "actions": [
     {
+      "id": "command:account-add-sign-in",
+      "kind": "command",
+      "name": "account-add-sign-in",
+      "fills": [],
+      "source": {
+        "declaration": "tenancy.provisioning"
+      }
+    },
+    {
+      "id": "command:account-detach-sign-in",
+      "kind": "command",
+      "name": "account-detach-sign-in",
+      "fills": [],
+      "source": {
+        "declaration": "tenancy.provisioning"
+      }
+    },
+    {
+      "id": "command:tenant-admins",
+      "kind": "command",
+      "name": "tenant-admins",
+      "fills": [],
+      "source": {
+        "declaration": "tenancy.provisioning.provision"
+      }
+    },
+    {
+      "id": "command:tenant-open",
+      "kind": "command",
+      "name": "tenant-open",
+      "fills": [],
+      "source": {
+        "declaration": "tenancy.provisioning.self_service"
+      }
+    },
+    {
       "id": "command:tenant-provision",
       "kind": "command",
       "name": "tenant-provision",
@@ -1897,6 +1933,24 @@
       "fills": [],
       "source": {
         "declaration": "tenancy.provisioning.retire"
+      }
+    },
+    {
+      "id": "query:my-account",
+      "kind": "query",
+      "name": "my-account",
+      "fills": [],
+      "source": {
+        "declaration": "tenancy.provisioning"
+      }
+    },
+    {
+      "id": "query:my-tenants",
+      "kind": "query",
+      "name": "my-tenants",
+      "fills": [],
+      "source": {
+        "declaration": "tenancy.provisioning"
       }
     }
   ],
@@ -1928,7 +1982,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -1944,7 +1998,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -1960,7 +2014,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -1987,7 +2041,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2004,7 +2058,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2020,7 +2074,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -2035,7 +2089,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2072,7 +2126,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2088,7 +2142,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -2104,7 +2158,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2120,7 +2174,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2137,7 +2191,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2153,7 +2207,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -2170,7 +2224,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2202,7 +2256,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2215,7 +2269,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2252,7 +2306,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2268,7 +2322,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -2284,7 +2338,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2311,7 +2365,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2328,7 +2382,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2344,7 +2398,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -2359,7 +2413,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2396,7 +2450,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2412,7 +2466,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -2428,7 +2482,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2455,7 +2509,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2472,7 +2526,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2488,7 +2542,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -2503,7 +2557,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2540,7 +2594,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2556,7 +2610,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -2572,7 +2626,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2599,7 +2653,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2616,7 +2670,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2632,7 +2686,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -2649,7 +2703,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2681,7 +2735,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2702,7 +2756,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2739,7 +2793,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2755,7 +2809,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -2771,7 +2825,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2798,7 +2852,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2815,7 +2869,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2831,7 +2885,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -2846,7 +2900,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2891,7 +2945,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -2907,7 +2961,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -2923,7 +2977,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2939,7 +2993,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -2967,7 +3021,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -2983,7 +3037,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -3000,7 +3054,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3054,7 +3108,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3067,7 +3121,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3112,7 +3166,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3128,7 +3182,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -3144,7 +3198,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3171,7 +3225,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3188,7 +3242,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -3204,7 +3258,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -3221,7 +3275,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3264,7 +3318,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3309,7 +3363,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3325,7 +3379,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -3341,7 +3395,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3368,7 +3422,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3385,7 +3439,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -3401,7 +3455,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -3416,7 +3470,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3453,7 +3507,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3469,7 +3523,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -3485,7 +3539,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3512,7 +3566,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3529,7 +3583,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -3545,7 +3599,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -3562,7 +3616,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3605,7 +3659,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3626,7 +3680,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3663,7 +3717,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3679,7 +3733,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -3695,7 +3749,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3722,7 +3776,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3739,7 +3793,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -3755,7 +3809,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -3770,7 +3824,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3815,7 +3869,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3831,7 +3885,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -3847,7 +3901,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3874,7 +3928,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -3891,7 +3945,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -3907,7 +3961,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -3924,7 +3978,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3967,7 +4021,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -3988,7 +4042,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4025,7 +4079,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4041,7 +4095,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -4057,7 +4111,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4084,7 +4138,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4101,7 +4155,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -4117,7 +4171,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -4132,7 +4186,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4177,7 +4231,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4193,7 +4247,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -4209,7 +4263,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4225,7 +4279,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4253,7 +4307,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -4269,7 +4323,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -4286,7 +4340,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -4318,7 +4372,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4331,7 +4385,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4376,7 +4430,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4392,7 +4446,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -4408,7 +4462,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4435,7 +4489,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4463,7 +4517,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -4479,7 +4533,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -4496,7 +4550,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -4528,7 +4582,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4581,7 +4635,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4597,7 +4651,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -4613,7 +4667,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4640,7 +4694,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4657,7 +4711,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -4673,7 +4727,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -4688,7 +4742,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4725,7 +4779,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4741,7 +4795,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -4757,7 +4811,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4784,7 +4838,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4801,7 +4855,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -4817,7 +4871,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -4832,7 +4886,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4877,7 +4931,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -4893,7 +4947,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -4909,7 +4963,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4925,7 +4979,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -4942,7 +4996,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -4958,7 +5012,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -4975,7 +5029,7 @@
             "registry": {
               "part": "component",
               "name": "outbox",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -5007,7 +5061,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -5020,7 +5074,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -5057,7 +5111,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -5073,7 +5127,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1",
+              "version": "2.2.0",
               "field": "architecture"
             }
           }
@@ -5089,7 +5143,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -5116,7 +5170,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "architecture"
             }
           }
@@ -5133,7 +5187,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture"
             }
           }
@@ -5149,7 +5203,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "architecture.store"
             }
           }
@@ -5164,7 +5218,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -5188,7 +5242,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -5204,7 +5258,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -5220,7 +5274,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -5237,7 +5291,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -5254,7 +5308,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -5271,7 +5325,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "needs"
         }
       }
@@ -5304,7 +5358,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "needs"
         }
       }
@@ -5321,7 +5375,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "needs"
         }
       }
@@ -5338,7 +5392,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "needs"
         }
       }
@@ -5355,7 +5409,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -5372,7 +5426,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "needs"
         }
       }
@@ -5389,7 +5443,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -5423,7 +5477,7 @@
         "registry": {
           "part": "component",
           "name": "query",
-          "version": "1.12.0",
+          "version": "1.14.0",
           "field": "needs"
         }
       }
@@ -5440,7 +5494,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -5477,7 +5531,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "environment"
         }
       }
@@ -5496,7 +5550,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "environment"
         }
       }
@@ -5514,7 +5568,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.55.0",
+          "version": "4.57.0",
           "field": "environment"
         }
       }
@@ -5532,7 +5586,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -5550,7 +5604,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -5568,7 +5622,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -5587,7 +5641,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -5605,7 +5659,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -5623,7 +5677,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -5642,7 +5696,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -6328,7 +6382,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6495,7 +6549,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6513,7 +6567,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6531,7 +6585,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6549,7 +6603,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6567,7 +6621,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6585,7 +6639,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6603,7 +6657,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6621,7 +6675,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6639,7 +6693,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6657,7 +6711,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6675,7 +6729,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6693,7 +6747,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6711,7 +6765,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6729,7 +6783,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6747,7 +6801,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6765,7 +6819,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6783,7 +6837,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6801,7 +6855,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6819,7 +6873,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6837,7 +6891,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6855,7 +6909,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6873,7 +6927,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6891,7 +6945,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6909,7 +6963,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -6928,7 +6982,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -6946,7 +7000,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -6964,7 +7018,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -7090,7 +7144,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7108,7 +7162,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7126,7 +7180,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7144,7 +7198,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7162,7 +7216,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7180,7 +7234,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7198,7 +7252,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7216,7 +7270,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7234,7 +7288,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "environment"
         }
       }
@@ -7253,7 +7307,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7272,7 +7326,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7291,7 +7345,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7309,7 +7363,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7328,7 +7382,25 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_DATABASE_TENANT_CONNECTIONS",
+      "name": "STEGO_DATABASE_TENANT_CONNECTIONS",
+      "read_by": [
+        "component:postgres-adapter"
+      ],
+      "type": "integer",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "postgres-adapter",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7347,7 +7419,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -7365,7 +7437,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -7383,7 +7455,7 @@
         "registry": {
           "part": "component",
           "name": "health-check",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -7693,7 +7765,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7711,7 +7783,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7730,7 +7802,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -7773,6 +7845,96 @@
       }
     },
     {
+      "id": "variable:STEGO_PROVISIONING_OPENERS",
+      "name": "STEGO_PROVISIONING_OPENERS",
+      "read_by": [
+        "component:tenancy"
+      ],
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "tenancy",
+          "version": "2.2.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_PROVISIONING_OPENERS_FILE",
+      "name": "STEGO_PROVISIONING_OPENERS_FILE",
+      "read_by": [
+        "component:tenancy"
+      ],
+      "type": "path",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "tenancy",
+          "version": "2.2.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_PROVISIONING_OPERATORS",
+      "name": "STEGO_PROVISIONING_OPERATORS",
+      "read_by": [
+        "component:tenancy"
+      ],
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "tenancy",
+          "version": "2.2.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
+      "name": "STEGO_PROVISIONING_OPERATORS_FILE",
+      "read_by": [
+        "component:tenancy"
+      ],
+      "type": "path",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "tenancy",
+          "version": "2.2.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_PUBLIC_URL",
+      "name": "STEGO_PUBLIC_URL",
+      "read_by": [
+        "component:jwt-auth"
+      ],
+      "type": "url",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "jwt-auth",
+          "version": "3.1.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
       "id": "variable:STEGO_QUERY_CURSOR_EXTRA_KEY_FILE",
       "name": "STEGO_QUERY_CURSOR_EXTRA_KEY_FILE",
       "read_by": [
@@ -7785,7 +7947,7 @@
         "registry": {
           "part": "component",
           "name": "query",
-          "version": "1.12.0",
+          "version": "1.14.0",
           "field": "environment"
         }
       }
@@ -7803,7 +7965,25 @@
         "registry": {
           "part": "component",
           "name": "query",
-          "version": "1.12.0",
+          "version": "1.14.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_RATE_LIMITS",
+      "name": "STEGO_RATE_LIMITS",
+      "read_by": [
+        "component:command"
+      ],
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "command",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -7821,7 +8001,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7839,7 +8019,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7857,7 +8037,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -7875,7 +8055,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -7893,7 +8073,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -7912,7 +8092,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -7930,7 +8110,25 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.7.0",
+          "version": "1.9.0",
+          "field": "environment"
+        }
+      }
+    },
+    {
+      "id": "variable:STEGO_SPICEDB_TAKE_OVER",
+      "name": "STEGO_SPICEDB_TAKE_OVER",
+      "read_by": [
+        "component:spicedb-authz"
+      ],
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "source": {
+        "registry": {
+          "part": "component",
+          "name": "spicedb-authz",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -7948,7 +8146,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7966,7 +8164,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "7.0.0",
+          "version": "7.2.0",
           "field": "environment"
         }
       }
@@ -7984,7 +8182,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.38.0",
+          "version": "1.40.0",
           "field": "environment"
         }
       }
@@ -8065,7 +8263,7 @@
         "registry": {
           "part": "component",
           "name": "outbox",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "architecture"
         }
       }
@@ -8081,10 +8279,11 @@
         "entity:ActivityEntry"
       ],
       "crossed_by": [
-        "setting:tenancy.claim"
+        "command:tenant-provision",
+        "command:tenant-admins"
       ],
       "source": {
-        "declaration": "tenancy.kind"
+        "default": "ST-DECL-UC05-R01"
       }
     },
     {
@@ -8409,30 +8608,84 @@
       }
     },
     {
-      "id": "setting:tenancy.claim",
-      "path": "tenancy.claim",
-      "value": "tenant",
-      "default": false,
-      "source": {
-        "declaration": "tenancy.claim"
-      }
-    },
-    {
       "id": "setting:tenancy.key",
       "path": "tenancy.key",
       "value": "tenant_id",
-      "default": false,
+      "default": true,
       "source": {
-        "declaration": "tenancy.key"
+        "default": "ST-DECL-UC05-R01"
       }
     },
     {
       "id": "setting:tenancy.kind",
       "path": "tenancy.kind",
       "value": "pooled",
-      "default": false,
+      "default": true,
       "source": {
-        "declaration": "tenancy.kind"
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.admin",
+      "path": "tenancy.provisioning.admin",
+      "value": "admin",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.opener",
+      "path": "tenancy.provisioning.opener",
+      "value": "opener",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.operator",
+      "path": "tenancy.provisioning.operator",
+      "value": "operator",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.provision",
+      "path": "tenancy.provisioning.provision",
+      "value": "provision",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.resource_type",
+      "path": "tenancy.provisioning.resource_type",
+      "value": "service",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.retire",
+      "path": "tenancy.provisioning.retire",
+      "value": "retire",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:tenancy.provisioning.self_service.permission",
+      "path": "tenancy.provisioning.self_service.permission",
+      "value": "open_tenant",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
       }
     }
   ],
@@ -8445,13 +8698,29 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "3.0.0",
+          "version": "3.1.0",
           "field": "architecture"
         }
       }
     }
   ],
   "authz_points": [
+    {
+      "id": "authz:command:tenant-admins",
+      "element": "command:tenant-admins",
+      "text": "Decides the permission provision on the service for the verified caller.",
+      "source": {
+        "declaration": "tenancy.provisioning.provision"
+      }
+    },
+    {
+      "id": "authz:command:tenant-open",
+      "element": "command:tenant-open",
+      "text": "Decides the permission open_tenant on the service for the verified caller.",
+      "source": {
+        "declaration": "tenancy.provisioning.self_service.permission"
+      }
+    },
     {
       "id": "authz:command:tenant-provision",
       "element": "command:tenant-provision",
@@ -8600,6 +8869,28 @@
   "access": {
     "schema": "authz/schema.zed",
     "checks": [
+      {
+        "id": "check:command:tenant-admins",
+        "subject": "command:tenant-admins",
+        "resource_type": "service",
+        "permission": "provision",
+        "public": false,
+        "grants": "permission:service#provision",
+        "source": {
+          "declaration": "tenancy.provisioning.provision"
+        }
+      },
+      {
+        "id": "check:command:tenant-open",
+        "subject": "command:tenant-open",
+        "resource_type": "service",
+        "permission": "open_tenant",
+        "public": false,
+        "grants": "permission:service#open_tenant",
+        "source": {
+          "declaration": "tenancy.provisioning.self_service.permission"
+        }
+      },
       {
         "id": "check:command:tenant-provision",
         "subject": "command:tenant-provision",
@@ -9342,6 +9633,45 @@
         }
       },
       {
+        "id": "permission:service#open_tenant",
+        "resource_type": "service",
+        "name": "open_tenant",
+        "paths": [
+          {
+            "id": "grant:service#open_tenant.001",
+            "role": "role:service#opener@user",
+            "kinds": [
+              "direct"
+            ],
+            "hops": [
+              "service#open_tenant",
+              "service#opener"
+            ],
+            "source": {
+              "declaration": "authorization.schema_path"
+            }
+          },
+          {
+            "id": "grant:service#open_tenant.002",
+            "role": "role:service#opener@user:*",
+            "kinds": [
+              "wildcard"
+            ],
+            "hops": [
+              "service#open_tenant",
+              "service#opener"
+            ],
+            "source": {
+              "declaration": "authorization.schema_path"
+            }
+          }
+        ],
+        "complete": true,
+        "source": {
+          "declaration": "authorization.schema_path"
+        }
+      },
+      {
         "id": "permission:service#provision",
         "resource_type": "service",
         "name": "provision",
@@ -9438,6 +9768,28 @@
         }
       },
       {
+        "id": "role:service#opener@user",
+        "subject_type": "user",
+        "relation": "opener",
+        "on": "service",
+        "wildcard": false,
+        "expiration": false,
+        "source": {
+          "declaration": "authorization.schema_path"
+        }
+      },
+      {
+        "id": "role:service#opener@user:*",
+        "subject_type": "user",
+        "relation": "opener",
+        "on": "service",
+        "wildcard": true,
+        "expiration": false,
+        "source": {
+          "declaration": "authorization.schema_path"
+        }
+      },
+      {
         "id": "role:service#operator@user",
         "subject_type": "user",
         "relation": "operator",
@@ -9455,6 +9807,26 @@
     {
       "id": "topic:access",
       "facts": [
+        {
+          "id": "fact:access/command:tenant-admins/checks",
+          "about": "command:tenant-admins",
+          "name": "checks",
+          "value": "service#provision",
+          "state": "stated",
+          "source": {
+            "declaration": "tenancy.provisioning.provision"
+          }
+        },
+        {
+          "id": "fact:access/command:tenant-open/checks",
+          "about": "command:tenant-open",
+          "name": "checks",
+          "value": "service#open_tenant",
+          "state": "stated",
+          "source": {
+            "declaration": "tenancy.provisioning.self_service.permission"
+          }
+        },
         {
           "id": "fact:access/command:tenant-provision/checks",
           "about": "command:tenant-provision",
@@ -9485,7 +9857,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "architecture"
             }
           }
@@ -9860,7 +10232,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9875,7 +10247,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9890,7 +10262,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9905,7 +10277,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9920,7 +10292,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9935,7 +10307,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9950,7 +10322,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9965,7 +10337,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9980,7 +10352,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -9995,7 +10367,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -10010,7 +10382,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.55.0",
+              "version": "4.57.0",
               "field": "environment"
             }
           }
@@ -10025,7 +10397,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -10040,7 +10412,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -10055,7 +10427,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -10070,7 +10442,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -10085,7 +10457,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -10100,7 +10472,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -10115,7 +10487,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10130,7 +10502,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10145,7 +10517,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10160,7 +10532,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10175,7 +10547,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10190,7 +10562,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10205,7 +10577,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10220,7 +10592,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10235,7 +10607,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10250,7 +10622,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10265,7 +10637,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10280,7 +10652,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10295,7 +10667,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10310,7 +10682,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10325,7 +10697,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10340,7 +10712,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -10355,7 +10727,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -12065,7 +12437,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12080,7 +12452,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12095,7 +12467,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12545,7 +12917,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12560,7 +12932,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12575,7 +12947,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12590,7 +12962,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12605,7 +12977,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12620,7 +12992,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12635,7 +13007,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12650,7 +13022,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12665,7 +13037,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12680,7 +13052,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12695,7 +13067,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12710,7 +13082,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12725,7 +13097,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12740,7 +13112,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12755,7 +13127,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12770,7 +13142,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12785,7 +13157,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12800,7 +13172,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12815,7 +13187,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12830,7 +13202,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12845,7 +13217,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12860,7 +13232,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12875,7 +13247,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12890,7 +13262,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12905,7 +13277,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12920,7 +13292,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12935,7 +13307,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12950,7 +13322,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12965,7 +13337,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12980,7 +13352,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -12995,7 +13367,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13010,7 +13382,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13025,7 +13397,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13040,7 +13412,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13055,7 +13427,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13070,7 +13442,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13085,7 +13457,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13100,7 +13472,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13115,7 +13487,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13130,7 +13502,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13145,7 +13517,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13160,7 +13532,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13175,7 +13547,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13190,7 +13562,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13205,7 +13577,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13220,7 +13592,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13235,7 +13607,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13250,7 +13622,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13265,7 +13637,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13280,7 +13652,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13295,7 +13667,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13310,7 +13682,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13325,7 +13697,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13340,7 +13712,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13355,7 +13727,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13370,7 +13742,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13385,7 +13757,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13400,7 +13772,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13415,7 +13787,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13430,7 +13802,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13445,7 +13817,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13460,7 +13832,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13475,7 +13847,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13490,7 +13862,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13505,7 +13877,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13520,7 +13892,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13535,7 +13907,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13550,7 +13922,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13565,7 +13937,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13580,7 +13952,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13595,7 +13967,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13610,7 +13982,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -13625,7 +13997,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -13640,7 +14012,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -13655,7 +14027,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -13670,7 +14042,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -13685,7 +14057,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -13700,7 +14072,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -13715,7 +14087,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -13730,7 +14102,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -13745,7 +14117,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -13760,7 +14132,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -14045,7 +14417,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14060,7 +14432,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14075,7 +14447,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14090,7 +14462,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14105,7 +14477,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14120,7 +14492,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14135,7 +14507,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14150,7 +14522,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14165,7 +14537,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14180,7 +14552,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14195,7 +14567,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14210,7 +14582,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14225,7 +14597,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14240,7 +14612,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14255,7 +14627,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14270,7 +14642,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14285,7 +14657,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14300,7 +14672,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14315,7 +14687,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14330,7 +14702,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14345,7 +14717,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14360,7 +14732,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14375,7 +14747,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14390,7 +14762,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14405,7 +14777,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14420,7 +14792,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14435,7 +14807,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "3.0.0",
+              "version": "3.1.0",
               "field": "environment"
             }
           }
@@ -14450,7 +14822,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14465,7 +14837,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14480,7 +14852,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14495,7 +14867,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14510,7 +14882,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14525,7 +14897,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14540,7 +14912,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14555,7 +14927,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14570,7 +14942,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14585,7 +14957,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14600,7 +14972,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14615,7 +14987,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14630,7 +15002,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14645,7 +15017,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14660,7 +15032,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14675,7 +15047,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14690,7 +15062,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14705,7 +15077,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14720,7 +15092,52 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_DATABASE_TENANT_CONNECTIONS/read-by",
+          "about": "variable:STEGO_DATABASE_TENANT_CONNECTIONS",
+          "name": "read by",
+          "value": "component:postgres-adapter",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_DATABASE_TENANT_CONNECTIONS/required",
+          "about": "variable:STEGO_DATABASE_TENANT_CONNECTIONS",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_DATABASE_TENANT_CONNECTIONS/secret",
+          "about": "variable:STEGO_DATABASE_TENANT_CONNECTIONS",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -14735,7 +15152,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14750,7 +15167,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14765,7 +15182,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14780,7 +15197,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14795,7 +15212,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14810,7 +15227,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14825,7 +15242,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14840,7 +15257,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14855,7 +15272,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14870,7 +15287,7 @@
             "registry": {
               "part": "component",
               "name": "health-check",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -15635,7 +16052,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15650,7 +16067,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15665,7 +16082,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15680,7 +16097,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15695,7 +16112,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15710,7 +16127,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15725,7 +16142,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -15740,7 +16157,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -15755,7 +16172,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -15770,7 +16187,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -15881,6 +16298,231 @@
           }
         },
         {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/read-by",
+          "about": "variable:STEGO_PROVISIONING_OPENERS",
+          "name": "read by",
+          "value": "component:tenancy",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/required",
+          "about": "variable:STEGO_PROVISIONING_OPENERS",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/secret",
+          "about": "variable:STEGO_PROVISIONING_OPENERS",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/read-by",
+          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
+          "name": "read by",
+          "value": "component:tenancy",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/required",
+          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/secret",
+          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/read-by",
+          "about": "variable:STEGO_PROVISIONING_OPERATORS",
+          "name": "read by",
+          "value": "component:tenancy",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/required",
+          "about": "variable:STEGO_PROVISIONING_OPERATORS",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/secret",
+          "about": "variable:STEGO_PROVISIONING_OPERATORS",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/read-by",
+          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
+          "name": "read by",
+          "value": "component:tenancy",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/required",
+          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/secret",
+          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.2.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PUBLIC_URL/read-by",
+          "about": "variable:STEGO_PUBLIC_URL",
+          "name": "read by",
+          "value": "component:jwt-auth",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.1.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PUBLIC_URL/required",
+          "about": "variable:STEGO_PUBLIC_URL",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.1.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_PUBLIC_URL/secret",
+          "about": "variable:STEGO_PUBLIC_URL",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.1.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
           "id": "fact:configuration/variable:STEGO_QUERY_CURSOR_EXTRA_KEY_FILE/read-by",
           "about": "variable:STEGO_QUERY_CURSOR_EXTRA_KEY_FILE",
           "name": "read by",
@@ -15890,7 +16532,7 @@
             "registry": {
               "part": "component",
               "name": "query",
-              "version": "1.12.0",
+              "version": "1.14.0",
               "field": "environment"
             }
           }
@@ -15905,7 +16547,7 @@
             "registry": {
               "part": "component",
               "name": "query",
-              "version": "1.12.0",
+              "version": "1.14.0",
               "field": "environment"
             }
           }
@@ -15920,7 +16562,7 @@
             "registry": {
               "part": "component",
               "name": "query",
-              "version": "1.12.0",
+              "version": "1.14.0",
               "field": "environment"
             }
           }
@@ -15935,7 +16577,7 @@
             "registry": {
               "part": "component",
               "name": "query",
-              "version": "1.12.0",
+              "version": "1.14.0",
               "field": "environment"
             }
           }
@@ -15950,7 +16592,7 @@
             "registry": {
               "part": "component",
               "name": "query",
-              "version": "1.12.0",
+              "version": "1.14.0",
               "field": "environment"
             }
           }
@@ -15965,7 +16607,52 @@
             "registry": {
               "part": "component",
               "name": "query",
-              "version": "1.12.0",
+              "version": "1.14.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_RATE_LIMITS/read-by",
+          "about": "variable:STEGO_RATE_LIMITS",
+          "name": "read by",
+          "value": "component:command",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "command",
+              "version": "1.40.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_RATE_LIMITS/required",
+          "about": "variable:STEGO_RATE_LIMITS",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "command",
+              "version": "1.40.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_RATE_LIMITS/secret",
+          "about": "variable:STEGO_RATE_LIMITS",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "command",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -15980,7 +16667,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -15995,7 +16682,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16010,7 +16697,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16025,7 +16712,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16040,7 +16727,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16055,7 +16742,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16070,7 +16757,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -16085,7 +16772,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -16100,7 +16787,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -16115,7 +16802,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16130,7 +16817,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16145,7 +16832,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16160,7 +16847,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16175,7 +16862,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16190,7 +16877,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16205,7 +16892,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16220,7 +16907,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16235,7 +16922,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16250,7 +16937,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16265,7 +16952,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16280,7 +16967,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16295,7 +16982,52 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.7.0",
+              "version": "1.9.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_SPICEDB_TAKE_OVER/read-by",
+          "about": "variable:STEGO_SPICEDB_TAKE_OVER",
+          "name": "read by",
+          "value": "component:spicedb-authz",
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "spicedb-authz",
+              "version": "1.9.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_SPICEDB_TAKE_OVER/required",
+          "about": "variable:STEGO_SPICEDB_TAKE_OVER",
+          "name": "required",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "spicedb-authz",
+              "version": "1.9.0",
+              "field": "environment"
+            }
+          }
+        },
+        {
+          "id": "fact:configuration/variable:STEGO_SPICEDB_TAKE_OVER/secret",
+          "about": "variable:STEGO_SPICEDB_TAKE_OVER",
+          "name": "secret",
+          "value": false,
+          "state": "stated",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "spicedb-authz",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -16310,7 +17042,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16325,7 +17057,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16340,7 +17072,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16355,7 +17087,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16370,7 +17102,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16385,7 +17117,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "7.0.0",
+              "version": "7.2.0",
               "field": "environment"
             }
           }
@@ -16400,7 +17132,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -16415,7 +17147,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -16430,7 +17162,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.38.0",
+              "version": "1.40.0",
               "field": "environment"
             }
           }
@@ -16600,7 +17332,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1"
+              "version": "2.2.0"
             }
           }
         },
@@ -16609,9 +17341,9 @@
           "about": "entity:ActivityEntry",
           "name": "tenant key column",
           "value": "tenant_id",
-          "state": "stated",
+          "state": "default",
           "source": {
-            "declaration": "tenancy.key"
+            "default": "ST-DECL-UC05-R01"
           }
         },
         {
@@ -16634,7 +17366,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1"
+              "version": "2.2.0"
             }
           }
         },
@@ -16643,9 +17375,9 @@
           "about": "entity:OrgSetting",
           "name": "tenant key column",
           "value": "tenant_id",
-          "state": "stated",
+          "state": "default",
           "source": {
-            "declaration": "tenancy.key"
+            "default": "ST-DECL-UC05-R01"
           }
         },
         {
@@ -16668,7 +17400,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1"
+              "version": "2.2.0"
             }
           }
         },
@@ -16677,9 +17409,9 @@
           "about": "entity:Organization",
           "name": "tenant key column",
           "value": "tenant_id",
-          "state": "stated",
+          "state": "default",
           "source": {
-            "declaration": "tenancy.key"
+            "default": "ST-DECL-UC05-R01"
           }
         },
         {
@@ -16702,7 +17434,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.0.1"
+              "version": "2.2.0"
             }
           }
         },
@@ -16711,9 +17443,9 @@
           "about": "entity:User",
           "name": "tenant key column",
           "value": "tenant_id",
-          "state": "stated",
+          "state": "default",
           "source": {
-            "declaration": "tenancy.key"
+            "default": "ST-DECL-UC05-R01"
           }
         },
         {
@@ -16727,23 +17459,13 @@
           }
         },
         {
-          "id": "fact:tenant-isolation/setting:tenancy.claim/tenancy-claim",
-          "about": "setting:tenancy.claim",
-          "name": "tenancy claim",
-          "value": "tenant",
-          "state": "stated",
-          "source": {
-            "declaration": "tenancy.claim"
-          }
-        },
-        {
           "id": "fact:tenant-isolation/setting:tenancy.key/tenancy-key",
           "about": "setting:tenancy.key",
           "name": "tenancy key",
           "value": "tenant_id",
-          "state": "stated",
+          "state": "default",
           "source": {
-            "declaration": "tenancy.key"
+            "default": "ST-DECL-UC05-R01"
           }
         },
         {
@@ -16751,9 +17473,19 @@
           "about": "setting:tenancy.kind",
           "name": "tenancy kind",
           "value": "pooled",
-          "state": "stated",
+          "state": "default",
           "source": {
-            "declaration": "tenancy.kind"
+            "default": "ST-DECL-UC05-R01"
+          }
+        },
+        {
+          "id": "fact:tenant-isolation/system:user-management/tenancy-claim",
+          "about": "system:user-management",
+          "name": "tenancy claim",
+          "value": null,
+          "state": "unstated",
+          "source": {
+            "rule": "ST-GEN-UC16-R04"
           }
         },
         {

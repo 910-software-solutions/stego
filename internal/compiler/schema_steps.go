@@ -15,10 +15,11 @@ import (
 
 // MissingAddSteps gives the schema changes of kind add that apply writes before it plans (ST-GEN-UC12-R06): one
 // for each new entity, and for each new field that is optional or has a default on an entity of the base, that no
-// step declares, in the order of the declaration. A new field with the shape of a field that the head removes is a
-// rename, which apply does not write. Each change ID is add-<entity>-<field> or add-<entity> in lower kebab case,
-// with the lowest number suffix from 2 that makes it unique, so that the same declaration always gets the same
-// steps. With no record at the base, no release has run and no step is missing.
+// step declares, in the order of the declaration. A new field with the shape of a field that the head removes can be
+// that field under a new name, which only its author can tell with id (ST-GEN-INV44), so apply writes no step for it.
+// Each change ID is add-<entity>-<field> or add-<entity> in lower kebab case, with the lowest number suffix from 2 that
+// makes it unique, so that the same declaration always gets the same steps. With no record at the base, no release has
+// run and no step is missing.
 func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.SchemaChange, error) {
 	if base.Record == nil || base.Declaration == nil {
 		return nil, nil
@@ -30,7 +31,7 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 	if state.LastApplied == nil || HashBytes(base.Declaration) != state.LastApplied.ServiceHash {
 		return nil, nil
 	}
-	declaration, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -83,16 +84,16 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 // (ST-SUP-RC01-OC35), as unbuiltSchemaChanges lets them pass; a unique of a declared invariant over an entity that
 // another change changes at or after its first step is not carried out yet. An add is a step
 // migration of the postgres-adapter after the baseline 001_initial: the table of a new entity with its row-level
-// security, or the column of a new field (ST-SUP-RC01-OC22, ST-GEN-UC12-R02, ST-GEN-UC12-R06). A rename at expand
+// security, or the column of a new field (ST-SUP-RC01-OC22, ST-GEN-UC12-R02, ST-GEN-UC12-R06). A retype at expand
 // adds the new column, the sync trigger and the backfill of its change (ST-GEN-UC12-R02, ST-GEN-UC12-R03,
-// ST-GEN-UC13); its contract step waits for ST-GEN-UC15. A relax changes one column in place at its expand step
-// (ST-SUP-RC01-OC45; decision on finding F12, owner, 2026-11-13). A within adds the composite key of a reference to
-// tables with rows at its expand step (ST-SUP-RC01-OC46, ST-DECL-Q42). A drop keeps the old column or table readable
-// for the release before at its expand step and drops it at its contract step (ST-SUP-RC01-OC34, ST-SUP-RC01-OC47). A
-// seal adds the sealed column of a field in clear at its expand step, which the controller seals, and drops the clear
-// column at its contract step (ST-SUP-RC01-OC49, ST-SUP-RC01-OC50). An index builds the prefix index of a string field
-// in the search at its expand step (ST-SUP-RC01-OC55).
-var generatedSchemaKinds = map[string]bool{"add": true, "rename": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true, "index": true}
+// ST-GEN-UC13), and drops the old column at its contract step (ST-GEN-UC15). A relax changes one column in place at its
+// expand step (ST-SUP-RC01-OC45; decision on finding F12, owner, 2026-11-13). A within adds the composite key of a
+// reference to tables with rows at its expand step (ST-SUP-RC01-OC46, ST-DECL-Q42). A drop keeps the old column or
+// table readable for the release before at its expand step and drops it at its contract step (ST-SUP-RC01-OC34,
+// ST-SUP-RC01-OC47). A seal adds the sealed column of a field in clear at its expand step, which the controller seals,
+// and drops the clear column at its contract step (ST-SUP-RC01-OC49, ST-SUP-RC01-OC50). An index builds the prefix
+// index of a string field in the search at its expand step (ST-SUP-RC01-OC55).
+var generatedSchemaKinds = map[string]bool{"add": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true, "index": true}
 
 // unbuiltSchemaChanges refuses a declaration with a schema change of a kind that generation does not carry out
 // yet, naming the change and its kind. Checking still accepts it (stego validate), so the author can declare it.
@@ -254,7 +255,7 @@ func NewSchemaSteps(base BaseSource, head *types.ServiceDeclaration) ([]int, err
 			return nil, err
 		}
 		if state.LastApplied != nil {
-			declaration, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+			declaration, _, err := parser.ReadServiceDeclaration(base.Declaration, "service.yaml at "+base.Ref)
 			if err != nil {
 				return nil, err
 			}

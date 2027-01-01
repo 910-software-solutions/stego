@@ -39,10 +39,12 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -355,6 +357,19 @@ func (f *fakeSpiceDB) ReadSchema(ctx context.Context, _ *v1.ReadSchemaRequest) (
 // ReadRelationships serves the probe of the migration job that waits for the schema (ST-SUP-Q140): a resource type
 // that the written schema defines has no relationship to read here, and any other type is an unknown definition, as
 // SpiceDB answers it.
+// ReflectSchema answers as SpiceDB does for a schema with no definition of the filter: the service has no worker relation.
+func (f *fakeSpiceDB) ReflectSchema(ctx context.Context, _ *v1.ReflectSchemaRequest) (*v1.ReflectSchemaResponse, error) {
+	if err := f.authorize(ctx); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.schema == "" {
+		return nil, status.Error(codes.NotFound, "no schema is written")
+	}
+	return &v1.ReflectSchemaResponse{}, nil
+}
+
 func (f *fakeSpiceDB) ReadRelationships(request *v1.ReadRelationshipsRequest, stream grpc.ServerStreamingServer[v1.ReadRelationshipsResponse]) error {
 	if err := f.authorize(stream.Context()); err != nil {
 		return err
@@ -579,19 +594,18 @@ type caller struct {
 // as mints a token for subject in the tenant tenantID.
 func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
@@ -600,6 +614,9 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	// the administrator, not through Provision.
 	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
 	}
 	return c
 }
@@ -614,6 +631,7 @@ func (s *service) send(t *testing.T, c caller, method, path, body string) (int, 
 	request, err := http.NewRequest(method, s.base+basePath+path, reader)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant.ID())
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}

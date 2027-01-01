@@ -73,7 +73,7 @@ func newFeedEnv(t *testing.T, change func(*FeedSpec)) *feedEnv {
 		// Fields names columns that the test entity does not load, which an entity may.
 		t.Fatal(err)
 	}
-	spec := FeedSpec{Activity: "see_history", Viewers: "see_viewers", AfterDelete: "see_deleted", ServiceType: "service", ServiceName: "shop",
+	spec := FeedSpec{Activity: "see_history", Viewers: "see_viewers", AfterDelete: "see_deleted", ViewersAfterErasure: "see_erased", ServiceType: "service", ServiceName: "shop",
 		Fields: []FeedField{{"folder", "folder"}, {"title", "heading"}, {"body", "body"}}}
 	if change != nil {
 		change(&spec)
@@ -296,6 +296,55 @@ func TestFeed(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC70-T20 The erased viewers of a row are given only on the tenant-wide permission that the entity names, after one decision, and the list never holds them", func(t *testing.T) {
+		e := newFeedEnv(t, nil)
+		e.note(t, "t1", noteOne, folderA)
+		e.insert(t, `INSERT INTO stego_viewers.entries SELECT 't1', 'note', $1, actor, now() - interval '2 hours', now() - interval '1 hour' FROM unnest(ARRAY['user:sam', 'user:kim']) actor`, noteOne)
+		e.insert(t, "INSERT INTO stego_viewers.forgotten VALUES ('t1', 'user:sam', now()), ('t2', 'user:kim', now())")
+		for _, p := range []string{"view", "see_viewers", "see_erased", "see_deleted"} {
+			e.grant(t, p, "t1", "note", noteOne, "user:lee")
+		}
+		e.grant(t, "see_deleted", "t1", "service", "shop", "user:lee")
+		e.grant(t, "see_erased", "t2", "service", "shop", "user:lee")
+		e.grant(t, "see_erased", "t1", "service", "shop", "user:admin")
+		e.decisions()
+		page, err := e.readViewers(t, "t1", "user:lee", FeedRequest{ID: noteOne})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Actor.ID != "kim" || page.Items[0].Erased != nil {
+			t.Errorf("the viewers gave %+v, %v, want kim alone", page.Items, err)
+		}
+		page, err = e.readViewers(t, "t1", "user:admin", FeedRequest{ID: noteOne, Erased: true, Within: within(folderA)})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Actor.ID != "sam" || page.Items[0].Erased == nil || !page.Items[0].FirstViewed.Before(page.Items[0].LastViewed) {
+			t.Errorf("the erased viewers gave %+v, %v, want sam alone with the time of the erasure", page.Items, err)
+		}
+		if decided := e.decisions(); !slices.Equal(decided, []string{on("see_viewers", "t1", noteOne), "see_erased service:" + resourceIn(t, "t1", "service", "shop").ID}) {
+			t.Errorf("the decisions are %v, want one on the note and one on the service", decided)
+		}
+		if got := e.reads(t); len(got) != 2 {
+			t.Errorf("the two answers have the read audit rows %v, want one each", got)
+		}
+		for name, refused := range map[string]struct {
+			subject string
+			request FeedRequest
+		}{
+			"one with each permission on the note":  {"user:lee", FeedRequest{ID: noteOne, Erased: true}},
+			"the auditor, the list":                 {"user:admin", FeedRequest{ID: noteOne}},
+			"the auditor, a note that is not there": {"user:admin", FeedRequest{ID: noteTwo, Erased: true}},
+			"the auditor, another parent":           {"user:admin", FeedRequest{ID: noteOne, Erased: true, Within: within(folderB)}},
+		} {
+			if _, err := e.readViewers(t, "t1", refused.subject, refused.request); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: %v, want not found", name, err)
+			}
+			if decided := e.decisions(); len(decided) != 1 {
+				t.Errorf("%s: the decisions are %v, want one", name, decided)
+			}
+		}
+		// An entity that names no such permission gives them to nobody, before any decision.
+		bare := newFeedEnv(t, func(s *FeedSpec) { s.ViewersAfterErasure = "" })
+		if _, err := bare.readViewers(t, "t1", "user:admin", FeedRequest{ID: noteOne, Erased: true}); err == nil || errors.Is(err, ErrNotFound) || len(bare.decisions()) != 0 {
+			t.Errorf("the erased viewers of an entity with no permission for them gave %v", err)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC70-T03 On a scoped collection the row, or the before of its deleted entry, is of the parent of the path, and the ancestors are checked after the decision and before the read", func(t *testing.T) {
 		e := newFeedEnv(t, nil)
 		e.note(t, "t1", noteOne, folderA)
@@ -507,16 +556,42 @@ func TestFeed(t *testing.T) {
 				t.Errorf("the query %q gave %d, %q, %q, want %+v", query, limit, cursor, detail, want)
 			}
 		}
+		// The viewers of an entity with erased viewers take erased too.
+		for query, want := range map[string]struct {
+			limit  int
+			cursor string
+			erased bool
+			detail string
+		}{
+			"":                               {50, "", false, ""},
+			"erased=true&cursor=abc":         {50, "abc", true, ""},
+			"erased=false&pageSize=2":        {2, "", false, ""},
+			"erased=":                        {0, "", false, "erased must be true or false"},
+			"erased=True":                    {0, "", false, "erased must be true or false"},
+			"erased=false&erased=true":       {0, "", false, "erased must be true or false"},
+			"erased=true&pageSize=0":         {0, "", false, "pageSize must be a whole number of at least 1"},
+			"erased=true&Erased=true&mark=x": {0, "", false, `the request does not read the query parameter "Erased", "mark"; it reads only pageSize, cursor and erased`},
+		} {
+			r := httptest.NewRequest("GET", "/x", nil)
+			r.URL.RawQuery = query
+			if limit, cursor, erased, detail := ViewersParameters(r); limit != want.limit || cursor != want.cursor || erased != want.erased || detail != want.detail {
+				t.Errorf("the query %q of the viewers gave %d, %q, %t, %q, want %+v", query, limit, cursor, erased, detail, want)
+			}
+		}
 	})
 
 	t.Run("ST-SUP-RC20-OC70-T07 A feed that could not be decided or that names a secret field is refused when it is made, and a bad page before any decision", func(t *testing.T) {
 		e := newFeedEnv(t, nil)
 		full := FeedSpec{Activity: "a", Viewers: "v", AfterDelete: "d", ServiceType: "service", ServiceName: "shop"}
+		erased := func(s *FeedSpec) { s.AfterDelete, s.ViewersAfterErasure = "", "e" }
 		for name, change := range map[string]func(*FeedSpec){
 			"no permission":               func(s *FeedSpec) { *s = FeedSpec{} },
 			"a delete with no activity":   func(s *FeedSpec) { s.Activity = "" },
 			"a delete with no service":    func(s *FeedSpec) { s.ServiceName = "" },
 			"a delete with no type":       func(s *FeedSpec) { s.ServiceType = "" },
+			"an erasure with no viewers":  func(s *FeedSpec) { erased(s); s.Viewers = "" },
+			"an erasure with no service":  func(s *FeedSpec) { erased(s); s.ServiceName = "" },
+			"an erasure with no type":     func(s *FeedSpec) { erased(s); s.ServiceType = "" },
 			"a secret field":              func(s *FeedSpec) { s.Fields = []FeedField{{"code", "code"}} },
 			"a field that is named twice": func(s *FeedSpec) { s.Fields = []FeedField{{"title", "a"}, {"title", "b"}} },
 			"a field with no name":        func(s *FeedSpec) { s.Fields = []FeedField{{"title", ""}} },

@@ -14,13 +14,13 @@ func TestArchitectureFeed(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC70-T15 The architecture page shows who may see the activity and the viewers of a row, and names neither for a service that serves none", func(t *testing.T) {
 		in := archFixture(t)
 		schema, err := declaration.CompileAuthzSchema("authz/schema.zed", []byte(strings.Replace(archFixtureSchema, "definition doc {",
-			"definition service {\n\trelation auditor: user\n\tpermission see_deleted = auditor\n}\n\ndefinition doc {\n\trelation historian: user\n\tpermission see_history = historian\n\tpermission see_viewers = historian", 1)))
+			"definition service {\n\trelation auditor: user\n\tpermission see_deleted = auditor\n\tpermission see_erased = auditor\n}\n\ndefinition doc {\n\trelation historian: user\n\tpermission see_history = historian\n\tpermission see_viewers = historian", 1)))
 		if err != nil {
 			t.Fatal(err)
 		}
 		in.Schema = schema
 		in.Service.Entities[0].Permissions["activity"], in.Service.Entities[0].Permissions["viewers"] = "see_history", "see_viewers"
-		in.Service.Entities[0].ActivityAfterDelete = "see_deleted"
+		in.Service.Entities[0].ActivityAfterDelete, in.Service.Entities[0].ViewersAfterErasure = "see_deleted", "see_erased"
 		in.Service.Tenancy = &types.Tenancy{Provisioning: &types.TenantProvisioning{ResourceType: "service", Provision: "see_deleted", Retire: "see_deleted"}}
 		in.Service.Collections[0].Operations = append(in.Service.Collections[0].Operations, types.OpActivity, types.OpViewers)
 		model, data := deriveFixture(t, in)
@@ -32,6 +32,9 @@ func TestArchitectureFeed(t *testing.T) {
 			i := slices.IndexFunc(model.AuthzPoints, func(p ArchPoint) bool { return p.Element == subject })
 			if i < 0 || strings.Contains(model.AuthzPoints[i].Text, "see_deleted on the service") != (op == "activity") {
 				t.Errorf("the point of %s names the permission of a deleted row: %+v, want it on the activity only", subject, model.AuthzPoints)
+			}
+			if i >= 0 && strings.Contains(model.AuthzPoints[i].Text, "see_erased on the service") != (op == "viewers") {
+				t.Errorf("the point of %s names the permission of the erased viewers: %+v, want it on the viewers only", subject, model.AuthzPoints)
 			}
 			f := slices.IndexFunc(model.Flows, func(f ArchFlow) bool { return f.ID == "flow:docs."+op })
 			if f < 0 || !slices.ContainsFunc(model.Flows[f].Exits, func(e ArchExit) bool { return strings.HasPrefix(e.Result, "404") }) {

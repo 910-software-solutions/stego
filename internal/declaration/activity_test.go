@@ -15,10 +15,10 @@ import (
 func activityFiles(t *testing.T) (service, schema string) {
 	t.Helper()
 	service, schema = td03Files(t)
-	service = change(t, service, "list: view}\n", "list: view, activity: see_history, viewers: see_viewers}\n    activity_after_delete: see_deleted\n")
+	service = change(t, service, "list: view}\n", "list: view, activity: see_history, viewers: see_viewers}\n    activity_after_delete: see_deleted\n    viewers_after_erasure: see_erased\n")
 	service = change(t, service, "operations: [create, read, update, delete, list]", "operations: [create, read, update, delete, list, activity, viewers]")
 	schema = change(t, schema, "permission edit = owner\n", "permission edit = owner\n\tpermission see_history = owner\n\tpermission see_viewers = owner\n")
-	schema = change(t, schema, "permission retire = operator\n", "permission retire = operator\n\trelation auditor: user\n\tpermission see_deleted = auditor\n")
+	schema = change(t, schema, "permission retire = operator\n", "permission retire = operator\n\trelation auditor: user\n\tpermission see_deleted = auditor\n\tpermission see_erased = auditor & operator\n")
 	return service, schema
 }
 
@@ -28,6 +28,8 @@ func TestActivityAndViewers(t *testing.T) {
 	t.Run(inv+" An activity after delete that reaches a wildcard subject is refused, and a feed of a row that reaches one is accepted", func(t *testing.T) {
 		everybody := change(t, schema, "relation auditor: user\n", "relation auditor: user | user:*\n")
 		expectOneFault(t, checkTD03(t, service, everybody), activityRule, "activity_after_delete", `"Todo"`, `"see_deleted"`, "user:*", "never public")
+		expectOneFault(t, checkTD03(t, service, change(t, schema, "permission see_erased = auditor & operator\n", "relation all: user:*\n\tpermission see_erased = all\n")),
+			activityRule, "viewers_after_erasure", `"Todo"`, `"see_erased"`, "user:*", "never public")
 		// An intersection with a relation that has no wildcard closes it, and an entity that names no such permission has none.
 		expectAccepted(t, checkTD03(t, service, change(t, everybody, "permission see_deleted = auditor\n", "permission see_deleted = auditor & operator\n")))
 		expectAccepted(t, checkTD03(t, change(t, service, "    activity_after_delete: see_deleted\n", ""), everybody))
@@ -64,6 +66,10 @@ func TestActivityAndViewers(t *testing.T) {
 		{"activity after delete with the provision permission", change(t, service, "activity_after_delete: see_deleted", "activity_after_delete: provision"), "entities[0].activity_after_delete", []string{`"provision"`, "tenancy.provisioning.provision"}},
 		{"activity after delete with the retire permission", change(t, service, "activity_after_delete: see_deleted", "activity_after_delete: retire"), "entities[0].activity_after_delete", []string{`"retire"`, "tenancy.provisioning.retire"}},
 		{"activity after delete with a permission that the service-level resource lacks", change(t, service, "activity_after_delete: see_deleted", "activity_after_delete: see_history"), "entities[0].activity_after_delete", []string{`"see_history"`, "resource type service", "lacks"}},
+		{"viewers after erasure with no viewers", change(t, service, "list, activity, viewers]", "list, activity]"), "entities[0].viewers_after_erasure", []string{`"Todo"`, "serves viewers"}},
+		{"viewers after erasure public", change(t, service, "viewers_after_erasure: see_erased", "viewers_after_erasure: public"), "entities[0].viewers_after_erasure", []string{`"Todo"`, "never public"}},
+		{"viewers after erasure with the retire permission", change(t, service, "viewers_after_erasure: see_erased", "viewers_after_erasure: retire"), "entities[0].viewers_after_erasure", []string{`"retire"`, "tenancy.provisioning.retire"}},
+		{"viewers after erasure with a permission that the service-level resource lacks", change(t, service, "viewers_after_erasure: see_erased", "viewers_after_erasure: see_history"), "entities[0].viewers_after_erasure", []string{`"see_history"`, "resource type service", "lacks"}},
 		{"activity after delete with a pii scope field", project("{name: project_id, type: ref, to: Project, sensitivity: pii}"), "entities[1].activity_after_delete", []string{`"Todo"`, "project_id", "pii"}},
 		{"a command with the name read", service + "commands:\n" + command("read", "writes: [Todo]", "fill: f", "route: POST /read"), "commands[0].name", []string{`command "read"`, `"Todo"`}},
 		{"a worker with the name read", service + "workers:\n  - {name: read, writes: [Todo], fill: f, trigger: every 1h}\n", "workers[0].name", []string{`worker "read"`, `"Todo"`}},
@@ -130,7 +136,7 @@ func TestActivityAndViewers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"ActivityAfterDelete", "ViewersKept", "activity_after_delete", "viewers_kept"} {
+		for _, name := range []string{"ActivityAfterDelete", "ViewersKept", "activity_after_delete", "viewers_kept", "ViewersAfterErasure", "viewers_after_erasure"} {
 			if bytes.Contains(data, []byte(name)) {
 				t.Errorf("the stored form of a declaration that does not name it holds %s: %s", name, data)
 			}

@@ -77,8 +77,8 @@ func validateSecretFields(service *types.ServiceDeclaration) []ValidationError {
 			}
 		}
 	}
-	// The seal of a value binds its column, so a rename or a retype of a secret field, which copies the stored bytes to
-	// a new column, would leave each value unable to open (security review of PR #441, M3).
+	// The seal of a value binds its column, so a retype of a secret field, which copies the stored bytes to a new
+	// column, would leave each value unable to open (security review of PR #441, M3).
 	for k, change := range service.SchemaChanges {
 		f, ok := secretField(service, change.Entity, change.Field)
 		if ok && (change.Kind == "require" || change.FillValue != nil) {
@@ -88,12 +88,12 @@ func validateSecretFields(service *types.ServiceDeclaration) []ValidationError {
 				Message: fmt.Sprintf("the schema change %q gives the secret field %q of the entity %q a fill value; a secret field takes no fill value, so declare it optional with an add (ST-DECL-INV101)", change.ID, f.Name, change.Entity)})
 			continue
 		}
-		if change.Kind != "rename" && change.Kind != "retype" {
+		if change.Kind != "retype" {
 			continue
 		}
 		if ok {
 			faults = append(faults, ValidationError{Category: "field-type", Rule: "secret-field", Path: fmt.Sprintf("schema_changes[%d].kind", k),
-				Message: fmt.Sprintf("the schema change %q is a %s of the secret field %q of the entity %q; a sealed value is bound to its column, so a secret field is never renamed or retyped (ST-DECL-INV101)", change.ID, change.Kind, f.Name, change.Entity)})
+				Message: fmt.Sprintf("the schema change %q is a retype of the secret field %q of the entity %q; a sealed value is bound to its column, so a secret field is never retyped (ST-DECL-INV101)", change.ID, f.Name, change.Entity)})
 		}
 	}
 	for _, c := range service.Collections {

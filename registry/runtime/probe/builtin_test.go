@@ -457,31 +457,31 @@ func TestProbeBuiltins(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP12-LC23-T01 The schema backfill observations are built in and their names are reserved", func(t *testing.T) {
-		builtins, err := NewBuiltins(nil, []SchemaChange{{ID: "user-email-rename", Open: true}, {ID: "orders-retype", Open: false}})
+		builtins, err := NewBuiltins(nil, []SchemaChange{{ID: "user-age-retype", Open: true}, {ID: "orders-retype", Open: false}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := builtins.Changes(); !slices.Equal(got, []string{"user-email-rename"}) {
+		if got := builtins.Changes(); !slices.Equal(got, []string{"user-age-retype"}) {
 			t.Fatalf("the enum of the field change is %v, want the open change alone", got)
 		}
 		recorder := NewRecorder(builtins)
 		var observer lease.Observer = recorder.Backfill()
-		observer.BackfillRows("user-email-rename", 200)
-		observer.BackfillFailedRows("user-email-rename", 2)
-		observer.BackfillDuplicateGroups("user-email-rename", 1)
-		observer.BackfillCompleted("user-email-rename")
-		observer.BackfillStalled("user-email-rename")
+		observer.BackfillRows("user-age-retype", 200)
+		observer.BackfillFailedRows("user-age-retype", 2)
+		observer.BackfillDuplicateGroups("user-age-retype", 1)
+		observer.BackfillCompleted("user-age-retype")
+		observer.BackfillStalled("user-age-retype")
 		observer.BackfillRows("orders-retype", 5)
 		var kept []string
 		for _, e := range recorder.All() {
 			kept = append(kept, e.Kind.String()+" "+e.Severity.String()+" "+e.String())
 		}
 		want := []string{
-			"counter INFO schema.backfill.rows{change=user-email-rename value=200}",
-			"counter WARN schema.backfill.failed_rows{change=user-email-rename value=2}",
-			"counter WARN schema.backfill.duplicate_groups{change=user-email-rename value=1}",
-			"event INFO schema.backfill.completed{change=user-email-rename}",
-			"event ERROR schema.backfill.stalled{change=user-email-rename}",
+			"counter INFO schema.backfill.rows{change=user-age-retype value=200}",
+			"counter WARN schema.backfill.failed_rows{change=user-age-retype value=2}",
+			"counter WARN schema.backfill.duplicate_groups{change=user-age-retype value=1}",
+			"event INFO schema.backfill.completed{change=user-age-retype}",
+			"event ERROR schema.backfill.stalled{change=user-age-retype}",
 		}
 		if !slices.Equal(kept, want) || recorder.Dropped() != 1 {
 			t.Fatalf("the recorder holds %v with %d drops, want %v and the finished change dropped", kept, recorder.Dropped(), want)

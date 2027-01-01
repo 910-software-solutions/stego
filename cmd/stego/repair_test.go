@@ -105,6 +105,7 @@ collections:
   todos:
     entity: Todo
     operations: [create, read, update, delete, list]
+rate_limits: {mode: enforce}
 `
 
 // td02 is td02Plain with the settings of the runtime data path, the only data path (ST-SUP-RC20-OC39). Nothing in it
@@ -148,6 +149,7 @@ slots:
   - collection: todos
     slot: before_create
     merge: [policy]
+rate_limits: {mode: enforce}
 `
 
 // threeFaults is threeFaultsPlain with the settings of the runtime data path.

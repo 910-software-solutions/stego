@@ -34,7 +34,7 @@ const requirementsDeclaration = `kind: service
 name: orders
 archetype: rest-crud
 language: go
-tenancy: {kind: pooled, key: tenant_id, claim: org_id, provisioning: {resource_type: service, provision: provision, retire: retire}}
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
 mixins: [durable-events, kafka-events]
@@ -1282,18 +1282,21 @@ func TestMigrationCredentialStaysOutOfTheBase(t *testing.T) {
 		mustRunInProject(t, dir, requirementsEnv(registry), "apply")
 		requirements, _ := readRequirements(t, dir)
 		service := requirements.Service
-		migration := 0
+		var migration []string
 		for _, variable := range requirements.Environment {
 			if variable.ReadByMode == "migrate" {
-				migration++
+				migration = append(migration, variable.Name)
 			}
 			if variable.Name == "STEGO_MIGRATION_DATABASE_URL" &&
 				(variable.SecretSource == nil || variable.SecretSource.Name != service+"-database-owner" || variable.SecretSource.Key != "url") {
 				t.Errorf("STEGO_MIGRATION_DATABASE_URL takes its value from %+v, want the key url of %s-database-owner", variable.SecretSource, service)
 			}
 		}
-		if migration != 2 {
-			t.Errorf("the platform requirements mark %d variables as read by the migration job, want STEGO_MIGRATION_DATABASE_URL and its _FILE form", migration)
+		// The lists of the operators and the openers hold no credential (ST-SUP-RP14-LC15).
+		slices.Sort(migration)
+		if want := []string{"STEGO_MIGRATION_DATABASE_URL", "STEGO_MIGRATION_DATABASE_URL_FILE", "STEGO_PROVISIONING_OPENERS", "STEGO_PROVISIONING_OPENERS_FILE",
+			"STEGO_PROVISIONING_OPERATORS", "STEGO_PROVISIONING_OPERATORS_FILE"}; !slices.Equal(migration, want) {
+			t.Errorf("the platform requirements mark %v as read by the migration job, want %v", migration, want)
 		}
 		// The owner credential is in a secret need of its own, and the need that the Deployment reads does not hold it
 		// (ST-DLV-Q20, ST-DLV-INV13).
@@ -1352,24 +1355,18 @@ func TestIssuerVariableOfTheActiveAuthProvider(t *testing.T) {
 	t.Parallel()
 	const issuer, other = "https://sso.example.com/auth/realms/example", "https://sso.other.example.com/auth/realms/example"
 	registry := shippedRegistryCopy(t)
-	for _, provider := range []struct{ name, claim, settings, value string }{
-		{"jwt-auth", "tenant", "{audience: orders}", ""},
-		{"oidc-auth", "tenant", "{issuer: " + issuer + ", audience: orders}", issuer},
-		{"rh-sso-auth", "org_id", "{issuer: " + issuer + ", audience: orders}", issuer},
+	for _, provider := range []struct{ name, settings, value string }{
+		{"jwt-auth", "{audience: orders}", ""},
+		{"oidc-auth", "{issuer: " + issuer + ", audience: orders}", issuer},
+		{"rh-sso-auth", "{issuer: " + issuer + ", audience: orders}", issuer},
 	} {
 		t.Run("ST-DLV-UC02-R02-T09 The check compares the issuer with the variable that the verifier of the service reads: "+provider.name, func(t *testing.T) {
 			t.Parallel()
-			declaration := requirementsDeclaration
-			for _, change := range [][2]string{
-				{"claim: org_id", "claim: " + provider.claim},
-				{"  auth-provider: rh-sso-auth\n  rh-sso-auth: {issuer: " + issuer + ", audience: orders}\n",
-					"  auth-provider: " + provider.name + "\n  " + provider.name + ": " + provider.settings + "\n"},
-			} {
-				if strings.Count(declaration, change[0]) != 1 {
-					t.Fatalf("the declaration of ST-DLV-TD01 does not hold %q once", change[0])
-				}
-				declaration = strings.Replace(declaration, change[0], change[1], 1)
+			const old = "  auth-provider: rh-sso-auth\n  rh-sso-auth: {issuer: " + issuer + ", audience: orders}\n"
+			if strings.Count(requirementsDeclaration, old) != 1 {
+				t.Fatalf("the declaration of ST-DLV-TD01 does not hold %q once", old)
 			}
+			declaration := strings.Replace(requirementsDeclaration, old, "  auth-provider: "+provider.name+"\n  "+provider.name+": "+provider.settings+"\n", 1)
 			dir := filepath.Join(t.TempDir(), "orders")
 			writeRequirementsDeclaration(t, dir, declaration)
 			mustRunInProject(t, dir, requirementsEnv(registry), "apply")

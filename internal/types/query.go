@@ -6,6 +6,10 @@ package types
 type Query struct {
 	// Name is the query's name, unique in the declaration and not the name of a command, such as open-reservations.
 	Name string `yaml:"name"`
+	// ID is the permanent ID that the declaration states (ST-DECL-INV125), and Label the written name when it is not the
+	// ID. After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Reads names the entities that the query handle may read.
 	Reads []string `yaml:"reads"`
 	// ResourceType is the type in the authorization schema that the query acts on.
@@ -27,4 +31,6 @@ type Query struct {
 	// CreatesWithChildren is read only so that checking can refuse it: a query writes no row, so it may not declare
 	// it (ST-DECL-INV108).
 	CreatesWithChildren bool `yaml:"creates_with_children,omitempty"`
+	// RateLimit is the limit of the route of the query, or nil when it takes from the service budget (ST-DECL-EN30).
+	RateLimit *RouteLimit `yaml:"rate_limit,omitempty"`
 }

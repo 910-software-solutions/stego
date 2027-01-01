@@ -17,7 +17,7 @@ import (
 //   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization)
 //
 // A request whose Origin is one of the allowed origins gets that origin back in
-// Access-Control-Allow-Origin; an origin that is not listed gets no CORS header.
+// Access-Control-Allow-Origin, and may read Retry-After; an origin that is not listed gets no CORS header.
 // Each answer carries Vary: Origin, and an OPTIONS preflight gets 204 No Content.
 func NewCORSMiddleware() func(http.Handler) http.Handler {
 	allowed := map[string]bool{}
@@ -32,7 +32,7 @@ func NewCORSMiddleware() func(http.Handler) http.Handler {
 	}
 	allowedHeaders := os.Getenv("CORS_ALLOWED_HEADERS")
 	if allowedHeaders == "" {
-		allowedHeaders = "Content-Type,Authorization"
+		allowedHeaders = "Content-Type,Authorization,Stego-Tenant"
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -45,6 +45,8 @@ func NewCORSMiddleware() func(http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Methods", allowedMethods)
 				w.Header().Set("Access-Control-Allow-Headers", allowedHeaders)
+				// A script of the origin reads after how many seconds to send a refused request again.
+				w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 			}
 
 			if r.Method == http.MethodOptions {

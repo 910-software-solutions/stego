@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -109,6 +110,41 @@ func TestDeleteInUse(t *testing.T) {
 		}
 		if e.count(`SELECT count(*) FROM customers WHERE id = 'c2'`) != 1 || e.count(`SELECT count(*) FROM placed_orders WHERE id = 'late'`) != 1 {
 			t.Fatal("the refused delete changed a row")
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC69-T04 A DeleteAll and a DeleteSome with one row that another row refers to give the same answer and change nothing", func(t *testing.T) {
+		f := newFiler(t, 10, nil)
+		for _, id := range []string{"p0", "p1", "p2"} {
+			f.add(id)
+		}
+		f.exec(`CREATE TABLE frames (tenant_id text NOT NULL, picture_id text NOT NULL, FOREIGN KEY (tenant_id, picture_id) REFERENCES pictures (tenant_id, id))`,
+			`INSERT INTO frames (tenant_id, picture_id) VALUES ('t1', 'p1')`)
+		remove := func(some int, drop bool) error {
+			return f.edit("", func(ctx context.Context, _ *Handle[testProbe], r *Repository[picture], _ Loaded[order]) (err error) {
+				if some > 0 {
+					_, _, err = r.DeleteSome(ctx, f.ofOrder.With("o1"), some, nil)
+				} else {
+					_, err = r.DeleteAll(ctx, f.ofOrder.With("o1"), nil)
+				}
+				if drop {
+					return nil
+				}
+				return err
+			})
+		}
+		stored, tuples, events := f.stored(), len(f.tuples()), f.count(`SELECT count(*) FROM audit_event`)
+		for _, some := range []int{0, 2} {
+			for _, drop := range []bool{false, true} {
+				refused(t, fmt.Sprintf("a delete of the list with the part %d", some), remove(some, drop))
+			}
+		}
+		if n := f.count(`SELECT count(*) FROM pictures`); n != 3 || f.stored() != stored || len(f.tuples()) != tuples || f.count(`SELECT count(*) FROM audit_event`) != events {
+			t.Fatalf("the refused deletes left %d rows, %v in the store, %d tuples", n, f.stored(), len(f.tuples()))
+		}
+		f.exec(`DELETE FROM frames`)
+		if err := remove(0, false); err != nil || f.count(`SELECT count(*) FROM pictures`) != 0 {
+			t.Fatalf("the delete with no row that refers to one gave %v", err)
 		}
 	})
 

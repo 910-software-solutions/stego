@@ -43,6 +43,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -55,6 +56,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/crud/out/api"
 	"example.com/crud/out/api/data"
@@ -90,6 +92,7 @@ definition order {
 definition service {
 	relation auditor: user
 	permission see_deleted = auditor
+	permission see_erased = auditor
 }
 
 definition customer {
@@ -265,6 +268,8 @@ type env struct {
 	logs    *lockedBuffer
 	// probes records the domain probes of the runtimes, the telemetry that a call emits besides its log.
 	probes *probe.Recorder
+	// tenants holds the tenant that each token was made for, as the header Stego-Tenant of its requests would name it.
+	tenants sync.Map
 }
 
 // noPrivateValue fails the test when the marker is in the log of the service, a metric, a probe of the runtimes, a
@@ -597,7 +602,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CRUD", Keys: keys})
+	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CRUD", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 
 	orders := api.NewOrdersHandler(rt, slots.NewBeforeCreateChain(true, orderGate{e}), slots.NewAfterCreateGate(orderAfter{e}))
@@ -700,7 +705,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	mux.HandleFunc("GET /api/v1/meetings/{id}", meetings.Read)
 	mux.HandleFunc("PUT /api/v1/meetings/{id}", meetings.Update)
 	mux.HandleFunc("PATCH /api/v1/meetings/{id}", meetings.Patch)
-	e.server = httptest.NewServer(e.verifier.Middleware(mux))
+	e.server = httptest.NewServer(e.verifier.Middleware(e.admit(mux)))
 }
 
 // orderGate is the fill of the short-circuit chain of orders.before_create.
@@ -962,19 +967,32 @@ type caller struct {
 	token     string
 }
 
+// admit gives next as the tenant check of the service gives it a request: with the tenant that the fixture made the
+// token of the request for, to which its person belongs.
+func (e *env) admit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := e.tenants.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); ok {
+			tenanttest.Handler(e.t, "user", id.(string), next).ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // as mints a token for subject in tenantID and verifies it.
 func (e *env) as(subject, tenantID string) caller {
 	t := e.t
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	// Each token is one of its own, also two of one person for two tenants in one second.
+	claims["jti"] = uuid.NewString()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, e.key)
-	id, err := e.verifier.Verify(e.ctx, token)
+	id, err := accounttest.Verified(t, e.verifier, token)
 	must(t, err)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
+	e.tenants.Store(c.token, tenantID)
 	c.principal, err = authz.Person("user", id)
 	must(t, err)
 	return c
@@ -1020,7 +1038,7 @@ func (e *env) cliWarn(t *testing.T, c caller, serve func(w http.ResponseWriter, 
 		}
 		return stdout.String(), stderr.String(), err
 	}
-	if out, _, err := run("login", "--url", listener.URL, "--token-file", token, "--ca-file", ca); err != nil {
+	if out, _, err := run("login", "--url", listener.URL, "--token-file", token, "--ca-file", ca, "--tenant", c.tenant.ID()); err != nil {
 		t.Fatalf("the CLI login failed: %v %s", err, out)
 	}
 	return func(name string) ([]map[string]string, string, error) {
@@ -4282,12 +4300,12 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		e := service(t)
 		logged := len(e.logs.String())
 		source := boundTextSource(t)
-		// The tenant has authn.MaxTenantBytes bytes: 63 random characters of four bytes and three letters. The entry of
+		// The tenant has 255 bytes, the most that a tenant ID has: 63 random characters of four bytes and three letters. The entry of
 		// the search index memos_lead_search is then the tenant and 2000 bytes of lead, about 2271 bytes, under the
 		// 2704 bytes of a b-tree entry (security review of PR #22, (d) and test gap 6).
 		tenantID := "t-" + boundText(source, 63) + "x"
-		if len(tenantID) != authn.MaxTenantBytes {
-			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		if len(tenantID) != 255 {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), 255)
 		}
 		a := e.as("u-1", tenantID)
 		first, second, summary := boundText(source, 500), boundText(source, 500), boundText(source, 500)
@@ -4360,8 +4378,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			return b.String()
 		}
 		tenantID := "t-" + fixed(63) + "x"
-		if len(tenantID) != authn.MaxTenantBytes {
-			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		if len(tenantID) != 255 {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), 255)
 		}
 		a := e.as("u-1", tenantID)
 		leads := []string{fixed(500), fixed(500), fixed(500), fixed(500)}
@@ -5487,6 +5505,61 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		} {
 			if got := e.send(refused.who, http.MethodGet, refused.path+"/activity", "", ""); got.status != http.StatusNotFound {
 				t.Errorf("%s: %d %s, want 404", name, got.status, got.body)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC70-T21 An erased viewer is off the list of the generated route at once, and only the tenant-wide permission gives the entry, with erased=true", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a, reader, auditor, far := e.as("u-1", tn), e.as("u-reader", tn), e.as("u-auditor", tn), e.as("u-auditor", newTenant())
+		e.relate(auditor, "auditor", "service", "crud")
+		e.relate(far, "auditor", "service", "crud")
+		f := e.create(a, "folders", "folder", `{"name":"f"}`)
+		r := e.createUnder(a, "/folders/"+f+"/racks", "rack", "folder", f, `{"name":"r"}`)
+		c := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards", "card", "rack", r, `{"title":"c"}`)
+		c2 := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards", "card", "rack", r, `{"title":"c2"}`)
+		m := e.createUnder(a, "/folders/"+f+"/racks/"+r+"/cards/"+c+"/marks", "mark", "card", c, `{"label":"l","note":"n"}`)
+		e.own(a, "mark", m)
+		e.relate(reader, "viewer", "mark", m)
+		cards := "/api/v1/folders/" + f + "/racks/" + r + "/cards/"
+		viewers := cards + c + "/marks/" + m + "/viewers"
+		for _, who := range []caller{a, reader} {
+			if got := e.send(who, http.MethodGet, cards+c+"/marks/"+m, "", ""); got.status != http.StatusOK {
+				t.Fatalf("the read answered %d %s", got.status, got.body)
+			}
+		}
+		e.eventually("the reads did not count as views", func() bool {
+			return e.count(`SELECT count(*) FROM stego_viewers.entries WHERE tenant_id = $1 AND resource_id = $2`, tn, m) == 2
+		})
+		_, err := e.admin.ExecContext(e.ctx, `INSERT INTO stego_viewers.forgotten VALUES ($1, $2, clock_timestamp())`, tn, reader.principal.Subject().String())
+		must(t, err)
+		for name, want := range map[string]struct {
+			who     caller
+			path    string
+			status  int
+			subject caller
+			erased  bool
+		}{
+			"the owner":                           {a, viewers, 200, a, false},
+			"the owner, erased=false":             {a, viewers + "?erased=false", 200, a, false},
+			"the auditor, erased=true":            {auditor, viewers + "?erased=true", 200, reader, true},
+			"the auditor, the list":               {auditor, viewers, 404, caller{}, false},
+			"the owner, erased=true":              {a, viewers + "?erased=true", 404, caller{}, false},
+			"the auditor of another tenant":       {far, viewers + "?erased=true", 404, caller{}, false},
+			"the auditor, under another parent":   {auditor, cards + c2 + "/marks/" + m + "/viewers?erased=true", 404, caller{}, false},
+			"the auditor, a row that never was":   {auditor, cards + c + "/marks/" + uuid.NewString() + "/viewers?erased=true", 404, caller{}, false},
+			"another value":                       {auditor, viewers + "?erased=1", 400, caller{}, false},
+			"the activity, which takes no erased": {a, cards + c + "/marks/" + m + "/activity?erased=true", 400, caller{}, false},
+		} {
+			got := e.send(want.who, http.MethodGet, want.path, "", "")
+			if got.status != want.status {
+				t.Errorf("%s: %d %s, want %d", name, got.status, got.body, want.status)
+			} else if want.status == http.StatusOK {
+				items := feedItems(t, got)
+				if len(items) != 1 || items[0]["actor"].(map[string]any)["id"] != want.subject.principal.Subject().ID || (items[0]["erased"] != nil) != want.erased {
+					t.Errorf("%s: %v, want one entry with erased %t", name, items, want.erased)
+				}
 			}
 		}
 	})

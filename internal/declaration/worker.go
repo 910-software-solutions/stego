@@ -69,6 +69,11 @@ func consumedDestinations(workers []types.Worker) map[string]string {
 	return consumed
 }
 
+// ConsumedDestination gives the destination that the worker consumes, or empty for a worker that runs on a schedule.
+func ConsumedDestination(worker types.Worker) string {
+	return consumedDestinations([]types.Worker{worker})[worker.Name]
+}
+
 // validateWorkerNames checks that each worker's name is in lower kebab case, is unique in the declaration, and is
 // not the name of a command, a query or a controller (ST-DECL-INV65).
 func validateWorkerNames(service *types.ServiceDeclaration) []ValidationError {
@@ -546,7 +551,7 @@ func listTermFault(entity types.Entity, term types.ListTerm, byName map[string]t
 		return ""
 	}
 	switch field.Type {
-	case types.FieldTypeBytes, types.FieldTypeJsonb:
+	case types.FieldTypeBytes, types.FieldTypeJsonb, types.FieldTypeFile:
 		return "a field of the type " + string(field.Type) + " can be checked only with is_set"
 	case types.FieldTypeBool:
 		if listOrdered[term.Op] {
