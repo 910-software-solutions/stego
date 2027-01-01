@@ -167,6 +167,59 @@ func TestRoles(t *testing.T) {
 		return
 	}
 
+	t.Run("ST-SUP-RC27-OC35-T04 An administrator gives a person their account back, and they work with the new sign-in on each replica while the old one ends", func(t *testing.T) {
+		made, a := invite(f.a, "ann", "editor")
+		if a.status != http.StatusCreated {
+			t.Fatalf("the invitation answered %d %s", a.status, a.text)
+		}
+		if a := accept(f.b, "gus", made.Secret); a.status != http.StatusOK {
+			t.Fatalf("gus accepts: %d %s", a.status, a.text)
+		}
+		recover := func(base, by string) answer {
+			t.Helper()
+			return in(base, by, http.MethodPost, "/stego/members/recovery", fmt.Sprintf(`{"account":%q,"end_others":true}`, f.subject("gus")))
+		}
+		use := func(base, sub, secret string) answer {
+			t.Helper()
+			return f.send(base, sub, http.MethodPost, "/stego/my-account/recover", fmt.Sprintf(`{"secret":%q}`, secret))
+		}
+		if a := recover(f.a, "gus"); a.status != http.StatusNotFound {
+			t.Errorf("an editor makes a recovery: %d %s", a.status, a.text)
+		}
+		f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("gus"))
+		f.eventually("the refusal of a recovery for an operator", func() bool { return recover(f.a, "ann").body.Code == "account.not_recoverable" })
+		f.write(v1.RelationshipUpdate_OPERATION_DELETE, "operator", f.subject("gus"))
+		var made2 struct{ Secret string }
+		f.eventually("the recovery", func() bool {
+			a := recover(f.a, "ann")
+			must(t, json.Unmarshal([]byte(a.text), &made2))
+			return a.status == http.StatusCreated && strings.HasPrefix(made2.Secret, "stgr_")
+		})
+		if got := create(f.b, "gus-new"); got != http.StatusForbidden {
+			t.Errorf("the new sign-in gets %d before the recovery, want 403", got)
+		}
+		stale["gus-new"] = true
+		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusUnauthorized || a.body.Code != "auth.sign_in_not_recent" {
+			t.Errorf("the recovery with an old sign-in answered %d %s", a.status, a.text)
+		}
+		delete(stale, "gus-new")
+		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusOK || !strings.Contains(a.text, f.subject("gus")[len("user:"):]) && !strings.Contains(a.text, f.subject("gus")) {
+			t.Fatalf("the recovery answered %d %s", a.status, a.text)
+		}
+		if a := use(f.a, "eve", made2.Secret); a.status != http.StatusNotFound || a.body.Code != "recovery.not_valid" {
+			t.Errorf("the second use answered %d %s", a.status, a.text)
+		}
+		for _, base := range []string{f.a, f.b} {
+			f.eventually("the work of the new sign-in", func() bool { return create(base, "gus-new") == http.StatusCreated })
+			f.eventually("the end of the old one", func() bool { return create(base, "gus") == http.StatusForbidden })
+		}
+		var secrets int
+		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgr%') + (SELECT count(*) FROM idempotency_keys WHERE idempotency_keys::text LIKE '%stgr%') + (SELECT count(*) FROM stego_recoveries WHERE stego_recoveries::text LIKE '%stgr%')").Scan(&secrets))
+		if secrets != 0 {
+			t.Errorf("%d rows hold a secret", secrets)
+		}
+	})
+
 	t.Run("ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends", func(t *testing.T) {
 		join := func(by, sub string, roles ...string) {
 			t.Helper()
