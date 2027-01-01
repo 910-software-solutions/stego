@@ -188,12 +188,17 @@ func (c *core) bindTo(rt *Runtime, conn connection) error {
 }
 
 // alone changes the read lock of a call into the write lock and tells whether it has it; shared changes it back. It does
-// not wait, because a call that runs inside another one of the handle would wait for itself. Without it the call has its
-// read lock again.
+// not wait, because a call that runs inside another one of the handle would wait for itself, and a closed handle is never
+// alone. Without the write lock the call has its read lock again.
 func (l *life) alone() bool {
 	l.mu.RUnlock()
 	if l.mu.TryLock() {
-		return true
+		if !l.closed {
+			return true
+		}
+		// The fill returned between the two locks, while a goroutine of it still lists. Nobody would end a connection
+		// that the handle gets now.
+		l.mu.Unlock()
 	}
 	l.mu.RLock()
 	return false
