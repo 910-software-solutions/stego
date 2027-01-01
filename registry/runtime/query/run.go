@@ -102,7 +102,7 @@ type Runtime struct {
 	transfers   *files.Transfers
 	// searchAbandoned counts the lists over MaxForeignResults by entity; nil without a Meter.
 	searchAbandoned metric.Int64Counter
-	// searches are the places of the long searches, lists the one of each person for each entity, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
+	// searches are the places of the long searches, lists those of each person for each entity, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
 	searches   *limit.Share
 	lists      *limit.Share
 	searchBusy metric.Int64Counter

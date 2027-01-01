@@ -370,7 +370,7 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // A list of a guest never pages the table, because the pages would tell how many rows of the tenant they may not view. Over
 // MaxSearchKeys or MaxGuestForeignResults it fails with ErrGuestList (ST-SUP-RP11-LC31).
 //
-// The search takes the place of the person for the entity, and before its second page a shared one, and holds both until it
+// The search takes a place of the person for the entity, and before its second page a shared one, and holds both until it
 // ends (searchTurn). It tells whether the search had more than one page:
 // between its first page and its end a removal can land, so the list decides the rows of such a search again.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {

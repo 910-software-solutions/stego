@@ -309,12 +309,14 @@ func TestLongSearches(t *testing.T) {
 			t.Errorf("the short list gives %v after %v", err, time.Since(began))
 		}
 	})
-	t.Run("ST-SUP-RP11-LC32-T12 Many lists of one person that start in one moment, also ones that are broken off, give the provider one first page at a time", func(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC32-T12 Many lists of one person that start in one moment, also ones that are broken off, give the provider at most three first pages at a time", func(t *testing.T) {
 		l := newLongLists(t, 8, 1)
 		var running, most, all atomic.Int64
 		first := func() {
 			all.Add(1)
-			most.Store(max(most.Load(), running.Add(1)))
+			now := running.Add(1)
+			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
+			}
 			time.Sleep(5 * time.Millisecond)
 			running.Add(-1)
 		}
@@ -333,22 +335,22 @@ func TestLongSearches(t *testing.T) {
 			})
 		}
 		lists.Wait()
-		if most.Load() != 1 || all.Load() < 20 {
-			t.Errorf("%d first pages ran at one time and %d in all, want 1 at a time and each list that stayed", most.Load(), all.Load())
+		if most.Load() != 3 || all.Load() < 20 {
+			t.Errorf("%d first pages ran at one time and %d in all, want 3 at a time and each list that stayed", most.Load(), all.Load())
 		}
 	})
 	t.Run("ST-SUP-RP11-LC32-T13 The wait for the place of the list and the one for a shared place end in time together, and give everything back", func(t *testing.T) {
 		l := newLongLists(t, 8, 2)
 		shared := l.rt.searches.Try("user:hal", 1)
 		own := "user:hal\x00" + l.orders.e.spec.Name
-		give := l.rt.lists.Try(own, 1)
+		give := l.rt.lists.Try(own, listsAtOnce)
 		began := time.Now()
 		time.AfterFunc(2*time.Second, give)
 		if err := l.list(context.Background(), "user:hal"); !errors.Is(err, ErrSearchBusy) || time.Since(began) > limit.MaxWait+time.Second {
 			t.Errorf("a long list with no shared place gives %v after %v", err, time.Since(began))
 		}
 		shared()
-		if l.rt.lists.Try(own, 1) == nil || l.rt.searches.Try("user:hal", 1) == nil {
+		if l.rt.lists.Try(own, listsAtOnce) == nil || l.rt.searches.Try("user:hal", 1) == nil {
 			t.Error("the list that got no shared place keeps a place")
 		}
 	})
