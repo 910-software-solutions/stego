@@ -137,6 +137,8 @@ type tenantProvisioning struct {
 	mine, admins http.Handler
 	// people are the routes of the members of a tenant, or nil for a service with no declared roles (ST-SUP-RC27-OC22).
 	people *command.MemberRoutes
+	// shares are the routes of the shares, or nil for a service with no guests.
+	shares *command.ShareRoutes
 	// account serves the caller's own account (ST-SUP-RC27-OC34).
 	account *myAccount
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
@@ -180,6 +182,11 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	members := tenant.NewMembers
 	if svc.parts.Guests != nil {
 		members = tenant.NewMembersAndGuests
+		// Who accepts a share may have no tenant yet, and the caller's own shares are of no one tenant.
+		for _, route := range []string{p.memberRoute(AcceptSharePath), p.mySharesRoute()} {
+			tp.patterns[route] = true
+			tp.exempt.Handle(route, tp.marker)
+		}
 	}
 	if tp.members, err = members(svc.pool, schema, tenant.MaxMembersAge); err != nil {
 		return nil, err

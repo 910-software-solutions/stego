@@ -14,7 +14,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
-	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -48,21 +47,6 @@ func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles
 		}
 	}
 	return nil
-}
-
-// Guests are the entities whose rows a person can get a share of, also one who is no member of the tenant.
-type Guests struct {
-	// Entities are these entities by their permanent ID.
-	Entities map[string]command.SharedEntity
-}
-
-// spec gives what the command runtime needs to know of the shares, in the schema of the tenant list, or nil for a service
-// with no guests.
-func (g *Guests) spec(schema string) *command.SharesSpec {
-	if g == nil {
-		return nil
-	}
-	return &command.SharesSpec{Schema: schema, Entities: g.Entities}
 }
 
 // checkMigrated refuses a database that is not ready for what, the table table with its functions, as checkRelease

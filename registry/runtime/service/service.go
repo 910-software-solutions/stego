@@ -609,6 +609,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
+	if p.Guests != nil {
+		if svc.tenants.shares, err = p.Guests.serve(svc); err != nil {
+			return nil, err
+		}
+	}
 	// The parked-message list and resolve of an operator, which the generated code serves in the api mode only
 	// (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
 	svc.version = s.ServiceVersion
