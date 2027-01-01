@@ -1069,7 +1069,12 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	}
 	var viewers manifest.Manifest
 	if p.ViewersKept > 0 {
-		if viewers, err = query.ViewersManifest(runtimeRole); err != nil {
+		// The removal of the rows below a deleted row of a tree forgets who viewed each row, as the worker role.
+		var removers []string
+		if len(p.Workers.TreeTables) > 0 {
+			removers = []string{p.WorkerRole}
+		}
+		if viewers, err = query.ViewersManifest(runtimeRole, removers...); err != nil {
 			return manifest.Manifest{}, fmt.Errorf("service: the manifest of the viewers: %w", err)
 		}
 	}

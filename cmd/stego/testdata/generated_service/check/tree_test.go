@@ -347,6 +347,20 @@ func TestTree(t *testing.T) {
 			n.add(inner, "leaf", fmt.Sprint("leaf ", i))
 		}
 		n.share(friend, inner, "viewer")
+		// Who read the rows below is kept beside them, and the delete takes it with them too.
+		for _, feed := range []string{"/activity", "/viewers"} {
+			n.wants("the feed"+feed+" before the delete", n.call(http.MethodGet, "/"+leaf+feed, ""), http.StatusOK, "")
+		}
+		n.wants("the read before the delete", n.call(http.MethodGet, "/"+leaf, ""), http.StatusOK, "")
+		viewed := func() (count int) {
+			must(t, s.admin.QueryRow(`SELECT count(*) FROM stego_viewers.entries WHERE resource_type = 'node' AND resource_id = $1`, leaf).Scan(&count))
+			return count
+		}
+		for deadline := time.Now().Add(10 * time.Second); viewed() != 1; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the read of the row below is not among its viewers after 10 seconds")
+			}
+		}
 		// The delete commits while the worker cannot delete a row: the rows below are still stored.
 		hold, err := s.admin.Begin()
 		must(t, err)
@@ -364,6 +378,11 @@ func TestTree(t *testing.T) {
 			"the level":                       n.call(http.MethodGet, "/"+inner+"/children", ""),
 			"the path":                        n.call(http.MethodGet, "/"+leaf+"/path", ""),
 			"the size":                        n.call(http.MethodGet, "/"+inner+"/size", ""),
+			"the activity":                    n.call(http.MethodGet, "/"+leaf+"/activity", ""),
+			"the viewers":                     n.call(http.MethodGet, "/"+leaf+"/viewers", ""),
+			"the activity of the folder":      n.call(http.MethodGet, "/"+gone+"/activity", ""),
+			"the activity for a viewer":       n.by(friend).call(http.MethodGet, "/"+leaf+"/activity", ""),
+			"the viewers for a viewer":        n.by(friend).call(http.MethodGet, "/"+leaf+"/viewers", ""),
 			"the patch":                       n.call(http.MethodPatch, "/"+inner, `{"name":"new"}`),
 			"the update":                      n.call(http.MethodPut, "/"+inner, node(gone, "folder", "new")),
 			"the move out":                    n.call(http.MethodPut, "/"+inner, node(keep, "folder", "inner")),
@@ -395,6 +414,9 @@ func TestTree(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%d rows of the space are left 30 seconds after the delete, want keep alone", stored)
 			}
+		}
+		if count := viewed(); count != 0 {
+			t.Errorf("%d viewers of the removed row are still stored", count)
 		}
 	})
 

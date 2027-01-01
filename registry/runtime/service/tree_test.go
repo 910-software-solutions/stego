@@ -87,6 +87,38 @@ func (f *fixture) branches() Migration {
 }
 
 func TestTree(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC28-T17 The job lets the worker role remove the viewers of a row only for a service with a tree, by the columns that name the row, and takes it back", func(t *testing.T) {
+		endpoint, key := startSpiceDB(t)
+		f := newFixture(t)
+		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
+		held := func() string {
+			t.Helper()
+			var got string
+			if err := f.admin.QueryRow(`SELECT concat_ws(',', CASE WHEN has_schema_privilege($1, 'stego_viewers', 'USAGE') THEN 'USAGE' END,
+ (SELECT string_agg(p || ' ' || t, ',' ORDER BY t, p) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p, unnest(ARRAY['entries', 'forgotten']) t WHERE has_table_privilege($1, 'stego_viewers.' || t, p)),
+ (SELECT string_agg(attname, ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'stego_viewers.entries'::regclass AND attnum > 0 AND has_column_privilege($1, attrelid, attnum, 'SELECT')))`, f.worker).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		tree, flat := f.branches(), f.migration(nil)
+		tree.Parts.ViewersKept, flat.Parts.ViewersKept = 30*24*time.Hour, 30*24*time.Hour
+		const removes = "USAGE,DELETE entries,tenant_id,resource_type,resource_id"
+		for _, step := range []struct {
+			name string
+			job  Migration
+			want string
+		}{{"a service with no tree", flat, ""}, {"a service with a tree", tree, removes}, {"the same service again", tree, removes}, {"a service with no tree any more", flat, ""}} {
+			// The job ends with its check of the schema manifest, which holds the grants exactly.
+			if err := Migrate(context.Background(), settings, step.job); err != nil {
+				t.Fatalf("%s: %v", step.name, err)
+			}
+			if got := held(); got != step.want {
+				t.Errorf("%s: the worker role holds %q on the viewers, want %q", step.name, got, step.want)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP14-LC03-T35 The job gives the worker role SELECT and DELETE on the table of a tree and nothing more, and takes them back when the table is no tree", func(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)

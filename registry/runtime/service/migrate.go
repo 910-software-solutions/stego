@@ -1403,6 +1403,11 @@ func viewersStep(ctx context.Context, conn *sql.Conn, m Migration, step func(nam
 		if err != nil {
 			return failed(StepSettings, err)
 		}
+		grants, err := query.ViewersRemoverGrants(m.WorkerRole, len(m.Parts.Workers.TreeTables) > 0)
+		if err != nil {
+			return failed(StepSettings, err)
+		}
+		text += grants
 		return step(StepViewers, func() error {
 			return lockedStep(ctx, conn, m.OwnerRole, StepViewers, func(tx *sql.Tx) error {
 				if err := lease.EnsureReleases(ctx, tx, m.RuntimeRole); err != nil {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -1521,6 +1522,46 @@ func TestTreeRemoval(t *testing.T) {
 		e.finish()
 		if got := e.tree(); got != "" {
 			t.Fatalf("the tree is %q", got)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC67-T19 A step takes who viewed each row with it, with no more rights on the viewers than its statement needs", func(t *testing.T) {
+		e := newTreeEnv(t, nil)
+		e.rt.cfg.Viewers = true
+		text, err := query.ViewersMigration(e.roles[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants, err := query.ViewersRemoverGrants(e.roles[0], true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		none, err := query.ViewersRemoverGrants(e.roles[0], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.exec(text)
+		t.Cleanup(func() { _, _ = e.admin.Exec("DROP SCHEMA IF EXISTS stego_viewers CASCADE") })
+		e.seed("r", "f<r", "g<f", "k")
+		e.exec(`INSERT INTO stego_viewers.entries SELECT tenant_id, 'node', id, 'user:a', now(), now() FROM unnest(ARRAY['t1', 't2']) tenant_id, unnest(ARRAY['r', 'f', 'g', 'k']) id`)
+		if err := e.do(e.remove("r")); err != nil {
+			t.Fatal(err)
+		}
+		// From here the role has the grants of a worker role alone: first none on the viewers, as before this rule.
+		e.exec(none)
+		if err := e.step(e.ctx, e.removal()); !outbox.IsPermanent(err) || !errors.Is(err, ErrNotGranted) {
+			t.Fatalf("a step with no grant on the viewers gave %v, want a permanent refusal for the privilege", err)
+		}
+		e.exec(grants)
+		e.finish()
+		if got := e.tree(); got != "k" {
+			t.Fatalf("the tree is %q, want k alone", got)
+		}
+		if n := e.count(`SELECT count(*) FROM stego_viewers.entries`); n != 5 || e.count(`SELECT count(*) FROM stego_viewers.entries WHERE tenant_id = 't1'`) != 1 {
+			t.Errorf("%d entries are left, want the one of k and the 4 of the other tenant", n)
+		}
+		if _, err := query.ViewersRemoverGrants("Bad-Role", true); err == nil {
+			t.Error("the grants take a role that is not a lower-case name")
 		}
 	})
 
