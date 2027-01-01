@@ -172,9 +172,12 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	if svc.parts.Members != nil {
 		// Who accepts an invitation belongs to no tenant yet, and the secret names the tenant (ST-SUP-RC27-OC23). Each
 		// other route of the members is one of the tenant of the request, behind the check.
-		accept := p.memberRoute(AcceptInvitationPath)
-		tp.patterns[accept] = true
-		tp.exempt.Handle(accept, tp.marker)
+		// A person who lost their sign-in belongs to none as the new one either (ST-SUP-RC27-OC35).
+		for _, path := range []string{AcceptInvitationPath, RecoverAccountPath} {
+			route := p.memberRoute(path)
+			tp.patterns[route] = true
+			tp.exempt.Handle(route, tp.marker)
+		}
 	}
 	var err error
 	if tp.members, err = tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge); err != nil {

@@ -34,9 +34,9 @@ const (
 	// ErrorCodeNoAccount refuses a change by a sign-in that opens no account: there is nothing to add to.
 	ErrorCodeNoAccount = "account.none"
 	// ErrorCodeSignInTaken refuses a sign-in that opens another account, which is in use.
-	ErrorCodeSignInTaken = "account.sign_in_taken"
+	ErrorCodeSignInTaken = command.ErrorCodeSignInTaken
 	// ErrorCodeSignInLimit refuses one more sign-in than account.MaxPerAccount.
-	ErrorCodeSignInLimit = "account.sign_in_limit"
+	ErrorCodeSignInLimit = command.ErrorCodeSignInLimit
 	// ErrorCodeSignInOften refuses more than account.MaxPerDay additions in a day.
 	ErrorCodeSignInOften = "account.sign_in_changes_limit"
 	// ErrorCodeLastSignIn refuses to take off the last sign-in that works.
@@ -78,6 +78,29 @@ func signInDemand(m *MemberRoles) (time.Duration, authn.SignInProof) {
 	return m.SignInWithin, m.SignInProof
 }
 
+// freeAccount gives the reader that tells whether an account holds no permission on the resource of the whole service,
+// which the operator and the opener of tenants hold.
+func (svc *Service) freeAccount(p *Provisioning) (func(ctx context.Context, account string) (bool, error), error) {
+	resource, err := authz.ServiceResource(p.ResourceType, svc.parts.Service)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, account string) (bool, error) {
+		relations, err := svc.provider.RelationsOf(ctx, resource.Type)
+		if err != nil {
+			return false, err
+		}
+		for _, relation := range relations {
+			held, err := svc.provider.Exists(ctx, authz.Filter{ResourceType: resource.Type, ResourceID: resource.ID, Relation: relation,
+				SubjectType: svc.parts.SubjectType, SubjectID: account})
+			if held || err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}, nil
+}
+
 func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error) {
 	within, proof := signInDemand(svc.parts.Members)
 	recent, err := authn.NewRecentSignIn(within, proof, svc.parts.ProblemType)
@@ -89,23 +112,8 @@ func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error)
 	for _, provider := range s.Providers {
 		m.names[provider.Issuer] = provider.Name
 	}
-	resource, err := authz.ServiceResource(p.ResourceType, svc.parts.Service)
-	if err != nil {
+	if m.free, err = svc.freeAccount(p); err != nil {
 		return nil, err
-	}
-	m.free = func(ctx context.Context, account string) (bool, error) {
-		relations, err := svc.provider.RelationsOf(ctx, resource.Type)
-		if err != nil {
-			return false, err
-		}
-		for _, relation := range relations {
-			held, err := svc.provider.Exists(ctx, authz.Filter{ResourceType: resource.Type, ResourceID: resource.ID, Relation: relation,
-				SubjectType: m.subjectType, SubjectID: account})
-			if held || err != nil {
-				return false, err
-			}
-		}
-		return true, nil
 	}
 	return m, nil
 }

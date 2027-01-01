@@ -3,10 +3,8 @@ package command
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -117,6 +115,8 @@ type MembersSpec struct {
 	OpenInvitations, MaxMembers int
 	// Accounts makes the account of a person who comes in and has none (ST-SUP-RP33-LC02).
 	Accounts *account.Accounts
+	// Free tells whether an account holds no permission outside a tenant, for the recovery of an account.
+	Free func(ctx context.Context, account string) (bool, error)
 	// Members is the reader of the list of members, which a change makes forget the person.
 	Members *tenant.Members
 	// Cursors seal the cursor of the list of members.
@@ -135,6 +135,8 @@ type MemberCursors interface {
 // MemberRoutes are the handlers of the routes of the members of a tenant.
 type MemberRoutes struct {
 	Invite, Invitations, Withdraw, Accept, List, SetRoles, Remove, Leave http.Handler
+	// MakeRecovery and RecoverAccount give a member who lost their sign-in their account back (ST-SUP-RC27-OC35).
+	MakeRecovery, RecoverAccount http.Handler
 }
 
 // members is a checked MembersSpec with its runtime.
@@ -155,8 +157,8 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 		return nil, errors.New("command: the routes of the members need the command runtime")
 	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || spec.Permission == "" || spec.View == "":
 		return nil, errors.New("command: the routes of the members need the resource type, the schema of the tenant list, the subject type and the two permissions")
-	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil:
-		return nil, errors.New("command: the routes of the members need the list of members, the accounts, the cursors and the demand of a recent sign-in")
+	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil || spec.Free == nil:
+		return nil, errors.New("command: the routes of the members need the list of members, the accounts, the cursors, the demand of a recent sign-in and the reader of the permissions of an account")
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations ||
 		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers:
 		return nil, errors.New("command: a limit of the members is out of its range")
@@ -191,7 +193,8 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	}
 	return &MemberRoutes{Invite: m.changes(m.invite), Invitations: m.reads(ListInvitationsCommand, InvitationResourceType, spec.Permission, m.listInvitations),
 		Withdraw: m.changes(m.withdraw), Accept: http.HandlerFunc(m.accept), List: m.reads(ListMembersCommand, MemberResourceType, spec.View, m.listMembers),
-		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave)}, nil
+		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave),
+		MakeRecovery: m.changes(m.makeRecovery), RecoverAccount: http.HandlerFunc(m.recoverAccount)}, nil
 }
 
 var (
@@ -208,6 +211,8 @@ type memberChange struct {
 	// read reads in a read-only transaction what the decision needs, and gives the permissions that the caller must hold,
 	// all of them; none, for the leaving of a tenant, which only the caller's own row decides. It may set resource.
 	read func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) (needs []string, err error)
+	// check, when it is not nil, asks after the decision what no statement of the database tells.
+	check func(ctx context.Context) error
 	// gives are the roles that the change gives or takes, which read may set.
 	gives []string
 	// write writes the change under the locks of the members, and gives its audit states and its answer.
@@ -329,6 +334,9 @@ func (m *members) decide(ctx context.Context, change *memberChange, req Request)
 		}
 		return m.allow(ctx, tx, req, needs)
 	})
+	if err == nil && change.check != nil {
+		err = change.check(ctx)
+	}
 	return held, err
 }
 
@@ -450,12 +458,13 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 // whose outcome may not be known.
 func (m *members) changeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
-		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned} {
+		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned,
+		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrSignInTaken, tenant.ErrSignInsFull} {
 		if errors.Is(err, known) {
 			return known
 		}
 	}
-	if startAgain(err) || !hooked && (sqlState(err) == "55P03" || unavailableDB(err)) {
+	if startAgain(err) || errors.Is(err, tenant.ErrSignInMoved) || !hooked && (sqlState(err) == "55P03" || unavailableDB(err)) {
 		return unavailablef("the members of the tenant were not changed")
 	}
 	return internalf("the members of the tenant were not changed")
@@ -480,6 +489,14 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeMemberLimit)
 	case errors.Is(err, tenant.ErrNotProvisioned):
 		return conflict(ErrorCodeNotProvisioned)
+	case errors.Is(err, tenant.ErrNotAlone):
+		return conflict(ErrorCodeNotRecoverable)
+	case errors.Is(err, tenant.ErrSignInTaken):
+		return conflict(ErrorCodeSignInTaken)
+	case errors.Is(err, tenant.ErrSignInsFull):
+		return conflict(ErrorCodeSignInLimit)
+	case errors.Is(err, tenant.ErrNoRecovery):
+		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeRecovery, Audit: audit.OutcomeDenied}
 	case errors.Is(err, tenant.ErrNoInvitation):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeInvitation, Audit: audit.OutcomeDenied}
 	}
@@ -522,7 +539,8 @@ func (m *members) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.
 		e.TraceID, e.SpanID = span.TraceID().String(), span.SpanID().String()
 	}
 	if before != nil || after != nil {
-		if err := e.SetStates(cfg.AuditSettings, audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain}, before, after); err != nil {
+		if err := e.SetStates(cfg.AuditSettings, audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain,
+			"recovery_id": audit.Plain, "end_others": audit.Plain, "made_by": audit.Plain, "sign_in_id": audit.Plain}, before, after); err != nil {
 			return err
 		}
 	}
@@ -650,11 +668,10 @@ func (m *members) invite(_ *http.Request, body []byte, _ string) (*memberChange,
 	if err != nil {
 		return nil, "", err
 	}
-	random := make([]byte, invitationSecretSize)
-	if _, err := rand.Read(random); err != nil {
+	secret, err := newSecret(InvitationPrefix)
+	if err != nil {
 		return nil, "", err
 	}
-	secret := InvitationPrefix + base64.RawURLEncoding.EncodeToString(random)
 	type answer struct {
 		InvitationID string     `json:"invitation_id"`
 		Roles        []roleItem `json:"roles"`
@@ -967,9 +984,7 @@ func signInDigest(identity authn.Identity) [tenant.SignInDigestSize]byte {
 
 // invitationSecret tells whether text has the form of a secret that invite makes.
 func invitationSecret(text string) bool {
-	random, ok := strings.CutPrefix(text, InvitationPrefix)
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(random)
-	return ok && err == nil && len(decoded) == invitationSecretSize
+	return secretOf(InvitationPrefix, text)
 }
 
 // memberItem is one member of the list of members.

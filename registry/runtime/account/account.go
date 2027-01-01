@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -167,6 +168,14 @@ func (a *Accounts) Forget(in SignIn) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.entries, in)
+	a.drops++
+}
+
+// ForgetAccount is Forget for each sign-in of account, for a change that may have taken more than one off.
+func (a *Accounts) ForgetAccount(account string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	maps.DeleteFunc(a.entries, func(_ SignIn, e entry) bool { return e.account == account })
 	a.drops++
 }
 

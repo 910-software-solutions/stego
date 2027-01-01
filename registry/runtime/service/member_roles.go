@@ -45,6 +45,9 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
+	// The two paths of the recovery of an account (ST-SUP-RC27-OC35).
+	MakeRecoveryPath   = MembersPath + "/recovery"
+	RecoverAccountPath = MyAccountPath + "/recover"
 )
 
 // memberRoute gives the POST route of the members at path, under the base path of the provisioning.
@@ -72,10 +75,14 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 		return nil, fmt.Errorf("service: the sign-in of the members: %w", err)
 	}
 	p := svc.parts.Provisioning
+	free, err := svc.freeAccount(p)
+	if err != nil {
+		return nil, err
+	}
 	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Former: m.Former, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Accounts: svc.accounts, Members: svc.tenants.members,
-		Cursors: svc.queries})
+		Cursors: svc.queries, Free: free})
 }
 
 // MemberRoute gives the handler of one operation of the members of a tenant, by its name in the
@@ -103,6 +110,10 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 		return people.Remove
 	case command.LeaveCommand:
 		return people.Leave
+	case command.MakeRecoveryCommand:
+		return people.MakeRecovery
+	case command.RecoverAccountCommand:
+		return people.RecoverAccount
 	}
 	return nil
 }

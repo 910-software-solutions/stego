@@ -72,6 +72,18 @@ func (d *door) fixCaller(name string, r limit.Rate, patterns ...string) error {
 	return nil
 }
 
+// secretRate is how often one caller may give the secret of an invitation or of a recovery, both together.
+const secretRate = "10/m"
+
+// fixSecrets gives the two routes of the members whose body holds a secret one caller limit together.
+func (d *door) fixSecrets(p *Provisioning) error {
+	rate, err := limit.ParseRate(secretRate, 10)
+	if err != nil {
+		return err
+	}
+	return d.fixCaller("secrets", rate, p.memberRoute(AcceptInvitationPath), p.memberRoute(RecoverAccountPath))
+}
+
 // passage is one request at the door: its verified identity and the pattern of its route, or empty for a request that no
 // route matches. callerOnly tells that the request takes nothing from the budget of a tenant.
 type passage struct {

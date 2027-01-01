@@ -472,6 +472,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType, svc.accounts)
+	if p.Members != nil && p.Provisioning != nil {
+		if err := svc.door.fixSecrets(p.Provisioning); err != nil {
+			return nil, err
+		}
+	}
 	trust := verifierSettings(s, p, svc.keys.of)
 	trust.Accounts = svc.accounts
 	if svc.verifier, err = authn.New(trust); err != nil {
