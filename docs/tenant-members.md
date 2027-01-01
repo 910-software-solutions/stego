@@ -419,7 +419,8 @@ stranger with a good token gets no account, and 403 for each tenant.
 
 ## Let a person change how they sign in
 
-From the next stego release, an account can have up to 10 sign-ins, at any of
+From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0),
+an account can have up to 10 sign-ins, at any of
 the providers that the service trusts
 ([the list of providers](operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth)).
 Each of them opens the same account, with the same tenants, rows and rights.
@@ -498,7 +499,8 @@ Each answer gives the account as it is then:
 
 ### Add a sign-in in the browser
 
-From the next stego release, a page of a browser service can let a signed-in
+From rest-crud 3.365.0 (rpc-service and browser-service 1.365.0),
+a page of a browser service can let a signed-in
 person add a sign-in. No token reaches the page.
 
 1. Give the browser service the list of providers that the API has, with

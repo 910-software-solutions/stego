@@ -143,6 +143,15 @@ func TestTrashFollows(t *testing.T) {
 		n.wants("the pair after the restore", n.request(http.MethodGet, both, ""), http.StatusOK, "")
 		n.wants("the task alone after the restore of its project", n.request(http.MethodGet, alone, ""), http.StatusNotFound, "")
 		n.wants("its own restore", n.named(http.MethodPost, alone, "/restore", aloneTag, "{}"), http.StatusOK, "")
+		// With both projects in the trash the restore of one brings nothing of the pair back.
+		left, right := trash("the left project", "/projects/"+gone.project), trash("the other project", "/projects/"+kept.project)
+		n.wants("the restore of the left project alone", n.named(http.MethodPost, "/projects/"+gone.project, "/restore", left, "{}"), http.StatusOK, "")
+		n.wants("the pair with one project still in the trash", n.request(http.MethodGet, both, ""), http.StatusNotFound, "")
+		if r := n.request(http.MethodGet, "/pairs", ""); r.status != http.StatusOK || strings.Contains(string(r.body), `"name":"pair"`) {
+			t.Errorf("the list of the pairs with one project still in the trash is %s", r)
+		}
+		n.wants("the restore of the other project", n.named(http.MethodPost, "/projects/"+kept.project, "/restore", right, "{}"), http.StatusOK, "")
+		n.wants("the pair after both restores", n.request(http.MethodGet, both, ""), http.StatusOK, "")
 		tag = trash("the right project", "/projects/"+kept.project)
 		n.wants("the pair with its right project in the trash", n.request(http.MethodGet, both, ""), http.StatusNotFound, "")
 		n.wants("the restore of the right project", n.named(http.MethodPost, "/projects/"+kept.project, "/restore", tag, "{}"), http.StatusOK, "")

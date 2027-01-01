@@ -1,0 +1,36 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	relation editor: user
+	relation reader: user
+	permission provision = operator
+	permission retire = operator
+	permission list_tenants = operator
+	permission manage_admins = admin
+	permission manage_members = admin
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition space {
+	relation owner: user
+	permission add = owner
+	permission view = owner
+	permission edit = owner
+}
+
+definition node {
+	relation space: space
+	relation parent: node
+	relation viewer: user
+	relation editor: user
+	permission add = edit
+	permission view = viewer + edit + space->view + parent->view
+	permission edit = editor + remove + parent->edit
+	permission remove = space->add + parent->remove
+}

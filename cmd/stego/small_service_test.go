@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
+	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/ports"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"gopkg.in/yaml.v3"
@@ -145,6 +146,18 @@ func copyServiceRegistry(t *testing.T, dst string) (string, string) {
 	return registryR1, registryR2
 }
 
+// goCacheFolder gives the build cache of the go command of the test run.
+func goCacheFolder(t *testing.T) string {
+	t.Helper()
+	command := exec.Command("go", "env", "GOCACHE")
+	command.Env = localtest.GoEnv()
+	out, err := command.Output()
+	if err != nil {
+		t.Fatalf("go env GOCACHE: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func newSmallService(t *testing.T) *smallService {
 	t.Helper()
 	stegoBinary(t)
@@ -159,6 +172,9 @@ func newSmallService(t *testing.T) *smallService {
 	s.entries = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache"),
 		"TMPDIR=" + os.TempDir(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		// The start check of apply builds the service, and the go command keeps what it compiled in its own cache: the
+		// one of the test run, so the home folder of the fixture shows only what stego writes.
+		"GOCACHE=" + goCacheFolder(t),
 	}
 	s.r1, s.r2 = copyServiceRegistry(t, s.registry)
 

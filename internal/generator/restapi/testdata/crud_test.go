@@ -3976,9 +3976,9 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		for _, status := range statuses {
 			if status == http.StatusOK {
 				made++
-			} else if status != http.StatusPreconditionFailed && status != http.StatusConflict {
-				// 409 is the answer when the database stopped each attempt for the changes at the same time.
-				t.Errorf("a change at the same time answered %d, want 200, 412 or 409", status)
+			} else if status != http.StatusPreconditionFailed {
+				// The changes take turns from their decision on (ST-SUP-RP10-LC31), so the database stops none of them.
+				t.Errorf("a change at the same time answered %d, want 200 or 412", status)
 			}
 		}
 		if made != 1 {

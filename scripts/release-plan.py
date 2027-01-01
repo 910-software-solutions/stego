@@ -3,6 +3,11 @@
 
 Usage: release-plan.py --commit <sha> --output <folder> [--landed-by <login>] [--signed-pass <file>]
                        [--require-signed-pass] [--apidiff <file>] [--gate <file>] [--queue <file>] [--prs <file>]
+       release-plan.py --commit <sha> --compiler-version
+
+With --compiler-version it writes no plan: it prints the version of the compiler release of the commit, or dev when
+nothing landed on the compiler's paths since the last vX.Y.Z tag. compiler-artifact.yml builds the program with that
+version (ST-DIS-UC11-R07). It reads no evidence and releases nothing.
 
 Run it from the root of a full checkout of main (fetch-depth: 0, with the tags). It reads git and the files it is
 given; it runs no code of the repository and reaches no network. It writes, in the output folder:
@@ -296,16 +301,25 @@ def runtime_pin(commit):
     return versions.pop()
 
 
+def compiler_release(commit):
+    """(version, last tag, changes, level, reason) of the compiler release of the commit, or None when nothing landed
+    on the compiler's paths since its last tag."""
+    last = last_tag(commit, "")
+    changes = commits(last[0] if last else None, commit, COMPILER_PATHS + COMPILER_EXCLUDE)
+    if not changes:
+        return None
+    level, reason = level_of(changes)
+    return FIRST_COMPILER if last is None else bump(last[1], level), last, changes, level, reason
+
+
 def plan(commit, landed_by, queue_text, gate, apidiff_path, prs, signed_pass="", require_status=False):
     lines = evidence(commit, landed_by, queue_text, gate, signed_pass, require_status)
     releases = []
 
     # The compiler and the common registry.
-    last = last_tag(commit, "")
-    changes = commits(last[0] if last else None, commit, COMPILER_PATHS + COMPILER_EXCLUDE)
-    if changes:
-        level, reason = level_of(changes)
-        version = FIRST_COMPILER if last is None else bump(last[1], level)
+    compiler = compiler_release(commit)
+    if compiler is not None:
+        version, last, changes, level, reason = compiler
         why = ("The first release of the compiler: " + name(version) + "." if last is None else
                name(version) + " is a " + level + " release after " + last[0] + ": " + reason + "."
                + (" While the major version is 0, a breaking change is a minor release." if
@@ -347,7 +361,10 @@ def plan(commit, landed_by, queue_text, gate, apidiff_path, prs, signed_pass="",
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    result_of = parser.add_mutually_exclusive_group(required=True)
+    result_of.add_argument("--output", type=Path)
+    result_of.add_argument("--compiler-version", action="store_true",
+                           help="print the version of the compiler release of the commit, or dev when it has none")
     parser.add_argument("--landed-by", default="")
     parser.add_argument("--queue", type=Path, help="the .github/queue.yml of the commit")
     parser.add_argument("--gate", type=Path, help="a file with the release gate's one-line result")
@@ -364,6 +381,14 @@ def main(argv):
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         print("release-plan: --commit must be a full commit", file=sys.stderr)
         return 2
+    if args.compiler_version:
+        try:
+            compiler = compiler_release(args.commit)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            print("release-plan: " + str(error), file=sys.stderr)
+            return 2
+        print("dev" if compiler is None else name(compiler[0]))
+        return 0
     try:
         queue_text = args.queue.read_text() if args.queue else git("show", args.commit + ":.github/queue.yml")
         gate = args.gate.read_text().strip().splitlines()[0][:500] if args.gate and args.gate.read_text().strip() else ""

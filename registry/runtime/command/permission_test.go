@@ -140,6 +140,7 @@ func TestCommandPermission(t *testing.T) {
 
 		for _, token := range []string{`SELECT authz_token FROM app.orders WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE`,
 			`SELECT authz_token FROM public.values WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE`,
+			`SELECT authz_token FROM app.orders WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE`,
 			"select authz_token\n  from orders\n where tenant_id = $1 and id = $2 for share;"} {
 			if _, err := NewCommand(CommandSpec[testProbe]{Name: "good", Probe: newTestProbe, Permission: "reserve",
 				Resource: &Resource{Type: "order", Token: token, ValidID: func(string) bool { return true }}}); err != nil {
@@ -154,41 +155,46 @@ func TestCommandPermission(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC31-T02 A revocation waits for the decided command to end", func(t *testing.T) {
 		e := newEnv(t)
 		e.exec(`INSERT INTO orders (tenant_id, id, status, authz_token) VALUES ('t1', 'o5', 'open', 't5')`)
-		cmd := e.command("reserve", func(s *CommandSpec[testProbe]) {
-			s.Permission, s.Resource = "reserve", orderResource()
-		}, e.reservationE)
-		e.decision.setRelations(relation(t, "user:u-7", "reserve", "t1", "order", "o5"), relation(t, "user:u-7", "view", "t1", "order", "o5"))
-		inFill, release := make(chan struct{}), make(chan struct{})
-		done := make(chan error, 1)
-		go func() {
-			req := e.request("t1", u7(t), "k-lc31-race", `{}`)
-			req.Resource = "o5"
-			_, err := e.run(cmd, req, func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
-				close(inFill)
-				<-release
-				return ok, nil
-			})
-			done <- err
-		}()
-		<-inFill
-		// The relay stores the token of a revocation on the row. It must wait until the decided command ends.
-		wrote := make(chan time.Duration, 1)
-		go func() {
-			start := time.Now()
-			_, _ = e.admin.ExecContext(context.Background(), `UPDATE orders SET authz_token = 't6' WHERE tenant_id = 't1' AND id = 'o5'`)
-			wrote <- time.Since(start)
-		}()
-		select {
-		case <-wrote:
-			t.Fatal("the revocation's token was written while the command that decided on the row was running")
-		case <-time.After(300 * time.Millisecond):
-		}
-		close(release)
-		if err := <-done; err != nil {
-			t.Fatalf("the command gave %v", err)
-		}
-		if d := <-wrote; d < 300*time.Millisecond {
-			t.Fatalf("the token write took %s, want it to wait for the command", d)
+		var inFill, release chan struct{}
+		done, wrote := make(chan error, 1), make(chan time.Duration, 1)
+		// A command that only decides on the row takes the first lock, and one that changes it the second.
+		for _, lock := range []string{"SHARE", "NO KEY UPDATE"} {
+			cmd := e.command("reserve", func(s *CommandSpec[testProbe]) {
+				s.Permission, s.Resource = "reserve", orderResource()
+				s.Resource.Token = strings.Replace(s.Resource.Token, "FOR SHARE", "FOR "+lock, 1)
+			}, e.reservationE)
+			e.decision.setRelations(relation(t, "user:u-7", "reserve", "t1", "order", "o5"), relation(t, "user:u-7", "view", "t1", "order", "o5"))
+			inFill, release = make(chan struct{}), make(chan struct{})
+			go func() {
+				req := e.request("t1", u7(t), "k-lc31-race-"+lock[:2], `{}`)
+				req.Resource = "o5"
+				_, err := e.run(cmd, req, func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+					close(inFill)
+					<-release
+					return ok, nil
+				})
+				done <- err
+			}()
+			<-inFill
+			// The relay stores the token of a revocation on the row. It must wait until the decided command ends.
+			go func() {
+				start := time.Now()
+				_, _ = e.admin.ExecContext(context.Background(), `UPDATE orders SET authz_token = 't6' WHERE tenant_id = 't1' AND id = 'o5'`)
+				wrote <- time.Since(start)
+			}()
+			select {
+			case <-wrote:
+				t.Fatal("the revocation's token was written while the command that decided on the row was running")
+			case <-time.After(300 * time.Millisecond):
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatalf("the command gave %v", err)
+			}
+			if d := <-wrote; d < 300*time.Millisecond {
+				t.Fatalf("the token write took %s, want it to wait for the command", d)
+			}
+			e.exec(`UPDATE orders SET authz_token = 't5' WHERE tenant_id = 't1' AND id = 'o5'`)
 		}
 
 		// The parent of a create: the command's resource is the order the new reservation goes under, read FOR

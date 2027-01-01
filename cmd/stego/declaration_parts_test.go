@@ -57,7 +57,7 @@ func declarationParts() []string {
 }
 
 // namedMaps are the parts whose keys the author names.
-var namedMaps = []string{"collections", "collections.rate_limits", "entities.references", "tenancy.members.roles"}
+var namedMaps = []string{"collections", "collections.rate_limits", "entities.references", "entities.shares", "tenancy.members.roles"}
 
 // partPlace is one value of a part in a declaration: the item at of the mapping node.
 type partPlace struct {
@@ -297,7 +297,7 @@ func TestDeclarationParts(t *testing.T) {
 					t.Errorf("the plan of %s gave %v, want the refusal %q", p.name, err, refused.refusal)
 				}
 				for _, part := range parts {
-					below := part == refused.part || strings.HasPrefix(part, refused.part+".")
+					below := slices.ContainsFunc(refused.parts, func(whole string) bool { return part == whole || strings.HasPrefix(part, whole+".") })
 					if below && len(placesOf(document.Content[0], part)) > 0 {
 						mu.Lock()
 						found[part].output = true
@@ -416,6 +416,10 @@ type partAnswer struct {
 }
 
 var partAnswers = []partAnswer{
+	{part: "base_path", project: "shop", from: "base_path: /api/shop/v1", to: "base_path: /api/store/v1"},
+	{part: "earlier_versions.version", project: "folders", from: "{version: 3, ", to: "{version: 4, "},
+	{part: "collections.old_operations.name", project: "folders", from: "{name: delete, last_version: 2}", to: "{name: activity, last_version: 2}"},
+	{part: "collections.old_patchable.name", project: "folders", from: "{name: color, last_version: 1}", to: "{name: fax, last_version: 1}"},
 	{part: "entities.fields.old_names.last_version", project: "albums", from: "heading, last_version: 3", to: "heading, last_version: 2"},
 	{part: "entities.old_names.last_version", project: "albums", from: "Track, last_version: 3", to: "Track, last_version: 2"},
 	{part: "tenancy.members.permission", project: "albums", from: "    permission: manage_members", to: "    permission: see_members"},
@@ -432,6 +436,8 @@ var partAnswers = []partAnswer{
 	{part: "entities.fields.attempts", project: "wallets", from: "attempts: {limit: 5, unlock_after: 24h}", to: "attempts: {limit: 6, unlock_after: 12h}"},
 	{part: "entities.relationships.subject_field", project: "shop", from: "subject_field: keeper,", to: "subject_field: hall,"},
 	{part: "entities.relationships.subject_source", project: "wallets", from: "subject_source: caller, subject_type: user", to: "subject_source: field, subject_field: name, subject_type: user", refusal: "(ST-SUP-Q118)"},
+	{part: "entities.trash", project: "records", from: "trash: {keep_for: 30d}", to: "trash: {keep_for: 10d}"},
+	{part: "entities.archive", project: "records", from: "    archive: true\n", to: "", refusal: "[entity-marks]"},
 	{part: "entities.references.within", project: "shop", from: "within: none", to: "within: room_id", refusal: "[reference-within]"},
 	{part: "entities.events.pii_reasons", project: "wallets", from: "      pii_reasons: {email: the ledger sends each customer a receipt}\n", to: "", refusal: "[event-fields]"},
 	{part: "tenancy.provisioning.provision", project: "shop", from: "provision: provision", to: "provision: close"},
@@ -493,6 +499,7 @@ var partAnswers = []partAnswer{
 	{part: "entities.fields.unobserved", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, unobserved: none}\n", refusal: "[removed-setting]"},
 	{part: "entities.fields.deleting", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, deleting: gone}\n", refusal: "[removed-setting]"},
 	{part: "entities.fields.currency", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: price, type: money, currency: EUR}\n", refusal: "does not serve yet"},
+	{part: "collections.concurrency", project: "shop", from: "upsert_key: [shelf_id, label]}", to: "upsert_key: [shelf_id, label], concurrency: optimistic}", refusal: "[concurrency]"},
 	{part: "entities.versioned", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    versioned: true\n", refusal: "[removed-setting]"},
 	{part: "entities.generation_fields", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    generation_fields: [label]\n", refusal: "[removed-setting]"},
 	{part: "entities.observations", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    observations: {ready: [label]}\n", refusal: "[removed-setting]"},
@@ -510,10 +517,14 @@ var partAnswers = []partAnswer{
 	{part: "component_namespaces", project: "shop", from: "mixins:", to: "component_namespaces: {postgres-adapter: internal/store}\nmixins:"},
 }
 
-// refusedProjects are the samples that the plan refuses whole, with the part whose use it refuses, which answers
-// each part below it, and the refusal.
-var refusedProjects = map[string]struct{ part, refusal string }{
-	"ledger": {"entities.ledger", "the service does not mount the ledger component yet"},
+// refusedProjects are the samples that the plan refuses whole, with the parts whose use it refuses, each of which
+// answers each part below it, and the refusal.
+var refusedProjects = map[string]struct {
+	parts   []string
+	refusal string
+}{
+	"guests": {[]string{"tenancy.guests", "entities.shares"}, "checks guests and does not serve them yet"},
+	"ledger": {[]string{"entities.ledger"}, "the service does not mount the ledger component yet"},
 }
 
 // partNotes are the parts that change no generated file, because only a reader or another check reads them, with who
@@ -557,9 +568,10 @@ var partRules = map[string]string{
 	"entities.relationships.subject_type":          "[relationship]",
 	"entities.references":                          "[entity-references]",
 	"entities.references.relation":                 "[entity-references]",
+	"entities.tree":                                "[collection-tree]",
+	"entities.tree.parent":                         "[entity-tree]",
 	"entities.dropped_by":                          "[schema-change-entity]",
 	"collections.id":                               "[fill-collection]",
-	"collections.entity":                           "[collection-entity]",
 	"mixins":                                       "[event-fields]",
 	"overrides":                                    "[generator-input]",
 	"tenancy.key":                                  "[tenancy-key]",

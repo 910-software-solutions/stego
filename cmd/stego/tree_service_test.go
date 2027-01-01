@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // treeService is a service with a tree: Node, whose rows are in a Space (ST-DECL-INV118). Its limit of 4 levels lets a
 // check reach it. The name of a node has an index for a search by its start, so the order of a list has no regard to case.
@@ -52,6 +55,60 @@ overrides:
   postgres-adapter: {schema_generation: tables-v1}
 `
 
+// treeQueryService is treeClientsService with a declared query on the rows of the tree, which hold a file with kept
+// versions.
+var treeQueryService = strings.Replace(treeClientsService, "overrides:\n", `queries:
+  - name: node-note
+    reads: [Node]
+    resource_type: node
+    permission: view
+    resource_member: nodeId
+    fill: node-note
+    route: GET /nodes/{nodeId}/note
+overrides:
+`, 1)
+
+// treeQueryFill is the fill of the query node-note: the name of the node and the number of bytes of its file.
+const treeQueryFill = `package nodenote
+
+import (
+	"context"
+
+	"example.com/fills/out/queries"
+)
+
+func Fill(ctx context.Context, req queries.NodeNoteRequest, h *queries.NodeNoteHandle) (queries.NodeNoteResponse, error) {
+	nodes, err := queries.NodeNoteNodes(h)
+	if err != nil {
+		return nil, err
+	}
+	node, err := nodes.Get(ctx, req.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	value := node.Value()
+	return map[string]any{"name": value.Name, "bytes": value.Content.Bytes()}, nil
+}
+`
+
+// treeQueryFillTest holds that the fill builds against its contract.
+const treeQueryFillTest = `package nodenote
+
+import (
+	"context"
+	"testing"
+
+	"example.com/fills/out/queries"
+)
+
+func TestBuilds(t *testing.T) {
+	var fill func(context.Context, queries.NodeNoteRequest, *queries.NodeNoteHandle) (queries.NodeNoteResponse, error) = Fill
+	if fill == nil {
+		t.Fatal("no fill")
+	}
+}
+`
+
 // treeSchema is the schema of treeService: each permission on a node holds for each node below it.
 const treeSchema = `definition user {}
 
@@ -100,8 +157,28 @@ const (
 	treeGoFiles          = "ST-SUP-RC20-OC74-T11 The Go client of a built service uploads the next version of a file, gets the code of a refused one, and reads the list and an old version"
 	treeTypeScriptFiles  = "ST-SUP-RC20-OC74-T12 The TypeScript client of a built service uploads the next version of a file, gives the codes of the refused ones with no list of them, and reads the list and an old version"
 	treeTypeScriptClient = "ST-SUP-RC20-OC68-T21 The TypeScript client of a built service takes the answers of a tree, sends the parameters of each request, and gives the listed codes of its refusals"
+	treeQuery            = "ST-SUP-RC33-OC02-T06 A built service with a tree, kept versions of a file and a query serves the query on a row of the tree to who may read the row, and on no row below a deleted folder"
 	treeCLI              = "ST-SUP-RC20-OC68-T22 The CLI of a built service has a command for each request of a tree, and none of its writes takes the maker of a row"
 )
+
+// treeProject makes the project of treeQueryService with its tested and signed fill, and applies it. It gives the
+// folder of the project.
+func treeProject(t *testing.T) string {
+	t.Helper()
+	keys := testFillKeys(t)
+	p := &fillProject{dir: serviceFolder(t), keys: keys}
+	p.must(t, "no-key", "init", "--archetype", "rest-crud")
+	p.write(t, "service.yaml", treeQueryService)
+	p.write(t, "authz/schema.zed", treeSchema)
+	p.write(t, "SIGNERS", keys.signers)
+	p.write(t, "fills/node-note/fill.yaml", "kind: fill\nname: node-note\nimplements: query.query\n")
+	p.write(t, "fills/node-note/fill.go", treeQueryFill)
+	p.write(t, "fills/node-note/fill_test.go", treeQueryFillTest)
+	p.must(t, "no-key", "test")
+	p.must(t, "listed-ssh", "fill", "sign", "node-note")
+	p.must(t, "no-key", "apply")
+	return p.dir
+}
 
 // TestTree generates the service of treeService with its clients, builds it with the pinned Go SDK, and runs the checks
 // of a tree against it over HTTP and through each client. A missing server fails the test: a missing result
@@ -111,11 +188,7 @@ func TestTree(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	project := td02Project(t, treeClientsService)
-	putFile(t, project, "authz/schema.zed", treeSchema)
-	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
-		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
-	}
+	project := treeProject(t)
 	// The helpers of the checks are in fingerprint_test.go, which the check of a tree takes too.
 	output, runErr := runServiceCheck(t, project, "(TestTree|TestTreeFiles|TestTreeClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_files_test.go", "tree_clients_test.go", "tree_clients.mjs", "tree_files.mjs")
 	t.Run(treeLevels, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeLevels) })
@@ -126,6 +199,7 @@ func TestTree(t *testing.T) {
 	t.Run(treeMaker, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeMaker) })
 	t.Run(treeFiles, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeFiles) })
 	t.Run(treeFileSizes, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeFileSizes) })
+	t.Run(treeQuery, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeQuery) })
 	t.Run(treeGoClient, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoClient) })
 	t.Run(treeCLI, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeCLI) })
 	t.Run(treeGoFiles, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoFiles) })

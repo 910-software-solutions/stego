@@ -80,9 +80,9 @@ type upload[T any] struct {
 }
 
 // turns gives the uploads to one row in this pod, also to two of its fields, their turn, one at a time, for their last
-// transaction. Each such transaction holds the row FOR SHARE from its decision on and then writes it, so two of them at
-// one time would stop each other until the database ends one. The uploads in two pods can still meet: UploadReruns is
-// for these.
+// transaction. Each such transaction locks the row from its decision on, so a second one would hold a connection of the
+// pool while it waits for the first. The uploads in two pods can still wait for each other: UploadReruns is for a wait
+// that ends at the lock timeout.
 type turns struct {
 	mu   sync.Mutex
 	rows map[string]*turn

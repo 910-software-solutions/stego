@@ -1,0 +1,36 @@
+kind: service
+name: records
+archetype: rest-crud
+language: go
+base_path: /api/records/v1
+tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+entities:
+  - name: Binder
+    resource_type: binder
+    permissions: {create: public, read: view, list: view, patch: edit, delete: edit, trash: edit, restore: edit, archive: edit, unarchive: edit}
+    public_reasons: {create: a new binder has no resource to decide on before it exists}
+    trash: {keep_for: 30d}
+    archive: true
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    fields:
+      - {name: title, type: string, max_length: 200}
+  - name: Page
+    resource_type: page
+    permissions: {create: public, read: view, list: view, delete: edit}
+    public_reasons: {create: a new page is decided on edit of its binder}
+    references:
+      binder_id: {relation: binder, permission: edit, follows: true}
+    fields:
+      - {name: binder_id, type: ref, to: Binder}
+      - {name: title, type: string, max_length: 200}
+collections:
+  binders:
+    entity: Binder
+    operations: [create, read, list, patch, delete, trash, restore, list_trash, archive, unarchive, list_archive]
+    patchable: [title]
+  pages: {entity: Page, operations: [create, read, list, delete]}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}

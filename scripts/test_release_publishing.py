@@ -44,6 +44,10 @@ spec = importlib.util.spec_from_file_location(
 qualification = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(qualification)
 
+plan_spec = importlib.util.spec_from_file_location("release_plan_tests", Path(__file__).with_name("test_release_plan.py"))
+release_plan_tests = importlib.util.module_from_spec(plan_spec)
+plan_spec.loader.exec_module(release_plan_tests)
+
 # The fake GitHub CLI. It reads its records from state.json beside it and appends each call to calls.jsonl, so it
 # works also under the fixed environment that the Python scripts give GitHub CLI. It writes nothing to standard
 # error on success, since the scripts read standard output and standard error together.
@@ -226,8 +230,9 @@ class World:
         record = {"format": 1, "source_revision": commit,
                   "artifact": {"name": "stego-linux-amd64", "sha256": sha256(self.binary),
                                "size": len(self.binary)},
-                  "version": {"build": {"goos": "linux", "goarch": "amd64", "revision": commit,
+                  "version": {"version": "v0.1.0", "build": {"goos": "linux", "goarch": "amd64", "revision": commit,
                                         "vcs": "git", "source_state": "clean"}}}
+        self.record = record
         self.build = json.dumps(record).encode()
         self.sums = "".join(sha256(data) + "  " + name + "\n" for name, data in
                             [("stego-linux-amd64", self.binary), ("build.json", self.build)]).encode()
@@ -261,6 +266,19 @@ class World:
         self.runtime_tag = "registry/runtime/" + RUNTIME_VERSION
         self.pin_archetypes({name: RUNTIME_PIN for name in ["browser-service", "rest-crud", "rpc-service"]})
         api[prefix + "git/matching-refs/tags/" + self.runtime_tag] = []
+        self.save()
+
+    def name_version(self, version):
+        """Sign a build record that says the program reports this version, or none."""
+        self.record["version"].pop("version")
+        if version is not None:
+            self.record["version"]["version"] = version
+        self.build = json.dumps(self.record).encode()
+        self.sums = "".join(sha256(data) + "  " + name + "\n" for name, data in
+                            [("stego-linux-amd64", self.binary), ("build.json", self.build)]).encode()
+        self.archives["compiler-linux-amd64"].update({"build.json": self.build, "SHA256SUMS": self.sums})
+        self.state["attestations"][COMPILER_PREDICATE + " " + sha256(self.build)] = [self.signature(ARTIFACT_RUN)]
+        self.store_artifacts()
         self.save()
 
     def pin_archetypes(self, pins):
@@ -818,6 +836,102 @@ class ReleasePublishing(unittest.TestCase):
             # proof-run.yml no longer tags or publishes anything.
             self.assertFalse({"publish-release", "qualify-release"} & set(workflow("proof-run.yml")["jobs"]))
 
+    ON_MAIN = ("github.repository == '910-software-solutions/stego' && github.event_name != 'pull_request'"
+               " && github.ref == 'refs/heads/main'")
+    RELEASE_RUNS = "repos/" + REPOSITORY + "/actions/workflows/release.yml/runs?branch=main&per_page=100"
+
+    def choose_version(self, repository, runs, event="push", on_main="true", **override):
+        """Run the version job of compiler-artifact.yml in a checkout of the repository, with these release runs."""
+        self.world.commit = repository.git("rev-parse", "HEAD").strip()
+        if runs is not None:
+            self.world.state["api"][self.RELEASE_RUNS] = runs
+        self.world.save()
+        self.world.clear_calls()
+        return run_job(self.world, "version", repository.root, file="compiler-artifact.yml",
+                       override=dict({"RELEASE_POLL_SECONDS": "0"}, **override),
+                       context={self.ON_MAIN: on_main, "github.event_name": event, "github.run_id": "500"})
+
+    def test_the_program_is_built_as_its_release(self):
+        with self.subTest("ST-DIS-UC11-R07-T01 The version job waits until each older release run has ended and then gives the version of the commit's compiler release, or dev when it has none; at the end of its time it fails and gives no version"):
+            folder = self.root / "checkout"
+            folder.mkdir()
+            repository = release_plan_tests.Repository(folder)
+            (folder / "scripts").mkdir()
+            shutil.copyfile(ROOT / "scripts" / "release-plan.py", folder / "scripts" / "release-plan.py")
+            repository.commit("feat: a generator", {"internal/gen/a.go": "package gen\n"})
+            repository.tag("v0.6.0")
+            repository.commit("fix: a bug", {"internal/gen/a.go": "package gen // b\n"})
+            commit = repository.git("rev-parse", "HEAD").strip()
+
+            def release(identity, status, sha="d" * 40, conclusion=None):
+                return {"id": identity, "head_sha": sha, "status": status, "conclusion": conclusion}
+            own = release(501, "pending", sha=commit)
+            # The own release run is not in the list yet; then an older run is in progress; then it has failed. A
+            # failed or cancelled run has ended, a newer run is no reason to wait, and neither is the own run.
+            looks = [self.world.runs(release(400, "completed", conclusion="success")),
+                     self.world.runs(own, release(450, "in_progress"), release(440, "completed", conclusion="cancelled")),
+                     self.world.runs(own, release(600, "queued"), release(450, "completed", conclusion="failure"),
+                                     release(440, "completed", conclusion="cancelled"))]
+            run = self.choose_version(repository, {"sequence": looks}, RELEASE_WAIT_SECONDS="60")
+            self.assertEqual((run.status, run.outputs), (0, {"version": "v0.6.1"}), run.log)
+            self.assertIn("the release run of this commit is not in the list yet", run.log)
+            self.assertIn("release run 450 is in_progress", run.log)
+            self.assertEqual(sum(1 for call in self.world.calls() if call[-1] == self.RELEASE_RUNS), 3)
+            # A dispatch of main starts no release run of its own, so it does not wait for one.
+            run = self.choose_version(repository, self.world.runs(release(400, "completed")), event="workflow_dispatch")
+            self.assertEqual((run.status, run.outputs), (0, {"version": "v0.6.1"}), run.log)
+            # At the end of the time the job fails with what to do, for an open older run and for a list that it can't
+            # read or that is no list. It gives no version, so nothing is built.
+            for runs, message in [(self.world.runs(own, release(450, "waiting")), "release run 450 is waiting"),
+                                  (self.world.runs(), "the release run of this commit is not in the list yet"),
+                                  ({"message": "a fault"}, "the list of release runs is not valid"),
+                                  (False, "the list of release runs can't be read")]:
+                with self.subTest(message=message):
+                    if runs is False:
+                        self.world.state["api"].pop(self.RELEASE_RUNS)
+                    run = self.choose_version(repository, runs or None, RELEASE_WAIT_SECONDS="0")
+                    self.assertNotEqual(run.status, 0)
+                    self.assertEqual(run.outputs, {"version": ""})
+                    self.assertIn("::error::No version is chosen for " + commit, run.log)
+                    self.assertIn(message, run.log)
+                    self.assertIn("If main has moved on, do nothing", run.log)
+            # A commit with no change of the compiler has no compiler release, as one that only releases the runtime:
+            # the program is dev. So is the program of a pull request or another branch, which asks GitHub nothing.
+            repository.tag("v0.6.1")
+            repository.commit("feat(runtime): a package", {"registry/runtime/a.go": "package a\n"})
+            own = release(501, "pending", sha=repository.git("rev-parse", "HEAD").strip())
+            run = self.choose_version(repository, self.world.runs(own))
+            self.assertEqual((run.status, run.outputs), (0, {"version": "dev"}), run.log)
+            run = self.choose_version(repository, self.world.runs(own), event="pull_request", on_main="false")
+            self.assertEqual((run.status, run.outputs), (0, {"version": "dev"}), run.log)
+            self.assertEqual(self.world.calls(), [])
+            # The job can only read. The checkout comes after the wait, with the tags. The build and the signing job get
+            # the version in an environment variable, never as text of a script.
+            jobs = workflow("compiler-artifact.yml")["jobs"]
+            job = jobs["version"]
+            self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
+            self.assertEqual(job["env"]["ON_MAIN"], "${{ " + self.ON_MAIN + " }}")
+            self.assertEqual([step.get("name") or step["uses"].split("@")[0] for step in job["steps"]], [
+                "Wait until each older release run has ended", "actions/checkout", "Choose the version"])
+            self.assertEqual(job["steps"][1]["with"], {"fetch-depth": 0, "persist-credentials": False})
+            self.assertEqual(jobs["linux-amd64"]["needs"], "version")
+            build = next(step for step in jobs["linux-amd64"]["steps"] if step.get("id") == "build")
+            self.assertEqual(build["env"], {"VERSION": "${{ needs.version.outputs.version }}"})
+            self.assertIn('--version "$VERSION"', build["run"])
+            for other in jobs.values():
+                for step in other["steps"]:
+                    self.assertNotIn("${{", step.get("run", ""))
+
+    def test_a_program_that_names_another_version_is_not_published(self):
+        with self.subTest("ST-DIS-UC11-R07-T02 The publish job refuses a program whose signed build record names another version than the planned tag, before it creates anything, and a runtime release alone asks for no version"):
+            for label, version in [("dev", "dev"), ("another version", "v0.1.1"), ("no version", None)]:
+                with self.subTest(label):
+                    self.world = self.new_world(re.sub(r"\W+", "-", label))
+                    self.world.name_version(version)
+                    self.assert_nothing_published(self.publish(), "reports the version " + json.dumps(version)
+                                                  + ", and the plan releases " + VERSION)
+            self.assert_published(self.publish(releases=("runtime",)), tags=("registry/runtime/" + RUNTIME_VERSION,))
+
     def test_the_plan_maps_work_items_to_pull_requests(self):
         with self.subTest("ST-DIS-UC11-R04-T01 Pushes to main run the release workflow one at a time, never cancelling a running one; it waits for the proof run, the checks and the signed artifact within a bound; the plan maps each work item to its pull request; a plan with nothing to release skips publishing"):
             step = next(step for step in workflow(RELEASE)["jobs"]["plan"]["steps"]
@@ -863,6 +977,8 @@ class ReleasePublishing(unittest.TestCase):
             self.assertEqual(run.status, 0, run.log)
             record = json.loads(self.qualification_folder().joinpath("qualification.json").read_text())
             self.assertEqual(record["release"]["tag_name"], VERSION)
+            self.assertEqual(record["release"]["reported_version"], VERSION)
+            self.assertIs(record["downloaded_compiler_executed"], False)
             # A release whose tag points elsewhere fails qualification and writes no record.
             self.world = self.new_world("moved")
             published = self.publish()
@@ -873,6 +989,24 @@ class ReleasePublishing(unittest.TestCase):
             self.assertNotEqual(run.status, 0)
             self.assertIn("The compiler tag does not point at the source commit", run.log)
             self.assertFalse(self.qualification_folder().exists())
+
+
+class QualificationReadsTheVersion(unittest.TestCase):
+    def test_qualification_compares_the_signed_version_with_the_tag(self):
+        with self.subTest("ST-DIS-UC11-R07-T03 Qualification requires that the signed build record names the release that the tag names; only a release up to v0.6.0, built before that, may say dev"):
+            def named(version, tag):
+                record = {"version": {"version": version, "build": {}}}
+                return qualification.require_named_release(json.dumps(record).encode(), tag)
+            for version, tag in [("v0.7.0", "v0.7.0"), ("v1.0.0", "v1.0.0"), ("v0.6.0", "v0.6.0"), ("dev", "v0.6.0"),
+                                 ("dev", "v0.1.0"), ("dev", "compiler-" + "a" * 40)]:
+                self.assertEqual(named(version, tag), version)
+            for version, tag in [("dev", "v0.6.1"), ("dev", "v0.10.0"), ("dev", "v1.0.0"), ("v0.7.1", "v0.7.0"),
+                                 ("v0.5.0", "v0.6.0"), (None, "v0.6.0"), (None, "v0.7.0"), ("v0.7.0 ", "v0.7.0")]:
+                with self.assertRaisesRegex(qualification.CheckError, "the release is " + re.escape(tag)):
+                    named(version, tag)
+            for record in [b"{}", b"[]", b'{"version": "v0.7.0"}']:
+                with self.assertRaisesRegex(qualification.CheckError, "reports the version null"):
+                    qualification.require_named_release(record, "v0.7.0")
 
 
 @unittest.skipUnless(sys.platform == "linux", "qualification runs GitHub CLI as a Linux process")

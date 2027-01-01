@@ -64,6 +64,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// version is the release that this program is, vX.Y.Z, or dev for a build that is no release. The release build sets
+// it at link time (-X main.version, scripts/check-compiler-artifact.py --version), so that the program and its signed
+// build record name the release (ST-DIS-UC11-R07).
 var version = "dev"
 
 func main() {
@@ -1711,5 +1714,5 @@ func versionNote(build buildidentity.Record) string {
 	if build.VCS != "unknown" {
 		return ""
 	}
-	return "note: this build records no commit (vcs unknown), so the version dev names no source. go build records the commit only in a clone, where .git is a folder; in a git worktree .git is a file. Build from a clone with -buildvcs=true to record it."
+	return "note: this build records no commit (vcs unknown), so its version names no source. go build records the commit only in a clone, where .git is a folder; in a git worktree .git is a file. Build from a clone with -buildvcs=true to record it."
 }

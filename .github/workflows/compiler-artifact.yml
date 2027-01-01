@@ -35,8 +35,80 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The version that the program reports (ST-DIS-UC11-R07): on main, the version of the compiler release of this commit,
+  # as release.yml's plan job computes it from the tags; dev when the commit has no compiler release, and for a pull
+  # request or another branch. An older release run may still make the tag that this version counts from, so the job
+  # waits until each one has ended, however it ended. Release runs go one at a time, so the release of this commit waits
+  # for them too. The job can only read, and it holds no right to sign.
+  version:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      ON_MAIN: ${{ github.repository == '910-software-solutions/stego' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      COMMIT: ${{ github.sha }}
+      REPOSITORY: 910-software-solutions/stego
+    steps:
+      - name: Wait until each older release run has ended
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          RELEASE_WAIT_SECONDS: '10800'
+          RELEASE_POLL_SECONDS: '30'
+        run: |
+          set -euo pipefail
+          if [ "$ON_MAIN" != true ]; then echo "No release is made from here."; exit 0; fi
+          deadline=$((SECONDS + RELEASE_WAIT_SECONDS))
+          while :; do
+            # A list that can't be read is read again until the deadline; no version is chosen without it. A push starts
+            # the release run of its commit too: until the list holds that run, it may also lack an older one.
+            open="the list of release runs can't be read"
+            if runs="$(gh api --hostname github.com "repos/$REPOSITORY/actions/workflows/release.yml/runs?branch=main&per_page=100")"; then
+              open="$(jq -r --arg commit "$COMMIT" --arg event "$EVENT" --argjson run "$RUN_ID" '
+                if (.workflow_runs | type) != "array" then "the list of release runs is not valid"
+                elif $event == "push" and (any(.workflow_runs[]; .head_sha == $commit) | not) then "the release run of this commit is not in the list yet"
+                else [.workflow_runs[] | select(.head_sha != $commit and .id < $run and .status != "completed") | "release run \(.id) is \(.status)"] | join(", ")
+                end' <<< "$runs")" || open="the list of release runs is not valid"
+            fi
+            if [ -z "$open" ]; then break; fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::No version is chosen for $COMMIT, and nothing is built: after $RELEASE_WAIT_SECONDS seconds, $open. If main has moved on, do nothing: the next release holds these changes. If $COMMIT is still the head of main, wait until the release runs have ended, start this workflow on main, and when it has ended run all jobs of the Release run of $COMMIT again."
+              exit 1
+            fi
+            echo "Waiting: $open."
+            sleep "$RELEASE_POLL_SECONDS"
+          done
+          echo "No older release run is open."
+      # The checkout comes after the wait, so it holds the tags that the older release runs made.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: env.ON_MAIN == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the version
+        id: version
+        run: |
+          set -euo pipefail
+          version=dev
+          if [ "$ON_MAIN" = true ]; then
+            version="$(python3 -B scripts/release-plan.py --commit "$COMMIT" --compiler-version)"
+          fi
+          if ! [[ "$version" =~ ^(dev|v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+            echo "::error::The plan gives no valid version. Nothing is built."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "The program is built as $version."
+
   linux-amd64:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -61,11 +133,13 @@ jobs:
             --download --output "$RUNNER_TEMP/compiler-sdk"
       - name: Build twice with separate source trees and caches
         id: build
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           timeout --signal=TERM --kill-after=5s 18m python3 -B scripts/check-compiler-artifact.py \
             --source "$GITHUB_WORKSPACE" --revision "$GITHUB_SHA" \
             --work "$RUNNER_TEMP/compiler-builds" --output "$RUNNER_TEMP/compiler-artifact" \
-            --go "$RUNNER_TEMP/compiler-sdk/go/bin/go"
+            --go "$RUNNER_TEMP/compiler-sdk/go/bin/go" --version "$VERSION"
           python3 - <<'PY'
           import hashlib, os
           from pathlib import Path
@@ -86,7 +160,7 @@ jobs:
 
   provenance:
     if: github.repository == '910-software-solutions/stego' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: linux-amd64
+    needs: [version, linux-amd64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -107,9 +181,10 @@ jobs:
         env:
           BINARY_SHA256: ${{ needs.linux-amd64.outputs.binary-sha256 }}
           RECORD_SHA256: ${{ needs.linux-amd64.outputs.record-sha256 }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           python3 - <<'PY'
-          import hashlib, os, re, stat
+          import hashlib, json, os, re, stat
           from pathlib import Path
           root = Path(os.environ['RUNNER_TEMP']) / 'compiler-artifact'
           for key, name, limit in [('BINARY_SHA256', 'stego-linux-amd64', 128 << 20), ('RECORD_SHA256', 'build.json', 1 << 20)]:
@@ -124,6 +199,13 @@ jobs:
                   digest = hashlib.file_digest(source, 'sha256').hexdigest()
               if digest != expected:
                   raise SystemExit('The downloaded bytes differ from the checked build')
+          # The record that is signed holds the version that the program reported to the build job.
+          version = os.environ['VERSION']
+          if not re.fullmatch(r'dev|v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+              raise SystemExit('The version job did not supply a valid version')
+          record = json.loads((root / 'build.json').read_bytes())
+          if record['version']['version'] != version:
+              raise SystemExit('The build record does not name the selected version')
           PY
       - name: Sign the compiler and build record
         id: attest

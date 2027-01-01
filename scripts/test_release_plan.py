@@ -68,6 +68,14 @@ class Repository:
         return done.returncode, log, plan, output
 
 
+    def compiler_version(self, commit=None):
+        """What compiler-artifact.yml's version job asks: the version of the compiler release of the commit."""
+        commit = commit or self.git("rev-parse", "HEAD").strip()
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--commit", commit, "--compiler-version"],
+                              cwd=self.root, env=self.env, capture_output=True, timeout=120)
+        return done.returncode, done.stdout.decode(), done.stderr.decode()
+
+
 class ReleasePlan(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -97,7 +105,9 @@ class ReleasePlan(unittest.TestCase):
             status, log, plan, _ = repo.plan()
             self.assertEqual((status, plan["releases"]), (0, []), log)
             self.assertIn("no release is cut", log)
-            # A fix is patch, a feat minor, a breaking change minor while the major version is 0.
+            self.assertEqual(repo.compiler_version(), (0, "dev\n", ""))
+            # A fix is patch, a feat minor, a breaking change minor while the major version is 0. --compiler-version,
+            # which the build of the program asks, gives the same version as the plan (ST-DIS-UC11-R07).
             for subject, expected in [("fix: a bug", "v0.1.1"), ("feat: more", "v0.2.0"), ("feat!: a break", "v0.2.0")]:
                 with self.subTest(subject=subject):
                     repo.git("reset", "--quiet", "--hard", "v0.1.0")
@@ -105,6 +115,7 @@ class ReleasePlan(unittest.TestCase):
                     status, log, plan, _ = repo.plan()
                     self.assertEqual(status, 0, log)
                     self.assertEqual(self.releases(plan)["compiler"]["tag"], expected, log)
+                    self.assertEqual(repo.compiler_version(), (0, expected + "\n", ""))
             # A BREAKING CHANGE trailer is breaking; after v1 it is a major release.
             repo.git("reset", "--quiet", "--hard", "v0.1.0")
             repo.tag("v1.4.2")

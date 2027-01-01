@@ -41,6 +41,10 @@ SETTINGS = {
     "LANG": "C", "LC_ALL": "C", "TZ": "UTC",
 }
 BUILD_FLAGS = ["build", "-mod=readonly", "-trimpath", "-buildvcs=true", "-p=2"]
+# The version that the program reports: the release it is, or dev for a build that is no release (ST-DIS-UC11-R07).
+# It is set at link time, so the same commit and version give the same bytes. No other text reaches the linker flag.
+NO_RELEASE = "dev"
+VERSION = re.compile(r"dev|v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 # CI downloads the modules from the public proxy. A workstation may name a local module source instead: a file URL of
 # a folder in the layout of a module proxy, such as the download cache of a Go module cache (ST-STD-LOCAL). The build
 # still verifies every module against go.sum and the checksum database, and builds with the proxy off.
@@ -94,6 +98,13 @@ def inventory(root, *, skip_git=False, max_files=100000, max_bytes=2 << 30):
     records.sort()
     return {"sha256": hashlib.sha256(canonical(records)).hexdigest(),
             "files": len(records), "bytes": total}
+
+
+def version_flags(version):
+    """The linker flag that gives the program its version. A build that is no release keeps the program's own dev."""
+    if not isinstance(version, str) or not VERSION.fullmatch(version):
+        raise CheckError("The version must be vMAJOR.MINOR.PATCH or dev")
+    return [] if version == NO_RELEASE else ["-ldflags=-X main.version=" + version]
 
 
 def module_source(proxy):
@@ -220,8 +231,9 @@ def clean_source(git, source, revision, env):
         raise CheckError("The compiler source contains changed or extra files")
 
 
-def build(source, revision, work, output, go, module_proxy=DEFAULT_MODULE_PROXY):
+def build(source, revision, work, output, go, module_proxy=DEFAULT_MODULE_PROXY, version=NO_RELEASE):
     module_proxy = module_source(module_proxy)
+    build_flags = BUILD_FLAGS + version_flags(version)
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise CheckError("The source revision must be a full Git commit ID")
     source, work, output, go = (p.resolve() for p in [source, work, output, go])
@@ -269,19 +281,21 @@ def build(source, revision, work, output, go, module_proxy=DEFAULT_MODULE_PROXY)
         settings["GOPROXY"] = "off"
         command([str(go), "mod", "verify"], checkout, settings)
         binary = root / "stego"
-        command([str(go), *BUILD_FLAGS, "-o", str(binary), "./cmd/stego"], checkout, settings, timeout=420)
+        command([str(go), *build_flags, "-o", str(binary), "./cmd/stego"], checkout, settings, timeout=420)
         require_untagged(go, binary, checkout, settings)
         command([str(go), "mod", "verify"], checkout, settings)
-        version = json.loads(command([str(binary), "version", "--json"], checkout, settings, timeout=15))
+        reported = json.loads(command([str(binary), "version", "--json"], checkout, settings, timeout=15))
         expected = {"go_version": GO_VERSION, "goos": "linux", "goarch": "amd64",
                     "revision": revision, "vcs": "git", "source_state": "clean"}
-        if not isinstance(version, dict) or not isinstance(version.get("build"), dict) or any(version["build"].get(k) != v for k, v in expected.items()):
+        if not isinstance(reported, dict) or not isinstance(reported.get("build"), dict) or any(reported["build"].get(k) != v for k, v in expected.items()):
             raise CheckError("The compiler build record does not match the selected source and toolchain")
+        if reported.get("version") != version:
+            raise CheckError("The compiler does not report the selected version")
         clean_source(git, checkout, revision, settings)
         if inventory(checkout, skip_git=True) != source_identity:
             raise CheckError("The compiler source changed during the build")
         results.append({"binary": binary, "sha256": digest(binary), "size": binary.stat().st_size,
-                        "modules": modules, "version": version})
+                        "modules": modules, "version": reported})
     first, second = results
     if any(first[k] != second[k] for k in ["sha256", "size", "modules", "version"]):
         raise CheckError("The isolated compiler builds do not match")
@@ -299,7 +313,7 @@ def build(source, revision, work, output, go, module_proxy=DEFAULT_MODULE_PROXY)
     report = {"format": 1, "source_revision": revision, "source": source_identity,
               "go_version": GO_VERSION, "toolchain": toolchain,
               "toolchain_release": GO_RELEASE, "git_sha256": git_digest,
-              "build_flags": BUILD_FLAGS + ["-o", "<artifact>", "./cmd/stego"],
+              "build_flags": build_flags + ["-o", "<artifact>", "./cmd/stego"],
               "environment": dict(SETTINGS, GOPROXY=module_proxy), "isolated_source_trees_and_caches": 2,
               "build_module_proxy": "off", "telemetry_mode": "off", "modules": first["modules"],
               "version": first["version"], "artifact": {"name": artifact.name,
@@ -317,6 +331,8 @@ def main():
     parser.add_argument("--go", required=True, type=Path)
     parser.add_argument("--module-proxy", default=DEFAULT_MODULE_PROXY,
                         help="The module source: the public proxy (default) or the file URL of a local folder")
+    parser.add_argument("--version", default=NO_RELEASE,
+                        help="The release that the program is, vX.Y.Z, or dev (default) for a build that is no release")
     args = parser.parse_args()
     if os.environ.get("CI") != "true" or platform.system() != "Linux" or platform.machine() != "x86_64":
         raise CheckError("This bounded build check requires Linux amd64 CI")
@@ -325,7 +341,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     os.umask(0o077)
-    build(args.source, args.revision, args.work, args.output, args.go, args.module_proxy)
+    build(args.source, args.revision, args.work, args.output, args.go, args.module_proxy, args.version)
     print("Both isolated compiler builds match. The artifact and checksum record are saved.")
 
 

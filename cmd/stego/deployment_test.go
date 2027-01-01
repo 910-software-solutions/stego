@@ -399,8 +399,13 @@ func TestKubernetesBaseApply(t *testing.T) {
 			case "RUN":
 				runs = append(runs, args)
 			case "COPY", "WORKDIR":
+			case "USER":
+				// The start check runs as another user, so it can change nothing that the build wrote.
+				if args != delivery.ImageUser || len(runs) != 1 {
+					t.Errorf("the build stage holds %q after %d RUN instructions; only the user %s may be in it, after the build and before the start check", instruction, len(runs), delivery.ImageUser)
+				}
 			default:
-				t.Errorf("the build stage holds %q; only WORKDIR, COPY and one RUN may be in it, and no ADD that fetches", instruction)
+				t.Errorf("the build stage holds %q; only WORKDIR, COPY, the build, the user of the start check and the check may be in it, and no ADD that fetches", instruction)
 			}
 		}
 		if !slices.Contains(stages[0], "COPY go.mod go.sum ./") || !slices.Contains(stages[0], "COPY out/ ./out/") {
