@@ -185,7 +185,7 @@ func TestFeed(t *testing.T) {
 		return permission + " note:" + resourceIn(t, tenantID, "note", id).ID
 	}
 
-	t.Run("ST-SUP-RP10-LC72-T24 The activity and the viewers of a row in the trash are those of a missing row, for who may read them and for who may read those of a deleted row, and an archived row has both", func(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC72-T26 The activity and the viewers of a row in the trash are those of a missing row, for who may read them and for who may read those of a deleted row, and an archived row has both", func(t *testing.T) {
 		e := newFeedEnv(t, nil)
 		e.insert(t, "ALTER TABLE app.notes ADD COLUMN trashed_at timestamptz, ADD COLUMN archived_at timestamptz")
 		spec := e.notes.e.spec

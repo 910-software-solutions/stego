@@ -36,6 +36,12 @@ collections:
 
 The entity needs a resource type and belongs to a tenant.
 
+**A child entity** is an entity with no resource type that refers to the row, such as
+the lines of an order. Its rows follow the row into the trash, back, and out of it for
+good. A row in the trash writes nothing in them, so a unique rule of a child entity of
+an entity with a trash must hold the reference to the row, as in `unique_composite:
+[order_id, position]`. Checking refuses a rule that is wider.
+
 **An entity that has rows** gets a setting through a schema change, and loses it
 through one. See [Trash and archive steps](schema-changes.md#trash-and-archive-steps).
 
@@ -92,6 +98,7 @@ names.
 | A list, a count, a search | Leaves it out | Leaves it out. A list below an archived folder gives the rows in it |
 | A write | 404 | 409 `row.archived`, after the permission |
 | A unique value and a `sum_limit` | Free for others | Still taken, still counted |
+| The history and the viewers of the row | 404 | Gives them |
 | The end | After `keep_for` | None |
 
 A write of an archived row is an update, a patch, an upload, a move of it, into it or
@@ -109,7 +116,7 @@ row that is not there.
 |---|---|---|
 | 428, 412 | `row.version_required`, `row.version_changed` | The request names no version, or an old one |
 | 409 | `row.archived` | The row is in the archive, or a row above it is |
-| 409 | `row.not_archived` | An unarchive of a row that is not in the archive |
+| 409 | `row.not_archived` | An unarchive of a row that is not in the archive. For a row below an archived one the code is `row.archived`: unarchive the row above it |
 | 409 | `row.not_in_trash` | A restore of a row that is not in the trash |
 | 409 | that of a create with a taken value | A restore: a live row has the value of a unique field now. The detail names the field |
 | 409 | `row.taken` | A restore: values of rows below the row are taken. The member `rows` names them |
@@ -163,7 +170,10 @@ values. This takes about 0.5 s for 10,000 rows and about 5 s for 100,000. Checki
 warns when your entity has such a rule.
 
 Rows of another entity with a resource type of its own do not go with the row. Mark
-them in the same command.
+them in the same command. A reference holds in the trash too: a delete of a row to
+which another row refers is refused with 409 `reference.in_use`, also when one of the
+two is in the trash.
+The `at_most` of a reference counts a row in the trash too, so a restore is never over it.
 
 ## In a command, a query or a worker
 
@@ -194,6 +204,22 @@ that are declared `pii`. Each other write is refused, for a worker too.
 the data in the trash and in the archive stays. Checking warns when an entity with a
 trash has a `pii` or a `file` field.
 
+## The change events
+
+A service with change events (`kafka-producer`) sends one for each change of a mark,
+beside the three of each entity:
+
+| Event | When |
+|---|---|
+| `<service>.<entity>.trashed` | The row went to the trash |
+| `<service>.<entity>.restored` | It came back |
+| `<service>.<entity>.archived`, `.unarchived` | It went to the archive, or left it |
+| `<service>.<entity>.deleted` | It was deleted for good, by a person or at the end of its time |
+
+Only the marked row has an event of a mark. A reader that keeps a copy of the rows
+below it must hide and show them with it. At a delete for good each row has its own
+event, and so has each row of a child entity.
+
 ## The generated clients
 
 The Go client and the TypeScript client have a method for each request. In TypeScript a
@@ -216,14 +242,14 @@ needs new values for the rows below.
 
 **The end of the time.** With a `keep_for`, the controller of the service runs the
 job `trash-purge`. It deletes each row whose time has ended, as a `DELETE` does: with
-its files, its shares and the rows below it. The audit row names `trash-purge` as the
+its files, its shares, the rows below it and the rows of its child entities. The audit row names `trash-purge` as the
 actor, and the person who put the row in the trash. You can change `keep_for` in any
 release, and the new time holds for the rows that are in the trash already.
 
-**A row that stays.** The job cannot delete a row that another row still refers to. The
-row stays in the trash, hidden, and the job tries again. After 24 hours the job is
-degraded and names the entity. Delete the rows that refer to it, or change
-them. No worker of the service can have the name `trash-purge`.
+**A row that stays.** The job cannot delete a row to which a row of an entity with a
+resource type of its own still refers. The row stays in the trash, hidden, and the job
+tries again every 15 minutes. After 24 hours the job is degraded and names the entity.
+Delete the rows that refer to it, or change them. No worker of the service can have the name `trash-purge`.
 
 **Space.** The files of a row in the trash or in the archive count in the space of the
 tenant until the row is deleted for good. Nobody can download a file of a row in the
