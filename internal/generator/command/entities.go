@@ -1274,6 +1274,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 	}
 	renderTree(w, e, tenantKey)
 	renderMarks(w, e, tenantKey)
+	renderTrashAbove(w, e)
 	w.f("}))\n\n")
 	w.f("// %sReader gives the read-only repository of %s of a %s handle; the handle refuses an entity that its %s\n// does not declare it reads (ST-SUP-RP10-LC53).\n", e.decl.Name, e.decl.Name, owner, owner)
 	w.f("func %sReader[P any](h *command.Handle[P]) (*command.Reader[%s], error) {\n\treturn command.ReadRepo(h, %sEntity)\n}\n\n", e.decl.Name, e.goName, e.goName)
