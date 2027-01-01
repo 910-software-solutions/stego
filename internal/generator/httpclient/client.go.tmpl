@@ -64,6 +64,8 @@ var ErrNoPlace=fmt.Errorf("%w: no free place",ErrNotSent)
 type requestError struct{class,cause error}
 func(e *requestError)Error()string{return e.class.Error()}
 func(e *requestError)Unwrap()[]error{return []error{e.class,e.cause}}
+// Timeout tells a cause that is a time limit, as url.Error asks only the error that it holds.
+func(e *requestError)Timeout()bool{var limit net.Error;return errors.As(e.cause,&limit)&&limit.Timeout()}
 {{end}}// Client sends bounded requests to one configured HTTPS origin and path prefix.
 // It does not follow redirects or use proxy settings from the environment.
 type Client struct {
