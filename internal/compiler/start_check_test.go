@@ -52,7 +52,7 @@ func TestStartCheckService(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.useLocalRuntime()
-	p.goCommand("mod", "tidy")
+	p.tidy()
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	t.Run("ST-SUP-RP14-LC05-T25 The binary of a generated service passes its start check with an empty environment, and reads no setting of a machine that has one", func(t *testing.T) {

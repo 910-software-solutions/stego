@@ -7,10 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"math"
 	"net"
-	"os"
-	"runtime/debug"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -54,16 +51,12 @@ const (
 	checkTopic       = "check"
 )
 
-// CheckEnvironment prepares the process of the argument check: it removes every variable from the process environment and
-// gives the few settings that the constructors of the service read there a stand-in, for the Kafka connection and for the
-// topic of each subscription of subscriptions. So the check reads no setting of the machine that runs it, gives the same
-// result on each machine, and no text that it writes can hold a value of a setting. The generated main calls it before
-// anything else in the process of the check, and never in another process.
-func CheckEnvironment(subscriptions ...string) {
-	os.Clearenv()
-	// The Go runtime read the memory limit of the host before main (GOMEMLIMIT); the places of the file transfers
-	// depend on it.
-	debug.SetMemoryLimit(math.MaxInt64)
+// CheckEnvironment gives the whole process environment of the argument check: a stand-in for each of the few settings that
+// the constructors of the service read there, those of the Kafka connection and the topic of each subscription of
+// subscriptions. The generated main removes every variable of the process, sets these, and only then calls Check. So the
+// check reads no setting of the machine that runs it, gives the same result on each machine, and no text that it writes can
+// hold a value of a setting. The library changes nothing of the process itself (ST-STD-RUNTIME-R01).
+func CheckEnvironment(subscriptions ...string) map[string]string {
 	settings := map[string]string{
 		// The lines of a start that has no fault stay out of the output, but for those of the telemetry.
 		logLevelSetting: "error",
@@ -76,10 +69,7 @@ func CheckEnvironment(subscriptions ...string) {
 	for _, subscription := range subscriptions {
 		settings[kafkaoutbox.SubscriptionSetting(kafkaoutbox.ConsumerSubscriptionTopicSetting, subscription)] = checkTopic
 	}
-	for name, value := range settings {
-		// Setenv refuses only a name or a value that no process environment can hold.
-		_ = os.Setenv(name, value)
-	}
+	return settings
 }
 
 // Check makes every part of the start of a service that needs no setting, with the functions that New, Start and Migrate
@@ -87,7 +77,7 @@ func CheckEnvironment(subscriptions ...string) {
 // of the migration job, the command, query and authorization runtimes, the provisioning, the outbox worker with every
 // destination, the relay, the tickers, the consumers, the Kafka inboxes and the jobs of the controller. Its pools and its
 // connection to SpiceDB refuse to open, so a part that reaches for the network fails the check and does not wait. The
-// caller calls CheckEnvironment first, registers its routes on the service that Check gives, and closes it.
+// caller sets the process environment to CheckEnvironment first, registers its routes on the service that Check gives, and closes it.
 //
 // A refusal is a fault of the declaration with its class, its object, its remedy and its reason, and StartStage gives the
 // stage where the real process would stop. The check is the test of a configuration by the program that runs it, before a

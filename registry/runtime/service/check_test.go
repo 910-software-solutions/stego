@@ -21,8 +21,8 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 )
 
-// clearedEnvironment runs CheckEnvironment as the process of the check does, and gives the test process its environment
-// back at the end of the test.
+// clearedEnvironment sets the process environment to CheckEnvironment, as the process of the check does, and gives the
+// test process its environment back at the end of the test.
 func clearedEnvironment(t *testing.T, subscriptions ...string) {
 	t.Helper()
 	before := os.Environ()
@@ -33,7 +33,12 @@ func clearedEnvironment(t *testing.T, subscriptions ...string) {
 			_ = os.Setenv(name, value)
 		}
 	})
-	CheckEnvironment(subscriptions...)
+	os.Clearenv()
+	for name, value := range CheckEnvironment(subscriptions...) {
+		if err := os.Setenv(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // checkedService is the check of the test service with every mode, as the generated code gives it. It needs no server.

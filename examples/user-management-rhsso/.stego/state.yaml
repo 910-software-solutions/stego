@@ -145,7 +145,7 @@ last_applied:
         internal/authz/authz.go: a6cc770545e83c663f1bcf7440a38692071c4f8801c4e5f6ea6646a35f5f636a
         internal/authz/schema.zed: 8017cd70a1a4df1968666b26b21ade317052f9332313b89979be29391b92dbc1
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
-        internal/stegoruntime/runtime.go: a7028078f0deb79fbca525bb6008f17849818834f9e9a06ca29da05ba1ac7de3
+        internal/stegoruntime/runtime.go: bf750542e4c6ca8ca6cc8de5791ad985a06ab05bb9ffa3e75110a8a1d3a8383f
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
         internal/storage/migrate.go: 9222a8ca93d96292fe2bf00ed1d8513bc84a7c9d987476560a4de0cb4640eb78
         internal/storage/migrations/001_initial.sql: 1a2b4d964b1e7a2f5756ae33d3486866e89546189008d82ad6c68b6d3b68864d
@@ -221,4 +221,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: b932d40e9a9b40431136614e37a61136c7d30ed114599ca98a6c66861f9cd7c8
+record_sha256: aa7b213ab6c746eaa5a4a937369cd911c3de4f42694e9022a4f994b25642b24e

@@ -478,6 +478,13 @@ func (p *wiringProject) goCommand(args ...string) {
 	}
 }
 
+// tidy resolves the modules of the project from the module cache of the repository's tests alone: localtest.GoEnv sets
+// GOPROXY off.
+func (p *wiringProject) tidy() {
+	p.t.Helper()
+	p.goCommand("mod", "tidy")
+}
+
 // goRun runs the pinned go command in the project and gives its error with its output.
 func (p *wiringProject) goRun(args ...string) error {
 	cmd := exec.Command(wiringPinnedGo(), args...)
