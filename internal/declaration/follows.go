@@ -133,6 +133,15 @@ func validateFollowers(service *types.ServiceDeclaration) []ValidationError {
 				fault("%s also refers to %s by %q, which has a resource type and no follows: a delete of %s would take a row out of %s with no decision there; add follows: true to that reference too, or remove it here", f.From.Name, to.Name, other.Name, f.To.Name, to.Name)
 			}
 		}
+		// A row with no resource type has no permission of its own: a delete of it is decided on each row that it names, and
+		// who may delete one of these need not hold the permission on the other.
+		if f.From.ResourceType == "" {
+			for _, other := range f.From.Fields {
+				if other.Type == types.FieldTypeRef && other.Name != f.field.Name && f.From.References[other.Name].Permission != "" {
+					fault("%s has no resource type and also refers to %s by %q, so each of its rows is decided on both rows, and a right on one proves nothing for the other: a delete of %s would take a row away from who holds the %s; give %s a resource type whose delete permission is a union with a term for each of these references, or remove follows", f.From.Name, other.To, other.Name, f.To.Name, other.To, f.From.Name)
+				}
+			}
+		}
 		// A row that keeps a follower in the table would stop the delete half way, and it would for ever: also a row of the
 		// same entity, which another person can make. A dropped entity keeps its table until its contract step.
 		for _, e := range service.AllEntities() {
@@ -212,9 +221,10 @@ func followsFaults(service *types.ServiceDeclaration, schema *AuthzSchema) []Val
 }
 
 // followsUnproved gives why the schema does not prove that the permission of the operation op on a referenced row holds
-// for the operation does on each row that follows it, with the fix, or empty when it does: the relation of the reference admits only the type
-// of the referenced entity, and the permission of the row is a union with a term relation->permission, by the rule of
-// ST-DECL-INV108. An entity with no resource type is decided on the referenced row, so it needs no proof.
+// for the operation does on each row that follows it, with the fix, or empty when it does: the relation of the reference
+// admits only the type of the referenced entity, and the permission of the row is a union with a term
+// relation->permission, by the rule of ST-DECL-INV108. An entity with no resource type needs no proof: it is decided on
+// the referenced row alone, because validateFollowers refuses one with another reference that has a permission.
 func followsUnproved(schema *AuthzSchema, f follower, op, does types.Operation) string {
 	above, relation := f.To.Permissions[op], f.From.References[f.field.Name].Relation
 	for i, e := range []types.Entity{f.To, f.From} {

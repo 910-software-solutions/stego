@@ -58,11 +58,14 @@ entity count as two parents, and an optional one counts. Such a row is a part of
 | Goes to the archive | It is read-only until that parent leaves the archive |
 | Is deleted, or its time in the trash ends | The parent is not deleted while the child row is there: a `DELETE` gets 409 `reference.in_use`, and the job leaves the parent in the trash |
 
-So no line of an order is lost with an item. This is the rule when the references have no
-`follows`. To let the child row go with a parent, write [`follows:
-true`](follows.md) on the references: see the next part. To delete the item without it, delete its lines first:
+So no line of an order is lost with an item. To delete the item, delete its lines first:
 after a restore of the item, or in a command with [the view of the
 trash](#in-a-command-a-query-or-a-worker). Checking warns about it when you set `keep_for`.
+
+Such a row cannot have `follows`, because a right on one parent proves nothing for the
+other. To let it go with each of its parents, give it a resource type whose permission
+the schema proves for both: see [Rows with no resource
+type](follows.md#rows-with-no-resource-type).
 
 **A row that follows another one** has a reference with [`follows: true`](follows.md),
 also when it has a resource type of its own, such as the tasks of a project. The trash
