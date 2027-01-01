@@ -17,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -69,6 +70,9 @@ func newParked(svc *Service) (*parked, error) {
 		version: svc.version, declaration: svc.parts.DeclarationVersion}
 	hooks := map[string]outbox.StateHook{authz.DestinationName: svc.authz.StateHook(svc.telemetry.LoggerProvider())}
 	declared := append([]outbox.Rules{authz.Rules()}, svc.parts.Destinations...)
+	if svc.parts.Files != nil && svc.parts.Files.ObjectStorage {
+		declared = append(declared, filesoutbox.Rules())
+	}
 	resolver, err := outbox.NewDeclaredResolver(svc.queue, svc.authz, auditor, declared, hooks)
 	if err != nil {
 		return nil, err

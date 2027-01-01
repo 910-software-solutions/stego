@@ -17,13 +17,16 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -64,6 +67,7 @@ const (
 	StepOwnerRole           = "owner_role"
 	StepJobLock             = "job_lock"
 	StepLedgerCheck         = "ledger_check"
+	StepJobsDrained         = "jobs_drained"
 	StepAuthorizationSchema = "authorization_schema"
 	StepTables              = "tables"
 	StepTenantKeys          = "tenant_keys"
@@ -82,6 +86,7 @@ const (
 	StepSchemaAgain         = "authorization_schema_again"
 	StepSchemaServed        = "authorization_schema_served"
 	StepSchemaReadBack      = "authorization_schema_read_back"
+	StepProvisioningGrants  = "provisioning_grants"
 	StepManifestBefore      = "manifest_before_backfill"
 	StepBackfill            = "backfill"
 	StepManifest            = "manifest"
@@ -142,6 +147,10 @@ type Migration struct {
 	// WriteSchema writes the authorization schema of the release to SpiceDB, which refuses a schema that removes a
 	// definition or a relation that has relationships (ST-SUP-RC29-OC23).
 	WriteSchema func(ctx context.Context, conn grpc.ClientConnInterface) error
+	// ServiceMark is the empty definition of the schema that names the service by its permanent ID. Before each WriteSchema the job reads
+	// the schema that SpiceDB serves, and refuses the SpiceDB of another service, writing nothing (ST-SUP-RP14-LC21).
+	// The generator gives it for each service; empty checks nothing, for the job of an earlier generator.
+	ServiceMark string
 	// Definitions are the definitions of the schema that WriteSchema writes. After the last write the job waits
 	// until SpiceDB serves each of them (authz.AwaitSchema), so the release does not start while a read of a new
 	// resource type fails (StepSchemaServed; walkthrough 3, G4; ST-SUP-Q140).
@@ -262,6 +271,8 @@ func (e *StepError) faultOf() (class, object, remedy string) {
 	switch e.Step {
 	case StepOpen:
 		return MigrateDatabaseFault, "database", migrateDatabaseRemedy
+	case StepProvisioningGrants:
+		return MigrateSpiceDBFault, "spicedb", migrateSpiceDBRemedy
 	case StepAuthorizationSchema, StepSchemaAgain:
 		switch class := authz.StatusClass(e.Err); {
 		case class == "invalid_argument" || strings.HasPrefix(class, "invalid_argument.") ||
@@ -364,14 +375,16 @@ const (
 // the runtime role; the audit partitions of this month and the next; for a service that
 // serves the activity of a row, its index of the audit table (StepAuditActivityIndex); for one that serves the viewers of a row, their table (StepViewers); the delete of the release reports older than
 // one day (lease.CleanReleases); WriteSchema again, so the release ends on
-// its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
+// its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the operators and the openers that the deployment names (StepProvisioningGrants); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
 // manifest check again (StepManifest). It stops at the first step that fails, with a StepError that names the step. After the owner role
 // it takes the job lock, which it holds until the backfill, so a second job of the database waits for it (StepJobLock); and
 // it runs the tenant list and each migration text under a lock timeout of 1 s, and again after a pause when a lock
 // wait ends at that timeout, at most 10 times, so no read or write of the running release queues long behind it. Each step runs again
 // on a database that it made, so the job runs on every release. It writes the lines of JobStartedEvent,
 // StepStartedEvent, StepCompletedEvent and JobCompletedEvent with log/slog, and refuses a value of STEGO_LOG_LEVEL
-// that is not a level at the step settings (decision on ST-SUP-Q210).
+// that is not a level at the step settings (decision on ST-SUP-Q210). Before each WriteSchema it reads the schema that
+// SpiceDB serves, and refuses the SpiceDB of another service with a *SchemaOwnerError, writing nothing
+// (ST-SUP-RP14-LC21).
 func Migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	start := time.Now()
 	identifyLog(m.Service, "")
@@ -403,6 +416,10 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 	}
 	keys, err := idempotency.MigrationWithConsumers(m.PurgeRole, m.RuntimeRole, consumerRoles(m.Parts, m.WorkerRole))
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	fileTables, err := fileText(m.Parts, m.RuntimeRole, m.WorkerRole)
 	if err != nil {
 		return failed(StepSettings, err)
 	}
@@ -480,8 +497,35 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 	}
 	defer unlock()
-	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
+	tenants := m.TenantSchema
+	if tenants == "" {
+		tenants = "public"
+	}
+	guard := schemaGuard{mark: m.ServiceMark, takeOver: s.SpiceDBTakeOver}
+	if err := step(StepLedgerCheck, func() error {
+		if err := m.LedgerCheck(ctx, conn); err != nil {
+			return err
+		}
+		var err error
+		guard.released, err = holdsRelease(ctx, conn, tenants)
 		return err
+	}); err != nil {
+		return err
+	}
+	// Before the job changes anything: a release that takes a background job out runs only when the last release of
+	// this environment sends it nothing more and no message of it is open.
+	if m.Parts.Senders != nil {
+		if err := step(StepJobsDrained, func() error {
+			return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
+				retired, err := tenant.Retired(ctx, tx, tenants)
+				if err != nil {
+					return err
+				}
+				return outbox.CheckRemoved(ctx, tx, m.OwnerRole, m.OutboxRelayRole, declaredSenders(m.Parts), retired)
+			})
+		}); err != nil {
+			return err
+		}
 	}
 	spice, err := DialSpiceDB(s.SpiceDB)
 	if err != nil {
@@ -496,13 +540,12 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		if since, err = authz.SchemaToken(ctx, spice); err != nil {
 			return err
 		}
-		return m.WriteSchema(ctx, spice)
+		if err := guard.check(ctx, spice); err != nil {
+			return err
+		}
+		return writeSchema(ctx, m, spice)
 	}); err != nil {
 		return err
-	}
-	tenants := m.TenantSchema
-	if tenants == "" {
-		tenants = "public"
 	}
 	tenantList, err := tenant.Migration(tenants, m.RuntimeRole)
 	if err != nil {
@@ -514,6 +557,25 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return failed(StepSettings, err)
 	}
 	tenantList += identityTable
+	// The accounts come in this step, so they are there before a later step of the same run that names a person, such as
+	// the operators of the deployment (ST-SUP-RP33-LC01).
+	accounts, err := account.Migration(tenants, m.RuntimeRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	tenantList += accounts
+	members, err := tenant.MembersMigration(tenants, m.RuntimeRole)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	tenantList += members
+	if m.Parts != nil && m.Parts.Members != nil {
+		roles, err := tenant.MemberRolesMigration(tenants, m.RuntimeRole, m.Parts.Members.Admin)
+		if err != nil {
+			return failed(StepSettings, err)
+		}
+		tenantList += roles
+	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
 		return failed(StepSettings, err)
@@ -557,6 +619,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		{StepAuditSink, sinkTable},
 		{StepInbox, inboxText(m.Inbox, tenants, m.WorkerRole)},
 		{StepIdempotencyKeys, keys},
+		{StepFileTables, fileTables},
 		// The grants of the worker role are in the one transaction of the authorization tables: a table-level REVOKE
 		// also takes back the column grants on the token of each protected table, which the authorization text gives
 		// again, and the floor exists only after that text. So no committed state lacks a grant that the running
@@ -565,7 +628,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		{StepRuntimeGrants, granted(m.Grants, m.RuntimeRole)},
 	}
 	for _, t := range texts {
-		if t.text == "" && t.name == StepInbox {
+		if t.text == "" && (t.name == StepInbox || t.name == StepFileTables) {
 			continue
 		}
 		if err := step(t.name, func() error { return textStep(ctx, conn, m.OwnerRole, t.name, t.text) }); err != nil {
@@ -615,7 +678,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
-	if err := step(StepSchemaAgain, func() error { return m.WriteSchema(ctx, spice) }); err != nil {
+	// The check again: another job may have written its schema since the first write (ST-SUP-RP14-LC21).
+	if err := step(StepSchemaAgain, func() error {
+		if err := guard.check(ctx, spice); err != nil {
+			return err
+		}
+		return writeSchema(ctx, m, spice)
+	}); err != nil {
 		return err
 	}
 	// SpiceDB reads at a quantized revision, which for some seconds after the write does not know a new definition:
@@ -629,6 +698,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	// serves it (ST-SUP-RP10-LC59). The error names the step and holds no schema text.
 	if m.Schema != "" {
 		if err := step(StepSchemaReadBack, func() error { return readBack(ctx, spice, m.Schema) }); err != nil {
+			return err
+		}
+	}
+	// The operators and the openers that the deployment names, on the schema that SpiceDB serves now. With no list the
+	// job has no such step (ST-SUP-RP14-LC15).
+	if s.Grants != nil && len(s.Grants.lists) > 0 {
+		if err := step(StepProvisioningGrants, func() error { return s.Grants.apply(ctx, spice, conn, m.OwnerRole, tenants) }); err != nil {
 			return err
 		}
 	}
@@ -667,14 +743,47 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return err
 	}
 	// Last, the release identity row: the release and the workers digest of this job's release, so only a controller
-	// of this release reconciles the worker tuples (ST-SUP-RC35-OC13). It has the time limit of the last check.
+	// of this release reconciles the worker tuples (ST-SUP-RC35-OC13). It has the time limit of the last check. The
+	// record of the destinations goes in the same transaction, so a job that fails before it changes neither.
 	return step(StepReleaseIdentity, func() error {
 		ctx, cancel := context.WithTimeout(parent, manifest.Timeout)
 		defer cancel()
 		return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
+			if m.Parts.Senders != nil {
+				if err := outbox.Record(ctx, tx, m.OwnerRole, m.OutboxRelayRole, declaredSenders(m.Parts)); err != nil {
+					return err
+				}
+			}
 			return tenant.WriteIdentity(ctx, tx, tenants, m.Parts.Identity())
 		})
 	})
+}
+
+// declaredSenders gives the destinations of the release with those that the runtime adds: the authorization relay.
+func declaredSenders(p *Parts) []outbox.Declared {
+	return append([]outbox.Declared{{Destination: authz.DestinationName, Runtime: true}}, p.Senders...)
+}
+
+// schemaWrites is the most writes of the schema of one step: the controller of the running release can give a worker
+// that this release takes out its relationship again between the delete and the write.
+const schemaWrites = 3
+
+// writeSchema writes the schema of the release. Before it, it deletes the relationships of each worker relation of a
+// worker that the release does not have, because SpiceDB refuses a schema that removes a relation with relationships.
+func writeSchema(ctx context.Context, m Migration, spice grpc.ClientConnInterface) error {
+	keep := make([]string, 0, len(m.Parts.WorkerNames))
+	for _, name := range m.Parts.WorkerNames {
+		keep = append(keep, command.WorkerTenantRelation(name))
+	}
+	for attempt := 1; ; attempt++ {
+		emptied, err := authz.RemoveWorkerRelations(ctx, spice, keep)
+		if err != nil {
+			return err
+		}
+		if err = m.WriteSchema(ctx, spice); err == nil || len(emptied) == 0 || attempt == schemaWrites {
+			return err
+		}
+	}
 }
 
 // checkManifest checks the catalog of the database on the job's one connection (manifest.CheckCatalog), as the
@@ -1301,7 +1410,7 @@ func dropUnserved(ctx context.Context, conn *sql.Conn, owner, feature string, dr
 // quote quotes one SQL name.
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
-// CopyBackfills gives the backfill of each copy, the batch of a rename at expand, over the tenant list stego_tenants
+// CopyBackfills gives the backfill of each copy, the batch of a retype at expand, over the tenant list stego_tenants
 // in tenantSchema (empty is public), with the default batch settings of the lease runtime, a pause of
 // BackfillPause between batches, and the validation of the completeness CHECK of each before it is marked complete
 // (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).

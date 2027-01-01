@@ -9,7 +9,7 @@ import (
 )
 
 func TestLocalApplicationContracts(t *testing.T) {
-	c := NewLocalApplication()
+	c := NewLocalApplication(MaxConcurrentRequests)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -30,7 +30,7 @@ func TestLocalApplicationContracts(t *testing.T) {
 
 func TestLocalApplicationCannotChangeDestination(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC36-T03 The local application client cannot reach another destination", func(t *testing.T) {
-		c := NewLocalApplication()
+		c := NewLocalApplication(MaxConcurrentRequests)
 		defer c.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -59,9 +59,9 @@ func TestLocalApplicationCannotChangeDestination(t *testing.T) {
 }
 
 func TestLocalApplicationCloseCancelsRequest(t *testing.T) {
-	c := NewLocalApplication()
+	c := NewLocalApplication(MaxConcurrentRequests)
 	defer c.Close()
-	probe := NewLocalApplication()
+	probe := NewLocalApplication(MaxConcurrentRequests)
 	defer probe.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -68,7 +68,7 @@ var rolePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 // worker mode connects as, each have the tenant policy on the transaction-local tenant setting, USING and WITH
 // CHECK, and SELECT, INSERT and UPDATE under it: Enqueue, Resolve and DeadLetters run in a transaction of one
 // tenant. relayRole has a policy for SELECT, UPDATE and DELETE and none for INSERT, and owns the SECURITY DEFINER
-// functions that span tenants: claim, move, release, purge_parked, purge_done, blocked and oldest. Each has
+// functions that span tenants: claim, move, release, purge_parked, purge_done, blocked, oldest, backlog and failed. Each has
 // search_path = pg_catalog, pg_temp, names every object with its schema, checks its arguments and changes no
 // setting. Only workerRole gets EXECUTE on them; runtimeRole and PUBLIC get none, so a request path can never claim,
 // move or purge a message, nor pass a clock time of its own to a relay function. Migration refuses a role name that
@@ -87,14 +87,15 @@ func Migration(relayRole, runtimeRole, workerRole string) (string, error) {
 		return "", errors.New("outbox: the relay, runtime and worker roles must be three roles")
 	}
 	return strings.NewReplacer("{{relay}}", `"`+relayRole+`"`, "{{relay_text}}", "'"+relayRole+"'",
-		"{{runtime}}", `"`+runtimeRole+`"`, "{{worker}}", `"`+workerRole+`"`).Replace(migrationHead + queueObjects + migrationTail), nil
+		"{{runtime}}", `"`+runtimeRole+`"`, "{{worker}}", `"`+workerRole+`"`).Replace(migrationHead + destinationsTable + queueObjects + migrationTail), nil
 }
 
 // Manifest gives what the code of the outbox needs of the database that Migration makes for the same roles
 // (ST-SUP-RP15-LC01, ST-SUP-RC01-OC12): the table stego_outbox.messages with its columns, its checks, its unique keys,
 // row-level security and its four policies, each on its own roles, the exact grants of the table and its columns to
-// the runtime, worker and relay roles, and the relay functions, each SECURITY DEFINER with its fixed search path, owned
-// by the relay role, with EXECUTE for the worker role and, for resolve and empty_private, the runtime role.
+// the runtime, worker and relay roles, the table stego_outbox.destinations, and the relay functions, each SECURITY
+// DEFINER with its fixed search path, owned by the relay role, with EXECUTE for the worker role and, for resolve and
+// empty_private, the runtime role.
 func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, error) {
 	text, err := Migration(relayRole, runtimeRole, workerRole)
 	if err != nil {
@@ -199,7 +200,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 			volatility = "s"
 		}
 		execute := []string{workerRole}
-		if name == "stego_outbox.resolve" || name == "stego_outbox.empty_private" {
+		if name == "stego_outbox.resolve" || name == "stego_outbox.empty_private" || name == "stego_outbox.failed" {
 			execute = append(execute, runtimeRole)
 		}
 		functions = append(functions, manifest.Function{Name: name, Args: args, Language: language, Source: source, SecurityDefiner: true,
@@ -221,7 +222,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 			{Name: "messages_done", Columns: []string{"done_at"}, Lookup: true, Predicate: "(state = 'done'::text)"},
 			{Name: "messages_destination_due", Columns: []string{"destination", "sequence"}, Lookup: true,
 				Predicate: "(state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text]))"}},
-		RowSecurity: true, Policies: policies, CheckGrants: true, Grants: grants}},
+		RowSecurity: true, Policies: policies, CheckGrants: true, Grants: grants}, destinationsManifest(relayRole, workerRole)},
 		// The schema is the outbox's whole, so no other function, such as an overload of a relay function, is in it; and
 		// the relay role owns the relay functions only, since each SECURITY DEFINER function of it spans tenants.
 		Schemas:  []manifest.Schema{{Name: "stego_outbox", Usage: []string{runtimeRole, workerRole, relayRole}}},
@@ -260,7 +261,10 @@ var relayResults = map[string]string{
 	"stego_outbox.expire_leases": "bigint",
 	"stego_outbox.blocked": "TABLE(r_tenant text, r_destination text, r_resource_key text, r_state text, r_attempts bigint, " +
 		"r_failure_code text, r_available_at timestamp with time zone, r_created_at timestamp with time zone)",
-	"stego_outbox.oldest":          "TABLE(r_destination text, r_age double precision)",
+	"stego_outbox.oldest": "TABLE(r_destination text, r_age double precision)",
+	"stego_outbox.backlog": "TABLE(r_destination text, r_worker text, r_state text, r_waiting bigint, r_failed bigint, " +
+		"r_retired bigint, r_age double precision)",
+	"stego_outbox.failed":          "TABLE(r_failed bigint, r_last timestamp with time zone)",
 	"stego_outbox.resolve":         "TABLE(o_resolved_at timestamp with time zone, o_age_seconds double precision)",
 	"stego_outbox.free_successors": "TABLE(r_id uuid, r_group text)",
 	"stego_outbox.empty_private":   "bigint",
@@ -278,6 +282,8 @@ var relayFunctions = []string{
 	"stego_outbox.expire_leases(timestamptz)",
 	"stego_outbox.blocked(timestamptz, integer)",
 	"stego_outbox.oldest(timestamptz)",
+	"stego_outbox.backlog(timestamptz, jsonb)",
+	"stego_outbox.failed(text, jsonb)",
 	"stego_outbox.resolve(timestamptz, uuid, text, text, text)",
 	"stego_outbox.free_successors(timestamptz, uuid, text)",
 	"stego_outbox.empty_private(text)",
@@ -499,7 +505,7 @@ ALTER TABLE stego_outbox.messages FORCE ROW LEVEL SECURITY;`) +
 			`CREATE POLICY messages_relay_delete ON stego_outbox.messages FOR DELETE TO {{relay}} USING (true);`)
 }()
 
-const migrationTail = `
+var migrationTail = `
 REVOKE ALL ON stego_outbox.messages FROM PUBLIC;
 GRANT USAGE ON SCHEMA stego_outbox TO {{runtime}}, {{worker}};
 GRANT USAGE, CREATE ON SCHEMA stego_outbox TO {{relay}};
@@ -1056,7 +1062,7 @@ SELECT m.destination, GREATEST(pg_catalog.date_part('epoch', now.t - pg_catalog.
 FROM stego_outbox.messages AS m, now WHERE m.state NOT IN ('done', 'discarded')
 GROUP BY m.destination, now.t
 $fn$;
-
+` + backlogFunction + `
 DO $do$
 DECLARE
 	f text;
@@ -1072,6 +1078,8 @@ BEGIN
 		'stego_outbox.expire_leases(timestamptz)',
 		'stego_outbox.blocked(timestamptz, integer)',
 		'stego_outbox.oldest(timestamptz)',
+		'stego_outbox.backlog(timestamptz, jsonb)',
+		'stego_outbox.failed(text, jsonb)',
 		'stego_outbox.resolve(timestamptz, uuid, text, text, text)',
 		'stego_outbox.free_successors(timestamptz, uuid, text)',
 		'stego_outbox.empty_private(text)'] LOOP
@@ -1083,6 +1091,8 @@ BEGIN
 	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.resolve(timestamptz, uuid, text, text, text) TO {{runtime}}';
 	-- A delete empties the private messages of its row in its own transaction (ST-SUP-RP01-LC41).
 	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.empty_private(text) TO {{runtime}}';
+	-- failed gives one number and one time for one job that retires, and names no tenant and no message.
+	EXECUTE 'GRANT EXECUTE ON FUNCTION stego_outbox.failed(text, jsonb) TO {{runtime}}';
 END
 $do$;
 

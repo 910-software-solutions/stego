@@ -46,7 +46,7 @@ var runtimeDependencies = []string{
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc", "go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric", "go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/sdk/log",
 	"go.opentelemetry.io/otel/sdk/metric", "go.opentelemetry.io/otel/trace", "go.opentelemetry.io/proto/otlp",
-	"golang.org/x/crypto", "golang.org/x/net", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
+	"golang.org/x/crypto", "golang.org/x/net", "golang.org/x/text", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
 	"google.golang.org/protobuf", "gopkg.in/yaml.v3",
 }
 
@@ -254,20 +254,32 @@ var partsClassifiedFor = map[string]string{
 	// Parts has the new fields Activity and ViewersKept, which the migration job reads, so they are in no list below.
 	// WorkerParts are those of v0.267.0.
 	"v0.268.0": "h1:h651lE/XWsoHpvuGBYqGSSNzB2XJD3OExOUPjnuMBKA=",
+	// v0.269.0 is v0.268.0 with the third release train: the invitations and the roles of a tenant, a second sign-in,
+	// several sign-in providers, large files, one SpiceDB for each service, the end of a tenant claim, and the
+	// retiring of a background job. partsNotRead names each field of Parts that the migration job does not read.
+	"v0.269.0": "h1:d/j+0hBZos+lPqWf4z5rCdcVHw59RyYm9lz8n7/JfYk=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
-// partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
-// the roles, AuthzSchema, Grants, Activity and ViewersKept (the index of the activity of a row and the table of the
-// viewers) and Workers (the joined schema manifest, the tenant keys, the grants of the worker role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
-// runs no code (it has no call). Every other field is, so a field that a later runtime adds is part of the identity
-// until it is classified.
+// partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Senders
+// (the record of the destinations), Schema, the roles, AuthzSchema, Grants, Activity and ViewersKept (the index of the
+// activity of a row and the tables of the viewers), Workers and Files (the joined schema manifest, the tenant keys, the
+// grants of the worker role, the tables of the files), and Members (the tables of the invitations and the roles). The
+// value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it runs no code (it
+// has no call). Every other field is, so a field that a later runtime adds is part of the identity until it is
+// classified.
 var partsNotRead = []string{
 	"Service", "DeclarationVersion", "Instance", "SchemaSteps", "Migrations", "EarlierMigrations",
-	"SubjectType", "TenantClaim", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
+	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
+	"Limits", "SingleTenant",
 }
+
+// partsReadForGrants are the fields of partsNotRead that the job reads after all when the wiring calls
+// service.ReadProvisioningGrants: the resource, the relations and the subject type of the operators and the openers
+// that the deployment names (ST-SUP-RP14-LC15). They are then part of the identity.
+var partsReadForGrants = []string{"Service", "SubjectType", "Provisioning"}
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
@@ -336,6 +348,9 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 	}
 	if wiring.decls["Migrate"] == nil {
 		return MigrationIdentity{}, fmt.Errorf("the runtime wiring %s has no func Migrate, so it has no migration job", identityWiring)
+	}
+	if wiring.selects("ReadProvisioningGrants") {
+		b.readsToo = append(b.readsToo, partsReadForGrants...)
 	}
 	for _, pkg := range []*goPackage{mainPkg, wiring} {
 		if err := pkg.refuseHidden(); err != nil {
@@ -536,6 +551,9 @@ type identityBuilder struct {
 	modFile *modfile.File
 	// classified holds when the runtime library is one whose Parts fields partsNotRead was checked against.
 	classified bool
+	// readsToo are the fields of partsNotRead that the job of this wiring reads: partsReadForGrants when it calls
+	// service.ReadProvisioningGrants.
+	readsToo []string
 }
 
 // goPackage is one generated package, parsed with no comment: its top-level declarations by name, and the file of
@@ -566,6 +584,22 @@ type declaration struct {
 	tok     token.Token
 	imports map[string]string
 	name    string
+}
+
+// selects tells whether a declaration of the package names name by a selector, such as service.ReadProvisioningGrants.
+func (p *goPackage) selects(name string) bool {
+	found := false
+	for _, specs := range p.decls {
+		for _, d := range specs {
+			ast.Inspect(d.node, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
+					found = true
+				}
+				return !found
+			})
+		}
+	}
+	return found
 }
 
 // parse parses the Go files of the folder dir of the project (no test file).
@@ -1084,6 +1118,9 @@ func (b *identityBuilder) filterParts(node ast.Node, imports map[string]string) 
 		switch sel.Sel.Name {
 		case "Parts":
 			drop = partsNotRead
+			if len(b.readsToo) > 0 {
+				drop = slices.DeleteFunc(slices.Clone(drop), func(field string) bool { return slices.Contains(b.readsToo, field) })
+			}
 		case "WorkerParts":
 			drop = workerPartsNotRead
 		default:

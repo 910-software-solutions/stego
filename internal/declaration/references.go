@@ -363,3 +363,50 @@ func WithinWarnings(service *types.ServiceDeclaration) []ValidationError {
 	}
 	return warnings
 }
+
+// validateAtMost checks the at_most of each reference (ST-DECL-INV127): a whole number from 1 to types.MaxAtMost, on a
+// field that refers to an entity.
+func validateAtMost(entities []types.Entity) []ValidationError {
+	var faults []ValidationError
+	for ei, e := range entities {
+		for _, name := range sortedKeys(e.References) {
+			most := e.References[name].AtMost
+			if most == nil {
+				continue
+			}
+			fault := func(message string) {
+				faults = append(faults, ValidationError{Category: "entity", Rule: "reference-at-most",
+					Path: fmt.Sprintf("entities[%d].references.%s.at_most", ei, name), Found: fmt.Sprint(*most),
+					Message: fmt.Sprintf("entity %q reference %q states at_most, the most rows of %s that name one row through it, but %s", e.Name, name, e.Name, message)})
+			}
+			if f, ok := findField(e, name); !ok || f.Type != types.FieldTypeRef {
+				fault("the field is no reference to an entity")
+			} else if *most < 1 || *most > types.MaxAtMost {
+				fault(fmt.Sprintf("it is not a whole number from 1 to %d", types.MaxAtMost))
+			}
+		}
+	}
+	return faults
+}
+
+// AtMostWarnings gives one warning for each at_most of a reference with no index that begins with it: each create then
+// reads the rows of the tenant one by one to count. A list of a collection that is scoped by the reference brings the
+// index, and so does a unique key that begins with it.
+func AtMostWarnings(service *types.ServiceDeclaration) []ValidationError {
+	var warnings []ValidationError
+	for ei, e := range service.Entities {
+		for _, name := range sortedKeys(e.References) {
+			if e.References[name].AtMost == nil || slices.ContainsFunc(e.Fields, func(f types.Field) bool {
+				return f.Name == name && f.Unique || len(f.UniqueComposite) > 0 && f.UniqueComposite[0] == name
+			}) || slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
+				_, scoped := c.Scope[name]
+				return c.Entity == e.Name && scoped && slices.Contains(c.Operations, types.OpList)
+			}) {
+				continue
+			}
+			warnings = append(warnings, ValidationError{Category: "entity", Rule: "reference-at-most", Path: fmt.Sprintf("entities[%d].references.%s.at_most", ei, name), Found: name,
+				Message: fmt.Sprintf("entity %q counts its rows of one %s for each new row, and no index finds them; add a collection over %s with the scope %s and the operation list, whose index serves the count too", e.Name, name, e.Name, name)})
+		}
+	}
+	return warnings
+}

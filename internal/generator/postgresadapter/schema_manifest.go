@@ -302,14 +302,14 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 				fmt.Fprintf(&b, "{Name: %q, Timing: \"BEFORE\", Row: true, Events: []string{\"INSERT\", \"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
 					trigger.name, StepSchema+"."+trigger.name, trigger.source, syncConfig)
 			}
-			// The completeness CHECK of each open rename is validated when the table has it, and the contract step
+			// The completeness CHECK of each open retype is validated when the table has it, and the contract step
 			// drops it (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).
 			b.WriteString("},\nOptionalConstraints: []manifest.Constraint{\n")
 			for _, trigger := range triggers {
 				if trigger.check != "" {
 					fmt.Fprintf(&b, "{Name: %q, Kind: manifest.KindCheck, Definition: %q},\n", trigger.check, trigger.definition)
 				}
-				// The contract step of the rename of a required field adds this CHECK NOT VALID, validates it and drops it,
+				// The contract step of the change of a required field adds this CHECK NOT VALID, validates it and drops it,
 				// each in its own short transaction, while this release runs (ST-SUP-RC01-OC39).
 				if trigger.notNull != "" {
 					fmt.Fprintf(&b, "{Name: %q, Kind: manifest.KindCheck, Definition: %q, NotValid: true},\n", trigger.notNull, trigger.notNullDefinition)
@@ -334,22 +334,23 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 // syncConfig is the one setting of a sync function, as pg_proc.proconfig holds it (registry/runtime/manifest.SyncConfig).
 const syncConfig = "search_path=pg_catalog, pg_temp"
 
-// syncTrigger is the sync trigger of an open rename: its name, which is also the name of its function, and the
-// source of its function.
+// syncTrigger is the sync trigger of an open retype: its name, which is also the name of its function, and the
+// source of its function; with the CHECKs that the steps of an open change add and drop while this release runs.
 type syncTrigger struct{ name, source, check, definition, notNull, notNullDefinition string }
 
-// openRenames gives, for each table, the sync trigger of each rename whose last step in the declaration is expand,
-// and makes the new column of each such rename nullable with no default in the models (ST-SUP-RC01-OC12): the
+// openRetypes gives, for each table, the sync trigger of each retype whose last step in the declaration is expand,
+// and makes the new column of each such retype nullable with no default in the models (ST-SUP-RC01-OC12): the
 // backfill has not set it in every row yet, and the release reads only the new column, so the manifest leaves out
 // the old column, its CHECK and its indexes, which the head's models do not hold, and names the sync trigger as
-// optional, because the contract step drops it while this release runs.
-func openRenames(ctx gen.Context, models []tableModel) (map[string][]syncTrigger, []openRename, error) {
+// optional, because the contract step drops it while this release runs. It also gives the CHECK that the contract step
+// of each open require adds and drops.
+func openRetypes(ctx gen.Context, models []tableModel) (map[string][]syncTrigger, []openRetype, error) {
 	last := map[string]string{}
 	for _, step := range ctx.SchemaHistory {
 		last[step.Change] = step.Phase
 	}
 	optional := map[string][]syncTrigger{}
-	var open []openRename
+	var open []openRetype
 	for _, change := range ctx.SchemaChanges {
 		if change.Kind == "require" && last[change.ID] == "expand" {
 			// An open require has no sync trigger; its contract step adds CHECK (U IS NOT NULL) NOT VALID, validates
@@ -360,7 +361,7 @@ func openRenames(ctx gen.Context, models []tableModel) (map[string][]syncTrigger
 				notNullDefinition: "CHECK ((" + deparsedName(change.Field) + " IS NOT NULL))"})
 			continue
 		}
-		if (change.Kind != "rename" && change.Kind != "retype") || last[change.ID] != "expand" {
+		if change.Kind != "retype" || last[change.ID] != "expand" {
 			continue
 		}
 		_, owner, err := serviceRoles(ctx)
@@ -395,31 +396,23 @@ func openRenames(ctx gen.Context, models []tableModel) (map[string][]syncTrigger
 			if models[i].owned {
 				tenant = tenantColumn(ctx)
 			}
-			convert := ""
-			if pair.conv.name != "identity" {
-				convert = pair.forward("{K}")
-			}
-			open = append(open, openRename{change: change.ID, table: name, tenant: tenant, from: pair.k, to: pair.u, check: CompleteCheckName(change.Entity, pair.u),
-				convert: convert, guard: pair.failGuard("{K}"), fillDigest: pair.fillDigest()})
+			open = append(open, openRetype{change: change.ID, table: name, tenant: tenant, from: pair.k, to: pair.u, check: CompleteCheckName(change.Entity, pair.u),
+				convert: pair.forward("{K}"), guard: pair.failGuard("{K}"), fillDigest: pair.fillDigest()})
 		}
 	}
 	return optional, open, nil
 }
 
-// openRename is the copy of the backfill of an open rename: its change, its table, the tenant column of an owned
-// table, and the old and the new column (registry/runtime/lease.Copy).
-type openRename struct{ change, table, tenant, from, to, check, convert, guard, fillDigest string }
+// openRetype is the copy of the backfill of an open retype: its change, its table, the tenant column of an owned
+// table, the old and the new column, and the conversion of the one to the other (registry/runtime/lease.Copy).
+type openRetype struct{ change, table, tenant, from, to, check, convert, guard, fillDigest string }
 
-// stepsSource gives the variables SchemaSteps, the IDs of the open renames, which the writer marker names
+// stepsSource gives the variables SchemaSteps, the IDs of the open retypes, which the writer marker names
 // (ST-SUP-RC01-OC23), and BackfillCopies, the copy of the backfill of each (ST-GEN-UC13).
-func stepsSource(open []openRename, release string) string {
+func stepsSource(open []openRetype, release string) string {
 	var ids, copies strings.Builder
 	for _, r := range open {
 		fmt.Fprintf(&ids, "%q,\n", r.change)
-		if r.convert == "" {
-			fmt.Fprintf(&copies, "{Change: %q, Table: %q, TenantColumn: %q, From: %q, To: %q, Check: %q},\n", r.change, r.table, r.tenant, r.from, r.to, r.check)
-			continue
-		}
 		fmt.Fprintf(&copies, "{Change: %q, Table: %q, TenantColumn: %q, From: %q, To: %q, Check: %q, Convert: %q, Guard: %q, FillDigest: %q},\n", r.change, r.table, r.tenant, r.from, r.to, r.check, r.convert, r.guard, r.fillDigest)
 	}
 	return fmt.Sprintf(`
@@ -451,7 +444,7 @@ func generateSchemaManifest(ctx gen.Context) (gen.File, error) {
 	if models, err = requiredAt(ctx, models, len(ctx.SchemaHistory)); err != nil {
 		return gen.File{}, err
 	}
-	optional, open, err := openRenames(ctx, models)
+	optional, open, err := openRetypes(ctx, models)
 	if err != nil {
 		return gen.File{}, err
 	}

@@ -17,9 +17,12 @@
 # migration Job do not mount the private key of the gRPC server (walkthrough 17, W17-D1).
 # Version 2.1.0 authenticates each call through the service runtime, which refuses a tenant that the tenant list does
 # not hold as active with PERMISSION_DENIED and the code tenant.not_provisioned (ST-SUP-RC27-OC11).
+# Version 3.1.0 shares the calls and the streams of the server among the tenants, counts each call against the limits
+# of its caller and its tenant, and takes the tenant from the metadata stego-tenant. It needs runtime v0.269.0.
 kind: component
 name: grpc-application
-version: 3.0.0
+# Version 3.2.0 names each entity by its permanent ID. It needs runtime v0.269.0.
+version: 3.2.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).
@@ -78,6 +81,15 @@ environment:
     read_by_mode: api
     example: "2m30s"
     allowed: {min: "1s", max: "30m"}
+  - name: STEGO_GRPC_STREAMS_KEPT
+    type: integer
+    required: false
+    default: "4"
+    description: "The streams, of 32, that one pod keeps free for the next tenant while one tenant holds the rest. When it has no value, a pod keeps 4."
+    secret: false
+    read_by_mode: api
+    example: "0"
+    allowed: {min: "0", max: "8"}
   - name: STEGO_GRPC_STREAM_IO_TIMEOUT
     type: duration
     required: false

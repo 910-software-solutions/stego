@@ -34,6 +34,15 @@ func kept(t *testing.T, f *fixture, name string, active *http.Cookie) {
 	require(t, err == nil && state == "active" && value.Refresh == "initial-refresh-value", name+": the session was removed, claimed or changed")
 }
 
+// person gives a session of a person of its own.
+func person(t *testing.T, f *fixture) *http.Cookie {
+	t.Helper()
+	active, _ := login(t, f)
+	subject, _ := randomValue()
+	changeSession(t, f, active, func(value *session) { value.Subject = subject })
+	return active
+}
+
 // dueSession gives a session of a person of its own, whose next request renews the token.
 func dueSession(t *testing.T, f *fixture) *http.Cookie {
 	t.Helper()
@@ -62,7 +71,7 @@ func changeSession(t *testing.T, f *fixture, active *http.Cookie, change func(*s
 func holdRenewals(t *testing.T, f *fixture, b *Backend) func() {
 	t.Helper()
 	var due []*http.Cookie
-	for range 16 {
+	for range MaxRenewals {
 		due = append(due, dueSession(t, f))
 	}
 	_, before, _ := f.oidc.counts()
@@ -71,7 +80,7 @@ func holdRenewals(t *testing.T, f *fixture, b *Backend) func() {
 	for _, c := range due {
 		go func() { answers <- send(b, "GET", "/auth/session", "", []*http.Cookie{c}, nil).Code }()
 	}
-	eventually(t, func() bool { _, refreshes, _ := f.oidc.counts(); return refreshes == before+16 }, "the renewals did not reach the provider")
+	eventually(t, func() bool { _, refreshes, _ := f.oidc.counts(); return refreshes == before+MaxRenewals }, "the renewals did not reach the provider")
 	return func() {
 		t.Helper()
 		close(release)
@@ -87,6 +96,28 @@ func endPauses(b *Backend) {
 	defer b.away.mu.Unlock()
 	b.away.until = time.Time{}
 	clear(b.away.people)
+}
+
+// holdProvider fills each place that an instance has at the provider, and gives the function that ends the requests.
+func holdProvider(t *testing.T, f *fixture, b *Backend) func() {
+	t.Helper()
+	_, before, _ := f.oidc.counts()
+	_, release := f.oidc.pauseRefresh()
+	answers := make(chan error, ProviderRequests)
+	for range ProviderRequests {
+		go func() {
+			_, err := b.provider.tokens(context.Background(), url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"initial-refresh-value"}})
+			answers <- err
+		}()
+	}
+	eventually(t, func() bool { _, refreshes, _ := f.oidc.counts(); return refreshes == before+ProviderRequests }, "the requests did not reach the provider")
+	return func() {
+		t.Helper()
+		close(release)
+		for range ProviderRequests {
+			require(t, <-answers == nil, "a request that waited failed")
+		}
+	}
 }
 
 func withCode(target, code string) string {
@@ -169,11 +200,12 @@ func TestRenewalNotSent(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC64-T03 A renewal that was not sent brings no session back after the sign-out", func(t *testing.T) {
 		f := setup(t)
 		mine := dueSession(t, f)
+		rows := sessionRows(t, f)
 		ctx := context.Background()
 		_, err := f.backend.store.claimRefresh(ctx, mine.Value)
 		require(t, err == nil && f.backend.store.remove(ctx, mine.Value) == nil, "the sign-out failed")
 		require(t, errors.Is(f.backend.store.releaseRefresh(ctx, mine.Value), errSession), "the release found the removed session")
-		require(t, sessionRows(t, f) == 1, "the release brought the session back")
+		require(t, sessionRows(t, f) == rows-1, "the release brought the session back")
 	})
 }
 
@@ -192,8 +224,8 @@ func TestCutAnswer(t *testing.T) {
 			}
 			e, r, _ := f.oidc.counts()
 			require(t, e == exchanges+1 && r == refreshes+1, mode+": a request with a lost answer was sent again")
-			// Only the row of the first login of each session is left (ST-SUP-RC02-OC24).
-			require(t, sessionRows(t, f) == i+1, mode+": a lost answer left a row")
+			// Only the row of the first login of each session is left (ST-SUP-RC02-OC24), and the list of the one person.
+			require(t, sessionRows(t, f) == i+2, mode+": a lost answer left a row")
 			f.oidc.setMode("")
 		}
 	})
@@ -245,7 +277,7 @@ func TestLoginExchangePlaces(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC65-T02 A login whose code was not sent goes on with the same callback", func(t *testing.T) {
 		f := setup(t)
 		c, target := startLogin(t, f)
-		end := holdRenewals(t, f, f.backend)
+		end := holdProvider(t, f, f.backend)
 		rows := sessionRows(t, f)
 		unavailable(t, "no place at the provider", comeBack(f.backend, target, c))
 		require(t, sessionRows(t, f) == rows, "a login that was not sent left a row")
@@ -265,10 +297,10 @@ func TestLoginExchangePlaces(t *testing.T) {
 		f := setup(t)
 		// This instance never loaded the keys.
 		fresh := f.start(t)
-		end := holdRenewals(t, f, fresh)
+		end := holdProvider(t, f, fresh)
 		now := time.Now().Unix()
 		token := oauthTokens{Access: "access", ID: f.oidc.sign(map[string]any{"iss": f.oidc.server.URL, "aud": clientID, "sub": "owner-a", "iat": now, "exp": now + 300, "nonce": "one"}), Expires: 300}
-		_, err := fresh.provider.accept(context.Background(), token, "one", fresh.config.RolesClaim, nil)
+		_, err := fresh.provider.accept(context.Background(), token, "one", fresh.config.RolesClaim, nil, 0)
 		end()
 		require(t, err == nil, "a good identity token was refused because the keys did not load")
 	})

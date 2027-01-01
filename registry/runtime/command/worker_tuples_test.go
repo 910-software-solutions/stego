@@ -17,6 +17,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -84,6 +85,8 @@ type reconcileFixture struct {
 	logs    *logRecorder
 	reader  *fakeTuples
 	workers []string
+	// base holds the parts that each TenantSpec of the tests has.
+	base TenantSpec
 }
 
 const reconcileRelease = "step_0002_add-x_expand"
@@ -91,18 +94,15 @@ const reconcileRelease = "step_0002_add-x_expand"
 func newReconcileFixture(t *testing.T, ids ...string) *reconcileFixture {
 	t.Helper()
 	e := newEnv(t)
-	migration, err := tenant.Migration("public", e.roles[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := e.provisioning(t)
 	identity, err := tenant.IdentityMigration("public", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.exec(migration, identity)
+	e.exec(identity)
 	logs := &logRecorder{}
 	provider := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logs)))
-	f := &reconcileFixture{t: t, e: e, logs: logs,
+	f := &reconcileFixture{t: t, e: e, logs: logs, base: base,
 		rt:      e.runtime(func(c *Config) { c.Entities = nil; c.Logger = provider }),
 		reader:  &fakeTuples{relations: []string{"member", "worker_apply_partner_replies", "worker_old_sync", "worker_sync_partner_orders"}},
 		workers: []string{"sync-partner-orders", "apply-partner-replies"}}
@@ -153,13 +153,13 @@ func (f *reconcileFixture) old(id string) string {
 	return f.resourceOf(id) + "#worker_old_sync@service_account:old-sync"
 }
 
-// staged gives the staged tuple writes of the tenant, in order.
+// staged gives the staged tuple writes of the tenant but those of the admin relation, in order.
 func (f *reconcileFixture) staged(tenantID string) []string {
 	f.t.Helper()
 	rows, err := f.e.admin.QueryContext(f.e.ctx, `SELECT p->>'op' || ' ' || (p->'tuple'->>'resource_type') || ':' || (p->'tuple'->>'resource_id') || '#' ||
  (p->'tuple'->>'relation') || '@' || coalesce(p->'tuple'->>'subject_type', '') || ':' || coalesce(p->'tuple'->>'subject_id', '')
  FROM (SELECT convert_from(payload, 'UTF8')::jsonb AS p, created_at, id FROM stego_outbox.messages
- WHERE tenant_id = $1 AND destination = 'authz') m ORDER BY created_at, id`, tenantID)
+ WHERE tenant_id = $1 AND destination = 'authz') m WHERE p->'tuple'->>'relation' <> 'admin' ORDER BY created_at, id`, tenantID)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -211,6 +211,8 @@ func (f *reconcileFixture) tenantRoutes(spec TenantSpec) func(path, key, body st
 	for route, action := range map[string]tenant.RequestAction{"POST /stego/tenants": tenant.ProvisionAction,
 		"POST /stego/tenants/{tenantId}/retire": tenant.RetireAction} {
 		spec := spec
+		spec.ResourceType, spec.Schema, spec.SubjectType = f.base.ResourceType, f.base.Schema, f.base.SubjectType
+		spec.AdminRelation, spec.TrustedIssuers, spec.Members, spec.Accounts = f.base.AdminRelation, f.base.TrustedIssuers, f.base.Members, f.base.Accounts
 		spec.Action, spec.Permission = action, string(action)
 		h, err := ServeTenant(f.rt, spec)
 		if err != nil {
@@ -224,13 +226,12 @@ func (f *reconcileFixture) tenantRoutes(spec TenantSpec) func(path, key, body st
 		t.Fatal(err)
 	}
 	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-		Keys: keys, TenantClaim: "tenant"})
+		Keys: keys, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
 	claims := authntest.Claims("https://issuer.example", "orders", "op-1", time.Now())
-	claims["tenant"] = "ops"
 	token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
 	f.e.decision.setAllow(func(_, _, resource string) bool { return resource == "UNQUALIFIED service:orders" })
 	t.Cleanup(func() { f.e.decision.setAllow(nil) })
@@ -459,7 +460,7 @@ func TestWorkerTuples(t *testing.T) {
 		reader.onRead = nil
 		// A Retire stages the deletes of its declared workers' tuples with any row; the delete of the undeclared
 		// relation worker_old_sync only with its own row.
-		send := f.tenantRoutes(TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Workers: f.workers,
+		send := f.tenantRoutes(TenantSpec{Workers: f.workers,
 			Reader: reader, Release: reconcileRelease})
 		declared := func(id string) []string {
 			return []string{"delete " + f.syncT(id), "delete " + f.apply(id)}
@@ -489,7 +490,7 @@ func TestWorkerTuples(t *testing.T) {
 	t.Run("ST-SUP-RC35-OC13-T08 Retire and the reconcile take their locks in one order, and the reconcile stops when it loses the lease", func(t *testing.T) {
 		f := newReconcileFixture(t, "org-a", "org-b")
 		e, reader := f.e, f.reader
-		send := f.tenantRoutes(TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Workers: f.workers,
+		send := f.tenantRoutes(TenantSpec{Workers: f.workers,
 			Reader: reader, Release: reconcileRelease})
 		// The reconcile holds the lock of the worker tuples of org-a and waits; a Retire of org-a waits for that lock,
 		// before it takes the chain lock of its audit row, so both end with no deadlock.
@@ -605,7 +606,7 @@ func TestWorkerTuples(t *testing.T) {
 		// The tuple of org-a is lost, as after a restore of SpiceDB: the reconcile holds the lock of org-a, and a
 		// Retire of a spec with the service relation and no worker waits for it.
 		reader.set(serviceT("org-b"))
-		send := f.tenantRoutes(TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", ServiceRelation: true, Release: reconcileRelease})
+		send := f.tenantRoutes(TenantSpec{ServiceRelation: true, Release: reconcileRelease})
 		locked, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
 		r.afterLock = func() {
@@ -656,7 +657,7 @@ func TestWorkerTuples(t *testing.T) {
 		// A provisioning service with no worker whose schema has no definition tenant, as examples/user-management.
 		none := &fakeTuples{relationsErr: fmt.Errorf("fake: the schema declares no definition tenant: %w", authz.ErrNoDefinition)}
 		f.identity(tenant.ReleaseIdentity{Release: reconcileRelease, Workers: tenant.WorkersDigest(nil)})
-		send := f.tenantRoutes(TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Reader: none, Release: reconcileRelease})
+		send := f.tenantRoutes(TenantSpec{Reader: none, Release: reconcileRelease})
 		if got := send("/stego/tenants/org-a/retire", "k-retire-org-a", ""); got != http.StatusOK {
 			t.Fatalf("the retire of org-a in a service with no definition tenant answered %d, want 200", got)
 		}
@@ -672,7 +673,7 @@ func TestWorkerTuples(t *testing.T) {
 		// deletes its declared workers' tuples, skips the undeclared ones and logs one warn line with no tenant.
 		f.identity(tenant.ReleaseIdentity{Release: reconcileRelease, Workers: tenant.WorkersDigest(f.workers)})
 		down := &fakeTuples{relationsErr: errors.New("fake: SpiceDB does not answer for org-b")}
-		send = f.tenantRoutes(TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Workers: f.workers, Reader: down, Release: reconcileRelease})
+		send = f.tenantRoutes(TenantSpec{Workers: f.workers, Reader: down, Release: reconcileRelease})
 		if got := send("/stego/tenants/org-b/retire", "k-retire-org-b", ""); got != http.StatusOK {
 			t.Fatalf("the retire of org-b with a failed read of the schema answered %d, want 200", got)
 		}

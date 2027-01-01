@@ -49,7 +49,7 @@ var runtimeFieldTypes = map[types.FieldType]bool{
 	types.FieldTypeInt64: true, types.FieldTypeFloat: true, types.FieldTypeDouble: true, types.FieldTypeBool: true,
 	types.FieldTypeTimestamp: true,
 	// A jsonb field is json.RawMessage in the API type and []byte in the row type: the handler converts it.
-	types.FieldTypeJsonb: true,
+	types.FieldTypeJsonb: true, types.FieldTypeFile: true,
 }
 
 // runtimeCollection is one collection on the runtime data path.
@@ -60,8 +60,10 @@ type runtimeCollection struct {
 	camel    string // its unexported Go name, such as orders
 	lower    string // the variable of one entity value, such as order
 	hrefBase string
-	slots    []collectionSlotParam
-	ops      map[types.Operation]bool
+	// addresses are the addresses of the collection, the present one first (collectionAddresses).
+	addresses []collectionAddress
+	slots     []collectionSlotParam
+	ops       map[types.Operation]bool
 	// scope is the field of the parent of a scoped collection, whose value is the path parameter of the same name,
 	// and empty for a collection with no parent (ST-SUP-RC20-OC24).
 	scope string
@@ -122,8 +124,9 @@ func (c *runtimeCollection) permission(op types.Operation) string {
 
 // hrefExpr gives the expression of the href of the API value v: the path of the collection with the scope field of v
 // in place of its path parameter.
-func (c *runtimeCollection) hrefExpr(v string) string {
-	base := c.hrefBase
+func (c *runtimeCollection) hrefExpr(v string) string { return c.hrefAt(c.hrefBase, v) }
+
+func (c *runtimeCollection) hrefAt(base, v string) string {
 	if c.scope != "" {
 		base = strings.Replace(base, "{"+c.scope+"}", "\"+"+v+"."+toPascalCase(c.scope)+"+\"", 1)
 	}
@@ -251,8 +254,9 @@ func validateRuntimeData(ctx gen.Context, entities map[string]types.Entity) erro
 				if p := e.Permissions[op]; p == "" || p == types.PermissionPublic {
 					return fmt.Errorf("rest-api: collection %s declares %s with the permission %q; who changed or viewed a row is decided on a permission of %s that the declaration names, and it is never public", c.Name, op, p, e.ResourceType)
 				}
-				if op == types.OpActivity && e.ActivityAfterDelete != "" && (ctx.Tenancy == nil || ctx.Tenancy.Provisioning == nil || ctx.Tenancy.Provisioning.ResourceType == "" || ctx.ServiceName == "") {
-					return fmt.Errorf("rest-api: entity %s declares activity_after_delete; the activity of a deleted row is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), which the declaration does not declare", e.Name)
+				if (op == types.OpActivity && e.ActivityAfterDelete != "" || op == types.OpViewers && e.ViewersAfterErasure != "") &&
+					(ctx.Tenancy == nil || ctx.Tenancy.Provisioning == nil || ctx.Tenancy.Provisioning.ResourceType == "" || ctx.ServiceName == "") {
+					return fmt.Errorf("rest-api: entity %s declares activity_after_delete or viewers_after_erasure; each is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), which the declaration does not declare", e.Name)
 				}
 			case types.OpUpdate, types.OpPatch, types.OpDelete:
 				// Every write of a row decides a permission on it before the fill; a write with none would run
@@ -442,6 +446,13 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 				return err
 			}
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
+			if wiring.OperationPatterns == nil {
+				wiring.OperationPatterns = map[string]string{}
+			}
+			wiring.OperationPatterns[c.decl.Name+"."+string(op)] = route.pattern()
+		}
+		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase) {
+			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 		}
 	}
 	return nil
@@ -451,13 +462,13 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 func runtimeCollections(ctx gen.Context, entities map[string]types.Entity, collectionMap map[string]types.Collection) ([]*runtimeCollection, error) {
 	var out []*runtimeCollection
 	for _, c := range ctx.Collections {
-		base, err := collectionBasePath(c, collectionMap)
+		addresses, err := collectionAddresses(c, collectionMap, entities, apiVersion(ctx.BasePath))
 		if err != nil {
 			return nil, err
 		}
 		e := entities[c.Entity]
 		rc := &runtimeCollection{decl: c, entity: e, pascal: collectionToPascalCase(c.Name), camel: collectionToCamelCase(c.Name),
-			lower: safeVarName(strings.ToLower(e.Name)), hrefBase: ctx.BasePath + base,
+			lower: safeVarName(strings.ToLower(e.Name)), hrefBase: ctx.BasePath + addresses[0].path, addresses: addresses,
 			slots: collectCollectionSlotParams(c.Name, ctx.SlotBindings), ops: map[types.Operation]bool{}}
 		for _, op := range c.Operations {
 			rc.ops[op] = true
@@ -583,6 +594,14 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	pkg := path.Base(ctx.OutputNamespace)
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"log/slog\"\n\t\"net\"\n\t\"net/http\"\n\t\"net/url\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"time\"\n\t\"unicode/utf8\"\n\n", pkg)
 	fmt.Fprintf(&b, "\t\"go.opentelemetry.io/otel/attribute\"\n\t\"go.opentelemetry.io/otel/metric\"\n\n")
+	renamed := slices.ContainsFunc(ctx.Collections, func(c types.Collection) bool {
+		return slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
+			return e.Name == c.Entity && renamedInAPI(e, apiVersion(ctx.BasePath))
+		})
+	})
+	if renamed {
+		b.WriteString("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
+	}
 	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/authn\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
 	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/probe\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n\n")
 	fmt.Fprintf(&b, "\tdata %q\n", dataImport)
@@ -611,7 +630,16 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		fmt.Fprintf(&b, "data.%sEntity", name)
 	}
 	b.WriteString("}\n}\n\n")
-	b.WriteString(runtimeHelpers)
+	helpers := runtimeHelpers
+	if slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(e.References)), func(r types.Reference) bool { return r.Most() > 0 })
+	}) {
+		helpers = strings.Replace(helpers, conflictCase, conflictCase+fullCase, 1)
+	}
+	if renamed {
+		helpers = renamedHelpers(helpers)
+	}
+	b.WriteString(helpers)
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
 	if hasFeeds {
@@ -619,6 +647,12 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	}
 	if hasSlots {
 		b.WriteString(slotCallerHelper)
+	}
+	if uploads(ctx.Collections, ctx.Entities) {
+		b.WriteString(fileHelper)
+	}
+	if resumes(ctx.Collections, ctx.Entities) {
+		b.WriteString(resumeHelper)
 	}
 	formatted, err := format.Source(b.Bytes())
 	if err != nil {
@@ -851,6 +885,20 @@ func selectFields(v any, selected map[string]bool) any {
 }
 
 `
+
+// conflictCase is the case of a 409 in runtimeHelpers, and fullCase what a service with an at_most adds to it
+// (ST-DECL-INV127).
+const (
+	conflictCase = "	case http.StatusConflict:\n"
+	fullCase     = `		if o.Code == command.CodeReferenceFull {
+			// The row that the reference names has its most rows: the answer names the reference and the limit.
+			problem := Conflict("the " + kind + " was not written: " + o.Field + ": " + o.Reason)
+			problem.Code = o.Code
+			handleError(w, r, problem)
+			return
+		}
+`
+)
 
 // runtimeHelpers are the parts of runtime.go after its constants. They are the same for every declaration; ST-SUP-Q74
 // and ST-SUP-Q84 ask whether such code moves into the runtime library (ST-STD-RUNTIME-R05).
@@ -1262,14 +1310,16 @@ func jsonResponse(status int, body []byte) idempotency.Response {
 	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
-// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email, or the
-// user ID when the identity has none.
+// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
+// provider verified, or the ID of the caller's account. An address that is not verified is what the person typed, so it
+// could name another one, and two providers can give one subject to two people (ST-SUP-RP33-LC03).
 func callerName(ctx context.Context) string {
 	identity, _ := authn.FromContext(ctx)
-	if email := identity.Email(); email != "" {
-		return email
+	if identity.EmailVerified() {
+		return identity.Email()
 	}
-	return identity.UserID()
+	account, _ := identity.Account()
+	return account
 }
 
 // ptrOf gives a pointer to a copy of v.
@@ -1340,14 +1390,15 @@ func remoteIP(addr string) string {
 
 // slotCallerHelper maps the verified identity to the caller of a slot request.
 const slotCallerHelper = `
-// callerIdentity is the caller of a slot request: the verified identity of the request.
+// callerIdentity is the caller of a slot request: the account, the first role and the attributes of the verified identity.
 func callerIdentity(ctx context.Context) *slots.Identity {
 	identity, _ := authn.FromContext(ctx)
 	role := ""
 	if roles := identity.Roles(); len(roles) > 0 {
 		role = roles[0]
 	}
-	return &slots.Identity{UserID: identity.UserID(), Role: role, Attributes: identity.Attributes()}
+	account, _ := identity.Account()
+	return &slots.Identity{UserID: account, Role: role, Attributes: identity.Attributes()}
 }
 `
 
@@ -1456,8 +1507,14 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if needUUID {
 		w.f("\t\"github.com/google/uuid\"\n\n")
 	}
+	if w.renamed() || w.addressed() && (hasWrite || w.envelope) {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
+	}
 	// Each handler binds the verified identity through command.BindIdentity.
 	w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
+	if len(c.files()) > 0 {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
+	}
 	if hasWrite {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
 	}
@@ -1478,13 +1535,17 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		w.f("\tslots %q\n", slotsImportPath)
 	}
 	w.f(")\n\n")
+	w.namesTable()
+	w.addressHelpers()
 	w.declarations()
+	w.fileDeclarations()
 	w.f("// %sHandler serves the collection %s on the command and the query runtime (ST-SUP-RC20-OC37): each\n", c.pascal, c.decl.Name)
 	w.f("// operation calls the Run of its generated command or query, and the handler holds no store.\n")
 	w.f("type %sHandler struct {\n\trt *Runtime\n", c.pascal)
 	for _, sp := range c.slots {
 		w.f("\t%s slots.%s\n", sp.FieldName, sp.InterfaceType)
 	}
+	w.fileHandlerFields()
 	w.f("}\n\n")
 	w.f("// New%sHandler gives the handler of %s on rt, with the operators of its bound slots.\n", c.pascal, c.decl.Name)
 	w.f("func New%sHandler(rt *Runtime", c.pascal)
@@ -1499,7 +1560,9 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if delivers {
 		w.f("\t// The outbox worker runs the after slots of the collection (ST-SUP-RC20-OC34).\n\trt.AfterSlots.add(%q, h.deliverAfter)\n", c.decl.Name)
 	}
+	w.fileHandlers()
 	w.f("\treturn h\n}\n\n")
+	w.fileMethods()
 	w.Write(deliver.Bytes())
 	w.helpers()
 	for _, op := range c.decl.Operations {
@@ -1641,7 +1704,9 @@ func (w *runtimeHandlerWriter) declarations() {
 		for _, f := range e.Fields {
 			// An implicit field has one value in the collection, which the list filters on already.
 			if kind := searchKind(f, w.ctx.PrefixIndexed(e.Name, f.Name)); kind != "" && !implicit[f.Name] {
-				w.f("%q: query.%s, ", f.Name, kind)
+				for _, name := range apiNames(f, w.version()) {
+					w.f("%q: query.%s, ", name, kind)
+				}
 			}
 		}
 		w.f("}\n\n")
@@ -1649,8 +1714,15 @@ func (w *runtimeHandlerWriter) declarations() {
 		// (ST-SUP-RC20-OC57, decision ST-DECL-Q50).
 		if out := unsearchedFields(e, implicit); len(out) > 0 {
 			w.f("// %sUnsearchedFields are the public string fields that a list neither searches nor orders, as they have no\n// search index: each sets searchable: false or has a max_length over 500 (ST-SUP-RC20-OC57).\nvar %sUnsearchedFields = map[string]query.FieldKind{", c.camel, c.camel)
-			for _, name := range out {
-				w.f("%q: query.KindString, ", name)
+			for _, id := range out {
+				for _, f := range e.Fields {
+					if f.Name != id {
+						continue
+					}
+					for _, name := range apiNames(f, w.version()) {
+						w.f("%q: query.KindString, ", name)
+					}
+				}
 			}
 			w.f("}\n\n")
 		}
@@ -1691,13 +1763,13 @@ func (w *runtimeHandlerWriter) fingerprintFields(op types.Operation) []string {
 	var fields []string
 	if op == types.OpPatch {
 		for _, f := range w.c.patchFields() {
-			fields = append(fields, f.Name)
+			fields = append(fields, apiNames(f, w.version())...)
 		}
 		return fields
 	}
 	for _, f := range w.c.entity.Fields {
 		if !isServerManaged(f) {
-			fields = append(fields, f.Name)
+			fields = append(fields, apiNames(f, w.version())...)
 		}
 	}
 	return fields
@@ -1745,10 +1817,14 @@ func (w *runtimeHandlerWriter) helpers() {
 	w.f("}\n}\n\n")
 	w.converters()
 	w.f("// %sPresented gives the response value of one %s: its secret fields are cleared, so no response and no stored\n// response holds them.\n", c.camel, e.Name)
+	request := ""
+	if w.addressed() && w.envelope {
+		request = "r *http.Request, "
+	}
 	if len(c.chain) > 1 {
-		w.f("func %sPresented(v %s, chain [%d]string) any {\n", c.camel, e.Name, len(c.chain))
+		w.f("func %sPresented(%sv %s, chain [%d]string) any {\n", c.camel, request, e.Name, len(c.chain))
 	} else {
-		w.f("func %sPresented(v %s) any {\n", c.camel, e.Name)
+		w.f("func %sPresented(%sv %s) any {\n", c.camel, request, e.Name)
 	}
 	// A timestamp is answered in UTC, whatever offset the database driver gave it.
 	for _, f := range e.Fields {
@@ -1772,7 +1848,20 @@ func (w *runtimeHandlerWriter) helpers() {
 		}
 	}
 	if w.envelope {
-		w.f("\treturn presentEntity(v, %q, v.ID, %s)\n}\n\n", e.Name, c.hrefExpr("v"))
+		value := "v"
+		if w.renamed() {
+			value = c.camel + "Names.Answer(v)"
+		}
+		href := c.hrefExpr("v")
+		if w.addressed() {
+			href = c.camel + "Href(r, v)"
+			if len(c.chain) > 1 {
+				href = c.camel + "Href(r, v, chain)"
+			}
+		}
+		w.f("\treturn presentEntity(%s, %s, v.ID, %s)\n}\n\n", value, w.kindExpr(), href)
+	} else if w.renamed() {
+		w.f("\treturn %sNames.Answer(v)\n}\n\n", c.camel)
 	} else {
 		w.f("\treturn v\n}\n\n")
 	}
@@ -1782,7 +1871,7 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(bodyBytes, &rawMap); err != nil {\n\t\treturn %s{}, &invalidRequest{problem: BadRequest(\"the body is not a JSON object\")}\n\t}\n", e.Name)
 		w.f("\tif member, twice := duplicateMember(bodyBytes); twice {\n\t\treturn %s, &invalidRequest{problem: Validation([]ValidationError{{Field: memberName(member), Message: \"the body gives this member more than once\"}})}\n\t}\n", e.Name+"{}")
 		w.writeMembers()
-		w.f("\tif kindRaw, ok := rawMap[\"kind\"]; ok {\n\t\tvar kind string\n\t\tif err := json.Unmarshal(kindRaw, &kind); err != nil || kind != %q {\n\t\t\treturn %s{}, &invalidRequest{problem: BadRequest(\"kind must be %s\")}\n\t\t}\n\t}\n", e.Name, e.Name, e.Name)
+		w.checkKind(e.Name)
 		w.implicitMembers()
 		w.clientTimeText(e.Name+"{}", e.Fields)
 		w.stripServerMembers()
@@ -1810,7 +1899,7 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(bodyBytes, &rawMap); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body is not a JSON object\")}\n\t}\n", c.pascal)
 		w.f("\tif member, twice := duplicateMember(bodyBytes); twice {\n\t\treturn %s, &invalidRequest{problem: Validation([]ValidationError{{Field: memberName(member), Message: \"the body gives this member more than once\"}})}\n\t}\n", c.pascal+"PatchRequest{}")
 		w.patchMembers()
-		w.f("\tif kindRaw, ok := rawMap[\"kind\"]; ok {\n\t\tvar kind string\n\t\tif err := json.Unmarshal(kindRaw, &kind); err != nil || kind != %q {\n\t\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"kind must be %s\")}\n\t\t}\n\t}\n", e.Name, c.pascal, e.Name)
+		w.checkKind(c.pascal + "PatchRequest")
 		w.clientTimeText(c.pascal+"PatchRequest{}", c.patchFields())
 		w.f("\tvar patch %sPatchRequest\n\tif err := json.Unmarshal(bodyBytes, &patch); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body does not decode into the patch of %s\")}\n\t}\n", c.pascal, c.pascal, e.Name)
 		w.clientTimeValue("patch", c.pascal+"PatchRequest{}", c.patchFields(), true)
@@ -1859,7 +1948,7 @@ func (w *runtimeHandlerWriter) nullMembers() {
 
 // patchMembers writes, in the decode of a patch body, the refusal of each member that is not kind or the API name of
 // a patchable field. The JSON decoder ignores an unknown member and matches a member name to a field with no regard
-// to case, so a patch that names a field it cannot change, or the declared name of a renamed field, would answer 200
+// to case, so a patch that names a field it cannot change, or the name of a field with another ID, would answer 200
 // and change nothing. The problem names the first such member in byte order and holds no value (ST-SUP-RC20-OC15,
 // security review of PR #461, M1).
 func (w *runtimeHandlerWriter) patchMembers() {
@@ -1882,8 +1971,23 @@ func (w *runtimeHandlerWriter) patchMembers() {
 	for i, name := range allowed {
 		quoted[i] = strconv.Quote(name)
 	}
-	message := "the member is not a patchable field of " + c.decl.Name + "; a patch takes only " + strings.Join(names[1:], ", ") + " and kind"
+	message := w.patchMessage()
 	w.unknownMembers(c.pascal+"PatchRequest{}", quoted, message)
+}
+
+func (w *runtimeHandlerWriter) patchMessage() string {
+	var names []string
+	for _, f := range w.c.patchFields() {
+		if f.Name != "kind" {
+			names = append(names, f.WrittenName())
+		}
+	}
+	return "the member is not a patchable field of " + w.c.decl.Name + "; a patch takes only " + strings.Join(names, ", ") + " and kind"
+}
+
+func (w *runtimeHandlerWriter) writeMessage() string {
+	name := w.c.entity.WrittenName()
+	return "the member is not a field of " + name + "; a create, an update or an upsert takes only the fields of " + name + " and kind, in the letter case of the OpenAPI document"
 }
 
 // unknownMembers writes the refusal of each member of rawMap that is not one of the quoted names, compared in their
@@ -1896,8 +2000,8 @@ func (w *runtimeHandlerWriter) unknownMembers(zero string, quoted []string, mess
 
 // writeMembers writes, in the decode of a create, an update or an upsert body, the refusal of each member that is not
 // kind, id, href in the envelope format or the API name of a field of the entity. The JSON decoder ignores an unknown
-// member and matches a member name to a field with no regard to case, so a body that gives the declared name of a
-// renamed field, a typo, a tenant or a name in another letter case would answer 2xx and set nothing. A member that a
+// member and matches a member name to a field with no regard to case, so a body that gives the name of a field
+// with another ID, a typo, a tenant or a name in another letter case would answer 2xx and set nothing. A member that a
 // read gives and the server sets is taken, and the decode clears its value (ST-SUP-RC20-OC55, ST-SUP-RC20-OC17); a
 // field that a collection write cannot change, the scope field and each implicit field are taken and checked by their
 // own rules (ST-SUP-RC20-OC44, ST-SUP-RC20-OC45, ST-SUP-RC20-OC23).
@@ -1916,7 +2020,7 @@ func (w *runtimeHandlerWriter) writeMembers() {
 	for i, name := range names {
 		quoted[i] = strconv.Quote(name)
 	}
-	message := "the member is not a field of " + e.Name + "; a create, an update or an upsert takes only the fields of " + e.Name + " and kind, in the letter case of the OpenAPI document"
+	message := w.writeMessage()
 	w.unknownMembers(e.Name+"{}", quoted, message)
 }
 
@@ -1998,11 +2102,11 @@ func (w *runtimeHandlerWriter) clientTimeText(zero string, fields []types.Field)
 		if !f.ClientSetTime() {
 			continue
 		}
-		invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" must be an RFC 3339 time, such as "+clientTimeExample)
+		invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" must be an RFC 3339 time, such as "+clientTimeExample)
 		w.f("\tfor member, raw := range rawMap {\n\t\tif !strings.EqualFold(member, %q) || string(raw) == \"null\" {\n\t\t\tcontinue\n\t\t}\n", f.Name)
 		w.f("\t\tvar text string\n\t\tif err := json.Unmarshal(raw, &text); err != nil {\n\t\t\treturn %s, %s\n\t\t}\n", zero, invalid)
 		w.f("\t\tparsed, err := time.Parse(time.RFC3339, text)\n\t\tif err != nil {\n\t\t\treturn %s, %s\n\t\t}\n", zero, invalid)
-		year := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" must be an RFC 3339 time whose UTC year is from 1 to 9999, such as "+clientTimeExample)
+		year := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" must be an RFC 3339 time whose UTC year is from 1 to 9999, such as "+clientTimeExample)
 		w.f("\t\tif utcYear := parsed.UTC().Year(); utcYear < 1 || utcYear > 9999 {\n\t\t\treturn %s, %s\n\t\t}\n\t}\n", zero, year)
 	}
 }
@@ -2018,7 +2122,7 @@ func (w *runtimeHandlerWriter) clientTimeValue(v, zero string, fields []types.Fi
 		}
 		name := v + "." + toPascalCase(f.Name)
 		if f.Optional || pointers {
-			invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" must be an RFC 3339 time after the zero time, such as "+clientTimeExample)
+			invalid := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" must be an RFC 3339 time after the zero time, such as "+clientTimeExample)
 			w.f("\tif %s != nil && %s.IsZero() {\n\t\treturn %s, %s\n\t}\n", name, name, zero, invalid)
 			continue
 		}
@@ -2027,7 +2131,7 @@ func (w *runtimeHandlerWriter) clientTimeValue(v, zero string, fields []types.Fi
 			// leave the field out: the create checks it (keptCreate).
 			continue
 		}
-		required := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.Name+" is required: an RFC 3339 time after the zero time, such as "+clientTimeExample)
+		required := fmt.Sprintf("&invalidRequest{problem: BadRequest(%q)}", f.WrittenName()+" is required: an RFC 3339 time after the zero time, such as "+clientTimeExample)
 		w.f("\tif %s.IsZero() {\n\t\treturn %s, %s\n\t}\n", name, zero, required)
 	}
 }
@@ -2482,7 +2586,7 @@ func (w *runtimeHandlerWriter) start(body bool) {
 	w.f("\tb, err := command.BindIdentity(r.Context(), subjectType)\n\tif err != nil {\n\t\thandleError(w, r, Unauthorized(\"the request is not authenticated\"))\n\t\treturn\n\t}\n")
 	if w.c.scope != "" {
 		// The parent of a scoped collection is the path parameter of its scope field (ST-SUP-RC20-OC24).
-		w.f("\tscope := canonicalID(r.PathValue(%q))\n\tif !command.ValidUUID(scope) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.c.scope, w.c.decl.ParentEntity())
+		w.f("\tscope := canonicalID(r.PathValue(%q))\n\tif !command.ValidUUID(scope) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.c.scope, w.entityLabel(w.c.decl.ParentEntity()))
 		// Each ancestor above the parent is a path parameter too, the parent first in chain (ST-SUP-RC20-OC24).
 		w.f("\tchain := [%d]string{scope", len(w.c.chain))
 		for _, level := range w.c.chain[1:] {
@@ -2490,7 +2594,7 @@ func (w *runtimeHandlerWriter) start(body bool) {
 		}
 		w.f("}\n")
 		for i, level := range w.c.chain[1:] {
-			w.f("\tif !command.ValidUUID(chain[%d]) {\n\t\thandleError(w, r, NotFound(%q, chain[%d]))\n\t\treturn\n\t}\n", i+1, level.entity, i+1)
+			w.f("\tif !command.ValidUUID(chain[%d]) {\n\t\thandleError(w, r, NotFound(%q, chain[%d]))\n\t\treturn\n\t}\n", i+1, w.entityLabel(level.entity), i+1)
 		}
 	}
 	if body {
@@ -2509,7 +2613,10 @@ func (w *runtimeHandlerWriter) keyedStart(op types.Operation) {
 
 // readBody writes the read of the body, at most MaxRequestBody bytes.
 func (w *runtimeHandlerWriter) readBody() {
-	w.f("\tbody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body cannot be read\"))\n\t\treturn\n\t}\n")
+	w.f("\t%s, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBody))\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body cannot be read\"))\n\t\treturn\n\t}\n", w.sentBody())
+	if w.renamed() {
+		w.readNames()
+	}
 }
 
 // ancestors writes the parent chain check of a fill (ST-SUP-RC20-OC24, ST-SUP-Q156). It decides a permission only on
@@ -2551,6 +2658,21 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 		}
 		w.f("\t\t}\n")
 	}
+	w.ancestorLinks(inQuery, zero, first)
+	if !inQuery && !decideParent {
+		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
+		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
+		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
+		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
+	}
+}
+
+// ancestorLinks writes the check of each ancestor of the path from the ancestor first of the chain up, by its link.
+func (w *runtimeHandlerWriter) ancestorLinks(inQuery bool, zero string, first int) {
+	notFound := "command.ErrNotFound"
+	if inQuery {
+		notFound = "query.ErrNotFound"
+	}
 	if first == len(w.c.chain) {
 		return
 	}
@@ -2572,17 +2694,14 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 		}
 		w.f("\t\t}\n")
 	}
-	if !inQuery && !decideParent {
-		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
-		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
-		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
-		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
-	}
 }
 
 // presentedArgs gives the arguments of the call of Presented on the value v: v, and the chain of a collection whose
 // href names an ancestor above the parent.
 func (w *runtimeHandlerWriter) presentedArgs(v string) string {
+	if w.addressed() && w.envelope {
+		v = "r, " + v
+	}
 	if len(w.c.chain) > 1 {
 		return v + ", chain"
 	}
@@ -2597,7 +2716,7 @@ func (w *runtimeHandlerWriter) respond(status, value string) {
 
 // finish writes the answer of Run.
 func (w *runtimeHandlerWriter) finish(op types.Operation, resource string) {
-	w.f("\tif err != nil {\n\t\th.rt.answerWrite(w, r, req, %q, %q, %q, %t, err)\n\t\treturn\n\t}\n", string(op), w.c.entity.ResourceType, w.c.entity.Name, w.c.permission(op) != "")
+	w.f("\tif err != nil {\n\t\th.rt.answerWrite(w, r, req, %q, %q, %q, %t, err)\n\t\treturn\n\t}\n", string(op), w.c.entity.ResourceType, w.c.entity.WrittenName(), w.c.permission(op) != "")
 	w.f("\tif result.Problem != \"\" {\n\t\tanswerKey(w, r, result)\n\t\treturn\n\t}\n")
 	_ = resource
 }
@@ -2607,8 +2726,9 @@ func (w *runtimeHandlerWriter) create() {
 	w.f("// Create runs the generated command create of %s through Run: the before slots run in its fill, before the\n// write; the row, its audit row and the idempotency key commit together (ST-SUP-RC20-OC37).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Create(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
 	w.keyedStart(types.OpCreate)
+	w.checkNames(types.OpCreate)
 	w.decodeBody("create")
-	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, r.URL.Path, body, %sCreateFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", c.camel)
+	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sCreateFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, \"\")\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
@@ -2639,14 +2759,16 @@ func (w *runtimeHandlerWriter) update() {
 	w.f("// Update runs the generated command update of %s through Run, on the row of the path's ID.\n", c.decl.Name)
 	w.f("func (h *%sHandler) Update(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(true)
+	w.checkNames(types.OpUpdate)
 	w.decodeBody("update")
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n")
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, id)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, func(ctx context.Context, %s %s, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpUpdate), c.pascal, c.lower, e.Name)
 	w.ancestors(false, "idempotency.Response{}", false)
 	w.lockRow()
+	w.settle(c.lower, "decode"+c.pascal, nil)
 	w.f("\t\t%s.ID = id\n", c.lower)
 	w.keptUpdate()
 	w.populateUpdate()
@@ -2694,13 +2816,13 @@ func (w *runtimeHandlerWriter) viewDiffers(name, value string) string {
 func (w *runtimeHandlerWriter) decodeBody(op string) {
 	c, e := w.c, w.c.entity
 	if c.scope == "" {
-		w.f("\tif _, err := decode%s(body); err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.Name)
+		w.f("\tif _, err := decode%s(body); err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.WrittenName())
 		return
 	}
-	w.f("\tgiven, err := decode%s(body)\n\tif err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.Name)
+	w.f("\tgiven, err := decode%s(body)\n\tif err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.WrittenName())
 	w.f("\tif given.%s != \"\" && given.%s != scope {\n", toPascalCase(c.scope), toPascalCase(c.scope))
-	w.f("\t\thandleError(w, r, Validation([]ValidationError{{Field: %q, Message: %q}}))\n\t\treturn\n\t}\n", c.scope,
-		"the body names another "+c.decl.ParentEntity()+" than the path; leave the field out or give the value of the path")
+	w.f("\t\thandleError(w, r, Validation([]ValidationError{{Field: %q, Message: %q}}))\n\t\treturn\n\t}\n", w.label(c.scope),
+		"the body names another "+w.entityLabel(c.decl.ParentEntity())+" than the path; leave the field out or give the value of the path")
 }
 
 // forceScope writes the server values of the scope field and the implicit fields of a written value: the scope
@@ -2788,8 +2910,9 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("// Upsert runs the generated command upsert of %s through Run: it creates the row of the natural key %s, or\n// updates the stored one, and answers 201 or 200 (ST-SUP-RC20-OC13).\n", c.decl.Name, strings.Join(c.decl.UpsertKey, ", "))
 	w.f("func (h *%sHandler) Upsert(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
 	w.start(true)
+	w.checkNames(types.OpUpsert)
 	w.decodeBody("upsert")
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n")
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, \"\")\n")
 	optimistic := c.decl.Concurrency == types.ConcurrencyOptimistic
 	if optimistic {
@@ -2841,6 +2964,11 @@ func (w *runtimeHandlerWriter) upsert() {
 	}
 	w.parents("")
 	w.f("\t\tcreated, err := repo.Create(ctx, %s, parents...)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.toData(c.lower))
+	if w.renamed() {
+		// A create settles no two values; it is refused after the create decided the parent, as the check of the kept
+		// fields is (keptCreateCheck).
+		w.f("\t\tif refused := names.Disputed(); len(refused) > 0 {\n\t\t\treturn idempotency.Response{}, &invalidRequest{problem: twoValues(refused), named: true}\n\t\t}\n")
+	}
 	// The check of the kept fields runs after the create decided the parent (keptCreateCheck).
 	w.keptCreateCheck()
 	w.f("\t\tpersisted = %s\n", w.fromData("created.Value()"))
@@ -2858,6 +2986,13 @@ func (w *runtimeHandlerWriter) upsert() {
 		w.f("\t\tif !ifMatchSent {\n\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionRequired, detail: \"an upsert of a stored %s needs an If-Match precondition with its generation\"}\n\t\t}\n", e.Name)
 		w.f("\t\tif !ifMatchValid || int64(stored.Generation) != ifMatch {\n\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionFailed, detail: \"the If-Match precondition does not name the stored generation of the %s\"}\n\t\t}\n", e.Name)
 	}
+	w.settle(c.lower, "decode"+c.pascal, func() {
+		w.f("\t\t\t%s.ID = stored.ID\n", c.lower)
+		// The before slots saw the other value: they decide the one that is written too.
+		w.clearServer()
+		w.forceScope("scope")
+		w.before(types.OpUpsert, nil)
+	})
 	w.keptUpdate()
 	w.populateUpdate()
 	w.forceScope("scope")
@@ -2903,20 +3038,22 @@ func (w *runtimeHandlerWriter) patch() {
 	w.f("// Patch runs the generated command patch of %s through Run: it changes only the fields that the request\n// gives (ST-SUP-RC20-OC15).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Patch(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.keyedStart(types.OpPatch)
+	w.checkNames(types.OpPatch)
 	w.f("\tif _, err := decode%sPatch(body); err != nil {\n", c.pascal)
-	w.f("\t\th.rt.answerWrite(w, r, command.Request{}, \"patch\", %q, %q, false, err)\n\t\treturn\n\t}\n", e.ResourceType, e.Name)
-	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, r.URL.Path, body, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", c.camel)
+	w.f("\t\th.rt.answerWrite(w, r, command.Request{}, \"patch\", %q, %q, false, err)\n\t\treturn\n\t}\n", e.ResourceType, e.WrittenName())
+	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, id)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%sPatch, func(ctx context.Context, patch %sPatchRequest, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpPatch), c.pascal, c.pascal)
 	w.ancestors(false, "idempotency.Response{}", false)
 	w.lockRow()
+	w.settle("patch", "decode"+c.pascal+"Patch", nil)
 	w.f("\t\t%s := stored\n", c.lower)
 	if w.checksKept() {
 		// A patch keeps each field that a collection write cannot change: a body that names it with another value
 		// is refused, not ignored in silence (ST-SUP-RC20-OC46).
-		w.f("\t\tif err := %sKept(body, stored, false); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel)
+		w.f("\t\tif err := %sKept(%s, stored, false); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, w.givenBody())
 	}
 	w.before(types.OpPatch, fields)
 	for _, f := range fields {
@@ -2952,7 +3089,7 @@ func (w *runtimeHandlerWriter) remove() {
 	w.f("// Delete runs the generated command delete of %s through Run, and answers 204 with no body (ST-SUP-RC20-OC32).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Delete(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(false)
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, nil)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n")
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, nil)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n", w.requestPath())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, nil, id)\n")
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpDelete))
@@ -2971,7 +3108,7 @@ func (w *runtimeHandlerWriter) read() {
 	w.f("// Read runs the query read of %s through query.Run: a row that is not there and a deny are both 404\n// (ST-SUP-RP11-LC06), and a read of a pii field has its audit row (ST-SUP-RC28-OC04).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Read(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(false)
-	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.WrittenName())
 	q := w.commandVar(types.OpRead)
 	// A read that names the caller's own write in Authz-Revocation-After waits for that write's revocation before it
 	// opens its transaction, as a list does, so a read right after a share sees it (ST-SUP-RC20-OC42, ST-SUP-Q119).
@@ -2994,7 +3131,7 @@ func (w *runtimeHandlerWriter) read() {
 	// The row is the deepest resource that the path names: it is decided first, then the chain (ST-SUP-RC20-OC24).
 	w.ancestors(true, e.Name+"{}", false)
 	w.f("\t\treturn %sFromView(loaded.Value()), nil\n\t})\n", c.camel)
-	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if !w.viewed() {
 		w.f("\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
@@ -3022,8 +3159,15 @@ func (c *runtimeCollection) servesFeed() bool {
 // out: they change with each change and tell nothing more than the entry does (ST-SUP-RP05-LC18).
 var filledFields = map[string]bool{"created_by": true, "created_time": true, "updated_by": true, "updated_time": true, "generation": true}
 
+// erasedViewers tells whether the viewers of the collection also give the erased persons, to a caller with the
+// permission Viewers after erasure.
+func (c *runtimeCollection) erasedViewers() bool {
+	return c.ops[types.OpViewers] && c.entity.ViewersAfterErasure != ""
+}
+
 // feedDeclaration writes the feed of the collection: the permissions of its operations activity and viewers, the
-// permission of the activity of a deleted row on the service-level resource of the tenant provisioning, and the
+// permissions of the activity of a deleted row and of the erased viewers on the service-level resource of the tenant
+// provisioning, and the
 // declared fields whose names an entry may show, by the column that the audit names (ST-SUP-RC20-OC70).
 func (w *runtimeHandlerWriter) feedDeclaration() {
 	c, e := w.c, w.c.entity
@@ -3034,10 +3178,17 @@ func (w *runtimeHandlerWriter) feedDeclaration() {
 	if c.ops[types.OpViewers] {
 		w.f("\tViewers: %q,\n", e.Permissions[types.OpViewers])
 	}
+	deleted, erased := c.ops[types.OpActivity] && e.ActivityAfterDelete != "", c.erasedViewers()
+	if deleted {
+		w.f("\t// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).\n\tAfterDelete: %q,\n", e.ActivityAfterDelete)
+	}
+	if erased {
+		w.f("\t// Who viewed a row among the erased persons is decided on it too, with no name of a person.\n\tViewersAfterErasure: %q,\n", e.ViewersAfterErasure)
+	}
+	if deleted || erased {
+		w.f("\tServiceType: %q, ServiceName: %q,\n", w.ctx.Tenancy.Provisioning.ResourceType, w.ctx.ServiceName)
+	}
 	if c.ops[types.OpActivity] {
-		if e.ActivityAfterDelete != "" {
-			w.f("\t// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).\n\tAfterDelete: %q, ServiceType: %q, ServiceName: %q,\n", e.ActivityAfterDelete, w.ctx.Tenancy.Provisioning.ResourceType, w.ctx.ServiceName)
-		}
 		w.f("\tFields: []query.FeedField{")
 		for _, f := range e.Fields {
 			if !f.Secret() && !filledFields[f.Name] {
@@ -3066,11 +3217,20 @@ func (w *runtimeHandlerWriter) feed(op types.Operation) {
 	}
 	w.f("func (h *%sHandler) %s(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal, name)
 	w.start(false)
-	w.f("\tlimit, cursor, detail := query.FeedParameters(r)\n\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
-	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
+	erased := op == types.OpViewers && c.erasedViewers()
+	if erased {
+		w.f("\tlimit, cursor, erased, detail := query.ViewersParameters(r)\n")
+	} else {
+		w.f("\tlimit, cursor, detail := query.FeedParameters(r)\n")
+	}
+	w.f("\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
+	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tvar after query.Cursor\n\tif cursor != \"\" {\n\t\tif after, err = h.rt.Queries.ParseCursor(%s, b.Tenant, b.Principal, cursor); err != nil {\n\t\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\t\treturn\n\t\t}\n\t}\n", q)
 	w.awaitWrite()
 	w.f("\tpage, err := query.Run(r.Context(), h.rt.Queries, %s, h.rt.boundQuery(r.Context(), b, %s), query.FeedRequest{ID: id, After: after, Limit: limit", q, q)
+	if erased {
+		w.f(", Erased: erased")
+	}
 	// The row, or the before of its deleted entry, is of the parent of the path and has the implicit values of the
 	// collection (ST-SUP-RC20-OC23, ST-SUP-RC20-OC24).
 	var within []string
@@ -3095,7 +3255,7 @@ func (w *runtimeHandlerWriter) feed(op types.Operation) {
 	}
 	w.f("\t\treturn query.%s(ctx, qh, %sFeed, request)\n\t})\n", read, c.camel)
 	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n")
-	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tresult, err := query.FeedBody(h.rt.Queries, %s, b.Tenant, b.Principal, %q, page)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n", q, kind)
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
 }
@@ -3142,8 +3302,10 @@ func (w *runtimeHandlerWriter) list() {
 	// A pii or secret field orders no list: the order would tell its value (ST-SUP-RP11-LC20). A string field out of
 	// the search orders none either, and the 400 names it (ST-SUP-RC20-OC57).
 	for _, f := range e.Fields {
-		if f.Public() && !f.Unsearched() {
-			fields = append(fields, fmt.Sprintf("%q: true", f.Name))
+		if f.Public() && !f.Unsearched() && !f.IsFile() {
+			for _, name := range apiNames(f, w.version()) {
+				fields = append(fields, fmt.Sprintf("%q: true", name))
+			}
 		}
 	}
 	implicit := map[string]bool{}
@@ -3159,7 +3321,9 @@ func (w *runtimeHandlerWriter) list() {
 	// A field selection names declared fields; a secret field is cleared in each presented value (ST-SUP-RC20-OC12).
 	var declared []string
 	for _, f := range e.Fields {
-		declared = append(declared, fmt.Sprintf("%q: true", f.Name))
+		for _, name := range apiNames(f, w.version()) {
+			declared = append(declared, fmt.Sprintf("%q: true", name))
+		}
 	}
 	w.f("\tfields, err := listFields(parameters.Get(\"fields\"), map[string]bool{%s})\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(declared, ", "))
 	// The filter of the list: the conditions of the search, then the scope field and the implicit fields, which
@@ -3173,6 +3337,11 @@ func (w *runtimeHandlerWriter) list() {
 		named = fmt.Sprintf("\t\tif name := unsearchedSearch(parameters.Get(\"search\"), %sSearchFields, %sUnsearchedFields, query.MaxFilter-%d); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"search\", name)))\n\t\t\treturn\n\t\t}\n", c.camel, c.camel, own)
 	}
 	w.f("\twhere, err := query.ParseSearch(parameters.Get(\"search\"), %sSearchFields, query.MaxFilter-%d)\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", c.camel, own, named)
+	if w.renamed() {
+		// The order and the search name a field as the API does, and the query runtime by its ID. The cursor holds the
+		// ID, so a page that began under one name goes on under the other.
+		w.f("\tfor i := range order {\n\t\torder[i].Field = %sNames.ID(order[i].Field)\n\t}\n\tfor i := range where {\n\t\twhere[i].Field = %sNames.ID(where[i].Field)\n\t}\n", c.camel, c.camel)
+	}
 	// A searched ref takes only a UUID (ST-SUP-RC20-OC59, decision ST-SUP-Q242 (a)).
 	var refs []string
 	for _, f := range e.Fields {
@@ -3183,16 +3352,16 @@ func (w *runtimeHandlerWriter) list() {
 	if len(refs) > 0 {
 		w.f("\tif !searchRefs(where, map[string]bool{%s}) {\n\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", strings.Join(refs, ", "))
 	}
-	// A renamed field is named in the API by its first name and stored in the column of its declared name
-	// (ST-GEN-UC12-R04): the order and the search name it by the API name, and the query runtime reads columns.
-	var renamed []string
+	// A retyped field and a sealed field keep their name in the API and are stored in a column of another name
+	// (ST-GEN-UC12-R04): the order and the search name them by the API name, and the query runtime reads columns.
+	var stored []string
 	for _, f := range e.Fields {
 		if f.Column != "" {
-			renamed = append(renamed, fmt.Sprintf("%q: %q", f.Name, f.Column))
+			stored = append(stored, fmt.Sprintf("%q: %q", f.Name, f.Column))
 		}
 	}
-	if len(renamed) > 0 {
-		w.f("\tcolumns := map[string]string{%s}\n\tfor i := range order {\n\t\tif column, ok := columns[order[i].Field]; ok {\n\t\t\torder[i].Field = column\n\t\t}\n\t}\n\tfor i := range where {\n\t\tif column, ok := columns[where[i].Field]; ok {\n\t\t\twhere[i].Field = column\n\t\t}\n\t}\n", strings.Join(renamed, ", "))
+	if len(stored) > 0 {
+		w.f("\tcolumns := map[string]string{%s}\n\tfor i := range order {\n\t\tif column, ok := columns[order[i].Field]; ok {\n\t\t\torder[i].Field = column\n\t\t}\n\t}\n\tfor i := range where {\n\t\tif column, ok := columns[where[i].Field]; ok {\n\t\t\twhere[i].Field = column\n\t\t}\n\t}\n", strings.Join(stored, ", "))
 	}
 	if c.scope != "" {
 		w.f("\twhere = append(where, query.Equal{Field: %q, Value: scope})\n", c.scope)
@@ -3213,7 +3382,7 @@ func (w *runtimeHandlerWriter) list() {
 	if len(c.chain) > 0 {
 		// A parent chain that the check refuses is 404 with the parent of the path, the same for an ancestor that is
 		// not there, that the caller may not read and that is of another ancestor (ST-SUP-RC20-OC24).
-		w.f("\tif errors.Is(err, query.ErrNotFound) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", c.decl.ParentEntity())
+		w.f("\tif errors.Is(err, query.ErrNotFound) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.entityLabel(c.decl.ParentEntity()))
 	}
 	w.f("\tif errors.Is(err, query.ErrBadRequest) {\n\t\thandleError(w, r, BadRequest(\"the list request is not valid\"))\n\t\treturn\n\t}\n")
 	w.f("\tif query.Transient(err) {\n\t\tanswerUndecided(w, r, unavailableDatabase(err))\n\t\treturn\n\t}\n")
@@ -3223,7 +3392,11 @@ func (w *runtimeHandlerWriter) list() {
 	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, selectFields(%sPresented(%s), fields))\n\t}\n", c.camel, w.presentedArgs("item"))
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if w.envelope {
-		w.f("\tresult := map[string]any{\"kind\": %q, \"size\": len(items), \"items\": items}\n", e.Name+"List")
+		kind := fmt.Sprintf("%q", c.addresses[0].kind+"List")
+		if w.addressed() {
+			kind = w.kindExpr() + `+"List"`
+		}
+		w.f("\tresult := map[string]any{\"kind\": %s, \"size\": len(items), \"items\": items}\n", kind)
 		w.f("\tif page.more {\n\t\tnext, err := h.rt.Queries.CursorText(%s, b.Tenant, b.Principal, page.next)\n\t\tif err != nil {\n\t\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\t\treturn\n\t\t}\n\t\tresult[\"next\"] = next\n\t}\n", q)
 		w.f("\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
 	} else {

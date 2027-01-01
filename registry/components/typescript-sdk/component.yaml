@@ -20,9 +20,13 @@
 # whose revocation is still pending gives it with retryAfter 1 (ST-SUP-RC24-OC16; decision ST-SUP-Q238 (b), (d)).
 # Version 1.9.0 lists the API code reference.in_use, the 409 of a delete of a row that other rows refer to (ST-SUP-
 # RC24-OC19).
+# Version 1.10.0 uploads and downloads files, continues a broken upload, sends the header Stego-Tenant, and waits as
+# an answer 429 tells. It needs runtime v0.269.0.
 kind: component
 name: typescript-sdk
-version: 1.9.0
+# Version 1.11.0 uploads files of up to 5 GiB in parts, and starts a new sign-in when the service asks for a recent
+# one. It needs runtime v0.269.0.
+version: 1.11.0
 stage: ga
 output_namespace: tssdk
 config:

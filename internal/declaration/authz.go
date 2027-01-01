@@ -367,7 +367,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, validateSystemPrincipal(service, schema)...)
 	faults = append(faults, checkProvisioningSchema(service, schema)...)
 	faults = append(faults, checkTenantServiceRelation(service, schema)...)
-	faults = append(faults, checkActivityAfterDelete(service, schema)...)
+	faults = append(faults, checkServiceFeeds(service, schema)...)
 	faults = append(faults, checkOutboxDestination(schema)...)
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
@@ -541,19 +541,12 @@ func readAuthzSchema(schemaPath string, project fs.FS) (*AuthzSchema, *Validatio
 	return schema, nil
 }
 
-// validateAuthorizationTenancy checks that a declaration that binds authorization declares pooled tenancy
-// (ST-DECL-INV84): every resource ID at the provider is tenant-qualified (ST-SUP-RP06-LC22), and only a stated
-// pooled tenancy selects the tenancy component that gives each table its tenant column (ST-GEN-INV37), so an
-// omitted tenancy, which relies on the default, is refused as well as kind single.
+// validateAuthorizationTenancy checks that a declaration that binds authorization has pooled tenancy, stated or the
+// default (ST-DECL-INV84): every resource ID at the provider is tenant-qualified (ST-SUP-RP06-LC22).
 func validateAuthorizationTenancy(service *types.ServiceDeclaration) []ValidationError {
-	tenancy := service.Tenancy
-	switch {
-	case tenancy == nil:
-		return []ValidationError{{Category: "authorization", Rule: "authorization-tenancy", Path: "tenancy",
-			Message: "the declaration binds authorization but does not declare tenancy; every resource ID at the provider is tenant-qualified, so declare tenancy with kind pooled, its key and its claim"}}
-	case tenancy.Kind != "" && tenancy.Kind != "pooled":
+	if tenancy := service.Tenancy; tenancy != nil && tenancy.Kind != "" && tenancy.Kind != tenancyPooled {
 		return []ValidationError{{Category: "authorization", Rule: "authorization-tenancy", Path: "tenancy.kind", Found: tenancy.Kind,
-			Allowed: []string{"pooled"}, Message: fmt.Sprintf("the declaration binds authorization with tenancy kind %q; every resource ID at the provider is tenant-qualified, so declare tenancy with kind pooled", tenancy.Kind)}}
+			Allowed: []string{tenancyPooled}, Message: fmt.Sprintf("the declaration binds authorization with tenancy kind %q; every resource ID at the provider is tenant-qualified, so declare tenancy with kind pooled", tenancy.Kind)}}
 	}
 	return nil
 }
@@ -721,6 +714,12 @@ func validateSchemaNames(service *types.ServiceDeclaration, schema *AuthzSchema)
 	if schema.Defines(types.FloorMarkerType) {
 		faults = append(faults, ValidationError{Category: "authorization", Rule: "schema-names", Path: "authorization.schema_path", Found: types.FloorMarkerType,
 			Message: fmt.Sprintf("the schema %s defines %s, the floor marker that STEGO adds to the schema it writes to the provider; remove the definition %s from the schema", schema.Path, types.FloorMarkerType, types.FloorMarkerType)})
+	}
+	for _, definition := range schema.typeNames() {
+		if strings.HasPrefix(definition, types.ServiceMarkPrefix) {
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "schema-names", Path: "authorization.schema_path", Found: definition,
+				Message: fmt.Sprintf("the schema %s defines %s, but STEGO keeps the prefix %s for the definition that names the service, which it adds to the schema it writes to the provider (ST-SUP-RP14-LC21); remove the definition %s from the schema, or give it another prefix", schema.Path, definition, types.ServiceMarkPrefix, definition)})
+		}
 	}
 	if subject := service.Authorization.SubjectFromIdentity; subject != "" && !schema.Defines(subject) {
 		lacks("authorization.subject_from_identity", "subject type", subject, "the authorization setting", schema.typeNames())

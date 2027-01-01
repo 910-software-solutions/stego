@@ -67,8 +67,84 @@ paths:
         - {name: Prefer, in: header, schema: {type: string}}
       responses:
         '204': {description: Archived}
+  /api/records/{id}/scan:
+    get:
+      operationId: downloadScan
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The bytes
+          content:
+            application/pdf: {schema: {type: string, format: binary, maxLength: 3145728}}
+            image/png: {schema: {type: string, format: binary, maxLength: 3145728}}
+        '304': {description: The same file}
+    put:
+      operationId: uploadScan
+      x-stego-upload: true
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: Repr-Digest, in: header, schema: {type: string}}
+        - {name: Prefer, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/pdf: {schema: {type: string, format: binary, maxLength: 3145728}}
+          image/png: {schema: {type: string, format: binary, maxLength: 3145728}}
+      responses:
+        '200': {description: The same file, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /api/records/{id}/anything:
+    put:
+      operationId: uploadAnything
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          '*/*': {schema: {type: string, format: binary, maxLength: 100}}
+      responses:
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /api/records:addScans:
+    post:
+      operationId: addScans
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AddScans'}}
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /api/records:importScans:
+    post:
+      operationId: importScans
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
 components:
   schemas:
+    File:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties: {state: {type: string}}
+    AddScans:
+      type: object
+      additionalProperties: false
+      properties: {names: {type: array, items: {type: string, maxLength: 100}}}
     Record:
       type: object
       additionalProperties: false
@@ -244,6 +320,32 @@ func TestHeaderParameters(t *testing.T) {
 	})
 }
 
+func TestTenantHeader(t *testing.T) {
+	t.Run("ST-SUP-RC24-OC15-T03 A required Stego-Tenant is a required input of the operation, and an operation without it takes none", func(t *testing.T) {
+		ctx := fixture()
+		ctx.Inputs["api.yaml"] = []byte(strings.Replace(sample, "- {name: Prefer, in: header, schema: {type: string}}", "- {name: Stego-Tenant, in: header, required: true, schema: {type: string}}", 1))
+		c, err := compile(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for name, o := range c.Operations {
+			for _, p := range o.Parameters {
+				if p.Header != "Stego-Tenant" {
+					continue
+				}
+				found++
+				if name != "archiveRecord" || p.Name != "stegoTenant" || !p.Required {
+					t.Errorf("the operation %s takes %+v, want archiveRecord with the required input stegoTenant", name, p)
+				}
+			}
+		}
+		if found != 1 {
+			t.Errorf("%d operations take the tenant, want 1", found)
+		}
+	})
+}
+
 func TestServiceDocument(t *testing.T) {
 	t.Run("ST-SUP-RC24-OC14-T01 With no document the browser client is made from the service's own OpenAPI document, and with neither it is refused", func(t *testing.T) {
 		g := new(Generator)
@@ -324,6 +426,24 @@ func TestFixedCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRateLimitCodes(t *testing.T) {
+	t.Run("ST-SUP-RC24-OC17-T02 The browser client lists the two codes of the rate limits, with or without declared codes, once and in order", func(t *testing.T) {
+		for _, declared := range []any{nil, []any{"record_name_exists"}, []any{"rate.tenant_limited", "a_code"}} {
+			config := map[string]any{}
+			if declared != nil {
+				config["error_codes"] = declared
+			}
+			codes, err := errorCodes(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.IsSorted(codes) || !slices.Contains(codes, "rate.caller_limited") || !slices.Contains(codes, "rate.tenant_limited") || len(codes) != len(slices.Compact(slices.Clone(codes))) {
+				t.Errorf("with error_codes %v the client lists %v, want the two codes once, in order", declared, codes)
+			}
+		}
+	})
 }
 
 func TestPattern(t *testing.T) {

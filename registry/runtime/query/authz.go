@@ -282,6 +282,10 @@ func LowerColumn(column string) string {
 // resource search (ST-SUP-RP11-LC20).
 const MaxSearchKeys = 10000
 
+// MaxForeignResults is the most results of other tenants that a list of an entity of small expected cardinality reads
+// from the resource search before it pages the table (ST-SUP-RP11-LC20).
+const MaxForeignResults = authz.MaxSearchDropped
+
 // ErrTooManyKeys is the error of a list of an entity of small expected cardinality whose resource search
 // gives more than MaxSearchKeys keys: the entity is not small, and the list fails closed (ST-SUP-RP11-LC20).
 var ErrTooManyKeys = errors.New("query: the resource search gives more keys than an entity of small expected cardinality may have")
@@ -321,20 +325,29 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // searchKeys gives every key that the resource search gives for the list permission, page by page, each key once: a
 // provider can give a resource one time for each way in which the principal reaches it. It refuses more
 // than MaxSearchKeys with ErrTooManyKeys, which it logs with the entity and the bound so that an operator sees a
-// wrong cardinality declaration. It never falls back to paging the table.
+// wrong cardinality declaration.
+//
+// The provider cannot search one tenant only, so it also gives what the principal reaches in other tenants. When the
+// search read MaxForeignResults of those and has not ended, searchKeys gives no keys (nil), and the list pages the
+// table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
-	keys, seen := []string{}, map[string]bool{}
+	keys, seen, foreign := []string{}, map[string]bool{}, 0
 	var token authz.PageToken
 	for {
 		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit})
 		if errors.Is(err, authz.ErrNoSearch) {
 			return nil, err
 		}
+		if errors.Is(err, authz.ErrSearchExhausted) {
+			c.abandoned(ctx, e)
+			return nil, nil
+		}
 		if err != nil {
 			return nil, undecided(ctx, e.spec.Name, err)
 		}
+		foreign += found.Dropped
 		for _, key := range found.Keys {
 			if !seen[key] {
 				seen[key] = true
@@ -351,7 +364,18 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 		if found.Next.IsZero() {
 			return keys, nil
 		}
+		if foreign >= MaxForeignResults {
+			c.abandoned(ctx, e)
+			return nil, nil
+		}
 		token = found.Next
+	}
+}
+
+// abandoned counts a list whose search gave MaxForeignResults results of other tenants, so it pages the table.
+func (c *core) abandoned(ctx context.Context, e *entity) {
+	if c.searchAbandoned != nil {
+		c.searchAbandoned.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
 	}
 }
 
@@ -399,7 +423,8 @@ const (
 // entity it holds only the rows that the principal may see on the query's declared permission for a list query,
 // and on the permission that the entity declares for list otherwise. For an entity with a small expected cardinality
 // List takes the keys of all visible rows from the provider's resource search and reads only the rows of those keys;
-// for any other entity it pages the table. In both ways it reads in the order of the declared fields and then of the
+// for any other entity, and when the search mostly gives rows of other tenants (MaxForeignResults), it pages the table.
+// In both ways it reads in the order of the declared fields and then of the
 // key, and decides each chunk of rows with one batch evaluation, except for searched keys with no declared order, whose
 // decision is the search. Each search and each batch runs at least as fresh as
 // the revocation floor read at that page through the bound transaction (ST-SUP-RP06-LC04, ST-SUP-RP06-LC09). Each
@@ -442,7 +467,8 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// An entity of small expected cardinality reads only the rows of the keys that the provider's resource search
 	// gives, in the order of the list, also with a filter: so the work of a call does not grow with hidden rows, and
 	// each row comes once although the search can give it more than once (ST-SUP-RP11-LC20, ST-SUP-Q111 c). A provider
-	// with no search pages the table.
+	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
+	// one order with one form of cursor, so a list may change between them at any page.
 	var keys []string
 	if e.spec.ResourceType != "" && e.spec.Search && c.authz != nil {
 		found, err := r.searchKeys(ctx)
@@ -820,10 +846,8 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 			if err != nil {
 				// Each row of personal data that the page read and could not decide has its failed read row
 				// (ST-SUP-RP11-LC16).
-				for _, id := range ids {
-					if err := c.auditedFailure(ctx, e, id, audit.ErrorCodeUndecided); err != nil {
-						return ListResult[T]{}, err
-					}
+				if err := c.auditedFailure(ctx, e, audit.ErrorCodeUndecided, ids...); err != nil {
+					return ListResult[T]{}, err
 				}
 				return ListResult[T]{}, undecided(ctx, e.spec.Name, err)
 			}
@@ -836,6 +860,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 				allowed[byID[row.Resource.ID]] = true
 			}
 		}
+		var read []readRow
 		for i, row := range page {
 			if list != nil && !allowed[ids[i]] {
 				continue
@@ -844,14 +869,18 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 			if err != nil {
 				return ListResult[T]{}, err
 			}
-			if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
-				return ListResult[T]{}, err
-			}
+			read = append(read, readRow{loaded.ID(), row})
 			result.Items = append(result.Items, loaded)
 			if len(result.Items) == limit {
 				result.Next, result.More = Cursor{after: ids[i], started: true, order: ordered, values: positions[i], filter: digest}, true
-				return result, nil
+				break
 			}
+		}
+		if err := c.audited(ctx, e, read...); err != nil {
+			return ListResult[T]{}, err
+		}
+		if len(result.Items) == limit {
+			return result, nil
 		}
 		if len(page) < size {
 			if err := pad(); err != nil {

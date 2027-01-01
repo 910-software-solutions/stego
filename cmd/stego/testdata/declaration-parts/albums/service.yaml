@@ -1,0 +1,116 @@
+kind: service
+name: albums
+id: photo-albums
+archetype: rest-crud
+language: go
+base_path: /api/albums/v3
+error_type_base: https://errors.example.test/albums/
+tenancy:
+  kind: pooled
+  key: tenant_id
+  provisioning:
+    resource_type: service
+    provision: provision
+    retire: retire
+    admin: admin
+    self_service: {permission: open_tenant, per_hour: 40, per_person: 2}
+    operator: operator
+    opener: opener
+  members:
+    permission: manage_members
+    view: see_members
+    admin_given_by: manage_admins
+    roles:
+      manager: {given_by: manage_admins, label: Manager}
+      editor: {label: Can write}
+    recent_sign_in: {within: 20m, proof: issued_at, reason: the provider gives no time of the sign-in}
+    invitation_life: 48h
+    open_invitations: 60
+    max_members: 400
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change, viewers_kept: 60 days}
+files: {tenant_bytes: 20GiB, object_storage: true}
+rate_limits:
+  mode: enforce
+  caller: {rate: 50/s, burst: 90}
+  tenant: {rate: 500/s, burst: 900}
+entities:
+  - name: Album
+    resource_type: album
+    permissions: {create: public, read: view, list: view, upload: edit, activity: edit, viewers: edit}
+    public_reasons: {create: a new album has no resource to decide on before it exists}
+    activity_after_delete: see_history
+    viewers_after_erasure: see_viewers
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    fields:
+      - {name: title, id: name, type: string, max_length: 200, old_names: [{name: heading, last_version: 3}]}
+      - {name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false}
+  - name: Clip
+    id: Sound
+    old_names: [{name: Track, last_version: 3}]
+    resource_type: clip
+    permissions: {create: public, read: view, list: view, upload: edit, viewers: edit}
+    public_reasons: {create: a new clip is decided on edit of its album through the reference album_id}
+    references:
+      album_id: {relation: album, permission: edit, at_most: 500}
+    fields:
+      - {name: album_id, type: ref, to: Album}
+      - {name: name, type: string, max_length: 200, format: file_name}
+      - name: recording
+        type: file
+        max_bytes: 3GiB
+        media_types: [video/mp4]
+        name_from: name
+        scan: {provider: clamav, keep_refused: 72h, too_large: accept_video_not_scanned}
+      - {name: sound, type: file, max_bytes: 20MiB, media_types: [audio/flac], name_from: name, sensitivity: public}
+collections:
+  albums:
+    entity: Album
+    operations: [create, read, list, activity, viewers]
+    rate_limits:
+      list: {caller: {rate: 5/s, burst: 9}, tenant: {rate: 60/s, burst: 80}}
+      read: {unlimited: true, reason: the gallery reads each album}
+  clips: {entity: Clip, scope: {album_id: Album}, operations: [create, read, list, viewers]}
+commands:
+  - name: add-clips
+    resource_type: album
+    permission: edit
+    resource_member: albumId
+    route: POST /albums/{albumId}/clips:add
+    writes: [Clip, Album]
+    fill: add-clips
+    files: {members: [clips.sound], max_count: 300, max_bytes: 15MiB}
+    rate_limit: {caller: {rate: 100/h, burst: 20}, tenant: {rate: 700/h, burst: 200}}
+  - name: rename-album
+    resource_type: album
+    permission: edit
+    resource_member: albumId
+    route: POST /albums/{albumId}/rename
+    writes: [Album]
+    fill: rename-album
+    rate_limit: {unlimited: true, reason: a person renames few albums}
+queries:
+  - name: long-albums
+    reads: [Album, Clip]
+    resource_type: album
+    permission: view
+    resource_member: albumId
+    fill: long-albums
+    route: GET /albums/{albumId}/long
+    rate_limit: {caller: {rate: 30/m, burst: 10}, tenant: {rate: 300/m, burst: 100}}
+  - name: album-size
+    reads: [Album, Clip]
+    resource_type: album
+    permission: view
+    resource_member: albumId
+    fill: album-size
+    route: GET /albums/{albumId}/size
+    rate_limit: {unlimited: true, reason: the wall display reads it each second}
+api_breaks:
+  - {field: Album.cover, reason: the cover showed a private address}
+  - {operation: "DELETE /api/albums/v3/albums/{id}", reason: a delete took the clips of other people}
+  - {parameter: Stego-Tenant, reason: each request names its tenant from this release on}
+overrides:
+  command: {proto_files: [{path: proto/albums.proto, import_path: albums.proto}]}
+  postgres-adapter: {schema_generation: tables-v1}

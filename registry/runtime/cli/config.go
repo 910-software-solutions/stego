@@ -28,6 +28,8 @@ type configuration struct {
 	OAuth        *oauthSession `json:"oauth,omitempty"`
 	Revocation   string        `json:"revocation,omitempty"`
 	RevocationAt time.Time     `json:"revocation_at,omitzero"`
+	// Tenant is the tenant of each request that names no other with --tenant, from login --tenant (ST-SUP-RC04-OC41).
+	Tenant string `json:"tenant,omitempty"`
 }
 
 // revocationLocation is the form of the Authz-Revocation-Location that the CLI keeps: the path of the revocation
@@ -190,6 +192,13 @@ func login(ctx context.Context, app Application, args []string, output io.Writer
 	for key := range values {
 		switch key {
 		case "url", "token-file", "ca-file", "issuer-url", "issuer-ca-file", "client-id", "no-browser":
+		case tenantFlag:
+			if !takesTenant(app) {
+				return errArguments
+			}
+			if !validTenant(values[tenantFlag]) {
+				return errTenant
+			}
 		default:
 			return errArguments
 		}
@@ -197,7 +206,7 @@ func login(ctx context.Context, app Application, args []string, output io.Writer
 	if values["url"] == "" {
 		return errors.New("login requires --url")
 	}
-	cfg := configuration{URL: values["url"]}
+	cfg := configuration{URL: values["url"], Tenant: values[tenantFlag]}
 	if values["ca-file"] != "" {
 		cfg.CAFile, err = filepath.Abs(values["ca-file"])
 		if err != nil {
@@ -308,7 +317,7 @@ func loadConfiguration(root *os.Root, name string) (configuration, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&cfg) != nil || cfg.URL == "" || (cfg.OAuth == nil && !filepath.IsAbs(cfg.TokenFile)) || (cfg.OAuth != nil && (cfg.TokenFile != "" || !validSession(cfg.OAuth))) || (cfg.CAFile != "" && !filepath.IsAbs(cfg.CAFile)) || (cfg.Revocation != "" && (!revocationLocation.MatchString(cfg.Revocation) || cfg.RevocationAt.IsZero())) || (cfg.Revocation == "" && !cfg.RevocationAt.IsZero()) {
+	if decoder.Decode(&cfg) != nil || cfg.URL == "" || (cfg.OAuth == nil && !filepath.IsAbs(cfg.TokenFile)) || (cfg.OAuth != nil && (cfg.TokenFile != "" || !validSession(cfg.OAuth))) || (cfg.CAFile != "" && !filepath.IsAbs(cfg.CAFile)) || (cfg.Tenant != "" && !validTenant(cfg.Tenant)) || (cfg.Revocation != "" && (!revocationLocation.MatchString(cfg.Revocation) || cfg.RevocationAt.IsZero())) || (cfg.Revocation == "" && !cfg.RevocationAt.IsZero()) {
 		return configuration{}, errors.New("invalid configuration file")
 	}
 	return cfg, nil
@@ -367,7 +376,14 @@ func readToken(name string) (string, error) {
 
 // readBody reads a request body file and tells whether it is private
 // (ownedPrivate).
-func readBody(name string) ([]byte, bool, error) {
+func readBody(ctx context.Context, name string) ([]byte, bool, error) {
+	if name == "-" {
+		data, private, err := readStandardInput(ctx, maxBodyFile+1)
+		if err != nil || len(data) > maxBodyFile {
+			return nil, false, errors.New("cannot read the request body from standard input")
+		}
+		return data, private, nil
+	}
 	// O_NOFOLLOW refuses a leaf symbolic link. readRegular refuses a FIFO and
 	// a device.
 	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
@@ -379,9 +395,12 @@ func readBody(name string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, errors.New("invalid CLI input file")
 	}
-	data, err := readRegular(file, 65536, false)
+	data, err := readRegular(file, maxBodyFile, false)
 	return data, ownedPrivate(info), err
 }
+
+// maxBodyFile is the most bytes of a --body FILE.
+const maxBodyFile = 65536
 
 // ownedPrivate tells whether a file is private: the effective user owns it, as ssh checks for its keys, and it permits
 // no group or other access. Another user who owns the file could change it, or its mode, between two runs. The token

@@ -85,6 +85,26 @@ func TestFeedGeneration(t *testing.T) {
 				ids[operation.OperationID] = true
 			}
 		}
+		// The viewers of an entity with viewers_after_erasure take one parameter more, and an entry can hold its time.
+		erased := crudContext()
+		afterDelete(&erased)
+		if err := json.Unmarshal(crudFiles(t, erased)["api/openapi.json"], &document); err != nil {
+			t.Fatal(err)
+		}
+		for path, want := range map[string]bool{base + "/viewers": true, base + "/activity": false} {
+			operation := document.Paths[path]["get"]
+			taken := slices.ContainsFunc(operation.Parameters, func(p struct {
+				Name   string        `json:"name"`
+				In     string        `json:"in"`
+				Schema openAPISchema `json:"schema"`
+			}) bool {
+				return p.Name == "erased" && p.In == "query" && p.Schema.Type == "boolean"
+			})
+			_, member := operation.Responses["200"].Content["application/json"].Schema.Properties["items"].Items.Properties["erased"]
+			if taken != want || member != want {
+				t.Errorf("%s takes erased: %t, and an entry can hold it: %t, want both %t", path, taken, member, want)
+			}
+		}
 	})
 
 	t.Run("ST-SUP-RC20-OC70-T13 Generation refuses a feed with no permission or a public one, and the activity of a deleted row with no service-level resource", func(t *testing.T) {
@@ -95,11 +115,12 @@ func TestFeedGeneration(t *testing.T) {
 			change func(*gen.Context)
 			want   string
 		}{
-			"an activity with no permission": {func(c *gen.Context) { delete(mark(c).Permissions, types.OpActivity) }, "never public"},
-			"a public activity":              {func(c *gen.Context) { mark(c).Permissions[types.OpActivity] = types.PermissionPublic }, "never public"},
-			"viewers with no permission":     {func(c *gen.Context) { delete(mark(c).Permissions, types.OpViewers) }, "never public"},
-			"public viewers":                 {func(c *gen.Context) { mark(c).Permissions[types.OpViewers] = types.PermissionPublic }, "never public"},
+			"an activity with no permission":                           {func(c *gen.Context) { delete(mark(c).Permissions, types.OpActivity) }, "never public"},
+			"a public activity":                                        {func(c *gen.Context) { mark(c).Permissions[types.OpActivity] = types.PermissionPublic }, "never public"},
+			"viewers with no permission":                               {func(c *gen.Context) { delete(mark(c).Permissions, types.OpViewers) }, "never public"},
+			"public viewers":                                           {func(c *gen.Context) { mark(c).Permissions[types.OpViewers] = types.PermissionPublic }, "never public"},
 			"an activity of a deleted row with no tenant provisioning": {func(c *gen.Context) { mark(c).ActivityAfterDelete = "see_deleted" }, "ST-SUP-RC29-OC01"},
+			"erased viewers with no tenant provisioning":               {func(c *gen.Context) { mark(c).ViewersAfterErasure = "see_erased" }, "ST-SUP-RC29-OC01"},
 		} {
 			c := crudContext()
 			refused.change(&c)

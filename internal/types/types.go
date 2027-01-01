@@ -28,6 +28,9 @@ const (
 	// FieldTypeMoney is an amount in integer minor units with the ISO 4217 currency that the field names
 	// (ST-VO61, ST-DECL-INV26).
 	FieldTypeMoney FieldType = "money"
+	// FieldTypeFile is a binary content that has its own upload and download route and is never in a JSON body
+	// (ST-DECL-EN03, ST-DECL-INV116).
+	FieldTypeFile FieldType = "file"
 )
 
 // ValidFieldTypes is the set of all valid FieldType values.
@@ -44,6 +47,7 @@ var ValidFieldTypes = map[FieldType]bool{
 	FieldTypeRef:       true,
 	FieldTypeJsonb:     true,
 	FieldTypeMoney:     true,
+	FieldTypeFile:      true,
 }
 
 // Operation enumerates the CRUD+ operations.
@@ -61,6 +65,9 @@ const (
 	// (ST-DECL-EN04, ST-SUP-RC20-OC70).
 	OpActivity Operation = "activity"
 	OpViewers  Operation = "viewers"
+	// OpUpload is the operation of the upload routes of the file fields of an entity. It has a permission as each other
+	// operation, and no collection lists it: a file field has its upload route by itself (ST-DECL-EN02).
+	OpUpload Operation = "upload"
 )
 
 // ValidOperations is the set of all valid Operation values.
@@ -77,13 +84,22 @@ var ValidOperations = map[Operation]bool{
 	OpViewers:  true,
 }
 
+// OldName is an earlier name of a field in the API, and the last major version of the API that serves it.
+type OldName struct {
+	Name        string `yaml:"name"`
+	LastVersion int    `yaml:"last_version"`
+}
+
 // Field represents a single field within an entity definition.
 type Field struct {
 	Name string `yaml:"name"`
 	// ID is the permanent ID of the field as the author wrote it, or empty when it is the name. Reading puts the ID in
 	// Name, and in Label the written name when it is another (ST-DECL-EN03, ST-DECL-INV125).
-	ID              string    `yaml:"id,omitempty" json:"-"`
-	Label           string    `yaml:"-" json:"-"`
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
+	// OldNames are the earlier names of the field that the API still serves, each up to and with its last major version
+	// (ST-SUP-RC20-OC73). They change nothing that is stored.
+	OldNames        []OldName `yaml:"old_names,omitempty" json:"-"`
 	Type            FieldType `yaml:"type"`
 	MinLength       *int      `yaml:"min_length,omitempty"`
 	MaxLength       *int      `yaml:"max_length,omitempty"`
@@ -130,9 +146,29 @@ type Field struct {
 	// Generation also sets true on the field before a relax with the item searchable, whose step drops the search
 	// index (types.SchemaChange.RelaxedFrom).
 	Searchable *bool `yaml:"searchable,omitempty" json:"Searchable,omitempty"`
-	// Column is the stored column of the field when it is not Name: generation names a renamed field in the API by
-	// its name before its first rename, and stores it in the column of its declared name (ST-GEN-UC12-R04). The
-	// declaration never sets it.
+	// MaxBytes is, for a file field only, the most bytes of the file, 10 MiB when omitted, MediaTypes the media types that
+	// an upload may have, or any alone, and NameFrom the string field of the entity that gives the file name of a
+	// download (ST-DECL-EN03, ST-DECL-INV116).
+	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
+	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
+	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// Scan is, for a file field only, the provider that checks each file before anyone reads it, or nil for none
+	// (ST-DECL-EN03, ST-SUP-RP31-LC06).
+	Scan *FileScan `yaml:"scan,omitempty" json:"Scan,omitempty"`
+	// Outside tells that the service keeps its files in object storage (files.object_storage), so an upload of the file
+	// can continue and a download can take a range (ST-SUP-RC20-OC67). The declaration states it for the service.
+	Outside bool `yaml:"-" json:"-"`
+	// CountsAsView is false for a file field that holds a preview, for a file field only: a download of it is no view of
+	// the row, and is recorded only when the file is personal data. Nil means true (ST-DECL-INV116).
+	CountsAsView *bool `yaml:"counts_as_view,omitempty" json:"CountsAsView,omitempty"`
+	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
+	// (ST-DECL-EN03).
+	Format string `yaml:"format,omitempty" json:"Format,omitempty"`
+	// SensitivityOmitted tells that the declaration states no sensitivity of a file field, which then is pii.
+	SensitivityOmitted bool `yaml:"-" json:"-"`
+	// Column is the stored column of the field when it is not Name: the column of the type after the last retype of the
+	// field (gen.RetypeColumn), or the sealed column after its seal (gen.SealColumn). The API keeps Name
+	// (ST-GEN-UC12-R04). The declaration never sets it.
 	Column string `yaml:"-" json:"Column,omitempty"`
 	// SealedFrom is the clear column of a readable secret whose seal step is open: from its expand step to its
 	// contract step the field is in two columns, the clear one, which a release before writes, and Column, its
@@ -290,8 +326,11 @@ type Entity struct {
 	Name string `yaml:"name"`
 	// ID is the permanent ID of the entity as the author wrote it, or empty when it is the name. Reading puts the ID
 	// in Name, and in Label the written name when it is another (ST-DECL-EN02, ST-DECL-INV125).
-	ID               string              `yaml:"id,omitempty" json:"-"`
-	Label            string              `yaml:"-" json:"-"`
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
+	// OldNames are the earlier names of the entity that the API still serves: the address of its collections and the
+	// kind of its rows (ST-SUP-RC20-OC77).
+	OldNames         []OldName           `yaml:"old_names,omitempty" json:"-"`
 	Fields           []Field             `yaml:"fields"`
 	Versioned        bool                `yaml:"versioned,omitempty"`
 	GenerationFields []string            `yaml:"generation_fields,omitempty"`
@@ -322,6 +361,9 @@ type Entity struct {
 	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
 	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
 	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`
+	// ViewersAfterErasure is the permission of the same resource type that a caller needs to read who viewed a row
+	// among the persons who were erased since, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
+	ViewersAfterErasure string `yaml:"viewers_after_erasure,omitempty" json:"ViewersAfterErasure,omitempty"`
 }
 
 // Convention captures the archetype's conventions.
@@ -425,8 +467,10 @@ var ValidConcurrencyModes = map[ConcurrencyMode]bool{
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
-	Name        string            `yaml:"-"`
-	Entity      string            `yaml:"entity"`
+	Name   string `yaml:"-"`
+	Entity string `yaml:"entity"`
+	// EntityLabel is the written name of the entity, only when it is not its ID (Entity.Label).
+	EntityLabel string            `yaml:"-" json:"-"`
 	Operations  []Operation       `yaml:"operations"`
 	Scope       map[string]string `yaml:"scope,omitempty"`
 	Implicit    map[string]string `yaml:"implicit,omitempty"`
@@ -434,6 +478,9 @@ type Collection struct {
 	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
 	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
 	Patchable   []string          `yaml:"patchable,omitempty"`
+	// RateLimits are the limits of the operations of the collection by operation name, and default for each operation
+	// that it does not name (ST-DECL-EN04).
+	RateLimits map[string]*RouteLimit `yaml:"rate_limits,omitempty"`
 }
 
 // ScopeField returns the scope field name (key) from the Scope map. For
@@ -603,6 +650,8 @@ type ServiceDeclaration struct {
 	Tenancy            *Tenancy          `yaml:"tenancy,omitempty"`
 	Audit              *Audit            `yaml:"audit,omitempty"`
 	Controllers        []Controller      `yaml:"controllers,omitempty"`
+	// Files are the settings of the files of the service, for one with a file field (ST-DECL-EN01).
+	Files *ServiceFiles `yaml:"files,omitempty"`
 	// Commands are the business commands that the service's own code carries out (ST-DECL-EN18).
 	Commands []Command `yaml:"commands,omitempty"`
 	// Queries are the reads that the service's own code carries out (ST-DECL-EN19).
@@ -623,8 +672,13 @@ type ServiceDeclaration struct {
 	SchemaChanges []SchemaChange `yaml:"schema_changes,omitempty"`
 	SchemaHistory []SchemaStep   `yaml:"schema_history,omitempty"`
 	Authorization *Authorization `yaml:"authorization,omitempty"`
+	// RateLimits are the rate limits of the service (ST-DECL-EN30). Nil reports a request over the default numbers.
+	RateLimits *RateLimits `yaml:"rate_limits,omitempty"`
 	// ExperimentalAcceptances are the components that are not ga that the service accepts (ST-DECL-EN07).
 	ExperimentalAcceptances []ExperimentalAcceptance `yaml:"experimental_acceptances,omitempty"`
+	// APIBreaks are the changes of the API that this release makes at once although they break a client
+	// (ST-GEN-INV46).
+	APIBreaks []APIBreak `yaml:"api_breaks,omitempty"`
 	// Delivery is the delivery stanza: the CI provider and the Argo CD delivery of the service (ST-DECL-EN01 field
 	// Delivery stanza, ST-DLV-Q12 (A)). It has no field for a cluster, a namespace, an overlay, a pipeline
 	// reference or a signer, so the strict decoder refuses each of them with its path.
@@ -636,6 +690,28 @@ type ServiceDeclaration struct {
 // Serves tells whether a collection of the declaration serves the operation.
 func (s *ServiceDeclaration) Serves(operation Operation) bool {
 	return slices.ContainsFunc(s.Collections, func(c Collection) bool { return slices.Contains(c.Operations, operation) })
+}
+
+// APIBreak is one field, one operation or one parameter that a release takes out of the API, or changes, at once and in
+// each version that the service serves, such as a field that shows a private value: the field as <Entity>.<field>, the
+// operation as the check against the base names it, such as DELETE /api/orders/v1/orders/{id}, or the parameter of the
+// requests by its name, such as Stego-Tenant, on each operation that has it; and the reason.
+type APIBreak struct {
+	Field     string `yaml:"field,omitempty"`
+	Operation string `yaml:"operation,omitempty"`
+	Parameter string `yaml:"parameter,omitempty"`
+	Reason    string `yaml:"reason"`
+}
+
+// Subject is what the entry names.
+func (b APIBreak) Subject() string {
+	switch {
+	case b.Field != "":
+		return b.Field
+	case b.Parameter != "":
+		return "the parameter " + b.Parameter
+	}
+	return b.Operation
 }
 
 // Delivery is the delivery stanza of a declaration. Without CI, apply writes no CI file; without ArgoCD, it writes
@@ -713,6 +789,7 @@ func (sd *ServiceDeclaration) UnmarshalYAML(value *yaml.Node) error {
 
 	*sd = ServiceDeclaration(raw)
 	sd.identify()
+	sd.settleFiles()
 	sd.splitDropped()
 	return nil
 }
@@ -905,6 +982,18 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 		)
 	}
 
+	// Files.
+	if sd.Files != nil {
+		fNode := &yaml.Node{}
+		if err := fNode.Encode(sd.Files); err != nil {
+			return nil, err
+		}
+		m.Content = append(m.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "files"},
+			fNode,
+		)
+	}
+
 	// Mixins.
 	if len(sd.Mixins) > 0 {
 		mNode := &yaml.Node{}
@@ -948,6 +1037,13 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 			return nil, err
 		}
 		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "authorization"}, aNode)
+	}
+	if sd.RateLimits != nil {
+		rNode := &yaml.Node{}
+		if err := rNode.Encode(sd.RateLimits); err != nil {
+			return nil, err
+		}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "rate_limits"}, rNode)
 	}
 
 	return &m, nil

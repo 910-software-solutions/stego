@@ -18,8 +18,8 @@ import (
 
 // ContractRuntimeImports gives the packages of the runtime library that the command slot contract out/commands
 // imports for the declared entities and commands: the audit package when an entity that a command writes has a pii
-// or secret field, or one that a command only reads has a pii field (model.usesAudit), the authz package when a command writes relations (model.hasRelations), and the
-// command runtime. A fill of the command slot may import them (ST-EXT-INV05, ST-EXT-UC01-R03), so the fill check
+// or secret field, or one that a command only reads has a pii field (model.usesAudit), the authz package when a command writes relations (model.hasRelations), the file
+// runtime when one of these entities has a file field (model.usesFiles), and the command runtime. A fill of the command slot may import them (ST-EXT-INV05, ST-EXT-UC01-R03), so the fill check
 // admits them also before out/commands is generated, and admits no package that the contract does not import.
 func ContractRuntimeImports(entities []types.Entity, commands []types.Command) []string {
 	var writes, reads []string
@@ -38,10 +38,21 @@ func ContractRuntimeImports(entities []types.Entity, commands []types.Command) [
 		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/authz")
 	}
 	out = append(out, "github.com/910-software-solutions/stego/registry/runtime/command")
+	if HoldsFiles(entities, append(slices.Clone(writes), reads...)) {
+		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/files")
+	}
 	if WritesSecret(entities, writes) {
 		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/sealed")
 	}
 	return out
+}
+
+// HoldsFiles tells whether one of the entities named in names has a file field, so that its generated value imports the
+// file runtime (ST-SUP-RC20-OC63).
+func HoldsFiles(entities []types.Entity, names []string) bool {
+	return slices.ContainsFunc(entities, func(e types.Entity) bool {
+		return slices.Contains(names, e.Name) && types.HasFiles([]types.Entity{e})
+	})
 }
 
 // WritesSecret tells whether one of the entities named in names has a secret field, so that its generated entity type
@@ -154,6 +165,8 @@ type reference struct {
 	relation, permission string
 	// within is the field that the row and the referenced row must have equal, or empty (ST-DECL-INV93).
 	within string
+	// atMost is the most rows that name one referenced row, or 0 for no limit (ST-DECL-INV127).
+	atMost int
 	// required is true for a reference that the declaration requires (ST-DECL-INV108).
 	required bool
 	// read is the read permission of the referenced entity for a reference of a child entity (no resource type of
@@ -191,7 +204,7 @@ var goTypes = map[types.FieldType]string{
 	types.FieldTypeString: "string", types.FieldTypeEnum: "string", types.FieldTypeRef: "string",
 	types.FieldTypeInt32: "int32", types.FieldTypeInt64: "int64", types.FieldTypeFloat: "float32",
 	types.FieldTypeDouble: "float64", types.FieldTypeBool: "bool", types.FieldTypeTimestamp: "time.Time",
-	types.FieldTypeBytes: "[]byte", types.FieldTypeJsonb: "[]byte",
+	types.FieldTypeBytes: "[]byte", types.FieldTypeJsonb: "[]byte", types.FieldTypeFile: "files.File",
 }
 
 // Relations are what the service's schema declares on the resource type of each entity: the names of its relations
@@ -367,7 +380,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 				ef.goType = "sealed.Compared"
 			}
 			p.sealed = p.sealed || ef.sealed
-		} else if f.Optional && !ef.slice {
+		} else if f.Optional && !ef.slice && !f.IsFile() {
 			ef.pointer = true
 			ef.goType = "*" + goType
 		}
@@ -378,7 +391,8 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 		// A field written public is a field with no sensitivity (decision ST-DECL-Q46 (a)).
 		case "", "none", "public":
 		case "pii":
-			p.pii = true
+			// A file field alone does not make a read of its row a read of personal data (ST-SUP-RP11-LC08).
+			p.pii = p.pii || !f.IsFile()
 		case "secret":
 		default:
 			return nil, fmt.Errorf("the field %s has the sensitivity %s, which is not pii or secret", f.Name, f.Sensitivity)
@@ -442,7 +456,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 			}
 		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
-			relation: relation, permission: declared.Permission, within: declared.WithinField(), required: !f.decl.Optional, read: read,
+			relation: relation, permission: declared.Permission, within: declared.WithinField(), atMost: declared.Most(), required: !f.decl.Optional, read: read,
 			readPublic: public})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
@@ -533,6 +547,13 @@ func (e *entity) unchanged(tenantKey string) string {
 		"ON t.\"id\" = r.id::uuid AND t.\"version\" = r.version WHERE t.%s = $1", quote(e.table), quote(tenantKey))
 }
 
+// count gives the statement that counts the rows whose reference f names one row, up to a bound (ST-SUP-RP10-LC61): $1
+// is the tenant, $2 the ID of the referenced row and $3 the bound.
+func (e *entity) count(tenantKey string, f *entityField) string {
+	return fmt.Sprintf("SELECT pg_catalog.count(*) FROM (SELECT 1 FROM public.%s WHERE %s = $1 AND %s = $2::uuid LIMIT $3) AS t",
+		quote(e.table), quote(tenantKey), quote(f.decl.ColumnName()))
+}
+
 func quote(name string) string { return `"` + name + `"` }
 
 // columns gives the quoted columns of the field in the order that the statements write and Scan reads them: the
@@ -597,6 +618,8 @@ func renderScanValues(w *writer, e *entity, indent string) {
 			targets = append(targets, fmt.Sprintf("command.CountedAt(%s, &v.ID, &v.%s)", counterVar(e, f), f.goName))
 		case f.compared:
 			targets = append(targets, fmt.Sprintf("command.ComparedAt(&v.%s)", f.goName))
+		case f.decl.IsFile():
+			targets = append(targets, fileTarget(f))
 		default:
 			targets = append(targets, "&v."+f.goName)
 		}
@@ -619,6 +642,8 @@ func renderScanValues(w *writer, e *entity, indent string) {
 			values = append(values, fmt.Sprintf("command.HashCountedOf(%s, id, v.%s)", counterVar(e, f), f.goName))
 		case f.compared:
 			values = append(values, fmt.Sprintf("command.HashOf(v.%s)", f.goName))
+		case f.decl.IsFile():
+			values = append(values, fmt.Sprintf("files.Column(v.%s)", f.goName))
 		default:
 			values = append(values, "v."+f.goName)
 		}
@@ -716,6 +741,9 @@ func renderCheck(w *writer, e *entity) {
 			}
 			if d.Pattern != "" {
 				rs = append(rs, rule{fmt.Sprintf("!%s.MatchString(%s)", patternVar(e, f), value), "does not match the declared pattern"})
+			}
+			if d.Format == types.FormatFileName {
+				rs = append(rs, rule{fmt.Sprintf("!command.FileName(%s)", value), "is not a safe file name"})
 			}
 			if d.Type == types.FieldTypeEnum && len(d.Values) > 0 {
 				quoted := make([]string, len(d.Values))
@@ -859,7 +887,7 @@ func (e *entity) view() *entity {
 			continue
 		}
 		v.fields = append(v.fields, f)
-		if f.sensitivity == "pii" {
+		if f.sensitivity == "pii" && !f.decl.IsFile() {
 			v.pii = true
 		}
 		if f.pointer || f.slice {
@@ -916,15 +944,23 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 		}
 	}
 	if len(sensitive) > 0 {
-		w.f("\tFields: audit.Fields{%s},\n\tPII: true,\n", strings.Join(sensitive, ", "))
+		w.f("\tFields: audit.Fields{%s},\n", strings.Join(sensitive, ", "))
+	}
+	if e.pii {
+		w.f("\tPII: true,\n")
 	}
 	w.f("\tSelect: %q,\n", selectRow)
-	if len(sensitive) > 0 {
+	if e.pii || e.hasFiles() {
 		w.f("\tUnchanged: %q,\n", e.unchanged(tenantKey))
 	}
+	renderFiles(w, e)
 	w.f("\tScan: func(row command.Scanner) (%s, command.Meta, error) {\n\t\tvar v %s\n\t\tvar m command.Meta\n", e.goName, e.goName)
 	targets := []string{"&v.ID"}
 	for _, f := range e.fields {
+		if f.decl.IsFile() {
+			targets = append(targets, fileTarget(f))
+			continue
+		}
 		targets = append(targets, "&v."+f.goName)
 	}
 	targets = append(targets, "&m.Version", "&m.Token")
@@ -1031,6 +1067,42 @@ func renderEventData(w *writer, e *entity) {
 	}
 }
 
+// fileTarget is the scan target of the column of a file field. A field with a scan shows the mark of it.
+func fileTarget(f *entityField) string {
+	if f.decl.Scan != nil {
+		return fmt.Sprintf("files.IntoScanned(&v.%s)", f.goName)
+	}
+	return fmt.Sprintf("files.Into(&v.%s)", f.goName)
+}
+
+// hasFiles tells whether the entity has a file field.
+func (e *entity) hasFiles() bool {
+	return slices.ContainsFunc(e.fields, func(f *entityField) bool { return f.decl.IsFile() })
+}
+
+// renderFiles writes Files, the declaration of each file field of the entity (ST-SUP-RC20-OC63): its media types, its
+// most bytes, and the reader and the writer of its value.
+func renderFiles(w *writer, e *entity) {
+	if !e.hasFiles() {
+		return
+	}
+	w.f("\tFiles: []command.FileField[%s]{\n", e.goName)
+	for _, f := range e.fields {
+		if f.decl.IsFile() {
+			scan := ""
+			if f.decl.Scan != nil {
+				scan = " Scan: true,"
+			}
+			if f.decl.LargeVideo() {
+				scan += " LargeVideo: true,"
+			}
+			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
+				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), scan, e.goName, f.goName, e.goName, f.goName)
+		}
+	}
+	w.f("\t},\n")
+}
+
 // renderEntity writes the Go type, the repository declaration and the repository accessor of one entity.
 func renderEntity(w *writer, e *entity, tenantKey string) {
 	w.f("// %s is a row of the entity %s, as its command handle reads and writes it.\ntype %s struct {\n\tID string\n", e.goName, e.decl.Name, e.goName)
@@ -1075,12 +1147,15 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		w.f("\tPII: true,\n")
 	}
 	if bound, ok := authzschema.LockAtMost(e.decl); ok {
-		// The most rows that one locked list of the entity locks (ST-DECL-EN02, ST-SUP-RP10-LC27).
+		// The most rows that one locked list of the entity locks (ST-DECL-EN02, ST-SUP-RP10-LC27), and the statement
+		// that deletes the rows of such a list together (ST-SUP-RP10-LC64).
 		w.f("\tLockAtMost: %d,\n", bound)
+		w.f("\tDeleteRows: %q,\n", fmt.Sprintf("DELETE FROM public.%s WHERE %s = $1 AND \"id\" = ANY($2::uuid[])", quote(e.table), quote(tenantKey)))
 	}
+	renderFiles(w, e)
 	w.f("\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", selectRow, forUpdate, forDelete)
 	w.f("\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", insert, update, remove)
-	if e.pii {
+	if e.pii || e.hasFiles() {
 		w.f("\tUnchanged: %q,\n", e.unchanged(tenantKey))
 	}
 	// Scan reads the columns of the statements, and Values gives the values of an insert and an update.
@@ -1094,6 +1169,10 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		// The audit runtime encodes plain values only, so an optional field gives its value, or nil when it is not set.
 		if f.pointer {
 			state = append(state, fmt.Sprintf("%q: command.StateOf(v.%s)", f.decl.ColumnName(), f.goName))
+			continue
+		}
+		if f.decl.IsFile() {
+			state = append(state, fmt.Sprintf("%q: v.%s.Audited()", f.decl.ColumnName(), f.goName))
 			continue
 		}
 		// A jsonb column holds JSON text: its state is that JSON value, which the audit runtime decodes and redacts
@@ -1166,6 +1245,13 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 				// violation answers 400 as the key's does (ST-SUP-RC01-OC46).
 				w.f(", Field: %q, Within: %q, Key: %q, Check: %q", r.field.decl.Name, r.within, postgresadapter.WithinKeyName(e.decl.Name, r.field.decl.ColumnName()),
 					postgresadapter.WithinCheckName(e.decl.Name, r.field.decl.ColumnName()))
+			}
+			if r.atMost > 0 {
+				// The runtime counts the rows of the referenced row before the write (ST-SUP-RP10-LC61).
+				if r.within == "" && !e.witnessFields {
+					w.f(", Field: %q", r.field.decl.Name)
+				}
+				w.f(", AtMost: %d, Count: %q", r.atMost, e.count(tenantKey, r.field))
 			}
 			if e.witnessFields {
 				// The field and whether it is required, which the witnesses of creates_with_children name

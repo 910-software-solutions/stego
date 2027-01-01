@@ -17,21 +17,23 @@ const auditReadAction = "read"
 // validateActivity holds the operations activity and viewers to the parts of ST-DECL-INV123 that need no schema: a
 // collection serves them only over a data entity that one tenant owns, when the declaration binds authorization;
 // neither is public; activity needs an audit that is on, at the level change; viewers needs a collection that serves
-// read; Activity after delete needs a collection that serves activity and a permission of its own on the
-// service-level resource; Viewers kept is 1 to 400 days; and no command or worker has the name read beside an
+// read; Activity after delete needs a collection that serves activity, and Viewers after erasure one that serves
+// viewers, each with a permission of its own on the service-level resource; Viewers kept is 1 to 400 days; and no command or worker has the name read beside an
 // activity. An entity with no resource type, or an operation with no permission, is a fault of the coverage check
 // (ST-DECL-INV31), a permission that the schema lacks one of the schema names (ST-DECL-INV22), and a route that two
-// operations share one of the route checks of the generators. checkActivityAfterDelete holds Activity after delete
-// to the schema.
+// operations share one of the route checks of the generators. checkServiceFeeds holds these two to the
+// schema.
 func validateActivity(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	fault := func(path, found string, allowed []string, format string, args ...any) {
 		faults = append(faults, ValidationError{Category: "collection", Rule: activityRule, Path: path, Found: found, Allowed: allowed, Message: fmt.Sprintf(format, args...)})
 	}
 	activity := map[string]bool{}
+	viewers := map[string]bool{}
 	read := map[string]bool{}
 	for _, c := range service.Collections {
 		activity[c.Entity] = activity[c.Entity] || slices.Contains(c.Operations, types.OpActivity)
+		viewers[c.Entity] = viewers[c.Entity] || slices.Contains(c.Operations, types.OpViewers)
 		read[c.Entity] = read[c.Entity] || slices.Contains(c.Operations, types.OpRead)
 	}
 	for _, c := range service.Collections {
@@ -86,7 +88,9 @@ func validateActivity(service *types.ServiceDeclaration) []ValidationError {
 					"the entity %q declares %s public; it names people, so it is never public: name a permission of the resource type %s", e.Name, op, e.ResourceType)
 			}
 		}
-		faults = append(faults, activityAfterDeleteFaults(service, i, e, activity[e.Name])...)
+		faults = append(faults, serviceFeedFaults(service, i, e, func(op types.Operation) bool {
+			return op == types.OpActivity && activity[e.Name] || op == types.OpViewers && viewers[e.Name]
+		})...)
 	}
 	if service.Audit != nil {
 		if _, ok := service.Audit.ViewersKeptDays(); !ok {
@@ -111,41 +115,60 @@ func validateActivity(service *types.ServiceDeclaration) []ValidationError {
 	return faults
 }
 
-// activityAfterDeleteFaults holds Activity after delete of the entity e to the declaration: it needs a collection
-// that serves activity, and a tenant provisioning, on whose resource in the tenant of the caller it is decided
-// (ST-SUP-RC29-OC01); it is not public, and neither the provision nor the retire permission, which are decided on
-// that resource with no tenant and so are platform-wide (ST-SUP-Q127).
-func activityAfterDeleteFaults(service *types.ServiceDeclaration, i int, e types.Entity, served bool) []ValidationError {
-	permission := e.ActivityAfterDelete
-	if permission == "" {
-		return nil
-	}
-	fault := func(format string, args ...any) []ValidationError {
-		return []ValidationError{{Category: "collection", Rule: activityRule, Path: entityPath(i) + ".activity_after_delete", Found: permission, Message: fmt.Sprintf(format, args...)}}
-	}
-	if !served {
-		return fault("the entity %q gives activity_after_delete, and no collection over it serves activity; add activity to the operations of a collection, or remove activity_after_delete", e.Name)
-	}
-	if permission == types.PermissionPublic {
-		return fault("the entity %q declares the activity of its deleted rows public; it names people, so it is never public: name a permission of the resource type of the tenant provisioning", e.Name)
-	}
-	if service.Tenancy == nil || service.Tenancy.Provisioning == nil || service.Tenancy.Provisioning.ResourceType == "" {
-		return fault("the entity %q names the permission %q for the activity of its deleted rows, which is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), and the declaration declares none; declare tenancy.provisioning, or remove activity_after_delete", e.Name, permission)
-	}
-	provisioning := service.Tenancy.Provisioning
-	for _, platform := range []struct{ name, permission string }{{"provision", provisioning.Provision}, {"retire", provisioning.Retire}} {
-		if permission == platform.permission {
-			return fault("the entity %q names the permission %q for the activity of its deleted rows, which tenancy.provisioning.%s also names: a %s is decided on the service-level resource with no tenant, but this activity is decided on that resource in the tenant of the caller, so it needs a permission of its own; declare another permission on %s", e.Name, permission, platform.name, platform.name, provisioning.ResourceType)
-		}
-	}
-	return nil
+// serviceFeed is a feed that is decided on the service-level resource of the tenant provisioning in the tenant of the
+// caller (ST-SUP-RC29-OC01): its setting in the entity, the operation that it belongs to, and what it shows.
+type serviceFeed struct {
+	setting, permission string
+	operation           types.Operation
+	shows               string
 }
 
-// checkActivityAfterDelete holds Activity after delete of each entity to the schema (ST-DECL-INV123): the resource
-// type of the tenant provisioning has the permission, and it reaches no wildcard subject such as user:*, which would
-// make it public in effect (security review, M1). A resource type that the schema lacks is a fault of the tenant
-// provisioning (ST-DECL-INV78).
-func checkActivityAfterDelete(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
+// serviceFeeds gives the two such feeds of the entity e that it declares: Activity after delete and Viewers after
+// erasure.
+func serviceFeeds(e types.Entity) []serviceFeed {
+	return slices.DeleteFunc([]serviceFeed{
+		{"activity_after_delete", e.ActivityAfterDelete, types.OpActivity, "the activity of its deleted rows"},
+		{"viewers_after_erasure", e.ViewersAfterErasure, types.OpViewers, "the erased persons among its viewers"},
+	}, func(f serviceFeed) bool { return f.permission == "" })
+}
+
+// serviceFeedFaults holds Activity after delete and Viewers after erasure of the entity e to the declaration: each
+// needs a collection that serves its operation, and a tenant provisioning, on whose resource in the tenant of the
+// caller it is decided (ST-SUP-RC29-OC01); it is not public, and neither the provision nor the retire permission,
+// which are decided on that resource with no tenant and so are platform-wide (ST-SUP-Q127).
+func serviceFeedFaults(service *types.ServiceDeclaration, i int, e types.Entity, served func(types.Operation) bool) []ValidationError {
+	var faults []ValidationError
+	for _, f := range serviceFeeds(e) {
+		fault := func(format string, args ...any) {
+			faults = append(faults, ValidationError{Category: "collection", Rule: activityRule, Path: entityPath(i) + "." + f.setting, Found: f.permission, Message: fmt.Sprintf(format, args...)})
+		}
+		switch {
+		case !served(f.operation):
+			fault("the entity %q gives %s, and no collection over it serves %s; add %s to the operations of a collection, or remove %s", e.Name, f.setting, f.operation, f.operation, f.setting)
+			continue
+		case f.permission == types.PermissionPublic:
+			fault("the entity %q declares %s public; it names people, so it is never public: name a permission of the resource type of the tenant provisioning", e.Name, f.shows)
+			continue
+		case service.Tenancy == nil || service.Tenancy.Provisioning == nil || service.Tenancy.Provisioning.ResourceType == "":
+			fault("the entity %q names the permission %q for %s, which is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), and the declaration declares none; declare tenancy.provisioning, or remove %s", e.Name, f.permission, f.shows, f.setting)
+			continue
+		}
+		provisioning := service.Tenancy.Provisioning
+		for _, platform := range []struct{ name, permission string }{{"provision", provisioning.Provision}, {"retire", provisioning.Retire}} {
+			if f.permission == platform.permission {
+				fault("the entity %q names the permission %q for %s, which tenancy.provisioning.%s also names: a %s is decided on the service-level resource with no tenant, but this feed is decided on that resource in the tenant of the caller, so it needs a permission of its own; declare another permission on %s", e.Name, f.permission, f.shows, platform.name, platform.name, provisioning.ResourceType)
+				break
+			}
+		}
+	}
+	return faults
+}
+
+// checkServiceFeeds holds Activity after delete and Viewers after erasure of each entity to the schema
+// (ST-DECL-INV123): the resource type of the tenant provisioning has the permission, and it reaches no wildcard subject
+// such as user:*, which would make it public in effect (security review, M1). A resource type that the schema lacks is
+// a fault of the tenant provisioning (ST-DECL-INV78).
+func checkServiceFeeds(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
 	if service.Tenancy == nil || service.Tenancy.Provisioning == nil {
 		return nil
 	}
@@ -156,21 +179,22 @@ func checkActivityAfterDelete(service *types.ServiceDeclaration, schema *AuthzSc
 	}
 	var faults []ValidationError
 	for i, e := range service.Entities {
-		permission := e.ActivityAfterDelete
-		if permission == "" || permission == types.PermissionPublic {
-			continue
+		for _, f := range serviceFeeds(e) {
+			if f.permission == types.PermissionPublic {
+				continue
+			}
+			fault := ValidationError{Category: "authorization", Rule: activityRule, Path: entityPath(i) + "." + f.setting, Found: f.permission}
+			switch {
+			case !definition.permissions[f.permission]:
+				fault.Allowed = sortedKeys(definition.permissions)
+				fault.Message = fmt.Sprintf("the entity %q names the permission %q for %s, which the resource type %s of the schema %s lacks; it is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01)", e.Name, f.permission, f.shows, resourceType, schema.Path)
+			case schema.reachesWildcard(resourceType, f.permission):
+				fault.Message = fmt.Sprintf("the entity %q names the permission %q for %s, which reaches a wildcard subject of the schema %s, such as user:*, so everybody in a tenant could see them for each row; it names people, so it is never public: name a permission of %s that reaches no wildcard", e.Name, f.permission, f.shows, schema.Path, resourceType)
+			default:
+				continue
+			}
+			faults = append(faults, fault)
 		}
-		fault := ValidationError{Category: "authorization", Rule: activityRule, Path: entityPath(i) + ".activity_after_delete", Found: permission}
-		switch {
-		case !definition.permissions[permission]:
-			fault.Allowed = sortedKeys(definition.permissions)
-			fault.Message = fmt.Sprintf("the entity %q names the permission %q for the activity of its deleted rows, which the resource type %s of the schema %s lacks; that activity is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01)", e.Name, permission, resourceType, schema.Path)
-		case schema.reachesWildcard(resourceType, permission):
-			fault.Message = fmt.Sprintf("the entity %q names the permission %q for the activity of its deleted rows, which reaches a wildcard subject of the schema %s, such as user:*, so everybody in a tenant could see who created, changed and deleted each of its deleted rows; it names people, so it is never public: name a permission of %s that reaches no wildcard", e.Name, permission, schema.Path, resourceType)
-		default:
-			continue
-		}
-		faults = append(faults, fault)
 	}
 	return faults
 }
@@ -180,7 +204,7 @@ func checkActivityAfterDelete(service *types.ServiceDeclaration, schema *AuthzSc
 // with that subject on a row then shows the people of the row to each subject of that type, also to one who may not
 // read the row. It is a warning and not a fault, because it is decided on one row, and an app can want that for a row
 // that is shared with everybody, as it can want the permission of the read (ST-SUP-RC20-OC70).
-// checkActivityAfterDelete refuses it for the activity of the deleted rows, which holds for each of them. A schema
+// checkServiceFeeds refuses it for the feeds of the service-level resource, which hold for each row. A schema
 // that is nil gives none.
 func FeedWildcardWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
 	if service == nil || schema == nil {

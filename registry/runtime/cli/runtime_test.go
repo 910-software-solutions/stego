@@ -619,6 +619,44 @@ func TestMissingFieldNamed(t *testing.T) {
 	})
 }
 
+func TestOldNames(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73 An old name of a field is taken as a flag, in a body file and in an apply document, sent under the present name and reported on standard error", func(t *testing.T) {
+		previous := warnings
+		var warned bytes.Buffer
+		warnings = &warned
+		defer func() { warnings = previous }()
+		fields := []Field{{Flag: "mobile", Key: "mobile", Type: "string", Required: true, Old: []OldField{{Flag: "phone", Key: "phone"}}}}
+		values := map[string]string{"phone": "private-value"}
+		if err := presentFlags(fields, values); err != nil || values["mobile"] != "private-value" || len(values) != 1 {
+			t.Errorf("the flag --phone gives %v, %v", values, err)
+		}
+		if got := warned.String(); !strings.Contains(got, "--phone has the new name --mobile") || strings.Contains(got, "private-value") {
+			t.Errorf("standard error holds %q", got)
+		}
+		if err := presentFlags(fields, map[string]string{"phone": "a", "mobile": "b"}); err == nil || !strings.Contains(err.Error(), "give --mobile only") {
+			t.Errorf("both flags give %v", err)
+		}
+		body := map[string]json.RawMessage{"phone": json.RawMessage(`"a"`)}
+		if err := presentNames(fields, body); err != nil || string(body["mobile"]) != `"a"` || len(body) != 1 {
+			t.Errorf("a body with phone gives %v, %v", body, err)
+		}
+		if err := presentNames(fields, map[string]json.RawMessage{"phone": nil, "mobile": nil}); err == nil || !strings.Contains(err.Error(), "give mobile only") {
+			t.Errorf("a body with both names gives %v", err)
+		}
+		resource := ApplyResource{Kind: "Contact", APIVersion: "test/v1", Path: "/contacts"}
+		resource.CreateFields = append(fields, Field{Flag: "name", Key: "name", Type: "string", Required: true})
+		resource.PatchFields = resource.CreateFields
+		if err := validateApply([]ApplyResource{resource}); err != nil {
+			t.Errorf("an apply resource with an old name: %v", err)
+		}
+		app := definition()
+		app.Commands[0].Fields = append(app.Commands[0].Fields, Field{Flag: "one", Key: "one", Type: "string"}, Field{Flag: "two", Key: "two", Type: "string", Old: []OldField{{Flag: "one", Key: "one"}}})
+		if err := validate(app); err == nil {
+			t.Error("an old name that is the name of another field is accepted")
+		}
+	})
+}
+
 // limitCommand is one valid command whose name, path, request fields and success codes the test of
 // ST-SUP-RC04-OC02 sets.
 func limitCommand(name []string) Command {
