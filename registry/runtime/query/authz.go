@@ -406,7 +406,7 @@ func (r *Repository[T]) keysOf(ctx context.Context, keys []string, read func(aut
 			}
 		}
 		if len(keys) > MaxSearchKeys {
-			return nil, fmt.Errorf("%w: %s gives more than %d", ErrTooManyKeys, name, MaxSearchKeys)
+			return nil, fmt.Errorf("%w: the entity %s, more than %d keys", ErrTooManyKeys, name, MaxSearchKeys)
 		}
 		if found.Next.IsZero() {
 			return keys, nil
