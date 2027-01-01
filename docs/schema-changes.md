@@ -42,7 +42,8 @@ its declared name`. Keep the type of such a field for now.
 
 ### Give a field or an entity a new name
 
-Change the name, and write the first name as `id` on the same line. This is
+This holds for the service, an entity, a field, a command, a query, a worker and
+a controller. Change the name, and write the first name as `id` on the same line. This is
 not a schema change. No table, no column and no value changes, and both
 releases can run at one time (ST-DECL-INV125):
 
@@ -63,11 +64,22 @@ entities:
 The `id` is the permanent ID. Everything that STEGO stores goes by it: the
 table, the column, the seal of a `secret` field, the permissions in SpiceDB,
 the audit and the change events. A thing with no `id` has its name as the ID,
-so add the line only when you give it a new name. This works for the service,
-an entity and a field, also for a `secret` field.
+so add the line only when you give it a new name. This works also for a
+`secret` field.
+
+A command, a query, a worker and a controller take the line in the same way:
+
+```yaml
+workers:
+  - {name: write-to-people, id: send-mail, trigger: consumes mail, writes: [Order], fill: send-mail}
+```
+
+The waiting messages of the worker, its lease, its audit and its relation
+`worker_send_mail` in SpiceDB go by the ID, so the worker goes on with its work
+under the new name. The four kinds share one scope: no two of them have one ID.
 
 - **Write the name** in each reference of the declaration: `to`, `writes`,
-  `patchable`, `scope`, an invariant and the other keys.
+  `patchable`, `scope`, `emitted_by`, an invariant and the other keys.
 - **Write the ID** in `schema_changes`, in `schema_history` and in the settings
   of a component.
 - **Never change or remove an `id`.** STEGO never writes one.
@@ -79,7 +91,12 @@ one release, only you can see that two IDs are crossed.
 
 When you forget the `id`, STEGO sees a thing that is gone, and refuses the
 change. The fault gives the line to write. Do not declare a `drop` for the old
-name: the contract step of a drop deletes the stored values for good.
+name: the contract step of a drop deletes the stored values for good. For a
+command, a query, a controller and a worker on a schedule, `stego compat` cannot
+tell a new name from a removal and an addition in one release. So take the old
+one out in a release of its own when it must go.
+A worker that consumes a destination goes in two releases: see
+[Remove a worker](workers.md#remove-a-worker).
 
 | What you want | What to do |
 |---|---|
@@ -199,9 +216,10 @@ hold:
 
 - No release in the base, in the commit where the branch began, or in the
   default branch has the name of this service.
-- Each folder with a release that the branch held when it began still holds
-  the same service, with its `service.yaml` and its record. A service that
-  `main` gained later does not count.
+- Each folder with a release that the branch held when it began, or that the
+  branch held later and the base holds, still holds the same service, with its
+  `service.yaml` and its record. A service that `main` gained later, and that
+  the branch never held, does not count.
 - The history of the base and of the default branch removed no release that had
   the name or the folder of this service.
 - The record of the service folder, if there is one, names this service.
@@ -236,10 +254,18 @@ base needs only the commit of the base, and so does the first service of a
 repository when the base holds its `service.yaml`. Keep `.stego` a folder: the
 check cannot read a record behind a symbolic link, and refuses it.
 
-Two changes in one step can still pass as a new service, because no record
-shows them: a folder that moved and got another name while a copy of the old
-folder stays, and the same with a base that you name from after the old folder
-was removed. Do not move and rename a released service in one change.
+Do not move and rename a released service in one change. In two cases it still
+passes as a new service, with a warning: a copy of the old folder stays, or you
+name a base from after the old folder was removed. Git shows the same when a
+new service begins as a copy of another one, so a refusal would stop that
+service with no way out. The warning names each service whose entities the new
+one declares:
+
+- **It is that service with a new name.** Its database holds rows, and nothing
+  was checked against them. Write `id: <old name>` in the `service.yaml`, and
+  run the check again. It then refuses, and tells you what to do.
+- **It is another service.** Give it a database of its own. The migration Job
+  refuses a database whose first tables are not those of the service.
 
 A new service that has a record gets a warning, because STEGO cannot see a
 release that was made from another branch than the default one. If a release of

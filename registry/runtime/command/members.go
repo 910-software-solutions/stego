@@ -455,7 +455,7 @@ func (m *members) changeError(err error, hooked bool) error {
 			return known
 		}
 	}
-	if !hooked && (sqlState(err) == "55P03" || unavailableDB(err)) {
+	if startAgain(err) || !hooked && (sqlState(err) == "55P03" || unavailableDB(err)) {
 		return unavailablef("the members of the tenant were not changed")
 	}
 	return internalf("the members of the tenant were not changed")

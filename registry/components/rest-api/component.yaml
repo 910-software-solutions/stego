@@ -134,7 +134,12 @@ name: rest-api
 # Version 4.55.0 serves the operations activity and viewers of a collection (ST-SUP-RC20-OC70), answers 409
 # reference.in_use to a delete of a row that other rows refer to (ST-SUP-RC20-OC72), 410 idempotency-answer-erased to
 # a retry after a delete, and 413 to a change that its audit record cannot hold. It needs runtime v0.268.0.
-version: 4.55.0
+# Version 4.56.0 names the tenant of a request with the header Stego-Tenant (ST-SUP-RC20-OC35), and serves file
+# fields, the old names of a renamed field (ST-SUP-RC20-OC73), and the answer 429 with Retry-After. It needs runtime
+# v0.269.0.
+# Version 4.57.0 serves a renamed entity at its old address too (ST-SUP-RC20-OC77), the invitations, the members and
+# their roles, and the sign-ins of an account (ST-SUP-RC20-OC35). It needs runtime v0.269.0.
+version: 4.57.0
 stage: ga
 output_namespace: internal/api
 

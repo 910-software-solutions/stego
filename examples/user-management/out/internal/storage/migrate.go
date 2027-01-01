@@ -66,7 +66,7 @@ type Migration struct {
 	Count *ContractStep
 }
 
-// ContractStep is what the contract step of a rename checks before it
+// ContractStep is what the contract step of a retype checks before it
 // changes the schema, and its statements in order: the change, the schema
 // and the name of the table with no quotes, the completeness CHECK, its
 // definition as pg_get_constraintdef gives it and the sync trigger of its

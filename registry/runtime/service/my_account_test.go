@@ -21,6 +21,17 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
+func TestSignInDemand(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC34-T06 A change of the sign-ins needs the recent sign-in that the declaration demands for the members", func(t *testing.T) {
+		if within, proof := signInDemand(nil); within != 15*time.Minute || proof != authn.SignInByAuthTime {
+			t.Errorf("a service with no members demands %s by %s", within, proof)
+		}
+		if within, proof := signInDemand(&MemberRoles{SignInWithin: time.Hour, SignInProof: authn.SignInByIssueTime}); within != time.Hour || proof != authn.SignInByIssueTime {
+			t.Errorf("a service with members demands %s by %s, want what it declares", within, proof)
+		}
+	})
+}
+
 func TestMyAccount(t *testing.T) {
 	ctx := context.Background()
 	endpoint, spiceKey := startSpiceDB(t)

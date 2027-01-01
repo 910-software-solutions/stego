@@ -1037,7 +1037,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
-	case !hooked && sqlState(err) == "55P03":
+	case startAgain(err), !hooked && sqlState(err) == "55P03":
 		// Another call holds the lock of the tenant, of the person or of the openings: nothing committed, and a retry
 		// gets the answer of the tenant list.
 		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")
@@ -1061,6 +1061,11 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 func unavailableDB(err error) bool {
 	return tenant.Unavailable(err) || errors.Is(err, ErrUnavailable)
 }
+
+// startAgain tells whether the database ended the transaction and asks for the same call again (SQLSTATE 40001), such as an
+// opening of a tenant by a person whose sign-in moved to another account at that moment (stego_member_room). Nothing
+// committed, whatever ran before.
+func startAgain(err error) bool { return sqlState(err) == "40001" }
 
 // decidedTenant gives the outcome of the decision of a tenant permission: the Decision of an allow, ErrDenied, or the
 // error of a provider that did not decide.
