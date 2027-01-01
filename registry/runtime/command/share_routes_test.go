@@ -328,4 +328,29 @@ func TestShareRoutes(t *testing.T) {
 			t.Errorf("%d audit rows hold a secret", n)
 		}
 	})
+
+	t.Run("ST-SUP-RP07-LC14-T16 The end of a share closes each stored answer of the guest in the tenant, and no answer of another person or of a member", func(t *testing.T) {
+		f := newShareFixture(t, nil)
+		_, one := f.give(t, "i-1", orderOne)
+		_, two := f.give(t, "i-2", orderTwo)
+		f.must(t, http.StatusOK, "", "bob", accept, "", one)
+		f.must(t, http.StatusOK, "", "bob", accept, "", two)
+		f.must(t, http.StatusOK, "", "cid", accept, "", func() string { _, s := f.give(t, "i-3", orderTwo); return s }())
+		bob, cid := accounttest.ID(memberIssuer, "bob"), accounttest.ID(memberIssuer, "cid")
+		for _, principal := range []string{"guest:" + bob, "user:" + bob, "guest:" + cid} {
+			f.exec("INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, response_code, response_headers, response_body, locked_at, expires_at) VALUES ('team', '" + principal +
+				"', 'old', sha256('x'), 'completed', 201, '{}', 'a row', now(), now() + interval '1 hour')")
+		}
+		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderOne, ofPerson("bob")))
+		for principal, want := range map[string]int{"guest:" + bob: 410, "user:" + bob: 201, "guest:" + cid: 201} {
+			if got := f.count("SELECT response_code FROM idempotency_keys WHERE key = 'old' AND principal_id = '" + principal + "'"); got != want {
+				t.Errorf("the stored answer of %s is %d, want %d", principal, got, want)
+			}
+		}
+		if n := f.count("SELECT count(*) FROM idempotency_keys WHERE principal_id = 'guest:" + bob + "' AND response_body::text LIKE '%row%'"); n != 0 {
+			t.Error("the closed answer holds the row")
+		}
+		// The guest keeps the other share, and their own change there stores its answer as before.
+		f.must(t, http.StatusOK, "", "bob", leave, "l-1", shareBody(orderTwo, ""))
+	})
 }

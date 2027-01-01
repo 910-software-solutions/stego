@@ -369,6 +369,11 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 				if made, err = s.relate(ctx, tx, t, req.Principal, change.row, ended, !written.member, authz.OperationDelete); err != nil {
 					return idempotency.Response{}, err
 				}
+				if !written.member {
+					if err := s.closeAnswers(ctx, tx, t, ended); err != nil {
+						return idempotency.Response{}, err
+					}
+				}
 			}
 			if err := s.record(ctx, tx, req, t, change.command, change.row, written.before, written.after); err != nil {
 				return idempotency.Response{}, err
@@ -400,6 +405,21 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 		return result, tenantRevocation{}, nil
 	}
 	return Result{}, tenantRevocation{}, memberChangeError(err, hooked)
+}
+
+// closeAnswers closes each stored answer of the guest person in t, so a request that they send again after the end of a
+// share gives nothing of the row, also while they have another share (ST-SUP-RP07-LC14).
+func (s *shareRoutes) closeAnswers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, person string) error {
+	_, account, _ := strings.Cut(person, ":")
+	erasure := idempotency.Erasure{Tenant: t.ID(), Principal: authz.GuestType + ":" + account, Answer: s.rt.erasedAnswer()}
+	if s.rt.cfg.Ring != nil {
+		erasure.Sealer = answerSealer{ring: s.rt.cfg.Ring}
+	}
+	if err := idempotency.LockErasures(ctx, tx, t.ID(), "", true); err != nil {
+		return err
+	}
+	_, err := idempotency.CloseAnswers(ctx, tx, erasure)
+	return err
 }
 
 // relate stages the write of the tuple of the share of person on row, by the principal by.
