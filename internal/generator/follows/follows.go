@@ -18,6 +18,8 @@ type Rows struct {
 	entities map[string]types.Entity
 	tenant   string
 	ending   map[types.FieldKey]bool
+	// inTrash leaves the trash out of the conditions (InTrash).
+	inTrash bool
 }
 
 // New gives the SQL for the entities, whose tables have the tenant column tenantKey.
@@ -35,21 +37,34 @@ func (r *Rows) Ending(references map[types.FieldKey]bool) *Rows {
 	return r
 }
 
-// marks gives the columns of the marks of an entity: a row with a value in one of them is not there, and no row that
-// follows it is.
+// InTrash gives the SQL that also finds the rows that follow a row in the trash, for a view that reads the trash
+// (command.Trashed, query.Trashed): only a removed row takes them away.
+func (r *Rows) InTrash() *Rows {
+	view := *r
+	view.inTrash = true
+	return &view
+}
+
+// marks gives the columns of the marks of an entity: no row that follows a row with a value in one of them is there. A
+// delete sets the first one, and the trash takes the rows away too, as a delete does (ST-SUP-RP10-LC76).
 func (r *Rows) marks(e types.Entity) []string {
+	var out []string
 	if column := types.RemovedColumnOf(r.list, e); column != "" {
-		return []string{column}
+		out = append(out, column)
 	}
-	return nil
+	if e.Trash != nil && !r.inTrash {
+		out = append(out, types.TrashedAtColumn)
+	}
+	return out
 }
 
 // Row is the name of the row in the text of Live for the query runtime, which puts the name of its table or an alias in
 // its place (query.Spec.Live).
 const Row = "{row}"
 
-// Live gives the condition, with AND before it, that a row of the entity is there: it has no mark, and no row that it
-// follows has one. row is the alias of the row in the statement, or empty for a statement that gives the table no alias,
+// Live gives the condition, with AND before it, that a row of the entity is there: it is not removed, and no row that it
+// follows is removed or in the trash. Whether the row itself is in the trash is not in it: its entity declares that mark
+// (command.Marks, query.Marks). row is the alias of the row in the statement, or empty for a statement that gives the table no alias,
 // and $1 is the tenant. It is empty for an entity that follows no row and that no row follows. The mark of a row of a
 // tree and of the rows of the tree above it is not in it: the statements of a tree look at these themselves.
 func (r *Rows) Live(entity, row string) string {
@@ -58,8 +73,8 @@ func (r *Rows) Live(entity, row string) string {
 		row = r.table(e)
 	}
 	if e.Tree == nil {
-		if marked := r.marked(e, row); marked != "" {
-			out = " AND NOT (" + marked + ")"
+		if column := types.RemovedColumnOf(r.list, e); column != "" {
+			out = " AND NOT (" + row + "." + quote(column) + " IS NOT NULL)"
 		}
 	}
 	return out + r.condition(e, row)
@@ -108,8 +123,8 @@ type Removal struct {
 	InUse []Use
 }
 
-// Use is one reference that keeps a row in its table, with the table of a dropped entity (command.Use).
-type Use struct{ Has, Table string }
+// Use is one reference of Entity that keeps a row in its table, with the table of a dropped entity (command.Use).
+type Use struct{ Entity, Has, Table string }
 
 // Follower is one reference by which rows of Entity follow a row (command.Follower).
 type Follower struct {
@@ -138,7 +153,7 @@ func (r *Rows) Removal(entity string, dropped []types.Entity) (out Removal, ok b
 			}
 			has := "SELECT EXISTS (SELECT 1 " + rows + ")"
 			if !from.References[f.Name].Follows {
-				use := Use{Has: has}
+				use := Use{Entity: from.Name, Has: has}
 				if i >= len(r.list) {
 					use.Table = r.table(from)
 				}
@@ -193,7 +208,10 @@ func (r *Rows) condition(e types.Entity, row string) string {
 	}
 	var none []string
 	for _, to := range above {
-		none = append(none, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s AS m WHERE m.%s = $1 AND (%s))`, r.table(to), r.tenant, r.marked(to, "m")))
+		// Each mark has an index of its own.
+		for _, column := range r.marks(to) {
+			none = append(none, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM %s AS m WHERE m.%s = $1 AND (m.%s IS NOT NULL))`, r.table(to), r.tenant, quote(column)))
+		}
 	}
 	return " AND ((" + strings.Join(none, " AND ") + ") OR (" + r.free(e, row, 0) + "))"
 }
@@ -252,4 +270,51 @@ func (r *Rows) freeTree(e types.Entity, alias string) string {
 	parent := r.parent(e)
 	return fmt.Sprintf(`NOT EXISTS (WITH RECURSIVE up (id, marked) AS (SELECT %s.%s, false UNION SELECT u.%s, %s FROM up JOIN %s AS u ON u.%s = $1 AND u."id" = up.id WHERE NOT up.marked) SELECT 1 FROM up WHERE up.marked)`,
 		alias, parent, parent, r.marked(e, "u"), r.table(e), r.tenant)
+}
+
+// TrashAbove gives the statement, in the form of command.Marks.Of, that reads for each row of the IDs $2 the time of a row
+// in the trash that it follows, directly or through others, or NULL. It is empty for an entity whose rows follow no entity
+// with a trash.
+func (r *Rows) TrashAbove(entity string) string {
+	e := r.entities[entity]
+	at := r.trashed(e, "c", 0)
+	if at == "" {
+		return ""
+	}
+	return fmt.Sprintf(`SELECT c."id"::text, NULL::text, false, %s, NULL::timestamptz FROM %s AS c WHERE c.%s = $1 AND c."id" = ANY($2::text[]::uuid[])`, at, r.table(e), r.tenant)
+}
+
+// trashed gives the time of a row in the trash above the row of e in alias, or nothing when none of its ways has one.
+func (r *Rows) trashed(e types.Entity, alias string, level int) string {
+	var ways []string
+	for _, f := range e.Fields {
+		to, ok := r.entities[f.To]
+		if f.Type != types.FieldTypeRef || !e.References[f.Name].Follows || !ok {
+			continue
+		}
+		next := fmt.Sprintf("a%d", level+1)
+		var times []string
+		if to.Trash != nil {
+			at := quote(types.TrashedAtColumn)
+			times = append(times, next+"."+at)
+			if to.Tree != nil {
+				parent := r.parent(to)
+				times = append(times, fmt.Sprintf(`(WITH RECURSIVE up (id, at) AS (SELECT %s.%s, NULL::timestamptz UNION SELECT u.%s, u.%s FROM up JOIN %s AS u ON u.%s = $1 AND u."id" = up.id WHERE up.at IS NULL) SELECT up.at FROM up WHERE up.at IS NOT NULL LIMIT 1)`,
+					next, parent, parent, at, r.table(to), r.tenant))
+			}
+		}
+		if up := r.trashed(to, next, level+1); up != "" {
+			times = append(times, up)
+		}
+		if len(times) > 0 {
+			ways = append(ways, fmt.Sprintf(`(SELECT coalesce(%s) FROM %s AS %s WHERE %s.%s = $1 AND %s."id" = %s.%s)`, strings.Join(times, ", "), r.table(to), next, next, r.tenant, next, alias, quote(f.ColumnName())))
+		}
+	}
+	switch len(ways) {
+	case 0:
+		return ""
+	case 1:
+		return ways[0]
+	}
+	return "coalesce(" + strings.Join(ways, ", ") + ")"
 }

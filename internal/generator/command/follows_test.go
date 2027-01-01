@@ -110,4 +110,40 @@ func TestFollowsEntity(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RP10-LC79-T20 An entity whose rows follow a row with a trash, directly or through others, names the time of that trash and the two conditions of its reads, also when a command only reads it, and no other entity does", func(t *testing.T) {
+		ctx := followsContext()
+		ctx.Entities[0].Trash = &types.Trash{}
+		part := func(entity string, read bool) string {
+			writes, reads := []string{entity}, []string(nil)
+			if read {
+				writes, reads = []string{"Bill"}, writes
+			}
+			source := line(treeFile(t, ctx, writes, reads))
+			_, text, _ := strings.Cut(source, "TrashAbove: &command.TrashAbove{ ")
+			text, _, _ = strings.Cut(text, " },")
+			if text != "" {
+				_, live, _ := strings.Cut(text, "Live: ")
+				live, _, _ = strings.Cut(live, `", InTrash`)
+				if selected := strings.Count(source, strings.TrimPrefix(live, `"`)); selected < 2 {
+					t.Errorf("no statement of %s holds the condition %s:\n%s", entity, live, source)
+				}
+			}
+			return text
+		}
+		for _, read := range []bool{false, true} {
+			for name, ways := range map[string]int{"Node": 1, "Note": 2} {
+				of, conditions, _ := strings.Cut(part(name, read), `", Live: `)
+				live, inTrash, _ := strings.Cut(conditions, `", InTrash: `)
+				if strings.Count(of, "(SELECT coalesce(") != ways || !strings.Contains(of, `a`+strconv.Itoa(ways)+`.\"trashed_at\"`) || strings.Count(live, "trashed_at") != 2 || inTrash == "" || strings.Contains(inTrash, "trashed_at") || !strings.Contains(inTrash, "removed_at") {
+					t.Errorf("the trash above %s, read only %v, is\n%s\n%s\n%s", name, read, of, live, inTrash)
+				}
+			}
+		}
+		for _, name := range []string{"Space", "Bill"} {
+			if text := part(name, false); text != "" {
+				t.Errorf("%s follows no row with a trash and has %s", name, text)
+			}
+		}
+		buildEntityFile(t, []byte(treeFile(t, ctx, []string{"Space", "Node", "Note"}, nil)))
+	})
 }

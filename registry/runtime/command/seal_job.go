@@ -297,6 +297,12 @@ func recheckSeals(ctx context.Context, rt *Runtime, writes map[Declared]bool) {
 	for d := range writes {
 		d.recheckSeal(ctx, rt.cfg.DB)
 	}
+	// A delete from the trash also deletes the rows of the child entities.
+	for _, child := range rt.cfg.Children {
+		if !writes[child.Entity] {
+			child.Entity.recheckSeal(ctx, rt.cfg.DB)
+		}
+	}
 }
 
 // clearThereQuery tells whether the table $1 is there and has the column $2.

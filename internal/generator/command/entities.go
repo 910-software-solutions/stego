@@ -152,11 +152,18 @@ type entity struct {
 	// removable is true for an entity with a tree whose schema proves that a delete of a row may delete the rows below
 	// it (ST-DECL-INV118).
 	removable bool
+	// leavesTrash is true when the delete of a row in the trash deletes the rows below it and removable is false: only
+	// child entities refer to the entity, and their rows go with it (ST-SUP-RP10-LC76).
+	leavesTrash bool
+	// leaves holds the names of the entities whose rows go with a row of this one that leaves the trash for good.
+	leaves map[string]bool
 	// cleanup is true when the removed rows of the entity leave no permission behind (EntitySpec.Cleanup).
 	cleanup bool
 	// witnessFields is true in a service that declares creates_with_children: each reference gives its field and
 	// whether it is required, which the runtime checks the witnesses of a bind against (ST-SUP-RP10-LC59).
 	witnessFields bool
+	// marks is what the marks of the entity need, or nil for one whose rows have none (ST-SUP-RP10-LC71).
+	marks *marking
 }
 
 // relationship is one declared relationship: the relation, the subject type, the field that holds the subject or
@@ -191,6 +198,9 @@ type reference struct {
 	// declared read (childReads); the runtime refuses a reference with neither (security review sec-105, L1).
 	read       string
 	readPublic bool
+	// of is the statement that reads the marks of the referenced row, or empty (command.Reference.Marks), and rows the one
+	// that reads the rows of a child entity that name it, or empty (command.Reference.Rows).
+	of, rows string
 }
 
 // entityField is one declared field of an entity.
@@ -241,6 +251,13 @@ type Relations struct {
 	entities []types.Entity
 	// removable holds the names of the entities with a tree in which a delete of a row deletes the rows below it.
 	removable map[string]bool
+	// leavesTrash holds the others of them in which the delete of a row in the trash deletes the rows below it.
+	leavesTrash map[string]bool
+	// leaves holds, by the name of an entity with a trash, the names of the entities whose rows go with a row of it that
+	// leaves the trash for good (types.ServiceDeclaration.LeavesWithTrash).
+	leaves map[string]map[string]bool
+	// marks holds each entity whose rows can go to the trash or the archive.
+	marks map[string]*marking
 	// deleted gives the name of the change event of a deleted row of an entity, for a service with change events.
 	deleted func(entity string) string
 	// dropped are the entities that the service drops and whose tables are still there (gen.Context.DroppedTables).
@@ -271,7 +288,8 @@ const (
 func SchemaRelations(ctx gen.Context) (Relations, error) {
 	setting := ctx.Authorization
 	if setting == nil || setting.SchemaPath == "" {
-		return Relations{invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables(), ending: types.EndingFollows(ctx.SchemaChanges, ctx.SchemaHistory)}, nil
+		marks, err := markings(ctx, nil)
+		return Relations{marks: marks, invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables(), ending: types.EndingFollows(ctx.SchemaChanges, ctx.SchemaHistory)}, err
 	}
 	source, ok := ctx.Inputs[setting.SchemaPath]
 	if !ok {
@@ -281,8 +299,18 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	if err != nil {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
-	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities, Slots: ctx.SlotBindings}
-	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, guests: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables(), ending: types.EndingFollows(ctx.SchemaChanges, ctx.SchemaHistory)}
+	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities, Collections: ctx.Collections, Slots: ctx.SlotBindings}
+	for _, c := range ctx.Commands {
+		service.Commands = append(service.Commands, c.Command)
+	}
+	for _, w := range ctx.Workers {
+		service.Workers = append(service.Workers, w.Worker)
+	}
+	marks, err := markings(ctx, schema)
+	if err != nil {
+		return Relations{}, err
+	}
+	relations := Relations{marks: marks, names: map[string][]string{}, tenant: map[string]bool{}, guests: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables(), ending: types.EndingFollows(ctx.SchemaChanges, ctx.SchemaHistory)}
 	for _, e := range ctx.Entities {
 		if authzschema.NothingBehind(service, schema, e) {
 			if relations.cleanup == nil {
@@ -290,14 +318,25 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 			}
 			relations.cleanup[e.Name] = true
 		}
+		// The rows of an ending reference do not go with a row above them any more, so they keep it.
+		plain := *service
+		plain.Entities = types.WithoutFollows(service.Entities, relations.ending)
+		if e.Trash != nil {
+			if relations.leaves == nil {
+				relations.leaves = map[string]map[string]bool{}
+			}
+			leaves := map[string]bool{}
+			for _, from := range plain.AllEntities() {
+				leaves[from.Name] = plain.LeavesWithTrash(from, e)
+			}
+			relations.leaves[e.Name] = leaves
+		}
 		if e.Tree != nil {
 			if relations.removable == nil {
-				relations.removable = map[string]bool{}
+				relations.removable, relations.leavesTrash = map[string]bool{}, map[string]bool{}
 			}
-			// The rows of an ending reference do not go with a row of the tree any more, so they keep it.
-			plain := *service
-			plain.Entities = types.WithoutFollows(service.Entities, relations.ending)
 			relations.removable[e.Name], _ = authzschema.TreeRemovable(&plain, schema, e)
+			relations.leavesTrash[e.Name] = !relations.removable[e.Name] && authzschema.TreeLeavesTrash(&plain, schema, e)
 		}
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
@@ -387,7 +426,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children, removable: relations.removable[e.Name], cleanup: relations.cleanup[e.Name], invariants: relations.invariants, entities: relations.entities, deleted: relations.deleted, dropped: relations.dropped}
+		witnessFields: relations.children, removable: relations.removable[e.Name], leavesTrash: relations.leavesTrash[e.Name], leaves: relations.leaves[e.Name], marks: relations.marks[e.Name], cleanup: relations.cleanup[e.Name], invariants: relations.invariants, entities: relations.entities, deleted: relations.deleted, dropped: relations.dropped}
 	// Each caller gives every entity of the service in byName, also one with no relations at hand, such as a list, so no
 	// statement misses a condition.
 	service := slices.Collect(maps.Values(byName))
@@ -518,7 +557,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
 			relation: relation, permission: declared.Permission, within: declared.WithinField(), atMost: declared.Most(), required: !f.decl.Optional, read: read,
-			readPublic: public})
+			readPublic: public, of: relations.marksOf(to, byName, tenantKey), rows: relations.rowsIn(e, f.decl, to, tenantKey)})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		other := byName[name]
@@ -558,8 +597,8 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 }
 
 // columns is the column list that each statement of the entity returns, in the order that Scan reads: the ID as
-// text, the fields, the resource version and the authorization token, which an entity with no resource type does
-// not have.
+// text, the fields, the resource version, the authorization token, which an entity with no resource type does not have,
+// and the time of each mark that the entity declares.
 func (e *entity) columns() string {
 	cols := []string{`"id"::text`}
 	for _, f := range e.fields {
@@ -571,6 +610,7 @@ func (e *entity) columns() string {
 	} else {
 		cols = append(cols, `''::text`)
 	}
+	cols = append(cols, e.marks.times("")...)
 	return strings.Join(cols, ", ")
 }
 
@@ -657,6 +697,14 @@ func (e *entity) selectRemoved(tenantKey string) string {
 	return fmt.Sprintf(`SELECT %s FROM public.%s WHERE %s = $1 AND "id" = $2::uuid`, e.columns(), quote(e.table), quote(tenantKey))
 }
 
+// renderTrashAbove writes TrashAbove of an entity whose rows follow a row that can be in the trash (command.TrashAbove).
+func renderTrashAbove(w *writer, e *entity) {
+	if above := e.follows.TrashAbove(e.decl.Name); above != "" {
+		w.f("\t// A row in the trash takes the rows that follow it away, but for a view of the trash (ST-SUP-RP10-LC76).\n\tTrashAbove: &command.TrashAbove{\n\t\tOf: %q,\n\t\tLive: %q,\n\t\tInTrash: %q,\n\t},\n",
+			above, e.follows.Live(e.decl.Name, ""), e.follows.InTrash().Live(e.decl.Name, ""))
+	}
+}
+
 // renderRemoval writes Removal of an entity whose rows follow other ones or that rows of others follow
 // (ST-SUP-RP10-LC79).
 func renderRemoval(w *writer, e *entity, tenantKey string) {
@@ -686,6 +734,9 @@ func renderRemoval(w *writer, e *entity, tenantKey string) {
 		for _, use := range removal.InUse {
 			if w.f("\t\t\t{Has: %q", use.Has); use.Table != "" {
 				w.f(", Table: %q", use.Table)
+			}
+			if e.leaves[use.Entity] {
+				w.f(", LeavesTrash: true")
 			}
 			w.f("},\n")
 		}
@@ -717,17 +768,25 @@ func renderTree(w *writer, e *entity, tenantKey string) {
 		return fmt.Sprintf("SELECT %s FROM %s AS n WHERE n.%s = $1", columns, table, tenant)
 	}
 	node := fmt.Sprintf(`n."id", n.%s, n.%s`, column, removed)
+	// The time of each mark comes after the three columns (ST-SUP-RP10-LC71).
+	marks := ""
+	for _, at := range e.marks.times("") {
+		node, marks = node+", n."+at, marks+", "+at
+	}
 	w.f("\t// The rows form a tree by %s (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67).\n\tTree: &command.Tree{\n\t\tField: %q,\n", parent.decl.Name, parent.decl.Name)
-	w.f("\t\tAbove: %q,\n", fmt.Sprintf(`WITH RECURSIVE up (id, parent, removed, level) AS (%s AND n."id" = $2::uuid UNION ALL SELECT %s, up.level + 1 FROM up JOIN %s AS n ON n.%s = $1 AND n."id" = up.parent WHERE up.level < $3) `+
-		`SELECT id::text, parent::text, removed IS NOT NULL FROM up ORDER BY level`, of(node+", 1"), node, table, tenant))
+	w.f("\t\tAbove: %q,\n", fmt.Sprintf(`WITH RECURSIVE up (id, parent, removed%s, level) AS (%s AND n."id" = $2::uuid UNION ALL SELECT %s, up.level + 1 FROM up JOIN %s AS n ON n.%s = $1 AND n."id" = up.parent WHERE up.level < $3) `+
+		`SELECT id::text, parent::text, removed IS NOT NULL%s FROM up ORDER BY level`, marks, of(node+", 1"), node, table, tenant, marks))
 	// UNION takes each row once, and OFFSET 0 keeps the read of one row by its key.
-	w.f("\t\tAboveAll: %q,\n", fmt.Sprintf(`WITH RECURSIVE up (id, parent, removed) AS (%s AND n."id" = ANY($2::text[]::uuid[]) UNION SELECT u.* FROM up CROSS JOIN LATERAL (%s AND n."id" = up.parent OFFSET 0) AS u WHERE up.removed IS NULL) `+
-		`SELECT id::text, parent::text, removed IS NOT NULL FROM up`, of(node), of(node)))
+	w.f("\t\tAboveAll: %q,\n", fmt.Sprintf(`WITH RECURSIVE up (id, parent, removed%s) AS (%s AND n."id" = ANY($2::text[]::uuid[]) UNION SELECT u.* FROM up CROSS JOIN LATERAL (%s AND n."id" = up.parent OFFSET 0) AS u WHERE up.removed IS NULL) `+
+		`SELECT id::text, parent::text, removed IS NOT NULL%s FROM up`, marks, of(node), of(node), marks))
 	if e.readOnly {
 		w.f("\t},\n")
 		return
 	}
 	w.f("\t\tMaxDepth: %d,\n\t\tRemovable: %t,\n", e.decl.Tree.Depth(), e.removable)
+	if e.leavesTrash {
+		w.f("\t\tLeavesTrash: true,\n")
+	}
 	w.f("\t\tHeight: %q,\n", fmt.Sprintf(`WITH RECURSIVE down (id, level) AS (%s AND n.%s = $2::uuid UNION ALL SELECT n."id", down.level + 1 FROM down JOIN %s AS n ON n.%s = $1 AND n.%s = down.id WHERE down.level < $3) `+
 		`SELECT coalesce(max(level), 0) FROM down`, of(`n."id", 1`), column, table, tenant, column))
 	w.f("\t\tHasBelow: %q,\n", fmt.Sprintf(`SELECT EXISTS (%s AND n.%s = $2::uuid)`, of("1"), column))
@@ -820,7 +879,7 @@ func renderScanValues(w *writer, e *entity, indent string) {
 			targets = append(targets, "&v."+f.goName)
 		}
 	}
-	targets = append(targets, "&m.Version", "&m.Token")
+	targets = append(append(targets, "&m.Version", "&m.Token"), e.marks.targets()...)
 	w.f("%s\terr := row.Scan(%s)\n%s\tm.ID = v.ID\n%s\treturn v, m, err\n%s},\n", indent, strings.Join(targets, ", "), indent, indent, indent)
 	// Values gives the ID and the field values; a new row with no ID gets a new one.
 	values := []string{"id"}
@@ -1080,7 +1139,7 @@ func renderUnique(w *writer, e *entity) {
 // fields of e except the secret ones, under the Go name <Entity>View, and no write part.
 func (e *entity) view() *entity {
 	v := &entity{decl: e.decl, readOnly: true, goName: e.goName + "View", table: e.table, resourceType: e.resourceType, read: e.read,
-		list: e.list, references: e.references, follows: e.follows}
+		list: e.list, references: e.references, follows: e.follows, marks: e.marks}
 	for _, f := range e.fields {
 		if f.sealed || f.compared {
 			continue
@@ -1099,9 +1158,9 @@ func (e *entity) view() *entity {
 // ViewColumns gives the columns of the table of the entity e that its read-only view reads, which the migration job
 // grants a consuming worker SELECT on and nothing more (ST-SUP-RC35-OC19, security review of PR #451, L4): the tenant
 // column, the ID, each field that is not secret, the version, for an entity with a resource type the token,
-// and for one with a tree, or whose rows other rows follow, the time of its removal, which each read tests. entities are
-// the entities of the service.
-func ViewColumns(entities []types.Entity, e types.Entity, tenantKey string) []string {
+// and for one with a tree, or whose rows other rows follow, the time of its removal, which each read tests, and the times of
+// the marks.
+func (r Relations) ViewColumns(e types.Entity, tenantKey string) []string {
 	columns := []string{tenantKey, "id"}
 	for _, f := range e.Fields {
 		if !f.Secret() {
@@ -1112,8 +1171,15 @@ func ViewColumns(entities []types.Entity, e types.Entity, tenantKey string) []st
 	if e.ResourceType != "" {
 		columns = append(columns, "authz_token")
 	}
-	if removed := types.RemovedColumnOf(entities, e); removed != "" {
+	if removed := types.RemovedColumnOf(r.entities, e); removed != "" {
 		columns = append(columns, removed)
+	}
+	m := r.marks[e.Name]
+	for _, column := range m.times("") {
+		columns = append(columns, strings.Trim(column, `"`))
+	}
+	if m != nil && m.under {
+		columns = append(columns, types.TrashedUnderColumn)
 	}
 	return columns
 }
@@ -1167,7 +1233,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 		}
 		targets = append(targets, "&v."+f.goName)
 	}
-	targets = append(targets, "&m.Version", "&m.Token")
+	targets = append(append(targets, "&m.Version", "&m.Token"), e.marks.targets()...)
 	w.f("\t\terr := row.Scan(%s)\n\t\tm.ID = v.ID\n\t\treturn v, m, err\n\t},\n", strings.Join(targets, ", "))
 	if !e.deep {
 		w.f("\tClone: func(v %s) %s { return v },\n", e.goName, e.goName)
@@ -1198,11 +1264,17 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 			if r.readPublic {
 				w.f(", ReadPublic: true")
 			}
+			if r.of != "" && !(e.decl.Tree != nil && r.field == e.parentReference()) {
+				// A row in the trash or the archive takes no new row and no move below it (ST-SUP-RP10-LC71).
+				w.f(", Marks: %q", r.of)
+			}
 			w.f("},\n")
 		}
 		w.f("\t},\n")
 	}
 	renderTree(w, e, tenantKey)
+	renderMarks(w, e, tenantKey)
+	renderTrashAbove(w, e)
 	w.f("}))\n\n")
 	w.f("// %sReader gives the read-only repository of %s of a %s handle; the handle refuses an entity that its %s\n// does not declare it reads (ST-SUP-RP10-LC53).\n", e.decl.Name, e.decl.Name, owner, owner)
 	w.f("func %sReader[P any](h *command.Handle[P]) (*command.Reader[%s], error) {\n\treturn command.ReadRepo(h, %sEntity)\n}\n\n", e.decl.Name, e.goName, e.goName)
@@ -1455,6 +1527,14 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 			if r.readPublic {
 				w.f(", ReadPublic: true")
 			}
+			if r.of != "" && !(e.decl.Tree != nil && r.field == e.parentReference()) {
+				// A row in the trash or the archive takes no new row and no move below it (ST-SUP-RP10-LC71).
+				w.f(", Marks: %q", r.of)
+			}
+			if r.rows != "" {
+				// The delete of a row in the trash takes the rows in it with it (ST-SUP-RP10-LC76).
+				w.f(", Rows: %q", r.rows)
+			}
 			if r.relation != "" {
 				w.f(", Relation: %q", r.relation)
 			}
@@ -1551,7 +1631,9 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		w.f("\t// The runtime sets these fields to the caller of a create, and no write changes them (ST-SUP-RP10-LC70).\n\tCaller: []command.CallerField[%s]{\n%s\t},\n", e.goName, strings.Join(callers, ""))
 	}
 	renderTree(w, e, tenantKey)
+	renderMarks(w, e, tenantKey)
 	renderRemoval(w, e, tenantKey)
+	renderTrashAbove(w, e)
 	w.f("}))\n\n")
 	w.f("// %sRepository gives the repository of %s of a command handle; the handle refuses an entity that its command does\n// not declare it writes.\n", e.goName, e.decl.Name)
 	if e.resourceType == "" {

@@ -6,6 +6,7 @@ import (
 	"math"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -188,10 +189,12 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateTrees(service)...)
 	faults.Entities = append(faults.Entities, validateFollows(service)...)
 	faults.Entities = append(faults.Entities, validateRemovedSettings(service.Entities)...)
+	faults.Entities = append(faults.Entities, validateMarks(service)...)
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
-	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities))...)
+	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities), slices.ContainsFunc(service.Entities, types.Entity.Marked))...)
 	faults.Collections = append(faults.Collections, validateLedgerCollections(service)...)
 	faults.Collections = append(faults.Collections, validateTreeCollections(service)...)
+	faults.Collections = append(faults.Collections, validateMarkCollections(service)...)
 	faults.Collections = append(faults.Collections, validateActivity(service)...)
 	faults.Collections = append(faults.Collections, validateMixinUniqueness(service.Mixins)...)
 
@@ -498,10 +501,14 @@ func fieldTypeNames() []string {
 	return names
 }
 
-func operationNames() []string {
+// operationNames gives the operations that a collection may name, in name order, without those of the trash and the
+// archive when no entity has one.
+func operationNames(marked bool) []string {
 	names := make([]string, 0, len(types.ValidOperations))
 	for name := range types.ValidOperations {
-		names = append(names, string(name))
+		if marked || !name.OfMarks() {
+			names = append(names, string(name))
+		}
 	}
 	sort.Strings(names)
 	return names
@@ -1242,7 +1249,7 @@ func validateCollectionReferences(collections []types.Collection, entities []typ
 // that no operation appears more than once within a single collection. The
 // operations of a collection over a ledger are held to the ledger operations
 // instead (validateLedgerCollections).
-func validateCollectionOps(collections []types.Collection, ledgers map[string]bool) []ValidationError {
+func validateCollectionOps(collections []types.Collection, ledgers map[string]bool, marked bool) []ValidationError {
 	var errs []ValidationError
 	for _, c := range collections {
 		// Check for empty operations list — a collection with no operations
@@ -1253,7 +1260,7 @@ func validateCollectionOps(collections []types.Collection, ledgers map[string]bo
 				Rule:     "operation",
 				Path:     collectionPath(c.Name) + ".operations",
 				Found:    "",
-				Allowed:  operationNames(),
+				Allowed:  operationNames(marked),
 				Message:  fmt.Sprintf("collection %q has no operations — each collection must have at least one operation", c.Name),
 			})
 		}
@@ -1277,7 +1284,7 @@ func validateCollectionOps(collections []types.Collection, ledgers map[string]bo
 					Rule:     "operation",
 					Path:     fmt.Sprintf("%s.operations[%d]", collectionPath(c.Name), oi),
 					Found:    string(op),
-					Allowed:  operationNames(),
+					Allowed:  operationNames(marked),
 					Message:  fmt.Sprintf("collection %q has invalid operation %q", c.Name, op),
 				})
 			}

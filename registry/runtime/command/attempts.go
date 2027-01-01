@@ -411,7 +411,7 @@ func ResetAttempts[P any](ctx context.Context, h *Handle[P], c *Counter, on Ref)
 	if r.st != s || r.entity != c.spec.Entity || r.resourceType == "" {
 		return ErrNoResource
 	}
-	return s.resetOn(ctx, c, r.resourceType, r.entity, r.id, r.token)
+	return s.resetOn(ctx, c, r.resourceType, r.entity, r.id, r.token, func() error { return s.refuseMarked(ctx, on, r.entity, actWrite) })
 }
 
 // ResetAttemptsByID is ResetAttempts for the row id of the entity of c, which the fill does not read: the runtime reads
@@ -449,7 +449,7 @@ func ResetAttemptsByID[P any](ctx context.Context, h *Handle[P], c *Counter, id 
 		// An ID that is no key of the entity names no row: 404 before any decision (security review of PR #493, I1).
 		return fmt.Errorf("%w: %s", ErrNotFound, c.spec.Entity)
 	}
-	found, err := rows.resetRow(ctx, s, id)
+	found, marks, err := rows.resetRow(ctx, s, id)
 	if err != nil {
 		return err
 	}
@@ -461,7 +461,9 @@ func ResetAttemptsByID[P any](ctx context.Context, h *Handle[P], c *Counter, id 
 		}
 		return fmt.Errorf("%w: %s", ErrNotFound, c.spec.Entity)
 	}
-	return s.resetOn(ctx, c, rows.resourceTypeName(), c.spec.Entity, id, "")
+	return s.resetOn(ctx, c, rows.resourceTypeName(), c.spec.Entity, id, "", func() error {
+		return s.refusal(View(0).rule(marks, actWrite), c.spec.Entity)
+	})
 }
 
 // resetRows is a written entity whose row a reset by ID names: its resource type, its key check, and whether a row
@@ -469,26 +471,35 @@ func ResetAttemptsByID[P any](ctx context.Context, h *Handle[P], c *Counter, id 
 type resetRows interface {
 	resourceTypeName() string
 	validID(id string) bool
-	resetRow(ctx context.Context, s *state, id string) (bool, error)
+	resetRow(ctx context.Context, s *state, id string) (bool, RowMarks, error)
 }
 
 func (e *Entity[T]) validID(id string) bool { return e.spec.ValidID(id) }
 
 // resetRow tells whether the tenant of s holds the row id, in the transaction of s, with no lock. The statement wraps
-// the row read in EXISTS, so no column comes back and no sealed value is opened (security review of PR #493, L1).
-func (e *Entity[T]) resetRow(ctx context.Context, s *state, id string) (bool, error) {
+// the row read in EXISTS, so no column comes back and no sealed value is opened (security review of PR #493, L1). A row
+// in the trash is not there, and the marks of another one come with it.
+func (e *Entity[T]) resetRow(ctx context.Context, s *state, id string) (bool, RowMarks, error) {
 	var found bool
 	if err := s.queryRow(ctx, "SELECT EXISTS ("+e.statements().selectRow+")", s.tenant.ID(), id).Scan(&found); err != nil {
-		return false, s.failOf(ctx, e, "read "+e.spec.Name, err)
+		return false, RowMarks{}, s.failOf(ctx, e, "read "+e.spec.Name, err)
 	}
-	return found, nil
+	if !found || e.spec.Marks == nil {
+		return found, RowMarks{}, nil
+	}
+	marks, found, err := s.marksOfRow(ctx, e.spec.Name, e.spec.Marks.Of, id)
+	return found && !marks.InTrash(), marks, err
 }
 
 // resetOn decides the command's own permission and the reset guards on the row id of resourceType, and records the
-// reset of the count of c on it with its audit row (ResetAttempts, ResetAttemptsByID). The caller holds the state.
-func (s *state) resetOn(ctx context.Context, c *Counter, resourceType, entity, id, token string) error {
+// reset of the count of c on it with its audit row (ResetAttempts, ResetAttemptsByID). marked refuses, after the
+// decision, a row whose marks take no write. The caller holds the state.
+func (s *state) resetOn(ctx context.Context, c *Counter, resourceType, entity, id, token string, marked func() error) error {
 	r := struct{ resourceType, id, token string }{resourceType, id, token}
 	if err := s.decideCommandOn(ctx, r.resourceType, entity, r.id, r.token); err != nil {
+		return err
+	}
+	if err := marked(); err != nil {
 		return err
 	}
 	// A caller who may also run a command that checks the field on this row would get checks with no limit, a reset

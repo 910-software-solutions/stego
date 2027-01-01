@@ -266,7 +266,7 @@ func (m *model) checkChangeEvents() error {
 	}
 	events := map[string]bool{}
 	for _, e := range m.ctx.Entities {
-		for _, action := range []string{command.EventCreated, command.EventUpdated, command.EventDeleted} {
+		for _, action := range command.EventActions(e) {
 			events[command.ChangeEventType(m.ctx.ServiceName, e.Name, action)] = true
 		}
 	}
@@ -382,10 +382,10 @@ func (m *model) planLists(p *worker) error {
 		entity := list.Entity
 		if read {
 			// A list over an entity that the worker reads returns its view, with no secret column (ST-SUP-RC35-OC19).
-			plan, err = command.ViewListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key, p.decl.Reads)
+			plan, err = command.ViewListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key, p.decl.Reads, m.relations)
 			entity += "View"
 		} else {
-			plan, err = command.ListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key, p.decl.Reads)
+			plan, err = command.ListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key, p.decl.Reads, m.relations)
 		}
 		if err != nil {
 			return fmt.Errorf("worker: the worker %s: %w", p.decl.Name, err)
@@ -798,7 +798,7 @@ func renderRunners(m *model) []byte {
 
 // viewGrant gives the entry of ConsumerReadTables of the entity e.
 func (m *model) viewGrant(e types.Entity) string {
-	cols := command.ViewColumns(m.ctx.Entities, e, m.tenantKey)
+	cols := m.relations.ViewColumns(e, m.tenantKey)
 	quoted := make([]string, len(cols))
 	for i, c := range cols {
 		quoted[i] = strconv.Quote(c)

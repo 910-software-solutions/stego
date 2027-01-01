@@ -167,7 +167,10 @@ type WorkerParts struct {
 	// that a row of one of them has a personal field or a file: the stored answers that can hold such a row close with its
 	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
 	// (ST-SUP-RP07-LC14).
-	TreeTables   []string
+	TreeTables []string
+	// ChildTables are the tables in public of the child entities of Trees with a trash, whose rows go with the row that they
+	// are in: the worker role gets the grants of TreeTables on them too (ST-SUP-RP10-LC76).
+	ChildTables  []string
 	TreeAttempts bool
 	TreeValues   bool
 }
@@ -651,8 +654,8 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	return set, nil
 }
 
-// treeRuntime gives the command runtime on which the outbox worker deletes the rows of the trees. The command runtimes
-// of the service have one configuration but for their entities, and a removal takes its entity from the parts, so each
+// treeRuntime gives the command runtime on which the outbox worker deletes the rows of the trees, and the controller those
+// of the trash. The command runtimes of the service have one configuration but for their entities, and a removal takes its entity from the parts, so each
 // serves it; the one of the workers comes first, whose runs the outbox worker does too.
 func (svc *Service) treeRuntime() *command.Runtime {
 	for _, rt := range []*command.Runtime{svc.workers, svc.collections, svc.commands} {
@@ -768,6 +771,10 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
+	purge, err := svc.trashJob()
+	if err != nil {
+		return nil, err
+	}
 	move, err := svc.fileMoveJob()
 	if err != nil {
 		return nil, err
@@ -776,7 +783,7 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && move == nil && checks == nil && kept == 0 &&
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && move == nil && checks == nil && purge == nil && kept == 0 &&
 		checkDomains == nil && checkDirectories == nil {
 		return nil, nil
 	}
@@ -877,6 +884,9 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 		if job != nil {
 			jobs = append(jobs, *job)
 		}
+	}
+	if purge != nil {
+		jobs = append(jobs, *purge)
 	}
 	if w.periodic, err = lease.NewPeriodic(lease.PeriodicConfig{Lease: leaseOf, Retry: client.RetryEvery(), Jobs: jobs}); err != nil {
 		return nil, err

@@ -356,7 +356,7 @@ func TestTreeCollections(t *testing.T) {
 			if operationMethods[op] == "" {
 				t.Errorf("the operation %s has no method", op)
 			}
-			if !op.OfTree() && op.DecidedBy() != op {
+			if !op.OfTree() && op != types.OpListTrash && op != types.OpListArchive && op.DecidedBy() != op {
 				t.Errorf("the operation %s is decided by %s", op, op.DecidedBy())
 			}
 		}
@@ -540,6 +540,23 @@ func TestTreeRemovalNames(t *testing.T) {
 		service.Entities[0].Tree = &types.Tree{Parent: "parent_id"}
 		if faults := validateWorkerNames(service); len(faults) != 1 || faults[0].Path != "workers[0].name" || !strings.Contains(faults[0].Message, "give the worker another name") {
 			t.Errorf("a service with a tree gives %+v", faults)
+		}
+	})
+	t.Run("ST-DECL-INV128-T Q: no worker of a service with a trash has the name of the job that empties it", func(t *testing.T) {
+		runtime, err := os.ReadFile("../../registry/runtime/command/purge.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := `TrashPurgeWorker = "` + trashPurgeWorker + `"`; !strings.Contains(string(runtime), text) {
+			t.Errorf("the runtime library does not hold %s", text)
+		}
+		service := &types.ServiceDeclaration{Workers: []types.Worker{{Name: trashPurgeWorker}}, Entities: []types.Entity{{Name: "Node", Archive: true}}}
+		if faults := validateWorkerNames(service); len(faults) != 0 {
+			t.Errorf("a service with no trash gives %+v", faults)
+		}
+		service.Entities[0].Trash = &types.Trash{}
+		if faults := validateWorkerNames(service); len(faults) != 1 || faults[0].Path != "workers[0].name" || !strings.Contains(faults[0].Message, "give the worker another name") {
+			t.Errorf("a service with a trash gives %+v", faults)
 		}
 	})
 }

@@ -72,6 +72,10 @@ type DownloadSpec[T any] struct {
 	// there now.
 	Of     files.Owner
 	Number func(r *http.Request) string
+	// View also gives the file of a row in the trash (Repository.With), for the export of a person's data, and is zero
+	// for a route of a collection, where such a row is not there (ST-SUP-RP10-LC72, LC75). The file of an archived row is
+	// given with no view.
+	View View
 }
 
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
@@ -401,7 +405,7 @@ func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, 
 		if bytes {
 			repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
 		}
-		row, err := repo.Get(ctx, id)
+		row, err := repo.With(s.View).Get(ctx, id)
 		if err != nil {
 			return none, err
 		}

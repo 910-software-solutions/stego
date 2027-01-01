@@ -80,7 +80,7 @@ func routeOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, noRelations, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +89,9 @@ func routeOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
 	}
 	return file.Content, nil
 }
+
+// noRelations are those of a document with no collection.
+var noRelations command.Relations
 
 // serviceOpenAPIFile gives openapi.json of the service of ctx: the collection routes and the command and query routes
 // that the current version of the API has. For another version than 0 it gives openapi.v<version>.json, with those of
@@ -113,7 +116,13 @@ func serviceOpenAPIFile(service gen.Context, version int) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
-	file, err := generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
+	var relations command.Relations
+	if marked(ctx.Entities) {
+		if relations, err = command.SchemaRelations(ctx); err != nil {
+			return gen.File{}, fmt.Errorf("rest-api: %w", err)
+		}
+	}
+	file, err := generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, relations, routes)
 	if err != nil || version == 0 {
 		return file, err
 	}

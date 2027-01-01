@@ -231,19 +231,24 @@ func New() commands.CountItemsFill {
 }
 `
 
-// childProject makes the project of childService as a service author does: stego init, stego validate, the fills with
-// stego test and a sign-off by a key that SIGNERS lists, then stego plan and stego apply.
+// childProject makes the project of childService.
 func childProject(t *testing.T) string {
+	t.Helper()
+	return filledProject(t, childService, childSchema, childProto, map[string]string{"change-item": changeItemFill, "count-items": countItemsFill})
+}
+
+// filledProject makes a project with commands as a service author does: stego init, stego validate, the fills with
+// stego test and a sign-off by a key that SIGNERS lists, then stego plan and stego apply.
+func filledProject(t *testing.T, service, schema, proto string, fills map[string]string) string {
 	t.Helper()
 	keys := testFillKeys(t)
 	p := &fillProject{dir: serviceFolder(t), keys: keys}
 	p.must(t, "no-key", "init", "--archetype", "rest-crud")
-	service := strings.Replace(childService, "overrides:\n", "overrides:\n  command: {proto_files: [{path: proto/todo.proto, import_path: todo.proto}]}\n", 1)
+	service = strings.Replace(service, "overrides:\n", "overrides:\n  command: {proto_files: [{path: proto/todo.proto, import_path: todo.proto}]}\n", 1)
 	p.write(t, "service.yaml", service)
-	p.write(t, "authz/schema.zed", childSchema)
-	p.write(t, "proto/todo.proto", childProto)
+	p.write(t, "authz/schema.zed", schema)
+	p.write(t, "proto/todo.proto", proto)
 	p.write(t, "SIGNERS", keys.signers)
-	fills := map[string]string{"change-item": changeItemFill, "count-items": countItemsFill}
 	for name, source := range fills {
 		folder := strings.ReplaceAll(name, "-", "_")
 		p.write(t, "fills/"+name+"/fill.yaml", "kind: fill\nname: "+name+"\nimplements: command.command\n")

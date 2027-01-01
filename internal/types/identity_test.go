@@ -246,6 +246,7 @@ var declarationKeys = map[string]string{
 	"Subscription.id":                              "id",
 	"Subscription.name":                            "reference", // the name itself, which reading replaces with the ID
 	"Subscription.source":                          "none",
+	"Trash.keep_for":                               "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",

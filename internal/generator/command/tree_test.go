@@ -120,7 +120,7 @@ func TestTreeEntity(t *testing.T) {
 
 		// A list of a command and one of a worker that only reads the entity leave the marked rows out.
 		list := types.WorkerList{Name: "by-name", Entity: "Node", Filter: []types.ListTerm{{Field: "name", Op: types.ListEquals, Param: "name"}}}
-		written, err := ListStatements(list, treeContext().Entities, "tenant_id", nil)
+		written, err := ListStatements(list, treeContext().Entities, "tenant_id", nil, Relations{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,12 +128,12 @@ func TestTreeEntity(t *testing.T) {
 		lockable := treeContext()
 		lockable.Entities[1].LockAtMost = &most
 		list.Lock = true
-		locked, err := ListStatements(list, lockable.Entities, "tenant_id", nil)
+		locked, err := ListStatements(list, lockable.Entities, "tenant_id", nil, Relations{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		list.Lock = false
-		viewed, err := ViewListStatements(list, treeContext().Entities, "tenant_id", []string{"Node"})
+		viewed, err := ViewListStatements(list, treeContext().Entities, "tenant_id", []string{"Node"}, Relations{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +143,7 @@ func TestTreeEntity(t *testing.T) {
 			}
 		}
 		list.Entity, list.Filter[0].Field = "Space", "title"
-		if plain, err := ListStatements(list, treeContext().Entities, "tenant_id", nil); err != nil || strings.Contains(plain.Read, "tree_removed_at") {
+		if plain, err := ListStatements(list, treeContext().Entities, "tenant_id", nil, Relations{}); err != nil || strings.Contains(plain.Read, "tree_removed_at") {
 			t.Errorf("the list of an entity with no tree is %q and %v", plain.Read, err)
 		}
 	})
@@ -187,7 +187,7 @@ func TestTreeEntity(t *testing.T) {
 		if !strings.Contains(view, `AND \"tree_removed_at\" IS NULL",`) || strings.Count(view, `Field: "parent_id"`) != 2 {
 			t.Errorf("the view of Node reads a marked row, or its reference does not name the field of the parent:\n%s", view)
 		}
-		columns := strings.Join(ViewColumns(nil, treeContext().Entities[1], "tenant_id"), " ")
+		columns := strings.Join(Relations{}.ViewColumns(treeContext().Entities[1], "tenant_id"), " ")
 		if want := "tenant_id id space_id parent_id name made_by version authz_token tree_removed_at"; columns != want {
 			t.Errorf("a worker that reads Node may read the columns %s, want %s", columns, want)
 		}

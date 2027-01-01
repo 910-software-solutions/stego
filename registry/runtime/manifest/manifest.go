@@ -75,7 +75,8 @@ type Table struct {
 	// lookup index with an expression or a predicate that the table has.
 	Indexes []Index
 	// OptionalIndexes are indexes that the table may lack, such as the index of an operation that this release does
-	// not serve and that a running process of the release before still reads: when the table has an index of that
+	// not serve and that a running process of the release before still reads, or the unique index that a schema change at
+	// expand leaves until its contract step drops it (ST-SUP-RC01-OC60): when the table has an index of that
 	// exact name, it must be the index of the manifest, as one of Indexes must; when it lacks it, or when a build left
 	// it invalid, that is no fault (ST-SUP-RC28-OC10).
 	OptionalIndexes []Index

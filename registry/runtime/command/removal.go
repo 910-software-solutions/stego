@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Removal declares that the rows of an entity go with the rows that they follow, or that rows of other entities go with
@@ -30,15 +31,21 @@ type Removal struct {
 // Use is a reference that keeps a row in its table: Has reads one boolean, whether a row refers to the row $2.
 type Use struct {
 	Has string
+	// LeavesTrash tells that it is the one of a child entity whose rows go with a row that leaves the trash (Config.Children),
+	// so it keeps only a row that is not in the trash (ST-SUP-RP10-LC76).
+	LeavesTrash bool
 	// Table is the table of an entity that the service drops, and empty for each other one. The table goes at the contract
 	// step of the drop, which can run while this release does, so Has runs only while the table is there.
 	Table string
 }
 
-// used tells whether a row refers to the row id by a reference of Removal.InUse.
-func (r *Repository[T]) used(ctx context.Context, step, id string) (used bool, err error) {
+// used tells whether a row refers to the row id, which has the marks, by a reference of Removal.InUse.
+func (r *Repository[T]) used(ctx context.Context, step, id string, marks RowMarks) (used bool, err error) {
 	s := r.st
 	for _, use := range r.entity.spec.Removal.InUse {
+		if use.LeavesTrash && marks.InTrash() {
+			continue
+		}
 		if use.Table != "" {
 			there := false
 			if err := s.queryRow(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", use.Table).Scan(&there); err != nil {
@@ -56,6 +63,69 @@ func (r *Repository[T]) used(ctx context.Context, step, id string) (used bool, e
 		}
 	}
 	return false, nil
+}
+
+// TrashAbove is what a view of the trash needs of an entity whose rows follow a row that can be in the trash: that row takes
+// them away with it, as a delete does, and a restore gives them back (ST-SUP-RP10-LC76). Each statement of the entity holds
+// the condition Live, which hides them.
+type TrashAbove struct {
+	// Of reads, in the form of Marks.Of, the time of a row in the trash that each row of the IDs $2 follows, directly or
+	// through others, or NULL.
+	Of string
+	// Live is the condition in the text of each statement, and InTrash the one that a view of the trash has in its place.
+	Live, InTrash string
+}
+
+// checkTrashAbove checks EntitySpec.TrashAbove and gives a copy of it, or nil for an entity with none.
+func checkTrashAbove[T any](spec EntitySpec[T]) (*TrashAbove, error) {
+	if spec.TrashAbove == nil {
+		return nil, nil
+	}
+	above := *spec.TrashAbove
+	if err := params(spec.Name, "TrashAbove.Of", above.Of, 2); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(above.Live, " AND ") || !strings.HasPrefix(above.InTrash, " AND ") || !strings.Contains(spec.Select, above.Live) {
+		return nil, fmt.Errorf("command: the TrashAbove of %s needs the two conditions, and Select holds the first one", spec.Name)
+	}
+	return &above, nil
+}
+
+// viewText gives a statement of the entity as the view of the repository runs it: a view of the trash also finds the rows
+// that follow a row in the trash.
+func (r *Repository[T]) viewText(statement string) string {
+	if !r.view.has(Trashed) {
+		return statement
+	}
+	return r.entity.trashText(statement)
+}
+
+// trashText gives a statement of the entity that also finds the rows that follow a row in the trash.
+func (e *Entity[T]) trashText(statement string) string {
+	if above := e.spec.TrashAbove; above != nil {
+		return strings.ReplaceAll(statement, above.Live, above.InTrash)
+	}
+	return statement
+}
+
+// trashAbove gives the time of a row in the trash that each of the rows ids follows, for those that follow one. Only a view
+// of the trash finds such a row, and a write after a trash in the same attempt.
+func (r *Repository[T]) trashAbove(ctx context.Context, ids ...string) (map[string]time.Time, error) {
+	above := r.entity.spec.TrashAbove
+	if above == nil || len(ids) == 0 || !r.view.has(Trashed) && !r.st.remarked {
+		return nil, nil
+	}
+	rows, err := r.st.readMarks(ctx, "the rows that "+r.entity.spec.Name+" follows", above.Of, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for id, row := range rows.rows {
+		if !row.trashed.IsZero() {
+			out[id] = row.trashed
+		}
+	}
+	return out, nil
 }
 
 // Follower is a reference of another entity by which its rows follow a row.

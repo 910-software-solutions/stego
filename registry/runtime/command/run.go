@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -101,6 +102,9 @@ type Config struct {
 	// Entities are the entities of the service. FromRequest makes a loaded value only of one of them
 	// (ST-SUP-RP10-LC32).
 	Entities []Declared
+	// Children are the child entities of the entities with a trash, whose rows go with a row that is deleted from the
+	// trash. One whose rows refer to rows of another one of them comes before it (ST-SUP-RP10-LC76).
+	Children []Child
 	// Telemetry starts the operation spans of SpanNames, or nil for none.
 	Telemetry *otel.Runtime
 	// Logger gives the log of an outcome row that was not written (ST-SUP-RP10-LC06). Nil logs nothing.
@@ -298,6 +302,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, fmt.Errorf("command: the entity %s has a file field over %d bytes, which only a service with a store outside the database takes (ST-SUP-RC20-OC65)", e.entityName(), files.MaxFileBytes)
 		}
 	}
+	if err := checkMarked(cfg.Entities); err != nil {
+		return nil, err
+	}
 	rt := &Runtime{cfg: cfg, slots: &slotSeal{entities: map[Declared]bool{}}}
 	if cfg.Ring != nil {
 		store := cfg.Files
@@ -472,6 +479,10 @@ type Resource struct {
 	// Run decides a create of an entity with no parent, as Provision does (ST-SUP-RC27-OC09): no row names it, so
 	// Run reads no row, and Token and ValidID are empty. It is empty for every other command.
 	Service string
+	// Marks is the statement Marks.Of of the entity of the resource when its rows can go to the trash or the archive, and
+	// empty otherwise: a command whose resource is in the trash gets the answer of one that is not there, unless its fill
+	// reads the row through a view of the trash (ST-SUP-RP10-LC72, Repository.With).
+	Marks string
 }
 
 // Command is one checked command declaration.
@@ -520,6 +531,9 @@ func NewCommand[P any](spec CommandSpec[P]) (_ *Command[P], err error) {
 		return nil, fmt.Errorf("command: %s declares a permission, which Run decides, and a permission that its fill decides on a stored row", spec.Name)
 	}
 	if err := checkResource(spec.Name, spec.Permission, spec.Resource); err != nil {
+		return nil, err
+	}
+	if err := checkResourceMarks(spec.Name, spec.Resource, spec.Writes, spec.Reads); err != nil {
 		return nil, err
 	}
 	changeEvents, err := checkChangeEvents(spec.Name, spec.Writes, destinations, spec.ChangeEvents)
@@ -897,6 +911,9 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if err != nil {
 			s.close()
 			call.Returned()
+			if s.resourceHidden(err) {
+				err = ErrDenied
+			}
 			return idempotency.Response{}, &fillFailure{err: err}
 		}
 		response, err := callFill(ctx, s, call, func(ctx context.Context) (idempotency.Response, error) {
@@ -1098,7 +1115,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	if r.Service == "" {
 		s.decide(r.Type, id)
 	}
-	return nil
+	return s.hideResource(ctx, r, id)
 }
 
 // checkResourceVersion refuses, after the permission of the command and before its fill, a request that names another
@@ -1183,6 +1200,9 @@ func callFill[R any](ctx context.Context, s *state, call *probe.Call, fill func(
 	case s.conflict != nil:
 		// A fill that ignores a conflict cannot commit (ST-SUP-RP10-LC25).
 		return zero, &fillFailure{err: s.conflict, conflict: true}
+	case s.resourceHidden(cmp.Or(s.broken, err)):
+		// The resource of the command is in the trash, so the call did not find it, whatever the fill did.
+		return zero, &fillFailure{err: ErrDenied}
 	case s.broken != nil:
 		return zero, &fillFailure{err: s.broken, logged: s.logged}
 	case err != nil:
