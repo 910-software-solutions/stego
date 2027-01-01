@@ -513,7 +513,7 @@ func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, err
 	if err := r.deleteFiles(ctx, from); err != nil {
 		return false, err
 	}
-	if err := r.deleted(ctx, from.value, from.meta); err != nil {
+	if err := r.deleted(ctx, from.value, from.meta, false); err != nil {
 		return false, err
 	}
 	return true, s.stageRemoval(treeRemoval{Version: treeRemovalVersion, Entity: e.spec.Name, Root: from.meta.ID,
@@ -759,5 +759,5 @@ func (r *Repository[T]) removeRow(ctx context.Context, id string) error {
 	if err := r.deleteFiles(ctx, view[T]{value: value, meta: meta}); err != nil {
 		return err
 	}
-	return r.deleted(ctx, value, meta)
+	return r.deleted(ctx, value, meta, true)
 }

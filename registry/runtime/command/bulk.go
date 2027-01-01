@@ -170,7 +170,7 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	s.tuples = &[]authz.TupleWrite{}
 	defer func() { s.tuples = nil }()
 	for _, row := range rows {
-		if err := r.deleted(ctx, row.value, row.meta); err != nil {
+		if err := r.deleted(ctx, row.value, row.meta, true); err != nil {
 			return 0, false, err
 		}
 	}

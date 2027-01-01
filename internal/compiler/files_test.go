@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -168,7 +169,7 @@ func TestFilesService(t *testing.T) {
 		"STEGO_FILES_DROP_BINARY="+next(0), "STEGO_FILES_DROPPED_BINARY="+next(1), "STEGO_FILES_AGAIN_BINARY="+next(2))
 	output, err := run.CombinedOutput()
 	if err != nil {
-		t.Errorf("the check of the generated service: %v\n%s", err, output)
+		t.Errorf("the check of the generated service: %v\n%s\nthe failed steps:\n%s", err, output, failedSteps(output))
 	}
 	for _, id := range filesChecks {
 		t.Run(id, func(t *testing.T) {
@@ -177,6 +178,12 @@ func TestFilesService(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failedSteps gives the first line of each message of a failed check, so it stands at the end of a log of which a
+// workflow keeps only the last lines. The log of the service is JSON, so none of its lines is one.
+func failedSteps(output []byte) string {
+	return strings.Join(regexp.MustCompile(`(?m)^\s+\w+_test\.go:\d+: .*$`).FindAllString(string(output), -1), "\n")
 }
 
 // filesHeld applies the project and gives each of the words that its generated code, API document, deployment files and

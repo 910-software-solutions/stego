@@ -257,7 +257,7 @@ var partsClassifiedFor = map[string]string{
 	// v0.269.0 is v0.268.0 with the third release train: the invitations and the roles of a tenant, a second sign-in,
 	// several sign-in providers, large files, one SpiceDB for each service, the end of a tenant claim, and the
 	// retiring of a background job. partsNotRead names each field of Parts that the migration job does not read.
-	"v0.269.0": "h1:d/j+0hBZos+lPqWf4z5rCdcVHw59RyYm9lz8n7/JfYk=",
+	"v0.269.0": "h1:4Zv/4IyAh2/lPM8MBpRlnHHm/gb7dc4J7owDS8Q3IU4=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

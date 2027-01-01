@@ -1179,6 +1179,25 @@ func TestTreeRemoval(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP06-LC30-T03 The removals of a row that only gets the mark of its tree do not yield, and those of each row that the worker deletes do", func(t *testing.T) {
+		e := newTreeEnv(t, nil)
+		e.seed("n1", "n2<n1", "n3<n2", "n4<n3")
+		if err := e.do(e.remove("n2")); err != nil {
+			t.Fatal(err)
+		}
+		const removals = `SELECT count(*) FROM stego_outbox.messages WHERE kind = 'authz.delete_relation' AND yields = $1`
+		if marked, gone := e.count(removals, false), e.count(removals, true); marked != 3 || gone != 0 {
+			t.Fatalf("of the removals of the marked row %d yield and %d do not, want none and one for each of its 3 relations", gone, marked)
+		}
+		if err := e.step(e.ctx, e.removal()); err != nil {
+			t.Fatal(err)
+		}
+		if marked, gone := e.count(removals, false), e.count(removals, true); marked != 3 || gone != 6 || e.tree() != "n1" {
+			t.Fatalf("after the worker the tree is %q, %d removals yield and %d do not, want 6 and 3", e.tree(), gone, marked)
+		}
+		e.exec(`DELETE FROM stego_outbox.messages WHERE destination = 'kafka'`)
+	})
+
 	t.Run("ST-SUP-RP10-LC67-T03 The delete of a row with rows below it in a tree that is not removable is refused and changes nothing", func(t *testing.T) {
 		e := newTreeEnv(t, func(tree *Tree) { tree.Removable = false })
 		e.seed("n1", "n2<n1")

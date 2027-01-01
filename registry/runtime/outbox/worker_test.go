@@ -1579,7 +1579,7 @@ func TestWorkerBulkhead(t *testing.T) {
 		woken, ended := make(chan struct{}, 1), make(chan struct{})
 		go func() {
 			defer close(ended)
-			idle.runOne(ctx, ctx, "authz", woken)
+			idle.runOne(ctx, ctx, "authz", false, woken)
 		}()
 		for i := int64(1); i <= 5; i++ {
 			woken <- struct{}{}
@@ -1743,6 +1743,156 @@ func TestWorkerBulkhead(t *testing.T) {
 		}
 		if s := readRow(t, db, other.ID); s.State != OutcomeUnknown || s.FailureCode != "lease-expired" {
 			t.Fatalf("the expired lease of authz is %s with %q", s.State, s.FailureCode)
+		}
+	})
+}
+
+// yielding gives n messages of destination, each of its own key, that yield.
+func yielding(destination string, n int) []Message {
+	messages := make([]Message, n)
+	for i := range messages {
+		messages[i] = message(destination, fmt.Sprintf("gone:%d", i))
+		messages[i].Yields = true
+	}
+	return messages
+}
+
+func TestWorkerAhead(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC43-T01 The claim ahead passes over the messages that yield, and over nothing else", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		q := newQueue(t, db, nil)
+		ctx := context.Background()
+		gone := yielding("authz", 2)
+		// The removal of a person from a team comes before the grant of a new document to the team, and a grant of the
+		// resource of a deleted row comes after the removal of its relationships.
+		removal, grant, again, other := message("authz", "team:1"), message("authz", "document:1"), message("authz", "gone:0"), message("audit", "x:1")
+		enqueue(t, db, q, other)
+		enqueue(t, db, q, gone...)
+		enqueue(t, db, q, removal, again, grant)
+		claimed := func(ahead bool) uuid.UUID {
+			t.Helper()
+			got, err := q.claim(ctx, "authz", ahead, 1, time.Minute)
+			if err != nil || len(got) > 1 {
+				t.Fatalf("the claim gave %v, %v", got, err)
+			}
+			if len(got) == 0 {
+				return uuid.Nil
+			}
+			if ok, err := q.acknowledge(ctx, got[0].Receipt); err != nil || !ok {
+				t.Fatalf("the message did not end: %t, %v", ok, err)
+			}
+			return got[0].ID
+		}
+		for i, want := range []struct {
+			ahead bool
+			id    uuid.UUID
+		}{{true, removal.ID}, {true, grant.ID}, {true, uuid.Nil}, {false, gone[0].ID}, {true, again.ID}, {true, uuid.Nil}, {false, gone[1].ID}} {
+			if got := claimed(want.ahead); got != want.id {
+				t.Fatalf("the claim %d gave %s, want %s", i, got, want.id)
+			}
+		}
+		if s := readRow(t, db, other.ID); s.State != Pending {
+			t.Errorf("the message of another destination is %s", s.State)
+		}
+		for name, edit := range map[string]func(*Message){
+			"a private message":            func(m *Message) { m.Private = true },
+			"a message of the Kafka inbox": func(m *Message) { m.Position = &Position{Partition: 1, Offset: 1} },
+		} {
+			m := yielding("authz", 1)[0]
+			edit(&m)
+			if err := validateMessage(m, MaxPayloadBytes); err == nil {
+				t.Errorf("the queue took %s that yields", name)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC43-T02 With a slot ahead, a small write lands while a large delete waits, and each message still lands", func(t *testing.T) {
+		for _, ahead := range []bool{true, false} {
+			db, _ := testDatabase(t)
+			q := newQueue(t, db, nil)
+			enqueue(t, db, q, yielding("authz", 24)...)
+			// Each removal stands in its slot until the test gives it an end.
+			ends := make(chan struct{}, 24)
+			var begun, small atomic.Int64
+			w := newWorker(t, q, func(c *WorkerConfig) { c.Concurrency, c.PollInterval = 1, 10*time.Millisecond })
+			register(t, w, Destination{Name: "authz", Slots: 2, Ahead: ahead, MustLand: true, Idempotent: true,
+				Handler: func(ctx context.Context, _ *sql.Tx, d Delivery) error {
+					if d.ResourceKey == "document:1" {
+						small.Add(1)
+						return nil
+					}
+					begun.Add(1)
+					select {
+					case <-ends:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}})
+			_, result := startWorker(t, w)
+			// The slot ahead works on a removal too while there is nothing else.
+			await(t, func() bool { return begun.Load() == 2 })
+			enqueue(t, db, q, message("authz", "document:1"))
+			ends <- struct{}{}
+			ends <- struct{}{}
+			if ahead {
+				await(t, func() bool { return small.Load() == 1 })
+			} else {
+				await(t, func() bool { return begun.Load() == 4 })
+				if small.Load() != 0 {
+					t.Error("with no slot ahead the small write passed the delete")
+				}
+			}
+			if n := count(t, db, "SELECT count(*) FROM stego_outbox.messages WHERE resource_key LIKE 'gone:%' AND state <> 'done'"); n < 20 {
+				t.Errorf("%d removals waited, want most of them", n)
+			}
+			for range 22 {
+				ends <- struct{}{}
+			}
+			await(t, func() bool {
+				return count(t, db, "SELECT count(*) FROM stego_outbox.messages WHERE state = 'done'") == 25
+			})
+			w.StopClaiming()
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC43-T03 The claim ahead reads the index that holds no message that yields", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		q := newQueue(t, db, nil)
+		ctx := context.Background()
+		for range 10 {
+			batch := yielding("authz", 30)
+			for i := range batch {
+				batch[i].ResourceKey = batch[i].ID.String()
+			}
+			enqueue(t, db, q, batch...)
+		}
+		small := message("authz", "document:1")
+		enqueue(t, db, q, small)
+		conn, err := admin(t, db).Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		for _, statement := range []string{`ANALYZE stego_outbox.messages`, `SET enable_seqscan = off`} {
+			if _, err := conn.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var plan string
+		if err := conn.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) SELECT m.id FROM stego_outbox.messages AS m
+ WHERE m.destination = 'authz' AND NOT m.yields AND m.state IN ('pending', 'outcome_unknown', 'reconciling') AND m.available_at <= now()
+ ORDER BY m.sequence LIMIT 1`).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, "messages_destination_ahead") {
+			t.Fatalf("the claim ahead does not read the index messages_destination_ahead:\n%s", plan)
+		}
+		if got, err := q.claim(ctx, "authz", true, 1, time.Minute); err != nil || len(got) != 1 || got[0].ID != small.ID {
+			t.Fatalf("the claim ahead gave %v, %v", got, err)
 		}
 	})
 }
