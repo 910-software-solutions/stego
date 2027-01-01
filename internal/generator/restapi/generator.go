@@ -253,7 +253,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	files = append(files, routerFile)
 
 	// Generate errors file with RFC 9457 Problem Details support.
-	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase)
+	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase, marked(ctx.Entities))
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating errors: %w", err)
 	}
@@ -592,7 +592,7 @@ func deriveErrorPrefix(serviceName string) string {
 // generateErrors produces the errors.go file with RFC 9457 Problem Details
 // types, error constructors, and a handleError function for serialization.
 // runtime.go declares MaxRequestBody.
-func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.File, error) {
+func generateErrors(ns string, serviceName string, errorTypeBase string, marks bool) (gen.File, error) {
 	var buf bytes.Buffer
 
 	prefix := deriveErrorPrefix(serviceName)
@@ -617,6 +617,9 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\tTraceID          string            `json:\"trace_id,omitempty\"`\n")
 	fmt.Fprintf(&buf, "\tTimestamp        string            `json:\"timestamp,omitempty\"`\n")
 	fmt.Fprintf(&buf, "\tValidationErrors []ValidationError `json:\"validation_errors,omitempty\"`\n")
+	if marks {
+		fmt.Fprintf(&buf, "\t// Rows are the rows of a refused restore whose values are taken, each with its ID and its fields.\n\tRows any `json:\"rows,omitempty\"`\n")
+	}
 	fmt.Fprintf(&buf, "}\n\n")
 
 	// ValidationError struct.

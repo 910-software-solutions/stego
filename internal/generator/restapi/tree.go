@@ -160,7 +160,7 @@ func (w *runtimeHandlerWriter) lockTree(op types.Operation, row string) {
 	name := toPascalCase(c.entity.Tree.Parent)
 	lock := "if err := repo.LockTree(ctx); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n"
 	switch op {
-	case types.OpDelete:
+	case types.OpDelete, types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive:
 		w.f("\t\t// The lock of the tree comes before the lock of the row (ST-SUP-RP10-LC66).\n\t\t%s", lock)
 	case types.OpPatch:
 		// No patch gives a reference, so a patch moves no row.
@@ -227,7 +227,7 @@ func (w *runtimeHandlerWriter) treePageOf() {
 	c := w.c
 	w.f("\t\tpage := treePage{items: make([]any, 0, len(result.Items)), next: result.Next, more: result.More}\n\t\tfor _, row := range result.Items {\n\t\t\tview := row.Value.Value()\n")
 	w.f("\t\t\titem, err := treeItem(%sPresented(%s), fields, view.CreatedTime, view.UpdatedTime, row.Can, row.Children)\n", c.camel, w.presentedArgs(c.camel+"FromView(view)", "view.Version"))
-	w.f("\t\t\tif err != nil {\n\t\t\t\treturn treePage{}, err\n\t\t\t}\n\t\t\tpage.items = append(page.items, item)\n\t\t}\n\t\treturn page, nil\n\t})\n")
+	w.f("\t\t\tif err != nil {\n\t\t\t\treturn treePage{}, err\n\t\t\t}\n\t\t\tpage.items = append(page.items, %s)\n\t\t}\n\t\treturn page, nil\n\t})\n", w.withMarks("item", "row.Value.Marks()"))
 }
 
 // respondPage writes the answer of a page of a tree, in the form of a list.
@@ -311,7 +311,7 @@ func (w *runtimeHandlerWriter) path() {
 		w.f("\t\tif path[len(path)-1].Value().%s != scope {\n\t\t\treturn nil, query.ErrNotFound\n\t\t}\n", toPascalCase(c.scope))
 		w.ancestors(true, "nil", false)
 	}
-	w.f("\t\titems := make([]any, 0, len(path))\n\t\tfor _, row := range path {\n\t\t\titems = append(items, %sPresented(%s))\n\t\t}\n\t\treturn items, nil\n\t})\n", c.camel, w.presentedArgs(c.camel+"FromView(row.Value())", "row.Value().Version"))
+	w.f("\t\titems := make([]any, 0, len(path))\n\t\tfor _, row := range path {\n\t\t\titems = append(items, %s)\n\t\t}\n\t\treturn items, nil\n\t})\n", w.presented(c.camel+"FromView(row.Value())", "row.Value().Version", "row.Marks()", ""))
 	w.f("\tif err != nil {\n\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n", e.Name)
 	if w.envelope {
 		w.f("\t_ = json.NewEncoder(w).Encode(map[string]any{\"kind\": %q, \"size\": len(items), \"items\": items})\n}\n\n", e.Name+"List")
