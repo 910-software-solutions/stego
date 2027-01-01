@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
+	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/ports"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"gopkg.in/yaml.v3"
@@ -148,7 +149,9 @@ func copyServiceRegistry(t *testing.T, dst string) (string, string) {
 // goCacheFolder gives the build cache of the go command of the test run.
 func goCacheFolder(t *testing.T) string {
 	t.Helper()
-	out, err := exec.Command("go", "env", "GOCACHE").Output()
+	command := exec.Command("go", "env", "GOCACHE")
+	command.Env = localtest.GoEnv()
+	out, err := command.Output()
 	if err != nil {
 		t.Fatalf("go env GOCACHE: %v", err)
 	}
