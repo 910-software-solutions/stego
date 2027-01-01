@@ -1,10 +1,8 @@
 # Say what a guest of another company may see
 
-> **Not served yet.** This version of STEGO checks `tenancy.guests` and `shares`, and then refuses them, because no part
-> of the service serves them. You can write and correct them now, and take them out until a later version.
-
 A **guest** is a person who is not a member of a tenant and who reaches one row of it. A person of the tenant shares the
 row by an invitation. The row stays in its tenant. The guest sees the row and the rows below it, and nothing else.
+The example that the tests run is in `internal/compiler/testdata/guests/project`.
 
 ```yaml
 tenancy:

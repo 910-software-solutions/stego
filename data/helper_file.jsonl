@@ -94,7 +94,6 @@
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/base_shares.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/guest_wiring.go"}
-{"record_id":"ST-GL22","file":"internal/compiler/guests_test_build.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/member_wiring.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/rate_limits.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
