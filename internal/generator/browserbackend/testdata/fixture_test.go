@@ -530,6 +530,15 @@ func setup(t *testing.T) *fixture {
 	f.backend = f.start(t)
 	return f
 }
+
+// checkedStore makes the store of the keys and checks the database one time, with no wait.
+func checkedStore(ctx context.Context, db *sql.DB, keys ...[]byte) (*sessionStore, error) {
+	s, err := newStore(db, keys...)
+	if err != nil {
+		return nil, err
+	}
+	return s, s.verify(ctx)
+}
 func (f *fixture) start(t *testing.T) *Backend {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

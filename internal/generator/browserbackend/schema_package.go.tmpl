@@ -3,9 +3,11 @@ package {{.Package}}
 
 import (
  "context"
+ "crypto/x509"
  "database/sql"
  "errors"
  "io"
+ "net"
  "os"
  "path/filepath"
  "regexp"
@@ -21,8 +23,17 @@ var ErrSchema = errors.New("browser session schema or permissions differ")
 
 // Fault is a refusal of the schema check (ST-SUP-RC02-OC57): its class, one of owner, login, table, column,
 // constraint, index and grant, and the name of the generated object. It holds no configuration value, secret,
-// password or database error text. errors.Is(fault, ErrSchema) is true.
-type Fault struct{ class, object string }
+// password or database error text. errors.Is(fault, ErrSchema) is true. cause tells the faults of the class table
+// apart, and is the cause class of the failure record: a fixed name.
+type Fault struct{ class, object, cause string }
+
+// The causes of a fault of the class table: a session table that does not exist, a PostgreSQL version out of range and
+// a public namespace that holds other objects. A table that is there and differs has none of them.
+const (
+ tableMissing = "table_missing"
+ versionRefused = "version_not_supported"
+ namespaceInUse = "namespace_not_empty"
+)
 
 func (f *Fault) Error() string { return "browser session schema: " + f.class + " " + f.object }
 func (f *Fault) Is(target error) bool { return target == ErrSchema }
@@ -30,6 +41,11 @@ func (f *Fault) Is(target error) bool { return target == ErrSchema }
 // FaultClass and FaultObject give the class and the generated object, which the failure record names.
 func (f *Fault) FaultClass() string { return f.class }
 func (f *Fault) FaultObject() string { return f.object }
+func (f *Fault) CauseClass() string { return f.cause }
+
+// Transient tells the start to wait (health.Transient): only for a session table that does not exist, which the
+// migration Job makes. Each other fault, such as a table that is there and differs, stays until a person repairs it.
+func (f *Fault) Transient() bool { return f.cause == tableMissing }
 
 // roleLayout is the remedy of a fault of the classes owner, login and grant: the database roles are not the layout
 // of browser-backend 4.6.0 and later, a NOLOGIN NOINHERIT owner role and a migration login in it, such as a database
@@ -37,19 +53,80 @@ func (f *Fault) FaultObject() string { return f.object }
 const roleLayout = "the database roles are not the layout of browser-backend 4.6.0 and later: a NOLOGIN NOINHERIT owner role whose only member is the migration login, and a NOINHERIT runtime login with no member (an ADMIN-only membership of the administrator is accepted); do the steps of docs/upgrade.md#move-a-browser-service-database-to-the-owner-and-migrator-logins in the STEGO repository"
 
 // FaultRemedy gives the fixed text that tells the operator what to do, which the failure record names beside the
-// class (ST-SUP-RC02-OC57): the move to the role layout for the classes owner, login and grant, and empty for a
-// table that differs from the generated schema, which the check does not repair.
+// class (ST-SUP-RC02-OC57): the move to the role layout for the classes owner, login and grant, and the repair of the
+// table for the others, as the check repairs nothing.
 func (f *Fault) FaultRemedy() string {
  switch f.class {
  case "owner", "login", "grant":
   return roleLayout
  }
- return ""
+ switch f.cause {
+ case tableMissing:
+  return "the session table is not there: run the migration Job of this release (the service binary with the argument migrate); the service waits, not ready, until the Job makes it. When the Job completed, check the database name in DATABASE_URL"
+ case versionRefused:
+  return "the session table needs PostgreSQL 16, 17 or 18: give the service a database on a server of one of these versions, then start it again"
+ case namespaceInUse:
+  return "the schema public holds other objects, and the session table is made only in an empty one: give the service a database of its own, then run the migration Job again"
+ }
+ return "the session table is not the one that this release makes: undo the change as the database owner. Or drop the table public.stego_browser_sessions, which signs each person out, and run the migration Job again. Then start the service again"
 }
 
 func fault(class, object string) error { return &Fault{class: class, object: object} }
 
 const sessions = "public.stego_browser_sessions"
+
+// databaseFault is a check of the start that the database did not answer, such as one that went away in the middle
+// of it. Its text is fixed, and it unwraps to the error of the driver, so the start can tell an outage that ends by
+// itself (health.Transient) from a fault, and the failure record reads the SQLSTATE or the network class. It is no
+// Fault, as it tells nothing about the table. errors.Is(err, ErrSchema) is true.
+type databaseFault struct{ err error }
+
+func (f *databaseFault) Error() string { return "browser session schema: the database did not answer the check" }
+func (f *databaseFault) Is(target error) bool { return target == ErrSchema }
+func (f *databaseFault) Unwrap() error { return f.err }
+
+// FaultClass gives the class that a refused ping of the start has: a certificate that does not verify, a refused
+// login, a database that is not there, a host name that does not resolve, or the connection.
+func (f *databaseFault) FaultClass() string {
+ var authority x509.UnknownAuthorityError
+ var invalid x509.CertificateInvalidError
+ var hostname x509.HostnameError
+ var dns *net.DNSError
+ switch code := sqlState(f.err); {
+ case errors.As(f.err, &authority), errors.As(f.err, &invalid), errors.As(f.err, &hostname):
+  return "database.certificate"
+ case strings.HasPrefix(code, "28"):
+  return "database.authentication"
+ case code == "3D000":
+  return "database.not_found"
+ case code == "" && errors.As(f.err, &dns):
+  return "database.host"
+ }
+ return "database.connection"
+}
+func (f *databaseFault) FaultObject() string { return "database" }
+func (f *databaseFault) FaultRemedy() string {
+ return "the database did not answer the check of the session table: look at DATABASE_URL, its login and its certificate, and check that the database runs. While the database is away, the service waits, not ready, and tries again"
+}
+func (f *databaseFault) CauseClass() string { return "connection_failed" }
+
+// sqlState gives the SQLSTATE of an error of the server, or an empty text.
+func sqlState(err error) string {
+ var coded interface{ SQLState() string }
+ if errors.As(err, &coded) {
+  return coded.SQLState()
+ }
+ return ""
+}
+
+// refusal gives the fault of a statement on the session table that the server refused for the table itself (the
+// SQLSTATE class 42, such as a right that is not granted), and else the databaseFault of err.
+func refusal(err error, class string) error {
+ if strings.HasPrefix(sqlState(err), "42") {
+  return fault(class, sessions)
+ }
+ return &databaseFault{err: err}
+}
 
 // settingFault is a refused setting of the migration job; it names the variable and no value.
 type settingFault struct{ name string }
@@ -190,7 +267,12 @@ var roleName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 func Bootstrap(ctx context.Context, conn *sql.Conn, runtimeRole string) (failure error) {
  if ctx==nil || conn==nil || !roleName.MatchString(runtimeRole) {return ErrSchema}
  ctx,cancel:=context.WithTimeout(ctx,10*time.Second);defer cancel()
- defer func(){if failure!=nil && ctx.Err()!=nil{failure=errors.Join(ErrSchema,ctx.Err())}}()
+ // A database that does not answer a check is ErrSchema here: the migration Job has its own retry, so nothing waits.
+ defer func(){
+  var away *databaseFault
+  if errors.As(failure,&away){failure=ErrSchema}
+  if failure!=nil && ctx.Err()!=nil{failure=errors.Join(ErrSchema,ctx.Err())}
+ }()
  tx,err:=conn.BeginTx(ctx,nil)
  if err!=nil{return ErrSchema}
  defer tx.Rollback()
@@ -206,7 +288,7 @@ func Bootstrap(ctx context.Context, conn *sql.Conn, runtimeRole string) (failure
    AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace='public'::regnamespace)`).Scan(&empty)
   if err!=nil{return ErrSchema}
   // A public namespace that holds other objects gets no session table.
-  if !empty{return fault("table",sessions)}
+  if !empty{return &Fault{"table",sessions,namespaceInUse}}
   if _,err=tx.ExecContext(ctx,SQL);err!=nil{return fault("table",sessions)}
   if _,err=tx.ExecContext(ctx,`GRANT SELECT,INSERT,UPDATE,DELETE ON public.stego_browser_sessions TO "`+runtimeRole+`"`);err!=nil{return fault("grant",sessions)}
  }
@@ -216,20 +298,26 @@ func Bootstrap(ctx context.Context, conn *sql.Conn, runtimeRole string) (failure
 }
 
 // Verify checks the schema and the runtime login before the session store opens.
-// It makes no schema or permission changes.
+// It makes no schema or permission changes. A refusal is a Fault, and only the Fault of a table that does not exist
+// is Transient. It checks the version and the roles before it looks for the table, so a login that fails the role
+// check never waits for the table. A database that does not answer gives an error that keeps the cause of the driver.
 func Verify(ctx context.Context, db *sql.DB) (failure error) {
  if ctx==nil || db==nil{return ErrSchema}
  ctx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
- defer func(){if failure!=nil && ctx.Err()!=nil{failure=errors.Join(ErrSchema,ctx.Err())}}()
+ // A Fault is an answer, also when the time limit passed after it.
+ defer func(){
+  var refused *Fault
+  if failure!=nil && ctx.Err()!=nil && !errors.As(failure,&refused){failure=&databaseFault{err: errors.Join(failure,ctx.Err())}}
+ }()
  tx,err:=db.BeginTx(ctx,&sql.TxOptions{ReadOnly:true})
- if err!=nil{return ErrSchema}
+ if err!=nil{return &databaseFault{err: err}}
  defer tx.Rollback()
- if _,err=tx.ExecContext(ctx,"SET LOCAL search_path=pg_catalog; SET LOCAL statement_timeout='4000'; SET LOCAL lock_timeout='1000'");err!=nil{return ErrSchema}
+ if _,err=tx.ExecContext(ctx,"SET LOCAL search_path=pg_catalog; SET LOCAL statement_timeout='4000'; SET LOCAL lock_timeout='1000'");err!=nil{return &databaseFault{err: err}}
  var runtimeRole string
- if err=tx.QueryRowContext(ctx,"SELECT current_user").Scan(&runtimeRole);err!=nil{return ErrSchema}
+ if err=tx.QueryRowContext(ctx,"SELECT current_user").Scan(&runtimeRole);err!=nil{return &databaseFault{err: err}}
  if err=identity(ctx,tx,runtimeRole,false);err!=nil{return err}
  if err=structure(ctx,tx,runtimeRole);err!=nil{return err}
- if tx.Commit()!=nil{return ErrSchema}
+ if err=tx.Commit();err!=nil{return &databaseFault{err: err}}
  return nil
 }
 
@@ -241,8 +329,10 @@ func Verify(ctx context.Context, db *sql.DB) (failure error) {
 // each role that it makes, which cannot use the role (re-review of PR #435, N1).
 func identity(ctx context.Context,tx *sql.Tx,runtimeRole string,ownerConnection bool)error{
  var version,owner,login,grant bool
- err:=tx.QueryRowContext(ctx,`SELECT current_setting('server_version_num')::int BETWEEN 160000 AND 189999,
-  (NOT $2 OR current_user=o.rolname) AND NOT o.rolcanlogin
+ // The version comes first and alone: the catalog of an earlier server has not the columns of the query below.
+ if err:=tx.QueryRowContext(ctx,"SELECT current_setting('server_version_num')::int BETWEEN 160000 AND 189999").Scan(&version);err!=nil{return &databaseFault{err: err}}
+ if !version{return &Fault{"table",sessions,versionRefused}}
+ err:=tx.QueryRowContext(ctx,`SELECT (NOT $2 OR current_user=o.rolname) AND NOT o.rolcanlogin
   AND NOT (o.rolsuper OR o.rolcreatedb OR o.rolcreaterole OR o.rolreplication OR o.rolbypassrls OR o.rolinherit)
   AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=o.oid)
   AND (SELECT count(DISTINCT member) FROM pg_catalog.pg_auth_members WHERE roleid=o.oid AND (inherit_option OR set_option))<=1
@@ -263,14 +353,12 @@ func identity(ctx context.Context,tx *sql.Tx,runtimeRole string,ownerConnection 
    WHERE a.grantee NOT IN(n.nspowner,o.oid,u.oid) OR a.grantee=u.oid AND (a.is_grantable OR a.privilege_type<>'USAGE'))
  FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles o ON o.oid=d.datdba
  CROSS JOIN pg_catalog.pg_roles u CROSS JOIN pg_catalog.pg_namespace n
- WHERE d.datname=current_database() AND u.rolname=$1 AND n.nspname='public'`,runtimeRole,ownerConnection).Scan(&version,&owner,&login,&grant)
+ WHERE d.datname=current_database() AND u.rolname=$1 AND n.nspname='public'`,runtimeRole,ownerConnection).Scan(&owner,&login,&grant)
  switch {
  case errors.Is(err,sql.ErrNoRows):
   return fault("login",sessions)
  case err!=nil:
-  return ErrSchema
- case !version:
-  return fault("table",sessions)
+  return &databaseFault{err: err}
  case !owner:
   return fault("owner",sessions)
  case !login:
@@ -283,10 +371,12 @@ func identity(ctx context.Context,tx *sql.Tx,runtimeRole string,ownerConnection 
 
 func structure(ctx context.Context,tx *sql.Tx,runtimeRole string)error{
  var exists bool
- if err:=tx.QueryRowContext(ctx,"SELECT pg_catalog.to_regclass('public.stego_browser_sessions') IS NOT NULL").Scan(&exists);err!=nil{return ErrSchema}
- if !exists{return fault("table",sessions)}
+ if err:=tx.QueryRowContext(ctx,"SELECT pg_catalog.to_regclass('public.stego_browser_sessions') IS NOT NULL").Scan(&exists);err!=nil{return &databaseFault{err: err}}
+ // No relation of any kind has the name. A view or another relation in place of the table is there, so the checks
+ // below refuse it.
+ if !exists{return &Fault{"table",sessions,tableMissing}}
  // Keep the relation stable while all catalog checks use the same connection.
- if _,err:=tx.ExecContext(ctx,"LOCK TABLE public.stego_browser_sessions IN ACCESS SHARE MODE");err!=nil{return fault("grant",sessions)}
+ if _,err:=tx.ExecContext(ctx,"LOCK TABLE public.stego_browser_sessions IN ACCESS SHARE MODE");err!=nil{return refusal(err,"grant")}
  var safe,granted bool
  err:=tx.QueryRowContext(ctx,`SELECT c.relkind='r' AND c.relpersistence='p' AND c.relowner=d.datdba
   AND NOT (c.relrowsecurity OR c.relforcerowsecurity OR c.relispartition OR c.relhasrules OR c.relhastriggers)
@@ -309,7 +399,7 @@ func structure(ctx context.Context,tx *sql.Tx,runtimeRole string)error{
  case errors.Is(err,sql.ErrNoRows):
   return fault("login",sessions)
  case err!=nil:
-  return ErrSchema
+  return &databaseFault{err: err}
  case !safe:
   return fault("table",sessions)
  case !granted:
@@ -319,7 +409,7 @@ func structure(ctx context.Context,tx *sql.Tx,runtimeRole string)error{
   a.atttypmod,a.attisdropped,COALESCE(pg_catalog.pg_get_expr(x.adbin,x.adrelid),'')
  FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef x ON x.adrelid=a.attrelid AND x.adnum=a.attnum
  WHERE a.attrelid='public.stego_browser_sessions'::regclass AND a.attnum>0 ORDER BY a.attnum LIMIT 6`)
- if err!=nil{return fault("column",sessions)}
+ if err!=nil{return refusal(err,"column")}
  columns:=[]struct{name,kind,defaultValue string}{
   {"id_hash","bytea",""},{"payload","bytea",""},{"state","text",""},
   {"expires_at","timestamp with time zone",""},{"changed_at","timestamp with time zone","CURRENT_TIMESTAMP"},
@@ -328,13 +418,13 @@ func structure(ctx context.Context,tx *sql.Tx,runtimeRole string)error{
  for rows.Next(){
   var name,kind,identity,generated,defaultValue string
   var notnull,dropped bool;var typmod int
-  if err=rows.Scan(&name,&kind,&notnull,&identity,&generated,&typmod,&dropped,&defaultValue);err!=nil{rows.Close();return ErrSchema}
+  if err=rows.Scan(&name,&kind,&notnull,&identity,&generated,&typmod,&dropped,&defaultValue);err!=nil{rows.Close();return &databaseFault{err: err}}
   if count>=len(columns){rows.Close();return fault("column",sessions)}
   expected:=columns[count];count++
   if name!=expected.name||kind!=expected.kind||defaultValue!=expected.defaultValue||!notnull||dropped||identity!=""||generated!=""||typmod!=-1{rows.Close();return fault("column",sessions+"."+expected.name)}
  }
  err=rows.Err();rows.Close()
- if err!=nil{return ErrSchema}
+ if err!=nil{return &databaseFault{err: err}}
  if count!=len(columns){return fault("column",sessions+"."+columns[count].name)}
  // Each generated constraint with its definition, by its name.
  expected:=map[string]string{
@@ -344,27 +434,27 @@ func structure(ctx context.Context,tx *sql.Tx,runtimeRole string)error{
   "CHECK ((state = ANY (ARRAY['login'::text, 'active'::text, 'refreshing'::text])))":"stego_browser_sessions_state_check",
  }
  var version int
- if tx.QueryRowContext(ctx,"SELECT current_setting('server_version_num')::int").Scan(&version)!=nil{return ErrSchema}
+ if err=tx.QueryRowContext(ctx,"SELECT current_setting('server_version_num')::int").Scan(&version);err!=nil{return &databaseFault{err: err}}
  // PostgreSQL 18 adds table NOT NULL records and the enforcement flag.
  enforcement:="true"
  if version>=180000{
   enforcement="conenforced"
-  if tx.QueryRowContext(ctx,`SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='public.stego_browser_sessions'::regclass AND (NOT conenforced OR NOT convalidated))`).Scan(&safe)!=nil{return ErrSchema}
+  if err=tx.QueryRowContext(ctx,`SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='public.stego_browser_sessions'::regclass AND (NOT conenforced OR NOT convalidated))`).Scan(&safe);err!=nil{return &databaseFault{err: err}}
   if !safe{return fault("constraint",sessions)}
  }
  rows,err=tx.QueryContext(ctx,`SELECT pg_catalog.pg_get_constraintdef(oid),convalidated,condeferrable,condeferred,conislocal,coninhcount,connoinherit,`+enforcement+`
  FROM pg_catalog.pg_constraint WHERE conrelid='public.stego_browser_sessions'::regclass AND contype<>'n' LIMIT 10`)
- if err!=nil{return ErrSchema}
+ if err!=nil{return &databaseFault{err: err}}
  for rows.Next(){
   var definition string;var valid,deferrable,deferred,local,noinherit,enforced bool;var inherited int
-  if err=rows.Scan(&definition,&valid,&deferrable,&deferred,&local,&inherited,&noinherit,&enforced);err!=nil{rows.Close();return ErrSchema}
+  if err=rows.Scan(&definition,&valid,&deferrable,&deferred,&local,&inherited,&noinherit,&enforced);err!=nil{rows.Close();return &databaseFault{err: err}}
   name,known:=expected[definition]
   if !known{rows.Close();return fault("constraint",sessions)}
   if !valid||deferrable||deferred||!local||inherited!=0||(noinherit&&definition!="PRIMARY KEY (id_hash)")||!enforced{rows.Close();return fault("constraint",name)}
   delete(expected,definition)
  }
  err=rows.Err();rows.Close()
- if err!=nil{return ErrSchema}
+ if err!=nil{return &databaseFault{err: err}}
  for _,name:=range expected{return fault("constraint",name)}
  err=tx.QueryRowContext(ctx,`SELECT count(*)=2 AND COALESCE(bool_and(
   i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
@@ -377,7 +467,7 @@ func structure(ctx context.Context,tx *sql.Tx,runtimeRole string)error{
     AND i.indclass::text=(SELECT oid::text FROM pg_catalog.pg_opclass WHERE opcname='timestamptz_ops' AND opcnamespace='pg_catalog'::regnamespace AND opcmethod=c.relam)))) ,false)
  FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid=i.indexrelid
  WHERE i.indrelid='public.stego_browser_sessions'::regclass`).Scan(&safe)
- if err!=nil{return ErrSchema}
+ if err!=nil{return &databaseFault{err: err}}
  if !safe{return fault("index","stego_browser_sessions_expiry")}
  return nil
 }

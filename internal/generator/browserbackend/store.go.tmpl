@@ -39,7 +39,8 @@ type session struct {
 // one time: the setting sessions_per_person.
 const MaxSessionsPerPerson={{.SessionsPerPerson}}
 type sessionStore struct{db *sql.DB; aead cipher.AEAD; readers []cipher.AEAD; logins [][]byte; perPerson int}
-func newStore(ctx context.Context,db *sql.DB,keys ...[]byte)(*sessionStore,error){
+// newStore makes the store of the keys, of which it keeps copies. It asks the database nothing: verify does.
+func newStore(db *sql.DB,keys ...[]byte)(*sessionStore,error){
  if db==nil||len(keys)<1||len(keys)>maxSessionKeys{return nil,errSessionKeys}
  readers,logins:=make([]cipher.AEAD,0,len(keys)),make([][]byte,0,len(keys));seen:=map[[32]byte]bool{}
  for _,key:=range keys{
@@ -47,9 +48,19 @@ func newStore(ctx context.Context,db *sql.DB,keys ...[]byte)(*sessionStore,error
   block,err:=aes.NewCipher(key);if err!=nil{return nil,errSessionKeys};aead,err:=cipher.NewGCM(block);if err!=nil{return nil,errSessionKeys};readers=append(readers,aead)
   secret,err:=hkdf.Key(sha256.New,key,nil,loginSecret,32);if err!=nil{return nil,errSessionKeys};logins=append(logins,secret)
  }
- ctx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
- if err:=schema.Verify(ctx,db);err!=nil{return nil,errors.Join(errors.New("browser session schema or permissions differ"),err)}
  return &sessionStore{db:db,aead:readers[0],readers:readers,logins:logins,perPerson:MaxSessionsPerPerson},nil
+}
+// openStore makes the store of the keys, clears the keys, and waits until the session table passes its check
+// (awaitPart). When it gives no store, it clears the secrets that the store made of the keys too.
+func openStore(ctx context.Context,db *sql.DB,keys [][]byte)(*sessionStore,error){
+ s,err:=newStore(db,keys...);for _,key:=range keys{clear(key)};if err!=nil{return nil,err}
+ if _,err=awaitPart(ctx,"browser.session_schema",func(struct{}){},func(ctx context.Context)(struct{},error){return struct{}{},s.verify(ctx)});err!=nil{for _,secret:=range s.logins{clear(secret)};return nil,err}
+ return s,nil
+}
+// verify checks the session table and the login of the database one time.
+func(s *sessionStore)verify(ctx context.Context)error{
+ ctx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
+ if err:=schema.Verify(ctx,s.db);err!=nil{return errors.Join(errors.New("browser session schema or permissions differ"),err)};return nil
 }
 func randomValue()(string,error){b:=make([]byte,32);if _,err:=io.ReadFull(rand.Reader,b);err!=nil{return "",errSession};return base64.RawURLEncoding.EncodeToString(b),nil}
 func sessionHash(id string)([]byte,error){b,err:=base64.RawURLEncoding.DecodeString(id);if err!=nil||len(b)!=32||base64.RawURLEncoding.EncodeToString(b)!=id{return nil,errSession};hash:=sha256.Sum256(b);return hash[:],nil}

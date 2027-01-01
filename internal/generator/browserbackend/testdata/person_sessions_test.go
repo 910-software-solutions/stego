@@ -66,7 +66,7 @@ func TestSessionsOfOnePerson(t *testing.T) {
 		var ids []string
 		sign := func(subject string, keys ...[]byte) int {
 			t.Helper()
-			s, err := newStore(ctx, db, keys...)
+			s, err := checkedStore(ctx, db, keys...)
 			if err != nil {
 				t.Fatal(err)
 			}
