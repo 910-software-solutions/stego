@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/timestamp-conversion.yml'
       - 'internal/generator/grpcapplication/**'
+      - 'registry/runtime/grpc/transport/**'
       - 'registry/components/grpc-application/**'
       - 'registry/components/grpc-processes/**'
   pull_request:
@@ -14,6 +15,7 @@ on:
     paths:
       - '.github/workflows/timestamp-conversion.yml'
       - 'internal/generator/grpcapplication/**'
+      - 'registry/runtime/grpc/transport/**'
       - 'registry/components/grpc-application/**'
       - 'registry/components/grpc-processes/**'
 
@@ -52,26 +54,25 @@ jobs:
           go test -json -race -count=1 -mod=readonly -timeout=5m ./internal/generator/grpcapplication \
             -run '^TestGeneratedTimestampConversions$' \
             | tee "$RUNNER_TEMP/timestamp-conversion/tests.jsonl"
-          python3 - "$RUNNER_TEMP/timestamp-conversion/tests.jsonl" <<'PYCHECK'
+          # The conversion is code of the runtime library, one package for every service, so its tests run there.
+          go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=5m ./grpc/transport \
+            -run '^Test(TimestampSupportedInstants|TimestampRejectsInvalidInstantsWithoutOutput|OptionalTimestampPreservesPresenceAndOwnsOutput|TimestampDiscardsMonotonicState)$' \
+            | tee "$RUNNER_TEMP/timestamp-conversion/runtime-tests.jsonl"
+          python3 - "$RUNNER_TEMP/timestamp-conversion" <<'PYCHECK'
           import json, sys
           from pathlib import Path
-          events = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
-          assert not any(e.get('Action') in ('fail', 'skip') for e in events)
-          assert 'TestGeneratedTimestampConversions' in {e.get('Test') for e in events if e.get('Action') == 'pass'}
-          nested = []
-          for event in events:
-              for line in event.get('Output', '').splitlines():
-                  line = line.strip()
-                  if line.startswith('{"Time":'):
-                      nested.append(json.loads(line))
-          assert not any(e.get('Action') in ('fail', 'skip') for e in nested)
+          def passed(name, package):
+              events = [json.loads(line) for line in (Path(sys.argv[1]) / name).read_text().splitlines()]
+              assert not any(e.get('Action') in ('fail', 'skip') for e in events), name + ' has a failed or skipped test'
+              assert any(e.get('Action') == 'pass' and e['Package'].endswith(package) and not e.get('Test') for e in events), package + ' did not pass'
+              return {e['Test'] for e in events if e.get('Action') == 'pass' and e.get('Test')}
+          generated = passed('tests.jsonl', '/internal/generator/grpcapplication')
+          for namespace in ['grpcapi', 'rpc/provider']:
+              assert any(t.startswith('TestGeneratedTimestampConversions/') and t.endswith('/' + namespace) for t in generated), namespace
+          conversion = passed('runtime-tests.jsonl', '/registry/runtime/grpc/transport')
           required = {'TestTimestampSupportedInstants', 'TestTimestampRejectsInvalidInstantsWithoutOutput',
                       'TestOptionalTimestampPreservesPresenceAndOwnsOutput', 'TestTimestampDiscardsMonotonicState'}
-          for namespace in ['grpcapi', 'rpc/provider']:
-              package = 'example.com/timestamp-test/out/' + namespace + '/transport'
-              passed = {e.get('Test') for e in nested if e.get('Action') == 'pass' and e.get('Package') == package and e.get('Test')}
-              assert required <= passed and len(passed) == 21
-              assert any(e.get('Action') == 'pass' and e.get('Package') == package and not e.get('Test') for e in nested)
+          assert required <= conversion and len(conversion) == 21, sorted(conversion)
           PYCHECK
           git diff --exit-code
       - name: Retain conversion results

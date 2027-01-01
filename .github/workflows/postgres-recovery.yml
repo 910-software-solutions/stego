@@ -6,12 +6,14 @@ on:
     paths:
       - '.github/workflows/postgres-recovery.yml'
       - 'internal/generator/postgresclient/**'
+      - 'registry/runtime/pgconn/pgclient/**'
       - 'registry/components/postgres-client/**'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/postgres-recovery.yml'
       - 'internal/generator/postgresclient/**'
+      - 'registry/runtime/pgconn/pgclient/**'
       - 'registry/components/postgres-client/**'
 permissions:
   contents: read
