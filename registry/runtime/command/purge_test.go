@@ -162,6 +162,88 @@ func TestPurgeTrash(t *testing.T) {
 		e.wantState("")
 	})
 
+	t.Run("ST-SUP-RP10-LC79-T19 The end of the time in the trash takes the rows that follow with the row: through the message of an active tenant, and in steps of the purge for a retired one", func(t *testing.T) {
+		e := newMarkEnv(t, nil)
+		e.exec(`ALTER TABLE mark_projects ADD COLUMN removed_at timestamptz`,
+			`CREATE TABLE mark_steps (tenant_id text NOT NULL, id text NOT NULL, project_id text NOT NULL, name text NOT NULL, removed_at timestamptz, version bigint NOT NULL DEFAULT 1, authz_token text NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant_id, id), FOREIGN KEY (tenant_id, project_id) REFERENCES mark_projects (tenant_id, id))`,
+			`CREATE TABLE mark_parts (tenant_id text NOT NULL, id text NOT NULL, step_id text NOT NULL, name text NOT NULL, version bigint NOT NULL DEFAULT 1, authz_token text NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant_id, id), FOREIGN KEY (tenant_id, step_id) REFERENCES mark_steps (tenant_id, id))`)
+		for _, table := range []string{"mark_steps", "mark_parts"} {
+			e.exec("ALTER TABLE "+table+" ENABLE ROW LEVEL SECURITY", "ALTER TABLE "+table+" FORCE ROW LEVEL SECURITY",
+				"CREATE POLICY "+table+"_tenant ON "+table+" USING (tenant_id = current_setting('app.tenant', true)) WITH CHECK (tenant_id = current_setting('app.tenant', true))",
+				"GRANT SELECT, INSERT, UPDATE, DELETE ON "+table+" TO "+e.roles[0])
+		}
+		project, step, part := e.projects.spec, belowSpec("Step", "mark_steps", "project_id"), belowSpec("Part", "mark_parts", "step_id")
+		mark, marked := removalMark("mark_projects")
+		project.Removal = &Removal{SelectRemoved: project.Select, Event: "marks.project.deleted", Mark: mark, SelectMarked: marked, Below: []Follower{follower("Step", "mark_steps", "project_id", "")},
+			InUse: []Use{{Has: "SELECT EXISTS (SELECT 1 FROM mark_tasks WHERE tenant_id = $1 AND project_id = $2)"}}}
+		mark, marked = removalMark("mark_steps")
+		step.Removal = &Removal{SelectRemoved: step.Select, Event: "marks.step.deleted", Mark: mark, SelectMarked: marked, Below: []Follower{follower("Part", "mark_parts", "step_id", "")}}
+		part.Removal = &Removal{SelectRemoved: part.Select, Event: "marks.part.deleted"}
+		trees := map[string]TreeEntity{}
+		projects, err := NewEntity(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trees["Project"] = projects
+		for name, spec := range map[string]EntitySpec[treeNote]{"Step": step, "Part": part} {
+			if trees[name], err = NewEntity(spec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tenant := range []string{"t1", "t2"} {
+			e.exec(`INSERT INTO mark_projects (tenant_id, id, name) SELECT '`+tenant+`', n, n FROM unnest(ARRAY['due', 'used', 'young']) n`,
+				`INSERT INTO mark_steps (tenant_id, id, project_id, name) SELECT '`+tenant+`', p.id || i, p.id, 'step' FROM mark_projects p, generate_series(1, 3) i WHERE p.tenant_id = '`+tenant+`'`,
+				`INSERT INTO mark_parts (tenant_id, id, step_id, name) SELECT '`+tenant+`', s.id || '-' || i, s.id, 'part' FROM mark_steps s, generate_series(1, 80) i WHERE s.tenant_id = '`+tenant+`'`,
+				`INSERT INTO mark_tasks (tenant_id, id, project_id) VALUES ('`+tenant+`', 'k', 'used')`)
+		}
+		e.exec(old("mark_projects", "due", "31 days"), old("mark_projects", "used", "33 days"), old("mark_projects", "young", "1 day"))
+		rt := e.runtime(func(c *Config) { c.Tenants = tenantsOf{"t2": true} })
+		purge := func(want int64) {
+			t.Helper()
+			report, err := PurgeTrash(e.ctx, rt, "public", trees, TrashPurge{Entity: projects, Deleted: "marks.project.deleted"})
+			if err != nil || report.Deleted != want || !slices.Equal(report.Late, []string{"Project"}) {
+				t.Fatalf("the purge gave %+v and %v, want %d rows and the project late that a task refers to", report, err, want)
+			}
+		}
+		rows := func(tenant string) string {
+			t.Helper()
+			return e.text(`SELECT string_agg(p.id || ':' || (SELECT count(*) FROM mark_steps s WHERE s.tenant_id = p.tenant_id AND s.project_id = p.id) || ':' || (SELECT count(*) FROM mark_parts a JOIN mark_steps s USING (tenant_id) WHERE a.step_id = s.id AND s.tenant_id = p.tenant_id AND s.project_id = p.id), ' ' ORDER BY p.id) FROM mark_projects p WHERE p.tenant_id = '` + tenant + `'`)
+		}
+		purge(2)
+		if a, b := rows("t1"), rows("t2"); a != "due:3:240 used:3:240 young:3:240" || b != "used:3:240 young:3:240" {
+			t.Errorf("the purge left %q of the active tenant and %q of the retired one", a, b)
+		}
+		purge(0)
+		if a, b := e.outboxRows("t1", TreeRemovalDestination), e.outboxRows("t2", TreeRemovalDestination); a != 1 || b != 0 {
+			t.Errorf("the purge staged %d messages for the active tenant and %d for the retired one, want 1 and 0", a, b)
+		}
+		d := (&treeEnv{env: e.env}).removal()
+		for range 4 {
+			tx, err := tenant.Begin(e.ctx, e.workerDB, d.Tenant, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(RemoveBelow(e.ctx, rt, trees, tx, d), tx.Commit()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := rows("t1"); got != "used:3:240 young:3:240" {
+			t.Errorf("the worker left %q", got)
+		}
+		for _, tenant := range []string{"t1", "t2"} {
+			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = '` + tenant + `' AND action = 'trash-purge' AND on_behalf_of = 'u-7' AND after IS NULL`); n != 244 {
+				t.Errorf("%d deletes of the tenant %s are audited, want 244", n, tenant)
+			}
+		}
+		for id, want := range map[string]string{"due": "deleted deleted", "due1": "deleted deleted", "due1-1": "deleted deleted"} {
+			if got := e.events(id); got != want {
+				t.Errorf("the events of %s are %q, want one delete in each tenant", id, got)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC76-T04 A row that is restored at the time of the purge stays, also when it goes to the trash again, and an entity with no time is refused", func(t *testing.T) {
 		e := newMarkEnv(t, nil)
 		e.seed("n1", "n2")

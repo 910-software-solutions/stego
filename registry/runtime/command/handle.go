@@ -1014,6 +1014,9 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if spec.Tree = tree; len(spec.Caller) > 0 {
 		return nil, fmt.Errorf("command: the read-only entity %s fills no field with its caller", spec.Name)
 	}
+	if spec.TrashAbove, err = checkTrashAbove(spec); err != nil {
+		return nil, err
+	}
 	if spec.Marks, err = checkMarks(spec); err != nil {
 		return nil, err
 	}

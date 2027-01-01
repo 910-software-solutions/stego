@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/follows"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -43,12 +44,14 @@ func wireGuests(service *types.ServiceDeclaration) (*wiredGuests, error) {
 	if key == "" {
 		key = types.DefaultTenantKey
 	}
+	rows := follows.New(service.Entities, key)
 	for _, e := range service.Entities {
 		if len(e.Shares) == 0 {
 			continue
 		}
 		shares := wiredShares{ID: e.Name, ResourceType: e.ResourceType, Relations: slices.Sorted(maps.Keys(e.Shares)),
-			LockRow: fmt.Sprintf(`SELECT 1 FROM "public".%s WHERE %s = $1 AND "id" = $2::uuid FOR KEY SHARE`, quoteName(command.TableName(e.Name)), quoteName(key)),
+			// A row that is removed, or that follows one that is removed or in the trash, is not there (ST-SUP-RP10-LC79).
+			LockRow: fmt.Sprintf(`SELECT 1 FROM "public".%s WHERE %s = $1 AND "id" = $2::uuid%s FOR KEY SHARE`, quoteName(command.TableName(e.Name)), quoteName(key), rows.Live(e.Name, "")),
 			Marks:   command.MarksOf(e, key)}
 		for _, relation := range shares.Relations {
 			if by := e.Shares[relation].GivenBy; by != types.ShareGivenByNobody {

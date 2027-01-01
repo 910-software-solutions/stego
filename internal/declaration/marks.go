@@ -113,8 +113,8 @@ func validateMarks(service *types.ServiceDeclaration) []ValidationError {
 				fault(".trash.keep_for", e.Trash.KeepFor, fmt.Sprintf("but its keep_for is %q; give whole days from %dd to %dd, such as 30d, or leave it out for a row that stays until a person or a command deletes it", e.Trash.KeepFor, types.MinKeepDays, types.MaxKeepDays))
 			}
 			for ci, child := range service.Entities {
-				if setting.mark != types.OpTrash || child.ResourceType != "" {
-					continue
+				if setting.mark != types.OpTrash || child.ResourceType != "" || types.FollowsRow(child) {
+					continue // trashFollowFaults reports a row that follows.
 				}
 				for fi, f := range child.Fields {
 					if f.Type != types.FieldTypeRef || f.To != e.Name {
@@ -142,6 +142,24 @@ func validateMarks(service *types.ServiceDeclaration) []ValidationError {
 				}
 				fault(fmt.Sprintf(".fields[%d].name", fi), f.Name, fmt.Sprintf("and it has the field %q, but %s; give the field another name", f.Name, why))
 			}
+		}
+	}
+	return append(faults, trashFollowFaults(service)...)
+}
+
+// trashFollowFaults refuses a rule of an entity whose rows follow a row that can be in the trash, directly or through
+// others, when it is wider than the rows that follow one row (ST-DECL-INV128). That trash marks no row that follows, so a
+// rule would still hold the values of these rows.
+func trashFollowFaults(service *types.ServiceDeclaration) []ValidationError {
+	var faults []ValidationError
+	for _, f := range followers(service.Entities) {
+		if f.From.Name == f.To.Name || f.To.Trash == nil && !types.UnderTrash(service.Entities, f.To) {
+			continue
+		}
+		if rule, held := f.From.TrashHeldBelow(f.field.Name, f.To.Name, service.Invariants, service.Collections...); held {
+			faults = append(faults, ValidationError{Category: "entity", Rule: ruleEntityMarks, Path: f.path(), Found: "true",
+				Message: fmt.Sprintf("the rows of %s go to the trash with the %s that %q names, and %s is wider than the rows of one %s: a value of a row that is away would stay taken, by a row that nobody can see; put %q in the key of the rule, or remove follows (ST-DECL-INV128)",
+					f.From.Name, f.To.Name, f.field.Name, rule, f.To.Name, f.field.Name)})
 		}
 	}
 	return faults

@@ -10,9 +10,9 @@ import (
 // and the command add-line makes one.
 var trashService = strings.NewReplacer(
 	"    tree: {parent: parent_id", "    trash: {keep_for: 30d}\n    archive: true\n    tree: {parent: parent_id",
-	"upload: edit, delete: remove}", "upload: edit, delete: remove, trash: edit, restore: edit, archive: remove, unarchive: remove}",
+	"upload: edit, delete: remove,", "upload: edit, delete: remove, trash: edit, restore: edit, archive: remove, unarchive: remove,",
 	"      - {name: made_by,", "      - {name: code, type: string, optional: true, unique: true, max_length: 20}\n      - {name: made_by,",
-	"children, path, size, shared]", "children, path, size, shared, trash, restore, list_trash, archive, unarchive, list_archive]",
+	"children, path, size, shared,", "children, path, size, shared, trash, restore, list_trash, archive, unarchive, list_archive,",
 	"error_codes: [", "error_codes: [row.archived, row.not_archived, row.not_in_trash, row.taken, resource.conflict, ",
 	"schema_changes:\n", `  - name: Line
     references:
