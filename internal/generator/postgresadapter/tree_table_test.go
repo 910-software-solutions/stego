@@ -226,6 +226,15 @@ func TestTreeTable(t *testing.T) {
 				t.Errorf("another max_depth changes %s", path)
 			}
 		}
+		// A release before brought the entity with an add step: that step keeps its table with no tree.
+		grown := treeHead("tree", "treetenancy")
+		grown.SchemaChanges = append([]types.SchemaChange{{ID: "node-add", Kind: "add", Entity: "Node"}}, grown.SchemaChanges...)
+		grown.SchemaHistory = append([]types.SchemaStep{{Change: "node-add", Phase: "expand"}}, grown.SchemaHistory...)
+		files := generatedFiles(t, grown)
+		add, tree := files["tree/migrations/step_0001_node-add_expand.sql"], files["tree/migrations/step_0002_node-tree_expand.sql"]
+		if !strings.Contains(add, `CREATE TABLE public."nodes"`) || strings.Contains(add, "tree_removed_at") || tree != head["tree/migrations/step_0001_node-tree_expand.sql"] {
+			t.Errorf("the add step is\n%s\nand the tree step after it\n%s", add, tree)
+		}
 		// A table keeps the search index that its parent had, since a step only adds.
 		yes := true
 		searchedBase, searched := treeBase("tree", "treetenancy"), treeHead("tree", "treetenancy")

@@ -508,8 +508,6 @@ func treeChangeFault(service *types.ServiceDeclaration, change types.SchemaChang
 			return fmt.Sprintf("the schema change %q makes the entity a tree too; keep the first one", other.ID)
 		case other.Kind == "within" && other.Field == change.Field && first[other.ID] < first[change.ID]:
 			return fmt.Sprintf("the schema change %q adds the key of the parent, which only the parent of a tree has; remove that change, because the step of the tree adds the key too", other.ID)
-		case other.Kind == "add" && other.Field == "":
-			return fmt.Sprintf("the schema change %q adds the entity, and its table is made as a tree; remove this change", other.ID)
 		case other.Kind == "add" && other.Field == change.Field && first[other.ID] > first[change.ID]:
 			return fmt.Sprintf("the schema change %q adds the parent in a later step; put its step before the step of the tree", other.ID)
 		}
