@@ -44,7 +44,7 @@ func validateValueFrom(service *types.ServiceDeclaration) []ValidationError {
 	for ei, e := range service.Entities {
 		for fi, f := range e.Fields {
 			if f.ValueFrom == "" {
-				if namesCaller(f) && f.Writable != types.WritableNever && !f.Computed {
+				if namesCaller(f) && f.Writable != types.WritableNever {
 					want := types.ValueFromCallerID
 					if f.Name == "updated_by" || f.WrittenName() == "updated_by" {
 						want = types.ValueFromLastCallerID
