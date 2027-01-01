@@ -193,7 +193,7 @@ func added[T string | json.RawMessage](t *testing.T, what string, less, more map
 // TestTreeClients of TestTree calls the clients.
 func TestTreeClientSource(t *testing.T) {
 	t.Parallel()
-	const operations = "operations: [create, read, update, patch, delete, list, children, path, size, shared]"
+	const operations = "operations: [create, read, update, patch, delete, list, children, path, size, shared, activity, viewers]"
 	t.Run("ST-SUP-RC20-OC68-T23 The TypeScript client gives the item, the count, the page, the path and the size of a tree their types under strict TypeScript", func(t *testing.T) {
 		strictTypes(t, treeClients(t, treeClientsService, treeSchema), "usage.mts")
 	})
@@ -254,7 +254,7 @@ func TestTreeClientSource(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC68-T26 A tree adds its requests to each client, and changes no other request, model or command", func(t *testing.T) {
 		flat := replaced(t, treeClientsService, "    tree: {parent: parent_id, max_depth: 4, max_rows: 5, count_by: variant}\n", "")
 		flat = replaced(t, flat, ", within: space_id", "") // Only the parent of a tree may be held within a field.
-		flat = replaced(t, flat, operations, "operations: [create, read, update, patch, delete, list]")
+		flat = replaced(t, flat, operations, "operations: [create, read, update, patch, delete, list, activity, viewers]")
 		flat = replaced(t, flat, "    can: [edit, remove]\n    shared: [viewer, editor]\n", "")
 		without, with := readClients(t, treeClients(t, flat, treeSchema)), readClients(t, treeClients(t, treeClientsService, treeSchema))
 		for what, got := range map[string][]string{
