@@ -95,8 +95,8 @@ overrides:
 ```
 
 `SDKError.apiCode` contains only a declared code, or a code that each service
-can give: `revocation_pending`, `reference.in_use`, `rate.caller_limited` and
-`rate.tenant_limited`. For the last two, the status is 429, and
+can give: `revocation_pending`, `reference.in_use`, `rate.caller_limited`,
+`rate.tenant_limited` and `rate.search_limited`. For the last three, the status is 429, and
 `SDKError.retryAfter` gives the seconds after which to send the same request
 again. The client reads the member
 `code` of an error answer of the media type `application/json` or

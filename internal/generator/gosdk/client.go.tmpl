@@ -51,15 +51,16 @@ func ReferenceInUse(status int, body []byte) bool {
  return json.Unmarshal(body, &problem) == nil && problem.Code == ReferenceInUseCode
 }
 
-// RateLimited tells whether the answer of status, header and body is the 429 of a rate limit of the service, over the
-// limit of the caller (rate.caller_limited) or of its tenant (rate.tenant_limited), and gives the time after which to
-// send the request again: Retry-After, at least 1 second. The service did no work for the request, so a caller sends
+// RateLimited tells whether the answer of status, header and body is the 429 of a limit of the service: the rate of the
+// caller (rate.caller_limited) or of its tenant (rate.tenant_limited), or the long lists that the caller runs at one
+// time (rate.search_limited). It gives the time after which to
+// send the request again: Retry-After, at least 1 second. The service changed nothing for the request, so a caller sends
 // the same request again, with the same Idempotency-Key when it has one. Another 429, such as of a proxy or of a
 // command, is not that answer.
 func RateLimited(status int, header http.Header, body []byte) (time.Duration, bool) {
  if status != http.StatusTooManyRequests { return 0, false }
  var problem struct{ Code string `json:"code"` }
- if json.Unmarshal(body, &problem) != nil || problem.Code != "rate.caller_limited" && problem.Code != "rate.tenant_limited" { return 0, false }
+ if json.Unmarshal(body, &problem) != nil || problem.Code != "rate.caller_limited" && problem.Code != "rate.tenant_limited" && problem.Code != "rate.search_limited" { return 0, false }
  after := time.Second
  if n, err := strconv.Atoi(header.Get("Retry-After")); err == nil && n > 0 && n <= 3600 { after = time.Duration(n) * time.Second }
  return after, true
