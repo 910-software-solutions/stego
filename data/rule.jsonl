@@ -57,6 +57,7 @@
 {"id":"ST-DECL-INV122-RL","title":"declaration.validateMembers","invariant_id":"ST-DECL-INV122","file":"internal/declaration/members.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV132-RL","title":"declaration.validateUnbuiltSettings","invariant_id":"ST-DECL-INV132","file":"internal/declaration/refused_settings.go"}
+{"id":"ST-DECL-INV135-RL","title":"declaration.validateStartable","invariant_id":"ST-DECL-INV135","file":"internal/declaration/startable.go"}
 {"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV16-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV16","file":"internal/declaration/acceptance.go"}

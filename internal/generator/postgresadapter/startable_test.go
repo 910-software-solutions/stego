@@ -40,14 +40,14 @@ func TestStartable(t *testing.T) {
 		{"a message of the application", table(TableName("Message"), 3, 1), ""},
 		{"an audit log of the application", table(TableName("AuditLog"), 3, 1), ""},
 	} {
-		t.Run("ST-DECL-INV135-T02 "+c.name, func(t *testing.T) {
+		t.Run("ST-SUP-RC01-OC12-T12 "+c.name, func(t *testing.T) {
 			err := checkStartable([]tableModel{c.table})
 			if c.refused == "" && err != nil || c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
 				t.Errorf("got %v, want a refusal with %q, or none for an empty text", err, c.refused)
 			}
 		})
 	}
-	t.Run("ST-DECL-INV135-T03 A bound has each digit that PostgreSQL gives back", func(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC12-T13 A bound has each digit that PostgreSQL gives back", func(t *testing.T) {
 		for _, c := range []struct {
 			bound float64
 			want  string
