@@ -97,9 +97,11 @@ BEGIN
 	IF p_account IS NOT NULL THEN
 		RETURN QUERY SELECT c.changed_at, c.sign_in_id FROM {{schema}}.stego_sign_in_changes AS c WHERE c.account_id = p_account AND c.change = 'recovered'
 			ORDER BY c.change_id DESC LIMIT 1;
-		RETURN;
+		IF FOUND THEN
+			RETURN;
+		END IF;
 	END IF;
-	-- A sign-in that opens no account: the last thing that happened to it, when a recovery ended it.
+	-- The last thing that happened to the sign-in, when a recovery ended it. It opens no account, or a new one since.
 	RETURN QUERY SELECT l.changed_at, NULL::uuid FROM (SELECT c.changed_at, c.change FROM {{schema}}.stego_sign_in_changes AS c
 		WHERE c.sign_in = pg_catalog.sha256(pg_catalog.convert_to(p_issuer, 'UTF8') || '\x00'::bytea || pg_catalog.convert_to(p_subject, 'UTF8'))
 		ORDER BY c.change_id DESC LIMIT 1) AS l WHERE l.change = 'ended';

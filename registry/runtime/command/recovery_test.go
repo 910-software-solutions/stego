@@ -298,6 +298,8 @@ func TestRecovery(t *testing.T) {
 		f.exec(`WITH a AS (INSERT INTO public.stego_accounts DEFAULT VALUES RETURNING account_id)
 			INSERT INTO public.stego_sign_ins (issuer, subject, account_id) SELECT '`+memberIssuer+`', 'bob', account_id FROM a`, `INSERT INTO public.stego_tenants (tenant_id) VALUES ('other')`,
 			`INSERT INTO public.stego_members (person, tenant_id) SELECT 'user:' || account_id, 'other' FROM public.stego_sign_ins WHERE subject = 'bob'`)
+		f.accounts.Forget(account.SignIn{Issuer: memberIssuer, Subject: "bob"})
+		told("bob", "") // Also with the new account.
 		if old, added := f.opens(t, "bob"), f.opens(t, "ann-private"); old != "other" || added != team {
 			t.Errorf("bob opens %q and the sign-in of the administrator %q, want other and %s", old, added, team)
 		}

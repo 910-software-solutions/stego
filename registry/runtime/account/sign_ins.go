@@ -70,7 +70,7 @@ func (a *Accounts) SignIns(ctx context.Context, by authn.Identity) ([]Held, erro
 }
 
 // Recovery is the last recovery of an account: its time, and the ID of the sign-in that it added. SignIn is "" for a
-// sign-in that the recovery ended, which opens no account now.
+// sign-in that the recovery ended, which opens no account now, or a new one.
 type Recovery struct {
 	At     time.Time
 	SignIn string

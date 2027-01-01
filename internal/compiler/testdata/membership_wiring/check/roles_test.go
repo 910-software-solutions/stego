@@ -277,6 +277,10 @@ func TestRoles(t *testing.T) {
 		if own.status != http.StatusCreated {
 			t.Fatalf("gus opens a company: %d %s", own.status, own.text)
 		}
+		f.eventually("the recovery in the new account of gus", func() bool {
+			got := f.send(f.a, "gus-new", http.MethodGet, "/stego/my-account", "").text
+			return !strings.Contains(got, `"account":null`) && strings.Contains(got, `"recovery":{"at":"`)
+		})
 		for _, base := range []string{f.a, f.b} {
 			if a := f.send(base, "ann-private", http.MethodGet, "/documents", "", tenantOf(own.body.TenantID)); a.status != http.StatusForbidden {
 				t.Errorf("the sign-in of the administrator in the company of gus: %d %s", a.status, a.text)

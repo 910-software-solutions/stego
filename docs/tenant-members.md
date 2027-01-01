@@ -510,17 +510,24 @@ Rules:
 
 - The secret is good for 24 hours and for one sign-in. With `recovery_wait: 72h`
   these 24 hours start after 72 hours, at `ready_at`, so the person has time to
-  refuse. Without it the secret is good at once.
+  refuse. Without it the secret is good at once. A wait that you set later does not
+  change a recovery that was made before: that one stays good for its 24 hours. So
+  withdraw the open ones, when that matters.
 - **The person can refuse it.** `GET <base path>/stego/my-account` shows an
   `open_recovery` to a person who still has a sign-in of the account. Show it in
   your app, and offer `POST <base path>/stego/my-account/recovery/refuse`. Somebody
   who stole that sign-in can refuse too; the audit log shows `refuse-recovery`.
-- To take a wrong link back,
-  withdraw it. A new recovery for the same person ends the one before too.
+  Then remove the member and invite the person again.
+- **STEGO sends no message about a recovery.** An administrator can also make another
+  one after each refusal. So a wait protects only a person who hears of it: let your
+  app show the `open_recovery` at each visit, and send a message when your app makes
+  a recovery.
+- To take a wrong link back, withdraw it. A new recovery for the same person ends the
+  one before too.
 - **Each older sign-in of the account ends when the secret is used.** So nobody can
   be in the account beside the person. A person who finds their own sign-in closed
-  sees why in `GET <base path>/stego/my-account`: `recovery` has the time of it.
-  Show that in your app. A person with more than one provider adds the others again.
+  sees why in `GET <base path>/stego/my-account`: `recovery` has the time of it,
+  also after that sign-in opened a new account. Show that in your app. A person with more than one provider adds the others again.
 - **Only for a person who is in this tenant alone.** With the secret, an
   administrator could open what that person sees in another company. Such a person,
   also a guest of one row there, and one who holds a permission of the whole service, gets 409
