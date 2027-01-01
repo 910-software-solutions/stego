@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -625,9 +624,6 @@ func TestAuthz(t *testing.T) {
 			rt := e.runtimeOf(t, port)
 			orders := orderEntity(t, search)
 			ids := listAll(t, rt, orders, mustQuery(t, "orders", orders), 1)
-			// A list by resource search keeps the provider's order across pages, which is the order of the
-			// tenant-qualified IDs (ST-SUP-RP06-LC22), not of the keys.
-			sort.Strings(ids)
 			if strings.Join(ids, ",") != "o-1,o-4" {
 				t.Errorf("with search %v the pages hold %v, want o-1 and o-4", search, ids)
 			}
@@ -725,9 +721,14 @@ const spiceDBImage = "authzed/spicedb:v1.57.1@sha256:9ea6df2d3cca23ed63aa7205639
 
 const spiceSchema = `definition user {}
 
+definition folder {
+	relation viewer: user
+}
+
 definition order {
 	relation viewer: user
-	permission view = viewer
+	relation folder: folder
+	permission view = viewer + folder->viewer
 }
 
 definition group {

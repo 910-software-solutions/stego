@@ -46,7 +46,7 @@ func TestSchemaStepPlan(t *testing.T) {
 			if err == nil {
 				t.Errorf("stego %s exits 0 on an undeclared rename:\n%s", args[0], output)
 			}
-			for _, want := range []string{"Note.title", "rename note-title-rename (Note.heading from title) at expand"} {
+			for _, want := range []string{"Note.title", "write id: title on the line of its new name"} {
 				if !strings.Contains(output, want) {
 					t.Errorf("stego %s does not name %q:\n%s", args[0], want, output)
 				}
@@ -398,8 +398,8 @@ func TestSchemaStepPlan(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC49-T05 Plan refuses a field made secret over a base in clear with the seal step, and lists the seal step with the seal job and the same 001_initial", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
-		s.write(t, "service.yaml", noteFields("[{name: title, type: string}, {name: body, type: string, optional: true, sensitivity: pii}]"))
+		s := newHiddenNotes(t)
+		s.write(t, "service.yaml", hiddenNotes(noteFields("[{name: title, type: string}, {name: body, type: string, optional: true, sensitivity: pii}]")))
 		s.must(t, "apply", "--base", "HEAD")
 		git(t, s.service, "add", "-A")
 		git(t, s.service, "commit", "-q", "-m", "body in clear")
@@ -533,28 +533,30 @@ func TestSchemaStepPlan(t *testing.T) {
 	})
 	t.Run("ST-GEN-INV36-T A rename step on a base that pins a runtime library before the fixed sync template is refused and names the runtime to deploy first", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
+		s := newHiddenNotes(t)
 		record := s.read(t, ".stego/state.yaml")
 		pin := regexp.MustCompile(`(module: github.com/910-software-solutions/stego/registry/runtime\n\s+version: )(v[0-9.]+)`)
 		found := pin.FindStringSubmatch(record)
 		if found == nil {
 			t.Fatalf("the record pins no runtime library:\n%s", record)
 		}
-		s.write(t, "service.yaml", noteFields(renamedTitle)+titleRename)
+		s.write(t, "service.yaml", hiddenNotes(noteFields(renamedTitle))+titleRename)
 		if stdout, stderr, err := s.stego(t, "compat", "--base", "HEAD"); exitCode(t, err) != 0 {
 			t.Fatalf("compat on a base at the runtime library %s refuses the rename: %v\n%s%s", found[2], err, stdout, stderr)
 		}
 		// The same base, whose record pins the runtime library before the one that holds the fixed template.
-		s.write(t, "service.yaml", smallServiceDeclaration)
+		s.write(t, "service.yaml", hiddenNotes(smallServiceDeclaration))
 		s.write(t, ".stego/state.yaml", sealRecord(pin.ReplaceAllString(record, "${1}v0.94.0")))
 		git(t, s.service, "commit", "-q", "-am", "base at v0.94.0")
-		s.write(t, "service.yaml", noteFields(renamedTitle)+titleRename)
+		// The working folder keeps the record that apply wrote, so the head generates here.
+		s.write(t, ".stego/state.yaml", record)
+		s.write(t, "service.yaml", hiddenNotes(noteFields(renamedTitle))+titleRename)
 		stdout, stderr, err := s.stego(t, "compat", "--base", "HEAD")
 		if code := exitCode(t, err); code != 1 || !strings.Contains(stdout+stderr, "ST-GEN-INV36") || !strings.Contains(stdout+stderr, "deploy a release with the runtime library v0.95.0 or later") {
 			t.Errorf("compat on a base at the runtime library v0.94.0: exit %d, want 1 and a fault that names v0.95.0 as the runtime to deploy first:\n%s%s", code, stdout, stderr)
 		}
 		// An add step needs no sync trigger, so the same base takes it.
-		s.write(t, "service.yaml", noteBody(smallServiceDeclaration)+"schema_changes:\n  - {id: add-note-body, kind: add, entity: Note, field: body}\nschema_history:\n  - {change: add-note-body, phase: expand}\n")
+		s.write(t, "service.yaml", hiddenNotes(noteBody(smallServiceDeclaration))+"schema_changes:\n  - {id: add-note-body, kind: add, entity: Note, field: body}\nschema_history:\n  - {change: add-note-body, phase: expand}\n")
 		if stdout, stderr, err := s.stego(t, "compat", "--base", "HEAD"); exitCode(t, err) != 0 {
 			t.Errorf("compat on a base at the runtime library v0.94.0 refuses an add step: %v\n%s%s", err, stdout, stderr)
 		}

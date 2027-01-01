@@ -5,9 +5,11 @@ package restapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"go/format"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/query"
+	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -192,6 +195,9 @@ func validateContext(ctx gen.Context) error {
 		}
 	}
 
+	if err := validateOldAddresses(ctx, collectionMap, entityMap); err != nil {
+		return err
+	}
 	if err := validateHTTPRoutePatterns(ctx, collectionMap); err != nil {
 		return err
 	}
@@ -304,7 +310,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating validation middleware: %w", err)
 			}
-			document, err := validationDocument(openapiFile.Content)
+			document, err := validationDocument(openapiFile.Content, oldKinds(ctx)...)
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating the document of the validation middleware: %w", err)
 			}
@@ -330,7 +336,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	// conventions. CORS is wired as the outermost middleware layer so it
 	// runs before auth and before validation on every request.
 	if ctx.Conventions.CORS == "enabled" {
-		corsFile, err := generateCORS(ctx.OutputNamespace)
+		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("generating CORS middleware: %w", err)
 		}
@@ -343,6 +349,23 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			ConstructorIndex: corsIdx,
 			WrapExpr:         "%s(%s)",
 		})
+	}
+
+	// The old addresses of the collections go outermost: every other part of the service sees one address.
+	door, err := generateDoor(ctx, collectionMap, entityMap)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generating the old addresses: %w", err)
+	}
+	if door != nil {
+		files = append(files, *door)
+		for i := range files {
+			if path.Base(files[i].Path) == "errors.go" {
+				files[i].Content = instanceAsSent(files[i].Content)
+			}
+		}
+		index := len(wiring.Constructors)
+		wiring.Constructors = append(wiring.Constructors, path.Base(ctx.OutputNamespace)+".NewOldAddresses()")
+		wiring.OuterMiddlewares = append(wiring.OuterMiddlewares, gen.MiddlewareSpec{ConstructorIndex: index, WrapExpr: "%s(%s)"})
 	}
 
 	// Generate discovery endpoint handler (OpenAPI spec, UI, metadata).
@@ -411,7 +434,7 @@ func collectionBasePathWithVisited(eb types.Collection, collectionMap map[string
 	}
 	base := eb.PathPrefix
 	if base == "" {
-		base = "/" + entityPathSegment(eb.Entity)
+		base = "/" + entityPathSegment(cmp.Or(eb.EntityLabel, eb.Entity))
 	}
 	if eb.ParentEntity() != "" {
 		if visited[eb.ParentEntity()] {
@@ -674,6 +697,20 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
+	// InUse: a delete of a row that other rows refer to (ST-SUP-RC20-OC72). The code is the one of the command runtime,
+	// so a client reads one code for a collection and for a command.
+	fmt.Fprintf(&buf, "// InUse returns the 409 ServiceError of a delete of a row that other rows refer to. It names only the entity of\n")
+	fmt.Fprintf(&buf, "// the row, since the caller may not see the other rows.\n")
+	fmt.Fprintf(&buf, "func InUse(entityKind string) *ServiceError {\n")
+	fmt.Fprintf(&buf, "\treturn &ServiceError{\n")
+	emitErrorTypeField(&buf, errorTypeBase, "reference-in-use")
+	fmt.Fprintf(&buf, "\t\tTitle:  \"Conflict\",\n")
+	fmt.Fprintf(&buf, "\t\tStatus: http.StatusConflict,\n")
+	fmt.Fprintf(&buf, "\t\tDetail: \"the \" + entityKind + \" was not deleted: something still refers to it\",\n")
+	fmt.Fprintf(&buf, "\t\tCode:   %q,\n", inUseCode)
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+
 	// Validation
 	fmt.Fprintf(&buf, "// Validation returns a 400 ServiceError with per-field validation details.\n")
 	fmt.Fprintf(&buf, "func Validation(errors []ValidationError) *ServiceError {\n")
@@ -840,6 +877,26 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	}, nil
 }
 
+// inUseCode is the problem code of a delete of a row that other rows refer to, which the command runtime gives
+// (command.ErrorCodeInUse).
+const inUseCode = "reference.in_use"
+
+// inUseDescription is the part of the description of a 409 that tells of inUseCode.
+const inUseDescription = "With the problem code " + inUseCode + ": something still refers to the row, so nothing was deleted; remove what refers to it first"
+
+// referredEntities gives the entities that a reference of an entity names, whose rows a delete may find in use.
+func referredEntities(entities []types.Entity) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range entities {
+		for _, f := range e.Fields {
+			if f.Type == types.FieldTypeRef {
+				out[f.To] = true
+			}
+		}
+	}
+	return out
+}
+
 // emitErrorTypeField writes the Type field for a ServiceError constructor.
 // When errorTypeBase is set, the type is the base + slug. Otherwise, "about:blank".
 func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
@@ -856,7 +913,8 @@ func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
 // request, OPTIONS too, to the handler. With origins set, it compares the
 // request's Origin with each listed origin, echoes the one origin that matches
 // with Vary: Origin, and answers an OPTIONS preflight with 204 No Content.
-func generateCORS(ns string) (gen.File, error) {
+// pooled lets a request name its tenant with no setting.
+func generateCORS(ns string, pooled bool) (gen.File, error) {
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -891,7 +949,12 @@ func generateCORS(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\tallowedHeaders := os.Getenv(\"CORS_ALLOWED_HEADERS\")\n")
 	fmt.Fprintf(&buf, "\tif allowedHeaders == \"\" {\n")
-	fmt.Fprintf(&buf, "\t\tallowedHeaders = \"Content-Type,Authorization\"\n")
+	allowed := "Content-Type,Authorization"
+	if pooled {
+		// Each request of such a service names its tenant (ST-SUP-RC27-OC11).
+		allowed += "," + tenantHeader
+	}
+	fmt.Fprintf(&buf, "\t\tallowedHeaders = %q\n", allowed)
 	fmt.Fprintf(&buf, "\t}\n\n")
 
 	fmt.Fprintf(&buf, "\treturn func(next http.Handler) http.Handler {\n")
@@ -1274,11 +1337,12 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
 	}
+	referred := referredEntities(entities)
 
 	spec := openAPISpec{
 		OpenAPI: "3.0.3",
@@ -1356,7 +1420,8 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
-		spec.Components.Schemas[e.Name] = schema
+		nameMembers(&schema, e, apiVersion(basePath), false)
+		spec.Components.Schemas[e.WrittenName()] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
 		// implicit fields and id are optional members that a client never writes (ST-SUP-RC20-OC20).
@@ -1430,7 +1495,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		// refuse each other member (ST-SUP-RC20-OC55).
 		for _, request := range []*openAPISchema{&createSchema, &updateSchema} {
 			if _, field := request.Properties["kind"]; !field {
-				request.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{e.Name}, Description: "The name of the entity; a body may leave it out."}
+				request.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{presentKind(eb, collectionMap, entityMap, basePath)}, Description: "The name of the entity; a body may leave it out."}
 			}
 			request.Properties["id"] = outputOnlyProperty()
 			if responseFormat == "envelope" {
@@ -1443,12 +1508,14 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(createRequired) > 0 {
 			createSchema.Required = createRequired
 		}
-		spec.Components.Schemas[e.Name+"CreateRequest"] = createSchema
+		nameMembers(&createSchema, e, apiVersion(basePath), true)
+		spec.Components.Schemas[e.WrittenName()+"CreateRequest"] = createSchema
 		if hasUpdateRequest(e) {
 			if len(updateRequired) > 0 {
 				updateSchema.Required = updateRequired
 			}
-			spec.Components.Schemas[e.Name+"UpdateRequest"] = updateSchema
+			nameMembers(&updateSchema, e, apiVersion(basePath), true)
+			spec.Components.Schemas[e.WrittenName()+"UpdateRequest"] = updateSchema
 		}
 	}
 
@@ -1467,20 +1534,23 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 
 		collectionOps := make(map[string]openAPIOperation)
 		itemOps := make(map[string]openAPIOperation)
+		// below are the operations of the paths below a row, by the end of the path.
+		below := map[string]map[string]openAPIOperation{}
 
+		shown := entityMap[eb.Entity].WrittenName()
 		collPascal := collectionToPascalCase(eb.Name)
-		createRef := "#/components/schemas/" + eb.Entity + "CreateRequest"
+		createRef := "#/components/schemas/" + shown + "CreateRequest"
 		updateRef := createRef
 		if hasUpdateRequest(entityMap[eb.Entity]) {
-			updateRef = "#/components/schemas/" + eb.Entity + "UpdateRequest"
+			updateRef = "#/components/schemas/" + shown + "UpdateRequest"
 		}
 		for _, op := range eb.Operations {
 			tag := eb.Name
-			ref := "#/components/schemas/" + eb.Entity
+			ref := "#/components/schemas/" + shown
 
 			switch op {
 			case types.OpList:
-				listParams := append(append([]openAPIParam{}, parentParams...), listQueryParams(entityMap[eb.Entity], eb.Implicit, prefixed)...)
+				listParams := append(append([]openAPIParam{}, parentParams...), listQueryParams(entityMap[eb.Entity], eb.Implicit, prefixed, apiVersion(basePath))...)
 				// When scope is set without a parent, the scope value is passed
 				// as a query parameter — declare it in the OpenAPI spec.
 				if len(eb.Scope) > 0 && eb.ParentEntity() == "" {
@@ -1510,7 +1580,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					}
 				}
 				listOp := openAPIOperation{
-					Summary:     "List " + eb.Entity + " entities via " + eb.Name,
+					Summary:     "List " + shown + " entities via " + eb.Name,
 					OperationID: "list" + collPascal,
 					Tags:        []string{tag},
 					Parameters:  listParams,
@@ -1528,7 +1598,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				createOp := openAPIOperation{
-					Summary:     "Create " + eb.Entity + " via " + eb.Name,
+					Summary:     "Create " + shown + " via " + eb.Name,
 					OperationID: "create" + collPascal,
 					Tags:        []string{tag},
 					Parameters:  append([]openAPIParam{}, parentParams...),
@@ -1550,7 +1620,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				itemOps["get"] = openAPIOperation{
-					Summary:     "Read " + eb.Entity + " via " + eb.Name,
+					Summary:     "Read " + shown + " via " + eb.Name,
 					OperationID: "read" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1570,7 +1640,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				itemOps["put"] = openAPIOperation{
-					Summary:     "Update " + eb.Entity + " via " + eb.Name,
+					Summary:     "Update " + shown + " via " + eb.Name,
 					OperationID: "update" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1589,7 +1659,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 			case types.OpDelete:
 				itemOps["delete"] = openAPIOperation{
-					Summary:     "Delete " + eb.Entity + " via " + eb.Name,
+					Summary:     "Delete " + shown + " via " + eb.Name,
 					OperationID: "delete" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1602,13 +1672,17 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"204": {Description: "Deleted"},
 					},
 				}
+				if referred[eb.Entity] {
+					itemOps["delete"].Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription +
+						". With another code, the row changed during the request"}
+				}
 			case types.OpUpsert:
 				responseSchema := openAPISchema{Ref: ref}
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				upsertOp := openAPIOperation{
-					Summary:     "Upsert " + eb.Entity + " via " + eb.Name,
+					Summary:     "Upsert " + shown + " via " + eb.Name,
 					OperationID: "upsert" + collPascal,
 					Tags:        []string{tag},
 					Parameters:  append([]openAPIParam{}, parentParams...),
@@ -1671,9 +1745,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				// A patch takes only these members and kind, the name of the entity, and refuses each other member
 				// (ST-SUP-RC20-OC15, security review of PR #461, M1).
 				if _, field := patchSchema.Properties["kind"]; !field {
-					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{eb.Entity}, Description: "The name of the entity; a patch may leave it out."}
+					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{presentKind(eb, collectionMap, entityMap, basePath)}, Description: "The name of the entity; a patch may leave it out."}
 				}
 				patchSchema.Closed = true
+				nameMembers(&patchSchema, entity, apiVersion(basePath), true)
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
@@ -1682,7 +1757,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					responseSchema = envelopeResourceSchema(ref)
 				}
 				itemOps["patch"] = openAPIOperation{
-					Summary:     "Patch " + eb.Entity + " via " + eb.Name,
+					Summary:     "Patch " + shown + " via " + eb.Name,
 					OperationID: "patch" + collPascal,
 					Tags:        []string{tag},
 					Parameters: append(append([]openAPIParam{}, parentParams...), openAPIParam{
@@ -1700,9 +1775,14 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"404": {Description: "Not found"},
 					},
 				}
+			case types.OpActivity, types.OpViewers:
+				feed := revocationHeaders("get", feedOperation(eb, entityMap[eb.Entity], op, tag, collPascal, parentParams))
+				below["/"+string(op)] = map[string]openAPIOperation{"get": feed}
 			}
 		}
 
+		limitReferences(collectionOps, entityMap[eb.Entity], "post", "put")
+		limitReferences(itemOps, entityMap[eb.Entity], "put", "patch")
 		for method, op := range collectionOps {
 			collectionOps[method] = revocationHeaders(method, op)
 		}
@@ -1726,7 +1806,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					itemOps[method] = treeConflictResponse(e, operation, op)
 				}
 			}
-			operations, item := treeOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed), trees[e.Name].Counts)
+			operations, item := treeOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed, apiVersion(basePath)), trees[e.Name].Counts)
 			if name := treeItemSchema(eb); len(item.AllOf) > 0 {
 				if _, taken := spec.Components.Schemas[name]; taken {
 					return gen.File{}, fmt.Errorf("the schema %s of the items of the tree of the collection %s is also the schema of an entity or a request; give one of them another name", name, eb.Name)
@@ -1746,14 +1826,25 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		for _, f := range entityMap[eb.Entity].FileFields() {
 			if servesFiles(eb) {
 				file := fileOperations(eb, entityMap[eb.Entity], f, parentParams)
-				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: file}
+				below["/"+f.Name] = file
 				if f.KeepsVersions() {
 					for rest, op := range versionOperations(eb, entityMap[eb.Entity], f, file, parentParams, responseFormat == "envelope") {
-						spec.Paths[itemPath+"/"+f.Name+rest] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": op}}
+						below["/"+f.Name+rest] = map[string]openAPIOperation{"get": op}
 					}
+				}
+				if f.Outside {
+					below["/"+f.Name+uploadAddress] = resumeOperations(eb, entityMap[eb.Entity], f, parentParams)
 				}
 			}
 		}
+		for end, operations := range below {
+			spec.Paths[itemPath+end] = openAPIPathItem{Operations: operations}
+		}
+		addresses, err := collectionAddresses(eb, collectionMap, entityMap, apiVersion(basePath))
+		if err != nil {
+			return gen.File{}, err
+		}
+		addOldAddresses(&spec, basePath, addresses, collectionOps, itemOps, below, shown, collPascal+"PatchRequest")
 	}
 
 	// The command and query routes of the service (ST-SUP-RC20-OC53).
@@ -1764,6 +1855,21 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	}
 	if len(spec.Paths) > 0 {
 		spec.Paths[revocationRoute] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationStatusOperation()}}
+	}
+	if tenants != nil {
+		// What the members do with each other in the tenant of the request, and the acceptance, which selects none.
+		inTenant, accept := memberOperations(basePath, tenants.Members, tenancy.AdminRelation(tenants.Provisioning))
+		if err := mergeRoutes(&spec, inTenant); err != nil {
+			return gen.File{}, err
+		}
+		requireTenant(&spec)
+		if err := mergeRoutes(&spec, accept); err != nil {
+			return gen.File{}, err
+		}
+		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
+		if err := mergeRoutes(&spec, ownAccountOperations(strings.TrimSuffix(basePath, "/"), own)); err != nil {
+			return gen.File{}, err
+		}
 	}
 	for p, item := range spec.Paths {
 		for method, op := range item.Operations {
@@ -1785,7 +1891,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 }
 
 // listQueryParams gives the query parameters of a list of the entity of a collection with the implicit fields.
-func listQueryParams(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool) []openAPIParam {
+func listQueryParams(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool, version int) []openAPIParam {
 	var listParams []openAPIParam
 	// The list pages by pageSize and the sealed cursor of the query runtime, and orders by orderBy
 	// (ST-SUP-RC20-OC38).
@@ -1820,10 +1926,152 @@ func listQueryParams(e types.Entity, implicit map[string]string, prefixed func(e
 		Name:        "search",
 		In:          "query",
 		Required:    false,
-		Description: searchDescription(e, implicit, prefixed),
+		Description: searchDescription(e, implicit, prefixed, version),
 		Schema:      openAPISchema{Type: "string"},
 	})
 	return listParams
+}
+
+// tenantHeader is the header with which a request selects one of the tenants of its person (ST-SUP-RC27-OC11).
+const tenantHeader = "Stego-Tenant"
+
+// requireTenant gives each operation of spec the required header Stego-Tenant and its two refusals: each route of the
+// document is behind the tenant check of the service, the status of a revocation too (ST-SUP-RC20-OC53).
+func requireTenant(spec *openAPISpec) {
+	for _, item := range spec.Paths {
+		for method, op := range item.Operations {
+			op.Parameters = append(slices.Clone(op.Parameters), openAPIParam{Name: tenantHeader, In: "header", Required: true,
+				Description: "The ID of the tenant of the request, one of those that GET /stego/my-tenants under the base path gives the caller", Schema: openAPISchema{Type: "string"}})
+			responses, kept := maps.Clone(op.Responses), false
+			for _, response := range op.Responses {
+				_, described := response.Headers[keptHeader]
+				kept = kept || described
+			}
+			for status, text := range map[string]string{
+				"400": "problem code tenant.required: the header " + tenantHeader + " is absent, given more than once or not 1 to 255 visible ASCII characters",
+				"403": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of " + tenantHeader,
+			} {
+				response := responses[status]
+				if response.Description != "" {
+					text = response.Description + "; " + text
+				}
+				response.Description = text
+				responses[status] = response
+			}
+			if op.Responses = responses; kept {
+				// The document describes the header on each response of the operation (ST-SUP-RC30-OC08).
+				op = withKeptHeader(op)
+			}
+			item.Operations[method] = op
+		}
+	}
+}
+
+// ownTenantOperations gives the two operations with which a client finds the tenant of its other requests:
+// the list of the caller's own tenants (ST-SUP-RC27-OC20) and, with opens, the
+// opening of a new one (ST-SUP-RC27-OC19). The tenant check exempts both, so they take no Stego-Tenant.
+func ownTenantOperations(opens bool) map[string]openAPIOperation {
+	one := openAPISchema{Type: "object", Required: []string{"tenant_id"}, Properties: map[string]openAPISchema{"tenant_id": {Type: "string"}}}
+	operations := map[string]openAPIOperation{"get": {
+		Summary:     "List the tenants that the caller belongs to",
+		OperationID: "listMyTenants",
+		Tags:        []string{"tenants"},
+		Responses: map[string]openAPIResponse{
+			"200": {Description: "The active tenants of the caller, at most 100, each one a value of the header " + tenantHeader,
+				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"account", "items"}, Properties: map[string]openAPISchema{
+					"account": {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
+					"items":   {Type: "array", Items: &one}}})},
+			"401": {Description: "Unauthorized"},
+			"500": {Description: "Internal error"},
+		},
+	}}
+	if !opens {
+		return operations
+	}
+	operations["post"] = openAPIOperation{
+		Summary:     "Open a new tenant, whose first member and administrator the caller is",
+		OperationID: "openMyTenant",
+		Tags:        []string{"tenants"},
+		Parameters: []openAPIParam{
+			{Name: "Idempotency-Key", In: "header", Required: true, Description: "A structured string that holds a key, such as a quoted UUID; a second request with the same key gives the same tenant", Schema: openAPISchema{Type: "string"}},
+			{Name: "Prefer", In: "header", Description: "wait=N: wait at most N seconds until the caller's grant in the new tenant is written (RFC 7240)", Schema: openAPISchema{Type: "string"}},
+		},
+		Responses: map[string]openAPIResponse{
+			"201": {Description: "The new tenant, whose ID the service made", Content: jsonContent(one)},
+			"400": {Description: "Bad request: the Idempotency-Key header is absent or not valid, or the body holds a member"},
+			"401": {Description: "Unauthorized"},
+			"404": {Description: "Not found: the caller may not open a tenant"},
+			"409": {Description: "Conflict: problem code tenant.limit, the caller has opened as many tenants as one person may; tenant.retired, the tenant of this key is retired; or member.limit, the caller belongs to 100 tenants"},
+			"500": {Description: "Internal error"},
+			"503": {Description: "Service unavailable: problem code tenant.open_busy, the service has as many new tenants in this hour as it takes; send the request again after Retry-After",
+				Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}},
+		},
+	}
+	return operations
+}
+
+// ownAccountOperations gives the operations that are the caller's own: tenants, those of ownTenantOperations, and with
+// them the read of the caller's account, the addition of a sign-in to it and the end of one (ST-SUP-RC27-OC34). The tenant
+// check exempts each, so they take no Stego-Tenant.
+func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[string]map[string]openAPIOperation {
+	signIn := openAPISchema{Type: "object", Required: []string{"id", "issuer", "attached_at", "works", "this_one"}, Properties: map[string]openAPISchema{
+		"id":          {Type: "string", Format: "uuid"},
+		"issuer":      {Type: "string", Description: "The issuer of the provider of the sign-in"},
+		"name":        {Type: "string", Description: "The name of the provider in the list of the service, when the service has a list"},
+		"attached_at": {Type: "string", Format: "date-time"},
+		"works":       {Type: "boolean", Description: "False for a provider that the service does not trust now"},
+		"this_one":    {Type: "boolean", Description: "True for the sign-in of the request"},
+	}}
+	account := jsonContent(openAPISchema{Type: "object", Required: []string{"account", "sign_ins"}, Properties: map[string]openAPISchema{
+		"account":  {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
+		"sign_ins": {Type: "array", Items: &signIn}}})
+	const recent = "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
+	unavailable := openAPIResponse{Description: "Service unavailable: send the request again after Retry-After",
+		Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}
+	return map[string]map[string]openAPIOperation{
+		base + tenancy.OpenPath: tenants,
+		base + tenancy.MyAccountPath: {"get": {
+			Summary:     "Give the account of the caller and its sign-ins",
+			OperationID: "getMyAccount",
+			Tags:        []string{"account"},
+			Responses: map[string]openAPIResponse{
+				"200": {Description: "The account of the caller", Content: account},
+				"401": {Description: "Unauthorized"},
+				"500": {Description: "Internal error"},
+				"503": unavailable,
+			},
+		}},
+		base + tenancy.AddSignInPath: {"post": {
+			Summary:     "Add one more sign-in to the account of the caller",
+			OperationID: "addMySignIn",
+			Tags:        []string{"account"},
+			RequestBody: &openAPIRequestBody{Required: true, Content: jsonContent(openAPISchema{Type: "object", Required: []string{"token"},
+				Properties: map[string]openAPISchema{"token": {Type: "string", WriteOnly: true, Description: "A token of the sign-in to add, from a sign-in that the person made just now"}}})},
+			Responses: map[string]openAPIResponse{
+				"200": {Description: "The account, which had the sign-in already", Content: account},
+				"201": {Description: "The account with the new sign-in", Content: account},
+				"400": {Description: "Bad request: problem code account.sign_in_refused, the token of the body is not one of a sign-in of the service; account.sign_in_not_recent, that sign-in is too old; or invalid, the body is not valid"},
+				"401": {Description: recent},
+				"409": {Description: "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use; account.none, the caller has no account; or account.sign_in_limit, the account has as many sign-ins as an account may"},
+				"500": {Description: "Internal error"},
+				"503": unavailable,
+			},
+		}},
+		base + tenancy.DetachSignInPath: {"post": {
+			Summary:     "Take a sign-in off the account of the caller",
+			OperationID: "detachMySignIn",
+			Tags:        []string{"account"},
+			Parameters:  pathParamsToOpenAPI([]string{"signInId"}),
+			Responses: map[string]openAPIResponse{
+				"200": {Description: "The account without the sign-in", Content: account},
+				"401": {Description: recent},
+				"404": {Description: "Not found: the account has no such sign-in"},
+				"409": {Description: "Conflict: problem code account.last_sign_in, no other sign-in of the account works; or account.none, the caller has no account"},
+				"500": {Description: "Internal error"},
+				"503": unavailable,
+			},
+		}},
+	}
 }
 
 // extractPathParams returns the list of {param} placeholders in a URL template,
@@ -2447,6 +2695,10 @@ type openAPIOperation struct {
 	Command bool `json:"x-stego-command,omitempty"`
 	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
 	Upload bool `json:"x-stego-upload,omitempty"`
+	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC77).
+	OldAddress  bool   `json:"x-stego-old-address,omitempty"`
+	Deprecated  bool   `json:"deprecated,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type openAPIParam struct {
@@ -2500,6 +2752,7 @@ type openAPISchema struct {
 	Maximum     *float64                 `json:"maximum,omitempty"`
 	Default     any                      `json:"default,omitempty"`
 	AllOf       []openAPISchema          `json:"allOf,omitempty"`
+	AnyOf       []openAPISchema          `json:"anyOf,omitempty"`
 	// AdditionalProperties is the schema of each member of a map, as the protobuf JSON form of a map field writes it.
 	AdditionalProperties *openAPISchema `json:"additionalProperties,omitempty"`
 	// Sensitive marks a secret member of a command message (ST-SUP-RC20-OC54).
@@ -2513,6 +2766,15 @@ type openAPISchema struct {
 	// OutputOnly marks a member of a create, update or upsert request that the server sets: the body may give it, as
 	// a read gives it, and the server ignores the value (ST-SUP-RC20-OC55).
 	OutputOnly bool `json:"x-output-only,omitempty"`
+	// Deprecated marks a member that a client no longer uses.
+	Deprecated bool `json:"deprecated,omitempty"`
+	// OldNameOf marks an old name of the member that it gives, which holds the same value: a request gives one of the
+	// two (ST-SUP-RC20-OC73).
+	OldNameOf string `json:"x-stego-old-name-of,omitempty"`
+	// OldAddress marks a schema that only an operation at an old address uses.
+	OldAddress bool `json:"x-stego-old-address,omitempty"`
+	// OtherDefault is the default of a member with two names, which has no default of its own (nameMembers).
+	OtherDefault any `json:"x-stego-default,omitempty"`
 	// Nullable takes null as a value, as an x-output-only member of a request does: a read gives null for an optional
 	// field (OpenAPI 3.0).
 	Nullable bool `json:"nullable,omitempty"`
@@ -3376,7 +3638,7 @@ func generateDiscovery(ns string, serviceName string, basePath string, collectio
 		}
 		href := basePath + collPath
 		topLevelCollections = append(topLevelCollections, collectionEntry{
-			Name: eb.Entity,
+			Name: cmp.Or(eb.EntityLabel, eb.Entity),
 			Href: href,
 		})
 	}
@@ -3536,7 +3798,11 @@ func (k *idempotencyHeader) apply(op openAPIOperation, operation types.Operation
 	}
 	responses["400"] = openAPIResponse{Description: "Problem " + k.missing + ": the Idempotency-Key header is absent; problem " + k.invalid +
 		": the header is not one structured string of 1 to 255 characters"}
-	responses["409"] = openAPIResponse{Description: "Problem " + k.busy + ": a request with this key is not complete"}
+	busy := openAPIResponse{Description: "Problem " + k.busy + ": a request with this key is not complete"}
+	if other, ok := responses["409"]; ok && strings.Contains(other.Description, referenceFullCode) {
+		busy.Description += ". " + other.Description
+	}
+	responses["409"] = busy
 	responses["422"] = openAPIResponse{Description: "Problem " + k.reuse + ": the key was used with another request"}
 	op.Responses = responses
 	return withKeptHeader(op)
@@ -3796,12 +4062,12 @@ func nullRequired(body []byte, request *openapi3.RequestBody) string {
 // searchDescription is the description of the search parameter of a list of the entity: conditions field = value
 // joined by and, and field ^= 'text', which matches the start of a string field in any case, on each public string
 // field in the search that is not implicit and has a prefix index (prefixed, ST-SUP-RC20-OC60, decision ST-SUP-Q244).
-func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool) string {
+func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool, version int) string {
 	description := "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false"
 	var prefix []string
 	for _, f := range e.Fields {
 		if _, ok := implicit[f.Name]; !ok && searchKind(f, prefixed != nil && prefixed(e.Name, f.Name)) == "KindString" {
-			prefix = append(prefix, f.Name)
+			prefix = append(prefix, apiNames(f, version)...)
 		}
 	}
 	if len(prefix) > 0 {

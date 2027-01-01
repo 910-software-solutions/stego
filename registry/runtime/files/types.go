@@ -27,6 +27,8 @@ var known = []struct {
 	{"image/png", starts("\x89PNG\r\n\x1a\n")},
 	{"image/webp", riff("WEBP")},
 	{"image/heic", brand("heic", "heix", "hevc", "heim", "heis", "hevm", "hevs", "mif1", "msf1")},
+	{"video/mp4", brand("isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "mp41", "mp42", "avc1", "hvc1", "M4V ", "M4VH", "M4VP", "MSNV", "XAVC")},
+	{"video/quicktime", brand("qt  ")},
 	{"application/pdf", starts("%PDF-")},
 	{"audio/flac", starts("fLaC")},
 	{"audio/wav", riff("WAVE")},
@@ -43,13 +45,17 @@ func riff(form string) func([]byte) bool {
 	}
 }
 
-// brand tells an ISO base media file, such as HEIC, by the main brand of its first box: a size of four bytes, ftyp, and
+// brand tells an ISO base media file, such as HEIC, MP4 or QuickTime, by the main brand of its first box: a size of four bytes, ftyp, and
 // the brand. The standard library does not know HEIC.
 func brand(brands ...string) func([]byte) bool {
 	return func(head []byte) bool {
 		return len(head) >= 12 && string(head[4:8]) == "ftyp" && slices.Contains(brands, string(head[8:12]))
 	}
 }
+
+// endings are the endings of the names of the types that a file can have with no scan: a computer opens a file by its
+// ending.
+var endings = map[string]string{"video/mp4": ".mp4", "video/quicktime": ".mov"}
 
 // Types gives the media types that a declaration may name: those that Type can check.
 func Types() []string {

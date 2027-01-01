@@ -371,7 +371,7 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 			}
 		}
 		fault := func(where, message string) {
-			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-entity", Path: path + where, Found: change.Entity + "." + change.Field, Message: fmt.Sprintf("schema change %q on the entity %q and the field %q%s: %s", change.ID, change.Entity, change.Field, after, message)})
+			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-entity", Path: path + where, Found: change.Entity + "." + change.Field, Message: fmt.Sprintf("schema change %q on the entity %q and the field %q%s: %s%s", change.ID, change.Entity, change.Field, after, message, identityHint(service, change))})
 		}
 		if shape.reason != "" {
 			continue

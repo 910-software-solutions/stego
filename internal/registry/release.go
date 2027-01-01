@@ -912,6 +912,8 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"subject_claim": {"sub", "oid"},
 		"algorithms":    {[]any{"RS256"}, []any{"ES256", "RS256"}},
 		"ca_file":       {nil, "/etc/beta/ca.pem"},
+		// A list of providers states no setting of one provider, so it cannot stand beside the others.
+		"provider_list": {false, false},
 	}},
 	"rh-sso-auth": {settings: map[string][2]any{
 		"issuer":        {"https://alpha.example.com/auth/realms/orders", "https://beta.example.org/auth/realms/tickets"},
@@ -951,7 +953,7 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		declare:  contrastService,
 	},
 	"browser-backend": {
-		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "file_documents": {nil, []any{"api/tickets.json"}}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
+		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "sessions_per_person": {nil, 5}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "file_documents": {nil, []any{"api/tickets.json"}}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
 		peers:    append([]string{"otel-tracing", "health-check"}, contrastDataPath...),
 		inputs: [2]map[string]string{
 			{"web/index.html": "<!doctype html><html><head><title>Orders</title></head><body></body></html>"},

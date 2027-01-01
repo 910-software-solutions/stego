@@ -739,6 +739,55 @@ func TestCommandPermissionOnRows(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC05-T28 A locked read of a child row under a parent that it does not refer to answers as for a missing row", func(t *testing.T) {
+		e, step, get := children(t)
+		type read func(ctx context.Context, r *Repository[reservation], id string, parents ...Ref) (Loaded[reservation], error)
+		for name, locked := range map[string]read{
+			"update": func(ctx context.Context, r *Repository[reservation], id string, parents ...Ref) (Loaded[reservation], error) {
+				return r.GetForUpdate(ctx, id, parents...)
+			},
+			"delete": func(ctx context.Context, r *Repository[reservation], id string, parents ...Ref) (Loaded[reservation], error) {
+				return r.GetForDelete(ctx, id, parents...)
+			},
+		} {
+			// The caller may cancel o5. The row r6 is under o6, and no row has the ID r-none.
+			for _, c := range []struct {
+				given   string
+				parents []string
+				want    error
+			}{
+				{"o5", []string{"o5"}, ErrNotFound},
+				{"o5 and o6", []string{"o5", "o6"}, ErrNotFound},
+				{"no parent", nil, ErrInternal},
+				{"o5 twice", []string{"o5", "o5"}, ErrInternal},
+			} {
+				answers, decisions := map[string]string{}, map[string]int{}
+				for _, id := range []string{"r6", "r-none"} {
+					e.decision.taken()
+					// The fill drops the error, so the command commits only when the handle still works.
+					var got Loaded[reservation]
+					var readErr error
+					ran := step("t28-"+name+"-"+strings.ReplaceAll(c.given, " ", "-")+"-"+id, func(ctx context.Context, h *Handle[testProbe]) error {
+						var parents []Ref
+						for _, p := range c.parents {
+							parents = append(parents, get(ctx, h, p))
+						}
+						got, readErr = locked(ctx, repo(t, h, e.underOrder), id, parents...)
+						return nil
+					})
+					if got != nil || !errors.Is(readErr, c.want) {
+						t.Errorf("the locked read for %s of %s with %s gave %v, %v; want no row and %v", name, id, c.given, got, readErr, c.want)
+					}
+					answers[id], decisions[id] = fmt.Sprintf("%v, then the run %v", readErr, ran), len(e.decision.taken())
+				}
+				if answers["r6"] != answers["r-none"] || decisions["r6"] != decisions["r-none"] {
+					t.Errorf("the locked read for %s with %s gave %q after %d decisions for the row of another parent, and %q after %d for a missing row; want the same",
+						name, c.given, answers["r6"], decisions["r6"], answers["r-none"], decisions["r-none"])
+				}
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC05-T10 An effect for a child row decides on its parent", func(t *testing.T) {
 		e, step, get := children(t)
 		stage := func(id string, parents ...string) func(ctx context.Context, h *Handle[testProbe]) error {

@@ -31,7 +31,7 @@ type keptScanner struct{ Scanner }
 func (k keptScanner) Scan(targets ...any) error {
 	v := struct{ content, extra files.File }{}
 	kept := append([]any{}, targets...)
-	kept[2], kept[3] = files.IntoKept(&v.content), files.IntoKept(&v.extra)
+	kept[2], kept[3] = files.IntoKept(&v.content, false), files.IntoKept(&v.extra, false)
 	if err := k.Scanner.Scan(kept...); err != nil {
 		return err
 	}

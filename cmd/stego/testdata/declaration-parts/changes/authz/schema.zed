@@ -1,0 +1,30 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+	permission create_todo = operator
+}
+
+definition todo {
+	relation owner: user
+	relation approver: user
+	permission view = owner + approver
+}
+
+definition memo {
+	relation owner: user
+	permission view = owner
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition note {
+	relation owner: user
+	permission view = owner
+}

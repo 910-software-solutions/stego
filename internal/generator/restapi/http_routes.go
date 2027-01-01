@@ -83,6 +83,10 @@ func collectionHTTPRoutes(operation types.Operation, base string) ([]httpRoute, 
 		return route("GET", base+"/{id}/size", "Size")
 	case types.OpShared:
 		return route("GET", base+"/shared", "Shared")
+	case types.OpActivity:
+		return route("GET", base+"/{id}/activity", "Activity")
+	case types.OpViewers:
+		return route("GET", base+"/{id}/viewers", "Viewers")
 	default:
 		return nil, fmt.Errorf("unsupported collection route operation %q", operation)
 	}

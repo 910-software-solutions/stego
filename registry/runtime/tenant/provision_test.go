@@ -2,10 +2,13 @@ package tenant
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -284,6 +287,72 @@ func TestTenantProvisioning(t *testing.T) {
 		var config string
 		if err := env.db.QueryRowContext(ctx, "SELECT array_to_string(proconfig, ';') FROM pg_proc WHERE proname = 'stego_provision_tenant'").Scan(&config); err != nil || config != "search_path=pg_catalog, pg_temp" {
 			t.Fatalf("after the runs the provisioning function has the settings %q (%v), want search_path=pg_catalog, pg_temp", config, err)
+		}
+	})
+}
+
+func TestOpenBusy(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC19-T01 A full hour makes an opening wait until the oldest tenant of the hour leaves it", func(t *testing.T) {
+		env := newMembersPG(t)
+		ctx := context.Background()
+		n := 0
+		// open gives how long the opening of a new person waits. An opening that does not wait is taken back.
+		open := func(perHour int) time.Duration {
+			t.Helper()
+			n++
+			undone := errors.New("the opening is undone")
+			_, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256([]byte{byte(n)}), limitsOf{1, perHour}, time.Second),
+				opening(t, fmt.Sprintf("new-%d", n)), given(personOf(fmt.Sprintf("user:p%d", n))), []Hook{func(context.Context, Querier, Tenant) error { return undone }})
+			var full *OpenBusy
+			switch {
+			case errors.Is(err, undone):
+				return 0
+			case errors.As(err, &full):
+				return full.Wait
+			}
+			t.Fatalf("the opening gave %v", err)
+			return 0
+		}
+		if d := open(1); d != 0 {
+			t.Fatalf("an opening of an empty service waits %s", d)
+		}
+		// Two tenants of an hour ago, one that is retired, and two of 50 and 10 minutes ago.
+		for id, minutes := range map[string]int{"old-1": 61, "old-2": 600, "a": 50, "b": 10} {
+			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, id), nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.db.ExecContext(ctx, "UPDATE stego_tenants SET provisioned_at = now() - make_interval(mins => $2) WHERE tenant_id = $1", id, minutes); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "b"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if d := open(3); d != 0 {
+			t.Errorf("the third opening of an hour of 3 waits %s", d)
+		}
+		// With a limit of 2 the tenant of 50 minutes ago leaves the hour in 10 minutes; with 1, the retired one of 10
+		// minutes ago in 50.
+		for limit, want := range map[int]time.Duration{2: 10 * time.Minute, 1: 50 * time.Minute} {
+			if d := open(limit); d < want-time.Minute || d > want {
+				t.Errorf("an opening over the limit %d waits %s, want about %s", limit, d, want)
+			}
+		}
+		var plan strings.Builder
+		rows, err := env.db.QueryContext(ctx, "SELECT indexdef FROM pg_indexes WHERE tablename = 'stego_tenants'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var definition string
+			if err := rows.Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(&plan, definition)
+		}
+		if err := rows.Err(); err != nil || !strings.Contains(plan.String(), "(provisioned_at)") {
+			t.Errorf("the tenant list has no index on provisioned_at (%v):\n%s", err, plan.String())
 		}
 	})
 }

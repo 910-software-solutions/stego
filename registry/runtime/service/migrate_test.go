@@ -115,7 +115,7 @@ func TestMigrate(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)
 		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
-		want := []string{StepOwnerRole, StepJobLock, StepLedgerCheck, StepAuthorizationSchema, StepTables, StepTenantKeys, StepTenantKeysValidate, StepOutboxQueue, StepOutboxSequence, StepAuditTables, StepAuditSink,
+		want := []string{StepOwnerRole, StepJobLock, StepLedgerCheck, StepJobsDrained, StepAuthorizationSchema, StepTables, StepTenantKeys, StepTenantKeysValidate, StepOutboxQueue, StepOutboxSequence, StepAuditTables, StepAuditSink,
 			StepIdempotencyKeys, StepAuthorizationTables, StepRuntimeGrants, StepAuthorizationIndex, StepAuditPartitions, StepReleaseReports, StepSchemaAgain, StepSchemaServed, StepManifestBefore, StepBackfill, StepManifest, StepReleaseIdentity}
 		run := func(m Migration) (*steps, error) {
 			s := &steps{backends: map[int]bool{}}
@@ -2094,6 +2094,7 @@ func TestMigrateJobLockIndex(t *testing.T) {
 func TestMain(m *testing.M) {
 	code := pgtest.Main(m)
 	stopSpiceDB()
+	stopGuardSpiceDB()
 	os.Exit(code)
 }
 
@@ -2260,6 +2261,7 @@ func ordersManifest() manifest.Manifest {
 func (f *fixture) migration(calls *int) Migration {
 	declared := parts(nil, nil)
 	declared.Schema = ordersManifest()
+	declared.Senders = []outbox.Declared{}
 	t := f.t
 	queue, err := outbox.Migration(f.outboxRelay, f.runtime, f.worker)
 	if err != nil {

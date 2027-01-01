@@ -65,12 +65,6 @@ func validateContext(ctx gen.Context) error {
 			return err
 		}
 	}
-	if errs := types.ValidateVersioned(ctx.Entities, ctx.Collections); len(errs) > 0 {
-		return errs[0]
-	}
-	if errs := types.ValidateLiveUnique(ctx.Entities, ctx.Collections); len(errs) > 0 {
-		return errs[0]
-	}
 	migrations := "startup"
 	if value, present := ctx.ComponentConfig["migrations"]; present {
 		var ok bool

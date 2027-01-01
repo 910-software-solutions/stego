@@ -13,11 +13,12 @@ func statedPooled(service *types.ServiceDeclaration) bool {
 	return service.Tenancy != nil && (service.Tenancy.Kind == "" || service.Tenancy.Kind == tenancyPooled)
 }
 
-// validateProvisioning holds the declaration to the parts of ST-DECL-INV78 that need no schema: a declaration that
-// states a pooled tenancy declares its tenant provisioning; when it binds authorization, the provisioning names a
-// resource type, a Provision permission and a Retire permission, and neither permission is public; and a tenancy
-// that is not pooled declares no provisioning. Each fault names the tenant provisioning and what is missing or
-// public. checkProvisioningSchema holds the names to the schema.
+// validateProvisioning holds the declaration to the parts of ST-DECL-INV78 and ST-DECL-INV95 that need no schema: a
+// declaration that states a pooled tenancy binds authorization, and has a tenant provisioning, its own or the default one
+// (types.FillTenancy), because nobody could have a tenant without it; the provisioning names a resource type, a
+// Provision permission, a Retire permission and an admin relation, and neither permission is public; and a tenancy that
+// is not pooled declares no provisioning. Each fault names the tenant provisioning and what is missing or public.
+// checkProvisioningSchema holds the names to the schema.
 func validateProvisioning(service *types.ServiceDeclaration) []ValidationError {
 	const path = "tenancy.provisioning"
 	fault := func(at, found, format string, args ...any) ValidationError {
@@ -32,12 +33,12 @@ func validateProvisioning(service *types.ServiceDeclaration) []ValidationError {
 		return []ValidationError{fault(path, "", "the tenancy %q has one tenant, so it declares no tenant provisioning; remove tenancy.provisioning", service.Tenancy.Kind)}
 	case !statedPooled(service):
 		return nil
-	case provisioning == nil:
-		return []ValidationError{fault(path, "", "a pooled service declares its tenant provisioning, through which an operator adds and retires tenants; add tenancy.provisioning, such as {resource_type: service, provision: provision, retire: retire}")}
 	case service.Authorization == nil:
-		// Provision and Retire are decided commands, so a service that cannot decide them is refused now, and
-		// does not wait for a generator to fail closed (security review of PR 253, L2).
-		return []ValidationError{fault(path, "", "the tenant provisioning needs authorization, because Provision and Retire are decided on the service-level resource; bind authorization")}
+		// Who belongs to a tenant and what they may do there is decided, so a service that cannot decide it is refused now,
+		// and does not wait for a generator to fail closed (security review of PR 253, L2).
+		return []ValidationError{fault(path, "", "a pooled service needs authorization: the tenant provisioning, through which a person or an operator opens a tenant, is decided on the service-level resource, and nobody could have a tenant without it; bind authorization")}
+	case provisioning == nil:
+		return []ValidationError{fault(path, "", "a pooled service has a tenant provisioning, through which a person or an operator opens a tenant, or nobody could have one; add tenancy.provisioning, such as {resource_type: service, provision: provision, retire: retire, admin: admin}")}
 	}
 	var faults []ValidationError
 	for _, part := range []struct{ key, value, what string }{
@@ -52,12 +53,15 @@ func validateProvisioning(service *types.ServiceDeclaration) []ValidationError {
 			faults = append(faults, fault(path+"."+part.key, part.value, "the tenant provisioning declares %s public; Provision and Retire are never public, so name a permission of the schema", part.what))
 		}
 	}
-	return faults
+	if provisioning.Admin == "" {
+		faults = append(faults, fault(path+".admin", "", "the tenant provisioning names no admin relation, so the first person of a tenant would hold no grant in it; add tenancy.provisioning.admin, such as admin"))
+	}
+	return append(faults, validateSelfService(service)...)
 }
 
 // checkAdminRelation holds the admin relation of the tenant provisioning to the schema (ST-DECL-INV95): a relation
 // of the provisioning resource type that admits the subject type of the persons, and not the relation tenant or a
-// relation worker_<name>, which the runtime writes itself. A provisioning with no admin relation passes.
+// relation worker_<name>, which the runtime writes itself. validateProvisioning refuses a provisioning with none.
 func checkAdminRelation(service *types.ServiceDeclaration, schema *AuthzSchema, definition schemaDefinition) []ValidationError {
 	provisioning := service.Tenancy.Provisioning
 	admin := provisioning.Admin
@@ -80,6 +84,79 @@ func checkAdminRelation(service *types.ServiceDeclaration, schema *AuthzSchema, 
 	return nil
 }
 
+// checkGrantRelations holds the operator relation and the opener relation of the tenant provisioning to the schema
+// (ST-DECL-EN27): each is a relation of the provisioning resource type that admits the subject type of the persons, and
+// a grant of it does what its name says. The operator relation is one that the Provision or the Retire permission
+// reaches; the opener relation is one that the permission of the self-service reaches, so a provisioning with no
+// self-service names none. So the two are never one relation (ST-DECL-INV113). A provisioning that names none passes.
+func checkGrantRelations(service *types.ServiceDeclaration, schema *AuthzSchema, definition schemaDefinition) []ValidationError {
+	provisioning, subjectType := service.Tenancy.Provisioning, service.Authorization.SubjectFromIdentity
+	var opens []string
+	if self := declaredSelfService(service); self != nil {
+		opens = []string{self.Permission}
+	}
+	var faults []ValidationError
+	for _, part := range []struct {
+		key, relation, who string
+		permissions        []string
+	}{
+		{"operator", provisioning.Operator, "the operators", []string{provisioning.Provision, provisioning.Retire}},
+		{"opener", provisioning.Opener, "the people who may open a tenant", opens},
+	} {
+		if part.relation == "" {
+			continue
+		}
+		fault := func(allowed []string, format string, args ...any) {
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "tenant-provisioning", Path: "tenancy.provisioning." + part.key, Found: part.relation, Allowed: allowed,
+				Message: fmt.Sprintf("the tenant provisioning names the relation %q for %s, ", part.relation, part.who) + fmt.Sprintf(format, args...)})
+		}
+		switch {
+		case part.key == "opener" && len(opens) == 0:
+			fault(nil, "and declares no self-service; add tenancy.provisioning.self_service, or remove opener")
+			continue
+		case !hasRelation(definition, part.relation):
+			fault(sortedKeys(definition.relations), "which the resource type %s of the schema %s lacks; add it, such as relation %s: %s", provisioning.ResourceType, schema.Path, part.relation, subjectType)
+			continue
+		case !admitsPerson(schema, provisioning.ResourceType, part.relation, subjectType):
+			fault(nil, "which does not admit the subject type %s of the persons; declare it as relation %s: %s", subjectType, part.relation, subjectType)
+			continue
+		}
+		reached := false
+		for _, permission := range part.permissions {
+			// An unknown or a public permission is a fault of its own.
+			reached = reached || !definition.permissions[permission] || schema.expandPermission(provisioning.ResourceType, permission).leaves[provisioning.ResourceType+"#"+part.relation]
+		}
+		if !reached {
+			fault(nil, "which gives them nothing: the schema %s does not use it in the permission %s; name the relation that the permission uses", schema.Path, strings.Join(part.permissions, " or "))
+		}
+	}
+	return faults
+}
+
+// admitsPerson tells whether the relation of the type admits one plain subject of the subject type: the migration job
+// writes no caveat, no expiration and no relation of the subject.
+func admitsPerson(schema *AuthzSchema, typeName, relation, subjectType string) bool {
+	subjects, _ := schema.RelationSubjects(typeName, relation)
+	for _, subject := range subjects {
+		if plainSubject(subject, subjectType) {
+			return true
+		}
+	}
+	return false
+}
+
+// AdmitsEveryone tells whether the relation of the type admits the plain wildcard of the subject type, such as user:*,
+// so the deployment may name everyone in place of persons (ST-SUP-RP14-LC15).
+func (s *AuthzSchema) AdmitsEveryone(typeName, relation, subjectType string) bool {
+	subjects, _ := s.RelationSubjects(typeName, relation)
+	for _, subject := range subjects {
+		if subject.Type == subjectType && subject.Wildcard && subject.Caveat == "" && !subject.Expiration {
+			return true
+		}
+	}
+	return false
+}
+
 // hasRelation tells whether the definition declares the relation.
 func hasRelation(definition schemaDefinition, relation string) bool {
 	_, ok := definition.relations[relation]
@@ -98,6 +175,9 @@ func checkProvisioningSchema(service *types.ServiceDeclaration, schema *AuthzSch
 	definition, defined := schema.definitions[provisioning.ResourceType]
 	if provisioning.ResourceType == "" {
 		return nil
+	}
+	if faults := checkDefaultProvisioning(service, schema, definition); faults != nil {
+		return faults
 	}
 	if !defined {
 		return []ValidationError{{Category: "authorization", Rule: "tenant-provisioning", Path: path + ".resource_type", Found: provisioning.ResourceType, Allowed: schema.typeNames(),
@@ -129,7 +209,38 @@ func checkProvisioningSchema(service *types.ServiceDeclaration, schema *AuthzSch
 		faults = append(faults, ValidationError{Category: "authorization", Rule: "tenant-provisioning", Path: path + ".resource_type", Found: listTenantsPermission,
 			Message: fmt.Sprintf("the permission %q of the resource type %s reaches a wildcard subject of the schema %s, so anyone could list the tenants; the tenant list is never public", listTenantsPermission, provisioning.ResourceType, schema.Path)})
 	}
-	return append(faults, checkAdminRelation(service, schema, definition)...)
+	faults = append(faults, checkAdminRelation(service, schema, definition)...)
+	faults = append(faults, checkGrantRelations(service, schema, definition)...)
+	faults = append(faults, checkSelfServiceSchema(service, schema, definition)...)
+	return append(faults, checkMembersSchema(service, schema, definition)...)
+}
+
+// checkDefaultProvisioning gives one fault when the schema lacks a name of the default tenant provisioning, which the
+// service has because the declaration states none (ST-DECL-INV78): each name that is missing, and the definition to add.
+func checkDefaultProvisioning(service *types.ServiceDeclaration, schema *AuthzSchema, definition schemaDefinition) []ValidationError {
+	p := service.Tenancy.Provisioning
+	if !p.Omitted {
+		return nil
+	}
+	var missing []string
+	for _, relation := range []string{p.Admin, p.Opener} {
+		if !hasRelation(definition, relation) {
+			missing = append(missing, "the relation "+relation)
+		}
+	}
+	for _, permission := range []string{p.Provision, p.Retire, p.SelfService.Permission} {
+		if !definition.permissions[permission] {
+			missing = append(missing, "the permission "+permission)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	person := subjectTypeOf(service)
+	return []ValidationError{{Category: "authorization", Rule: "tenant-provisioning", Path: "tenancy.provisioning",
+		Message: fmt.Sprintf("the declaration states no tenant provisioning, so the service has the default one, through which a person opens a tenant, and the schema %s lacks %s of the type %s; "+
+			"add what is missing of definition %[3]s { relation operator: %[4]s  relation opener: %[4]s | %[4]s:*  relation admin: %[4]s  permission %[5]s = operator  permission %[6]s = operator  permission %[7]s = opener }, or state tenancy.provisioning with the names of the schema",
+			schema.Path, strings.Join(missing, ", "), p.ResourceType, person, p.Provision, p.Retire, p.SelfService.Permission)}}
 }
 
 // checkTenantServiceRelation holds the relation service of the type tenant to the tenant provisioning

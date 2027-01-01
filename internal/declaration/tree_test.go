@@ -22,8 +22,7 @@ base_path: /api/spaces/v1
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

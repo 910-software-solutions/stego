@@ -4,12 +4,8 @@ kind: service
 name: {{service}}
 archetype: rpc-service
 language: go
-# The query runtime reads tenant-owned tables, so the service is pooled; an operator adds and retires tenants.
-tenancy:
-  kind: pooled
-  key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+# Each row belongs to a tenant, and only the members of a tenant reach it. No setting is needed: the definition service of
+# authz/schema.zed says who may open a tenant and who provisions, retires and administers one.
 # Each query decides a permission of a resource type of the schema in authz/schema.zed.
 authorization:
   provider: spicedb

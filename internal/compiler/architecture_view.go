@@ -43,7 +43,19 @@ var architectureViews = []viewSpec{
 }
 
 // collectionVerbs are the operations of a collection in the order of the matrix of the data model.
-var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert"}
+var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert", "activity", "viewers"}
+
+// optionalVerbs are the operations with a column in the matrix only when a collection of the service offers them.
+var optionalVerbs = []string{"activity", "viewers"}
+
+// matrixVerbs gives the columns of the matrix of the model.
+func matrixVerbs(m *ArchitectureModel) []string {
+	return slices.DeleteFunc(offeredVerbs(m), func(verb string) bool {
+		return slices.Contains(optionalVerbs, verb) && !slices.ContainsFunc(m.Collections, func(c ArchCollection) bool {
+			return slices.Contains(c.Operations, "operation:"+c.Name+"."+verb)
+		})
+	})
+}
 
 // offeredVerbs gives collectionVerbs and then each operation of a tree that a collection of the model offers, so the
 // view of a service with no tree has no column for them (ST-DECL-INV118).
@@ -432,9 +444,9 @@ func dataForm(w formWriter, m *ArchitectureModel) {
 		w.end()
 	}
 	w.h3("Operations each collection offers")
+	verbs := matrixVerbs(m)
 	w.raw("<div class=\"scroll\"><table class=\"matrix\" aria-label=\"Operations each collection offers\"><thead><tr>")
 	w.tag("th", " scope=\"col\"", "Collection")
-	verbs := offeredVerbs(m)
 	for _, v := range verbs {
 		w.tag("th", " scope=\"col\"", v)
 	}

@@ -117,6 +117,9 @@ type Config struct {
 	// sync trigger of each copies the new column into the old one (ST-SUP-RC01-OC23, decision on finding F3,
 	// orchestrator under the owner's delegation, 2026-11-13).
 	SchemaSteps []string
+	// Viewers tells that a collection of the service serves the viewers of a row: a delete of a row then removes the
+	// entries of the row from the table of the viewers in its transaction (ST-SUP-RP11-LC28).
+	Viewers bool
 	// Tenants, when it is not nil, tells whether a tenant is an active tenant of the tenant list, such as the tenant
 	// gate of a service that declares its provisioning. RunConsumer refuses a message of a tenant that it does not
 	// hold as active with a permanent refusal before the fill, so the outbox parks it (ST-SUP-RC27-OC12). Nil checks
@@ -136,6 +139,13 @@ type Config struct {
 	// Transfers holds the places for the transfers of files of the pod (ST-SUP-RC20-OC65), which the query runtime
 	// shares. Nil gives the command runtime default places of its own.
 	Transfers *files.Transfers
+	// Files is the file store that the process shares, with each store outside the database that a record can name. Nil
+	// makes one of Ring that knows the database only.
+	Files *files.Store
+	// FilesLeave tells that a store outside the database takes the files after their upload, and FilesWaiting is the most
+	// bytes that wait in the database for it: above it an upload gets 503 (ST-SUP-RP31-LC04). Zero is files.WaitingBytes.
+	FilesLeave   bool
+	FilesWaiting int64
 	// SchemaGate tells whether SpiceDB serves the schema of this release now: a reference to a row that a Create of
 	// the same attempt wrote is decided by the record of that create only while it holds (ST-SUP-RP10-LC59). Nil
 	// never holds, so every reference is decided at the provider.
@@ -168,6 +178,9 @@ type Runtime struct {
 	// FromRequest refuses (ST-SUP-RP10-LC32).
 	slots           *slotSeal
 	outcomeFailures atomic.Int64
+	// former are the senders of each destination that an earlier release declared (AddFormerStagers).
+	formerMu sync.RWMutex
+	former   map[string]map[string]string
 	// unlistedOutcomes counts the provisioning outcomes of callers whose tenant is not active, which write no row.
 	unlistedOutcomes atomic.Int64
 	// provisionWaitMu and provisionWaits count the Provision waits of each principal, over all the tenants that it
@@ -276,12 +289,21 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		if s, ok := e.(interface{ sealedEntity() bool }); ok && s.sealedEntity() && cfg.Ring == nil {
 			return nil, fmt.Errorf("command: the entity %s has a readable secret field or a file field, and the runtime has no key ring", e.entityName())
 		}
+		if s, ok := e.(interface{ largestFile() int64 }); ok && s.largestFile() > files.MaxFileBytes && (cfg.Files == nil || !cfg.Files.Outsides()) {
+			return nil, fmt.Errorf("command: the entity %s has a file field over %d bytes, which only a service with a store outside the database takes (ST-SUP-RC20-OC65)", e.entityName(), files.MaxFileBytes)
+		}
 	}
 	rt := &Runtime{cfg: cfg, slots: &slotSeal{entities: map[Declared]bool{}}}
 	if cfg.Ring != nil {
-		store, err := files.NewStore(cfg.Ring)
-		if err != nil {
-			return nil, err
+		store := cfg.Files
+		var err error
+		if store == nil {
+			if store, err = files.NewStore(cfg.Ring); err != nil {
+				return nil, err
+			}
+		}
+		if cfg.FilesLeave && !store.Outsides() || cfg.FilesWaiting < 0 {
+			return nil, errors.New("command: the files leave the database for no store, or the limit of the waiting ones is below 0")
 		}
 		rt.files, rt.transfers = store, cfg.Transfers
 		if rt.transfers == nil {

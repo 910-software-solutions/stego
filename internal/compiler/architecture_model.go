@@ -9,10 +9,11 @@ import "fmt"
 
 // ArchitectureSchemaVersion is the version of the architecture schema. Each change of the schema raises it, also a new
 // value of an enum such as an access kind, because a reader that skips a value it does not know shows less than the
-// model holds (decision on ST-GEN-Q43). Version 2 adds the access kind 'path limit', and version 3 the
-// verbs post, void and reverse of a collection over a ledger (ST-DECL-INV27, ST-GEN-UC08-R17). Version 4 adds the
-// verbs children, path, size and shared of a collection over a tree (ST-DECL-INV118).
-const ArchitectureSchemaVersion = 4
+// model holds (decision on ST-GEN-Q43). Version 2 adds the access kind 'path limit', version 3 the
+// verbs post, void and reverse of a collection over a ledger (ST-DECL-INV27, ST-GEN-UC08-R17), version 4 the verbs
+// activity and viewers, who changed and who viewed a row (ST-SUP-RC20-OC70), and version 5 the verbs children, path,
+// size and shared of a collection over a tree (ST-DECL-INV118).
+const ArchitectureSchemaVersion = 5
 
 // ArchitectureSchemaID is the $id of the architecture schema of this version.
 var ArchitectureSchemaID = fmt.Sprintf("stego:architecture/%d", ArchitectureSchemaVersion)

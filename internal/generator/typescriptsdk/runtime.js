@@ -5,7 +5,7 @@ const maxRequest = 1 << 20;
 const maxResponse = 4 << 20;
 let activeRequests = 0;
 export class SDKError extends Error {
-  constructor(code, status = 0, apiCode, retryAfter) {
+  constructor(code, status = 0, apiCode, retryAfter, loginUrl) {
     super("SDK request failed: " + code);
     this.name = "SDKError";
     this.code = code;
@@ -13,8 +13,12 @@ export class SDKError extends Error {
     this.apiCode = contract.errorCodes.includes(apiCode) ? apiCode : undefined;
     // At most one hour, so a service cannot make a client wait for days (security review of PR #485, I2).
     this.retryAfter = typeof retryAfter === "string" && /^[0-9]{1,9}$/.test(retryAfter) ? Math.min(Number(retryAfter), 3600) : undefined;
+    this.loginUrl = recentLogin(loginUrl) ? loginUrl : undefined;
   }
 }
+// The one address that the browser backend gives with sign_in_not_recent: its own login with max_age, and no other text
+// of an answer (ST-SUP-RP13-LC27).
+function recentLogin(value) { return typeof value === "string" && /^\/auth\/login\?max_age=(?:0|[1-9][0-9]{0,8})$/.test(value); }
 // The documented response headers that a client needs (walkthrough 21, P-D): each value has 1 to 1024 visible ASCII
 // characters or spaces, or the result gives null.
 function responseHeader(response, name) {
@@ -162,7 +166,7 @@ export function createBrowserClient() {
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, time);
     const abort = () => controller.abort();
     try {
-      if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options) || Object.getOwnPropertyNames(options).some(k => k !== "signal" && k !== "traceparent"))) fail("invalid_input");
+      if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options) || Object.getOwnPropertyNames(options).some(k => k !== "signal" && k !== "traceparent" /* resume */ && k !== "onProgress" /* end */))) fail("invalid_input");
       const traceparent = options && own(options, "traceparent") ? options.traceparent : undefined;
       if (traceparent !== undefined && (typeof traceparent !== "string" || traceparent.length !== 55 || !/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/.test(traceparent) || traceparent.slice(3, 35) === "0".repeat(32) || traceparent.slice(36, 52) === "0".repeat(16))) fail("invalid_input");
       supplied = options?.signal;
@@ -174,7 +178,7 @@ export function createBrowserClient() {
   };
   // body is the text of a JSON body, or, for an operation with a file, a Blob or a FormData that the browser sends; type
   // is the media type of a Blob. file is what a download gives, or nothing.
-  const request = async (method, path, body, csrf, signal, traceparent, extra, type, file) => {
+  const request = async (method, path, body, csrf, signal, traceparent, extra, type, file /* resume */, see /* end */) => {
     const target = new URL(path, origin);
     if (target.origin !== origin || target.username || target.password || target.hash || target.href.length > 8192) fail("invalid_input");
     const headers = { Accept: file ? file.types.join(", ") + ", application/problem+json" : "application/json" };
@@ -184,17 +188,25 @@ export function createBrowserClient() {
     if (csrf !== undefined) headers["X-CSRF-Token"] = csrf;
     if (extra !== undefined) for (const [name, value] of Object.entries(extra)) headers[name] = value;
     const response = await fetcher(target.href, { method, headers, body, signal, credentials: "same-origin", mode: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
+    /* resume */
+    see?.(response);
+    /* end */
     if (file && response.ok) return await download(response, file);
     const reader = response.body?.getReader(); let data = "", length = 0;
     const decoder = new TextDecoder("utf-8", { fatal: true });
     if (reader) { try { while (true) { const chunk = await reader.read(); if (chunk.done) break; length += chunk.value.byteLength; if (length > maxResponse) fail("response_limit"); data += decoder.decode(chunk.value, { stream: true }); } data += decoder.decode(); } finally { try { await reader.cancel(); } finally { reader.releaseLock(); } } }
     if (!response.ok) {
-      let apiCode;
+      let apiCode, loginUrl;
       const media = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
       if (response.status !== 401 && (media === "application/json" || media === "application/problem+json")) {
         try { const value = parseJSON(data); if (value && typeof value === "object" && own(value, "code") && contract.errorCodes.includes(value.code)) apiCode = value.code; } catch {}
       }
-      throw new SDKError(response.status === 401 ? "reauth_required" : "http_error", response.status, apiCode, response.headers.get("Retry-After") ?? undefined);
+      // The session is good and the sign-in too old: the person must sign in again at this address. Each other 401 is a
+      // session that ended.
+      if (response.status === 401 && media === "application/json") {
+        try { const value = parseJSON(data); if (value && typeof value === "object" && own(value, "error") && value.error === "sign_in_not_recent" && own(value, "login_url") && recentLogin(value.login_url)) loginUrl = value.login_url; } catch {}
+      }
+      throw new SDKError(loginUrl !== undefined ? "sign_in_not_recent" : response.status === 401 ? "reauth_required" : "http_error", response.status, apiCode, response.headers.get("Retry-After") ?? undefined, loginUrl);
     }
     let result;
     if (data !== "") { if ((response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() !== "application/json") fail("invalid_response"); try { result = parseJSON(data); } catch { fail("invalid_response"); } }
@@ -236,6 +248,64 @@ export function createBrowserClient() {
     if (bytes > 16 * maxRequest) fail("invalid_input");
     return bytes;
   };
+  /* resume */
+  // parts sends a file of more than partBytes as an upload that can continue. After a break it asks how many bytes are
+  // stored and goes on from there, so a broken line costs one part at most. It gives up after maxBreaks breaks with no new
+  // byte stored, and then the service keeps the bytes for a day, or until the next upload for the same row.
+  const partBytes = 8 * maxRequest, maxBreaks = 10;
+  const pause = (ms, signal) => new Promise((done, stop) => {
+    const end = () => { clearTimeout(timer); stop(new SDKError("cancelled")); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", end); done(); }, ms);
+    if (signal.aborted) end(); else signal.addEventListener("abort", end, { once: true });
+  });
+  const parts = async (op, path, file, csrf, signal, traceparent, extra, type, progress) => {
+    let address, offset = 0, breaks = 0, lost = false;
+    // A fault in the function of the caller is no break of the upload.
+    const tell = () => { try { progress?.(offset, file.size); } catch {} };
+    const place = value => {
+      const n = typeof value === "string" && /^[0-9]{1,15}$/.test(value) ? Number(value) : NaN;
+      if (!(n >= 0 && n <= file.size)) fail("invalid_response");
+      if (n > offset) breaks = 0;
+      offset = n; tell();
+    };
+    while (true) {
+      const controller = new AbortController(), abort = () => controller.abort();
+      const part = lost ? undefined : file.slice(offset, offset + partBytes), last = part !== undefined && offset + part.size === file.size;
+      const timer = setTimeout(abort, transferTime(part ? part.size : 0));
+      signal.addEventListener("abort", abort, { once: true });
+      let answer;
+      const see = response => { answer = response; };
+      let wait = 0;
+      try {
+        if (signal.aborted) fail("cancelled");
+        if (lost) {
+          await request("HEAD", address, undefined, undefined, controller.signal, traceparent, undefined, undefined, undefined, see);
+          place(answer.headers.get("Upload-Offset")); lost = false;
+        } else if (address === undefined) {
+          await request(op.method, path, part, csrf, controller.signal, traceparent, { ...extra, "Upload-Complete": "?0", "Upload-Length": String(file.size) }, type, undefined, see);
+          const location = answer.headers.get("Location") ?? "";
+          if (answer.status !== 201 || !/^[A-Za-z0-9_-]{1,128}\/uploads\/[0-9a-f-]{36}$/.test(location)) fail("invalid_response");
+          address = path.split("?")[0].replace(/[^/]*$/, "") + location;
+          place(answer.headers.get("Upload-Offset"));
+        } else {
+          const result = await request("PATCH", address, part, csrf, controller.signal, traceparent, { "Upload-Offset": String(offset), "Upload-Complete": last ? "?1" : "?0" }, "application/partial-upload", undefined, see);
+          if (last) { offset = file.size; tell(); return result; }
+          place(answer.headers.get("Upload-Offset"));
+        }
+      } catch (error) {
+        if (signal.aborted) fail("cancelled");
+        if (error instanceof SDKError) {
+          if (error.apiCode === "file.offset" || error.apiCode === "file.incomplete") lost = address !== undefined;
+          else if (error.status === 502 || error.status === 503 || error.status === 504) { lost = address !== undefined; wait = error.retryAfter ?? 0; }
+          else throw error;
+        } else lost = address !== undefined;
+        if (++breaks > maxBreaks) { if (error instanceof SDKError) throw error; fail("request_failed"); }
+        // The body of an answer that broke is of no use, and the place of the upload is asked again.
+        await pause(Math.max(wait * 1000, Math.min(1000 * 2 ** (breaks - 1), 30000)), signal);
+      } finally { clearTimeout(timer); signal.removeEventListener("abort", abort); }
+    }
+  };
+  /* end */
   const session = async (signal, traceparent) => {
     const result = await request("GET", "/auth/session", undefined, undefined, signal, traceparent);
     const value = result.body;
@@ -249,14 +319,15 @@ export function createBrowserClient() {
     return value;
   };
   const client = Object.create(null);
-  client.login = () => {
+  client.login = loginUrl => {
+    if (loginUrl !== undefined && !recentLogin(loginUrl)) fail("invalid_input");
     let returnTo = "/";
     try {
       const location = globalThis.location;
       const candidate = String(location.pathname ?? "/") + String(location.search ?? "");
       const target = new URL(candidate, origin);
       if (candidate.startsWith("/") && !candidate.startsWith("//") && !/[\\\r\n\x00]/.test(candidate) && candidate.length <= 2048 && target.origin === origin) returnTo = candidate;
-      const login = new URL("/auth/login", origin);
+      const login = new URL(loginUrl ?? "/auth/login", origin);
       login.searchParams.set("return_to", returnTo);
       location.assign(login.href);
     } catch { fail("navigation_failed"); }
@@ -295,7 +366,7 @@ export function createBrowserClient() {
       let sent, type, files, time;
       try {
         if ((op.upload || op.files) && input !== null && typeof input === "object" && !Array.isArray(input)) {
-          if (op.upload) { type = upload(op, input); sent = input.file; time = transferTime(sent.size); }
+          if (op.upload) { type = upload(op, input); sent = input.file; time = transferTime(sent.size); /* resume */ if (op.resume) time = 86400000; /* end */ }
           else if (own(input, "files") || op.form) { const parts = own(input, "files") ? input.files : {}; files = { ...parts }; time = transferTime(checkParts(parts)); }
           const { file: _, mediaType: __, files: ___, ...rest } = input; if (!op.upload && (own(input, "file") || own(input, "mediaType"))) fail("invalid_input"); if (op.upload && own(input, "files")) fail("invalid_input"); input = rest;
         } else if (op.download) time = transferTime(op.download.bytes);
@@ -327,7 +398,15 @@ export function createBrowserClient() {
       } else if (sent !== undefined) body = sent;
       let csrf;
       if (op.method !== "GET" && op.method !== "HEAD") { const value = await session(signal, traceparent); if (!value.authenticated) fail("reauth_required", 401); csrf = value.csrf_token; }
-      const result = await request(op.method, path, body, csrf, signal, traceparent, extra, type, op.download);
+      /* resume */
+      const progress = op.resume && options && own(options, "onProgress") ? options.onProgress : undefined;
+      if (options && own(options, "onProgress") && (!op.resume || progress !== undefined && typeof progress !== "function")) fail("invalid_input");
+      const whole = op.resume && sent.size > partBytes ? await parts(op, path, sent, csrf, signal, traceparent, extra, type, progress) : undefined;
+      /* end */
+      const result = /* resume */ whole ?? /* end */ await request(op.method, path, body, csrf, signal, traceparent, extra, type, op.download);
+      /* resume */
+      if (whole === undefined) progress?.(sent.size, sent.size);
+      /* end */
       if (!own(op.responses, String(result.status))) fail("invalid_response");
       if (op.download) return Object.freeze(result);
       const schema = op.responses[String(result.status)];

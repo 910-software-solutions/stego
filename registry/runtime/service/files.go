@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 )
@@ -25,6 +27,13 @@ const (
 	// principal.
 	FileTransfersSetting     = "STEGO_FILES_TRANSFERS"
 	FileTransfersEachSetting = "STEGO_FILES_TRANSFERS_PER_PRINCIPAL"
+	// FileLargeTransfersSetting and FileLargeTransfersEachSetting are the same for the files of more than 100 MiB, in a
+	// service that takes them.
+	FileLargeTransfersSetting     = "STEGO_FILES_LARGE_TRANSFERS"
+	FileLargeTransfersEachSetting = "STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL"
+	// FileRowGoneSetting is how long a file stays whose row is gone while no delete named it, such as 24h, which holds when
+	// it is not set: from 0s to 720h (ST-SUP-RP31-LC02).
+	FileRowGoneSetting = "STEGO_FILES_ROW_GONE_WAIT"
 )
 
 // FileCleanJobName is the name of the job that removes the uploads that did not end and the files whose row is gone, and FileCleanInterval its
@@ -45,6 +54,12 @@ type FileParts struct {
 	// Entities are the entities with a file field, with their tables. The cleaning removes the files whose row is not in
 	// its table any more. The worker role gets the tables of the files only when a consuming worker uses one of these.
 	Entities []files.Entity
+	// ObjectStorage is true for a service that declares files.object_storage: its files go to a bucket after their upload
+	// (ST-SUP-RP31-LC04). Scans are the fields that declare a scan (ST-SUP-RP31-LC06), and ChangeEvents the names of the
+	// change events of their entities.
+	ObjectStorage bool
+	Scans         []command.CheckedField
+	ChangeEvents  []command.ChangeEvents
 }
 
 // FileSettings are the settings of the files of a running service, which ReadFileSettings reads.
@@ -53,6 +68,12 @@ type FileSettings struct {
 	TenantBytes int64
 	// Transfers holds the places for the transfers of the pod.
 	Transfers *files.Transfers
+	// RowGone is how long a file stays whose row is gone.
+	RowGone time.Duration
+	// Outside are the settings of the object storage, which ReadFileStoreSettings reads for a service that declares it,
+	// and Scanners the providers of ReadFileScanners for a service with a scan.
+	Outside  *FileStoreSettings
+	Scanners []files.Scanner
 }
 
 // ReadFileSettings reads the settings of the files. The generated code of a service with a file field calls it for each
@@ -82,7 +103,36 @@ func ReadFileSettings(oneTenant bool) (*FileSettings, error) {
 	if err != nil {
 		return nil, settingError(FileTransfersSetting, "does not fit: "+strings.TrimPrefix(err.Error(), "files: "))
 	}
-	return &FileSettings{TenantBytes: bytes, Transfers: transfers}, nil
+	gone := files.RowGoneFor
+	if text := os.Getenv(FileRowGoneSetting); text != "" {
+		if gone, err = time.ParseDuration(text); err != nil || gone < 0 || gone > files.MaxRowGoneFor {
+			return nil, settingError(FileRowGoneSetting, "is not a time from 0s to 720h, such as 24h")
+		}
+	}
+	return &FileSettings{TenantBytes: bytes, Transfers: transfers, RowGone: gone}, nil
+}
+
+// ReadLargeFileSettings adds the places for the files of more than 100 MiB to s. The generated code of a service with a
+// file field that takes them calls it after ReadFileSettings (ST-SUP-RC20-OC65).
+func ReadLargeFileSettings(s *FileSettings) error {
+	all, err := number(FileLargeTransfersSetting)
+	if err != nil {
+		return err
+	}
+	each, err := number(FileLargeTransfersEachSetting)
+	if err != nil {
+		return err
+	}
+	if all > files.MaxTransfers {
+		return settingError(FileLargeTransfersSetting, fmt.Sprintf("is more than %d", files.MaxTransfers))
+	}
+	if each > files.MaxTransfers {
+		return settingError(FileLargeTransfersEachSetting, fmt.Sprintf("is more than %d", files.MaxTransfers))
+	}
+	if err := s.Transfers.AddLarge(int(all), int(each)); err != nil {
+		return settingError(FileLargeTransfersSetting, "does not fit: "+strings.TrimPrefix(err.Error(), "files: "))
+	}
+	return nil
 }
 
 // number reads an optional setting that is a whole number above zero, and gives zero for one that is not set.
@@ -127,11 +177,26 @@ func fileText(p *Parts, runtimeRole, workerRole string) (string, error) {
 	}
 	roles := fileRoles(p, runtimeRole, workerRole)
 	text, err := files.Migration(roles...)
-	if err != nil || slices.Contains(roles, workerRole) {
-		return text, err
+	if err != nil {
+		return "", err
 	}
-	role := quote(workerRole)
-	return text + "REVOKE ALL ON ALL TABLES IN SCHEMA " + files.Schema + " FROM " + role + ";\nREVOKE ALL ON SCHEMA " + files.Schema + " FROM " + role + ";\n", nil
+	if !slices.Contains(roles, workerRole) {
+		role := quote(workerRole)
+		text += "REVOKE ALL ON ALL TABLES IN SCHEMA " + files.Schema + " FROM " + role + ";\nREVOKE ALL ON SCHEMA " + files.Schema + " FROM " + role + ";\n"
+	}
+	text += files.PlainMigration(p.Files.ObjectStorage, len(p.Files.Scans) > 0)
+	if len(p.Files.Scans) > 0 {
+		text += files.ScanMigration()
+	}
+	if p.Files.ObjectStorage {
+		// The outbox worker removes the objects of deleted files as the worker role (ST-SUP-RP31-LC03).
+		outside, err := files.OutsideMigration(runtimeRole, workerRole)
+		if err != nil {
+			return "", err
+		}
+		text += outside
+	}
+	return text, nil
 }
 
 // fileManifest is the schema manifest of the tables of the files, or an empty one for a service with no file field.
@@ -139,7 +204,11 @@ func fileManifest(p *Parts, runtimeRole string) (manifest.Manifest, error) {
 	if p.Files == nil {
 		return manifest.Manifest{}, nil
 	}
-	return files.Manifest(fileRoles(p, runtimeRole, p.WorkerRole)...)
+	m, err := files.Manifest(fileRoles(p, runtimeRole, p.WorkerRole)...)
+	if err != nil {
+		return m, err
+	}
+	return files.ExtendManifest(m, p.Files.ObjectStorage, len(p.Files.Scans) > 0, runtimeRole, p.WorkerRole)
 }
 
 // fileKeyColumn is the column of the sealed file keys for the re-seal job (ST-SUP-RP10-LC46): a new first key of the
@@ -161,8 +230,15 @@ func (svc *Service) fileCleanJob() (*lease.Job, error) {
 	if schema == "" {
 		return nil, errors.New("service: the cleaning of the files needs the schema of the tenant list")
 	}
+	// The objects of a file whose row is gone go with its record, through the outbox (ST-SUP-RP31-LC03).
+	cleaning := files.Cleaning{RowGone: svc.fileRowGone}
+	if svc.parts.Files.ObjectStorage {
+		cleaning.Leave = func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
+			return filesoutbox.Leave(ctx, svc.queue, tx, objects)
+		}
+	}
 	return &lease.Job{Name: FileCleanJobName, Interval: FileCleanInterval, Run: func(ctx context.Context, _ *lease.Held) error {
-		_, err := files.Clean(ctx, svc.pool, schema, svc.parts.Files.Entities...)
+		_, err := files.Clean(ctx, svc.pool, schema, cleaning, svc.parts.Files.Entities...)
 		return err
 	}}, nil
 }

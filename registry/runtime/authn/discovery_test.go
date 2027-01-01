@@ -15,7 +15,7 @@ import (
 const issuerPath = "/realms/shop"
 
 // discoveryVerifier gives a verifier of the issuer of the key server, whose key set comes from the server's
-// discovery document, with the clock given, both algorithms of the allow list and the tenant claim org_id.
+// discovery document, with the clock given, and both algorithms of the allow list.
 func discoveryVerifier(t *testing.T, server *authntest.Server, c *clock) (*Verifier, error) {
 	t.Helper()
 	issuer := server.Issuer(issuerPath)
@@ -23,7 +23,7 @@ func discoveryVerifier(t *testing.T, server *authntest.Server, c *clock) (*Verif
 	if err != nil {
 		return nil, err
 	}
-	v, err := newVerifier(Settings{Issuer: issuer, Audience: testAudience, ProblemCode: "SVC", TenantClaim: "org_id",
+	v, err := newVerifier(Settings{Issuer: issuer, Audience: testAudience, ProblemCode: "SVC",
 		Algorithms: []string{AlgorithmRS256, AlgorithmES256}, Keys: set}, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +32,10 @@ func discoveryVerifier(t *testing.T, server *authntest.Server, c *clock) (*Verif
 	return v, nil
 }
 
-// issuerToken mints a token of the server's issuer for the test audience with the tenant org_id t1.
+// issuerToken mints a token of the server's issuer for the test audience.
 func issuerToken(t *testing.T, server *authntest.Server, alg, kid string, key any) string {
 	t.Helper()
 	claims := authntest.Claims(server.Issuer(issuerPath), testAudience, "user-1", time.Now())
-	claims["org_id"] = "t1"
 	return authntest.Mint(t, authntest.HeaderOf(alg, kid), claims, key)
 }
 

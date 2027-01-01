@@ -259,7 +259,7 @@ func TestAuthenticate(t *testing.T) {
 		}
 		id, ok := FromContext(ctx)
 		if !ok || id.Principal() != viaMiddleware.Principal() || !slices.Equal(id.Roles(), viaMiddleware.Roles()) ||
-			!sameTenant(id, *viaMiddleware) || !id.ExpiresAt().Equal(viaMiddleware.ExpiresAt()) {
+			!id.ExpiresAt().Equal(viaMiddleware.ExpiresAt()) {
 			t.Errorf("Authenticate gave %+v, the middleware %+v", id, *viaMiddleware)
 		}
 		if ctx, err := opted.Authenticate(context.Background(), good); err != nil {
@@ -569,7 +569,7 @@ func TestAuthenticateRefusalLog(t *testing.T) {
 	verifier := func(t *testing.T, now func() time.Time) *Verifier {
 		t.Helper()
 		v, err := newVerifier(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC",
-			RoleClaim: "roles", TenantClaim: "tenant", Keys: set}, now)
+			RoleClaim: "roles", Keys: set}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -633,13 +633,13 @@ func TestAuthenticateRefusalLog(t *testing.T) {
 			{reason: errDuplicate, token: raw(`{"sub":"` + marked + `","sub":"admin"}`)},
 			{reason: errDepth, token: raw(`{"` + marked + `":` + strings.Repeat("[", MaxDepth) + strings.Repeat("]", MaxDepth) + `}`)},
 			{reason: errUnicode, token: raw(`{"sub":"` + marked + `\ud800"}`)},
-			{reason: errAlgorithm, token: authntest.Mint(t, authntest.HeaderOf("HS256", key.ID), map[string]any{"sub": marked}, key.PublicPEM())},
+			{reason: errAlgorithm, token: authntest.Mint(t, authntest.HeaderOf("HS256", key.ID), map[string]any{"iss": testIssuer, "sub": marked}, key.PublicPEM())},
 			{reason: errType, token: header("typ", "typ-"+marked)},
 			{reason: errHeader, token: header("jku", "https://jku-"+marked+".test")},
 			{reason: errKeyID, token: header("kid", []string{marked})},
 			{reason: errDeclaredKeyID, token: good, v: declared},
 			{reason: errUnknownKey, token: header("kid", "other-"+marked)},
-			{reason: errSignature, token: authntest.Mint(t, authntest.Header(key.ID), map[string]any{"sub": marked}, authntest.NewKey(t, key.ID))},
+			{reason: errSignature, token: authntest.Mint(t, authntest.Header(key.ID), map[string]any{"iss": testIssuer, "sub": marked}, authntest.NewKey(t, key.ID))},
 			{reason: errIDToken, token: claim("nonce", "nonce-"+marked)},
 			{reason: errIssuer, token: claim("iss", "https://iss-"+marked+".test")},
 			{reason: errAudience, token: claim("aud", "aud-"+marked)},
@@ -650,8 +650,8 @@ func TestAuthenticateRefusalLog(t *testing.T) {
 			})},
 			{reason: errNotBefore, token: claim("nbf", time.Now().Add(time.Hour).Unix())},
 			{reason: errRoles, token: claim("roles", "role-"+marked)},
-			{reason: errTenant, token: claim("tenant", []string{"tenant-" + marked})},
 			{reason: errProfile, token: claim("email", []string{marked + "@authn.test"})},
+			{reason: errAuthTime, token: claim("auth_time", time.Now().Add(time.Hour).Unix())},
 			{reason: errStopped, token: good, v: stopped},
 			{reason: errContext, token: good, ctx: ended},
 		} {

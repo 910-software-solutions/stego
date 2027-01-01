@@ -126,12 +126,14 @@ const (
 	ColumnBytes ColumnType = "bytes"
 	ColumnJSON  ColumnType = "json"
 	ColumnFile  ColumnType = "file"
+	// ColumnScannedFile is a file column of a field that declares a scan, whose files show the mark of their scan.
+	ColumnScannedFile ColumnType = "scanned_file"
 )
 
 // known reports whether t is one of the column types.
 func (t ColumnType) known() bool {
 	switch t {
-	case ColumnText, ColumnInt, ColumnFloat, ColumnBool, ColumnTime, ColumnBytes, ColumnJSON, ColumnFile:
+	case ColumnText, ColumnInt, ColumnFloat, ColumnBool, ColumnTime, ColumnBytes, ColumnJSON, ColumnFile, ColumnScannedFile:
 		return true
 	}
 	return false
@@ -145,8 +147,8 @@ func (t ColumnType) known() bool {
 // never its ID (files.File.Audited). A value that is not of the declared type, and a type that is not known,
 // is an error that names the column and the type and never holds the value, so the read gives no result.
 func auditValue(column string, t ColumnType, v any) (any, error) {
-	if t == ColumnFile {
-		f, err := fileOf(v)
+	if t == ColumnFile || t == ColumnScannedFile {
+		f, err := fileOf(v, t == ColumnScannedFile)
 		if err != nil {
 			return nil, fmt.Errorf("query: the column %s holds a value that is not of its declared type %s", column, t)
 		}
@@ -369,36 +371,45 @@ func (r Row) Time(column string) (time.Time, error) {
 }
 
 // File reads a file column: what the row holds of its file, and the zero file for a row with none.
-func (r Row) File(column string) (files.File, error) {
+func (r Row) File(column string) (files.File, error) { return r.file(column, false) }
+
+// ScannedFile is File for a field that declares a scan: the file shows the mark of its scan.
+func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, true) }
+
+func (r Row) file(column string, scans bool) (files.File, error) {
 	v, ok := r.Value(column)
 	if !ok {
 		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
 	}
-	f, err := fileOf(v)
+	f, err := fileOf(v, scans)
 	if err != nil {
 		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
 	}
 	return f, nil
 }
 
-// KeptFile is File for a field that keeps its versions: its file always has the number of its version.
-func (r Row) KeptFile(column string) (files.File, error) {
+// KeptFile is File for a field that keeps its versions: its file always has the number of its version. With scans, the
+// file shows the mark of its scan, as with ScannedFile.
+func (r Row) KeptFile(column string, scans bool) (files.File, error) {
 	v, ok := r.Value(column)
 	if !ok {
 		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
 	}
 	var f files.File
-	if err := files.IntoKept(&f).Scan(v); err != nil {
+	if err := files.IntoKept(&f, scans).Scan(v); err != nil {
 		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
 	}
 	return f, nil
 }
 
 // fileOf reads the value of a file column as the driver gives it.
-func fileOf(v any) (files.File, error) {
+func fileOf(v any, scans bool) (files.File, error) {
 	var f files.File
-	err := files.Into(&f).Scan(v)
-	return f, err
+	into := files.Into(&f)
+	if scans {
+		into = files.IntoScanned(&f)
+	}
+	return f, into.Scan(v)
 }
 
 // auditState is the state of an entity for the audit row of a read: each column and its value, converted by the
@@ -485,7 +496,7 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 	for column, s := range spec.Fields {
 		if s == audit.PII {
 			typed = true
-			pii = pii || spec.Types[column] != ColumnFile
+			pii = pii || spec.Types[column] != ColumnFile && spec.Types[column] != ColumnScannedFile
 		}
 	}
 	for column, t := range spec.Types {
@@ -644,6 +655,8 @@ type core struct {
 	personalFile bool
 	// overBound is the counter of lists over MaxSearchKeys of the runtime, or nil.
 	overBound metric.Int64Counter
+	// searchAbandoned is the counter of lists over MaxForeignResults of the runtime, or nil.
+	searchAbandoned metric.Int64Counter
 }
 
 // Handle is the query handle that a query fill gets (ST-SUP-RP11-LC01): bound to one READ ONLY store transaction,
@@ -697,7 +710,7 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 	if isolation != "read committed" {
 		return nil, errors.New("query: the transaction of a query is not READ COMMITTED")
 	}
-	c := &core{tx: tx, tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound}
+	c := &core{tx: tx, tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned}
 	for _, r := range q.reads {
 		e := r.info()
 		c.reads[e] = true

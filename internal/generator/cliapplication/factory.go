@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/openapicontract"
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
@@ -46,12 +47,17 @@ type factoryCommand struct {
 	// Sensitive tells that a success answer holds a secret, so the CLI writes it only to --output-file
 	// (ST-SUP-RC04-OC33).
 	Sensitive bool
+	// Tenant tells that the operation takes the header Stego-Tenant, so the CLI sends the tenant of --tenant or of the
+	// login (ST-SUP-RC04-OC41).
+	Tenant bool
 }
 
 // factoryField is one request member of a command, in the form of command.Field.
 type factoryField struct {
 	Flag, Key, Type string
 	Required        bool
+	// Old are the old names of the member in the API (ST-SUP-RC20-OC73).
+	Old []string
 }
 
 // factoryResource is one apply resource, in the form of command.ApplyResource.
@@ -59,6 +65,8 @@ type factoryResource struct {
 	Kind, APIVersion, Path    string
 	CreateFields, PatchFields []factoryField
 	IdempotentWrites          bool
+	// Tenant states that the create takes the header Stego-Tenant (ST-SUP-RC04-OC41).
+	Tenant bool
 	// ConditionalPatch states that the patch operation takes the header If-Match (ST-SUP-RC04-OC38).
 	ConditionalPatch bool
 }
@@ -82,6 +90,15 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 	if err := doc.Validate(context.Background()); err != nil {
 		return nil, fmt.Errorf("CLI: the OpenAPI document of the service is not valid: %w", err)
 	}
+	// A command goes to the present address of a collection, and an apply document can still hold the old kind, so the
+	// resource of the old address stays.
+	present, err := openapi3.NewLoader().LoadFromData(ctx.ServiceOpenAPI)
+	if err != nil {
+		return nil, err
+	}
+	openapicontract.WithoutOldAddresses(present)
+	openapicontract.RequirePresentNames(present)
+	openapicontract.RequirePresentNames(doc)
 	var commands []factoryCommand
 	var resources []factoryResource
 	paths := doc.Paths.InMatchingOrder()
@@ -94,9 +111,13 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 		}
 		sort.Strings(methods)
 		for _, method := range methods {
-			op := item.GetOperation(method)
+			if present.Paths.Value(p) == nil || present.Paths.Value(p).GetOperation(method) == nil {
+				continue
+			}
+			op := present.Paths.Value(p).GetOperation(method)
 			c, ok := operationCommand(p, method, op)
 			c.IdempotentWrites = (method == "POST" || method == "PATCH") && keyed(item, op)
+			c.Tenant = headerParameter(item, op, "Stego-Tenant")
 			if ok && len(commands) < maxCommands {
 				commands = append(commands, c)
 			}
@@ -125,6 +146,9 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 		if c.Sensitive {
 			b.WriteString(" Sensitive: true,")
 		}
+		if c.Tenant {
+			b.WriteString(" Tenant: true,")
+		}
 		if len(c.PathParameters) > 0 {
 			b.WriteString(" PathParameters: []command.PathParameter{")
 			for _, p := range c.PathParameters {
@@ -148,6 +172,9 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 			if r.ConditionalPatch {
 				b.WriteString(" ConditionalPatch: true,")
 			}
+			if r.Tenant {
+				b.WriteString(" Tenant: true,")
+			}
 			writeFields(&b, "CreateFields", r.CreateFields)
 			writeFields(&b, "PatchFields", r.PatchFields)
 			b.WriteString("},\n")
@@ -165,7 +192,19 @@ func writeFields(b *bytes.Buffer, name string, fields []factoryField) {
 	}
 	fmt.Fprintf(b, " %s: []command.Field{", name)
 	for _, f := range fields {
-		fmt.Fprintf(b, "{Flag: %q, Key: %q, Type: %q, Required: %t}, ", f.Flag, f.Key, f.Type, f.Required)
+		fmt.Fprintf(b, "{Flag: %q, Key: %q, Type: %q, Required: %t", f.Flag, f.Key, f.Type, f.Required)
+		if len(f.Old) > 0 {
+			b.WriteString(", Old: []command.OldField{")
+			for _, old := range f.Old {
+				flag := ""
+				if f.Flag != "" {
+					flag = flagName(old)
+				}
+				fmt.Fprintf(b, "{Flag: %q, Key: %q}, ", flag, old)
+			}
+			b.WriteString("}")
+		}
+		b.WriteString("}, ")
 	}
 	b.WriteString("},")
 }
@@ -192,7 +231,8 @@ func operationCommand(p, method string, op *openapi3.Operation) (factoryCommand,
 	default:
 		return c, false
 	}
-	flags := map[string]bool{}
+	// --tenant gives the tenant of a request, so no member of the operation takes the flag.
+	flags := map[string]bool{"tenant": headerParameter(&openapi3.PathItem{}, op, "Stego-Tenant")}
 	for _, ref := range op.Parameters {
 		param := ref.Value
 		if param == nil {
@@ -282,7 +322,7 @@ func bodyFields(schema *openapi3.Schema, flags map[string]bool) []factoryField {
 		ref := schema.Properties[name]
 		// A secret member, writeOnly or x-sensitive, goes only in --body FILE: a flag would put it in the shell history
 		// and the process list (security review of PR #454, M1).
-		if ref == nil || ref.Value == nil || ref.Value.ReadOnly || ref.Value.WriteOnly || ref.Value.Extensions["x-sensitive"] == true {
+		if ref == nil || ref.Value == nil || ref.Value.ReadOnly || ref.Value.WriteOnly || ref.Value.Extensions["x-sensitive"] == true || oldNameOf(ref.Value) != "" {
 			continue
 		}
 		// The member kind of one value is the name of the entity, which a body may give and the CLI never needs; an
@@ -297,9 +337,34 @@ func bodyFields(schema *openapi3.Schema, flags map[string]bool) []factoryField {
 			continue
 		}
 		flags[flag] = true
-		fields = append(fields, factoryField{Flag: flag, Key: name, Type: t, Required: required[name]})
+		field := factoryField{Flag: flag, Key: name, Type: t, Required: required[name]}
+		for _, old := range oldNames(schema, name) {
+			if flag := flagName(old); cliProperty.MatchString(old) && cliWord.MatchString(flag) && !flags[flag] && !reservedFlag(flag) {
+				flags[flag] = true
+				field.Old = append(field.Old, old)
+			}
+		}
+		fields = append(fields, field)
 	}
 	return fields
+}
+
+// oldNameOf gives the present name of a member that is an old name of another, or "" (ST-SUP-RC20-OC73).
+func oldNameOf(schema *openapi3.Schema) string {
+	name, _ := schema.Extensions["x-stego-old-name-of"].(string)
+	return name
+}
+
+// oldNames gives the old names of the member of a body schema, sorted.
+func oldNames(schema *openapi3.Schema, member string) []string {
+	var names []string
+	for name, ref := range schema.Properties {
+		if ref != nil && ref.Value != nil && oldNameOf(ref.Value) == member {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // secretFields gives a body field, with no flag, for each secret member of a body schema (writeOnly or
@@ -317,11 +382,11 @@ func secretFields(schema *openapi3.Schema) []factoryField {
 	var fields []factoryField
 	for _, name := range names {
 		ref := schema.Properties[name]
-		if ref == nil || ref.Value == nil || ref.Value.ReadOnly || !(ref.Value.WriteOnly || ref.Value.Extensions["x-sensitive"] == true) {
+		if ref == nil || ref.Value == nil || ref.Value.ReadOnly || oldNameOf(ref.Value) != "" || !(ref.Value.WriteOnly || ref.Value.Extensions["x-sensitive"] == true) {
 			continue
 		}
 		if t, ok := fieldType(ref); ok && cliProperty.MatchString(name) {
-			fields = append(fields, factoryField{Key: name, Type: t, Required: required[name]})
+			fields = append(fields, factoryField{Key: name, Type: t, Required: required[name], Old: oldNames(schema, name)})
 		}
 	}
 	return fields
@@ -403,6 +468,7 @@ func applyResource(doc *openapi3.T, p string, item *openapi3.PathItem, service s
 		}
 	}
 	r.IdempotentWrites = keyed(item, item.Post) && one != nil && one.Patch != nil && keyed(one, one.Patch)
+	r.Tenant = headerParameter(item, item.Post, "Stego-Tenant")
 	r.ConditionalPatch = one != nil && one.Patch != nil && headerParameter(one, one.Patch, "If-Match")
 	// The runtime needs the name among the fields of the create and of the patch, so a collection with no patch
 	// that takes the name is no apply resource: apply cannot change a resource that it finds.

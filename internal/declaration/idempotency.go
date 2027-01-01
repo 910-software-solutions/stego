@@ -25,6 +25,8 @@ var operationMethods = map[types.Operation]string{
 	types.OpPath:     "GET",
 	types.OpSize:     "GET",
 	types.OpShared:   "GET",
+	types.OpActivity: "GET",
+	types.OpViewers:  "GET",
 }
 
 // keyMethods are the HTTP methods whose requests carry the Idempotency-Key.

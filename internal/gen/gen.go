@@ -80,13 +80,15 @@ type SlotConsumer interface {
 // RuntimeAuth is what an auth provider states for the verifier of the
 // runtime data path (ST-SUP-RP13): the verifier takes the key set of the
 // issuer from its discovery document (ST-SUP-RP13-LC21). An empty field is
-// not stated. TenantClaim, when set, is the one tenant claim that the
-// provider gives, and the declared tenancy claim must be the same.
+// not stated.
 type RuntimeAuth struct {
-	Issuer, Audience, Header, RoleClaim, SubjectClaim, TenantClaim, CAFile string
-	Algorithms                                                             []string
+	Issuer, Audience, Header, RoleClaim, SubjectClaim, CAFile string
+	Algorithms                                                []string
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
+	// ProviderList is the declared choice that the deployment gives the list of the sign-in providers, so no setting of
+	// one provider is here (ST-SUP-RP14-LC24).
+	ProviderList bool
 }
 
 // RuntimeAuthProvider is an auth provider that the verifier of the runtime
@@ -271,9 +273,9 @@ type Context struct {
 	// "/api/hyperfleet/v1"). Empty string means paths are served from root.
 	BasePath string
 
-	// ServiceName is the service declaration's name (e.g. "hyperfleet-api").
-	// Generators use this to derive error code prefixes and other
-	// service-scoped identifiers.
+	// ServiceName is the permanent ID of the service, its first name (e.g.
+	// "hyperfleet-api", ST-DECL-INV125). Generators use this to derive error
+	// code prefixes and other service-scoped identifiers.
 	ServiceName string
 
 	// ErrorTypeBase is an optional URI prefix for RFC 9457 error type URIs
@@ -710,10 +712,10 @@ func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, 
 			if !ok {
 				continue
 			}
-			from = firstName(renamed, entity.Name, from)
 			if reason := namedElsewhere(entity, field.Name, invariants, collections, false); reason != "" {
-				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet", entity.Name, field.Name, reason)
+				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet. If no release has this rename yet, keep the name %s for now. Do not drop the field instead: a drop deletes its values for good", entity.Name, field.Name, reason, from)
 			}
+			from = firstName(renamed, entity.Name, from)
 			if slices.ContainsFunc(entities[i].Fields, func(f types.Field) bool { return f.Name == from }) {
 				return nil, fmt.Errorf("the entity %s declares a field %s, which is the API name of the renamed field %s; give the new field another name", entity.Name, from, field.Name)
 			}
@@ -1222,8 +1224,11 @@ type Emitter struct {
 type Tenancy struct {
 	// Key is the name of the tenant column of each owned table: tenancy.key, or tenant_id when it is omitted.
 	Key string
-	// Provisioning is the declared tenant provisioning (ST-DECL-EN27), or nil when the declaration states none.
+	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
+	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
+	// declaration states none.
+	Members *types.TenantMembers
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

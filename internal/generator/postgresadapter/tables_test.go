@@ -113,7 +113,7 @@ func widgetEntities() []types.Entity {
 			{Name: "blob", Type: types.FieldTypeBytes, Optional: true},
 			{Name: "seen", Type: types.FieldTypeTimestamp, Optional: true},
 			{Name: "code", Type: types.FieldTypeString, UniqueComposite: []string{"code", "kind"}},
-			{Name: "serial", Type: types.FieldTypeString, Unique: true, UniqueWhenLive: true},
+			{Name: "serial", Type: types.FieldTypeString, Unique: true},
 			{Name: "a_long_field_name_that_pushes_the_check_name_past_the_limit", Type: types.FieldTypeString, Optional: true, MinLength: n(1)},
 		}},
 		{Name: "Order", Fields: []types.Field{{Name: "widget_id", Type: types.FieldTypeRef, To: "Widget"}, {Name: "catalog_id", Type: types.FieldTypeRef, To: "Catalog"}}},
@@ -868,6 +868,10 @@ func TestTables(t *testing.T) {
 			"cleanup_owners": func(ctx *gen.Context) {
 				ctx.Entities[0].Versioned, ctx.Entities[0].CleanupOwners = true, []string{"controller"}
 			},
+			"versioned": func(ctx *gen.Context) { ctx.Entities[0].Versioned = true },
+			"unique_when_live": func(ctx *gen.Context) {
+				ctx.Entities[0].Fields[0].Unique, ctx.Entities[0].Fields[0].UniqueWhenLive = true, true
+			},
 			"63 bytes": func(ctx *gen.Context) {
 				ctx.Entities[0].Fields = append(ctx.Entities[0].Fields, types.Field{Name: strings.Repeat("x", 64), Type: types.FieldTypeString})
 			},
@@ -879,7 +883,7 @@ func TestTables(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) || files != nil {
 				t.Errorf("%s: files %d, error %v; want a refusal that names %s", want, len(files), err, want)
 			}
-			if err != nil && want != "schema_generation" && want != "63 bytes" && want != "conditions" && !strings.Contains(err.Error(), "ST-SUP-RC20-OC39") {
+			if err != nil && want != "schema_generation" && want != "63 bytes" && !strings.Contains(err.Error(), "ST-SUP-RC20-OC39") {
 				t.Errorf("%s: the refusal does not name the removal of the GORM store: %v", want, err)
 			}
 		}
