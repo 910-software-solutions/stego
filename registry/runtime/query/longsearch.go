@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -15,7 +18,8 @@ import (
 // A long search is a resource search that is not at its end after its first page. Each later page of it costs the
 // provider much, and one person can start many at once, so they take places (ST-SUP-RP11-LC32): one for each person, and
 // a few for all persons of the process, which Share gives in turn. A search of one page, which is nearly each one, takes
-// none.
+// none. The first page of a long search costs more than a whole short one, so a person whose last search of an entity was
+// long takes the place before the first page of the next one (longLists).
 
 // maxLongSearches is the most long searches of a process at one time.
 const maxLongSearches = 8
@@ -37,6 +41,50 @@ func longSearches(open int) *limit.Share {
 		places = min(max(open/4, 2), places)
 	}
 	return limit.NewShare(places, 1)
+}
+
+// longLists remembers the lists whose last search was long or did not end, each by its person and its entity, for
+// longListFor after that search, in memory only and at most maxLongLists of them. A nil one remembers nothing.
+type longLists struct {
+	mu    sync.Mutex
+	until map[longList]time.Time
+}
+
+type longList struct{ person, entity string }
+
+const (
+	longListFor  = time.Minute
+	maxLongLists = 10_000
+)
+
+// known tells whether the last search of the list was long.
+func (l *longLists) known(list longList) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Now().Before(l.until[list])
+}
+
+// set records whether the last search of the list was long. A full table drops what is over and then takes no new list.
+func (l *longLists) set(list longList, long bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !long {
+		delete(l.until, list)
+		return
+	}
+	now := time.Now()
+	if len(l.until) >= maxLongLists {
+		maps.DeleteFunc(l.until, func(_ longList, until time.Time) bool { return now.After(until) })
+	}
+	if _, held := l.until[list]; held || len(l.until) < maxLongLists {
+		l.until[list] = now.Add(longListFor)
+	}
 }
 
 // connection is the transaction of a query, with the place of its tenant that it needs.

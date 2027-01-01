@@ -18,9 +18,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 )
 
-// longLists are lists of the orders of t1 whose search has pages pages: the first one holds o-1, and each other one an
+// longFixture is lists of the orders of t1 whose search has pages pages: the first one holds o-1, and each other one an
 // order of another tenant. later runs in each page after the first one.
-type longLists struct {
+type longFixture struct {
 	t      *testing.T
 	e      *env
 	rt     *Runtime
@@ -28,19 +28,24 @@ type longLists struct {
 	q      *Query
 	pages  atomic.Int64
 	later  atomic.Pointer[func(subject string)]
+	// first runs in each first page.
+	first atomic.Pointer[func()]
 }
 
-func newLongLists(t *testing.T, connections, pages int) *longLists {
+func newLongLists(t *testing.T, connections, pages int) *longFixture {
 	e := newEnv(t)
 	e.db.SetMaxOpenConns(connections)
 	e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) VALUES ('t1', 'o-1', 1), ('t1', 'o-2', 2)")
-	l := &longLists{t: t, e: e, orders: orderEntity(t, true)}
+	l := &longFixture{t: t, e: e, orders: orderEntity(t, true)}
 	l.pages.Store(int64(pages))
 	l.q = mustListQuery(t, "list-orders", l.orders, "view")
 	l.rt = e.runtimeOf(t, &fakeDecision{decide: allowAll, search: func(r authz.SearchRequest) authz.SearchResult {
 		from, _, _ := r.Page.Token.CursorFor("fake")
 		at, _ := strconv.Atoi(from)
 		found := authz.SearchResult{Resources: []authz.Resource{resourceIn(t, "t1", "order", "o-1")}}
+		if first := l.first.Load(); at == 0 && first != nil {
+			(*first)()
+		}
 		if at > 0 {
 			if later := l.later.Load(); later != nil {
 				(*later)(r.Subject.String())
@@ -56,7 +61,7 @@ func newLongLists(t *testing.T, connections, pages int) *longLists {
 }
 
 // list runs one list of subject, which reads the order o-2 before and after it.
-func (l *longLists) list(ctx context.Context, subject string) error {
+func (l *longFixture) list(ctx context.Context, subject string) error {
 	got, err := Run(ctx, l.rt, l.q, bound(l.t, "t1", subject, "list-orders"), struct{}{}, func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (int, error) {
 		r, err := Repo(h, l.orders)
 		if err != nil {
@@ -111,14 +116,12 @@ func TestLongSearches(t *testing.T) {
 		await(t, "one list runs and the others wait without a connection", func() bool {
 			return running.Load() == 1 && l.e.db.Stats().InUse == 1 && l.e.db.Stats().WaitCount > 0
 		})
-		// Another person reads, and a search of one page needs no place, also for the same person.
+		// Another person lists, and a search of one page needs no place.
 		l.pages.Store(1)
-		for _, subject := range []string{"user:ann", "user:hal"} {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			if err := l.list(ctx, subject); err != nil {
-				t.Errorf("the short list of %s gives %v beside the lists that wait", subject, err)
-			}
-			cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := l.list(ctx, "user:ann"); err != nil {
+			t.Errorf("the short list of ann gives %v beside the lists that wait", err)
 		}
 		close(release)
 		lists.Wait()
@@ -229,6 +232,60 @@ func TestLongSearches(t *testing.T) {
 			if got != want {
 				t.Errorf("a pool of %d connections gives %d places, want %d", open, got, want)
 			}
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T07 The next list of a person whose last one was long or did not end takes the place before its first page, until a short one", func(t *testing.T) {
+		l := newLongLists(t, 4, 2)
+		var firsts atomic.Int64
+		count := func() { firsts.Add(1) }
+		l.first.Store(&count)
+		// waits tells whether a list of hal waits before its first page while the place of hal is taken.
+		waits := func() bool {
+			give := l.rt.searches.Try("user:hal", 1)
+			defer give()
+			before := firsts.Load()
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			_ = l.list(ctx, "user:hal")
+			return firsts.Load() == before
+		}
+		if waits() {
+			t.Error("the first list of a person waits before its first page")
+		}
+		if !waits() {
+			t.Error("a list after one that was long does not wait")
+		}
+		if err := l.list(context.Background(), "user:hal"); err != nil {
+			t.Fatal(err)
+		}
+		l.pages.Store(1)
+		if err := l.list(context.Background(), "user:hal"); err != nil {
+			t.Fatal(err)
+		}
+		if waits() {
+			t.Error("a list after a short one waits before its first page")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		stop := func() { cancel() }
+		l.first.Store(&stop)
+		_ = l.list(ctx, "user:hal")
+		l.first.Store(&count)
+		if !waits() {
+			t.Error("a list after one whose caller went away in its first page does not wait")
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T08 The memory of the long lists is bounded, and a full one takes a new list again when old ones are over", func(t *testing.T) {
+		lists := &longLists{until: map[longList]time.Time{}}
+		for i := range maxLongLists + 5 {
+			lists.set(longList{person: fmt.Sprint(i)}, true)
+		}
+		if n := len(lists.until); n != maxLongLists || lists.known(longList{person: fmt.Sprint(maxLongLists)}) || !lists.known(longList{person: "7"}) {
+			t.Errorf("the memory holds %d lists, want %d", n, maxLongLists)
+		}
+		lists.until[longList{person: "7"}] = time.Now().Add(-time.Second)
+		lists.set(longList{person: "new"}, true)
+		if len(lists.until) != maxLongLists || !lists.known(longList{person: "new"}) || lists.known(longList{person: "7"}) {
+			t.Error("a list that is over keeps the room of a new one")
 		}
 	})
 }

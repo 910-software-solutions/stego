@@ -369,7 +369,8 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // A list of a guest never pages the table, because the pages would tell how many rows of the tenant they may not view. Over
 // MaxSearchKeys or MaxGuestForeignResults it fails with ErrGuestList (ST-SUP-RP11-LC31).
 //
-// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends.
+// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends, and
+// so does the first page when the last search of the list was long.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
@@ -378,9 +379,20 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	var token authz.PageToken
 	place := func() {}
 	defer func() { place() }()
-	for long := false; ; {
+	list := longList{person: c.principal.Subject().String(), entity: e.spec.Name}
+	for page, known := 1, c.longLists.known(list); ; page++ {
+		if page == 1 && known || page == 2 && !known {
+			give, err := c.searchPlace(ctx, e)
+			if err != nil {
+				return nil, err
+			}
+			place = give
+		}
 		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
 		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit, Single: true})
+		if page == 1 {
+			c.longLists.set(list, err != nil && !errors.Is(err, authz.ErrNoSearch) || ctx.Err() != nil || !found.Next.IsZero())
+		}
 		if errors.Is(err, authz.ErrNoSearch) {
 			return nil, err
 		}
@@ -411,13 +423,6 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 			return nil, nil
 		}
 		token = found.Next
-		if !long {
-			give, err := c.searchPlace(ctx, e)
-			if err != nil {
-				return nil, err
-			}
-			long, place = true, give
-		}
 	}
 }
 
