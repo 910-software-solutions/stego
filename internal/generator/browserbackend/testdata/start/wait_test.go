@@ -520,7 +520,7 @@ func (w waitLines) next(t *testing.T, object string) {
 }
 
 func TestBrowserStartStopsWhileItWaits(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC26-T16 A start that is told to stop while it waits leaves no connection, no goroutine and no session key", func(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC72-T02 A start that is told to stop while it waits leaves no connection, no goroutine and no session key", func(t *testing.T) {
 		lines := watchWaits(t)
 		stopped := func(err error) bool { return errors.Is(err, health.ErrStopped) && errors.Is(err, context.Canceled) }
 		// wait runs start until it waits for the object, checks the wait, and stops it.
@@ -712,42 +712,42 @@ func (r *oneRow) Next(out []driver.Value) error {
 }
 
 func TestBrowserStartRefusals(t *testing.T) {
-	t.Run("ST-SUP-RC02-OC57-T06 A start stops at once for each fault that a person must repair and names the class, the object and a remedy, with no text of the database or the provider", func(t *testing.T) {
-		lines := watchWaits(t)
-		const sessions = "public.stego_browser_sessions"
-		type fault interface {
-			FaultClass() string
-			FaultObject() string
-			FaultRemedy() string
+	lines := watchWaits(t)
+	const sessions = "public.stego_browser_sessions"
+	type fault interface {
+		FaultClass() string
+		FaultObject() string
+		FaultRemedy() string
+	}
+	refused := func(t *testing.T, db *sql.DB, o options, class, object, remedy, cause string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		b, err := newBackend(ctx, db, o)
+		if err == nil {
+			b.Close()
+			t.Fatal("the start took the fault")
 		}
-		refused := func(t *testing.T, db *sql.DB, o options, class, object, remedy, cause string) {
-			t.Helper()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			b, err := newBackend(ctx, db, o)
-			if err == nil {
-				b.Close()
-				t.Fatal("the start took the fault")
-			}
-			require(t, !errors.Is(err, health.ErrStopped) && len(lines) == 0, "the start waited for a fault that a person must repair")
-			var named fault
-			if !errors.As(err, &named) || named.FaultClass() != class || named.FaultObject() != object || !strings.Contains(named.FaultRemedy(), remedy) {
-				t.Fatalf("the refusal %v names %v, want the class %s, the object %s and a remedy that holds %q", err, named, class, object, remedy)
-			}
-			for _, c := range named.FaultRemedy() {
-				require(t, c >= ' ' && c <= '~' && len(named.FaultRemedy()) <= 512, "the failure record drops the remedy")
-			}
-			var caused interface{ CauseClass() string }
-			if got := errors.As(err, &caused); cause != "" && (!got || caused.CauseClass() != cause) {
-				t.Fatalf("the refusal %v names no cause %s", err, cause)
-			}
-			for _, text := range []string{"private-", "127.0.0.1", secret, o.Issuer, o.SecretFile} {
-				require(t, !strings.Contains(err.Error(), text), "the text of the refusal shows a private text: "+err.Error())
-			}
+		require(t, !errors.Is(err, health.ErrStopped) && len(lines) == 0, "the start waited for a fault that a person must repair")
+		var named fault
+		if !errors.As(err, &named) || named.FaultClass() != class || named.FaultObject() != object || !strings.Contains(named.FaultRemedy(), remedy) {
+			t.Fatalf("the refusal %v names %v, want the class %s, the object %s and a remedy that holds %q", err, named, class, object, remedy)
 		}
-		oidc := provider(t)
-		settings := startSettings(t, oidc, bytes.Repeat([]byte{7}, 32))
+		for _, c := range named.FaultRemedy() {
+			require(t, c >= ' ' && c <= '~' && len(named.FaultRemedy()) <= 512, "the failure record drops the remedy")
+		}
+		var caused interface{ CauseClass() string }
+		if got := errors.As(err, &caused); cause != "" && (!got || caused.CauseClass() != cause) {
+			t.Fatalf("the refusal %v names no cause %s", err, cause)
+		}
+		for _, text := range []string{"private-", "127.0.0.1", secret, o.Issuer, o.SecretFile} {
+			require(t, !strings.Contains(err.Error(), text), "the text of the refusal shows a private text: "+err.Error())
+		}
+	}
+	oidc := provider(t)
+	settings := startSettings(t, oidc, bytes.Repeat([]byte{7}, 32))
 
+	t.Run("ST-SUP-RC02-OC57-T06 A start stops at once for each fault of the database that a person must repair and names the class, the object and a remedy, with no text of the database", func(t *testing.T) {
 		for _, c := range []struct {
 			name string
 			// made tells whether the migration Job ran before the change, and admin whether the administrator makes the
@@ -816,7 +816,8 @@ func TestBrowserStartRefusals(t *testing.T) {
 			db.Close()
 			refused(t, db, settings, "database.connection", "database", "DATABASE_URL", "")
 		})
-
+	})
+	t.Run("ST-SUP-RC02-OC72-T01 A start stops at once for an identity provider and a setting of it that a person must repair and names the class, the object and a remedy, with no text of the provider", func(t *testing.T) {
 		db := database(t)
 		migrate(t, db)
 		plain := httptest.NewServer(http.NotFoundHandler())
