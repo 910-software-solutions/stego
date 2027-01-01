@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -315,10 +316,14 @@ func TestKubernetesBaseApply(t *testing.T) {
 			}
 			// The migration Job carries the annotations of an Argo CD hook (ST-DLV-UC07-R06), which name no Argo CD
 			// object: no file holds an apiVersion of Argo CD.
-			for _, word := range []string{"kind: ApplicationSet", "kind: Application\n", "apiVersion: argoproj.io", "destination:", "project:"} {
+			for _, word := range []string{"kind: ApplicationSet", "kind: Application\n", "apiVersion: argoproj.io"} {
 				if bytes.Contains(data, []byte(word)) {
 					t.Errorf("the generated file %s holds %q", name, word)
 				}
+			}
+			// The keys of an ApplicationSet stand at the start of a line; a comment of the code may hold the word.
+			if key := regexp.MustCompile(`(?m)^[ \t-]*(destination|project):`).Find(data); key != nil {
+				t.Errorf("the generated file %s holds the key %q", name, key)
 			}
 		}
 	})

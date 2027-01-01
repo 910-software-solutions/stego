@@ -301,6 +301,14 @@ func unitReads(t *testing.T, unit scanUnit, emits bool) []scanRead {
 				}
 				return out
 			}
+			// The variable of a loop over a list of names: each element of the list.
+			if names := loopNames(toks, at, name); suffix == "" && names != nil {
+				var out []scanRead
+				for _, element := range names {
+					out = append(out, resolve(file, toks, element, depth+1)...)
+				}
+				return out
+			}
 			// A parameter of the function around the read: follow each call of the function.
 			fn, index := enclosingParam(toks, at, name)
 			if fn == "" {
@@ -488,6 +496,58 @@ func formerFault(where, label string, r scanRead) string {
 			"; only " + cmp.Or(reader, "no function") + " of the package may read it"
 	}
 	return ""
+}
+
+// loopNames gives the place of each element of the list in for _, name := range []string{...}, when toks[at] is in the
+// body of that loop, or nil.
+func loopNames(toks []tok, at int, name string) []int {
+	for i := at - 1; i >= 0; i-- {
+		if toks[i].t != token.IDENT || toks[i].text != name || i+6 >= len(toks) || toks[i+1].t != token.DEFINE {
+			continue
+		}
+		if toks[i+2].t != token.RANGE || toks[i+3].t != token.LBRACK || toks[i+4].t != token.RBRACK || toks[i+5].text != "string" || toks[i+6].t != token.LBRACE {
+			return nil // the nearest declaration of the name is something else
+		}
+		var elements []int
+		depth, start, j := 0, true, i+6
+		for ; j < at; j++ {
+			switch toks[j].t {
+			case token.LBRACE, token.LPAREN, token.LBRACK:
+				if depth++; depth == 1 {
+					continue
+				}
+			case token.RBRACE, token.RPAREN, token.RBRACK:
+				depth--
+			case token.COMMA:
+				if depth == 1 {
+					start = true
+					continue
+				}
+			}
+			if depth == 0 {
+				break
+			}
+			if start {
+				elements, start = append(elements, j), false
+			}
+		}
+		// The body starts after the list, and has to hold the read.
+		if j+1 >= at || toks[j+1].t != token.LBRACE {
+			return nil
+		}
+		for j, depth = j+1, 0; j < at; j++ {
+			switch toks[j].t {
+			case token.LBRACE:
+				depth++
+			case token.RBRACE:
+				if depth--; depth == 0 {
+					return nil
+				}
+			}
+		}
+		return elements
+	}
+	return nil
 }
 
 // enclosingParam gives the function around a position whose parameter has the name, and the index of the
@@ -1094,7 +1154,19 @@ func f(s string) {
 	_ = xos.ExpandEnv("${EXPANDED}/$ALSO")
 	_ = xos.Expand(s, xos.Getenv)
 	other(xos.Getenv)
+	for _, name := range []string{"LOOPED", looped} {
+		_ = xos.Getenv(name)
+	}
+	for _, unknown := range given() {
+		_ = xos.Getenv(unknown)
+	}
+	for _, gone := range []string{"NOT_READ"} {
+		_ = gone
+	}
+	_ = xos.Getenv(gone)
 }
+
+const looped = "LOOPED_CONSTANT"
 `
 		dotted := "package y\n\nimport . \"os\"\n\nfunc g() { _ = Getenv(\"DOTTED\") }\n"
 		for name, text := range map[string]string{"x.go": source, "y.go": dotted} {
@@ -1112,11 +1184,11 @@ func f(s string) {
 			}
 		}
 		slices.Sort(names)
-		if strings.Join(names, " ") != "ALIASED ALSO EXPANDED LOCAL SYSCALL" {
+		if strings.Join(names, " ") != "ALIASED ALSO EXPANDED LOCAL LOOPED LOOPED_CONSTANT SYSCALL" {
 			t.Errorf("the scan follows the names %v", names)
 		}
 		text := strings.Join(unresolved, "; ")
-		for _, want := range []string{"an expansion of the environment", "used as a value", "a dot import"} {
+		for _, want := range []string{"an expansion of the environment", "used as a value", "a dot import", "the name unknown is no constant", "the name gone is no constant"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the scan does not fail on %s: %s", want, text)
 			}
