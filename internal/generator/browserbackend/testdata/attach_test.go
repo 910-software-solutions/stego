@@ -70,15 +70,33 @@ func setupAttach(t *testing.T, more ...string) *attachFixture {
 	return f
 }
 
-// start begins an addition as the page does, and gives the cookie and the address of the provider.
-func (f *attachFixture) begin(t *testing.T, active *http.Cookie, csrf string) (*http.Cookie, string) {
+// navigation is what a browser sends when the whole window goes to an address of the app from a page of the app.
+var navigation = http.Header{"Sec-Fetch-Site": {"same-origin"}, "Sec-Fetch-Mode": {"navigate"}, "Sec-Fetch-Dest": {"document"}}
+
+// ask starts an addition as the page does, and gives its cookie and all that a script of the page can read.
+func (f *attachFixture) ask(t *testing.T, active *http.Cookie, csrf string) (*http.Cookie, string) {
 	t.Helper()
 	w := send(f.backend, "POST", "/auth/attach?provider=other&return_to=%2Frecords%2Frecord-1%3Ftab%3Dme", "", []*http.Cookie{active}, mutationHeaders(csrf))
 	var body map[string]string
-	require(t, w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &body) == nil && len(body) == 1, "the start gave "+w.Body.String())
+	require(t, w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &body) == nil && len(body) == 1 && body["continue_url"] == attachStartPath, "the start gave "+w.Body.String())
+	return f.attachCookie(t, w), w.Body.String() + w.Header().Get("Location") + w.Header().Get("Link") + w.Header().Get("Refresh")
+}
+
+func (f *attachFixture) attachCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
 	pending := cookie(t, w, AttachCookie)
 	require(t, len(w.Result().Cookies()) == 1 && pending.Secure && pending.HttpOnly && pending.SameSite == http.SameSiteLaxMode && pending.Path == "/" && pending.Domain == "" && pending.MaxAge == 300, "unsafe cookie of an addition")
-	return pending, body["sign_in_url"]
+	return pending
+}
+
+// begin starts an addition and goes on to the provider as the browser does. It gives the cookie, and the address of the
+// provider, which only the window of the browser gets.
+func (f *attachFixture) begin(t *testing.T, active *http.Cookie, csrf string) (*http.Cookie, string) {
+	t.Helper()
+	started, _ := f.ask(t, active, csrf)
+	w := send(f.backend, "GET", attachStartPath, "", []*http.Cookie{active, started}, navigation)
+	require(t, w.Code == 303 && w.Body.Len() == 0, "the way to the provider gave "+strconv.Itoa(w.Code)+" "+w.Body.String())
+	return f.attachCookie(t, w), w.Header().Get("Location")
 }
 
 // visit signs the person in at the provider and gives the address to which it sends the browser back.
@@ -119,8 +137,9 @@ func TestAttachSignIn(t *testing.T) {
 		active, csrf := login(t, f.fixture)
 		require(t, strings.TrimSpace(send(f.backend, "GET", "/auth/providers", "", nil, nil).Body.String()) == `{"providers":["other"]}`, "the page does not see the provider")
 		rows := sessionRows(t, f.fixture)
-		pending, address := f.begin(t, active, csrf)
+		f.ask(t, active, csrf)
 		require(t, sessionRows(t, f.fixture) == rows, "a start wrote a row")
+		pending, address := f.begin(t, active, csrf)
 		target := visit(t, f.other, address)
 		require(t, f.other.asked.Get("prompt") == "login" && f.other.asked.Get("max_age") == "900", "the second sign-in is not an active one")
 		w := f.back(target, pending)
@@ -214,7 +233,7 @@ func TestAttachRefusesOtherPages(t *testing.T) {
 			"another method":               {"PUT", start, "", here, mutationHeaders(csrf), 405},
 		} {
 			w := send(f.backend, c.method, c.target, c.body, c.cookies, c.headers)
-			require(t, w.Code == c.want && !strings.Contains(w.Body.String(), "sign_in_url"), name+" gave "+strconv.Itoa(w.Code)+" "+w.Body.String())
+			require(t, w.Code == c.want && !strings.Contains(w.Body.String(), "continue_url"), name+" gave "+strconv.Itoa(w.Code)+" "+w.Body.String())
 			for _, set := range w.Result().Cookies() {
 				require(t, set.Name != AttachCookie, name+" started an addition")
 			}
@@ -226,7 +245,7 @@ func TestAttachRefusesOtherPages(t *testing.T) {
 		require(t, len(f.got) == 0, "the API got a token")
 		require(t, send(f.backend, "GET", apiPrefix+accountPath, "", here, nil).Code == 200, "a page cannot read the account")
 		w := send(f.backend, "POST", "/auth/attach?provider=other&return_to=https%3A%2F%2Fevil.example", "", here, mutationHeaders(csrf))
-		_, value, err := f.backend.store.pendingLogin(t.Context(), cookie(t, w, AttachCookie).Value, "attach")
+		_, value, err := f.backend.store.pendingLogin(t.Context(), cookie(t, w, AttachCookie).Value, "attach-start")
 		require(t, err == nil && value.ReturnTo == "/", "an addition ends at another site")
 	})
 }
@@ -301,6 +320,54 @@ func TestAttachRefusesOtherReturns(t *testing.T) {
 			ended(t, w, "signed_out")
 			require(t, len(f.got) == 0, name+": the sign-in was added")
 		}
+	})
+}
+
+func TestAttachHidesProviderAddress(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC70-T10 A harmful script in the page gets nothing with which a stranger can finish the addition", func(t *testing.T) {
+		f := setupAttach(t)
+		active, csrf := login(t, f.fixture)
+		// The script starts the addition. Nothing that it can read is of the provider.
+		started, seen := f.ask(t, active, csrf)
+		for _, secret := range []string{"state", "nonce", "code_challenge", f.other.server.URL} {
+			require(t, !strings.Contains(seen, secret), "the page sees "+secret)
+		}
+		// Each request that a script, a frame or a worker can send and read gets no address and no cookie.
+		with := func(name, value string) http.Header {
+			h := navigation.Clone()
+			h[name] = []string{value}
+			return h
+		}
+		without := navigation.Clone()
+		without.Del("Sec-Fetch-Mode")
+		both := navigation.Clone()
+		both.Add("Sec-Fetch-Mode", "cors")
+		refused := func(name string, want int, method, target string, cookies []*http.Cookie, headers http.Header) {
+			t.Helper()
+			w := send(f.backend, method, target, "", cookies, headers)
+			require(t, w.Code == want && w.Header().Get("Location") == "" && len(w.Result().Cookies()) == 0 && !strings.Contains(w.Body.String(), "state="), name+" gave "+strconv.Itoa(w.Code)+" "+w.Header().Get("Location"))
+		}
+		here := []*http.Cookie{active, started}
+		refused("a fetch", 403, "GET", attachStartPath, here, http.Header{"Sec-Fetch-Site": {"same-origin"}, "Sec-Fetch-Mode": {"cors"}, "Sec-Fetch-Dest": {"empty"}})
+		refused("a fetch without CORS", 403, "GET", attachStartPath, here, http.Header{"Sec-Fetch-Site": {"same-origin"}, "Sec-Fetch-Mode": {"no-cors"}, "Sec-Fetch-Dest": {"image"}})
+		refused("a frame", 403, "GET", attachStartPath, here, with("Sec-Fetch-Dest", "iframe"))
+		refused("a browser that does not say what it does", 403, "GET", attachStartPath, here, without)
+		refused("two modes", 403, "GET", attachStartPath, here, both)
+		refused("another site", 403, "GET", attachStartPath, here, with("Sec-Fetch-Site", "cross-site"))
+		refused("a parameter", 400, "GET", attachStartPath+"?provider=other", here, navigation)
+		refused("another method", 405, "HEAD", attachStartPath, here, navigation)
+		refused("no start", 400, "GET", attachStartPath, here[:1], navigation)
+		refused("no session", 403, "GET", attachStartPath, here[1:], navigation)
+		other, _ := login(t, f.fixture)
+		refused("another session", 403, "GET", attachStartPath, []*http.Cookie{other, started}, navigation)
+		// The start is no return, and it works one time: then the address is that of the window only.
+		refused("the start as a return", 400, "GET", attachPrefix+"other?state=a&code=b", here, http.Header{"Sec-Fetch-Site": {"cross-site"}})
+		w := send(f.backend, "GET", attachStartPath, "", here, navigation)
+		require(t, w.Code == 303 && w.Body.Len() == 0, "the navigation of the window gave "+strconv.Itoa(w.Code))
+		pending := f.attachCookie(t, w)
+		refused("a second use", 400, "GET", attachStartPath, here, navigation)
+		refused("a start that went on", 400, "GET", attachStartPath, []*http.Cookie{active, pending}, navigation)
+		ended(t, f.back(visit(t, f.other, w.Header().Get("Location")), pending), "attached")
 	})
 }
 

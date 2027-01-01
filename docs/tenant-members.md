@@ -503,13 +503,15 @@ person add a sign-in. No token reaches the page.
 2. At the provider, register the address
    `https://<host of the app>/auth/callback/<name>`.
 3. In the page, start with a POST and the CSRF value of `GET /auth/session`, and
-   go to the address in the answer:
+   send the whole window to the address in the answer. That address is one of your
+   app, and it goes on to the provider. A request of a script or a frame gets 403
+   there, so a harmful script in your page never sees the address of the provider:
 
    ```js
    const answer = await fetch("/auth/attach?provider=public&return_to=/settings",
      { method: "POST", headers: { "X-CSRF-Token": session.csrf_token } });
    const body = await answer.json();
-   if (answer.ok) location.assign(body.sign_in_url);
+   if (answer.ok) location.assign(body.continue_url);
    else if (body.error === "sign_in_not_recent") location.assign(body.login_url + "&return_to=/settings");
    ```
 

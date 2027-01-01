@@ -18,7 +18,7 @@ import (
  client {{printf "%q" .Client}}
 )
 
-// AttachCookie holds the addition of a sign-in that waits for the return from its provider, sealed as a login is. It is
+// AttachCookie holds the addition of a sign-in from its start to the return from its provider, sealed as a login is. It is
 // not the login cookie, so neither can stand for the other (ST-SUP-RC02-OC70).
 const AttachCookie="__Host-Http-stego_attach"
 // providersSetting is the list of the sign-in providers that the API reads too. This backend uses the entries with a
@@ -30,6 +30,8 @@ const accountPath="/stego/my-account"
 const signInsPath=accountPath+"/sign-ins"
 // attachPrefix is the address to which a provider sends the browser back, before its name.
 const attachPrefix="/auth/callback/"
+// attachStartPath is the step between the page and the provider.
+const attachStartPath="/auth/attach/start"
 
 // signInProvider is a provider whose sign-in a person can add to their account. The backend reads its document at the
 // first use, so a provider that is away stops neither the start nor the other providers.
@@ -84,7 +86,9 @@ func(b *Backend)signInNames(w http.ResponseWriter,r *http.Request){
  names:=[]string{};for _,p:=range b.providers{names=append(names,p.entry.Name)}
  response(w,200,map[string]any{"providers":names})
 }
-// attach starts the addition of a sign-in to the account of the session, and answers with the address of the provider.
+// attach starts the addition of a sign-in to the account of the session, and answers with the address of its next step at
+// this backend, which goes to the provider. The page never gets the address of the provider or its state: with them, a
+// harmful script in the page could have a stranger sign in there, and bring that return to this browser.
 // Only a page of the app can start it: the request needs the session cookie, the origin and the CSRF value of the
 // session, and it is a POST, so no link in a text of another person starts it (ST-SUP-RC02-OC70).
 func(b *Backend)attach(w http.ResponseWriter,r *http.Request){
@@ -103,13 +107,29 @@ func(b *Backend)attach(w http.ResponseWriter,r *http.Request){
  if own.Account==nil{response(w,409,map[string]string{"error":"no_account"});return}
  age:=min(max(own.MaxAge,0),maxSignInAge)
  if own.Until==nil||time.Until(*own.Until)<min(loginLifetime,time.Duration(age)*time.Second/2){b.signInAgain(w,r,id,strconv.Itoa(age));return}
+ if _,err:=provider.open(r.Context(),b.origin);err!=nil{w.Header().Set("Retry-After","1");failure(w,503);return}
+ state,err:=randomValue();if err!=nil{failure(w,503);return}
+ sealed,err:=b.store.startLogin(session{Kind:"attach-start",Provider:provider.entry.Name,Expires:time.Now().Add(loginLifetime).Unix(),State:state,SignInAge:age,ReturnTo:b.returnPath(query.Get("return_to")),Previous:id,Subject:value.person()})
+ if err!=nil{failure(w,503);return}
+ setCookie(w,AttachCookie,sealed,int(loginLifetime/time.Second));response(w,200,map[string]string{"continue_url":attachStartPath})
+}
+// attachStart sends the browser to the provider, one time for each start. It makes the state, the nonce and the PKCE
+// value here, so nothing that a page can read has them. It answers a navigation of the whole window only: a script can
+// read neither where that goes nor the document of another site. A request of a script, a frame or a worker gets 403.
+func(b *Backend)attachStart(w http.ResponseWriter,r *http.Request){
+ if r.URL.RawQuery!=""{failure(w,400);return}
+ for name,want:=range map[string]string{"Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"}{if values:=r.Header.Values(name);len(values)!=1||values[0]!=want{failure(w,403);return}}
+ started:=cookieValue(r,AttachCookie);key,value,err:=b.store.pendingLogin(r.Context(),started,"attach-start");if errors.Is(err,errStore){w.Header().Set("Retry-After","1");failure(w,503);return};if err!=nil{failure(w,400);return}
+ if cookieValue(r,SessionCookie)!=value.Previous{failure(w,403);return}
+ provider:=b.signInProvider(value.Provider);if provider==nil{failure(w,404);return}
  oauth,err:=provider.open(r.Context(),b.origin);if err!=nil{w.Header().Set("Retry-After","1");failure(w,503);return}
  state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
- pending:=session{Kind:"attach",Provider:provider.entry.Name,Expires:time.Now().Add(loginLifetime).Unix(),SignInAfter:time.Now().Add(-signInSkew).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:id,Subject:value.person()}
+ pending:=session{Kind:"attach",Provider:value.Provider,Expires:value.Expires,SignInAfter:time.Now().Add(-signInSkew).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:value.ReturnTo,Previous:value.Previous,Subject:value.Subject}
  sealed,err:=b.store.startLogin(pending);if err!=nil{failure(w,503);return}
  // The sign-in is an active one, so that the person sees which account of the provider they add.
- target,err:=oauth.authorization(pending,b.origin.String()+attachPrefix+provider.entry.Name,provider.scope,strconv.Itoa(age));if err!=nil{failure(w,503);return}
- setCookie(w,AttachCookie,sealed,int(loginLifetime/time.Second));response(w,200,map[string]string{"sign_in_url":target})
+ target,err:=oauth.authorization(pending,b.origin.String()+attachPrefix+value.Provider,provider.scope,strconv.Itoa(value.SignInAge));if err!=nil{failure(w,503);return}
+ if err:=b.store.claimLogin(r.Context(),started,key,value);errors.Is(err,errStore){w.Header().Set("Retry-After","1");failure(w,503);return}else if err!=nil{failure(w,400);return}
+ setCookie(w,AttachCookie,sealed,int(loginLifetime/time.Second));w.Header().Set("Location",target);w.WriteHeader(303)
 }
 // returned is a return from the provider name: that of the addition of a sign-in when its cookie has the state, and else
 // that of a login. Each has its own cookie, so neither can stand for the other.

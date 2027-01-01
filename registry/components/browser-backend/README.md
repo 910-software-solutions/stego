@@ -97,7 +97,8 @@ routes answer 404.
 |---|---|
 | `GET /auth/login?provider=<name>` | Signs the person in at that provider. With no `provider` it is the one of `STEGO_BROWSER_ISSUER`. |
 | `GET /auth/providers` | Gives the names of the providers with `browser` in the list. It needs no session. |
-| `POST /auth/attach?provider=<name>&return_to=<path>` | Starts the addition. It needs the session and `X-CSRF-Token`, and answers with `sign_in_url`. |
+| `POST /auth/attach?provider=<name>&return_to=<path>` | Starts the addition. It needs the session and `X-CSRF-Token`, and answers with `continue_url`. |
+| `GET /auth/attach/start` | Goes on to the provider, one time. It takes only a navigation of the whole window, so no script of a page sees the address of the provider. |
 | `GET /auth/callback/<name>` | The return from the provider. It ends at `return_to` with `sign_in=<code>`. |
 
 The steps, the codes and the settings are in

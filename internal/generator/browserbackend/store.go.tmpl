@@ -35,6 +35,8 @@ type session struct {
  // Provider is set only on a pending sign-in: the name of the provider of the list that it asks. For the addition of a
  // sign-in (Kind attach), Previous is the session that started it, and Subject its person (ST-SUP-RC02-OC70).
  Provider string `json:",omitempty"`
+ // SignInAge is set only on the start of an addition (Kind attach-start): the most seconds since the second sign-in.
+ SignInAge int `json:",omitempty"`
  // Issuer is set only on a session of a provider of the list (Kind furtherSession). Held is then the access token that
  // the backend gives back, when the API takes the identity token in Access (ST-SUP-RC02-OC71).
  Issuer,Held string `json:",omitempty"`
