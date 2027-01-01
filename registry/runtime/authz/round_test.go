@@ -54,6 +54,35 @@ type roundPort struct {
 	mu       sync.Mutex
 	requests []request
 	onWrite  func(ctx context.Context, n int, tuples []string) error
+	// onDelete runs for each filtered delete, and gives its error.
+	onDelete func(ctx context.Context, name string) error
+}
+
+// stoppingPort is a real port whose write fails before it, after its filtered deletes, or after it.
+type stoppingPort struct {
+	Relationships
+	before, after func() error
+}
+
+func (p *stoppingPort) Write(ctx context.Context, touches []Tuple, deletes []Filter, preconditions []Precondition) (Token, error) {
+	if p.before != nil {
+		return Token{}, p.before()
+	}
+	token, err := p.Relationships.Write(ctx, touches, deletes, preconditions)
+	if err == nil && p.after != nil {
+		return Token{}, p.after()
+	}
+	return token, err
+}
+
+func (p *roundPort) Delete(ctx context.Context, filters []Filter, _ []Precondition) (Token, error) {
+	if len(filters) != 1 || filters[0].Exact() {
+		return Token{}, errors.New("a filtered delete names one relation of one resource")
+	}
+	if err := p.onDelete(ctx, short(filters[0].ResourceID)); err != nil {
+		return Token{}, err
+	}
+	return named("d", 1), nil
 }
 
 func (p *roundPort) Write(ctx context.Context, touches []Tuple, deletes []Filter, _ []Precondition) (Token, error) {
@@ -253,16 +282,13 @@ func TestRounds(t *testing.T) {
 		if RoundBound > RoundCeiling || RoundCeiling > 500 {
 			t.Fatalf("the round bound is %d with the ceiling %d, want at most 500", RoundBound, RoundCeiling)
 		}
-		// The filtered delete of a relation goes alone, and at its turn.
+		// A delivery whose filtered delete landed goes in the round of the others, and in the order of its resource.
 		q = rounds{}
-		for _, operation := range []Operation{OperationTouch, OperationDeleteRelation, OperationTouch} {
-			q.waiting = append(q.waiting, &landing{ctx: ctx, operation: operation, tuple: viewerOf("t1", fmt.Sprint(len(q.waiting)))})
+		for i, operation := range []Operation{OperationTouch, OperationDeleteRelation, OperationDeleteRelation, OperationDeleteRelation} {
+			q.waiting = append(q.waiting, &landing{ctx: ctx, operation: operation, tuple: viewerOf("t1", fmt.Sprint(i%3))})
 		}
-		if n := len(q.take()); n != 2 {
-			t.Fatalf("the round before the filtered delete holds %d tuples, want the two touches", n)
-		}
-		if members := q.take(); len(members) != 1 || members[0].operation != OperationDeleteRelation {
-			t.Fatalf("the next round is %+v, want the filtered delete alone", members)
+		if first, second := q.take(), q.take(); len(first) != 3 || len(second) != 1 || second[0].operation != OperationDeleteRelation || second[0].tuple != viewerOf("t1", "0") {
+			t.Fatalf("the rounds are %+v and %+v, want three resources and then the filtered delete behind the touch of its resource", first, second)
 		}
 	})
 
@@ -483,6 +509,192 @@ func TestRounds(t *testing.T) {
 		}
 		if sent := port.sent(); len(strings.Fields(sent[0])) != slots {
 			t.Fatalf("the first round holds %q, want the tuples of all %d slots", sent[0], slots)
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC13-T18 A filtered delete lands before its delivery joins a round, and one that fails ends its own delivery alone", func(t *testing.T) {
+		env := newPG(t)
+		together := make(chan struct{})
+		var arrived sync.WaitGroup
+		arrived.Add(3)
+		go func() { arrived.Wait(); close(together) }()
+		port := &roundPort{}
+		port.onDelete = func(ctx context.Context, name string) error {
+			switch name {
+			case "t1/a", "t1/b", "t1/c":
+				// The three wait for each other, so none of them went after another one.
+				arrived.Done()
+				select {
+				case <-together:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			case "t1/bad":
+				return Refused(errors.New("no such relation"))
+			case "t1/down":
+				return errors.New("the provider does not answer")
+			case "t1/panics":
+				panic("the provider client panicked on " + name)
+			}
+			return nil
+		}
+		relay := env.relay(t, port)
+		// deliver runs a delivery for each key while the floor is held, waits until joined of them wait for a round, and
+		// gives their results.
+		deliver := func(joined int, keys ...string) (errs []error) {
+			release, before := env.holdFloor(t), len(port.sent())
+			var results []<-chan error
+			for _, key := range keys {
+				operation, tuple := OperationDeleteRelation, Tuple{Resource: docIn("t1", key), Relation: "viewer"}
+				if key == "new" {
+					operation, tuple = OperationTouch, viewerOf("t1", key)
+				}
+				results = append(results, env.goDeliver(ctx, t, relay, env.enqueue(t, "t1", operation, tuple)))
+			}
+			waitFor(t, func() bool { return line(relay) == joined })
+			if len(port.sent()) != before {
+				t.Error("a request went before the floor was free")
+			}
+			release()
+			for _, result := range results {
+				errs = append(errs, <-result)
+			}
+			return errs
+		}
+		if err := errors.Join(deliver(4, "a", "b", "c", "new")...); err != nil {
+			t.Fatal(err)
+		}
+		if sent := port.sent(); !slices.Equal(sent, []string{"+t1/new"}) || !port.requests[0].marker || floorText(t, env) != "r-1" {
+			t.Fatalf("the provider got %q and the floor is %s, want one request with the touch and the marker", sent, floorText(t, env))
+		}
+		// Each delete that fails ends its own delivery, and the others land in one round.
+		errs := deliver(2, "d", "bad", "down", "panics", "e")
+		if errs[0] != nil || errs[4] != nil {
+			t.Fatalf("the deliveries whose delete landed gave %v and %v", errs[0], errs[4])
+		}
+		if !outbox.IsPermanent(errs[1]) || errs[2] == nil || outbox.IsPermanent(errs[2]) || !errors.Is(errs[3], errPanicked) {
+			t.Fatalf("the refused, the failed and the panicked delete gave %v, %v and %v", errs[1], errs[2], errs[3])
+		}
+		if sent := port.sent(); len(sent) != 2 || floorText(t, env) != "r-2" {
+			t.Fatalf("the provider got %q and the floor is %s, want one marker for the two that landed", sent, floorText(t, env))
+		}
+		// Deletes that all fail send no marker and leave the floor.
+		for i, err := range deliver(0, "bad", "down", "panics") {
+			if err == nil {
+				t.Errorf("the failed delete %d ended its delivery as landed", i)
+			}
+		}
+		if sent := port.sent(); len(sent) != 2 || floorText(t, env) != "r-2" {
+			t.Fatalf("after deletes that all failed the provider got %q and the floor is %s", sent, floorText(t, env))
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC13-T20 While one filtered delete never ends, every other tuple write lands at its first attempt", func(t *testing.T) {
+		env := newPG(t)
+		stands, free := make(chan struct{}, 100), make(chan struct{})
+		port := &roundPort{onDelete: func(ctx context.Context, name string) error {
+			if name != "t1/huge" {
+				return nil
+			}
+			stands <- struct{}{}
+			select {
+			case <-free:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}}
+		relay := env.relay(t, port)
+		huge := env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: docIn("t1", "huge"), Relation: "viewer"})
+		env.startWorker(t, relay)
+		<-stands
+		var others []uuid.UUID
+		for i := range 30 {
+			tenantID := fmt.Sprintf("t%d", 1+i%2)
+			operation, tuple := OperationTouch, viewerOf(tenantID, fmt.Sprint(i))
+			switch i % 3 {
+			case 1:
+				operation = OperationDelete
+			case 2:
+				operation, tuple = OperationDeleteRelation, Tuple{Resource: docIn(tenantID, fmt.Sprint(i)), Relation: "viewer"}
+			}
+			others = append(others, env.enqueue(t, tenantID, operation, tuple))
+		}
+		for _, id := range others {
+			env.waitState(t, id, outbox.Done)
+		}
+		if got := env.scalar(t, "SELECT max(attempts) FROM stego_outbox.messages WHERE resource_key <> 'document:huge'"); got != "1" {
+			t.Errorf("a tuple write beside the delete that stands took %s attempts, want 1", got)
+		}
+		if got := env.state(t, huge); got == string(outbox.Done) {
+			t.Error("the delete that stands is done")
+		}
+		// It lands once the provider ends it.
+		close(free)
+		env.waitState(t, huge, outbox.Done)
+	})
+
+	t.Run("ST-SUP-RP06-LC13-T19 A grant after the filtered delete of its resource and relation stays, also when the relay stops between the two", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		for _, stage := range []string{"no stop", "after the filtered delete", "after the marker write", "after the floor commit"} {
+			env := newPG(t)
+			key := "d-" + uuid.NewString()[:8]
+			viewer := func(who string) Tuple { return Tuple{Resource: doc(key), Relation: "viewer", Subject: user(who)} }
+			if _, err := db.provider.Touch(ctx, []Tuple{viewer("alice"), viewer("bob")}, nil); err != nil {
+				t.Fatal(err)
+			}
+			env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: doc(key), Relation: "viewer"})
+			env.enqueue(t, "t1", OperationTouch, viewer("bob"))
+			// Work on other resources goes in the same rounds.
+			for i := range 4 {
+				env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: doc(fmt.Sprint(key, "-", i)), Relation: "viewer"})
+			}
+			stopCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			port := &stoppingPort{Relationships: db.provider}
+			relay := env.relay(t, port)
+			stopping := func() error { stop(); return context.Canceled }
+			switch stage {
+			case "after the filtered delete":
+				port.before = stopping
+			case "after the marker write":
+				port.after = stopping
+			case "after the floor commit":
+				relay.afterFloor = stopping
+			}
+			if stage != "no stop" {
+				if err := env.newWorker(t, relay, nil).Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				if n := env.scalar(t, "SELECT count(*) FROM stego_outbox.messages WHERE state = 'done' AND kind = 'authz.touch'"); n != "0" {
+					t.Fatalf("%s: the grant is done before the relay stopped", stage)
+				}
+			}
+			env.startWorker(t, env.relay(t, db.provider))
+			env.waitAll(t, outbox.Done)
+			got := slices.DeleteFunc(db.relationships(t, "document"), func(tuple string) bool { return !strings.HasPrefix(tuple, doc(key).String()+"#") })
+			if !slices.Equal(got, []string{name(viewer("bob"))}) {
+				t.Errorf("%s: the relationships of the document are %v, want the later grant alone", stage, got)
+			}
+		}
+		// Both wait in one line, as after a lease that expired: the grant goes in the round after the delete.
+		env := newPG(t)
+		key := "d-" + uuid.NewString()[:8]
+		grant := Tuple{Resource: doc(key), Relation: "viewer", Subject: user("bob")}
+		if _, err := db.provider.Touch(ctx, []Tuple{grant}, nil); err != nil {
+			t.Fatal(err)
+		}
+		relay, release := env.relay(t, db.provider), env.holdFloor(t)
+		first := env.goDeliver(ctx, t, relay, env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: doc(key), Relation: "viewer"}))
+		waitFor(t, func() bool { return line(relay) == 1 })
+		second := env.goDeliver(ctx, t, relay, env.enqueue(t, "t1", OperationTouch, grant))
+		waitFor(t, func() bool { return line(relay) == 2 })
+		release()
+		if err := errors.Join(<-first, <-second); err != nil {
+			t.Fatal(err)
+		}
+		if got := db.relationships(t, "document"); !slices.Contains(got, name(grant)) {
+			t.Errorf("with both in one line the relationships are %v, want the grant", got)
 		}
 	})
 
