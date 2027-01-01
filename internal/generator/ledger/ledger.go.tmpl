@@ -19,8 +19,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// Schema is the schema of the four ledger tables that every declared ledger shares.
-const Schema = "public"
+// Schema is the schema of the four ledger tables that every declared ledger shares: the schema of the runtime, so an
+// entity such as Account has its table in public beside them.
+const Schema = "stego"
 
 // The ledger IDs of the declared ledgers: the ledger_id of each row of the ledger.
 const (

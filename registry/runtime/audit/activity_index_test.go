@@ -42,7 +42,7 @@ func (f *pgFixture) hold(partition string) func() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := tx.ExecContext(f.ctx, "LOCK TABLE public."+partition+" IN ROW EXCLUSIVE MODE"); err != nil {
+	if _, err := tx.ExecContext(f.ctx, "LOCK TABLE stego."+partition+" IN ROW EXCLUSIVE MODE"); err != nil {
 		f.t.Fatal(err)
 	}
 	return func() { _ = tx.Rollback() }
@@ -68,7 +68,7 @@ func (f *pgFixture) awaitBuild() {
 func (f *pgFixture) activityIndexes() []string {
 	f.t.Helper()
 	rows, err := f.owner.QueryContext(f.ctx, `SELECT c.relname || ' ' || c.oid || ' ' || i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
- WHERE c.relname LIKE 'audit\_event%\_activity' OR EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = c.oid AND h.inhparent = to_regclass('public.audit_event_activity')) ORDER BY c.relname COLLATE "C"`)
+ WHERE c.relname LIKE 'audit\_event%\_activity' OR EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = c.oid AND h.inhparent = to_regclass('stego.audit_event_activity')) ORDER BY c.relname COLLATE "C"`)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func (f *pgFixture) activityIndexes() []string {
 func (f *pgFixture) partitions() []string {
 	f.t.Helper()
 	var names []string
-	rows, err := f.owner.QueryContext(f.ctx, "SELECT c.relname FROM pg_inherits p JOIN pg_class c ON c.oid = p.inhrelid WHERE p.inhparent = 'public.audit_event'::regclass ORDER BY 1")
+	rows, err := f.owner.QueryContext(f.ctx, "SELECT c.relname FROM pg_inherits p JOIN pg_class c ON c.oid = p.inhrelid WHERE p.inhparent = 'stego.audit_event'::regclass ORDER BY 1")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func (f *pgFixture) checkIndexed(when string) {
 	}
 	var loose int
 	if err := f.owner.QueryRowContext(f.ctx, `SELECT count(*) FROM pg_class c WHERE c.relname LIKE 'audit\_event\_p%\_activity' AND NOT EXISTS
- (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = c.oid AND h.inhparent = 'public.audit_event_activity'::regclass)`).Scan(&loose); err != nil || loose != 0 {
+ (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = c.oid AND h.inhparent = 'stego.audit_event_activity'::regclass)`).Scan(&loose); err != nil || loose != 0 {
 		f.t.Fatalf("%s: %d indexes of a partition are not part of the index of the table (%v)", when, loose, err)
 	}
 	if err := f.checkManifest(true); err != nil {
@@ -178,7 +178,7 @@ func TestActivityIndex(t *testing.T) {
 			if _, err := tx.ExecContext(f.ctx, "SET LOCAL enable_seqscan = off"); err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(f.ctx, `EXPLAIN SELECT id FROM public.audit_event WHERE tenant_id = 't1' AND resource_type = 'item' AND resource_id = 'i-1'
+			rows, err := tx.QueryContext(f.ctx, `EXPLAIN SELECT id FROM stego.audit_event WHERE tenant_id = 't1' AND resource_type = 'item' AND resource_id = 'i-1'
  AND `+ActivityPredicate+` ORDER BY recorded_at DESC, seq DESC LIMIT 50`)
 			if err != nil {
 				return err
@@ -258,15 +258,15 @@ func TestActivityIndex(t *testing.T) {
 			}
 		}
 		first, second, third := partitions[0], partitions[1], partitions[2]
-		exec("DROP INDEX public.audit_event_activity",
-			"CREATE INDEX audit_event_activity ON ONLY public.audit_event"+activityKeys,
-			"CREATE INDEX "+first+"_activity ON public."+first+activityKeys,
-			"ALTER INDEX public.audit_event_activity ATTACH PARTITION public."+first+"_activity",
-			"CREATE INDEX "+third+"_activity ON public."+third+" (tenant_id, resource_id)")
+		exec("DROP INDEX stego.audit_event_activity",
+			"CREATE INDEX audit_event_activity ON ONLY stego.audit_event"+activityKeys,
+			"CREATE INDEX "+first+"_activity ON stego."+first+activityKeys,
+			"ALTER INDEX stego.audit_event_activity ATTACH PARTITION stego."+first+"_activity",
+			"CREATE INDEX "+third+"_activity ON stego."+third+" (tenant_id, resource_id)")
 		release = f.hold(second)
 		stopped := make(chan error, 1)
 		go func() {
-			_, err := f.owner.ExecContext(f.ctx, "CREATE INDEX CONCURRENTLY "+second+"_activity ON public."+second+activityKeys)
+			_, err := f.owner.ExecContext(f.ctx, "CREATE INDEX CONCURRENTLY "+second+"_activity ON stego."+second+activityKeys)
 			stopped <- err
 		}()
 		f.awaitBuild()
@@ -298,7 +298,7 @@ func TestActivityIndex(t *testing.T) {
 			t.Errorf("the invalid index %q or the one of another definition %q was kept", invalid, other)
 		}
 		// An index of the table with another definition is replaced too.
-		exec("DROP INDEX public.audit_event_activity", "CREATE INDEX audit_event_activity ON public.audit_event (tenant_id, resource_id)")
+		exec("DROP INDEX stego.audit_event_activity", "CREATE INDEX audit_event_activity ON stego.audit_event (tenant_id, resource_id)")
 		if err := f.checkManifest(false); err == nil {
 			t.Error("the manifest of a service that serves no activity accepts an index of the name with another definition")
 		}
@@ -336,8 +336,8 @@ func TestActivityIndex(t *testing.T) {
 		}
 		drop("a complete build")
 		partition := f.partitions()[0]
-		for _, s := range []string{"CREATE INDEX audit_event_activity ON ONLY public.audit_event" + activityKeys, "",
-			"CREATE INDEX " + partition + "_activity ON public." + partition + activityKeys} {
+		for _, s := range []string{"CREATE INDEX audit_event_activity ON ONLY stego.audit_event" + activityKeys, "",
+			"CREATE INDEX " + partition + "_activity ON stego." + partition + activityKeys} {
 			if s == "" {
 				// A build that has made the index of the table alone is no fault for the running release.
 				if err := f.checkManifest(false); err != nil {
@@ -351,7 +351,9 @@ func TestActivityIndex(t *testing.T) {
 		}
 		// An operator rolls back with the statements of the upgrade guide. The first one alone leaves the index of the
 		// partition, which a STEGO that does not know the index refuses, and the next job must see that it is there.
-		first, rest, found := strings.Cut(guideSQL(t, "../../../docs/upgrade.md", "DROP INDEX IF EXISTS public.audit_event_activity;"), "\n")
+		// The guide is for a release that has the audit record in public, and this database has it in RecordSchema.
+		guide := strings.ReplaceAll(guideSQL(t, "../../../docs/upgrade.md", "DROP INDEX IF EXISTS public.audit_event_activity;"), "public.", RecordSchema+".")
+		first, rest, found := strings.Cut(guide, "\n")
 		if !found {
 			t.Fatal("the upgrade guide has one statement for the rollback, want one for the partitions too")
 		}
@@ -388,10 +390,10 @@ func TestActivityIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		run(first + rest) // Again, with nothing to remove.
-		run("CREATE INDEX " + partition + "_activity ON public." + partition + activityKeys)
+		run("CREATE INDEX " + partition + "_activity ON stego." + partition + activityKeys)
 		drop("a stopped build whose index of the table is gone")
-		run("CREATE INDEX audit_event_activity ON ONLY public.audit_event" + activityKeys)
-		run("CREATE INDEX " + partition + "_activity ON public." + partition + activityKeys)
+		run("CREATE INDEX audit_event_activity ON ONLY stego.audit_event" + activityKeys)
+		run("CREATE INDEX " + partition + "_activity ON stego." + partition + activityKeys)
 		drop("a stopped build")
 		// The runtime role can drop no index.
 		if err := f.buildIndex(f.ctx); err != nil {

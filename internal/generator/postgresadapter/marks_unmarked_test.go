@@ -38,7 +38,8 @@ func TestUnmarkedTables(t *testing.T) {
 			}
 			for _, f := range files {
 				if strings.HasSuffix(f.Path, ".sql") || strings.HasSuffix(f.Path, "/schema_manifest.go") {
-					tables = append(tables, fmt.Sprintf("%x  %s\n", sha256.Sum256(f.Bytes()), f.Path))
+					// The golden file is of a generator that had the tables of the runtime in public: only their schema differs.
+					tables = append(tables, fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(postgresadapter.PublicSchemaBody(string(f.Bytes())))), f.Path))
 				}
 			}
 		}

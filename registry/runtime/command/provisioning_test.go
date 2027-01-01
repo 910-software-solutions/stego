@@ -36,22 +36,22 @@ func TestProvisioning(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC12-T07 A Retire deletes the counts of wrong attempts of the tenant in its transaction, and no count of another tenant", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
 		f.want(t, http.StatusCreated, "org-a", "op", "POST /stego/tenants", "k-1", adminsBody("org-a", "ann"))
-		f.exec(`INSERT INTO attempt_counts (tenant_id, counter, row_id, checks, failures) VALUES
+		f.exec(`INSERT INTO stego.attempt_counts (tenant_id, counter, row_id, checks, failures) VALUES
   ('org-a', 'Wallet.pin', 'w1', 2, 3), ('org-a', 'Card.pin', 'c1', 1, 0), ('org-b', 'Wallet.pin', 'w1', 2, 3)`)
 		counts := func(tenantID string) int {
-			return f.count(`SELECT count(*) FROM attempt_counts WHERE tenant_id = $1`, tenantID)
+			return f.count(`SELECT count(*) FROM stego.attempt_counts WHERE tenant_id = $1`, tenantID)
 		}
 		// A Retire whose COMMIT fails, after the hook ran the delete, rolls back with its delete: the counts stay with
 		// the active tenant. A deferred constraint trigger on the tenant list refuses the retire of org-a at the
 		// COMMIT (security review of PR #511, L2).
 		f.exec(`CREATE FUNCTION public.refuse_retire() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
-			`CREATE CONSTRAINT TRIGGER refuse_retire AFTER UPDATE ON public.stego_tenants DEFERRABLE INITIALLY DEFERRED
+			`CREATE CONSTRAINT TRIGGER refuse_retire AFTER UPDATE ON stego.stego_tenants DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW WHEN (NEW.tenant_id = 'org-a' AND NEW.retired_at IS NOT NULL) EXECUTE FUNCTION public.refuse_retire()`)
 		if got, _ := f.send(t, "op", "POST /stego/tenants/org-a/retire", "k-2", ""); got < 500 || counts("org-a") != 2 {
 			t.Fatalf("the Retire whose COMMIT fails answered %d and left %d counts of org-a, want 5xx and 2", got, counts("org-a"))
 		}
-		f.exec("DROP TRIGGER refuse_retire ON public.stego_tenants", "DROP FUNCTION public.refuse_retire()")
+		f.exec("DROP TRIGGER refuse_retire ON stego.stego_tenants", "DROP FUNCTION public.refuse_retire()")
 		f.want(t, http.StatusOK, "retired", "op", "POST /stego/tenants/org-a/retire", "k-3", "")
 		if counts("org-a") != 0 || counts("org-b") != 1 {
 			t.Fatalf("after the retire org-a has %d counts and org-b %d, want 0 and 1", counts("org-a"), counts("org-b"))
@@ -60,7 +60,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
 
 	t.Run("ST-SUP-RC27-OC09-T06 A Provision, a Retire, a change of the administrators, an opening and a tenant list that the provider cannot decide now are 503 undecided with Retry-After", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('org-a')`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('org-a')`)
 		// The provider runs out of time on each decision, as for some seconds after a schema write.
 		f.decision.setFail(func(string) error { return fmt.Errorf("the provider call: %w", context.DeadlineExceeded) })
 		defer f.decision.setFail(nil)
@@ -76,7 +76,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
 			}
 			lines = append(lines, [4]string{c.command, "failed", audit.ErrorCodeUndecided, memberSubject("op")})
 		}
-		if n := f.count(`SELECT count(*) FROM public.stego_tenants WHERE tenant_id <> 'org-a' OR retired_at IS NOT NULL`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id <> 'org-a' OR retired_at IS NOT NULL`); n != 0 {
 			t.Fatalf("the undecided calls changed %d rows of the tenant list, want none", n)
 		}
 		f.lines(t, lines...)
@@ -89,8 +89,8 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
 
 	t.Run("ST-SUP-RC27-OC16-T01 The operator lists the tenants in pages with a cursor, a deny is 404, and each call leaves a log line", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('ops'), ('org-a'), ('org-b'), ('org-c')`,
-			`UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'org-b'`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('ops'), ('org-a'), ('org-b'), ('org-c')`,
+			`UPDATE stego.stego_tenants SET retired_at = now() WHERE tenant_id = 'org-b'`)
 		get := func(subject, query string) (int, map[string]any) {
 			status, text := f.send(t, subject, "GET /stego/tenants"+query, "", "")
 			var body map[string]any
@@ -133,7 +133,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the retire'; END $$`,
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.list, err = ServeTenantList(f.rt, TenantListSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Cursors: sealFails{cursors}}); err != nil {
+		if f.list, err = ServeTenantList(f.rt, TenantListSpec{ResourceType: "service", Schema: "stego", SubjectType: "user", Cursors: sealFails{cursors}}); err != nil {
 			t.Fatal(err)
 		}
 		if status, body := get("op", "?limit=1"); status != http.StatusInternalServerError || body["code"] != ErrorCodeInternal {
@@ -378,8 +378,8 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 			t.Fatalf("the provision whose second tuple fails answered %d, want 500", got)
 		}
 		e.exec(`DROP TRIGGER refuse_second_tuple ON authz.authz_revocation_tuples`, `DROP FUNCTION authz.refuse_second_tuple()`)
-		if n := e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-r'`); n != 0 || len(tuples("org-r")) != 0 ||
-			e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 'org-r' AND outcome = 'ok'`) != 0 ||
+		if n := e.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'org-r'`); n != 0 || len(tuples("org-r")) != 0 ||
+			e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 'org-r' AND outcome = 'ok'`) != 0 ||
 			e.count(`SELECT count(*) FROM authz.authz_revocation_tuples WHERE tenant_id = 'org-r'`) != 0 {
 			t.Fatal("the provision whose second tuple failed committed a part of its change")
 		}
@@ -503,10 +503,10 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 				t.Errorf("%s: answered %d %s, want 400 with the field admins", name, got.status, got.body)
 			}
 		}
-		if e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-n'`) != 0 || len(tuples("org-n")) != 0 {
+		if e.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'org-n'`) != 0 || len(tuples("org-n")) != 0 {
 			t.Fatal("a refused body changed the tenant list or staged a tuple")
 		}
-		if n := e.count(`SELECT count(*) FROM stego_accounts`); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.stego_accounts`); n != 0 {
 			t.Fatalf("the refused bodies made %d accounts", n)
 		}
 		// A caller who may not provision gets 404 before any check of the admins, so a refusal tells it nothing of
@@ -539,7 +539,7 @@ END $f$`, `CREATE TRIGGER refuse_second_tuple BEFORE INSERT ON authz.authz_revoc
 		}
 		// The audit row names the relation and the count, and no subject or issuer.
 		var after string
-		if err := e.admin.QueryRowContext(e.ctx, `SELECT coalesce(after::text, '') FROM audit_event WHERE tenant_id = 'org-a' AND action = $1`, ProvisionCommand).Scan(&after); err != nil {
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT coalesce(after::text, '') FROM stego.audit_event WHERE tenant_id = 'org-a' AND action = $1`, ProvisionCommand).Scan(&after); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(after, `"admin_relation": "admin"`) || !strings.Contains(after, `"admins": 2`) || strings.Contains(after, "alice") || strings.Contains(after, "issuer") {
@@ -605,32 +605,32 @@ type provisioningFixture struct {
 // provisioning makes the tenant list and the list of members, and gives the parts that each TenantSpec of the tests has.
 func (e *env) provisioning(t *testing.T) TenantSpec {
 	t.Helper()
-	list, err := tenant.Migration("public", e.roles[0])
+	list, err := tenant.Migration("stego", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	lists, err := tenant.MembersMigration("public", e.roles[0])
+	lists, err := tenant.MembersMigration("stego", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.exec(list, lists)
-	members, err := tenant.NewMembers(e.pool, "public", tenant.MaxMembersAge)
+	members, err := tenant.NewMembers(e.pool, "stego", tenant.MaxMembersAge)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin",
+	return TenantSpec{ResourceType: "service", Schema: "stego", SubjectType: "user", AdminRelation: "admin",
 		TrustedIssuers: []string{"https://issuer.example"}, Members: members, Accounts: e.accounts(t)}
 }
 
 // accounts makes the list of accounts, whose IDs are those of accounttest, and gives the accounts of the test issuers.
 func (e *env) accounts(t *testing.T) *account.Accounts {
 	t.Helper()
-	text, err := account.Migration("public", e.roles[0])
+	text, err := account.Migration("stego", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.exec(text, accounttest.Fixed("public"))
-	accounts, err := account.New(e.pool, "public", []string{"https://issuer.example", "https://other.example"})
+	e.exec(text, accounttest.Fixed("stego"))
+	accounts, err := account.New(e.pool, "stego", []string{"https://issuer.example", "https://other.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +764,7 @@ func TestProvisioningRelations(t *testing.T) {
 		if status, body := f.send("/stego/tenants/org-k/retire", "k-r2", `{}`); status != http.StatusOK {
 			t.Fatalf("the Retire answered %d %s", status, body)
 		}
-		rows, err := f.e.admin.QueryContext(f.e.ctx, `SELECT fingerprint, response_body FROM idempotency_keys WHERE tenant_id = 'org-k'`)
+		rows, err := f.e.admin.QueryContext(f.e.ctx, `SELECT fingerprint, response_body FROM stego.idempotency_keys WHERE tenant_id = 'org-k'`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -889,7 +889,7 @@ func TestProvisioningRecovery(t *testing.T) {
 		if strings.Contains(w.Body.String(), "starting up") || strings.Contains(w.Body.String(), "57P03") {
 			t.Fatalf("the answer %s holds the text of the database error", w.Body.String())
 		}
-		if n := f.e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-d'`); n != 0 {
+		if n := f.e.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'org-d'`); n != 0 {
 			t.Fatalf("the tenant list holds org-d %d times after the failed change, want none", n)
 		}
 		// The mapping itself: an unavailable database is 503 unavailable, and a COMMIT whose outcome is not known
@@ -903,7 +903,7 @@ func TestProvisioningRecovery(t *testing.T) {
 		if status, body := f.send("/stego/tenants", "k-d1", adminsBody("org-d", "ann")); status != http.StatusCreated {
 			t.Fatalf("the retry answered %d %s, want 201", status, body)
 		}
-		if n := f.e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-d'`); n != 1 {
+		if n := f.e.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'org-d'`); n != 1 {
 			t.Fatalf("the tenant list holds org-d %d times after the retry, want once", n)
 		}
 	})

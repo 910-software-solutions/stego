@@ -325,7 +325,7 @@ func TestDirectory(t *testing.T) {
 		d.join(t, "dan", `"editor"`)
 		d.link(t, "dan", "dans-company")
 		dan := d.add(t, "dans-company")
-		d.exec("UPDATE stego_directory_users SET person = NULL WHERE external_id = 'dans-company'")
+		d.exec("UPDATE stego.stego_directory_users SET person = NULL WHERE external_id = 'dans-company'")
 		d.must(t, http.StatusOK, "team", "cid", joinRoute, "", joinTeam)
 		for _, id := range []string{bob, cid, dan} {
 			d.scim(t, http.StatusNoContent, "", "DELETE /Users/"+id, "")
@@ -411,7 +411,7 @@ func TestDirectory(t *testing.T) {
 			d.must(t, http.StatusOK, choice, "ann", "POST /stego/directory/end", "e2", `{"members":"`+choice+`"}`)
 			d.wantMembers(t, want)
 			d.scim(t, http.StatusUnauthorized, "", "GET /Users", "")
-			if n := d.count("SELECT (SELECT count(*) FROM stego_directory_users) + (SELECT count(*) FROM stego_directory_secrets)"); n != 0 {
+			if n := d.count("SELECT (SELECT count(*) FROM stego.stego_directory_users) + (SELECT count(*) FROM stego.stego_directory_secrets)"); n != 0 {
 				t.Errorf("%d rows stay", n)
 			}
 		}
@@ -422,11 +422,11 @@ func TestDirectory(t *testing.T) {
 		d.scim(t, http.StatusOK, "", "PATCH /Users/"+id, patchOp+`{"op":"replace","path":"displayName","value":"Another name"}]}`)
 		d.off(t, id)
 		for _, text := range []string{"corp.com", "name of", "Another", DirectorySecretPrefix, "1mz050nq"} {
-			if n := d.count("SELECT count(*) FROM audit_event AS e WHERE row_to_json(e)::text LIKE '%" + text + "%'"); n != 0 {
+			if n := d.count("SELECT count(*) FROM stego.audit_event AS e WHERE row_to_json(e)::text LIKE '%" + text + "%'"); n != 0 {
 				t.Errorf("%d audit rows hold %q", n, text)
 			}
 		}
-		if n := d.count("SELECT count(*) FROM audit_event WHERE actor_id = 'directory:" + d.client + "'"); n != 4 {
+		if n := d.count("SELECT count(*) FROM stego.audit_event WHERE actor_id = 'directory:" + d.client + "'"); n != 4 {
 			t.Errorf("%d audit rows of the directory, want add, change, disable and the end of the member", n)
 		}
 	})
@@ -506,7 +506,7 @@ func TestSCIM(t *testing.T) {
 		}
 		d.scim(t, http.StatusOK, "", "GET /Users", "", "Authorization", "Bearer "+token.Token)
 		ask(http.StatusUnauthorized, "invalid_client", d.client, token.Token, "client_credentials")
-		d.exec("UPDATE stego_directory_secrets SET expires_at = now() - interval '1 second' WHERE of_secret IS NOT NULL")
+		d.exec("UPDATE stego.stego_directory_secrets SET expires_at = now() - interval '1 second' WHERE of_secret IS NOT NULL")
 		d.scim(t, http.StatusUnauthorized, "", "GET /Users", "", "Authorization", "Bearer "+token.Token)
 	})
 }
@@ -558,14 +558,14 @@ func TestForgetPerson(t *testing.T) {
 		d.joined(t, "bob")
 		d.add(t, "cat") // cat never comes in here, and has an account from elsewhere.
 		cat, bob, bobID := memberSubject("cat"), memberSubject("bob"), d.userID(t, "bob")
-		if _, err := d.admin.Exec("SELECT stego_ensure_account($1, 'cat')", memberIssuer); err != nil {
+		if _, err := d.admin.Exec("SELECT stego.stego_ensure_account($1, 'cat')", memberIssuer); err != nil {
 			t.Fatal(err)
 		}
-		d.rt.cfg.DirectorySchema = "public"
+		d.rt.cfg.DirectorySchema = "stego"
 		cmd := d.command("forget-person", nil, d.orders)
 		held := func() (n int) {
 			t.Helper()
-			if err := d.admin.QueryRow("SELECT count(*) FROM stego_directory_users").Scan(&n); err != nil {
+			if err := d.admin.QueryRow("SELECT count(*) FROM stego.stego_directory_users").Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			return n

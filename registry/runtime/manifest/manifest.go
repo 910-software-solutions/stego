@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 )
 
 // Manifest is what the code of a service needs in its database. A database may hold more: Check refuses what is
@@ -46,8 +48,8 @@ type Manifest struct {
 }
 
 // Schema is one schema that the runtime holds whole, and the roles that may use it. A Shared schema, such as
-// public, holds the objects of others too: it is not held whole, and only its CREATE is checked, which goes to no
-// role but the owner of the schema and the owner of the manifest, so no other role can make a function or a table
+// stego, holds the objects of more than one package: it is not held whole, and only its CREATE is checked, which goes
+// to no role but the owner of the schema and the owner of the manifest, so no other role can make a function or a table
 // in it.
 //
 // A Steps schema is the held schema of the sync functions of schema steps (ST-SUP-RP15-LC02): it may be missing
@@ -131,10 +133,12 @@ type TenantKey struct {
 	Name, Column string
 }
 
-// runtimeTable is the grammar of the names of the tables that the runtime library makes in the schema of the entities,
-// which are never the table of a declared entity (ST-SUP-RP15-LC02 rule 1). The runtime holds its other schemas, such as
-// stego_outbox, whole, and no entity has its table there.
-var runtimeTable = regexp.MustCompile(`^(?:idempotency_keys|idempotency_rows|attempt_counts|leases|audit_event(?:_p[0-9]{6})?|audit_chain_heads|audit_anchor_boundaries|audit_retention_checkpoints|authz_floor|authz_revocations|authz_revocation_tuples|stego_.*)$`)
+// entitySchema tells whether schema may hold the table of a declared entity: the schemas of the runtime, stego and each
+// stego_ schema, hold only tables of the runtime (ST-SUP-RP15-LC02 rule 1). A table of any name in another schema, such
+// as public.leases of an entity Lease, can be the table of an entity.
+func entitySchema(schema string) bool {
+	return schema != runtimeschema.Schema && !strings.HasPrefix(schema, runtimeschema.Prefix)
+}
 
 // Column is one column: its name, its type as format_type gives it, such as character varying(255), and whether
 // the code needs it NOT NULL. A column that the code takes as nullable may be NOT NULL in the database. A column of a
@@ -513,8 +517,8 @@ func (m Manifest) Validate() error {
 				return fmt.Errorf("manifest: table %s: the partition trigger %q is not complete", id, tr.Name)
 			}
 		}
-		if t.Entity && (t.Partitioned || strings.HasPrefix(t.Schema, "stego_") || runtimeTable.MatchString(t.Name)) {
-			return fmt.Errorf("manifest: table %s is partitioned or a runtime table, so it is not the table of a declared entity", id)
+		if t.Entity && (t.Partitioned || !entitySchema(t.Schema)) {
+			return fmt.Errorf("manifest: table %s is partitioned or in a schema of the runtime, so it is not the table of a declared entity", id)
 		}
 		if t.Partitioned && len(t.OptionalTriggers) > 0 {
 			return fmt.Errorf("manifest: table %s: a partitioned table has no optional trigger", id)

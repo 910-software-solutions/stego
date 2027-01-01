@@ -165,7 +165,7 @@ func TestFilesOfARow(t *testing.T) {
 			WHERE r.entity_id = 'Picture' AND r.row_id = 'p1' AND r.field_id = 'content' AND r.version = 1 AND r.state = 'ready' AND p.content->>'state' = 'ready'`); n != 1 {
 			t.Errorf("%d records name the row, want 1", n)
 		}
-		if n := f.count(`SELECT count(*) FROM audit_event WHERE resource_id = 'p1' AND action = 'edit-pictures'`); n != 1 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event WHERE resource_id = 'p1' AND action = 'edit-pictures'`); n != 1 {
 			t.Errorf("%d audit rows, want 1", n)
 		}
 		stop := errors.New("stop")
@@ -458,7 +458,7 @@ func TestFilesErased(t *testing.T) {
 		if n := f.entries("k1"); n != 1 {
 			t.Errorf("%d entries of the answer, want 1", n)
 		}
-		if n := f.count(`SELECT count(*) FROM audit_event WHERE action = 'read'`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'read'`); n != 0 {
 			t.Errorf("%d read audit rows of an entity whose only personal field is a file", n)
 		}
 		if err := f.edit("", func(ctx context.Context, _ *Handle[testProbe], r *Repository[picture], _ Loaded[order]) error {
@@ -517,7 +517,7 @@ func TestManyRows(t *testing.T) {
 		if got := f.stored(); got != [3]int{50, 50, 2500} {
 			t.Errorf("the store holds %v", got)
 		}
-		if a, r, c := f.count(`SELECT count(*) FROM audit_event WHERE action = 'add-pictures'`), len(f.tuples()), f.outboxRows("t1", ChangeEventDestination); a != 50 || r != 50 || c != 50 {
+		if a, r, c := f.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'add-pictures'`), len(f.tuples()), f.outboxRows("t1", ChangeEventDestination); a != 50 || r != 50 || c != 50 {
 			t.Errorf("%d audit rows, %d relations and %d change events, want 50 of each", a, r, c)
 		}
 		if !slices.Contains(f.tuples(), "touch picture:p01#order@order:o2") {
@@ -577,7 +577,7 @@ func TestManyRows(t *testing.T) {
 			f.add(fmt.Sprint("p", k))
 		}
 		f.exec(`INSERT INTO pictures (tenant_id, id, order_id) VALUES ('t1', 'other', 'o2'), ('t2', 'p0', 'o1')`)
-		before := f.count(`SELECT count(*) FROM audit_event`)
+		before := f.count(`SELECT count(*) FROM stego.audit_event`)
 		var deleted int
 		if err := f.edit("", func(ctx context.Context, _ *Handle[testProbe], r *Repository[picture], _ Loaded[order]) (err error) {
 			deleted, err = r.DeleteAll(ctx, f.ofOrder.With("o1"), nil)
@@ -588,7 +588,7 @@ func TestManyRows(t *testing.T) {
 		if n := f.count(`SELECT count(*) FROM pictures`); n != 2 || f.stored() != [3]int{0, 0, 0} {
 			t.Errorf("%d rows and %v in the store", n, f.stored())
 		}
-		if n := f.count(`SELECT count(*) FROM audit_event`) - before; n != 5 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event`) - before; n != 5 {
 			t.Errorf("%d audit rows, want one for each delete", n)
 		}
 		gone := 0

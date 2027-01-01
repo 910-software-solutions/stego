@@ -165,9 +165,9 @@ func start(t *testing.T) *service {
 	// The person u1 belongs to org-1 and org-2, and u2 to org-1, so the tenant check of the generated service lets their
 	// requests through (ST-SUP-RC27-OC11); this check proves the verifier, so the fixture writes the tenant list and the
 	// list of members as the administrator, not through Provision.
-	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('org-1'), ('org-2'), ('org-3') ON CONFLICT DO NOTHING`)
+	execAll(t, admin, `INSERT INTO stego.stego_tenants (tenant_id) VALUES ('org-1'), ('org-2'), ('org-3') ON CONFLICT DO NOTHING`)
 	for _, member := range [][2]string{{"u1", "org-1"}, {"u1", "org-2"}, {"u2", "org-1"}} {
-		_, err := admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)`, "user:"+s.subject(s.token("RS256", "r1", s.claims(member[0]), s.rsa)), member[1])
+		_, err := admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, $2)`, "user:"+s.subject(s.token("RS256", "r1", s.claims(member[0]), s.rsa)), member[1])
 		must(t, err)
 	}
 	cursor := make([]byte, 32)
@@ -376,7 +376,7 @@ func (s *service) subject(token string) string {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	return principal.Subject().ID

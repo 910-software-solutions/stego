@@ -134,7 +134,7 @@ func TestGuests(t *testing.T) {
 			t.Fatalf("the delete answered %d %s", a.status, a.text)
 		}
 		var left, secrets int
-		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM stego_shares WHERE row_id = $1) + (SELECT count(*) FROM stego_share_invitations WHERE row_id = $1 AND digest IS NOT NULL)", hidden).Scan(&left))
+		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM stego.stego_shares WHERE row_id = $1) + (SELECT count(*) FROM stego.stego_share_invitations WHERE row_id = $1 AND digest IS NOT NULL)", hidden).Scan(&left))
 		if a := accept(f.a, "dan", open); a.status != http.StatusNotFound || left != 0 {
 			t.Errorf("after the delete %d shares and invitations stay, and the open one answered %d %s", left, a.status, a.text)
 		}
@@ -147,7 +147,7 @@ func TestGuests(t *testing.T) {
 		if limited != 2 {
 			t.Errorf("%d of 12 guesses were limited, want 2", limited)
 		}
-		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgs%') + (SELECT count(*) FROM idempotency_keys WHERE idempotency_keys::text LIKE '%stgs%') + (SELECT count(*) FROM stego_share_invitations i WHERE i::text LIKE '%stgs%')").Scan(&secrets))
+		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM stego.audit_event WHERE audit_event::text LIKE '%stgs%') + (SELECT count(*) FROM stego.idempotency_keys WHERE idempotency_keys::text LIKE '%stgs%') + (SELECT count(*) FROM stego.stego_share_invitations i WHERE i::text LIKE '%stgs%')").Scan(&secrets))
 		if secrets != 0 {
 			t.Errorf("%d rows hold a secret", secrets)
 		}
@@ -243,7 +243,7 @@ func (f *fixture) related(resourceType string) (out []string) {
 
 // unrelated are the tables that change with no act of a guest, or that say that a guest was refused: the audit of each
 // refusal and its copies, the leases, the running releases and what the relay did.
-var unrelated = []string{"public.audit_", "stego_audit_sink.", "public.leases", "stego_outbox.destinations", "stego_schema."}
+var unrelated = []string{"stego.audit_", "stego_audit_sink.", "stego.leases", "stego_outbox.destinations", "stego_schema."}
 
 // state gives a digest of each other table, and each tuple, that an act of a guest could change: also the messages, the
 // stored answers, the files and who viewed a row.

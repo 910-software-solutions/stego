@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -32,7 +33,7 @@ const (
 	// RecordSchema is the schema of the audit record that the writer, the chain check and the anchorer name each
 	// table with, so no relation of the same name earlier on the search path stands in for it (ST-STD-TXN-R19). The
 	// migration job makes the record there, as Config.Schema does when it is empty.
-	RecordSchema = "public"
+	RecordSchema = runtimeschema.Schema
 	// MaintainFunction is the owner function that maintains the partitions (ST-SUP-RP05-LC10).
 	MaintainFunction = "audit_maintain"
 	partitionPrefix  = EventsTable + "_p"
@@ -43,7 +44,7 @@ var plainName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 // Config is what the DDL text needs. The table owner runs the text in the migration job, as OwnerRole, so the
 // tables and the functions belong to that role (ST-SUP-RP04-LC06).
 type Config struct {
-	// Schema holds the audit tables; the empty schema is public.
+	// Schema holds the audit tables; the empty schema is RecordSchema.
 	Schema string
 	// RuntimeRole is the role of the running service.
 	RuntimeRole string
@@ -75,7 +76,7 @@ type Config struct {
 // transaction.
 func DDL(c Config) (string, error) {
 	if c.Schema == "" {
-		c.Schema = "public"
+		c.Schema = RecordSchema
 	}
 	if !plainName.MatchString(c.Schema) || !plainName.MatchString(c.RuntimeRole) {
 		return "", errors.New("audit: the schema and the runtime role must be plain lower-case names")
@@ -135,7 +136,7 @@ func walled(table string) string {
 func Manifest(c Config) (manifest.Manifest, error) {
 	s := c.Schema
 	if s == "" {
-		s = "public"
+		s = RecordSchema
 	}
 	if !plainName.MatchString(s) {
 		return manifest.Manifest{}, errors.New("audit: the schema must be a plain lower-case name")
@@ -636,7 +637,7 @@ type MaintainConfig struct {
 	Outbox Enqueuer
 	// Now is the controller's clock; nil is time.Now.
 	Now func() time.Time
-	// Schema is the schema of the audit record, as Config.Schema; empty is public.
+	// Schema is the schema of the audit record, as Config.Schema; empty is RecordSchema.
 	Schema string
 }
 
@@ -662,7 +663,7 @@ func NewMaintainer(cfg MaintainConfig) (*Maintainer, error) {
 		cfg.Now = time.Now
 	}
 	if cfg.Schema == "" {
-		cfg.Schema = "public"
+		cfg.Schema = RecordSchema
 	}
 	if !plainName.MatchString(cfg.Schema) {
 		return nil, errors.New("audit: the schema must be a plain lower-case name")

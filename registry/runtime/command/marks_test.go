@@ -53,8 +53,8 @@ CREATE TABLE mark_projects (tenant_id text NOT NULL, id text NOT NULL, name text
 CREATE UNIQUE INDEX mark_projects_name_key ON mark_projects (tenant_id, name) WHERE trashed_at IS NULL;
 CREATE TABLE mark_tasks (tenant_id text NOT NULL, id text NOT NULL, project_id text NOT NULL, PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, project_id) REFERENCES mark_projects (tenant_id, id));
-CREATE TABLE stego_tenants (tenant_id text PRIMARY KEY, retired_at timestamptz);
-INSERT INTO stego_tenants (tenant_id) VALUES ('t1'), ('t2');
+CREATE TABLE stego.stego_tenants (tenant_id text PRIMARY KEY, retired_at timestamptz);
+INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'), ('t2');
 `
 
 var markTables = []string{"mark_nodes", "mark_notes", "mark_links", "mark_projects", "mark_tasks"}
@@ -196,7 +196,7 @@ func newMarkEnv(t *testing.T, change func(*EntitySpec[markNode])) *markEnv {
 			"CREATE POLICY "+table+"_tenant ON "+table+" USING (tenant_id = current_setting('app.tenant', true)) WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON "+table+" TO "+e.roles[0])
 	}
-	e.exec("GRANT SELECT ON stego_tenants TO " + e.roles[0])
+	e.exec("GRANT SELECT ON stego.stego_tenants TO " + e.roles[0])
 	must := func(err error) {
 		if err != nil {
 			t.Fatal(err)
@@ -528,7 +528,7 @@ func TestMarks(t *testing.T) {
 		}
 		// The audit rows name the caller and, in the state, the mark and who set it.
 		audited := e.text(`SELECT string_agg(concat_ws(' ', actor_id, before ? 'trashed_at', before ? 'archived_at', '>', after ->> 'trashed_by', after ->> 'archived_by', after ? 'trashed_at', after ? 'archived_at'), ', ' ORDER BY recorded_at)
- FROM audit_event WHERE action = 'change-marks' AND resource_id = 'n1' AND before IS NOT NULL`)
+ FROM stego.audit_event WHERE action = 'change-marks' AND resource_id = 'n1' AND before IS NOT NULL`)
 		if audited != "user:u-7 f f > u-7 f t, user:u-7 f t > u-7 t t, user:u-7 t t > f t, user:u-7 f t > f f" {
 			t.Errorf("the audit rows of the marks are %q", audited)
 		}

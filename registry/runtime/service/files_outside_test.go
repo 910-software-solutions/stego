@@ -177,7 +177,7 @@ func TestFilesOutside(t *testing.T) {
 			"ALTER ROLE " + f.relay + " LOGIN PASSWORD '" + rolePassword + "'",
 			"GRANT SELECT, UPDATE (authz_token) ON public.orders TO " + f.worker,
 			"ALTER TABLE public.orders ADD COLUMN photo jsonb",
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')",
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')",
 		} {
 			if _, err := f.admin.ExecContext(ctx, statement); err != nil {
 				t.Fatalf("%.60s: %v", statement, err)

@@ -20,10 +20,10 @@ func TestGuard(t *testing.T) {
 		transfer := f.row("transfers", "id = $1", tr.ID)
 		entries := f.row("entries", "transfer_id = $1", tr.ID)
 		for _, statement := range []string{
-			"UPDATE transfers SET amount = 1 WHERE id = $1",
-			"DELETE FROM transfers WHERE id = $1",
-			"UPDATE entries SET amount = 1 WHERE transfer_id = $1",
-			"DELETE FROM entries WHERE transfer_id = $1",
+			"UPDATE stego.transfers SET amount = 1 WHERE id = $1",
+			"DELETE FROM stego.transfers WHERE id = $1",
+			"UPDATE stego.entries SET amount = 1 WHERE transfer_id = $1",
+			"DELETE FROM stego.entries WHERE transfer_id = $1",
 		} {
 			err := f.try(f.owner, acme, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(f.ctx, statement, tr.ID)
@@ -37,9 +37,9 @@ func TestGuard(t *testing.T) {
 			t.Fatal("the rows changed")
 		}
 		// TRUNCATE is refused too, by the statement trigger.
-		err := f.try(f.owner, acme, func(tx *sql.Tx) error { _, err := tx.ExecContext(f.ctx, "TRUNCATE entries"); return err })
+		err := f.try(f.owner, acme, func(tx *sql.Tx) error { _, err := tx.ExecContext(f.ctx, "TRUNCATE stego.entries"); return err })
 		if !strings.Contains(err.Error(), guardMessage) {
-			t.Fatalf("TRUNCATE entries as the owner: %v; want the trigger's error", err)
+			t.Fatalf("TRUNCATE stego.entries as the owner: %v; want the trigger's error", err)
 		}
 	})
 
@@ -48,7 +48,7 @@ func TestGuard(t *testing.T) {
 		f.post(f.runtime, "fund", dr("hot", 1000), cr("limited", 1000))
 		p := f.pend("hold", dr("limited", 100), cr("plain", 100))
 		err := f.try(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "UPDATE transfers SET status = 'posted' WHERE id = $1", p.ID)
+			_, err := tx.ExecContext(f.ctx, "UPDATE stego.transfers SET status = 'posted' WHERE id = $1", p.ID)
 			return err
 		})
 		if sqlState(err) != "42501" {
@@ -59,7 +59,7 @@ func TestGuard(t *testing.T) {
 			if _, err := tx.ExecContext(f.ctx, "SELECT set_config($1, 'settle:' || $2, true)", GuardSetting, p.ID); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(f.ctx, "UPDATE transfers SET status = 'posted' WHERE id = $1", p.ID)
+			_, err := tx.ExecContext(f.ctx, "UPDATE stego.transfers SET status = 'posted' WHERE id = $1", p.ID)
 			return err
 		})
 		if sqlState(err) != "23514" || !strings.Contains(err.Error(), "no new row") {
@@ -68,7 +68,7 @@ func TestGuard(t *testing.T) {
 		// The post function from pending, as the owner.
 		post := func(key string) error {
 			return f.try(f.owner, acme, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(f.ctx, `SELECT ledger_post_pending('acme', 'usd', $1, $2::uuid,
+				_, err := tx.ExecContext(f.ctx, `SELECT stego.ledger_post_pending('acme', 'usd', $1, $2::uuid,
  '[{"account": "limited", "side": "debit", "amount": 100}, {"account": "plain", "side": "credit", "amount": 100}]')`, key, p.ID)
 				return err
 			})
@@ -82,7 +82,7 @@ func TestGuard(t *testing.T) {
 		if err := post("owner-post-2"); sqlState(err) != codeAlreadyPosted {
 			t.Fatalf("the post function on the posted transfer: %v; want %s", err, codeAlreadyPosted)
 		}
-		if err := f.raw("SELECT ledger_void('acme', 'usd', 'void', $1::uuid)", p.ID); sqlState(err) != codeAlreadyPosted {
+		if err := f.raw("SELECT stego.ledger_void('acme', 'usd', 'void', $1::uuid)", p.ID); sqlState(err) != codeAlreadyPosted {
 			t.Fatalf("the void function on the posted transfer: %v; want %s", err, codeAlreadyPosted)
 		}
 		// The function restores the guard setting.
@@ -110,7 +110,7 @@ func TestGuard(t *testing.T) {
 		for _, table := range []string{"transfers", "entries", "accounts", "balance_snapshots"} {
 			for privilege, want := range map[string]bool{"SELECT": true, "INSERT": false, "UPDATE": false, "DELETE": false, "TRUNCATE": false} {
 				var has bool
-				if err := f.owner.QueryRowContext(f.ctx, "SELECT has_table_privilege($1, $2, $3)", runtimeRole, table, privilege).Scan(&has); err != nil {
+				if err := f.owner.QueryRowContext(f.ctx, "SELECT has_table_privilege($1, $2, $3)", runtimeRole, "stego."+table, privilege).Scan(&has); err != nil {
 					t.Fatal(err)
 				}
 				if has != want {
@@ -118,7 +118,7 @@ func TestGuard(t *testing.T) {
 				}
 			}
 			var owner string
-			if err := f.owner.QueryRowContext(f.ctx, "SELECT tableowner FROM pg_tables WHERE tablename = $1", table).Scan(&owner); err != nil {
+			if err := f.owner.QueryRowContext(f.ctx, "SELECT tableowner FROM pg_tables WHERE schemaname = 'stego' AND tablename = $1", table).Scan(&owner); err != nil {
 				t.Fatal(err)
 			}
 			if owner != ownerRole {
@@ -126,8 +126,8 @@ func TestGuard(t *testing.T) {
 			}
 		}
 		// The runtime role runs the owner functions and ledger_balance, and no other ledger function; PUBLIC none.
-		rows, err := f.owner.QueryContext(f.ctx, `SELECT p.oid::regprocedure::text, has_function_privilege($1, p.oid, 'EXECUTE'),
- has_function_privilege('public', p.oid, 'EXECUTE'), p.prosecdef FROM pg_proc p WHERE p.proname LIKE 'ledger%' ORDER BY 1`, runtimeRole)
+		rows, err := f.owner.QueryContext(f.ctx, `SELECT pg_catalog.replace(p.oid::regprocedure::text, 'stego.', ''), has_function_privilege($1, p.oid, 'EXECUTE'),
+ has_function_privilege('public', p.oid, 'EXECUTE'), p.prosecdef FROM pg_proc p WHERE p.pronamespace = 'stego'::regnamespace AND p.proname LIKE 'ledger%' ORDER BY 1`, runtimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,11 +173,11 @@ func TestGuard(t *testing.T) {
 		f := newFixture(t)
 		account := f.row("accounts", "id = 'limited'")
 		for _, statement := range []string{
-			"UPDATE accounts SET normal = 'debit' WHERE id = 'limited'",
-			"UPDATE accounts SET currency = 'EUR' WHERE id = 'limited'",
-			"UPDATE accounts SET min_balance = NULL WHERE id = 'limited'",
-			"DELETE FROM accounts WHERE id = 'limited'",
-			"TRUNCATE accounts",
+			"UPDATE stego.accounts SET normal = 'debit' WHERE id = 'limited'",
+			"UPDATE stego.accounts SET currency = 'EUR' WHERE id = 'limited'",
+			"UPDATE stego.accounts SET min_balance = NULL WHERE id = 'limited'",
+			"DELETE FROM stego.accounts WHERE id = 'limited'",
+			"TRUNCATE stego.accounts",
 		} {
 			err := f.try(f.owner, acme, func(tx *sql.Tx) error { _, err := tx.ExecContext(f.ctx, statement); return err })
 			if sqlState(err) != "42501" || !strings.Contains(err.Error(), guardMessage) {
@@ -198,33 +198,33 @@ func TestGuard(t *testing.T) {
 		negative := `[{"account": "hot", "side": "debit", "amount": -5}, {"account": "plain", "side": "credit", "amount": -5}]`
 		before := fmt.Sprint(f.count("transfers", "true"), f.count("entries", "true"), f.count("accounts", "true"), f.count("balance_snapshots", "true"))
 		calls := map[string][]any{
-			"post for another tenant":         {"SELECT ledger_post('other', 'usd', 'k', 'topup', $1::jsonb, NULL)", pair},
-			"pend for another tenant":         {"SELECT ledger_pend('other', 'usd', 'k', 'purchase', $1::jsonb, NULL)", pair},
-			"post pending for another tenant": {"SELECT ledger_post_pending('other', 'usd', 'k', $1::uuid, '[]')", p.ID},
-			"void for another tenant":         {"SELECT ledger_void('other', 'usd', 'k', $1::uuid)", p.ID},
-			"reverse for another tenant":      {"SELECT ledger_reverse('other', 'usd', 'k', $1::uuid, '[]')", o.ID},
-			"snapshot for another tenant":     {"SELECT ledger_snapshot('other', 'usd', 1)"},
-			"open for another tenant":         {"SELECT ledger_open('other', 'usd', 'x', 'fees')"},
-			"post a negative amount":          {"SELECT ledger_post('acme', 'usd', 'k', 'topup', $1::jsonb, NULL)", negative},
-			"pend a negative amount":          {"SELECT ledger_pend('acme', 'usd', 'k', 'purchase', $1::jsonb, NULL)", negative},
-			"post pending a negative amount":  {"SELECT ledger_post_pending('acme', 'usd', 'k', $1::uuid, $2::jsonb)", p.ID, negative},
-			"post an empty entry list":        {"SELECT ledger_post('acme', 'usd', 'k', 'topup', '[]', NULL)"},
-			"pend an empty entry list":        {"SELECT ledger_pend('acme', 'usd', 'k', 'purchase', '[]', NULL)"},
-			"post pending no entries":         {"SELECT ledger_post_pending('acme', 'usd', 'k', $1::uuid, '[]')", p.ID},
-			"reverse no entries":              {"SELECT ledger_reverse('acme', 'usd', 'k', $1::uuid, '[]')", o.ID},
-			"post pending a null ID":          {"SELECT ledger_post_pending('acme', 'usd', 'k', NULL, $1::jsonb)", pair},
-			"void a null ID":                  {"SELECT ledger_void('acme', 'usd', 'k', NULL)"},
-			"reverse a null ID":               {"SELECT ledger_reverse('acme', 'usd', 'k', NULL, $1::jsonb)", pair},
-			"open a null ID":                  {"SELECT ledger_open('acme', 'usd', NULL, 'fees')"},
-			"snapshot a null token":           {"SELECT ledger_snapshot('acme', 'usd', NULL)"},
-			"post a code not declared":        {"SELECT ledger_post('acme', 'usd', 'k', 'refund', $1::jsonb, NULL)", pair},
-			"post a null key":                 {"SELECT ledger_post('acme', 'usd', NULL, 'topup', $1::jsonb, NULL)", pair},
-			"post a ledger not declared":      {"SELECT ledger_post('acme', 'eur', 'k', 'topup', $1::jsonb, NULL)", pair},
-			"post a fraction":                 {`SELECT ledger_post('acme', 'usd', 'k', 'topup', '[{"account": "hot", "side": "debit", "amount": 1.5}, {"account": "plain", "side": "credit", "amount": 1.5}]', NULL)`},
-			"post beyond int64":               {`SELECT ledger_post('acme', 'usd', 'k', 'topup', '[{"account": "hot", "side": "debit", "amount": 9223372036854775808}, {"account": "plain", "side": "credit", "amount": 9223372036854775808}]', NULL)`},
-			"open a code not declared":        {"SELECT ledger_open('acme', 'usd', 'x', 'refunds')"},
-			"open a duplicate ID":             {"SELECT ledger_open('acme', 'usd', 'limited', 'fees')"},
-			"reverse with an extra key":       {`SELECT ledger_reverse('acme', 'usd', 'k', $1::uuid, '[{"account": "hot", "side": "credit", "amount": 50, "note": "x"}, {"account": "plain", "side": "debit", "amount": 50}]')`, o.ID},
+			"post for another tenant":         {"SELECT stego.ledger_post('other', 'usd', 'k', 'topup', $1::jsonb, NULL)", pair},
+			"pend for another tenant":         {"SELECT stego.ledger_pend('other', 'usd', 'k', 'purchase', $1::jsonb, NULL)", pair},
+			"post pending for another tenant": {"SELECT stego.ledger_post_pending('other', 'usd', 'k', $1::uuid, '[]')", p.ID},
+			"void for another tenant":         {"SELECT stego.ledger_void('other', 'usd', 'k', $1::uuid)", p.ID},
+			"reverse for another tenant":      {"SELECT stego.ledger_reverse('other', 'usd', 'k', $1::uuid, '[]')", o.ID},
+			"snapshot for another tenant":     {"SELECT stego.ledger_snapshot('other', 'usd', 1)"},
+			"open for another tenant":         {"SELECT stego.ledger_open('other', 'usd', 'x', 'fees')"},
+			"post a negative amount":          {"SELECT stego.ledger_post('acme', 'usd', 'k', 'topup', $1::jsonb, NULL)", negative},
+			"pend a negative amount":          {"SELECT stego.ledger_pend('acme', 'usd', 'k', 'purchase', $1::jsonb, NULL)", negative},
+			"post pending a negative amount":  {"SELECT stego.ledger_post_pending('acme', 'usd', 'k', $1::uuid, $2::jsonb)", p.ID, negative},
+			"post an empty entry list":        {"SELECT stego.ledger_post('acme', 'usd', 'k', 'topup', '[]', NULL)"},
+			"pend an empty entry list":        {"SELECT stego.ledger_pend('acme', 'usd', 'k', 'purchase', '[]', NULL)"},
+			"post pending no entries":         {"SELECT stego.ledger_post_pending('acme', 'usd', 'k', $1::uuid, '[]')", p.ID},
+			"reverse no entries":              {"SELECT stego.ledger_reverse('acme', 'usd', 'k', $1::uuid, '[]')", o.ID},
+			"post pending a null ID":          {"SELECT stego.ledger_post_pending('acme', 'usd', 'k', NULL, $1::jsonb)", pair},
+			"void a null ID":                  {"SELECT stego.ledger_void('acme', 'usd', 'k', NULL)"},
+			"reverse a null ID":               {"SELECT stego.ledger_reverse('acme', 'usd', 'k', NULL, $1::jsonb)", pair},
+			"open a null ID":                  {"SELECT stego.ledger_open('acme', 'usd', NULL, 'fees')"},
+			"snapshot a null token":           {"SELECT stego.ledger_snapshot('acme', 'usd', NULL)"},
+			"post a code not declared":        {"SELECT stego.ledger_post('acme', 'usd', 'k', 'refund', $1::jsonb, NULL)", pair},
+			"post a null key":                 {"SELECT stego.ledger_post('acme', 'usd', NULL, 'topup', $1::jsonb, NULL)", pair},
+			"post a ledger not declared":      {"SELECT stego.ledger_post('acme', 'eur', 'k', 'topup', $1::jsonb, NULL)", pair},
+			"post a fraction":                 {`SELECT stego.ledger_post('acme', 'usd', 'k', 'topup', '[{"account": "hot", "side": "debit", "amount": 1.5}, {"account": "plain", "side": "credit", "amount": 1.5}]', NULL)`},
+			"post beyond int64":               {`SELECT stego.ledger_post('acme', 'usd', 'k', 'topup', '[{"account": "hot", "side": "debit", "amount": 9223372036854775808}, {"account": "plain", "side": "credit", "amount": 9223372036854775808}]', NULL)`},
+			"open a code not declared":        {"SELECT stego.ledger_open('acme', 'usd', 'x', 'refunds')"},
+			"open a duplicate ID":             {"SELECT stego.ledger_open('acme', 'usd', 'limited', 'fees')"},
+			"reverse with an extra key":       {`SELECT stego.ledger_reverse('acme', 'usd', 'k', $1::uuid, '[{"account": "hot", "side": "credit", "amount": 50, "note": "x"}, {"account": "plain", "side": "debit", "amount": 50}]')`, o.ID},
 		}
 		for name, c := range calls {
 			if err := f.raw(c[0].(string), c[1:]...); err == nil {
@@ -251,7 +251,7 @@ func TestGuard(t *testing.T) {
 			if err := f.usd.Open(f.ctx, tx, f.tn(acme), "wallet-2", "customer_wallet"); err != nil {
 				return err
 			}
-			return tx.QueryRowContext(f.ctx, "SELECT normal, currency, min_balance, hot FROM accounts WHERE id = 'wallet-2'").Scan(&normal, &currency, &limit, &hot)
+			return tx.QueryRowContext(f.ctx, "SELECT normal, currency, min_balance, hot FROM stego.accounts WHERE id = 'wallet-2'").Scan(&normal, &currency, &limit, &hot)
 		})
 		if normal != "credit" || currency != "USD" || !limit.Valid || limit.Int64 != 0 || hot {
 			t.Fatalf("the opened account is %s %s %v %v; want the declared credit USD with the limit 0", normal, currency, limit, hot)
@@ -278,20 +278,20 @@ func TestGuard(t *testing.T) {
 		o := f.post(f.runtime, "orig", dr("hot", 50), cr("plain", 50))
 		before := fmt.Sprint(f.count("transfers", "true"), f.count("entries", "true"))
 		for _, statement := range []string{
-			`INSERT INTO transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
+			`INSERT INTO stego.transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
  VALUES ('acme', 'usd', 'raw', 'fp', 'transfer', 'topup', 5, 'USD', 'posted', now())`,
-			`INSERT INTO entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
+			`INSERT INTO stego.entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
  VALUES ('acme', 'usd', '` + o.ID + `', 9, 'hot', 'debit', 5, 'USD', false, now(), now()), ('acme', 'usd', '` + o.ID + `', 10, 'plain', 'credit', 5, 'USD', false, now(), now())`,
-			`INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
+			`INSERT INTO stego.balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
  VALUES ('acme', 'usd', 'hot', '1', 1000000, 1, 1)`,
-			`INSERT INTO accounts (tenant_id, ledger_id, id, code, normal, currency) VALUES ('acme', 'usd', 'x', 'fees', 'credit', 'USD')`,
+			`INSERT INTO stego.accounts (tenant_id, ledger_id, id, code, normal, currency) VALUES ('acme', 'usd', 'x', 'fees', 'credit', 'USD')`,
 		} {
 			if err := f.raw(statement); sqlState(err) != "42501" {
 				t.Fatalf("%s as the runtime role: %v; want a permission error", statement, err)
 			}
 		}
 		for _, table := range []string{"transfers", "entries"} {
-			if err := f.copyAsRuntime(table); sqlState(err) != "42501" {
+			if err := f.copyAsRuntime("stego." + table); sqlState(err) != "42501" {
 				t.Fatalf("COPY %s as the runtime role: %v; want a permission error", table, err)
 			}
 		}
@@ -310,7 +310,7 @@ func TestGuard(t *testing.T) {
 			"another amount":       `[{"account": "hot", "side": "credit", "amount": 40}, {"account": "plain", "side": "debit", "amount": 40}]`,
 			"another order":        `[{"account": "plain", "side": "debit", "amount": 50}, {"account": "hot", "side": "credit", "amount": 50}]`,
 		} {
-			err := f.raw("SELECT ledger_reverse('acme', 'usd', $1, $2::uuid, $3::jsonb)", "crafted-"+name, o.ID, entries)
+			err := f.raw("SELECT stego.ledger_reverse('acme', 'usd', $1, $2::uuid, $3::jsonb)", "crafted-"+name, o.ID, entries)
 			if sqlState(err) != codeNotMirror {
 				t.Fatalf("ledger_reverse with %s: %v; want %s", name, err, codeNotMirror)
 			}

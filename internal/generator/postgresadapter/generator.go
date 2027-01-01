@@ -507,10 +507,10 @@ func RegisterSealStep(name, body, change string) {
 			return err
 		}
 		var leases bool
-		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('public.leases') IS NOT NULL").Scan(&leases); err != nil || !leases {
+		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('stego.leases') IS NOT NULL").Scan(&leases); err != nil || !leases {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO public.leases (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", "stego.backfill."+change)
+		_, err := tx.ExecContext(ctx, "INSERT INTO stego.leases (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", "stego.backfill."+change)
 		return err
 	}})
 }
@@ -552,7 +552,8 @@ func applySealCheckpoints(ctx context.Context, tx *sql.Tx) error {
 // RegisterEarlierDigests adds digests to the earlier digests of the registered
 // migration name, which the ledger accepts as well as the digest of its body:
 // the digests of the bodies that earlier versions of the adapter wrote for it,
-// with the text of the seal checkpoints in them (ST-SUP-RC01-OC51).
+// with the text of the seal checkpoints in them (ST-SUP-RC01-OC51), or with a
+// shared table of the runtime in the schema public.
 func RegisterEarlierDigests(name string, digests ...string) {
 	for i := range migrations {
 		if migrations[i].Name == name {
@@ -2464,7 +2465,7 @@ func dropInvalid(ctx context.Context, conn *sql.Conn, index string) error {
 // digest (ST-SUP-RC01-OC11).
 //
 // initial is the body of 001_initial, and collation the indexes that the job holds in the C collation: a body with
-// such an index has the digest of its body with the default collation as an earlier digest (earlierCollation), and
+// such an index has the digest of its body with the default collation as an earlier digest (earlierBodies), and
 // each index is registered for the rebuild of the job (RegisterCollationIndex). marked tells that a table has the trash
 // or the archive (ST-SUP-RC01-OC60).
 func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoints, initial string, collation []collationIndex, marked bool) (gen.File, error) {
@@ -2524,7 +2525,7 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 	// the default collation: its ledger row keeps that digest, and the job rebuilds the indexes.
 	// A database of release 3.353.0 holds it with the search indexes in the C collation and the unique indexes in the
 	// default collation (SearchCollationBody), which is another digest of its own.
-	if earlier := earlierCollation(initial); len(earlier) > 0 {
+	if earlier := earlierBodies(initial); len(earlier) > 0 {
 		quoted := make([]string, len(earlier))
 		for i, d := range earlier {
 			quoted[i] = strconv.Quote(d)
@@ -2605,7 +2606,7 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 		default:
 			fmt.Fprintf(&buf, "\tRegisterStep(%q, %q)\n", step.Name, step.Body)
 		}
-		earlier := append(append([]string{}, step.Earlier...), earlierCollation(step.Body)...)
+		earlier := append(append([]string{}, step.Earlier...), earlierBodies(step.Body)...)
 		if len(earlier) > 0 {
 			quoted := make([]string, len(earlier))
 			for i, d := range earlier {

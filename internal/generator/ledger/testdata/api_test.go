@@ -91,8 +91,8 @@ func (f *fixture) created(mux *http.ServeMux, body string) TransferBody {
 // ledgerRows is the text of every transfer and entry of the ledger, read by the superuser.
 func (f *fixture) ledgerRows() string {
 	f.t.Helper()
-	return strings.Join(f.rows(`SELECT id::text, kind, status, amount FROM transfers ORDER BY id`), "; ") + " | " +
-		strings.Join(f.rows(`SELECT transfer_id::text, seq, account_id, side, amount FROM entries ORDER BY transfer_id, seq`), "; ")
+	return strings.Join(f.rows(`SELECT id::text, kind, status, amount FROM stego.transfers ORDER BY id`), "; ") + " | " +
+		strings.Join(f.rows(`SELECT transfer_id::text, seq, account_id, side, amount FROM stego.entries ORDER BY transfer_id, seq`), "; ")
 }
 
 // notFound fails unless the answer is 404 with the text of a transfer or an account that is not in the ledger.

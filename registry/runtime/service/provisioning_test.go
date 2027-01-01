@@ -53,7 +53,7 @@ func gateFixture(t *testing.T) *tenantProvisioning {
 		t.Fatal(err)
 	}
 	db, _ := closedList(t)
-	members, err := tenant.NewMembers(db, "public", time.Second)
+	members, err := tenant.NewMembers(db, "stego", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestTenantGate(t *testing.T) {
 func TestTenantGateUnavailable(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC43-T03 A tenant list that the database cannot serve now is 503 with Retry-After over HTTP and Unavailable over gRPC", func(t *testing.T) {
 		db, closed := closedList(t)
-		members, err := tenant.NewMembers(db, "public", time.Second)
+		members, err := tenant.NewMembers(db, "stego", time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}

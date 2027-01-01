@@ -47,7 +47,7 @@ func markedRows(ctx context.Context, db Database, err error) error {
 		// A table that a later step makes, or whose marks it adds, has none.
 		if counted := inTransaction(ctx, db, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
 			var count error
-			rows, count = tenantCount(ctx, tx, ContractStep{TenantColumn: {{printf "%q" .Tenant}}, TenantSchema: "public"}, "SELECT pg_catalog.count(*) FROM "+table+" WHERE "+quoteIdentifier(m.column)+" IS NOT NULL")
+			rows, count = tenantCount(ctx, tx, ContractStep{TenantColumn: {{printf "%q" .Tenant}}, TenantSchema: "stego"}, "SELECT pg_catalog.count(*) FROM "+table+" WHERE "+quoteIdentifier(m.column)+" IS NOT NULL")
 			return count
 		}); counted == nil && rows > 0 {
 			places = append(places, fmt.Sprintf("%d rows of public.%s are in %s", rows, m.table, m.place))

@@ -345,7 +345,7 @@ func (s *service) as(subject, tenantID string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	c := caller{token: token}
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
@@ -362,7 +362,7 @@ func (s *service) join(c *caller) {
 	if c == nil || c.subject == "" {
 		return
 	}
-	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego.stego_tenants
  WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
 		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
 	}
@@ -376,13 +376,13 @@ func (s *service) writeRelation(update *v1.RelationshipUpdate) {
 	tx, err := s.admin.Begin()
 	must(s.t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(s.t, err)
 	written, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
 	must(s.t, err)
 	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
 	must(s.t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(s.t, err)
 	must(s.t, tx.Commit())
 }
@@ -472,7 +472,7 @@ func count(t *testing.T, db *sql.DB, query string, args ...any) int {
 func (s *service) auditRows(column, value string) []string {
 	t := s.t
 	t.Helper()
-	rows, err := s.admin.Query(`SELECT action, operation, resource_type, outcome, error_code, after IS NOT NULL FROM audit_event WHERE `+column+` = $1`, value)
+	rows, err := s.admin.Query(`SELECT action, operation, resource_type, outcome, error_code, after IS NOT NULL FROM stego.audit_event WHERE `+column+` = $1`, value)
 	must(t, err)
 	defer rows.Close()
 	var out []string
@@ -493,7 +493,7 @@ func (s *service) auditRows(column, value string) []string {
 func (s *service) readMark() map[string]bool {
 	t := s.t
 	t.Helper()
-	rows, err := s.admin.Query(`SELECT id::text FROM audit_event WHERE action = 'read'`)
+	rows, err := s.admin.Query(`SELECT id::text FROM stego.audit_event WHERE action = 'read'`)
 	must(t, err)
 	defer rows.Close()
 	seen := map[string]bool{}
@@ -511,7 +511,7 @@ func (s *service) readMark() map[string]bool {
 func (s *service) newReads(mark map[string]bool, clientIDs ...string) []string {
 	t := s.t
 	t.Helper()
-	rows, err := s.admin.Query(`SELECT id::text, request_id, action, operation, resource_type, outcome, error_code, after IS NOT NULL FROM audit_event WHERE action = 'read'`)
+	rows, err := s.admin.Query(`SELECT id::text, request_id, action, operation, resource_type, outcome, error_code, after IS NOT NULL FROM stego.audit_event WHERE action = 'read'`)
 	must(t, err)
 	defer rows.Close()
 	var out []string
@@ -620,7 +620,7 @@ func TestGRPC(t *testing.T) {
 		if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "tenant.not_provisioned" {
 			t.Errorf("the call of a tenant that is not provisioned gave %v, want PERMISSION_DENIED with the code tenant.not_provisioned", err)
 		}
-		if n := count(t, s.admin, `SELECT (SELECT count(*) FROM notes WHERE tenant_id = $1) + (SELECT count(*) FROM audit_event WHERE tenant_id = $1)`, unknown.tenant.ID()); n != 0 {
+		if n := count(t, s.admin, `SELECT (SELECT count(*) FROM notes WHERE tenant_id = $1) + (SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1)`, unknown.tenant.ID()); n != 0 {
 			t.Errorf("the refused call left %d notes and audit rows", n)
 		}
 	})

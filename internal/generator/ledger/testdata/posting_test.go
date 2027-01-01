@@ -89,7 +89,7 @@ func TestPosting(t *testing.T) {
 		}
 		// Rows of one statement have one xmin and one cmin.
 		got := f.rows(`SELECT DISTINCT xmin::text || '/' || cmin::text FROM (
- SELECT xmin, cmin FROM transfers WHERE id = $1::uuid UNION ALL SELECT xmin, cmin FROM entries WHERE transfer_id = $1::uuid) r`, tr.ID)
+ SELECT xmin, cmin FROM stego.transfers WHERE id = $1::uuid UNION ALL SELECT xmin, cmin FROM stego.entries WHERE transfer_id = $1::uuid) r`, tr.ID)
 		if len(got) != 1 {
 			t.Fatalf("the transfer and its entries have the xmin/cmin %v, want one: they are not written by one statement", got)
 		}
@@ -179,7 +179,7 @@ func TestPosting(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("the entries of the reversal are %v, want the opposite entries %v", got, want)
 		}
-		if by := f.rows(`SELECT reversed_by::text FROM transfers WHERE id = $1::uuid`, original.ID); !slices.Equal(by, []string{reversal.ID}) {
+		if by := f.rows(`SELECT reversed_by::text FROM stego.transfers WHERE id = $1::uuid`, original.ID); !slices.Equal(by, []string{reversal.ID}) {
 			t.Fatalf("the original has reversed_by %v, want %s", by, reversal.ID)
 		}
 	})
@@ -355,7 +355,7 @@ func (f *fixture) lock(ids ...string) func() {
 		f.t.Fatal(err)
 	}
 	var n int
-	if err := tx.QueryRowContext(f.ctx, `SELECT count(*) FROM (SELECT id FROM accounts WHERE id = ANY($1) FOR UPDATE) l`, ids).Scan(&n); err != nil || n != len(ids) {
+	if err := tx.QueryRowContext(f.ctx, `SELECT count(*) FROM (SELECT id FROM stego.accounts WHERE id = ANY($1) FOR UPDATE) l`, ids).Scan(&n); err != nil || n != len(ids) {
 		f.t.Fatalf("lock the accounts %v: %d rows, %v", ids, n, err)
 	}
 	var once bool
@@ -422,7 +422,7 @@ func (f *fixture) awaitOthers() {
 func TestAppendOnlyLedger(t *testing.T) {
 	t.Run("ST-STD-TXN-R13-T01 A transfer and its entries go in one balanced statement, posted rows never change, and a balance starts at the latest snapshot", func(t *testing.T) {
 		f := newFixture(t)
-		ledgers := f.rows(`SELECT DISTINCT ledger_id FROM accounts WHERE id = 'cw'`)
+		ledgers := f.rows(`SELECT DISTINCT ledger_id FROM stego.accounts WHERE id = 'cw'`)
 		if len(ledgers) != 1 {
 			t.Fatalf("the account cw is in the ledgers %v, want one", ledgers)
 		}
@@ -432,7 +432,7 @@ func TestAppendOnlyLedger(t *testing.T) {
 		// credits differ, called straight as the runtime role, and writes nothing; a balanced transfer and its
 		// entries have one xmin and one cmin, so one statement wrote them.
 		err := f.try(f.runtime, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, `SELECT * FROM ledger_post($1, $2, 'k-raw', 'topup',
+			_, err := tx.ExecContext(f.ctx, `SELECT * FROM stego.ledger_post($1, $2, 'k-raw', 'topup',
  '[{"account": "st", "side": "debit", "amount": 500}, {"account": "cw", "side": "credit", "amount": 499}]'::jsonb, now())`, acme, ledgerID)
 			return err
 		})
@@ -442,13 +442,13 @@ func TestAppendOnlyLedger(t *testing.T) {
 		f.nothingWritten("the unbalanced set")
 		original := f.post("k1", 500)
 		if got := f.rows(`SELECT DISTINCT xmin::text || '/' || cmin::text FROM (
- SELECT xmin, cmin FROM transfers WHERE id = $1::uuid UNION ALL SELECT xmin, cmin FROM entries WHERE transfer_id = $1::uuid) r`, original.ID); len(got) != 1 {
+ SELECT xmin, cmin FROM stego.transfers WHERE id = $1::uuid UNION ALL SELECT xmin, cmin FROM stego.entries WHERE transfer_id = $1::uuid) r`, original.ID); len(got) != 1 {
 			t.Fatalf("the transfer and its entries have the xmin/cmin %v, want one statement", got)
 		}
 
 		// Posted rows never change: UPDATE and DELETE of a transfer or an entry are refused, also for the owner role.
 		before := f.transferRow(original.ID)
-		for _, statement := range []string{"UPDATE transfers SET amount = 7", "DELETE FROM transfers", "UPDATE entries SET amount = 7", "DELETE FROM entries"} {
+		for _, statement := range []string{"UPDATE stego.transfers SET amount = 7", "DELETE FROM stego.transfers", "UPDATE stego.entries SET amount = 7", "DELETE FROM stego.entries"} {
 			if err := f.try(f.owner, func(tx *sql.Tx) error { _, err := tx.ExecContext(f.ctx, statement); return err }); err == nil || !strings.Contains(err.Error(), "rejects") {
 				t.Fatalf("%s as the owner role: %v, want the refusal of the guard trigger", statement, err)
 			}
@@ -486,7 +486,7 @@ func TestAppendOnlyLedger(t *testing.T) {
 			t.Fatalf("the balance of cw is %d, want 300", got)
 		}
 		f.awaitOthers()
-		if _, err := f.super.ExecContext(f.ctx, `INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
+		if _, err := f.super.ExecContext(f.ctx, `INSERT INTO stego.balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
  VALUES ($1, $2, 'cw', pg_snapshot_xmin(pg_current_snapshot()), 1000, 4, 1)`, acme, ledgerID); err != nil {
 			t.Fatal(err)
 		}

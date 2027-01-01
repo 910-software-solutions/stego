@@ -44,10 +44,10 @@ func newEnv(t *testing.T) *env {
 		exec(t, admin, "CREATE ROLE "+role+" LOGIN PASSWORD 'account-test'")
 		pgtest.DropRoleAtEnd(role)
 	}
-	exec(t, admin, "GRANT CREATE, USAGE ON SCHEMA public TO "+owner)
+	exec(t, admin, pgtest.RuntimeSchema(e.runtimeRole)+"GRANT CREATE, USAGE ON SCHEMA stego TO "+owner)
 	e.owner, e.runtime = open(t, address, owner), open(t, address, e.runtimeRole)
 	var err error
-	if e.text, err = Migration("public", e.runtimeRole); err != nil {
+	if e.text, err = Migration("stego", e.runtimeRole); err != nil {
 		t.Fatal(err)
 	}
 	exec(t, e.owner, e.text)
@@ -80,7 +80,7 @@ func exec(t *testing.T, db *sql.DB, statement string, args ...any) {
 
 func (e *env) count(t *testing.T, table string) (n int) {
 	t.Helper()
-	if err := e.owner.QueryRowContext(context.Background(), "SELECT count(*) FROM public."+table).Scan(&n); err != nil {
+	if err := e.owner.QueryRowContext(context.Background(), "SELECT count(*) FROM stego."+table).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -88,7 +88,7 @@ func (e *env) count(t *testing.T, table string) (n int) {
 
 func (e *env) accounts(t *testing.T) *Accounts {
 	t.Helper()
-	a, err := New(e.runtime, "public", []string{microsoft, google})
+	a, err := New(e.runtime, "stego", []string{microsoft, google})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,14 +155,14 @@ func TestMigration(t *testing.T) {
 		e := newEnv(t)
 		a := e.accounts(t)
 		e.ensured(t, a, microsoft, "ann")
-		statements := []string{"SELECT count(*) FROM public.stego_accounts", "SELECT count(*) FROM public.stego_sign_ins",
-			"DELETE FROM public.stego_sign_ins", "UPDATE public.stego_sign_ins SET subject = 'bob'", "INSERT INTO public.stego_accounts DEFAULT VALUES"}
+		statements := []string{"SELECT count(*) FROM stego.stego_accounts", "SELECT count(*) FROM stego.stego_sign_ins",
+			"DELETE FROM stego.stego_sign_ins", "UPDATE stego.stego_sign_ins SET subject = 'bob'", "INSERT INTO stego.stego_accounts DEFAULT VALUES"}
 		for _, statement := range statements {
 			if _, err := e.runtime.ExecContext(ctx, statement); err == nil || !strings.Contains(err.Error(), "42501") {
 				t.Errorf("%s as the runtime role gave %v, want insufficient_privilege", statement, err)
 			}
 		}
-		exec(t, e.owner, "GRANT SELECT ON public.stego_accounts, public.stego_sign_ins TO "+e.runtimeRole)
+		exec(t, e.owner, "GRANT SELECT ON stego.stego_accounts, stego.stego_sign_ins TO "+e.runtimeRole)
 		for _, statement := range statements[:2] {
 			var seen int
 			if err := e.runtime.QueryRowContext(ctx, statement).Scan(&seen); err != nil || seen != 0 {
@@ -180,7 +180,7 @@ func TestMigration(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP33-LC01-T02 Only the runtime role calls the functions, and a database without them is not ready", func(t *testing.T) {
 		e := newEnv(t)
-		if ready, err := Ready(ctx, e.runtime, "public"); err != nil || !ready {
+		if ready, err := Ready(ctx, e.runtime, "stego"); err != nil || !ready {
 			t.Fatalf("Ready gave %t, %v on a database that the text made", ready, err)
 		}
 		if ready, err := Ready(ctx, e.runtime, "other"); err != nil || ready {
@@ -189,12 +189,12 @@ func TestMigration(t *testing.T) {
 		for _, function := range functions {
 			var public bool
 			if err := e.owner.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p, pg_catalog.aclexplode(p.proacl) AS x WHERE p.oid = pg_catalog.to_regprocedure($1) AND x.grantee = 0)",
-				"public."+function).Scan(&public); err != nil || public {
+				"stego."+function).Scan(&public); err != nil || public {
 				t.Errorf("PUBLIC may call %s: %t, %v", function, public, err)
 			}
 		}
-		exec(t, e.owner, "REVOKE EXECUTE ON FUNCTION public.stego_ensure_account(text, text) FROM "+e.runtimeRole)
-		if ready, err := Ready(ctx, e.runtime, "public"); err != nil || ready {
+		exec(t, e.owner, "REVOKE EXECUTE ON FUNCTION stego.stego_ensure_account(text, text) FROM "+e.runtimeRole)
+		if ready, err := Ready(ctx, e.runtime, "stego"); err != nil || ready {
 			t.Errorf("Ready gave %t, %v without the right to one function", ready, err)
 		}
 	})
@@ -202,12 +202,12 @@ func TestMigration(t *testing.T) {
 		e := newEnv(t)
 		a := e.accounts(t)
 		ann := e.ensured(t, a, microsoft, "ann")
-		exec(t, e.owner, "INSERT INTO public.stego_accounts DEFAULT VALUES")
-		exec(t, e.owner, "INSERT INTO public.stego_sign_ins (issuer, subject, account_id) VALUES ($1, 'ann-g', $2)", google, ann)
+		exec(t, e.owner, "INSERT INTO stego.stego_accounts DEFAULT VALUES")
+		exec(t, e.owner, "INSERT INTO stego.stego_sign_ins (issuer, subject, account_id) VALUES ($1, 'ann-g', $2)", google, ann)
 		if got := with(t, a, identity(t, google, "ann-g")); got != ann {
 			t.Errorf("the second sign-in gave the account %q, want %s", got, ann)
 		}
-		if _, err := e.owner.ExecContext(ctx, "INSERT INTO public.stego_sign_ins (issuer, subject, account_id) SELECT $1, 'ann', account_id FROM public.stego_accounts WHERE account_id <> $2",
+		if _, err := e.owner.ExecContext(ctx, "INSERT INTO stego.stego_sign_ins (issuer, subject, account_id) SELECT $1, 'ann', account_id FROM stego.stego_accounts WHERE account_id <> $2",
 			microsoft, ann); err == nil || !strings.Contains(err.Error(), "23505") {
 			t.Errorf("a second account for one sign-in gave %v, want a unique violation", err)
 		}
@@ -398,7 +398,7 @@ func TestWith(t *testing.T) {
 			t.Errorf("the identity has the account %q, %t, want %s", account, ok, ann)
 		}
 		var signIn string
-		if err := e.owner.QueryRowContext(ctx, "SELECT sign_in_id::text FROM public.stego_sign_ins").Scan(&signIn); err != nil {
+		if err := e.owner.QueryRowContext(ctx, "SELECT sign_in_id::text FROM stego.stego_sign_ins").Scan(&signIn); err != nil {
 			t.Fatal(err)
 		}
 		if id, ok := got.SignIn(); !ok || id != signIn || id == ann {
@@ -465,7 +465,7 @@ func TestCache(t *testing.T) {
 	in := SignIn{microsoft, "ann"}
 	detach := func(t *testing.T) {
 		t.Helper()
-		exec(t, e.owner, "DELETE FROM public.stego_sign_ins WHERE subject = 'ann'")
+		exec(t, e.owner, "DELETE FROM stego.stego_sign_ins WHERE subject = 'ann'")
 	}
 	t.Run("ST-SUP-RP33-LC04-T01 A new account is there for the next request, and an answer ends after 5 seconds", func(t *testing.T) {
 		a := e.accounts(t)

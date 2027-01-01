@@ -129,10 +129,10 @@ func TestTree(t *testing.T) {
 			t.Helper()
 			var got string
 			if err := f.admin.QueryRow(`SELECT concat_ws(';',
- (SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege($1, p.oid, 'EXECUTE')
+ (SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.pronamespace = 'stego'::regnamespace AND has_function_privilege($1, p.oid, 'EXECUTE')
   AND (p.proname LIKE '%share%' OR p.proname LIKE 'idempotency%' OR p.proname IN ('stego_lock_members', 'stego_guest_tenants_of', 'stego_invite_to_row', 'stego_withdraw_to_row', 'stego_invitations_to_rows', 'stego_invitation_to_row_of', 'stego_accept_to_row'))),
  (SELECT string_agg(p || ' ' || t, ',' ORDER BY t, p) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p,
-  unnest(ARRAY['stego_shares', 'stego_share_invitations', 'idempotency_keys', 'idempotency_rows']) t WHERE has_table_privilege($1, 'public.' || t, p)))`, f.worker).Scan(&got); err != nil {
+  unnest(ARRAY['stego_shares', 'stego_share_invitations', 'idempotency_keys', 'idempotency_rows']) t WHERE has_table_privilege($1, 'stego.' || t, p)))`, f.worker).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
 			return got
@@ -160,7 +160,7 @@ func TestTree(t *testing.T) {
 			if _, err := tx.Exec("SET LOCAL ROLE " + quote(f.worker)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tx.Exec("SELECT response_body FROM public.idempotency_keys"); err == nil || !strings.Contains(err.Error(), "42501") {
+			if _, err := tx.Exec("SELECT response_body FROM stego.idempotency_keys"); err == nil || !strings.Contains(err.Error(), "42501") {
 				t.Errorf("%s: a read of the stored answers as the worker role gave %v, want no privilege", step.name, err)
 			}
 			_ = tx.Rollback()
@@ -193,8 +193,8 @@ func TestTree(t *testing.T) {
 		personal.Parts.Workers.TreeValues = true
 		withFiles.Parts.Workers.TreeValues, withFiles.Parts.Files = true, &FileParts{Entities: []files.Entity{{ID: "ST-ORDER", Table: "orders"}}}
 		noTree.Parts.Workers.TreeTables, noTree.Parts.Files = nil, withFiles.Parts.Files
-		none := map[string]string{"public.orders": "", "public.audit_event": "", "public.audit_chain_heads": "", "public.idempotency_keys": "", "public.idempotency_rows": "",
-			"public.attempt_counts": "", "public.authz_floor": "", "public.stego_tenants": ""}
+		none := map[string]string{"public.orders": "", "stego.audit_event": "", "stego.audit_chain_heads": "", "stego.idempotency_keys": "", "stego.idempotency_rows": "",
+			"stego.attempt_counts": "", "stego.authz_floor": "", "stego.stego_tenants": ""}
 		with := func(changed map[string]string) map[string]string {
 			out := map[string]string{}
 			for table, privileges := range none {
@@ -205,12 +205,12 @@ func TestTree(t *testing.T) {
 			}
 			return out
 		}
-		record := map[string]string{"public.orders": "SELECT,DELETE", "public.audit_event": "INSERT", "public.audit_chain_heads": "SELECT,INSERT,UPDATE"}
+		record := map[string]string{"public.orders": "SELECT,DELETE", "stego.audit_event": "INSERT", "stego.audit_chain_heads": "SELECT,INSERT,UPDATE"}
 		counts := with(record)
-		counts["public.attempt_counts"] = "SELECT,DELETE"
+		counts["stego.attempt_counts"] = "SELECT,DELETE"
 		// A row with a personal value or a file closes the stored answers that can hold it, and its file goes with it.
 		answers := with(record)
-		answers["public.idempotency_keys"], answers["public.idempotency_rows"] = "SELECT,INSERT,UPDATE", "SELECT,DELETE"
+		answers["stego.idempotency_keys"], answers["stego.idempotency_rows"] = "SELECT,INSERT,UPDATE", "SELECT,DELETE"
 		stored := with(answers)
 		stored["stego_files.files"] = "SELECT,INSERT,UPDATE,DELETE"
 		taken := with(nil)
@@ -222,8 +222,8 @@ func TestTree(t *testing.T) {
 		}{
 			{"a tree with counts of wrong checks", attempts, counts},
 			{"a tree with none", f.branches(), with(record)},
-			{"a tree that a consuming worker writes too", consuming, with(map[string]string{"public.orders": "SELECT,INSERT,UPDATE,DELETE", "public.audit_event": "INSERT",
-				"public.audit_chain_heads": "SELECT,INSERT,UPDATE", "public.idempotency_keys": "SELECT,INSERT,UPDATE", "public.idempotency_rows": "SELECT,DELETE", "public.authz_floor": "SELECT"})},
+			{"a tree that a consuming worker writes too", consuming, with(map[string]string{"public.orders": "SELECT,INSERT,UPDATE,DELETE", "stego.audit_event": "INSERT",
+				"stego.audit_chain_heads": "SELECT,INSERT,UPDATE", "stego.idempotency_keys": "SELECT,INSERT,UPDATE", "stego.idempotency_rows": "SELECT,DELETE", "stego.authz_floor": "SELECT"})},
 			{"a tree with a personal value", personal, answers},
 			{"a tree with a file", withFiles, stored},
 			{"a table with a file that is no tree any more", noTree, taken},
@@ -259,7 +259,7 @@ func TestTree(t *testing.T) {
 			"ALTER ROLE " + f.worker + " LOGIN PASSWORD '" + rolePassword + "'",
 			"ALTER ROLE " + f.relay + " LOGIN PASSWORD '" + rolePassword + "'",
 			"GRANT SELECT (tenant_id, id), UPDATE (authz_token) ON public.orders TO " + f.worker,
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')",
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')",
 			"INSERT INTO public.orders (tenant_id, id, status, parent_id) VALUES ('t1', 'keep', 'open', NULL), ('t1', 'root', 'open', NULL), ('t1', 'a', 'open', 'root')",
 			"INSERT INTO public.orders (tenant_id, id, status, parent_id) SELECT 't1', 'b' || i, 'open', 'a' FROM generate_series(1, 250) i",
 		} {
@@ -332,7 +332,7 @@ func TestTree(t *testing.T) {
 			var ids sql.NullString
 			if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.orders), (SELECT string_agg(id, ',') FROM public.orders WHERE id NOT LIKE 'b%'),
 				(SELECT count(*) FROM stego_outbox.messages WHERE destination = $1 AND state <> 'done'),
-				(SELECT count(*) FROM public.audit_event WHERE action LIKE '%delete-order%' AND actor_id LIKE '%u-7%')`, command.TreeRemovalDestination).Scan(&left, &ids, &waiting, &audited); err != nil {
+				(SELECT count(*) FROM stego.audit_event WHERE action LIKE '%delete-order%' AND actor_id LIKE '%u-7%')`, command.TreeRemovalDestination).Scan(&left, &ids, &waiting, &audited); err != nil {
 				return err.Error()
 			}
 			return fmt.Sprintf("%d rows (%s), %d messages, %d audit rows", left, ids.String, waiting, audited)

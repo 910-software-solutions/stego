@@ -167,14 +167,14 @@ func newPG(t *testing.T, opts ...fixtureOption) *pgFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := ddl + `
+	setup := pgtest.RuntimeSchema(runtimeRole) + ddl + `
 CREATE TABLE ` + outboxStandIn + ` (n bigserial PRIMARY KEY, tenant_id text NOT NULL, destination text NOT NULL,
   key text NOT NULL, payload bytea NOT NULL);
 GRANT SELECT, INSERT ON ` + outboxStandIn + ` TO ` + runtimeRole + `;
 GRANT USAGE ON SEQUENCE ` + outboxStandIn + `_n_seq TO ` + runtimeRole + `;
  ` + lease.LeasesTable + `;
-INSERT INTO leases (name) VALUES ('` + leaseName + `');
-GRANT SELECT, UPDATE ON leases TO ` + runtimeRole + `;
+INSERT INTO stego.leases (name) VALUES ('` + leaseName + `');
+GRANT SELECT, UPDATE ON stego.leases TO ` + runtimeRole + `;
 CREATE TABLE test_deferred (x int UNIQUE DEFERRABLE INITIALLY DEFERRED);
 GRANT INSERT ON test_deferred TO ` + runtimeRole + `;
 CREATE TABLE ` + appTable + ` (id text PRIMARY KEY, email text);
@@ -200,14 +200,14 @@ func (f *pgFixture) open(role string, trace *statementTrace) *sql.DB {
 	return db
 }
 
-// maintainAll calls audit_maintain() as the runtime role until it reports no step left, and returns the calls.
+// maintainAll calls stego.audit_maintain() as the runtime role until it reports no step left, and returns the calls.
 func (f *pgFixture) maintainAll() int {
 	f.t.Helper()
 	calls := 0
 	for ; calls < 64; calls++ {
 		var more bool
 		err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
-			rows, err := tx.QueryContext(f.ctx, maintainCall("public"))
+			rows, err := tx.QueryContext(f.ctx, maintainCall("stego"))
 			if err != nil {
 				return err
 			}
@@ -420,7 +420,7 @@ func (f *pgFixture) count(tenant, q string, args ...any) int64 {
 }
 
 func (f *pgFixture) auditRows(tenant string) int64 {
-	return f.count(tenant, "SELECT count(*) FROM "+EventsTable)
+	return f.count(tenant, "SELECT count(*) FROM "+RecordSchema+"."+EventsTable)
 }
 
 func (f *pgFixture) writer() *Writer {
@@ -478,7 +478,7 @@ func (f *pgFixture) seed(tenant string, times []time.Time) []Event {
 		var seq int64
 		prev := ZeroHash()
 		var last time.Time
-		err := tx.QueryRowContext(f.ctx, "SELECT seq, head, last_recorded_at FROM "+HeadsTable+" WHERE tenant_id = $1", tenant).Scan(&seq, &prev, &last)
+		err := tx.QueryRowContext(f.ctx, "SELECT seq, head, last_recorded_at FROM "+RecordSchema+"."+HeadsTable+" WHERE tenant_id = $1", tenant).Scan(&seq, &prev, &last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -502,7 +502,7 @@ func (f *pgFixture) seed(tenant string, times []time.Time) []Event {
 			last = e.RecordedAt
 			out = append(out, e)
 		}
-		_, err = tx.ExecContext(f.ctx, `INSERT INTO `+HeadsTable+` (tenant_id, seq, head, last_recorded_at) VALUES ($1, $2, $3, $4)
+		_, err = tx.ExecContext(f.ctx, `INSERT INTO `+RecordSchema+"."+HeadsTable+` (tenant_id, seq, head, last_recorded_at) VALUES ($1, $2, $3, $4)
  ON CONFLICT (tenant_id) DO UPDATE SET seq = EXCLUDED.seq, head = EXCLUDED.head, last_recorded_at = EXCLUDED.last_recorded_at`,
 			tenant, seq, prev, last)
 		return err
@@ -516,7 +516,7 @@ func (f *pgFixture) seed(tenant string, times []time.Time) []Event {
 // createMonth creates the partition of a month as the owner, through the owner's partition function.
 func (f *pgFixture) createMonth(month time.Time) {
 	f.t.Helper()
-	if _, err := f.owner.ExecContext(f.ctx, "SELECT audit_create_partition($1::date)", month.Format("2006-01-02")); err != nil {
+	if _, err := f.owner.ExecContext(f.ctx, "SELECT stego.audit_create_partition($1::date)", month.Format("2006-01-02")); err != nil {
 		f.t.Fatalf("create the partition of %s: %v", month.Format("2006-01"), err)
 	}
 }
@@ -599,7 +599,7 @@ func TestRecord(t *testing.T) {
 			}
 		}
 		for _, c := range []struct{ outcome, code string }{{"denied", "AUTHZ_DENIED"}, {"failed", "STORE_CONFLICT"}} {
-			if n := f.count("t1", "SELECT count(*) FROM "+EventsTable+" WHERE outcome = $1 AND error_code = $2", c.outcome, c.code); n != 1 {
+			if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE outcome = $1 AND error_code = $2", c.outcome, c.code); n != 1 {
 				t.Errorf("%d committed rows with the outcome %s and the error code %s, want 1", n, c.outcome, c.code)
 			}
 		}
@@ -654,7 +654,7 @@ func TestRecord(t *testing.T) {
 			}
 		}
 		for _, id := range []string{"c-1", "c-2"} {
-			if n := f.count("t1", "SELECT count(*) FROM "+EventsTable+" WHERE action = 'read' AND resource_type = 'customer' AND resource_id = $1 AND outcome = 'ok'", id); n != 1 {
+			if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE action = 'read' AND resource_type = 'customer' AND resource_id = $1 AND outcome = 'ok'", id); n != 1 {
 				t.Errorf("%d read rows for %s, want 1", n, id)
 			}
 		}
@@ -731,7 +731,7 @@ func TestRecord(t *testing.T) {
 		}
 		var seqs []int64
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			r, err := tx.QueryContext(f.ctx, "SELECT seq, action FROM "+EventsTable+" WHERE action LIKE 'batch-%' ORDER BY seq")
+			r, err := tx.QueryContext(f.ctx, "SELECT seq, action FROM "+RecordSchema+"."+EventsTable+" WHERE action LIKE 'batch-%' ORDER BY seq")
 			if err != nil {
 				return err
 			}
@@ -781,7 +781,7 @@ func TestRecord(t *testing.T) {
 		}
 		ahead := dbNow.Add(time.Hour).Truncate(time.Microsecond)
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "UPDATE "+HeadsTable+" SET last_recorded_at = $1 WHERE tenant_id = 't1'", ahead)
+			_, err := tx.ExecContext(f.ctx, "UPDATE "+RecordSchema+"."+HeadsTable+" SET last_recorded_at = $1 WHERE tenant_id = 't1'", ahead)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -798,7 +798,7 @@ func TestRecord(t *testing.T) {
 		}
 		var got time.Time
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT recorded_at FROM "+EventsTable+" WHERE action = 'late'").Scan(&got)
+			return tx.QueryRowContext(f.ctx, "SELECT recorded_at FROM "+RecordSchema+"."+EventsTable+" WHERE action = 'late'").Scan(&got)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -838,7 +838,7 @@ func TestRecord(t *testing.T) {
 		}
 		var actions []string
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			r, err := tx.QueryContext(f.ctx, "SELECT seq, action FROM "+EventsTable+" ORDER BY seq")
+			r, err := tx.QueryContext(f.ctx, "SELECT seq, action FROM "+RecordSchema+"."+EventsTable+" ORDER BY seq")
 			if err != nil {
 				return err
 			}
@@ -912,7 +912,7 @@ func TestRecord(t *testing.T) {
 		}
 		var ua, ip string
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT user_agent, actor_ip FROM "+EventsTable).Scan(&ua, &ip)
+			return tx.QueryRowContext(f.ctx, "SELECT user_agent, actor_ip FROM "+RecordSchema+"."+EventsTable).Scan(&ua, &ip)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -943,7 +943,7 @@ func TestRecord(t *testing.T) {
 		}
 		var rid, key string
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT request_id, idempotency_key FROM "+EventsTable).Scan(&rid, &key)
+			return tx.QueryRowContext(f.ctx, "SELECT request_id, idempotency_key FROM "+RecordSchema+"."+EventsTable).Scan(&rid, &key)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -986,7 +986,7 @@ func TestRecord(t *testing.T) {
 		if n := f.auditRows("t1"); n != 3 {
 			t.Errorf("%d rows, want 3", n)
 		}
-		if n := f.count("t1", "SELECT count(*) FROM "+EventsTable+" WHERE id = $1::uuid", given.String()); n != 0 {
+		if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE id = $1::uuid", given.String()); n != 0 {
 			t.Errorf("%d rows have the given ID", n)
 		}
 		seen := map[UUID]bool{}
@@ -1065,7 +1065,7 @@ func TestRecord(t *testing.T) {
 		if len(findings) != 0 {
 			t.Errorf("findings after concurrent writers: %v", findings)
 		}
-		if n := f.count("t1", "SELECT max(seq) FROM "+EventsTable); n != writers*each*2 {
+		if n := f.count("t1", "SELECT max(seq) FROM "+RecordSchema+"."+EventsTable); n != writers*each*2 {
 			t.Errorf("the highest seq is %d, want %d", n, writers*each*2)
 		}
 	})

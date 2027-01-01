@@ -82,7 +82,7 @@ func (w shelf) gone(t *testing.T, ids ...string) {
 	w.eventually("the service deletes the rows", func() bool {
 		return w.count("SELECT (SELECT count(*) FROM documents WHERE id::text = ANY ($1)) + (SELECT count(*) FROM notes WHERE id::text = ANY ($1))", ids...) == 0
 	})
-	if n := w.count("SELECT (SELECT count(*) FROM stego_shares WHERE row_id = ANY ($1)) + (SELECT count(*) FROM stego_share_invitations WHERE row_id = ANY ($1))", ids...); n != 0 {
+	if n := w.count("SELECT (SELECT count(*) FROM stego.stego_shares WHERE row_id = ANY ($1)) + (SELECT count(*) FROM stego.stego_share_invitations WHERE row_id = ANY ($1))", ids...); n != 0 {
 		t.Errorf("%d shares and invitations of deleted rows are left", n)
 	}
 }
@@ -186,7 +186,7 @@ func TestTrashGuests(t *testing.T) {
 				t.Errorf("the guest reads a document in the trash: %d %s", a.status, a.text)
 			}
 		}
-		if n := w.count("SELECT count(*) FROM stego_shares WHERE row_id = ANY ($1)", kept, alone, below, of); n != 4 {
+		if n := w.count("SELECT count(*) FROM stego.stego_shares WHERE row_id = ANY ($1)", kept, alone, below, of); n != 4 {
 			t.Errorf("%d of the 4 shares are there while the rows are in the trash", n)
 		}
 		execAll(t, w.admin, "UPDATE documents SET trashed_at = trashed_at - interval '31 days' WHERE id IN ('"+top+"', '"+alone+"')")

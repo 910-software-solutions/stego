@@ -206,7 +206,7 @@ func TestProviderListService(t *testing.T) {
 		{Name: "away", Issuer: away.Issuer("/away"), Audience: "todo", CAFile: away.CAFile(t)}}
 	start := func(providers ...SignInProvider) (*Service, error) {
 		declared := parts(nil, new(int))
-		declared.Provisioning, declared.Workers.TenantSchema = provisioning, "public"
+		declared.Provisioning, declared.Workers.TenantSchema = provisioning, "stego"
 		return New(ctx, Settings{DatabaseURL: f.runtimeURL(), Providers: providers, SpiceDB: spice,
 			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, declared)
 	}
@@ -254,7 +254,7 @@ func TestProviderListService(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		for _, statement := range []string{"INSERT INTO stego_tenants (tenant_id) VALUES ('t1')", "INSERT INTO stego_members (person, tenant_id) VALUES ('user:" + first + "', 't1')"} {
+		for _, statement := range []string{"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')", "INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:" + first + "', 't1')"} {
 			if _, err := db.ExecContext(ctx, statement); err != nil {
 				t.Fatal(err)
 			}

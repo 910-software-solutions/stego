@@ -170,7 +170,7 @@ func (v *vaultEnv) stored(tenantID, id string) (token []byte, pin string) {
 // value, holds one of the values.
 func (v *vaultEnv) noValueAnywhere(values ...string) {
 	v.t.Helper()
-	for _, table := range []string{"audit_event", "stego_outbox.messages", "idempotency_keys"} {
+	for _, table := range []string{"stego.audit_event", "stego_outbox.messages", "stego.idempotency_keys"} {
 		rows, err := v.admin.QueryContext(v.ctx, `SELECT t::text FROM `+table+` t`)
 		if err != nil {
 			v.t.Fatalf("%s: %v", table, err)
@@ -325,7 +325,7 @@ func TestSealedFields(t *testing.T) {
 		rt := v.runtime(func(c *Config) { c.Ring = rotated })
 		// The key table holds keyed fingerprints of the key 1 with the mark of a sealed answer, and a request again with the key of an earlier write
 		// replays on the rotated runtime, whose first key is 2 (ST-SUP-RP16-LC05).
-		if n := v.count(`SELECT count(*) FROM idempotency_keys WHERE fingerprint NOT LIKE 's1:k1:%'`); n != 0 {
+		if n := v.count(`SELECT count(*) FROM stego.idempotency_keys WHERE fingerprint NOT LIKE 's1:k1:%'`); n != 0 {
 			t.Fatalf("%d key rows hold a fingerprint that is not keyed with the key 1", n)
 		}
 		replay, err := v.runOn(rt, v.cmd, v.request("org-a", u7(t), "r0", `{}`), func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
@@ -397,14 +397,14 @@ func TestSealedFields(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC46-T03 The re-seal job of the tenant list moves the values of a retired tenant, so left 0 leaves no value on the earlier key", func(t *testing.T) {
 		oldKey, newKey := throwawayKey(t), throwawayKey(t)
 		v := newVaultEnv(t, vaultRing(t, "1 "+oldKey))
-		migration, err := tenant.Migration("public", v.roles[0])
+		migration, err := tenant.Migration("stego", v.roles[0])
 		if err != nil {
 			t.Fatal(err)
 		}
 		v.exec(migration)
 		for i, tn := range []string{"org-a", "org-b", "org-a", "org-b"} {
 			if i < 2 {
-				if err := tenant.Provision(v.ctx, v.pool, "public", mustTenant(t, tn), nil); err != nil {
+				if err := tenant.Provision(v.ctx, v.pool, "stego", mustTenant(t, tn), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -416,11 +416,11 @@ func TestSealedFields(t *testing.T) {
 			}
 		}
 		// org-b is retired: its rows stay, sealed with the key 1.
-		if err := tenant.Retire(v.ctx, v.pool, "public", mustTenant(t, "org-b"), nil); err != nil {
+		if err := tenant.Retire(v.ctx, v.pool, "stego", mustTenant(t, "org-b"), nil); err != nil {
 			t.Fatal(err)
 		}
 		rotated := vaultRing(t, "2 "+newKey, "1 "+oldKey)
-		job, err := NewReseal(v.pool, "public", rotated, vaultReseal)
+		job, err := NewReseal(v.pool, "stego", rotated, vaultReseal)
 		if err != nil {
 			t.Fatal(err)
 		}

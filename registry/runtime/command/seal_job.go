@@ -449,7 +449,7 @@ var ErrSealLease = errors.New("the lease of the seal job is not in the lease tab
 var ErrSealCheckpoint = errors.New("the seal has no checkpoint and its clear column is there; run the migration job of this release")
 
 // leaseDeclared tells whether the lease table holds the row of the lease $1.
-const leaseDeclared = `SELECT EXISTS (SELECT 1 FROM public.leases l WHERE l.name OPERATOR(pg_catalog.=) $1)`
+const leaseDeclared = `SELECT EXISTS (SELECT 1 FROM stego.leases l WHERE l.name OPERATOR(pg_catalog.=) $1)`
 
 // Run runs the pass of each change under its lease until the pass ends, the lease ends or ctx ends, and logs, for
 // each change, the rows that it sealed and checked and whether the pass completed, and no value. A change whose pass

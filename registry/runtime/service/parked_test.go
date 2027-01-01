@@ -50,10 +50,10 @@ func newParkedService(t *testing.T, selection modes.Selection) *parkedService {
 	fixAccounts(t, f.admin)
 	newAccount(t, f.admin, "ops")
 	newAccount(t, f.admin, "nobody")
-	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'), ('t2')`); err != nil {
+	if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'), ('t2')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.admin.Exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ($1, 't1'), ($1, 't2'), ($2, 't1')`, personOf(t, "ops"), personOf(t, "nobody")); err != nil {
+	if _, err := f.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, 't1'), ($1, 't2'), ($2, 't1')`, personOf(t, "ops"), personOf(t, "nobody")); err != nil {
 		t.Fatal(err)
 	}
 	signing := authntest.NewKey(t, "k1")

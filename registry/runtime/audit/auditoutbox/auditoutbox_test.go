@@ -123,13 +123,13 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{queueDDL, auditDDL} {
+	for _, statement := range []string{pgtest.RuntimeSchema(), queueDDL, auditDDL} {
 		if _, err := admin.ExecContext(ctx, statement); err != nil {
 			t.Fatalf("%.80s: %v", statement, err)
 		}
 	}
 	for more := true; more; {
-		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.MaintainFunction+"()").Scan(&more); err != nil {
+		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.RecordSchema+"."+audit.MaintainFunction+"()").Scan(&more); err != nil {
 			t.Fatalf("audit_maintain: %v", err)
 		}
 	}
@@ -207,7 +207,7 @@ func TestSinkThroughOutbox(t *testing.T) {
 FROM stego_outbox.messages`).Scan(&id, &destination, &tenantID, &idempotent, &mustLand, &xminRow); err != nil {
 			t.Fatalf("one outbox row after the commit: %v", err)
 		}
-		if err := e.admin.QueryRowContext(ctx, "SELECT xmin::text FROM "+audit.EventsTable+" WHERE id = $1",
+		if err := e.admin.QueryRowContext(ctx, "SELECT xmin::text FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE id = $1",
 			stored[0].ID.String()).Scan(&xminEvent); err != nil {
 			t.Fatal(err)
 		}
@@ -415,7 +415,7 @@ func TestSinkPayloadLimit(t *testing.T) {
 		if err := tenant.Commit(ctx, tx, t1); err != nil {
 			t.Fatal(err)
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE request_id IN ('r-small', 'r-huge')"); n != 0 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE request_id IN ('r-small', 'r-huge')"); n != 0 {
 			t.Fatalf("%d audit rows of the refused batch", n)
 		}
 		if n := e.count(t, "SELECT count(*) FROM stego_outbox.messages"); n != before {

@@ -1113,7 +1113,7 @@ func (e *treeEnv) finish() int {
 func (e *treeEnv) once(t *testing.T, actor, action string, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND resource_type = 'node' AND resource_id = $1 AND actor_id = $2 AND action = $3
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND resource_type = 'node' AND resource_id = $1 AND actor_id = $2 AND action = $3
  AND outcome = 'ok' AND before ->> 'name' = $1 AND after IS NULL`, id, actor, action); n != 1 {
 			t.Fatalf("the row %s has %d audit rows of its delete by %s with %s, want one", id, n, actor, action)
 		}
@@ -1130,7 +1130,7 @@ func (e *treeEnv) once(t *testing.T, actor, action string, ids ...string) {
 			t.Fatalf("the delete of the row %s clears %d relations, want parent, space and viewer", id, n)
 		}
 	}
-	if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND resource_type = 'node' AND after IS NULL`); n != len(ids) {
+	if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND resource_type = 'node' AND after IS NULL`); n != len(ids) {
 		t.Fatalf("%d audit rows tell of a delete, want %d", n, len(ids))
 	}
 }
@@ -1282,7 +1282,7 @@ func TestTreeRemoval(t *testing.T) {
 		if got := e.tree(); got != "other other-1<other" {
 			t.Fatalf("the tree is %q", got)
 		}
-		if n := e.count(`SELECT count(DISTINCT resource_id) FROM audit_event WHERE tenant_id = 't1' AND actor_id = $1 AND action = $2 AND after IS NULL`, actor, action); n != 1050 || e.auditRows("t1", "") != 1050 {
+		if n := e.count(`SELECT count(DISTINCT resource_id) FROM stego.audit_event WHERE tenant_id = 't1' AND actor_id = $1 AND action = $2 AND after IS NULL`, actor, action); n != 1050 || e.auditRows("t1", "") != 1050 {
 			t.Fatalf("%d rows have an audit row of %d, want 1050 of 1050", n, e.auditRows("t1", ""))
 		}
 		if n := e.outboxRows("t1", "kafka"); n != 1050 {
@@ -1542,7 +1542,7 @@ func TestTreeRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The worker role acts with the grants of the runtime role alone.
-		e.exec("REVOKE ALL ON tree_nodes, tree_spaces, idempotency_keys FROM "+e.roles[0], "GRANT SELECT ON tree_nodes TO "+e.roles[0])
+		e.exec("REVOKE ALL ON tree_nodes, tree_spaces, stego.idempotency_keys FROM "+e.roles[0], "GRANT SELECT ON tree_nodes TO "+e.roles[0])
 		if err := e.step(e.ctx, e.removal()); !outbox.IsPermanent(err) || !errors.Is(err, ErrNotGranted) {
 			t.Fatalf("a step with no DELETE gave %v, want a permanent refusal for the privilege", err)
 		}
@@ -1669,7 +1669,7 @@ func TestTreeRemoval(t *testing.T) {
 		}
 		e.finish()
 		for _, id := range []string{"r2", "f2"} {
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE resource_id = $1 AND actor_id = 'service_account:sort-tree' AND actor_kind = 'service'
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE resource_id = $1 AND actor_id = 'service_account:sort-tree' AND actor_kind = 'service'
  AND action = 'sort-tree' AND on_behalf_of = 'user:u-9' AND after IS NULL`, id); n != 1 {
 				t.Fatalf("the row %s has %d audit rows that name the worker and its stager, want one", id, n)
 			}
@@ -1728,22 +1728,22 @@ const (
 	noTreeCreate = `lock_timeout x1
 SELECT pg_catalog.current_setting('transaction_isolation')
 lock_timeout x1
-SELECT pg_try_advisory_xact_lock($1::bigint # 'public.idempotency_keys'::pg_catalog.regclass::oid::bigint)
+SELECT pg_try_advisory_xact_lock($1::bigint # 'stego.idempotency_keys'::pg_catalog.regclass::oid::bigint)
 lock_timeout x1
-INSERT INTO public.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
+INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
 SELECT id, name, version, authz_token FROM tree_spaces WHERE tenant_id = $1 AND id = $2
 SELECT id, space_id, parent_id, name, version, authz_token FROM tree_nodes WHERE tenant_id = $1 AND id = $2
 lock_timeout x1
 INSERT INTO tree_nodes (tenant_id, id, space_id, parent_id, name) VALUES ($1, $2, $3, $4, $5) RETURNING id, space_id, parent_id, name, version, authz_token
 lock_timeout x5
-UPDATE public.idempotency_keys
+UPDATE stego.idempotency_keys
 lock_timeout x1`
 	noTreeMove = `lock_timeout x1
 SELECT pg_catalog.current_setting('transaction_isolation')
 lock_timeout x1
-SELECT pg_try_advisory_xact_lock($1::bigint # 'public.idempotency_keys'::pg_catalog.regclass::oid::bigint)
+SELECT pg_try_advisory_xact_lock($1::bigint # 'stego.idempotency_keys'::pg_catalog.regclass::oid::bigint)
 lock_timeout x1
-INSERT INTO public.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
+INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
 SELECT id, space_id, parent_id, name, version, authz_token FROM tree_nodes WHERE tenant_id = $1 AND id = $2
 lock_timeout x1
 SAVEPOINT stego_command_lock
@@ -1753,14 +1753,14 @@ SELECT id, space_id, parent_id, name, version, authz_token FROM tree_nodes WHERE
 lock_timeout x1
 UPDATE tree_nodes SET space_id = $5, parent_id = $6, name = $7, version = version + 1 WHERE tenant_id = $1 AND id = $2 AND version = $3 AND $4::text = id RETURNING id, space_id, parent_id, name, version, authz_token
 lock_timeout x5
-UPDATE public.idempotency_keys
+UPDATE stego.idempotency_keys
 lock_timeout x1`
 	noTreeDelete = `lock_timeout x1
 SELECT pg_catalog.current_setting('transaction_isolation')
 lock_timeout x1
-SELECT pg_try_advisory_xact_lock($1::bigint # 'public.idempotency_keys'::pg_catalog.regclass::oid::bigint)
+SELECT pg_try_advisory_xact_lock($1::bigint # 'stego.idempotency_keys'::pg_catalog.regclass::oid::bigint)
 lock_timeout x1
-INSERT INTO public.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
+INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
 SELECT id, space_id, parent_id, name, version, authz_token FROM tree_nodes WHERE tenant_id = $1 AND id = $2
 lock_timeout x1
 SAVEPOINT stego_command_lock
@@ -1769,6 +1769,6 @@ RELEASE SAVEPOINT stego_command_lock
 lock_timeout x1
 DELETE FROM tree_nodes WHERE tenant_id = $1 AND id = $2 AND version = $3
 lock_timeout x6
-UPDATE public.idempotency_keys
+UPDATE stego.idempotency_keys
 lock_timeout x1`
 )

@@ -37,7 +37,7 @@ func TestGRPCGuests(t *testing.T) {
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "partner",
 				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: authz.GuestType, ObjectId: guest.subject}}}})
 	}
-	_, err = s.admin.Exec(`INSERT INTO stego_shares (tenant_id, entity, row_id, person, relation, member, invitation_id) VALUES ($1, 'Order', $2, $3, 'partner', false, gen_random_uuid())`,
+	_, err = s.admin.Exec(`INSERT INTO stego.stego_shares (tenant_id, entity, row_id, person, relation, member, invitation_id) VALUES ($1, 'Order', $2, $3, 'partner', false, gen_random_uuid())`,
 		owner.tenant.ID(), shared, "user:"+guest.subject)
 	must(t, err)
 	partner(v1.RelationshipUpdate_OPERATION_TOUCH)
@@ -112,7 +112,7 @@ func TestGRPCGuests(t *testing.T) {
 
 		// The end, as the route of it writes it, closes the tenant for the guest: no call reaches a handler, and the key of
 		// before gives no answer.
-		_, err = s.admin.Exec("DELETE FROM stego_shares")
+		_, err = s.admin.Exec("DELETE FROM stego.stego_shares")
 		must(t, err)
 		partner(v1.RelationshipUpdate_OPERATION_DELETE)
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {

@@ -24,7 +24,7 @@ func known(t *testing.T, a *Accounts, issuer, subject string) authn.Identity {
 }
 
 // membersTable makes the part of the list of members that an attach reads.
-const membersTable = "CREATE TABLE public.stego_members (person text NOT NULL, tenant_id text NOT NULL)"
+const membersTable = "CREATE TABLE stego.stego_members (person text NOT NULL, tenant_id text NOT NULL)"
 
 func holdsNothing(context.Context, string) (bool, error)   { return true, nil }
 func holdsSomething(context.Context, string) (bool, error) { return false, nil }
@@ -64,7 +64,7 @@ func TestAttach(t *testing.T) {
 		// The digest of the sign-in is the one of the ways into a tenant (command.ServeMembers).
 		digest := sha256.Sum256([]byte(google + "\x00g-1"))
 		var same bool
-		if err := e.owner.QueryRow("SELECT sign_in = $1 FROM public.stego_sign_in_changes", digest[:]).Scan(&same); err != nil || !same {
+		if err := e.owner.QueryRow("SELECT sign_in = $1 FROM stego.stego_sign_in_changes", digest[:]).Scan(&same); err != nil || !same {
 			t.Errorf("the row has another digest of the sign-in: %v", err)
 		}
 		if n := e.count(t, "stego_sign_in_changes"); n != 1 {
@@ -88,23 +88,23 @@ func TestAttach(t *testing.T) {
 		refused("an account with a permission", holdsSomething, ErrTaken)
 		away := errors.New("away")
 		refused("permissions that cannot be read", func(context.Context, string) (bool, error) { return true, away }, away)
-		exec(t, e.owner, "INSERT INTO public.stego_members VALUES ('user:' || $1::text, 't1')", other)
+		exec(t, e.owner, "INSERT INTO stego.stego_members VALUES ('user:' || $1::text, 't1')", other)
 		refused("an account in a tenant", holdsNothing, ErrTaken)
 		// Another account than the one whose permissions were read: the change is refused under the lock.
-		exec(t, e.owner, "DELETE FROM public.stego_members")
+		exec(t, e.owner, "DELETE FROM stego.stego_members")
 		refused("an account that came after the read", func(ctx context.Context, account string) (bool, error) {
 			if account != other {
 				t.Errorf("the permissions of %s were read, want %s", account, other)
 			}
-			exec(t, e.owner, "INSERT INTO public.stego_members VALUES ('user:' || $1::text, 't1')", other)
+			exec(t, e.owner, "INSERT INTO stego.stego_members VALUES ('user:' || $1::text, 't1')", other)
 			return true, nil
 		}, ErrTaken)
-		exec(t, e.owner, "DELETE FROM public.stego_members")
+		exec(t, e.owner, "DELETE FROM stego.stego_members")
 		// A guest of a row, in a service that has guests, is in no tenant.
-		exec(t, e.owner, "CREATE TABLE public.stego_shares (tenant_id text, person text)")
-		exec(t, e.owner, "INSERT INTO public.stego_shares VALUES ('t1', 'user:' || $1::text)", other)
+		exec(t, e.owner, "CREATE TABLE stego.stego_shares (tenant_id text, person text)")
+		exec(t, e.owner, "INSERT INTO stego.stego_shares VALUES ('t1', 'user:' || $1::text)", other)
 		refused("the account of a guest", holdsNothing, ErrTaken)
-		exec(t, e.owner, "DELETE FROM public.stego_shares")
+		exec(t, e.owner, "DELETE FROM stego.stego_shares")
 		if id, fresh, err := a.Attach(ctx, by, added, "user", holdsNothing); err != nil || !fresh || id == "" {
 			t.Fatalf("the sign-in of an empty account gave %q, %v, %v", id, fresh, err)
 		}
@@ -112,7 +112,7 @@ func TestAttach(t *testing.T) {
 			t.Errorf("the moved sign-in opens %s, want %s", got, ann)
 		}
 		var from string
-		if err := e.owner.QueryRow("SELECT from_account FROM public.stego_sign_in_changes WHERE change = 'moved'").Scan(&from); err != nil || from != other {
+		if err := e.owner.QueryRow("SELECT from_account FROM stego.stego_sign_in_changes WHERE change = 'moved'").Scan(&from); err != nil || from != other {
 			t.Errorf("the row of the move names %q, %v, want %s", from, err, other)
 		}
 		if n := e.count(t, "stego_accounts"); n != 2 {
@@ -139,7 +139,7 @@ func TestAttach(t *testing.T) {
 			t.Errorf("sign-in %d gave %v", MaxPerAccount+1, err)
 		}
 		// Another replica may hold a sign-in that was taken off for a few seconds: it adds nothing.
-		exec(t, e.owner, "DELETE FROM public.stego_sign_ins WHERE issuer = $1 AND subject <> 'g-b'", google)
+		exec(t, e.owner, "DELETE FROM stego.stego_sign_ins WHERE issuer = $1 AND subject <> 'g-b'", google)
 		used := known(t, a, google, "g-b")
 		first, _ := by.SignIn()
 		if err := a.Detach(ctx, used, first); err != nil {
@@ -169,7 +169,7 @@ func TestAttach(t *testing.T) {
 			if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs...), ErrTaken) {
 				t.Fatalf("the two gave %v, want one that has it and one ErrTaken", errs)
 			}
-			exec(t, e.owner, "DELETE FROM public.stego_sign_ins WHERE issuer = $1", google)
+			exec(t, e.owner, "DELETE FROM stego.stego_sign_ins WHERE issuer = $1", google)
 		}
 	})
 
@@ -193,7 +193,7 @@ func TestAttach(t *testing.T) {
 		if _, err := add(); !errors.Is(err, ErrOften) {
 			t.Errorf("addition %d gave %v", MaxPerDay+1, err)
 		}
-		exec(t, e.owner, "UPDATE public.stego_sign_in_changes SET changed_at = changed_at - interval '1 day'")
+		exec(t, e.owner, "UPDATE stego.stego_sign_in_changes SET changed_at = changed_at - interval '1 day'")
 		if _, err := add(); err != nil {
 			t.Errorf("the next day gave %v", err)
 		}
@@ -228,7 +228,7 @@ func TestDetach(t *testing.T) {
 			t.Errorf("the last sign-in gave %v", err)
 		}
 		var changes []string
-		rows, err := e.owner.Query("SELECT change || ' ' || issuer FROM public.stego_sign_in_changes ORDER BY change_id")
+		rows, err := e.owner.Query("SELECT change || ' ' || issuer FROM stego.stego_sign_in_changes ORDER BY change_id")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +247,7 @@ func TestDetach(t *testing.T) {
 
 	t.Run("ST-SUP-RP33-LC06-T02 A sign-in of a provider that the service trusts no more does not count as one that works", func(t *testing.T) {
 		e, _, first, second := start(t)
-		alone, err := New(e.runtime, "public", []string{google})
+		alone, err := New(e.runtime, "stego", []string{google})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,18 +293,18 @@ func TestDetach(t *testing.T) {
 
 	t.Run("ST-SUP-RP33-LC07-T01 The row of a change and the change are one, and the runtime role reads and writes none of them", func(t *testing.T) {
 		e, a, first, _ := start(t)
-		for _, statement := range []string{"SELECT 1 FROM public.stego_sign_in_changes", "DELETE FROM public.stego_sign_in_changes",
-			"INSERT INTO public.stego_sign_in_changes (change, account_id, sign_in_id, issuer) SELECT 'x', NULL, NULL, 'x'"} {
+		for _, statement := range []string{"SELECT 1 FROM stego.stego_sign_in_changes", "DELETE FROM stego.stego_sign_in_changes",
+			"INSERT INTO stego.stego_sign_in_changes (change, account_id, sign_in_id, issuer) SELECT 'x', NULL, NULL, 'x'"} {
 			if _, err := e.runtime.ExecContext(ctx, statement); err == nil || !strings.Contains(err.Error(), "42501") {
 				t.Errorf("%s as the runtime role gave %v, want insufficient_privilege", statement, err)
 			}
 		}
-		exec(t, e.owner, "ALTER TABLE public.stego_sign_in_changes ADD CONSTRAINT none CHECK (false) NOT VALID")
+		exec(t, e.owner, "ALTER TABLE stego.stego_sign_in_changes ADD CONSTRAINT none CHECK (false) NOT VALID")
 		if _, _, err := a.Attach(ctx, first, identity(t, google, "g-2"), "user", holdsNothing); err == nil {
 			t.Error("a sign-in was added with no row")
 		}
 		var added sql.NullString
-		if err := e.owner.QueryRow("SELECT subject FROM public.stego_sign_ins WHERE subject = 'g-2'").Scan(&added); !errors.Is(err, sql.ErrNoRows) {
+		if err := e.owner.QueryRow("SELECT subject FROM stego.stego_sign_ins WHERE subject = 'g-2'").Scan(&added); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("the sign-in is there with no row: %v", err)
 		}
 	})

@@ -48,7 +48,7 @@ func unfollowsStep(ctx gen.Context, i int, before, after []tableModel, change ty
 	if err != nil {
 		return schemaStep{}, err
 	}
-	step.Contract = &contractStep{change: change.ID, table: "public." + sqlIdentifier(to), schema: "public", tableName: to, tenant: tenantColumn(ctx), tenantSchema: "public", removals: removals}
+	step.Contract = &contractStep{change: change.ID, table: "public." + sqlIdentifier(to), schema: "public", tableName: to, tenant: tenantColumn(ctx), tenantSchema: runtimeSchema, removals: removals}
 	step.Body = "-- This step changes no table. The migration job refuses it while this count is not 0 for a tenant:\n-- " + removals + "\n"
 	return step, nil
 }
@@ -82,7 +82,7 @@ func removalsLeft(shaped gen.Context, change types.SchemaChange) (query, table s
 	above, rows := "public."+sqlIdentifier(table), "public."+sqlIdentifier(tableName(from.Name))
 	// The workers delete no row of a retired tenant, and no release shows one: its rows go with the tenant.
 	marked := func(column string) string {
-		return fmt.Sprintf(`FROM %[1]s AS t WHERE t.%[2]s IS NOT NULL AND EXISTS (SELECT 1 FROM public.stego_tenants AS l WHERE l.tenant_id = t.%[3]s AND l.retired_at IS NULL)`, above, sqlIdentifier(column), key)
+		return fmt.Sprintf(`FROM %[1]s AS t WHERE t.%[2]s IS NOT NULL AND EXISTS (SELECT 1 FROM stego.stego_tenants AS l WHERE l.tenant_id = t.%[3]s AND l.retired_at IS NULL)`, above, sqlIdentifier(column), key)
 	}
 	below := fmt.Sprintf(`SELECT pg_catalog.count(*) FROM down JOIN %[1]s AS c ON c.%[2]s = down.tenant AND c.%[3]s = down.id`, rows, key, column)
 	switch {

@@ -153,7 +153,7 @@ func TestResumableUpload(t *testing.T) {
 		if b := u.call(http.MethodDelete, address, nil); b.status != http.StatusConflict || b.code() != CodeFileExists {
 			t.Errorf("the cancel of an ended upload gave %d %v", b.status, b.body)
 		}
-		if n := u.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND action = 'upload' AND outcome = 'ok'`); n != 1 {
+		if n := u.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'upload' AND outcome = 'ok'`); n != 1 {
 			t.Errorf("%d audit rows of the upload, want 1", n)
 		}
 		if got := u.stored(); got != [3]int{1, 6, len(large)} {

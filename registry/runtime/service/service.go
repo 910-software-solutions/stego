@@ -35,6 +35,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
@@ -1538,7 +1539,7 @@ const chargeConnections = 4
 func identityManifest(p Parts, runtimeRole string) manifest.Manifest {
 	schema := p.Workers.TenantSchema
 	if schema == "" {
-		schema = "public"
+		schema = runtimeschema.Schema
 	}
 	return manifest.Manifest{Tables: []manifest.Table{{
 		Schema: schema, Name: tenant.IdentityTable,

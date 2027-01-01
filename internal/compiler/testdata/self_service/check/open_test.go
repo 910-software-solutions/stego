@@ -327,11 +327,11 @@ func (f *fixture) raised(write func() string) {
 	tx, err := f.admin.Begin()
 	must(f.t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(f.t, err)
 	token, err := authz.NewToken(write())
 	must(f.t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(f.t, err)
 	must(f.t, tx.Commit())
 }
@@ -339,7 +339,7 @@ func (f *fixture) raised(write func() string) {
 // subject is the subject ID of the person sub: their account, which it makes when no act made it before.
 func (f *fixture) subject(sub string) (account string) {
 	f.t.Helper()
-	must(f.t, f.admin.QueryRow("SELECT stego_ensure_account($1, $2)", f.issuer, sub).Scan(&account))
+	must(f.t, f.admin.QueryRow("SELECT stego.stego_ensure_account($1, $2)", f.issuer, sub).Scan(&account))
 	return account
 }
 
@@ -376,15 +376,15 @@ func (f *fixture) eventually(what string, ok func() bool) {
 // listed counts the active tenants of the person sub.
 func (f *fixture) listed(sub string) (n int) {
 	f.t.Helper()
-	must(f.t, f.admin.QueryRow(`SELECT count(*) FROM stego_members m JOIN stego_tenants t USING (tenant_id)
- JOIN stego_sign_ins s ON m.person = 'user:' || s.account_id WHERE s.issuer = $1 AND s.subject = $2 AND t.retired_at IS NULL`, f.issuer, sub).Scan(&n))
+	must(f.t, f.admin.QueryRow(`SELECT count(*) FROM stego.stego_members m JOIN stego.stego_tenants t USING (tenant_id)
+ JOIN stego.stego_sign_ins s ON m.person = 'user:' || s.account_id WHERE s.issuer = $1 AND s.subject = $2 AND t.retired_at IS NULL`, f.issuer, sub).Scan(&n))
 	return n
 }
 
 // tenants counts the tenants of the list.
 func (f *fixture) tenants() (n int) {
 	f.t.Helper()
-	must(f.t, f.admin.QueryRow("SELECT count(*) FROM stego_tenants").Scan(&n))
+	must(f.t, f.admin.QueryRow("SELECT count(*) FROM stego.stego_tenants").Scan(&n))
 	return n
 }
 
@@ -413,7 +413,7 @@ func TestOpen(t *testing.T) {
 			t.Fatalf("the open tenant of zoe answered %d %s, want 200", a.status, a.text)
 		}
 		// Only the openings of the checks below count in the hour.
-		execAll(t, f.admin, "UPDATE stego_tenants SET provisioned_at = now() - interval '2 hours'")
+		execAll(t, f.admin, "UPDATE stego.stego_tenants SET provisioned_at = now() - interval '2 hours'")
 		f.write(touch, "opener", "*")
 		f.eventually("the grant to open a tenant", func() bool { return f.open(f.b, "yan").status == http.StatusCreated })
 		f.settle(touch, "opener", "*")
@@ -528,7 +528,7 @@ func TestOpen(t *testing.T) {
 		if got := whole(); !slices.Equal(got, []string{unqualified + "#opener@*"}) {
 			t.Fatalf("the service-level resource has the tuples %v, want the openers and no operator", got)
 		}
-		execAll(t, f.admin, "UPDATE stego_tenants SET provisioned_at = now() - interval '2 hours'")
+		execAll(t, f.admin, "UPDATE stego.stego_tenants SET provisioned_at = now() - interval '2 hours'")
 		c := f.restart()
 		f.eventually("the opening of nils on a service with no operator", func() bool { return f.open(c, "nils").status == http.StatusCreated })
 		if a := f.send(c, "op", http.MethodPost, "/stego/tenants/"+f.mine["nils"]+"/retire", ""); a.status != http.StatusNotFound {

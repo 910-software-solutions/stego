@@ -92,7 +92,7 @@ func TestEmitted(t *testing.T) {
 	t.Run("ST-SUP-RC30-OC04-T04 The emitted migration makes the key table scoped by tenant, principal and key", func(t *testing.T) {
 		// The key table migration is the runtime's Migration, which the migration job applies; the component emits no
 		// SchemaSQL of its own since 01a27760-0cb1.
-		got, err := stegoidempotency.Migration(purgeRole, runtimeRole)
+		got, err := stegoidempotency.Migration(stegoidempotency.KeySchema, purgeRole, runtimeRole)
 		if err != nil {
 			t.Fatalf("the runtime's Migration: %v", err)
 		}
@@ -115,7 +115,7 @@ func TestEmitted(t *testing.T) {
 			t.Fatalf("the same key in another tenant: %v", err)
 		}
 		var rows, index int
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM idempotency_keys WHERE key = 'K1'`).Scan(&rows); err != nil || rows != 3 {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM stego.idempotency_keys WHERE key = 'K1'`).Scan(&rows); err != nil || rows != 3 {
 			t.Fatalf("key rows: %d (%v), want 3", rows, err)
 		}
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_indexes
@@ -165,7 +165,7 @@ func TestEmitted(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("Run did not stop after cancel")
 		}
-		rows, err := db.Query(`SELECT key FROM idempotency_keys ORDER BY key`)
+		rows, err := db.Query(`SELECT key FROM stego.idempotency_keys ORDER BY key`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -208,7 +208,7 @@ func TestEmitted(t *testing.T) {
 			if res.Commit || res.Replayed || res.Response.Status != status {
 				t.Fatalf("%d: Wrap gave commit %v, replayed %v, status %d; want the response and no commit", status, res.Commit, res.Replayed, res.Response.Status)
 			}
-			if n := count(t, db, `SELECT count(*) FROM idempotency_keys WHERE key = $1`, key); n != 0 {
+			if n := count(t, db, `SELECT count(*) FROM stego.idempotency_keys WHERE key = $1`, key); n != 0 {
 				t.Fatalf("%d: %d key rows stayed, want 0", status, n)
 			}
 			if n := count(t, db, `SELECT count(*) FROM todos WHERE id = $1`, key); n != 0 {
@@ -219,7 +219,7 @@ func TestEmitted(t *testing.T) {
 			if runs != 2 || res.Replayed || !res.Commit || res.Response.Status != http.StatusCreated {
 				t.Fatalf("%d: the retry ran the handler %d times in all (replayed %v, commit %v, status %d); want a second run that answers 201", status, runs, res.Replayed, res.Commit, res.Response.Status)
 			}
-			if n := count(t, db, `SELECT count(*) FROM idempotency_keys WHERE key = $1 AND response_code = 201`, key); n != 1 {
+			if n := count(t, db, `SELECT count(*) FROM stego.idempotency_keys WHERE key = $1 AND response_code = 201`, key); n != 1 {
 				t.Fatalf("%d: the retry stored %d key rows with 201, want 1", status, n)
 			}
 		}
@@ -297,15 +297,15 @@ func database(t *testing.T) (*sql.DB, string) {
 		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
 		_ = admin.Close()
 	})
-	schema := "public"
+	schema := "stego"
 	if _, err := admin.Exec(`DO $$ BEGIN CREATE ROLE ` + runtimeRole + ` NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`); err != nil {
 		t.Fatal(err)
 	}
-	text, err := stegoidempotency.Migration(purgeRole, runtimeRole)
+	text, err := stegoidempotency.Migration(stegoidempotency.KeySchema, purgeRole, runtimeRole)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(text); err != nil {
+	if _, err := db.Exec("CREATE SCHEMA stego;\n" + text); err != nil {
 		t.Fatalf("apply the Migration: %v", err)
 	}
 	return db, schema
@@ -318,7 +318,7 @@ const (
 )
 
 func insertKey(db *sql.DB, tenant, principal, key string, expires time.Time) error {
-	_, err := db.Exec(`INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
+	_, err := db.Exec(`INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
 		VALUES ($1, $2, $3, 'f', 'in_progress', $4, $5)`, tenant, principal, key, time.Now(), expires)
 	return err
 }

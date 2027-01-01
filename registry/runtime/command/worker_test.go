@@ -489,7 +489,7 @@ func TestWorkers(t *testing.T) {
 		if err := lease.Declare(e.ctx, e.admin, name); err != nil {
 			t.Fatal(err)
 		}
-		e.exec(`UPDATE leases SET token = 3 WHERE name = '` + name + `'`)
+		e.exec(`UPDATE stego.leases SET token = 3 WHERE name = '` + name + `'`)
 		h1, err := lease.New(e.pool, name, "h1", lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
@@ -499,7 +499,7 @@ func TestWorkers(t *testing.T) {
 			t.Fatalf("h1 acquired token %v, %v; want 4", held, err)
 		}
 		// The lease expires in the row, while h1's run holds it.
-		e.exec(`UPDATE leases SET expires_at = now() - interval '1 second' WHERE name = '` + name + `'`)
+		e.exec(`UPDATE stego.leases SET expires_at = now() - interval '1 second' WHERE name = '` + name + `'`)
 		w := e.worker("sync-partner-orders", "sync", nil, e.orders)
 		running, release := make(chan struct{}), make(chan struct{})
 		first := make(chan error, 1)
@@ -906,7 +906,7 @@ func TestConsumers(t *testing.T) {
  ORDER BY sequence DESC LIMIT 1`).Scan(&held); err != nil {
 				return err
 			}
-			a.exec(`INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
+			a.exec(`INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
  VALUES ('t1', 'service_account:apply-partner-replies', $1, 'f', 'in_progress', now(), now() + interval '1 hour')`, held.String())
 			return nil
 		}
@@ -951,7 +951,7 @@ func TestConsumers(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tickTenant != "t1" || tickPrincipal != "service_account:sync-partner-orders" ||
-			e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND action = 'sync-partner-orders'
+			e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'sync-partner-orders'
  AND actor_id = 'service_account:sync-partner-orders' AND operation = 'sync-partner-orders' AND on_behalf_of = ''`) != 1 {
 			t.Fatalf("the worker handle reported %s and %s, or its audit row is not the worker's", tickTenant, tickPrincipal)
 		}
@@ -973,7 +973,7 @@ func TestConsumers(t *testing.T) {
 			origin != "reserve-and-charge" {
 			t.Fatalf("the consumer saw %s and %s; the row stores %s and %s", seenTenant, seenPrincipal, principal, origin)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't2' AND action = 'apply-partner-replies'
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't2' AND action = 'apply-partner-replies'
  AND actor_id = 'service_account:apply-partner-replies' AND on_behalf_of = 'user:u-7' AND resource_id = 'o-1'`); n != 1 {
 			t.Fatalf("%d audit rows of the consumer name the service account and, on whose behalf, user:u-7; want 1", n)
 		}
@@ -1037,7 +1037,7 @@ func TestConsumers(t *testing.T) {
 		if strings.Join(calls, ",") != want {
 			t.Fatalf("the decisions are %v, want %s", calls, want)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND resource_id = 'o-1'
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND resource_id = 'o-1'
  AND action = 'apply-partner-replies' AND on_behalf_of = 'user:u-7' AND after::text LIKE '%applied-lc17%'`); n != 1 {
 			t.Fatalf("%d audit rows of o-1 name user:u-7 on whose behalf the worker acted, want 1", n)
 		}

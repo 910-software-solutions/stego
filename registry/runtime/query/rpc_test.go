@@ -136,7 +136,7 @@ func TestServeRPC(t *testing.T) {
 		if body, _ := json.Marshal(out.AsMap()); string(body) != `{"id":"o1","total":4711,"unknown_member":true}` {
 			t.Fatalf("the get gave %s, want the JSON body of the HTTP handler", body)
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'read' AND operation = 'get-order' AND resource_id = 'ch-1' AND outcome = 'ok'"); n != 1 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'read' AND operation = 'get-order' AND resource_id = 'ch-1' AND outcome = 'ok'"); n != 1 {
 			t.Fatalf("the get wrote %d read audit rows of the charge, want one as over HTTP", n)
 		}
 		// A deny and a missing row are both NotFound, with no data of the row.

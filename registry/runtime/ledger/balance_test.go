@@ -54,7 +54,7 @@ func TestBalance(t *testing.T) {
 		// The snapshot reads pg_snapshot_xmin, which another database's older transaction would hold back.
 		f.awaitOthers()
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, `INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
+			_, err := tx.ExecContext(f.ctx, `INSERT INTO stego.balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
  VALUES ('acme', 'usd', 'cr', pg_snapshot_xmin(pg_current_snapshot()), 1000, 1, 0)`)
 			return err
 		})
@@ -67,7 +67,7 @@ func TestBalance(t *testing.T) {
 		// The snapshot reads pg_snapshot_xmin, which another database's older transaction would hold back.
 		f.awaitOthers()
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, `INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
+			_, err := tx.ExecContext(f.ctx, `INSERT INTO stego.balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
  VALUES ('acme', 'usd', 'cr', pg_snapshot_xmin(pg_current_snapshot()), 5, 3, 0)`)
 			return err
 		})
@@ -133,7 +133,7 @@ func TestBalance(t *testing.T) {
 		var rows, ordered int
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
 			return tx.QueryRowContext(f.ctx, `SELECT count(*), count(*) FILTER (WHERE effective_at < posted_at)
- FROM entries WHERE transfer_id = $1 AND effective_at IS NOT NULL AND posted_at IS NOT NULL`, tr.ID).Scan(&rows, &ordered)
+ FROM stego.entries WHERE transfer_id = $1 AND effective_at IS NOT NULL AND posted_at IS NOT NULL`, tr.ID).Scan(&rows, &ordered)
 		})
 		if rows != 2 || ordered != 2 {
 			t.Fatalf("%d entries keep both times and %d have effective_at before posted_at; want 2 and 2", rows, ordered)
@@ -153,17 +153,17 @@ func TestBalance(t *testing.T) {
 		f.post(f.runtime, "k1", dr("hot", 30), cr("cr", 30))
 		// The snapshot reads pg_snapshot_xmin, which another database's older transaction would hold back.
 		f.awaitOthers()
-		err := f.raw(`INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
+		err := f.raw(`INSERT INTO stego.balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
  VALUES ('acme', 'usd', 'cr', pg_snapshot_xmin(pg_current_snapshot()), 1000000, 1, 1)`)
 		if sqlState(err) != "42501" {
 			t.Fatalf("a direct snapshot insert as the runtime role: %v; want a permission error", err)
 		}
-		if err := f.raw("SELECT ledger_snapshot('acme', 'usd', 1, 1000000)"); sqlState(err) != "42883" {
+		if err := f.raw("SELECT stego.ledger_snapshot('acme', 'usd', 1, 1000000)"); sqlState(err) != "42883" {
 			t.Fatalf("ledger_snapshot with an amount: %v; want no such function", err)
 		}
 		var args string
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT pg_get_function_arguments('ledger_snapshot'::regproc)").Scan(&args)
+			return tx.QueryRowContext(f.ctx, "SELECT pg_get_function_arguments('stego.ledger_snapshot'::regproc)").Scan(&args)
 		})
 		if args != "p_tenant text, p_ledger text, p_token bigint" {
 			t.Fatalf("ledger_snapshot takes %q; want no amount", args)

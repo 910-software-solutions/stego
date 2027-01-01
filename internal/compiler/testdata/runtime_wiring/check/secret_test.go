@@ -278,7 +278,7 @@ func secretChecks(t *testing.T, s *service, owner caller) {
 		tx, err := s.admin.Begin()
 		must(t, err)
 		var held int
-		must(t, tx.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM public.attempt_counts FOR UPDATE) AS locked`).Scan(&held))
+		must(t, tx.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM stego.attempt_counts FOR UPDATE) AS locked`).Scan(&held))
 		if held < len(guarded) {
 			_ = tx.Rollback()
 			t.Fatalf("the wrong PINs of %d orders left %d count rows", len(guarded), held)

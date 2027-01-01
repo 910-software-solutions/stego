@@ -29,7 +29,7 @@ func TestCallerField(t *testing.T) {
 		if got, want := name(e, "n1"), u7(t).Subject().ID; got != want {
 			t.Errorf("the row holds %q, want the caller %q", got, want)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE after::text LIKE '%"name": "u-7"%' OR after::text LIKE '%"name":"u-7"%'`); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE after::text LIKE '%"name": "u-7"%' OR after::text LIKE '%"name":"u-7"%'`); n != 1 {
 			t.Errorf("%d audit rows hold the caller as the name, want 1", n)
 		}
 	})

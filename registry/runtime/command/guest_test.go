@@ -48,7 +48,7 @@ func TestGuest(t *testing.T) {
 		if err := bothRun(t, e, cmd, guest, member, "nothing", func(context.Context, *Handle[testProbe]) error { return nil }); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("a command that decides nothing gives the guest %v, want not found", err)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys`); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys`); n != 1 {
 			t.Fatalf("the two calls left %d stored answers, want the member's only", n)
 		}
 		// A transient answer of the fill is stored nowhere, and the guest does not get it either.
@@ -343,7 +343,7 @@ func TestGuest(t *testing.T) {
 				t.Fatalf("a guest who may only view the row checks its code: matched %t, %v", matched, err)
 			}
 		}
-		if n := e.count("SELECT count(*) FROM public.attempt_counts"); n != 0 {
+		if n := e.count("SELECT count(*) FROM stego.attempt_counts"); n != 0 {
 			t.Errorf("the refused guest left %d counts", n)
 		}
 		if matched, err := try(open, "user:owner", right); err != nil || !matched {

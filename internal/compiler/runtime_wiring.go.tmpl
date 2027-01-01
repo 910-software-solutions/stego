@@ -956,7 +956,7 @@ func (rt *Runtime) Readiness() http.Handler {
 
 // tenantSchema is the schema of the tenant list stego_tenants that the migration job makes and the audit jobs visit
 // (ST-SUP-RP04-LC07).
-const tenantSchema = "public"
+const tenantSchema = "stego"
 
 {{if .Versions -}}
 // apiVersions are the major versions of the API that the declaration serves (ST-DECL-INV129), and the routes that only

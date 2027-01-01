@@ -966,9 +966,9 @@ func TestBackfillStall(t *testing.T) {
 	// token below that and a token above it with no renew running still fence the batch before its step. A tracer
 	// changes the lease row right before the read of the first batch, after prepare, whose Fence would find it first.
 	for _, c := range []struct{ name, change string }{
-		{"another holder", "UPDATE leases SET holder='h2' WHERE name=$1"},
-		{"a token below the holder's", "UPDATE leases SET token=token-1 WHERE name=$1"},
-		{"a token above the holder's with no renew running", "UPDATE leases SET token=token+1 WHERE name=$1"},
+		{"another holder", "UPDATE stego.leases SET holder='h2' WHERE name=$1"},
+		{"a token below the holder's", "UPDATE stego.leases SET token=token-1 WHERE name=$1"},
+		{"a token above the holder's with no renew running", "UPDATE stego.leases SET token=token+1 WHERE name=$1"},
 	} {
 		t.Run("ST-SUP-RP09-LC12-T01 A stall emits schema.backfill.stalled once and keeps the backfill running: the unlocked read of the lease row fences the batch on "+c.name, func(t *testing.T) {
 			d := openDatabase(t)

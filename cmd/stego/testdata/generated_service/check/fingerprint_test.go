@@ -293,7 +293,7 @@ type caller struct {
 // provisioning.
 func (s *service) as(subject, tenantID string) caller {
 	t := s.t
-	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
@@ -306,12 +306,12 @@ func (s *service) as(subject, tenantID string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, c.token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
-	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
 		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
 	}
 	return c
@@ -325,13 +325,13 @@ func (s *service) writeRelation(update *v1.RelationshipUpdate) {
 	tx, err := s.admin.Begin()
 	must(s.t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(s.t, err)
 	written, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
 	must(s.t, err)
 	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
 	must(s.t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(s.t, err)
 	must(s.t, tx.Commit())
 }

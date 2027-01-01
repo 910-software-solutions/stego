@@ -62,7 +62,7 @@ func TestFileVersions(t *testing.T) {
 		if n := d.reads(t, OperationDownload); n != 4 {
 			t.Errorf("%d read audit rows of 4 downloads", n)
 		}
-		if n := d.count(t, `SELECT count(DISTINCT after::text::jsonb->>'version') FROM audit_event WHERE operation = 'download'`); n != 3 {
+		if n := d.count(t, `SELECT count(DISTINCT after::text::jsonb->>'version') FROM stego.audit_event WHERE operation = 'download'`); n != 3 {
 			t.Errorf("the audit rows name %d versions of 3", n)
 		}
 		tag := `"` + stored[0].SHA256() + `"`
@@ -91,7 +91,7 @@ func TestFileVersions(t *testing.T) {
 		if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged"); err != nil || a.StatusCode != http.StatusOK || !bytes.Equal(body, jpeg("two")) {
 			t.Errorf("the last version gave %v %q, %v", a, body, err)
 		}
-		if n := d.count(t, `SELECT count(*) FROM audit_event WHERE operation = 'download' AND after::text::jsonb->>'version' = '1' AND after::text::jsonb->>'field_id' = 'content'`); n != 1 {
+		if n := d.count(t, `SELECT count(*) FROM stego.audit_event WHERE operation = 'download' AND after::text::jsonb->>'version' = '1' AND after::text::jsonb->>'field_id' = 'content'`); n != 1 {
 			t.Errorf("%d read audit rows of the version 1", n)
 		}
 		if p, numbers := list(t, d, ""); numbers != "2 1" || p.Items[1].Bytes != int64(len(first)) {

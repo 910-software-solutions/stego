@@ -179,7 +179,7 @@ func TestContinuedUpload(t *testing.T) {
 		if _, err := again(t, e, "r", second.ID()); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := Clean(context.Background(), e.db, "public", Cleaning{}); err != nil || n != 1 {
+		if n, err := Clean(context.Background(), e.db, "stego", Cleaning{}); err != nil || n != 1 {
 			t.Errorf("the cleaning removed %d, %v", n, err)
 		}
 		if used := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`); used != 0 {

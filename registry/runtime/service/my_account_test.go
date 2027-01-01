@@ -51,7 +51,7 @@ func TestMyAccount(t *testing.T) {
 	google.Publish(keys["google"])
 	issuers := map[string]string{"microsoft": microsoft.Issuer("/m"), "google": google.Issuer("/g")}
 	declared := parts(nil, new(int))
-	declared.Provisioning, declared.Workers.TenantSchema = provisioning, "public"
+	declared.Provisioning, declared.Workers.TenantSchema = provisioning, "stego"
 	svc, err := New(ctx, Settings{DatabaseURL: f.runtimeURL(), SpiceDB: spice, CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0",
 		Providers: []SignInProvider{{Name: "microsoft", Issuer: issuers["microsoft"], Audience: "todo", CAFile: microsoft.CAFile(t)},
 			{Name: "google", Issuer: issuers["google"], Audience: "todo", CAFile: google.CAFile(t)}}}, declared)
@@ -70,7 +70,7 @@ func TestMyAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(t, "INSERT INTO stego_tenants (tenant_id) VALUES ('t1')")
+	exec(t, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')")
 
 	router := http.NewServeMux()
 	read, add, detach := svc.MyAccount()
@@ -168,7 +168,7 @@ func TestMyAccount(t *testing.T) {
 
 	t.Run("ST-SUP-RC27-OC34-T01 A person changes from one provider to another, and stays the same person with the same tenant", func(t *testing.T) {
 		ann := person(t, "microsoft", "ann-m")
-		exec(t, "INSERT INTO stego_members (person, tenant_id) VALUES ('user:' || $1, 't1')", ann)
+		exec(t, "INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:' || $1, 't1')", ann)
 		of, at := token("microsoft", "ann-m", 0), token("google", "ann-g", 0)
 		// The same address joins nothing: the sign-in at Google opens no account.
 		if code, a, _ := send(t, http.MethodGet, base, at, ""); code != http.StatusOK || a.Account != nil || len(a.SignIns) != 0 {
@@ -272,7 +272,7 @@ func TestMyAccount(t *testing.T) {
 		by := token("microsoft", "carl", 0)
 		member, operator := person(t, "google", "member"), person(t, "google", "operator")
 		empty := person(t, "google", "empty")
-		exec(t, "INSERT INTO stego_members (person, tenant_id) VALUES ('user:' || $1, 't1')", member)
+		exec(t, "INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:' || $1, 't1')", member)
 		relations, err := svc.provider.RelationsOf(ctx, "service")
 		if err != nil || len(relations) == 0 {
 			t.Fatalf("the schema of the test has the relations %v, %v", relations, err)
@@ -327,8 +327,8 @@ func TestMyAccount(t *testing.T) {
 		if n := strings.Count(lines.String(), SignInChangedEvent); n != 1 || strings.Contains(lines.String(), "dora") || strings.Contains(lines.String(), "acme") {
 			t.Errorf("the change wrote %d lines: %s", n, lines.String())
 		}
-		exec(t, "ALTER FUNCTION stego_sign_ins_of(uuid) RENAME TO away")
-		defer exec(t, "ALTER FUNCTION away(uuid) RENAME TO stego_sign_ins_of")
+		exec(t, "ALTER FUNCTION stego.stego_sign_ins_of(uuid) RENAME TO away")
+		defer exec(t, "ALTER FUNCTION stego.away(uuid) RENAME TO stego_sign_ins_of")
 		if code, a, w := send(t, http.MethodGet, base, by, ""); code != http.StatusInternalServerError || a.Code != "internal" || strings.Contains(w.Body.String(), "stego_") {
 			t.Errorf("a failed read gave %d %s", code, w.Body)
 		}

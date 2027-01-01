@@ -40,9 +40,13 @@ const StepSchema = "stego_steps"
 // so no foreign key of a reference has this name.
 func TenantKeyName(table, key string) string { return sqlName(table, key, "fkey") }
 
-// tenantList is the tenant list of the migration job, in public, as pg_get_constraintdef names it with the search
-// path pg_catalog (the generated wiring gives the job the tenant schema public).
-const tenantList = "public.stego_tenants"
+// runtimeSchema is the schema of the shared tables of the runtime library, which the migration job makes, such as the
+// tenant list, the leases and the counts of wrong checks. The tables of the entities are in public.
+const runtimeSchema = "stego"
+
+// tenantList is the tenant list of the migration job as pg_get_constraintdef names it with the search path pg_catalog
+// (the generated wiring gives the job the tenant schema runtimeSchema).
+const tenantList = runtimeSchema + ".stego_tenants"
 
 // TenantPolicy is the name of the one tenant policy that the tenancy component makes on each owned table
 // (ST-SUP-RC27-OC03); the manifest names it.

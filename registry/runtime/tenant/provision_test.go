@@ -29,18 +29,18 @@ func TestTenantProvisioning(t *testing.T) {
 			return hookFailure
 		}
 		for _, id := range []string{"t2", "t1"} {
-			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, id), []Hook{writeRow}); err != nil {
+			if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, id), []Hook{writeRow}); err != nil {
 				t.Fatalf("provision %s: %v", id, err)
 			}
 		}
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "t3"), []Hook{failAfterWrite}); !errors.Is(err, hookFailure) {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "t3"), []Hook{failAfterWrite}); !errors.Is(err, hookFailure) {
 			t.Fatalf("provision t3 with a failing hook returned %v, want the hook's error", err)
 		}
 
 		visit := func() (visited []string, rows map[string]int) {
 			t.Helper()
 			rows = map[string]int{}
-			err := EachListed(ctx, env.runtimeDB, "public", func(ctx context.Context, tx Querier, tenant Tenant) error {
+			err := EachListed(ctx, env.runtimeDB, "stego", func(ctx context.Context, tx Querier, tenant Tenant) error {
 				visited = append(visited, tenant.ID())
 				var count int
 				if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&count); err != nil {
@@ -59,7 +59,7 @@ func TestTenantProvisioning(t *testing.T) {
 			t.Fatalf("Each visited %v with the hook rows %v, want t1 and t2 in that order with one hook row each", visited, rows)
 		}
 		var listed, hookRows int
-		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego_tenants WHERE tenant_id = 't3'").Scan(&listed); err != nil {
+		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 't3'").Scan(&listed); err != nil {
 			t.Fatal(err)
 		}
 		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM items WHERE tenant_id = 't3'").Scan(&hookRows); err != nil {
@@ -69,7 +69,7 @@ func TestTenantProvisioning(t *testing.T) {
 			t.Fatalf("after the failed hook the list holds %d rows and items %d rows of t3, want none", listed, hookRows)
 		}
 
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), nil); err != nil {
 			t.Fatalf("retire t2: %v", err)
 		}
 		visited, _ = visit()
@@ -77,7 +77,7 @@ func TestTenantProvisioning(t *testing.T) {
 			t.Fatalf("after the retirement of t2 Each visited %v, want t1 only", visited)
 		}
 		var retired sql.NullTime
-		if err := env.db.QueryRowContext(ctx, "SELECT retired_at FROM stego_tenants WHERE tenant_id = 't2'").Scan(&retired); err != nil {
+		if err := env.db.QueryRowContext(ctx, "SELECT retired_at FROM stego.stego_tenants WHERE tenant_id = 't2'").Scan(&retired); err != nil {
 			t.Fatalf("the row of t2 is not in the tenant list after the retirement: %v", err)
 		}
 		if !retired.Valid {
@@ -87,7 +87,7 @@ func TestTenantProvisioning(t *testing.T) {
 			t.Fatalf("after the retirement items holds %d rows of t2 (%v), want its hook row", hookRows, err)
 		}
 
-		_, err := env.runtimeDB.ExecContext(ctx, "INSERT INTO stego_tenants (tenant_id) VALUES ('t4')")
+		_, err := env.runtimeDB.ExecContext(ctx, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t4')")
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Fatalf("the insert into stego_tenants as the runtime role returned %v, want a refusal for privilege (42501)", err)
@@ -131,14 +131,14 @@ func TestTenantProvisioning(t *testing.T) {
 		if err := db.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || strings.ReplaceAll(path, " ", "") != "decoy,pg_catalog,public" {
 			t.Fatalf("the caller's search_path is %q (%v), want the decoy schema first", path, err)
 		}
-		if err := Provision(ctx, db, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Provision(ctx, db, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatalf("Provision with the decoy search_path: %v", err)
 		}
-		if err := Retire(ctx, db, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Retire(ctx, db, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatalf("Retire with the decoy search_path: %v", err)
 		}
 		var real, decoy int
-		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM public.stego_tenants WHERE tenant_id = 't1' AND retired_at IS NOT NULL").Scan(&real); err != nil {
+		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 't1' AND retired_at IS NOT NULL").Scan(&real); err != nil {
 			t.Fatal(err)
 		}
 		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM decoy.stego_tenants").Scan(&decoy); err != nil {
@@ -163,13 +163,13 @@ func TestTenantProvisioning(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = pinned.Close() // the one connection, with its temporary table, goes back to the pool
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t9"), nil); !errors.Is(err, ErrNotProvisioned) {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t9"), nil); !errors.Is(err, ErrNotProvisioned) {
 			t.Fatalf("Retire of t9, which only the temporary table holds, returned %v, want ErrNotProvisioned", err)
 		}
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "t5"), nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "t5"), nil); err != nil {
 			t.Fatal(err)
 		}
-		listed, err := List(ctx, env.runtimeDB, "public")
+		listed, err := List(ctx, env.runtimeDB, "stego")
 		if err != nil || len(listed) != 1 || listed[0].ID() != "t5" {
 			t.Fatalf("with the temporary table List gave %v (%v), want t5 only", listed, err)
 		}
@@ -189,20 +189,20 @@ func TestTenantProvisioning(t *testing.T) {
 			// for any other writer of the table.
 			if tenant, err := New(Requested(ProvisionAction, bad, allowedFor(bad))); err == nil {
 				t.Errorf("New accepted the tenant ID %q", bad)
-				_ = Provision(ctx, env.runtimeDB, "public", tenant, []Hook{hook})
+				_ = Provision(ctx, env.runtimeDB, "stego", tenant, []Hook{hook})
 			}
-			_, err := env.db.ExecContext(ctx, "INSERT INTO stego_tenants (tenant_id) VALUES ($1)", bad)
+			_, err := env.db.ExecContext(ctx, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1)", bad)
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
 				t.Errorf("the CHECK did not refuse the tenant ID %q: %v", bad, err)
 			}
 		}
 		longest := strings.Repeat("x", 255)
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, longest), []Hook{hook}); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, longest), []Hook{hook}); err != nil {
 			t.Fatalf("Provision of a tenant ID of 255 bytes: %v", err)
 		}
 		var rows int
-		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego_tenants").Scan(&rows); err != nil {
+		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego.stego_tenants").Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		if rows != 1 || hookRuns != 1 {
@@ -213,11 +213,11 @@ func TestTenantProvisioning(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()
 		for _, id := range []string{"t3", "t1", "t2"} {
-			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, id), nil); err != nil {
+			if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, id), nil); err != nil {
 				t.Fatalf("provision %s: %v", id, err)
 			}
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), nil); err != nil {
 			t.Fatalf("retire t2: %v", err)
 		}
 		ids := func(tenants []Tenant, err error) string {
@@ -231,16 +231,16 @@ func TestTenantProvisioning(t *testing.T) {
 			}
 			return strings.Join(out, ",")
 		}
-		if got := ids(ListAll(ctx, env.runtimeDB, "public")); got != "t1,t2,t3" {
+		if got := ids(ListAll(ctx, env.runtimeDB, "stego")); got != "t1,t2,t3" {
 			t.Fatalf("ListAll gave %s, want t1,t2,t3 with the retired t2", got)
 		}
-		if got := ids(List(ctx, env.runtimeDB, "public")); got != "t1,t3" {
+		if got := ids(List(ctx, env.runtimeDB, "stego")); got != "t1,t3" {
 			t.Fatalf("List gave %s, want t1,t3 with no retired tenant", got)
 		}
 		if _, err := ListAll(ctx, env.runtimeDB, ""); err == nil {
 			t.Fatal("ListAll with no schema gave no error")
 		}
-		if _, err := ListAll(ctx, nil, "public"); err == nil {
+		if _, err := ListAll(ctx, nil, "stego"); err == nil {
 			t.Fatal("ListAll with no database gave no error")
 		}
 	})
@@ -248,11 +248,11 @@ func TestTenantProvisioning(t *testing.T) {
 	t.Run("ST-SUP-RP04-LC07-T05 The migration text of the tenant list runs again with no error", func(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatalf("provision t1: %v", err)
 		}
 		// newPG ran the text once as the owner role; the migration job runs it again on every release.
-		migration, err := Migration("public", env.runtime)
+		migration, err := Migration("stego", env.runtime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -262,14 +262,14 @@ func TestTenantProvisioning(t *testing.T) {
 			}
 		}
 		var rows int
-		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego_tenants WHERE tenant_id = 't1' AND retired_at IS NULL").Scan(&rows); err != nil || rows != 1 {
+		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 't1' AND retired_at IS NULL").Scan(&rows); err != nil || rows != 1 {
 			t.Fatalf("after the runs the tenant list holds %d rows of t1 (%v), want the provisioned row", rows, err)
 		}
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), nil); err != nil {
 			t.Fatalf("provision t2 after the runs: %v", err)
 		}
 		var listed []string
-		if err := EachListed(ctx, env.runtimeDB, "public", func(_ context.Context, _ Querier, tenant Tenant) error {
+		if err := EachListed(ctx, env.runtimeDB, "stego", func(_ context.Context, _ Querier, tenant Tenant) error {
 			listed = append(listed, tenant.ID())
 			return nil
 		}); err != nil {
@@ -279,7 +279,7 @@ func TestTenantProvisioning(t *testing.T) {
 			t.Fatalf("after the runs Each visited %v, want t1 and t2", listed)
 		}
 		// The runs keep the privileges: the runtime role still writes the table only through the functions.
-		_, err = env.runtimeDB.ExecContext(ctx, "INSERT INTO stego_tenants (tenant_id) VALUES ('t4')")
+		_, err = env.runtimeDB.ExecContext(ctx, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t4')")
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Fatalf("the insert into stego_tenants as the runtime role after the runs returned %v, want a refusal for privilege (42501)", err)
@@ -318,14 +318,14 @@ func TestOpenBusy(t *testing.T) {
 		}
 		// Two tenants of an hour ago, one that is retired, and two of 50 and 10 minutes ago.
 		for id, minutes := range map[string]int{"old-1": 61, "old-2": 600, "a": 50, "b": 10} {
-			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, id), nil); err != nil {
+			if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, id), nil); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := env.db.ExecContext(ctx, "UPDATE stego_tenants SET provisioned_at = now() - make_interval(mins => $2) WHERE tenant_id = $1", id, minutes); err != nil {
+			if _, err := env.db.ExecContext(ctx, "UPDATE stego.stego_tenants SET provisioned_at = now() - make_interval(mins => $2) WHERE tenant_id = $1", id, minutes); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "b"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "b"), nil); err != nil {
 			t.Fatal(err)
 		}
 		if d := open(3); d != 0 {

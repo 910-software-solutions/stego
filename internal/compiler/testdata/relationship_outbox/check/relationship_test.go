@@ -590,7 +590,7 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	c := caller{token: token}
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
@@ -599,10 +599,10 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	// The tenant of the caller is provisioned, so the tenant check of the generated service lets its requests through
 	// (ST-SUP-RC27-OC11); the checks of this file prove other contracts, so the fixture adds it to the tenant list as
 	// the administrator, not through Provision.
-	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
-	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
 		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
 	}
 	return c

@@ -209,11 +209,11 @@ func newPG(t *testing.T) *pgEnv {
 			" WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 		"GRANT SELECT, INSERT ON items TO "+env.runtime,
 	)
-	migration, err := Migration("public", env.runtime)
+	migration, err := Migration("stego", env.runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminExec(t, env.ownerDB, migration)
+	adminExec(t, env.ownerDB, pgtest.RuntimeSchema(env.runtime), migration)
 	env.runtimeDB = openURL(t, env.url(env.runtime, rolePassword), env.statements)
 	return env
 }
@@ -482,119 +482,119 @@ func TestTenantIdentity(t *testing.T) {
 			"Each": func() error {
 				return Each(ctx, db, []Tenant{zero}, func(context.Context, Querier, Tenant) error { return nil })
 			},
-			"Provision":    func() error { return Provision(ctx, db, "public", zero, nil) },
+			"Provision":    func() error { return Provision(ctx, db, "stego", zero, nil) },
 			"Commit":       func() error { return Commit(ctx, nil, zero) },
-			"ActiveIn":     func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
+			"ActiveIn":     func() error { _, err := ActiveIn(ctx, db, "stego", zero); return err },
 			"HoldList":     func() error { return HoldList(ctx, db, zero) },
-			"ChangeAdmins": func() error { return ChangeAdmins(ctx, db, "public", zero, nil) },
-			"SetAdmins":    func() error { _, err := SetAdmins(ctx, db, "public", zero, []string{"user:a"}); return err },
-			"EndMembers":   func() error { return EndMembers(ctx, db, "public", zero) },
+			"ChangeAdmins": func() error { return ChangeAdmins(ctx, db, "stego", zero, nil) },
+			"SetAdmins":    func() error { _, err := SetAdmins(ctx, db, "stego", zero, []string{"user:a"}); return err },
+			"EndMembers":   func() error { return EndMembers(ctx, db, "stego", zero) },
 			"OpenTenant": func() error {
-				_, err := OpenTenant(ctx, db, Opening{Schema: "public"}, zero, given(person{}), nil)
+				_, err := OpenTenant(ctx, db, Opening{Schema: "stego"}, zero, given(person{}), nil)
 				return err
 			},
-			"Retire":        func() error { return Retire(ctx, db, "public", zero, nil) },
-			"ChangeMembers": func() error { return ChangeMembers(ctx, db, "public", zero, time.Second, nil) },
-			"RolesOf":       func() error { _, err := RolesOf(ctx, db, "public", zero, "user:a"); return err },
-			"SetRoles":      func() error { return SetRoles(ctx, db, "public", zero, "user:a", []string{"editor"}) },
-			"MembersOf":     func() error { _, _, err := MembersOf(ctx, db, "public", zero, "", 1); return err },
+			"Retire":        func() error { return Retire(ctx, db, "stego", zero, nil) },
+			"ChangeMembers": func() error { return ChangeMembers(ctx, db, "stego", zero, time.Second, nil) },
+			"RolesOf":       func() error { _, err := RolesOf(ctx, db, "stego", zero, "user:a"); return err },
+			"SetRoles":      func() error { return SetRoles(ctx, db, "stego", zero, "user:a", []string{"editor"}) },
+			"MembersOf":     func() error { _, _, err := MembersOf(ctx, db, "stego", zero, "", 1); return err },
 			"Invite": func() error {
-				_, err := Invite(ctx, db, "public", zero, NewInvitation{ID: "x", Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
+				_, err := Invite(ctx, db, "stego", zero, NewInvitation{ID: "x", Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
 				return err
 			},
-			"OpenInvitations": func() error { _, err := OpenInvitations(ctx, db, "public", zero); return err },
-			"InvitationState": func() error { _, _, err := InvitationState(ctx, db, "public", zero, "x"); return err },
-			"Withdraw":        func() error { _, err := Withdraw(ctx, db, "public", zero, "x"); return err },
+			"OpenInvitations": func() error { _, err := OpenInvitations(ctx, db, "stego", zero); return err },
+			"InvitationState": func() error { _, _, err := InvitationState(ctx, db, "stego", zero, "x"); return err },
+			"Withdraw":        func() error { _, err := Withdraw(ctx, db, "stego", zero, "x"); return err },
 			"Accept": func() error {
-				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Newcomer{}, []string{"editor"}, 1)
+				_, err := Accept(ctx, db, "stego", zero, [InvitationDigestSize]byte{}, Newcomer{}, []string{"editor"}, 1)
 				return err
 			},
 			"MakeRecovery": func() error {
-				_, _, err := MakeRecovery(ctx, db, "public", zero, NewRecovery{ID: "x", Person: "user:a", Maker: "user:b", Life: time.Hour})
+				_, _, err := MakeRecovery(ctx, db, "stego", zero, NewRecovery{ID: "x", Person: "user:a", Maker: "user:b", Life: time.Hour})
 				return err
 			},
-			"WithdrawRecovery": func() error { _, err := WithdrawRecovery(ctx, db, "public", zero, "user:a"); return err },
+			"WithdrawRecovery": func() error { _, err := WithdrawRecovery(ctx, db, "stego", zero, "user:a"); return err },
 			"Recover": func() error {
-				_, err := Recover(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Recovering{Issuer: "i", Subject: "s"})
+				_, err := Recover(ctx, db, "stego", zero, [InvitationDigestSize]byte{}, Recovering{Issuer: "i", Subject: "s"})
 				return err
 			},
-			"Admit":     func() error { _, err := Admit(ctx, db, "public", zero, Admission{}); return err },
-			"Block":     func() error { return Block(ctx, db, "public", zero, "user:a") },
-			"AddDomain": func() error { return AddDomain(ctx, db, "public", zero, NewDomain{}) },
-			"Domains":   func() error { _, err := Domains(ctx, db, "public", zero); return err },
-			"DomainOf":  func() error { _, err := DomainOf(ctx, db, "public", zero, "x"); return err },
-			"SetDomain": func() error { return SetDomain(ctx, db, "public", zero, "x", "editor", "") },
-			"EndDomain": func() error { return EndDomain(ctx, db, "public", zero, "x") },
+			"Admit":     func() error { _, err := Admit(ctx, db, "stego", zero, Admission{}); return err },
+			"Block":     func() error { return Block(ctx, db, "stego", zero, "user:a") },
+			"AddDomain": func() error { return AddDomain(ctx, db, "stego", zero, NewDomain{}) },
+			"Domains":   func() error { _, err := Domains(ctx, db, "stego", zero); return err },
+			"DomainOf":  func() error { _, err := DomainOf(ctx, db, "stego", zero, "x"); return err },
+			"SetDomain": func() error { return SetDomain(ctx, db, "stego", zero, "x", "editor", "") },
+			"EndDomain": func() error { return EndDomain(ctx, db, "stego", zero, "x") },
 			"CheckedDomain": func() error {
-				_, err := CheckedDomain(ctx, db, "public", zero, "x", "token", SightSeen, time.Hour)
+				_, err := CheckedDomain(ctx, db, "stego", zero, "x", "token", SightSeen, time.Hour)
 				return err
 			},
 			"DomainOpens": func() error {
-				_, _, err := DomainOpens(ctx, db, "public", zero, companydomain.Domain{}, []string{"editor"}, time.Hour)
+				_, _, err := DomainOpens(ctx, db, "stego", zero, companydomain.Domain{}, []string{"editor"}, time.Hour)
 				return err
 			},
-			"ConnectDirectory": func() error { return ConnectDirectory(ctx, db, "public", zero, Directory{Issuer: "i"}) },
-			"DirectoryOf":      func() error { _, err := DirectoryOf(ctx, db, "public", zero); return err },
-			"SetDirectory":     func() error { return SetDirectory(ctx, db, "public", zero, DirectorySettings{}) },
-			"Disconnect":       func() error { return Disconnect(ctx, db, "public", zero) },
-			"DirectoryMembers": func() error { _, err := DirectoryMembers(ctx, db, "public", zero, "", 1); return err },
+			"ConnectDirectory": func() error { return ConnectDirectory(ctx, db, "stego", zero, Directory{Issuer: "i"}) },
+			"DirectoryOf":      func() error { _, err := DirectoryOf(ctx, db, "stego", zero); return err },
+			"SetDirectory":     func() error { return SetDirectory(ctx, db, "stego", zero, DirectorySettings{}) },
+			"Disconnect":       func() error { return Disconnect(ctx, db, "stego", zero) },
+			"DirectoryMembers": func() error { _, err := DirectoryMembers(ctx, db, "stego", zero, "", 1); return err },
 			"AddDirectorySecret": func() error {
-				return AddDirectorySecret(ctx, db, "public", zero, "x", [SecretDigestSize]byte{}, "user:a")
+				return AddDirectorySecret(ctx, db, "stego", zero, "x", [SecretDigestSize]byte{}, "user:a")
 			},
-			"DirectorySecrets":    func() error { _, err := DirectorySecrets(ctx, db, "public", zero); return err },
-			"EndDirectorySecret":  func() error { return EndDirectorySecret(ctx, db, "public", zero, "x") },
-			"DirectoryUsers":      func() error { _, _, err := DirectoryUsers(ctx, db, "public", zero, "x", DirectoryFilter{}); return err },
-			"PutDirectoryUser":    func() error { return PutDirectoryUser(ctx, db, "public", zero, "x", "user", DirectoryUser{}, true) },
-			"ForgetDirectoryUser": func() error { return ForgetDirectoryUser(ctx, db, "public", zero, "user:a") },
-			"DropDirectoryUser":   func() error { return DropDirectoryUser(ctx, db, "public", zero, "x", "x") },
+			"DirectorySecrets":    func() error { _, err := DirectorySecrets(ctx, db, "stego", zero); return err },
+			"EndDirectorySecret":  func() error { return EndDirectorySecret(ctx, db, "stego", zero, "x") },
+			"DirectoryUsers":      func() error { _, _, err := DirectoryUsers(ctx, db, "stego", zero, "x", DirectoryFilter{}); return err },
+			"PutDirectoryUser":    func() error { return PutDirectoryUser(ctx, db, "stego", zero, "x", "user", DirectoryUser{}, true) },
+			"ForgetDirectoryUser": func() error { return ForgetDirectoryUser(ctx, db, "stego", zero, "user:a") },
+			"DropDirectoryUser":   func() error { return DropDirectoryUser(ctx, db, "stego", zero, "x", "x") },
 			"DirectoryGroups": func() error {
-				_, _, err := DirectoryGroups(ctx, db, "public", zero, "x", DirectoryFilter{})
+				_, _, err := DirectoryGroups(ctx, db, "stego", zero, "x", DirectoryFilter{})
 				return err
 			},
-			"DirectoryGroupMembers": func() error { _, err := DirectoryGroupMembers(ctx, db, "public", zero, "x", nil); return err },
-			"PutDirectoryGroup":     func() error { return PutDirectoryGroup(ctx, db, "public", zero, "x", "x", GroupChange{}, true) },
-			"DropDirectoryGroup":    func() error { return DropDirectoryGroup(ctx, db, "public", zero, "x", "x") },
-			"SetGroupRoles":         func() error { return SetGroupRoles(ctx, db, "public", zero, "x", nil) },
-			"Drift":                 func() error { _, err := Drift(ctx, db, "public", zero, nil, 1); return err },
-			"GrantByDirectory":      func() error { _, err := GrantByDirectory(ctx, db, "public", zero, "user:a", nil, false); return err },
-			"EndByDirectory":        func() error { return EndByDirectory(ctx, db, "public", zero, "user:a") },
-			"DirectoryOpens":        func() error { _, err := DirectoryOpens(ctx, db, "public", zero, DirectoryJoiner{}, nil); return err },
-			"AdminAgain":            func() error { return AdminAgain(ctx, db, "public", zero, "user:a") },
-			"SetBackups":            func() error { return SetBackups(ctx, db, "public", zero, nil) },
-			"StandingOf":            func() error { _, err := StandingOf(ctx, db, "public", zero); return err },
-			"OnlyByDirectory":       func() error { _, err := OnlyByDirectory(ctx, db, "public", zero); return err },
-			"AnySignIn":             func() error { _, err := AnySignIn(ctx, db, "public", zero); return err },
-			"SetAnySignIn":          func() error { return SetAnySignIn(ctx, db, "public", zero, true) },
-			"AskProof":              func() error { _, err := AskProof(ctx, db, "public", zero, CompanyProof{}, time.Hour); return err },
+			"DirectoryGroupMembers": func() error { _, err := DirectoryGroupMembers(ctx, db, "stego", zero, "x", nil); return err },
+			"PutDirectoryGroup":     func() error { return PutDirectoryGroup(ctx, db, "stego", zero, "x", "x", GroupChange{}, true) },
+			"DropDirectoryGroup":    func() error { return DropDirectoryGroup(ctx, db, "stego", zero, "x", "x") },
+			"SetGroupRoles":         func() error { return SetGroupRoles(ctx, db, "stego", zero, "x", nil) },
+			"Drift":                 func() error { _, err := Drift(ctx, db, "stego", zero, nil, 1); return err },
+			"GrantByDirectory":      func() error { _, err := GrantByDirectory(ctx, db, "stego", zero, "user:a", nil, false); return err },
+			"EndByDirectory":        func() error { return EndByDirectory(ctx, db, "stego", zero, "user:a") },
+			"DirectoryOpens":        func() error { _, err := DirectoryOpens(ctx, db, "stego", zero, DirectoryJoiner{}, nil); return err },
+			"AdminAgain":            func() error { return AdminAgain(ctx, db, "stego", zero, "user:a") },
+			"SetBackups":            func() error { return SetBackups(ctx, db, "stego", zero, nil) },
+			"StandingOf":            func() error { _, err := StandingOf(ctx, db, "stego", zero); return err },
+			"OnlyByDirectory":       func() error { _, err := OnlyByDirectory(ctx, db, "stego", zero); return err },
+			"AnySignIn":             func() error { _, err := AnySignIn(ctx, db, "stego", zero); return err },
+			"SetAnySignIn":          func() error { return SetAnySignIn(ctx, db, "stego", zero, true) },
+			"AskProof":              func() error { _, err := AskProof(ctx, db, "stego", zero, CompanyProof{}, time.Hour); return err },
 			"SeenProof": func() error {
-				_, _, _, err := SeenProof(ctx, db, "public", zero, "x", "user:a", companydomain.Domain{}, time.Hour, 0)
+				_, _, _, err := SeenProof(ctx, db, "stego", zero, "x", "user:a", companydomain.Domain{}, time.Hour, 0)
 				return err
 			},
-			"AddNotice":         func() error { return AddNotice(ctx, db, "public", zero, Notice{Event: "x", Person: "user:a"}) },
-			"Notices":           func() error { _, err := Notices(ctx, db, "public", zero); return err },
-			"Claims":            func() error { _, err := Claims(ctx, db, "public", zero); return err },
-			"RefuseClaims":      func() error { return RefuseClaims(ctx, db, "public", zero, "x", "user:a") },
-			"BindDirectoryUser": func() error { return BindDirectoryUser(ctx, db, "public", zero, "x", "x", "user") },
-			"RaiseBackup":       func() error { _, err := RaiseBackup(ctx, db, "public", zero); return err },
-			"SettleShares":      func() error { _, err := SettleShares(ctx, db, "public", zero); return err },
-			"EndShare":          func() error { _, err := EndShare(ctx, db, "public", zero, "user:a", SharedRow{}); return err },
-			"EndShares":         func() error { return EndShares(ctx, db, "public", zero) },
+			"AddNotice":         func() error { return AddNotice(ctx, db, "stego", zero, Notice{Event: "x", Person: "user:a"}) },
+			"Notices":           func() error { _, err := Notices(ctx, db, "stego", zero); return err },
+			"Claims":            func() error { _, err := Claims(ctx, db, "stego", zero); return err },
+			"RefuseClaims":      func() error { return RefuseClaims(ctx, db, "stego", zero, "x", "user:a") },
+			"BindDirectoryUser": func() error { return BindDirectoryUser(ctx, db, "stego", zero, "x", "x", "user") },
+			"RaiseBackup":       func() error { _, err := RaiseBackup(ctx, db, "stego", zero); return err },
+			"SettleShares":      func() error { _, err := SettleShares(ctx, db, "stego", zero); return err },
+			"EndShare":          func() error { _, err := EndShare(ctx, db, "stego", zero, "user:a", SharedRow{}); return err },
+			"EndShares":         func() error { return EndShares(ctx, db, "stego", zero) },
 			"InviteToRow": func() error {
-				_, err := InviteToRow(ctx, db, "public", zero, RowInvitation{})
+				_, err := InviteToRow(ctx, db, "stego", zero, RowInvitation{})
 				return err
 			},
-			"WithdrawToRow":     func() error { return WithdrawToRow(ctx, db, "public", zero, "x") },
-			"OpenInvitationsTo": func() error { _, err := OpenInvitationsTo(ctx, db, "public", zero, "", "", ""); return err },
+			"WithdrawToRow":     func() error { return WithdrawToRow(ctx, db, "stego", zero, "x") },
+			"OpenInvitationsTo": func() error { _, err := OpenInvitationsTo(ctx, db, "stego", zero, "", "", ""); return err },
 			"AcceptToRow": func() error {
-				_, _, err := AcceptToRow(ctx, db, "public", zero, "x", newcomer("user:a", "a"), testLimits)
+				_, _, err := AcceptToRow(ctx, db, "stego", zero, "x", newcomer("user:a", "a"), testLimits)
 				return err
 			},
 			"SharesIn": func() error {
-				_, _, err := SharesIn(ctx, db, "public", zero, ShareFilter{}, ShareRow{}, 1)
+				_, _, err := SharesIn(ctx, db, "stego", zero, ShareFilter{}, ShareRow{}, 1)
 				return err
 			},
 			"Gate.Active": func() error {
-				gate, err := NewGate(db, "public", MaxGateAge)
+				gate, err := NewGate(db, "stego", MaxGateAge)
 				if err != nil {
 					return err
 				}
@@ -667,11 +667,11 @@ func TestTenantIdentity(t *testing.T) {
 	t.Run("ST-SUP-RP04-LC01-T04 A worker gets its tenant only from the tenant list or the outbox row", func(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		var visited []string
-		if err := EachListed(ctx, env.runtimeDB, "public", func(_ context.Context, _ Querier, t Tenant) error {
+		if err := EachListed(ctx, env.runtimeDB, "stego", func(_ context.Context, _ Querier, t Tenant) error {
 			visited = append(visited, t.ID())
 			return nil
 		}); err != nil {
@@ -748,7 +748,7 @@ func TestTenantSources(t *testing.T) {
 	t.Run("ST-SUP-RP04-LC01-T06 A tenant column becomes a Tenant only through the row reader", func(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		adminExec(t, env.ownerDB,
@@ -757,8 +757,8 @@ func TestTenantSources(t *testing.T) {
 			"GRANT SELECT ON outbox_stand_in TO "+env.runtime,
 		)
 		for query, want := range map[string]string{
-			"SELECT tenant_id FROM stego_tenants":   "t1",
-			"SELECT tenant_id FROM outbox_stand_in": "t2",
+			"SELECT tenant_id FROM stego.stego_tenants": "t1",
+			"SELECT tenant_id FROM outbox_stand_in":     "t2",
 		} {
 			rows, err := env.runtimeDB.QueryContext(ctx, query)
 			if err != nil {

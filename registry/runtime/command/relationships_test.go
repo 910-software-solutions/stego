@@ -395,7 +395,7 @@ func TestDeclaredRelationships(t *testing.T) {
 		e := newEnv(t)
 		orders := ownerEntity(e)
 		before := e.tuples()
-		audits := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1'`)
+		audits := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1'`)
 		for _, c := range []struct {
 			name, subject string
 			cmd           *Command[testProbe]
@@ -417,7 +417,7 @@ func TestDeclaredRelationships(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM placed_orders`); n != 0 {
 			t.Fatalf("the runs committed %d rows", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1'`); n != audits || len(e.tuples()) != len(before) {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1'`); n != audits || len(e.tuples()) != len(before) {
 			t.Fatalf("the runs committed %d audit rows and the tuples %v", n-audits, e.tuples()[len(before):])
 		}
 		// A failure of the authorization handle after the row statement breaks the handle too: here the handle is

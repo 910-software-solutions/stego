@@ -112,7 +112,7 @@ func workerParts(sink audit.Sink, notify *deliveries) WorkerParts {
 		NewRelay: func(ctx context.Context, db *sql.DB, relationships authz.Relationships, w *outbox.Worker,
 			meter metric.MeterProvider, logger otellog.LoggerProvider) (*authz.Relay, error) {
 			relay, err := authz.NewRelay(authz.RelayConfig{Name: "authz-relay", Relations: relayRelations, Relationships: relationships, DB: db,
-				Schema: "public", Owners: map[string]authz.Owner{"order": {Table: "orders", Key: "id"}}, Meter: meter, Logger: logger})
+				Schema: "stego", Owners: map[string]authz.Owner{"order": {Schema: "public", Table: "orders", Key: "id"}}, Meter: meter, Logger: logger})
 			if err != nil {
 				return nil, err
 			}
@@ -131,7 +131,7 @@ func workerParts(sink audit.Sink, notify *deliveries) WorkerParts {
 			return anchorer, maintainer, err
 		},
 		AnchorPeriod: time.Hour, RetentionMonths: 12,
-		TenantSchema: "public",
+		TenantSchema: "stego",
 	}
 }
 
@@ -169,7 +169,7 @@ func TestWorkers(t *testing.T) {
 			"ALTER ROLE " + f.worker + " LOGIN PASSWORD '" + rolePassword + "'",
 			"ALTER ROLE " + f.relay + " LOGIN PASSWORD '" + rolePassword + "'",
 			"GRANT SELECT, UPDATE (authz_token) ON public.orders TO " + f.worker,
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')",
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')",
 			"INSERT INTO public.orders (tenant_id, id, status) VALUES ('t1', 'o1', 'open')",
 		} {
 			if _, err := f.admin.ExecContext(ctx, statement); err != nil {
@@ -468,7 +468,7 @@ func TestWorkerPoolIdle(t *testing.T) {
 		}
 		for _, statement := range []string{
 			"ALTER ROLE " + f.worker + " LOGIN PASSWORD '" + rolePassword + "'",
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')",
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')",
 		} {
 			if _, err := f.admin.ExecContext(ctx, statement); err != nil {
 				t.Fatalf("%.60s: %v", statement, err)
@@ -503,7 +503,7 @@ func TestWorkerPoolIdle(t *testing.T) {
 						return nil
 					}})
 			},
-			AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public",
+			AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "stego",
 		}
 		svc, err := New(ctx, settings, p)
 		if err != nil {
@@ -664,13 +664,13 @@ func TestWorkerSlots(t *testing.T) {
 					return w, nil
 				},
 				NewRelay: func(_ context.Context, db *sql.DB, _ authz.Relationships, worker *outbox.Worker, _ metric.MeterProvider, _ otellog.LoggerProvider) (*authz.Relay, error) {
-					relay, err := authz.NewRelay(authz.RelayConfig{Name: "authz-relay", Relations: relayRelations, Relationships: slotPort{}, DB: db, Schema: "public"})
+					relay, err := authz.NewRelay(authz.RelayConfig{Name: "authz-relay", Relations: relayRelations, Relationships: slotPort{}, DB: db, Schema: "stego"})
 					if err != nil {
 						return nil, err
 					}
 					return relay, worker.Register(relay.Destination())
 				},
-				WatchInterval: time.Hour, AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public",
+				WatchInterval: time.Hour, AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "stego",
 			}
 			svc, err := New(ctx, settings, p)
 			if err != nil {

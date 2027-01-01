@@ -16,7 +16,7 @@ import (
 // link gives the account of sub a second sign-in with the subject other, as the linking of the accounts does.
 func (f *rolesFixture) link(t *testing.T, sub, other string) {
 	t.Helper()
-	f.exec(fmt.Sprintf("INSERT INTO stego_sign_ins (sign_in_id, account_id, issuer, subject) SELECT '%s', account_id, issuer, '%s' FROM stego_sign_ins WHERE subject = '%s'", uuid.NewString(), other, sub))
+	f.exec(fmt.Sprintf("INSERT INTO stego.stego_sign_ins (sign_in_id, account_id, issuer, subject) SELECT '%s', account_id, issuer, '%s' FROM stego.stego_sign_ins WHERE subject = '%s'", uuid.NewString(), other, sub))
 }
 
 // ask asks for a proof of corp.com as sub, and sets its record.
@@ -103,7 +103,7 @@ func TestCompanySignIn(t *testing.T) {
 		d.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "r3", personBody("bob", `"admin"`))
 		// The day ends, and a second look at the same record does not make it longer.
 		d.must(t, http.StatusOK, "", "ann", "POST /stego/company-sign-in", "k2", `{"any_sign_in":false}`)
-		d.exec("UPDATE stego_company_proofs SET open_until = now() - interval '1 second'")
+		d.exec("UPDATE stego.stego_company_proofs SET open_until = now() - interval '1 second'")
 		d.must(t, http.StatusOK, "", "bobs-private", item.check(), "", "")
 		d.must(t, http.StatusForbidden, tenant.ErrCompanySignInCode, "bobs-private", "GET /stego/members", "", "")
 		if got := d.events(t); got != "sign_in_proved one_administrator_left" {
@@ -161,11 +161,11 @@ func TestAdminClaim(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP04-LC21-T01 A domain that was proved after the loss, or that DNS lost, gives nobody the role", func(t *testing.T) {
 		d := lost(t, 0)
-		d.exec("UPDATE stego_domains SET proved_at = now()")
+		d.exec("UPDATE stego.stego_domains SET proved_at = now()")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", "POST /stego/company-proof", "", askTeam)
-		d.exec("UPDATE stego_domains SET proved_at = now() - interval '1 day', missing = true")
+		d.exec("UPDATE stego.stego_domains SET proved_at = now() - interval '1 day', missing = true")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", "POST /stego/company-proof", "", askTeam)
-		d.exec("UPDATE stego_domains SET missing = false, seen_at = now() - interval '2 days'")
+		d.exec("UPDATE stego.stego_domains SET missing = false, seen_at = now() - interval '2 days'")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", "POST /stego/company-proof", "", askTeam)
 	})
 	t.Run("ST-SUP-RP04-LC21-T01 Only the company whose directory the tenant connected gets the role, by its own domain", func(t *testing.T) {
@@ -198,7 +198,7 @@ func TestAdminClaim(t *testing.T) {
 		}
 		d.ask(t, "bob", tenant.ProofOfAdmin)
 		// With one proved domain, it is the domain of the company also when the sign-in proves none.
-		d.exec("DELETE FROM stego_domains WHERE domain = 'partner.com'")
+		d.exec("DELETE FROM stego.stego_domains WHERE domain = 'partner.com'")
 		d.ask(t, "joy", tenant.ProofOfAdmin)
 	})
 	t.Run("ST-SUP-RP04-LC21-T02 A claim is of one loss: at the next one it is gone, and a new one waits", func(t *testing.T) {
@@ -212,15 +212,15 @@ func TestAdminClaim(t *testing.T) {
 		d.zone.set(false, append(d.zone.records(), *item.Record)...)
 		d.must(t, http.StatusOK, `"state":"waiting"`, "bob", item.check(), "", "")
 		d.must(t, http.StatusOK, `"warnings":["no_administrator","no_backup","admin_claim"]`, "bob", "GET /stego/members/backups", "", "")
-		d.exec("INSERT INTO stego_member_roles (tenant_id, person, role) VALUES ('team', '" + memberSubject("bob") + "', 'admin')")
+		d.exec("INSERT INTO stego.stego_member_roles (tenant_id, person, role) VALUES ('team', '" + memberSubject("bob") + "', 'admin')")
 		if err := d.routes.CheckDirectories(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		d.exec("DELETE FROM stego_member_roles WHERE person = '" + memberSubject("bob") + "' AND role = 'admin'")
+		d.exec("DELETE FROM stego.stego_member_roles WHERE person = '" + memberSubject("bob") + "' AND role = 'admin'")
 		if err := d.routes.CheckDirectories(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		d.exec("UPDATE stego_company_proofs SET seen_at = now() - interval '90 days'")
+		d.exec("UPDATE stego.stego_company_proofs SET seen_at = now() - interval '90 days'")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", item.check(), "", "")
 		if got := d.must(t, http.StatusOK, "", "bob", "GET /stego/members/backups", "", ""); strings.Contains(got, "claim_id") {
 			t.Errorf("the old claim is still open: %s", got)
@@ -239,7 +239,7 @@ func TestAdminClaim(t *testing.T) {
 		}
 		refuse := "POST /stego/members/claims/" + item.ProofID + "/refuse"
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "eva", refuse, "r1", "")
-		d.exec("UPDATE stego_company_proofs SET seen_at = now() - interval '49 hours', asked_at = now() - interval '50 hours'")
+		d.exec("UPDATE stego.stego_company_proofs SET seen_at = now() - interval '49 hours', asked_at = now() - interval '50 hours'")
 		other := lost(t, 48*time.Hour)
 		d.must(t, http.StatusOK, `"state":"done"`, "bob", item.check(), "", "")
 		item = other.ask(t, "bob", tenant.ProofOfAdmin)

@@ -104,7 +104,7 @@ func TestFillOutcome(t *testing.T) {
 		}
 		lastAudit := func() (outcome, code string) {
 			t.Helper()
-			if err := e.admin.QueryRowContext(e.ctx, `SELECT outcome, coalesce(error_code, '') FROM audit_event
+			if err := e.admin.QueryRowContext(e.ctx, `SELECT outcome, coalesce(error_code, '') FROM stego.audit_event
  WHERE tenant_id = 't1' AND action = 'transfer' ORDER BY seq DESC LIMIT 1`).Scan(&outcome, &code); err != nil {
 				t.Fatal(err)
 			}

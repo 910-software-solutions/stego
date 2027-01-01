@@ -103,7 +103,7 @@ func TestVersions(t *testing.T) {
 				t.Errorf("the same bytes to %s gave %d %v", id, a.status, a.body)
 			}
 		}
-		if n := u.count(`SELECT count(*) FROM audit_event WHERE action = 'upload' AND after IS NOT NULL`); n != 6 {
+		if n := u.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'upload' AND after IS NOT NULL`); n != 6 {
 			t.Errorf("%d audit rows of 6 new versions", n)
 		}
 		if n := u.count(`SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'`); n != 60+70+60+2*(files.SmallBytes+files.PieceBytes+5)+60 {

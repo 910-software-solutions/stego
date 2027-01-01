@@ -94,20 +94,20 @@ func orderEntity(t *testing.T) *command.Entity[order] {
 func parts(entities []command.Declared, calls *int) Parts {
 	return Parts{
 		Service: "todo-svc", DeclarationVersion: "d1", SubjectType: "user", ProblemCode: "TODO", Provisioning: memberProvisioning(),
-		TenantConfig: tenantConfig(calls), OwnerRole: fixtureOwner, WorkerRole: fixtureWorker, OutboxRelayRole: fixtureOutboxRelay, RelayRole: fixtureRelay, AuthzSchema: "public", PurgeRole: fixturePurge,
+		TenantConfig: tenantConfig(calls), OwnerRole: fixtureOwner, WorkerRole: fixtureWorker, OutboxRelayRole: fixtureOutboxRelay, RelayRole: fixtureRelay, AuthzSchema: "stego", PurgeRole: fixturePurge,
 		NewQueue: func(db *sql.DB) (*outbox.Queue, error) {
 			return outbox.New(db, outbox.Options{PayloadLimits: auditoutbox.PayloadLimits()})
 		},
 		AuditQueue: func(q *outbox.Queue) (audit.Enqueuer, error) { return auditoutbox.NewQueue(q) },
 		NewAuthz: func(db *sql.DB, provider authz.Decision, q *outbox.Queue) (*authz.Runtime, error) {
-			return authz.New(authz.Config{Provider: provider, DB: db, Schema: "public", Outbox: q})
+			return authz.New(authz.Config{Provider: provider, DB: db, Schema: "stego", Outbox: q})
 		},
 		AuditSettings: audit.Settings{Level: audit.LevelChange},
 		// The grants of the runtime role that the migration job of the fixture gives (ST-SUP-RP14-LC06).
 		Grants:   fixtureGrants,
 		Commands: entities,
 		// The anchor period of the audit DDL of the migration job of the fixture.
-		Workers: WorkerParts{AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public"},
+		Workers: WorkerParts{AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "stego"},
 	}
 }
 
@@ -185,7 +185,7 @@ func TestNew(t *testing.T) {
 		relate(t, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
 		relate(t, endpoint, key, "order", "o1", "owner", "user:u-7")
 		// The tenant t1 is in the tenant list, as its tenant key needs (ST-SUP-Q124 (a)).
-		if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO public.orders (tenant_id, id, status) VALUES ('t1', 'o1', 'open')`); err != nil {
+		if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO public.orders (tenant_id, id, status) VALUES ('t1', 'o1', 'open')`); err != nil {
 			t.Fatal(err)
 		}
 		signing := authntest.NewKey(t, "k1")
@@ -418,13 +418,13 @@ func TestNew(t *testing.T) {
 			alerted("ALTER TABLE public.orders OWNER TO "+f.relay, "ALTER TABLE public.orders OWNER TO "+f.owner,
 				"table public.orders: the table belongs to the role "+f.relay+", and the manifest needs "+f.owner, "owner")
 			// The audit record is in the manifest of every service, with the triggers that make it append-only.
-			alerted("DROP TRIGGER audit_event_reject_row ON public.audit_event",
-				"CREATE TRIGGER audit_event_reject_row BEFORE UPDATE OR DELETE ON public.audit_event FOR EACH ROW EXECUTE FUNCTION public.audit_reject_change()",
-				"table public.audit_event: trigger audit_event_reject_row is missing", "trigger")
+			alerted("DROP TRIGGER audit_event_reject_row ON stego.audit_event",
+				"CREATE TRIGGER audit_event_reject_row BEFORE UPDATE OR DELETE ON stego.audit_event FOR EACH ROW EXECUTE FUNCTION stego.audit_reject_change()",
+				"table stego.audit_event: trigger audit_event_reject_row is missing", "trigger")
 			// audit_maintain, the SECURITY DEFINER function of the audit partitions, is in the manifest too, with the
 			// source of the declared retention (#218 L5).
-			alerted("ALTER FUNCTION public.audit_maintain() SECURITY INVOKER", "ALTER FUNCTION public.audit_maintain() SECURITY DEFINER",
-				"function public.audit_maintain is not the function of the manifest", "function")
+			alerted("ALTER FUNCTION stego.audit_maintain() SECURITY INVOKER", "ALTER FUNCTION stego.audit_maintain() SECURITY DEFINER",
+				"function stego.audit_maintain is not the function of the manifest", "function")
 			// The outbox is in the manifest too, with the exact grants of its table.
 			alerted("GRANT SELECT ON stego_outbox.messages TO PUBLIC", "REVOKE SELECT ON stego_outbox.messages FROM PUBLIC",
 				"table stego_outbox.messages: the privilege SELECT to PUBLIC is granted, and the manifest does not grant it", "grant")
@@ -437,11 +437,11 @@ func TestNew(t *testing.T) {
 			alerted("ALTER TABLE public.orders ALTER COLUMN status SET DEFAULT 'paid'", "ALTER TABLE public.orders ALTER COLUMN status DROP DEFAULT",
 				"table public.orders: column status has a default that the manifest does not state", "column")
 			// The key table is in the manifest too: the runtime role may not delete a key row of another tenant's key.
-			alerted("GRANT DELETE ON public.idempotency_keys TO "+f.runtime, "REVOKE DELETE ON public.idempotency_keys FROM "+f.runtime,
-				"table public.idempotency_keys: the privilege DELETE to "+f.runtime+" is granted, and the manifest does not grant it", "grant")
+			alerted("GRANT DELETE ON stego.idempotency_keys TO "+f.runtime, "REVOKE DELETE ON stego.idempotency_keys FROM "+f.runtime,
+				"table stego.idempotency_keys: the privilege DELETE to "+f.runtime+" is granted, and the manifest does not grant it", "grant")
 			// Only the runtime role may run it: EXECUTE for PUBLIC is refused (#239 L2).
-			alerted("GRANT EXECUTE ON FUNCTION public.audit_maintain() TO PUBLIC", "REVOKE EXECUTE ON FUNCTION public.audit_maintain() FROM PUBLIC",
-				"function public.audit_maintain may be run by roles that the manifest does not name", "grant")
+			alerted("GRANT EXECUTE ON FUNCTION stego.audit_maintain() TO PUBLIC", "REVOKE EXECUTE ON FUNCTION stego.audit_maintain() FROM PUBLIC",
+				"function stego.audit_maintain may be run by roles that the manifest does not name", "grant")
 			// A policy that is not the policy of the manifest alerts with the class policy.
 			alerted("ALTER POLICY orders_tenant ON public.orders USING (true)",
 				"ALTER POLICY orders_tenant ON public.orders USING (tenant_id = current_setting('app.tenant', true))",
@@ -593,12 +593,12 @@ func TestNew(t *testing.T) {
 				{"REVOKE UPDATE (authz_token) ON public.orders FROM " + f.worker, "GRANT UPDATE (authz_token) ON public.orders TO " + f.worker,
 					"table public.orders: the privilege UPDATE (authz_token) to " + f.worker + " of the manifest is not granted"},
 				// The worker gets no grant on the audit record when the service has no consuming worker (ST-SUP-Q141).
-				{"GRANT INSERT ON public.audit_event TO " + f.worker, "REVOKE INSERT ON public.audit_event FROM " + f.worker,
-					"table public.audit_event: the privilege INSERT to " + f.worker + " is granted, and the manifest does not grant it"},
-				{"REVOKE UPDATE ON public.audit_chain_heads FROM " + f.runtime, "GRANT UPDATE ON public.audit_chain_heads TO " + f.runtime,
-					"table public.audit_chain_heads: the privilege UPDATE to " + f.runtime + " of the manifest is not granted"},
-				{"GRANT SELECT ON public.audit_retention_checkpoints TO PUBLIC", "REVOKE SELECT ON public.audit_retention_checkpoints FROM PUBLIC",
-					"table public.audit_retention_checkpoints: the privilege SELECT to PUBLIC is granted, and the manifest does not grant it"},
+				{"GRANT INSERT ON stego.audit_event TO " + f.worker, "REVOKE INSERT ON stego.audit_event FROM " + f.worker,
+					"table stego.audit_event: the privilege INSERT to " + f.worker + " is granted, and the manifest does not grant it"},
+				{"REVOKE UPDATE ON stego.audit_chain_heads FROM " + f.runtime, "GRANT UPDATE ON stego.audit_chain_heads TO " + f.runtime,
+					"table stego.audit_chain_heads: the privilege UPDATE to " + f.runtime + " of the manifest is not granted"},
+				{"GRANT SELECT ON stego.audit_retention_checkpoints TO PUBLIC", "REVOKE SELECT ON stego.audit_retention_checkpoints FROM PUBLIC",
+					"table stego.audit_retention_checkpoints: the privilege SELECT to PUBLIC is granted, and the manifest does not grant it"},
 			} {
 				exec(c.change)
 				got := grantFaults()
@@ -636,7 +636,7 @@ func TestNew(t *testing.T) {
 			}
 			defer rt.Close()
 			var partition string
-			if err := f.admin.QueryRow("SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'public.audit_event'::regclass ORDER BY 1 LIMIT 1").Scan(&partition); err != nil {
+			if err := f.admin.QueryRow("SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'stego.audit_event'::regclass ORDER BY 1 LIMIT 1").Scan(&partition); err != nil {
 				t.Fatal(err)
 			}
 			// classes makes the change, runs the start check with the log captured, and gives the classes and the error

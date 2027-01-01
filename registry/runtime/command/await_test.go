@@ -132,7 +132,7 @@ func TestAwaitRevocation(t *testing.T) {
 		if _, err := rpc(call, mustStruct(t, map[string]any{"order_id": "aw3"})); status.Code(err) != codes.Canceled {
 			t.Fatalf("a cancelled gRPC amend gave %v, want Canceled and no internal code", err)
 		}
-		if r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend' AND error_code = 'internal'`) != 0 {
+		if r.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'amend' AND error_code = 'internal'`) != 0 {
 			t.Fatal("a cancelled wait wrote an internal audit row")
 		}
 	})

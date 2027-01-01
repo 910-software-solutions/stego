@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -166,6 +167,29 @@ func SearchCollationBody(body string) string {
 		}
 	}
 	return strings.Join(lines, "")
+}
+
+// runtimeTableNames are the names with their schema of the shared tables of the runtime that a migration body can hold.
+var runtimeTableNames = regexp.MustCompile(`\b` + runtimeSchema + `\.(leases|stego_tenants|attempt_counts)\b`)
+
+// PublicSchemaBody gives the body of a migration as the releases wrote it that made the shared tables of the runtime in
+// public: each such table has the schema public in place of the schema of the runtime.
+func PublicSchemaBody(body string) string {
+	return runtimeTableNames.ReplaceAllString(body, "public.$1")
+}
+
+// earlierBodies gives the earlier digests of a migration body, which the ledger accepts as well as the digest of the
+// body: the digests of its collation forms (earlierCollation) and, for a body that names a shared table of the runtime,
+// the digest of the body with that table in public (PublicSchemaBody), since a release before the schema of the runtime
+// wrote it so. Each release that wrote another collation form had these tables in public too. The migration job moves
+// the tables, and the ledger row keeps its digest.
+func earlierBodies(body string) []string {
+	before := PublicSchemaBody(body)
+	digests := earlierCollation(before)
+	if before != body {
+		digests = append(digests, ledgerDigest(before))
+	}
+	return digests
 }
 
 // earlierCollation gives the earlier digests of a migration whose body holds an index in the C collation, which the

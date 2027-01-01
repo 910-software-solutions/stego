@@ -52,7 +52,7 @@ func (f *pgFixture) lease() *testLease {
 // take lets the lease of any other holder run out, as the owner, and acquires it with a higher token.
 func (l *testLease) take() {
 	l.f.t.Helper()
-	if _, err := l.f.owner.ExecContext(l.f.ctx, "UPDATE leases SET expires_at = '-infinity' WHERE name = $1", leaseName); err != nil {
+	if _, err := l.f.owner.ExecContext(l.f.ctx, "UPDATE stego.leases SET expires_at = '-infinity' WHERE name = $1", leaseName); err != nil {
 		l.f.t.Fatal(err)
 	}
 	h, err := l.client.Acquire(l.f.ctx)
@@ -333,7 +333,7 @@ func TestJobs(t *testing.T) {
 		readBoundary := func() time.Time {
 			var b time.Time
 			if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-				return tx.QueryRowContext(f.ctx, "SELECT boundary FROM "+BoundariesTable).Scan(&b)
+				return tx.QueryRowContext(f.ctx, "SELECT boundary FROM "+RecordSchema+"."+BoundariesTable).Scan(&b)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -358,7 +358,7 @@ func TestJobs(t *testing.T) {
 		f := newPG(t)
 		rows := f.recordN(f.writer(), "t1", 5)
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "UPDATE "+HeadsTable+" SET seq = 3, head = $1", rows[2].Hash)
+			_, err := tx.ExecContext(f.ctx, "UPDATE "+RecordSchema+"."+HeadsTable+" SET seq = 3, head = $1", rows[2].Hash)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -377,7 +377,7 @@ func TestJobs(t *testing.T) {
 		f := newPG(t)
 		f.recordN(f.writer(), "t1", 2)
 		if err := f.inTx(f.runtime, "t1", func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+BoundariesTable+" (tenant_id, boundary) VALUES ('t1', $1)", clock(10, 0))
+			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+RecordSchema+"."+BoundariesTable+" (tenant_id, boundary) VALUES ('t1', $1)", clock(10, 0))
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -398,7 +398,7 @@ func TestJobs(t *testing.T) {
 		}
 		var b time.Time
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT boundary FROM "+BoundariesTable).Scan(&b)
+			return tx.QueryRowContext(f.ctx, "SELECT boundary FROM "+RecordSchema+"."+BoundariesTable).Scan(&b)
 		}); err != nil || !b.Equal(clock(14, 0)) {
 			t.Errorf("the stored boundary is %s (%v), want 14:00", b, err)
 		}
@@ -413,13 +413,13 @@ func TestJobs(t *testing.T) {
 				return err
 			})
 		}
-		if err := write("INSERT INTO " + BoundariesTable + " (tenant_id, boundary) VALUES ('t1', now() + interval '2 hours')"); err == nil {
+		if err := write("INSERT INTO " + RecordSchema + "." + BoundariesTable + " (tenant_id, boundary) VALUES ('t1', now() + interval '2 hours')"); err == nil {
 			t.Errorf("a boundary two periods ahead of now is stored")
 		}
-		if err := write("INSERT INTO " + BoundariesTable + " (tenant_id, boundary) VALUES ('t1', now())"); err != nil {
+		if err := write("INSERT INTO " + RecordSchema + "." + BoundariesTable + " (tenant_id, boundary) VALUES ('t1', now())"); err != nil {
 			t.Fatal(err)
 		}
-		if err := write("UPDATE " + BoundariesTable + " SET boundary = boundary - interval '1 hour'"); err == nil {
+		if err := write("UPDATE " + RecordSchema + "." + BoundariesTable + " SET boundary = boundary - interval '1 hour'"); err == nil {
 			t.Errorf("a stored boundary moves back")
 		}
 		// The job's clock is in March 2026, and the stored boundary is the database's now, far after it.
@@ -445,7 +445,7 @@ func TestJobs(t *testing.T) {
   LANGUAGE plpgsql AS $$ BEGIN INSERT INTO `+runtimeRole+`.planted_calls DEFAULT VALUES; RETURN QUERY SELECT false, NULL::text, NULL::bigint, NULL::bytea; END $$;
  GRANT USAGE ON SCHEMA `+runtimeRole+` TO `+runtimeRole+`; GRANT INSERT ON `+runtimeRole+`.planted_calls TO `+runtimeRole+`;
  GRANT EXECUTE ON FUNCTION `+runtimeRole+`.`+MaintainFunction+`() TO `+runtimeRole+`;
- DROP TABLE `+partitionName(monthStart(time.Now()).AddDate(0, 3, 0))); err != nil {
+ DROP TABLE `+RecordSchema+"."+partitionName(monthStart(time.Now()).AddDate(0, 3, 0))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := f.maintainer(nil).Run(f.ctx); err != nil {
@@ -454,14 +454,14 @@ func TestJobs(t *testing.T) {
 		if n := f.count("", "SELECT count(*) FROM "+runtimeRole+".planted_calls"); n != 0 {
 			t.Errorf("the planted audit_maintain ran %d times, want none", n)
 		}
-		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = '"+EventsTable+"'::regclass"); n != 4 {
+		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = '"+RecordSchema+"."+EventsTable+"'::regclass"); n != 4 {
 			t.Errorf("%d partitions, want 4: the audit_maintain of the audit record made the dropped one again", n)
 		}
 	})
 
 	t.Run("ST-SUP-RP05-LC10-T10 A maintenance call takes the lease lock before it locks a partition", func(t *testing.T) {
 		f := newPG(t)
-		if _, err := f.owner.ExecContext(f.ctx, "DROP TABLE "+partitionName(monthStart(time.Now()).AddDate(0, 3, 0))); err != nil {
+		if _, err := f.owner.ExecContext(f.ctx, "DROP TABLE "+RecordSchema+"."+partitionName(monthStart(time.Now()).AddDate(0, 3, 0))); err != nil {
 			t.Fatal(err)
 		}
 		m := f.maintainer(nil)
@@ -471,7 +471,7 @@ func TestJobs(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer blocker.Rollback()
-		if _, err := blocker.ExecContext(f.ctx, "SELECT 1 FROM leases WHERE name = $1 FOR UPDATE", leaseName); err != nil {
+		if _, err := blocker.ExecContext(f.ctx, "SELECT 1 FROM stego.leases WHERE name = $1 FOR UPDATE", leaseName); err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now()
@@ -483,13 +483,13 @@ func TestJobs(t *testing.T) {
 		if d := time.Since(start); d > 4*time.Second {
 			t.Errorf("Run waited %s for the lease row, want about 2 s", d)
 		}
-		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = '"+EventsTable+"'::regclass"); n != 3 {
+		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = '"+RecordSchema+"."+EventsTable+"'::regclass"); n != 3 {
 			t.Errorf("%d partitions, want 3: the call must not reach the function while the lease row is locked", n)
 		}
 		for _, tx := range f.trace.transactions(mark) {
 			for _, q := range tx {
 				if strings.Contains(q, MaintainFunction) {
-					t.Errorf("the call ran audit_maintain() before it held the lease row: %s", q)
+					t.Errorf("the call ran stego.audit_maintain() before it held the lease row: %s", q)
 				}
 			}
 		}
@@ -503,8 +503,8 @@ func TestJobs(t *testing.T) {
 		}
 		shape := func() string {
 			var text string
-			if err := f.owner.QueryRowContext(f.ctx, `SELECT (SELECT count(*) FROM pg_inherits WHERE inhparent = '`+EventsTable+`'::regclass)::text || '/' ||
- (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND policyname = 'tenant_wall')::text || '/' ||
+			if err := f.owner.QueryRowContext(f.ctx, `SELECT (SELECT count(*) FROM pg_inherits WHERE inhparent = '`+RecordSchema+"."+EventsTable+`'::regclass)::text || '/' ||
+ (SELECT count(*) FROM pg_policies WHERE schemaname = 'stego' AND policyname = 'tenant_wall')::text || '/' ||
  (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE 'audit%')::text`).Scan(&text); err != nil {
 				t.Fatal(err)
 			}
@@ -535,14 +535,14 @@ func TestJobs(t *testing.T) {
 		var defaults int64
 		if err := f.owner.QueryRowContext(f.ctx, `SELECT p.partstrat::text, a.attname, p.partdefid::bigint FROM pg_partitioned_table p
  JOIN pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = p.partattrs[0]
- WHERE p.partrelid = '`+EventsTable+`'::regclass`).Scan(&strategy, &column, &defaults); err != nil {
+ WHERE p.partrelid = '`+RecordSchema+"."+EventsTable+`'::regclass`).Scan(&strategy, &column, &defaults); err != nil {
 			t.Fatal(err)
 		}
 		if strategy != "r" || column != "recorded_at" || defaults != 0 {
 			t.Errorf("the table is partitioned with strategy %q on %q and default partition %d, want range (r) on recorded_at and none", strategy, column, defaults)
 		}
 		rows, err := f.owner.QueryContext(f.ctx, `SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i
- JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = '`+EventsTable+`'::regclass`)
+ JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = '`+RecordSchema+"."+EventsTable+`'::regclass`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -575,7 +575,7 @@ func TestJobs(t *testing.T) {
 		f := newPG(t)
 		stored := f.recordN(f.writer(), "t1", 1)[0]
 		part := partitionName(monthStart(stored.RecordedAt))
-		for _, tbl := range []string{EventsTable, part} {
+		for _, tbl := range []string{RecordSchema + "." + EventsTable, RecordSchema + "." + part} {
 			for _, stmt := range []string{"UPDATE " + tbl + " SET action = 'changed'", "DELETE FROM " + tbl, "TRUNCATE " + tbl} {
 				err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
 					_, err := tx.ExecContext(f.ctx, stmt)
@@ -589,7 +589,7 @@ func TestJobs(t *testing.T) {
 		}
 		var action string
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT action FROM "+EventsTable).Scan(&action)
+			return tx.QueryRowContext(f.ctx, "SELECT action FROM "+RecordSchema+"."+EventsTable).Scan(&action)
 		}); err != nil || action != stored.Action {
 			t.Errorf("the row holds the action %q (%v), want %q unchanged", action, err, stored.Action)
 		}
@@ -606,7 +606,7 @@ func TestJobs(t *testing.T) {
 		for table, granted := range want {
 			for _, priv := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"} {
 				var got bool
-				if err := f.owner.QueryRowContext(f.ctx, "SELECT has_table_privilege($1, $2, $3)", runtimeRole, table, priv).Scan(&got); err != nil {
+				if err := f.owner.QueryRowContext(f.ctx, "SELECT has_table_privilege($1, $2, $3)", runtimeRole, RecordSchema+"."+table, priv).Scan(&got); err != nil {
 					t.Fatal(err)
 				}
 				if exp := contains(granted, priv); got != exp {
@@ -620,7 +620,7 @@ func TestJobs(t *testing.T) {
 		f := newPG(t, withClock("'2026-03-20 09:00:00+00'::timestamptz"))
 		// newPG already called the function until no step was left; drop the partitions and count again.
 		for _, m := range []string{"202603", "202604", "202605", "202606"} {
-			if _, err := f.owner.ExecContext(f.ctx, "DROP TABLE "+partitionPrefix+m); err != nil {
+			if _, err := f.owner.ExecContext(f.ctx, "DROP TABLE "+RecordSchema+"."+partitionPrefix+m); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -667,7 +667,7 @@ func TestJobs(t *testing.T) {
 		}
 		var seqs []int64
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			rows, err := tx.QueryContext(f.ctx, "SELECT seq, hash FROM "+CheckpointsTable+" ORDER BY seq")
+			rows, err := tx.QueryContext(f.ctx, "SELECT seq, hash FROM "+RecordSchema+"."+CheckpointsTable+" ORDER BY seq")
 			if err != nil {
 				return err
 			}
@@ -701,7 +701,7 @@ func TestJobs(t *testing.T) {
 		countBy := func() map[string]int64 {
 			out := map[string]int64{}
 			if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-				rows, err := tx.QueryContext(f.ctx, "SELECT tableoid::regclass::text, count(*) FROM "+EventsTable+" GROUP BY 1")
+				rows, err := tx.QueryContext(f.ctx, "SELECT (SELECT c.relname FROM pg_class c WHERE c.oid = e.tableoid), count(*) FROM "+RecordSchema+"."+EventsTable+" e GROUP BY e.tableoid")
 				if err != nil {
 					return err
 				}
@@ -776,17 +776,17 @@ func TestJobs(t *testing.T) {
 			}
 		}
 		f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ('t1', 0, '\\x00', 'none')")
+			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+RecordSchema+"."+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ('t1', 0, '\\x00', 'none')")
 			return err
 		})
 		f.inTx(f.owner, "t2", func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ('t2', 0, '\\x00', 'none')")
+			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+RecordSchema+"."+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ('t2', 0, '\\x00', 'none')")
 			return err
 		})
 		for _, table := range []string{EventsTable, HeadsTable, BoundariesTable, CheckpointsTable} {
 			var mine, others, none int64
 			if err := f.inTx(f.runtime, "t1", func(tx *sql.Tx) error {
-				if err := tx.QueryRowContext(f.ctx, "SELECT count(*) FILTER (WHERE tenant_id = 't1'), count(*) FILTER (WHERE tenant_id <> 't1') FROM "+table).Scan(&mine, &others); err != nil {
+				if err := tx.QueryRowContext(f.ctx, "SELECT count(*) FILTER (WHERE tenant_id = 't1'), count(*) FILTER (WHERE tenant_id <> 't1') FROM "+RecordSchema+"."+table).Scan(&mine, &others); err != nil {
 					return err
 				}
 				return nil
@@ -794,7 +794,7 @@ func TestJobs(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
-				return tx.QueryRowContext(f.ctx, "SELECT count(*) FROM "+table).Scan(&none)
+				return tx.QueryRowContext(f.ctx, "SELECT count(*) FROM "+RecordSchema+"."+table).Scan(&none)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -823,7 +823,7 @@ func TestJobs(t *testing.T) {
 		}
 		for role, want := range map[string]bool{runtimeRole: true, otherRole: false, "public": false} {
 			var got bool
-			q := "SELECT has_function_privilege($1, 'audit_maintain()', 'EXECUTE')"
+			q := "SELECT has_function_privilege($1, 'stego.audit_maintain()', 'EXECUTE')"
 			if role == "public" {
 				q = "SELECT coalesce(bool_or(a.grantee = 0), false) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.proname = 'audit_maintain' AND $1 <> ''"
 			}
@@ -835,7 +835,7 @@ func TestJobs(t *testing.T) {
 			}
 		}
 		other := f.open(otherRole, nil)
-		_, err := other.ExecContext(f.ctx, "SELECT * FROM public.audit_maintain()")
+		_, err := other.ExecContext(f.ctx, "SELECT * FROM stego.audit_maintain()")
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Errorf("another role calls audit_maintain with %v, want a permission error", err)
@@ -843,14 +843,14 @@ func TestJobs(t *testing.T) {
 		// A decoy schema first on the search_path does not change the table that the function acts on.
 		if _, err := f.owner.ExecContext(f.ctx, `CREATE SCHEMA decoy; CREATE TABLE decoy.audit_event (x int);
  CREATE TABLE decoy.audit_retention_checkpoints (x int); GRANT USAGE ON SCHEMA decoy TO `+runtimeRole+`;
- DROP TABLE `+partitionName(monthStart(time.Now()).AddDate(0, 3, 0))); err != nil {
+ DROP TABLE `+RecordSchema+"."+partitionName(monthStart(time.Now()).AddDate(0, 3, 0))); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(f.ctx, "SET LOCAL search_path = decoy, public"); err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(f.ctx, "SELECT step_left FROM audit_maintain()")
+			rows, err := tx.QueryContext(f.ctx, "SELECT step_left FROM stego.audit_maintain()")
 			if err != nil {
 				return err
 			}
@@ -859,7 +859,7 @@ func TestJobs(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the call with the decoy search_path: %v", err)
 		}
-		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = 'public.audit_event'::regclass"); n != 4 {
+		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = 'stego.audit_event'::regclass"); n != 4 {
 			t.Errorf("the real audit table has %d partitions after the call, want 4", n)
 		}
 		if n := f.count("", "SELECT count(*) FROM pg_inherits WHERE inhparent = 'decoy.audit_event'::regclass"); n != 0 {
@@ -869,7 +869,7 @@ func TestJobs(t *testing.T) {
 
 	t.Run("ST-SUP-RP05-LC10-T09 A missing partition for the next month is a health signal", func(t *testing.T) {
 		f := newPG(t, withClock("'2026-03-20 09:00:00+00'::timestamptz"))
-		if _, err := f.owner.ExecContext(f.ctx, "DROP TABLE "+partitionPrefix+"202604"); err != nil {
+		if _, err := f.owner.ExecContext(f.ctx, "DROP TABLE "+RecordSchema+"."+partitionPrefix+"202604"); err != nil {
 			t.Fatal(err)
 		}
 		m := f.maintainer(func() time.Time { return clock(9, 0) })
@@ -903,7 +903,7 @@ func TestJobs(t *testing.T) {
 			var seq int64
 			var hash []byte
 			if err := f.inTx(f.owner, tenant, func(tx *sql.Tx) error {
-				return tx.QueryRowContext(f.ctx, "SELECT seq, hash FROM "+CheckpointsTable).Scan(&seq, &hash)
+				return tx.QueryRowContext(f.ctx, "SELECT seq, hash FROM "+RecordSchema+"."+CheckpointsTable).Scan(&seq, &hash)
 			}); err != nil {
 				t.Fatalf("the checkpoint of %s: %v", tenant, err)
 			}
@@ -924,12 +924,12 @@ func TestJobs(t *testing.T) {
 	t.Run("ST-SUP-RP05-LC11-T02 The retention checkpoint table refuses edits", func(t *testing.T) {
 		f := newPG(t)
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ('t1', 3, '\\x01', 'p')")
+			_, err := tx.ExecContext(f.ctx, "INSERT INTO "+RecordSchema+"."+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ('t1', 3, '\\x01', 'p')")
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for _, stmt := range []string{"UPDATE " + CheckpointsTable + " SET seq = 9", "DELETE FROM " + CheckpointsTable, "TRUNCATE " + CheckpointsTable} {
+		for _, stmt := range []string{"UPDATE " + RecordSchema + "." + CheckpointsTable + " SET seq = 9", "DELETE FROM " + RecordSchema + "." + CheckpointsTable, "TRUNCATE " + RecordSchema + "." + CheckpointsTable} {
 			err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(f.ctx, stmt)
 				return err
@@ -939,20 +939,20 @@ func TestJobs(t *testing.T) {
 				t.Errorf("as the owner, %s gives %v, want the trigger's error", stmt, err)
 			}
 		}
-		if n := f.count("t1", "SELECT count(*) FROM "+CheckpointsTable+" WHERE seq = 3"); n != 1 {
+		if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+CheckpointsTable+" WHERE seq = 3"); n != 1 {
 			t.Errorf("the checkpoint changed")
 		}
 	})
 }
 
-// maintainOnce calls audit_maintain() once as the runtime role and returns whether a step is left and the tenants
+// maintainOnce calls stego.audit_maintain() once as the runtime role and returns whether a step is left and the tenants
 // of the checkpoints it wrote.
 func (f *pgFixture) maintainOnce() (bool, []string) {
 	f.t.Helper()
 	var more bool
 	var tenants []string
 	if err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(f.ctx, maintainCall("public"))
+		rows, err := tx.QueryContext(f.ctx, maintainCall("stego"))
 		if err != nil {
 			return err
 		}

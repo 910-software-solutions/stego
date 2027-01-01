@@ -177,7 +177,7 @@ func start(t *testing.T, binary string, extra ...string) *service {
 	}
 	// The tenant of the tokens is provisioned, so the tenant check of the service lets their requests through
 	// (ST-SUP-RC27-OC11); the check proves the verifier, so it adds the tenant as the administrator.
-	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('`+org+`') ON CONFLICT DO NOTHING`)
+	execAll(t, admin, `INSERT INTO stego.stego_tenants (tenant_id) VALUES ('`+org+`') ON CONFLICT DO NOTHING`)
 	s := &service{t: t, log: &strings.Builder{}, admin: admin}
 	cursor, ring := make([]byte, 32), make([]byte, 32)
 	_, _ = rand.Read(cursor)
@@ -283,12 +283,12 @@ func (s *service) join(bearer string) {
 	must(s.t, err)
 	var claims struct{ Iss, Sub string }
 	must(s.t, json.Unmarshal(text, &claims))
-	for _, statement := range []string{`INSERT INTO stego_accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING`,
-		`INSERT INTO stego_members (person, tenant_id) VALUES ('user:' || $1, '` + org + `') ON CONFLICT DO NOTHING`} {
+	for _, statement := range []string{`INSERT INTO stego.stego_accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+		`INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:' || $1, '` + org + `') ON CONFLICT DO NOTHING`} {
 		_, err = s.admin.Exec(statement, accounttest.ID(claims.Iss, claims.Sub))
 		must(s.t, err)
 	}
-	_, err = s.admin.Exec(`INSERT INTO stego_sign_ins (issuer, subject, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, claims.Iss, claims.Sub, accounttest.ID(claims.Iss, claims.Sub))
+	_, err = s.admin.Exec(`INSERT INTO stego.stego_sign_ins (issuer, subject, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, claims.Iss, claims.Sub, accounttest.ID(claims.Iss, claims.Sub))
 	must(s.t, err)
 }
 

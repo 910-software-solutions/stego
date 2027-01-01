@@ -103,7 +103,7 @@ POST <base path>/stego/retiring/<destination>:resolve
 
 You cannot remove a worker too early. The migration job of each release reads
 the record of the environment at its step `jobs_drained`, before it changes
-anything. It stops with the fault `outbox.job_not_drained` when:
+a table. It stops with the fault `outbox.job_not_drained` when:
 
 - the last release of this environment still sends to the worker, such as in
   an environment that did not get the release of step 1;

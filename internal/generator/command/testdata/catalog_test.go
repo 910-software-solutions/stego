@@ -134,16 +134,17 @@ func (e *env) database(dsn string) {
 	must(t, err)
 	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[0], AnchorPeriod: time.Hour, RetentionMonths: 12})
 	must(t, err)
-	keysDDL, err := idempotency.Migration("cat_check_idempotency_purge", roles[0])
+	keysDDL, err := idempotency.Migration(idempotency.KeySchema, "cat_check_idempotency_purge", roles[0])
 	must(t, err)
 	setup := []string{
 		queueDDL,
+		"CREATE SCHEMA stego; GRANT USAGE ON SCHEMA stego TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		"CREATE SCHEMA authz",
 		"GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		authzDDL,
 		auditDDL,
 		keysDDL,
-		"GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + roles[0],
+		"GRANT SELECT, INSERT, UPDATE ON stego.idempotency_keys TO " + roles[0],
 		tablesSQL,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON " + strings.Join(tables, ", ") + " TO " + roles[0],
 		"GRANT " + roles[0] + " TO " + roles[1],
@@ -323,7 +324,7 @@ func maintainAudit(t *testing.T, ctx context.Context, pool *sql.DB) {
 				return err
 			}
 			defer tx.Rollback()
-			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.MaintainFunction+`()`).Scan(&more); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`).Scan(&more); err != nil {
 				return err
 			}
 			return tx.Commit()

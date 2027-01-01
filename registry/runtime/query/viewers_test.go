@@ -375,12 +375,12 @@ func TestViewers(t *testing.T) {
 
 	t.Run("ST-SUP-RP11-LC28-T07 The clean-up removes each entry past its time, of a retired tenant too, at most 1,000 in one transaction, and keeps the others", func(t *testing.T) {
 		e := newViewersEnv(t)
-		list, err := tenant.Migration("public", e.runtime)
+		list, err := tenant.Migration("stego", e.runtime)
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.insert(t, list)
-		e.insert(t, "INSERT INTO public.stego_tenants (tenant_id, retired_at) VALUES ('t1', NULL), ('t2', now())")
+		e.insert(t, "INSERT INTO stego.stego_tenants (tenant_id, retired_at) VALUES ('t1', NULL), ('t2', now())")
 		e.insert(t, "INSERT INTO stego_viewers.entries SELECT 't1', 'order', 'o' || n, 'user:a', now() - interval '91 days', now() - interval '91 days' FROM generate_series(1, 1500) n")
 		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t2', 'order', 'o1', 'user:a', now() - interval '91 days', now() - interval '91 days')")
 		e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'user:b', now() - interval '91 days', now() - interval '89 days'), ('t2', 'order', 'o1', 'user:b', now(), now())")
@@ -388,18 +388,18 @@ func TestViewers(t *testing.T) {
 		// An entry that another transaction holds is passed over, and goes with the next run.
 		release := e.hold(t, "SELECT 1 FROM stego_viewers.entries WHERE resource_id = 'o7' FOR UPDATE")
 		const kept = 90 * 24 * time.Hour
-		if n, err := CleanViewers(ctx, e.db, "public", kept); err != nil || n != 1500 {
+		if n, err := CleanViewers(ctx, e.db, "stego", kept); err != nil || n != 1500 {
 			t.Fatalf("the clean-up removed %d entries (%v), want the 1,500 that nothing holds", n, err)
 		}
 		release()
-		if n, err := CleanViewers(ctx, e.db, "public", kept); err != nil || n != 1 {
+		if n, err := CleanViewers(ctx, e.db, "stego", kept); err != nil || n != 1 {
 			t.Fatalf("the next clean-up removed %d entries (%v), want the one that was held", n, err)
 		}
 		e.want(t, "after the clean-up", "t1 order/o1 user:b 131040 128160", "t2 order/o1 user:b 0 0")
 		if most := mostRemoved(t, e); most != ViewersBatch {
 			t.Errorf("the largest transaction removed %d entries, want %d", most, ViewersBatch)
 		}
-		if _, err := CleanViewers(ctx, e.db, "public", time.Hour); err == nil {
+		if _, err := CleanViewers(ctx, e.db, "stego", time.Hour); err == nil {
 			t.Error("a clean-up of entries that are kept for an hour is not refused")
 		}
 	})
@@ -500,19 +500,19 @@ func TestViewers(t *testing.T) {
 			t.Errorf("in another tenant the lists give %v", got)
 		}
 		// The clean-up keeps the mark as long as it hides an entry that is in its time.
-		list, err := tenant.Migration("public", e.runtime)
+		list, err := tenant.Migration("stego", e.runtime)
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.insert(t, list)
-		e.insert(t, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'), ('t2')")
+		e.insert(t, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'), ('t2')")
 		for _, c := range []struct{ hours, want int }{{23, 1}, {25, 0}} {
 			hours, want := c.hours, c.want
 			e.insert(t, "UPDATE stego_viewers.forgotten SET forgotten_at = now() - $1 * interval '1 hour'", hours)
 			if want == 0 {
 				e.insert(t, "UPDATE stego_viewers.entries SET first_viewed_at = first_viewed_at - interval '26 hours', last_viewed_at = last_viewed_at - interval '26 hours' WHERE actor_id = 'user:sam'")
 			}
-			if _, err := CleanViewers(ctx, e.db, "public", 24*time.Hour); err != nil {
+			if _, err := CleanViewers(ctx, e.db, "stego", 24*time.Hour); err != nil {
 				t.Fatal(err)
 			}
 			if err := e.admin.QueryRow("SELECT count(*) FROM stego_viewers.forgotten").Scan(&marks); err != nil || marks != want {

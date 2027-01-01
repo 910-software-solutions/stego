@@ -437,7 +437,7 @@ func TestMarksTrash(t *testing.T) {
 		}
 		// The read audit of a personal file names the field and the version, and no mark.
 		var state string
-		if err := d.admin.QueryRow(`SELECT after::text FROM audit_event WHERE operation = 'download' AND resource_id = 'bin' LIMIT 1`).Scan(&state); err != nil {
+		if err := d.admin.QueryRow(`SELECT after::text FROM stego.audit_event WHERE operation = 'download' AND resource_id = 'bin' LIMIT 1`).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		var fields map[string]any
@@ -638,7 +638,7 @@ func TestMarksView(t *testing.T) {
 		if got := answer(t, rt, nodes, in(Trashed, getOf(8))) + " " + answer(t, rt, nodes, getOf(1)) + " " + answer(t, rt, nodes, getOf(9)); got != "Bin:T2 Live error: "+ErrNotFound.Error() {
 			t.Fatalf("the reads gave %q", got)
 		}
-		rows, err := e.admin.Query("SELECT right(resource_id, 1), outcome, (SELECT string_agg(k, ' ' ORDER BY k) FROM jsonb_object_keys(after::jsonb) AS k) FROM " + audit.EventsTable + " WHERE action = 'read' ORDER BY 1")
+		rows, err := e.admin.Query("SELECT right(resource_id, 1), outcome, (SELECT string_agg(k, ' ' ORDER BY k) FROM jsonb_object_keys(after::jsonb) AS k) FROM " + audit.RecordSchema + "." + audit.EventsTable + " WHERE action = 'read' ORDER BY 1")
 		if err != nil {
 			t.Fatal(err)
 		}

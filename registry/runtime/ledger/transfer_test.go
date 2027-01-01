@@ -116,10 +116,10 @@ func newFixture(t *testing.T, opts ...func(*Settings)) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := ddl + `ALTER TABLE transfers ADD CONSTRAINT transfers_code_declared CHECK (code IN ('topup', 'purchase'));
+	setup := pgtest.RuntimeSchema(runtimeRole) + ddl + `ALTER TABLE stego.transfers ADD CONSTRAINT transfers_code_declared CHECK (code IN ('topup', 'purchase'));
 ` + lease.LeasesTable + `;
-INSERT INTO leases (name) VALUES ('` + leaseName + `');
-GRANT SELECT, UPDATE ON leases TO ` + runtimeRole + `;`
+INSERT INTO stego.leases (name) VALUES ('` + leaseName + `');
+GRANT SELECT, UPDATE ON stego.leases TO ` + runtimeRole + `;`
 	if _, err := f.owner.ExecContext(ctx, setup); err != nil {
 		t.Fatalf("apply the DDL text: %v", err)
 	}
@@ -346,7 +346,7 @@ func (f *fixture) count(table, where string, args ...any) int {
 	f.t.Helper()
 	var n int
 	f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(f.ctx, "SELECT count(*) FROM "+table+" WHERE "+where, args...).Scan(&n)
+		return tx.QueryRowContext(f.ctx, "SELECT count(*) FROM stego."+table+" WHERE "+where, args...).Scan(&n)
 	})
 	return n
 }
@@ -356,7 +356,7 @@ func (f *fixture) row(table, where string, args ...any) string {
 	f.t.Helper()
 	var out string
 	f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(f.ctx, "SELECT coalesce(json_agg(r ORDER BY r::text)::text, '') FROM "+table+" r WHERE "+where, args...).Scan(&out)
+		return tx.QueryRowContext(f.ctx, "SELECT coalesce(json_agg(r ORDER BY r::text)::text, '') FROM stego."+table+" r WHERE "+where, args...).Scan(&out)
 	})
 	return out
 }
@@ -366,7 +366,7 @@ func (f *fixture) available(account string) int64 {
 	f.t.Helper()
 	var n int64
 	f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(f.ctx, "SELECT (ledger_balance('usd', $1) + ledger_holds('usd', $1, clock_timestamp()))::bigint", account).Scan(&n)
+		return tx.QueryRowContext(f.ctx, "SELECT (stego.ledger_balance('usd', $1) + stego.ledger_holds('usd', $1, clock_timestamp()))::bigint", account).Scan(&n)
 	})
 	return n
 }
@@ -425,9 +425,9 @@ func sqlState(err error) string {
 
 // rawTransfer is a raw insert of a transfer and its entries in one statement, for the owner role, which the
 // statement triggers check. $1 is the key, $2 the credit amount, $3 the currency.
-const rawTransfer = `WITH t AS (INSERT INTO transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
+const rawTransfer = `WITH t AS (INSERT INTO stego.transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
  VALUES ('acme', 'usd', $1, 'fp', 'transfer', 'topup', 100, $3, 'posted', now()) RETURNING id)
- INSERT INTO entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
+ INSERT INTO stego.entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
  SELECT 'acme', 'usd', t.id, x.seq, x.account, x.side, x.amount, $3, false, now(), now()
  FROM t, (VALUES (1, 'hot', 'debit', 100), (2, 'limited', 'credit', $2::bigint)) AS x(seq, account, side, amount)`
 
@@ -445,10 +445,10 @@ func TestPost(t *testing.T) {
 				return err
 			}
 			// Rows that one statement inserted share the transaction and the command ID.
-			if err := tx.QueryRowContext(f.ctx, "SELECT cmin::text, xmin::text FROM transfers WHERE id = $1", tr.ID).Scan(&transferCmin, &transferXmin); err != nil {
+			if err := tx.QueryRowContext(f.ctx, "SELECT cmin::text, xmin::text FROM stego.transfers WHERE id = $1", tr.ID).Scan(&transferCmin, &transferXmin); err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(f.ctx, "SELECT cmin::text, xmin::text FROM entries WHERE transfer_id = $1", tr.ID)
+			rows, err := tx.QueryContext(f.ctx, "SELECT cmin::text, xmin::text FROM stego.entries WHERE transfer_id = $1", tr.ID)
 			if err != nil {
 				return err
 			}
@@ -494,15 +494,15 @@ func TestPost(t *testing.T) {
 			t.Fatalf("Post with one entry: %v; want ErrInvalid", err)
 		}
 		// ledger_post refuses it too, for a caller that does not go through Post.
-		err = f.raw(`SELECT ledger_post('acme', 'usd', 'raw-one', 'topup', '[{"account": "hot", "side": "debit", "amount": 5}]', NULL)`)
+		err = f.raw(`SELECT stego.ledger_post('acme', 'usd', 'raw-one', 'topup', '[{"account": "hot", "side": "debit", "amount": 5}]', NULL)`)
 		if sqlState(err) != "22023" {
 			t.Fatalf("ledger_post with one entry: %v; want it refused", err)
 		}
 		// The statement trigger refuses it for the owner, which may insert directly.
 		err = f.try(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, `WITH t AS (INSERT INTO transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
+			_, err := tx.ExecContext(f.ctx, `WITH t AS (INSERT INTO stego.transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
  VALUES ('acme', 'usd', 'raw-one', 'fp', 'transfer', 'topup', 5, 'USD', 'posted', now()) RETURNING id)
- INSERT INTO entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
+ INSERT INTO stego.entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
  SELECT 'acme', 'usd', t.id, 1, 'hot', 'debit', 5, 'USD', false, now(), now() FROM t`)
 			return err
 		})
@@ -522,7 +522,7 @@ func TestPost(t *testing.T) {
 		if !errors.Is(err, ErrInvalid) {
 			t.Fatalf("Post of a debit of 100 and a credit of 90: %v; want ErrInvalid", err)
 		}
-		err = f.raw(`SELECT ledger_post('acme', 'usd', 'raw', 'topup', '[{"account": "hot", "side": "debit", "amount": 100}, {"account": "limited", "side": "credit", "amount": 90}]', NULL)`)
+		err = f.raw(`SELECT stego.ledger_post('acme', 'usd', 'raw', 'topup', '[{"account": "hot", "side": "debit", "amount": 100}, {"account": "limited", "side": "credit", "amount": 90}]', NULL)`)
 		if sqlState(err) != "23514" || !strings.Contains(err.Error(), "does not balance") {
 			t.Fatalf("ledger_post unbalanced: %v; want it refused", err)
 		}
@@ -539,8 +539,8 @@ func TestPost(t *testing.T) {
 			if _, err := tx.ExecContext(f.ctx, rawTransfer, "raw-balanced", 100, "USD"); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(f.ctx, `INSERT INTO entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
- SELECT 'acme', 'usd', id, s, 'hot', side, 7, 'USD', false, now(), now() FROM transfers, (VALUES (3, 'debit'), (4, 'credit')) AS x(s, side)
+			_, err := tx.ExecContext(f.ctx, `INSERT INTO stego.entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
+ SELECT 'acme', 'usd', id, s, 'hot', side, 7, 'USD', false, now(), now() FROM stego.transfers, (VALUES (3, 'debit'), (4, 'credit')) AS x(s, side)
  WHERE idempotency_key = 'raw-balanced'`)
 			return err
 		})
@@ -563,7 +563,7 @@ func TestPost(t *testing.T) {
 			t.Fatalf("Post in EUR on the USD ledger: %v; want ErrInvalid that names EUR", err)
 		}
 		// An entry on an account of no ledger, or of the ledger of another tenant, is refused by ledger_post.
-		err = f.raw(`SELECT ledger_post('acme', 'usd', 'raw', 'topup', '[{"account": "hot", "side": "debit", "amount": 5}, {"account": "nowhere", "side": "credit", "amount": 5}]', NULL)`)
+		err = f.raw(`SELECT stego.ledger_post('acme', 'usd', 'raw', 'topup', '[{"account": "hot", "side": "debit", "amount": 5}, {"account": "nowhere", "side": "credit", "amount": 5}]', NULL)`)
 		if sqlState(err) != "23514" || !strings.Contains(err.Error(), "nowhere") {
 			t.Fatalf("ledger_post on no account: %v; want it refused", err)
 		}
@@ -595,7 +595,7 @@ func TestPost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := holder.ExecContext(f.ctx, "SELECT 1 FROM accounts WHERE ledger_id = 'usd' AND id = $1 FOR UPDATE", c.locked); err != nil {
+			if _, err := holder.ExecContext(f.ctx, "SELECT 1 FROM stego.accounts WHERE ledger_id = 'usd' AND id = $1 FOR UPDATE", c.locked); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
@@ -714,7 +714,7 @@ func TestPost(t *testing.T) {
 		f.post(f.runtime, "fund", dr("hot", 100), cr("limited", 100))
 		before := f.row("entries", "account_id = 'limited'")
 		// A raw call of ledger_post, which no Go check stands before, that takes limited to -1.
-		over := `SELECT ledger_post('acme', 'usd', $1, 'purchase', '[{"account": "limited", "side": "debit", "amount": ` + "%d" + `}, {"account": "plain", "side": "credit", "amount": ` + "%d" + `}]', NULL)`
+		over := `SELECT stego.ledger_post('acme', 'usd', $1, 'purchase', '[{"account": "limited", "side": "debit", "amount": ` + "%d" + `}, {"account": "plain", "side": "credit", "amount": ` + "%d" + `}]', NULL)`
 		if err := f.raw(fmt.Sprintf(over, 101, 101), "over-1"); sqlState(err) != codeBelowMinimum {
 			t.Fatalf("ledger_post of a debit of 101 on a balance of 100: %v; want %s", err, codeBelowMinimum)
 		}
@@ -783,13 +783,13 @@ func TestPost(t *testing.T) {
 				}
 			}
 		}
-		if n := f.count("transfers", "idempotency_key IN (ledger_key('acme', 'post-Repeatable Read'), ledger_key('acme', 'post-Serializable'))"); n != 0 {
+		if n := f.count("transfers", "idempotency_key IN (stego.ledger_key('acme', 'post-Repeatable Read'), stego.ledger_key('acme', 'post-Serializable'))"); n != 0 {
 			t.Fatal("a write at REPEATABLE READ or SERIALIZABLE")
 		}
 		// ledger_post refuses both too, for a caller that does not go through Post.
 		for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
 			err := f.tryAt(f.runtime, acme, &sql.TxOptions{Isolation: level}, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(f.ctx, `SELECT ledger_post('acme', 'usd', 'raw-iso', 'topup', '[{"account": "hot", "side": "debit", "amount": 5}, {"account": "plain", "side": "credit", "amount": 5}]', NULL)`)
+				_, err := tx.ExecContext(f.ctx, `SELECT stego.ledger_post('acme', 'usd', 'raw-iso', 'topup', '[{"account": "hot", "side": "debit", "amount": 5}, {"account": "plain", "side": "credit", "amount": 5}]', NULL)`)
 				return err
 			})
 			if sqlState(err) != codeIsolation {
@@ -845,14 +845,14 @@ func TestPending(t *testing.T) {
 		f.post(f.runtime, "fund", dr("hot", 1000), cr("limited", 1000))
 		p := f.pend("hold", dr("limited", 300), cr("plain", 300))
 		var status string
-		withoutStatus := "SELECT (to_jsonb(r) - 'status')::text FROM transfers r WHERE id = $1"
+		withoutStatus := "SELECT (to_jsonb(r) - 'status')::text FROM stego.transfers r WHERE id = $1"
 		read := func() (string, string, string) {
 			var row string
 			f.inTx(f.owner, acme, func(tx *sql.Tx) error {
 				if err := tx.QueryRowContext(f.ctx, withoutStatus, p.ID).Scan(&row); err != nil {
 					return err
 				}
-				return tx.QueryRowContext(f.ctx, "SELECT status FROM transfers WHERE id = $1", p.ID).Scan(&status)
+				return tx.QueryRowContext(f.ctx, "SELECT status FROM stego.transfers WHERE id = $1", p.ID).Scan(&status)
 			})
 			return row, f.row("entries", "transfer_id = $1", p.ID), status
 		}
@@ -1060,9 +1060,11 @@ func TestPending(t *testing.T) {
 			return fmt.Sprintf(`[{"account": "limited", "side": "debit", "amount": %d}, {"account": "plain", "side": "credit", "amount": %d}]`, n, n)
 		}
 		postRaw := func(key, id string, n int) error {
-			return f.raw("SELECT ledger_post_pending('acme', 'usd', $1, $2::uuid, $3::jsonb)", key, id, split(n))
+			return f.raw("SELECT stego.ledger_post_pending('acme', 'usd', $1, $2::uuid, $3::jsonb)", key, id, split(n))
 		}
-		voidRaw := func(key, id string) error { return f.raw("SELECT ledger_void('acme', 'usd', $1, $2::uuid)", key, id) }
+		voidRaw := func(key, id string) error {
+			return f.raw("SELECT stego.ledger_void('acme', 'usd', $1, $2::uuid)", key, id)
+		}
 		if err := postRaw("db-post", posted.ID, 100); err != nil {
 			t.Fatal(err)
 		}
@@ -1107,7 +1109,7 @@ func TestPending(t *testing.T) {
 		f := newFixture(t)
 		f.post(f.runtime, "fund", dr("hot", 1000), cr("limited", 1000))
 		p := f.pend("hold", dr("limited", 100), cr("plain", 100))
-		call := `SELECT ledger_post_pending('acme', 'usd', $1, $2::uuid, $3::jsonb)`
+		call := `SELECT stego.ledger_post_pending('acme', 'usd', $1, $2::uuid, $3::jsonb)`
 		for name, c := range map[string]struct {
 			entries, code string
 		}{
@@ -1142,7 +1144,7 @@ func TestPending(t *testing.T) {
 			t.Fatalf("a post after the expiry: %v; want ErrExpired", err)
 		}
 		// The function refuses it by the database clock, also for a caller that does not go through PostPending.
-		err := f.raw(`SELECT ledger_post_pending('acme', 'usd', 'late-raw', $1::uuid, '[{"account": "limited", "side": "debit", "amount": 100}, {"account": "plain", "side": "credit", "amount": 100}]')`, p.ID)
+		err := f.raw(`SELECT stego.ledger_post_pending('acme', 'usd', 'late-raw', $1::uuid, '[{"account": "limited", "side": "debit", "amount": 100}, {"account": "plain", "side": "credit", "amount": 100}]')`, p.ID)
 		if sqlState(err) != codeExpired {
 			t.Fatalf("ledger_post_pending after the expiry: %v; want %s", err, codeExpired)
 		}
@@ -1165,7 +1167,7 @@ func TestPending(t *testing.T) {
 			t.Fatalf("the transaction began at %v, not before the expiry %v", started, q.ExpiresAt)
 		}
 		f.waitPast(q.ExpiresAt)
-		_, err = tx.ExecContext(f.ctx, `SELECT ledger_post_pending('acme', 'usd', 'boundary', $1::uuid,
+		_, err = tx.ExecContext(f.ctx, `SELECT stego.ledger_post_pending('acme', 'usd', 'boundary', $1::uuid,
  '[{"account": "limited", "side": "debit", "amount": 100}, {"account": "plain", "side": "credit", "amount": 100}]')`, q.ID)
 		if sqlState(err) != codeExpired {
 			t.Fatalf("ledger_post_pending after the expiry in a transaction that began before it: %v; want %s", err, codeExpired)
@@ -1218,11 +1220,11 @@ func TestIdempotentTransfer(t *testing.T) {
 			return def
 		}
 		insert := source("ledger_insert")
-		if strings.Count(insert, "INSERT INTO public.transfers") != 1 || !strings.Contains(insert, "ON CONFLICT (ledger_id, idempotency_key) DO NOTHING RETURNING") {
+		if strings.Count(insert, "INSERT INTO stego.transfers") != 1 || !strings.Contains(insert, "ON CONFLICT (ledger_id, idempotency_key) DO NOTHING RETURNING") {
 			t.Fatalf("ledger_insert does not insert transfers with ON CONFLICT (ledger_id, idempotency_key) DO NOTHING RETURNING:\n%s", insert)
 		}
 		for _, fn := range []string{"ledger_write", "ledger_settle", "ledger_reverse"} {
-			if !strings.Contains(source(fn), "public.ledger_insert(") {
+			if !strings.Contains(source(fn), "stego.ledger_insert(") {
 				t.Fatalf("%s does not insert through ledger_insert", fn)
 			}
 		}
@@ -1237,7 +1239,7 @@ func TestIdempotentTransfer(t *testing.T) {
 		var def string
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
 			return tx.QueryRowContext(f.ctx, `SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
- WHERE c.conrelid = 'transfers'::regclass AND c.contype = 'u'`).Scan(&def)
+ WHERE c.conrelid = 'stego.transfers'::regclass AND c.contype = 'u'`).Scan(&def)
 		})
 		if def != "UNIQUE (ledger_id, idempotency_key)" {
 			t.Fatalf("the unique constraint of transfers is %q", def)
@@ -1447,7 +1449,7 @@ func TestReverse(t *testing.T) {
 		// The reverse function refuses a pending row also when it is called directly, with its mirror.
 		mirror := `[{"account": "limited", "side": "credit", "amount": 100}, {"account": "plain", "side": "debit", "amount": 100}]`
 		for _, id := range []string{pending.ID, posted.ID} {
-			if err := f.raw("SELECT ledger_reverse('acme', 'usd', $1, $2::uuid, $3::jsonb)", "raw-"+id, id, mirror); sqlState(err) != codeNotPosted {
+			if err := f.raw("SELECT stego.ledger_reverse('acme', 'usd', $1, $2::uuid, $3::jsonb)", "raw-"+id, id, mirror); sqlState(err) != codeNotPosted {
 				t.Fatalf("ledger_reverse of the pending row %s: %v; want %s", id, err, codeNotPosted)
 			}
 		}

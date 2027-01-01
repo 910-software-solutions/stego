@@ -193,9 +193,9 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := ddl + lease.LeasesTable + `;
-INSERT INTO leases (name) VALUES ('` + leaseName + `');
-GRANT SELECT, UPDATE ON leases TO ` + runtimeRole + `;`
+	setup := "CREATE SCHEMA stego;\n" + ddl + lease.LeasesTable + `;
+INSERT INTO stego.leases (name) VALUES ('` + leaseName + `');
+GRANT SELECT, UPDATE ON stego.leases TO ` + runtimeRole + `;`
 	if _, err := f.owner.ExecContext(ctx, setup); err != nil {
 		t.Fatalf("apply the emitted migration: %v", err)
 	}
@@ -343,7 +343,7 @@ func posting(key string, entries ...rtledger.Entry) rtledger.Posting {
 func (f *fixture) count(table string) int {
 	f.t.Helper()
 	var n int
-	if err := f.super.QueryRowContext(f.ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil {
+	if err := f.super.QueryRowContext(f.ctx, "SELECT count(*) FROM stego."+table).Scan(&n); err != nil {
 		f.t.Fatal(err)
 	}
 	return n
@@ -405,8 +405,8 @@ func constraintOf(err error) string {
 func (f *fixture) transferRow(id string) string {
 	f.t.Helper()
 	row := f.rows(`SELECT kind, code, amount, currency, coalesce(pending_id::text, ''), effective_at::text, posted_at::text
- FROM transfers WHERE id = $1::uuid`, id)
-	entries := f.rows(`SELECT seq, account_id, side, amount, currency FROM entries WHERE transfer_id = $1::uuid ORDER BY seq`, id)
+ FROM stego.transfers WHERE id = $1::uuid`, id)
+	entries := f.rows(`SELECT seq, account_id, side, amount, currency FROM stego.entries WHERE transfer_id = $1::uuid ORDER BY seq`, id)
 	return strings.Join(row, "") + " | " + strings.Join(entries, "; ")
 }
 
@@ -422,11 +422,11 @@ func TestMigration(t *testing.T) {
 			t.Fatalf("the tables of the migration are %v, want exactly %v, with no table of a ledger of its own", tables, ledgerTables)
 		}
 		for _, table := range ledgerTables {
-			if got := f.rows(`SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = 'ledger_id'`, table); len(got) != 1 {
+			if got := f.rows(`SELECT data_type FROM information_schema.columns WHERE table_schema = 'stego' AND table_name = $1 AND column_name = 'ledger_id'`, table); len(got) != 1 {
 				t.Fatalf("the table %s has no ledger_id column", table)
 			}
 		}
-		got := f.rows(`SELECT ledger_id, id, currency FROM accounts ORDER BY ledger_id, id`)
+		got := f.rows(`SELECT ledger_id, id, currency FROM stego.accounts ORDER BY ledger_id, id`)
 		want := []string{"loyalty is USD", "loyalty pt USD", "wallet cw EUR", "wallet fe EUR", "wallet st EUR"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("the accounts are %v, want %v: both ledgers in the one accounts table, each row with its ledger_id", got, want)
@@ -437,7 +437,7 @@ func TestMigration(t *testing.T) {
 		f := newFixture(t)
 		insert := func(ledgerID, code, currency string) error {
 			return f.try(f.owner, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(f.ctx, `INSERT INTO transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
+				_, err := tx.ExecContext(f.ctx, `INSERT INTO stego.transfers (tenant_id, ledger_id, idempotency_key, fingerprint, kind, code, amount, currency, status, effective_at)
  VALUES ($1, $2, 'k-'||$3, 'f', 'transfer', $3, 5, $4, 'posted', now())`, acme, ledgerID, code, currency)
 				return err
 			})
@@ -463,7 +463,7 @@ func TestMigration(t *testing.T) {
 	t.Run("ST-SUP-RC31-OC01-T03 Each account code's declared minimum is pinned by a CHECK constraint", func(t *testing.T) {
 		f := newFixture(t)
 		checks := f.rows(`SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
- WHERE conrelid = 'public.accounts'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%min_balance%'`)
+ WHERE conrelid = 'stego.accounts'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%min_balance%'`)
 		var pinned []string
 		for _, c := range checks {
 			if strings.Contains(c, "customer_wallet") && strings.Contains(c, "min_balance = 0") {
@@ -478,7 +478,7 @@ func TestMigration(t *testing.T) {
 		}
 		open := func(id, code string, minimum any) error {
 			return f.try(f.owner, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(f.ctx, `INSERT INTO accounts (tenant_id, ledger_id, id, code, normal, currency, min_balance)
+				_, err := tx.ExecContext(f.ctx, `INSERT INTO stego.accounts (tenant_id, ledger_id, id, code, normal, currency, min_balance)
  VALUES ($1, 'wallet', $2, $3, 'credit', 'EUR', $4)`, acme, id, code, minimum)
 				return err
 			})
@@ -499,7 +499,7 @@ func TestMigration(t *testing.T) {
 	t.Run("ST-SUP-RC31-OC02-T01 Every money column is amount bigint with currency char(3)", func(t *testing.T) {
 		f := newFixture(t)
 		columns := f.rows(`SELECT table_name, column_name, data_type, coalesce(character_maximum_length::text, '') FROM information_schema.columns
- WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY table_name, column_name`, ledgerTables)
+ WHERE table_schema = 'stego' AND table_name = ANY($1) ORDER BY table_name, column_name`, ledgerTables)
 		currencyOf := map[string]bool{}
 		amounts := 0
 		for _, c := range columns {
@@ -536,7 +536,7 @@ func TestMigration(t *testing.T) {
 		got := f.rows(`SELECT string_agg(a.attname, ',' ORDER BY k.n) FROM pg_constraint c
  CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, n)
  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
- WHERE c.conrelid = 'public.transfers'::regclass AND c.contype = 'u' GROUP BY c.oid`)
+ WHERE c.conrelid = 'stego.transfers'::regclass AND c.contype = 'u' GROUP BY c.oid`)
 		if !slices.Equal(got, []string{"ledger_id,idempotency_key"}) {
 			t.Fatalf("the UNIQUE constraints of transfers are over %v, want exactly ledger_id, idempotency_key", got)
 		}
@@ -546,16 +546,16 @@ func TestMigration(t *testing.T) {
 		f := newFixture(t)
 		for _, table := range ledgerTables {
 			if err := f.try(f.runtime, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(f.ctx, "SELECT * FROM "+table)
+				_, err := tx.ExecContext(f.ctx, "SELECT * FROM stego."+table)
 				return err
 			}); err != nil {
 				t.Fatalf("SELECT on %s as the runtime role: %v", table, err)
 			}
 			for _, statement := range []string{
-				"INSERT INTO " + table + " (tenant_id, ledger_id) VALUES ('acme', 'wallet')",
-				"UPDATE " + table + " SET ledger_id = ledger_id",
-				"DELETE FROM " + table,
-				"TRUNCATE " + table,
+				"INSERT INTO stego." + table + " (tenant_id, ledger_id) VALUES ('acme', 'wallet')",
+				"UPDATE stego." + table + " SET ledger_id = ledger_id",
+				"DELETE FROM stego." + table,
+				"TRUNCATE stego." + table,
 			} {
 				err := f.try(f.runtime, func(tx *sql.Tx) error {
 					_, err := tx.ExecContext(f.ctx, statement)
@@ -578,10 +578,10 @@ func TestMigration(t *testing.T) {
 		})
 		before := f.transferRow(tr.ID)
 		for _, statement := range []string{
-			"UPDATE transfers SET amount = 7",
-			"DELETE FROM transfers",
-			"UPDATE entries SET amount = 7",
-			"DELETE FROM entries",
+			"UPDATE stego.transfers SET amount = 7",
+			"DELETE FROM stego.transfers",
+			"UPDATE stego.entries SET amount = 7",
+			"DELETE FROM stego.entries",
 		} {
 			err := f.try(f.owner, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(f.ctx, statement)
@@ -598,7 +598,7 @@ func TestMigration(t *testing.T) {
 
 	t.Run("ST-SUP-RC31-OC08-T03 The owner role owns the ledger tables", func(t *testing.T) {
 		f := newFixture(t)
-		got := f.rows(`SELECT tablename || ' ' || tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY tablename`, ledgerTables)
+		got := f.rows(`SELECT tablename || ' ' || tableowner FROM pg_tables WHERE schemaname = 'stego' AND tablename = ANY($1) ORDER BY tablename`, ledgerTables)
 		var want []string
 		for _, table := range ledgerTables {
 			want = append(want, table+" "+ownerRole)

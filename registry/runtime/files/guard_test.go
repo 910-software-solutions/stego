@@ -49,7 +49,7 @@ func TestGuard(t *testing.T) {
 					t.Fatal(err)
 				}
 				var reasons []string
-				n, err := Clean(ctx, e.db, "public", Cleaning{Guard: c.guard, Stopped: func(s *StoppedError) { reasons = append(reasons, s.Reason) }}, photos)
+				n, err := Clean(ctx, e.db, "stego", Cleaning{Guard: c.guard, Stopped: func(s *StoppedError) { reasons = append(reasons, s.Reason) }}, photos)
 				if left := e.count(t, `SELECT count(*) FROM stego_files.files`); n != c.went || left != int64(c.files)-c.went || !errors.Is(err, c.err) || c.err == nil && err != nil {
 					t.Errorf("%d files went and %d are left, %v; want %d to go", n, left, err, c.went)
 				}

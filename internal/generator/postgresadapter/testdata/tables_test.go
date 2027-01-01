@@ -495,7 +495,7 @@ WHERE i.indrelid = 'public.orders'::regclass`)
 		rows, err := db.Query(`SELECT c.relname, k.confdeltype::text || k.confupdtype::text, EXISTS (SELECT 1 FROM pg_catalog.pg_index i
   JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] WHERE i.indrelid = c.oid AND a.attname = 'tenant_id' AND i.indisvalid AND i.indpred IS NULL)
 FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
-WHERE k.contype = 'f' AND k.confrelid = 'public.stego_tenants'::regclass ORDER BY 1`)
+WHERE k.contype = 'f' AND k.confrelid = 'stego.stego_tenants'::regclass ORDER BY 1`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -804,7 +804,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			}
 			return changed
 		}
-		asOwner(lease.LeasesTable, `INSERT INTO public.leases (name, holder, expires_at, token) VALUES ('`+leaseName+`', 'job-a', now() + interval '1 hour', 7) ON CONFLICT (name) DO NOTHING`, `SELECT 0`)
+		asOwner("CREATE SCHEMA IF NOT EXISTS stego", lease.LeasesTable, `INSERT INTO stego.leases (name, holder, expires_at, token) VALUES ('`+leaseName+`', 'job-a', now() + interval '1 hour', 7) ON CONFLICT (name) DO NOTHING`, `SELECT 0`)
 		if got := asOwner(strings.Replace(fenced, "$1", "7", 1)); got != 1 {
 			t.Errorf("the fenced statement of the lease holder with the token 7 changed %d rows, want 1", got)
 		}
@@ -932,7 +932,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		t.Helper()
 		upCfg, up := database(t, cfg, admin)
 		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardscodebase.Migrate(ctx, conn) }, "boardscodebase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -940,7 +940,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a')"} {
+		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a')"} {
 			if _, err := tx.Exec(statement); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("%.60s: %v", statement, err)
@@ -2691,7 +2691,7 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 		t.Helper()
 		upCfg, up := database(t, cfg, admin)
 		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardsrtbase.Migrate(ctx, conn) }, "boardsrtbase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2699,7 +2699,7 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a')"} {
+		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a')"} {
 			if _, err := tx.Exec(statement); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("%.60s: %v", statement, err)
@@ -2726,7 +2726,7 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 		t.Helper()
 		for _, c := range boardsrt.BackfillCopies {
 			if c.Change == change {
-				c.Tenants = "public.stego_tenants"
+				c.Tenants = "stego.stego_tenants"
 				return c
 			}
 		}
@@ -2933,7 +2933,7 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 		// tenantList makes the tenant list with tenant-a and tenant-b as the owner role, as the migration job does.
 		tenantList := func(t *testing.T, db *sql.DB) {
 			t.Helper()
-			list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+			list, err := runtimeTables(tenancy.RuntimeRole)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2941,7 +2941,7 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"} {
+			for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"} {
 				if _, err := tx.Exec(statement); err != nil {
 					_ = tx.Rollback()
 					t.Fatalf("%.60s: %v", statement, err)
@@ -2984,7 +2984,7 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 		}
 		migrate(t, codeCfg, codeDB, func(ctx context.Context, conn *sql.Conn) error { return boardscode.Migrate(ctx, conn) }, "boardscode_access.json")
 		codeCopy := boardscode.BackfillCopies[0]
-		codeCopy.Tenants = "public.stego_tenants"
+		codeCopy.Tenants = "stego.stego_tenants"
 		if moved, failed := batches(t, codeDB, codeCopy); moved != 12 || failed != 0 {
 			t.Errorf("the batch of the retype moves %d and counts %d failed, want 12 and 0", moved, failed)
 		}
@@ -3399,7 +3399,7 @@ func keyed(m manifest.Manifest) manifest.Manifest {
 // and gives the number of keys.
 func addTenantKeys(t *testing.T, db *sql.DB, m manifest.Manifest, tenants ...string) int {
 	t.Helper()
-	list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+	list, err := runtimeTables(tenancy.RuntimeRole)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3410,7 +3410,7 @@ func addTenantKeys(t *testing.T, db *sql.DB, m manifest.Manifest, tenants ...str
 			keys++
 			name := pgx.Identifier{table.Schema, table.Name}.Sanitize()
 			statements = append(statements, "ALTER TABLE ONLY "+name+" ADD CONSTRAINT "+pgx.Identifier{key.Name}.Sanitize()+" FOREIGN KEY ("+
-				pgx.Identifier{key.Column}.Sanitize()+") REFERENCES \"public\".stego_tenants (tenant_id) ON DELETE NO ACTION ON UPDATE NO ACTION NOT VALID",
+				pgx.Identifier{key.Column}.Sanitize()+") REFERENCES \"stego\".stego_tenants (tenant_id) ON DELETE NO ACTION ON UPDATE NO ACTION NOT VALID",
 				"ALTER TABLE ONLY "+name+" VALIDATE CONSTRAINT "+pgx.Identifier{key.Name}.Sanitize())
 		}
 	}
@@ -3425,7 +3425,7 @@ func addTenantKeys(t *testing.T, db *sql.DB, m manifest.Manifest, tenants ...str
 		}
 		if i == 1 {
 			for _, id := range tenants {
-				if _, err := tx.Exec("INSERT INTO public.stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING", id); err != nil {
+				if _, err := tx.Exec("INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING", id); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -3435,4 +3435,11 @@ func addTenantKeys(t *testing.T, db *sql.DB, m manifest.Manifest, tenants ...str
 		t.Fatal(err)
 	}
 	return keys
+}
+
+// runtimeTables gives the text that makes the schema of the runtime and the tenant list in it, as the steps
+// runtime_schema and tables of the migration job do.
+func runtimeTables(runtimeRole string) (string, error) {
+	list, err := runtimetenant.Migration("stego", runtimeRole)
+	return "CREATE SCHEMA IF NOT EXISTS stego;\nGRANT USAGE ON SCHEMA stego TO " + pgx.Identifier{runtimeRole}.Sanitize() + ";\n" + list, err
 }

@@ -96,7 +96,7 @@ func TestMigrateRemovesJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Three messages wait and one failed; one more is of a retired tenant.
-		if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO public.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`); err != nil {
+		if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO stego.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`); err != nil {
 			t.Fatal(err)
 		}
 		pool, err := sql.Open("pgx", f.runtimeURL())

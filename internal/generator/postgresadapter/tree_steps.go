@@ -35,7 +35,7 @@ func treeCheckOf(ctx gen.Context, change types.SchemaChange) *treeCheck {
 	entity := ctx.Entities[at]
 	check := &treeCheck{table: tableName(entity.Name), parent: change.Field, maxDepth: entity.Tree.Depth()}
 	if key := tenantColumn(ctx); key != "" && ownedEntity(entity) {
-		check.tenant, check.tenantSchema = sqlIdentifier(key), "public"
+		check.tenant, check.tenantSchema = sqlIdentifier(key), runtimeSchema
 	}
 	return check
 }

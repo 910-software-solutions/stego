@@ -208,7 +208,7 @@ func TestCommandWithFiles(t *testing.T) {
 		if got := u.stored(); got[0] != MaxRequestFiles || got[1] != MaxRequestFiles {
 			t.Errorf("the store holds %v", got)
 		}
-		if n := u.count(`SELECT count(*) FROM audit_event WHERE action = 'edit-pictures' AND outcome = 'ok'`); n != MaxRequestFiles {
+		if n := u.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'edit-pictures' AND outcome = 'ok'`); n != MaxRequestFiles {
 			t.Errorf("%d audit rows, want one for each row", n)
 		}
 	})

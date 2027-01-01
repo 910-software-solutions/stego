@@ -38,9 +38,9 @@ var (
 )
 
 // testMigration is the migration text for testPurgeRole.
-func testMigration(t *testing.T) string {
+func testMigration(t *testing.T, schema string) string {
 	t.Helper()
-	text, err := Migration(testPurgeRole, testRuntimeRole)
+	text, err := Migration(schema, testPurgeRole, testRuntimeRole)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func testDB(t *testing.T) (db, admin *sql.DB) {
 		}
 		pgtest.DropRoleAtEnd(testRuntimeRole)
 	})
-	if _, err := db.ExecContext(ctx, testMigration(t)); err != nil {
+	if _, err := db.ExecContext(ctx, testMigration(t, schema)); err != nil {
 		t.Fatalf("apply Migration: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE orders (id text PRIMARY KEY, note text)`); err != nil {
@@ -349,7 +349,7 @@ func TestKeyTableTenancy(t *testing.T) {
 		}
 		// The migration of a service with a consuming worker names its worker role as a consumer role; it runs again
 		// on the database that it made.
-		text, err := MigrationWithConsumers(testPurgeRole, testRuntimeRole, []string{role})
+		text, err := MigrationWithConsumers(schema, testPurgeRole, testRuntimeRole, []string{role})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -513,7 +513,7 @@ func TestKeyTableTenancy(t *testing.T) {
 	t.Run("ST-SUP-RP07-LC11-T03 The migration runs again with no error", func(t *testing.T) {
 		db, admin := testDB(t)
 		schema := schemaOf(t, db)
-		if _, err := db.ExecContext(ctx, testMigration(t)); err != nil {
+		if _, err := db.ExecContext(ctx, testMigration(t, schema)); err != nil {
 			t.Fatalf("a second run as the superuser: %v", err)
 		}
 		// An owner that is no superuser and owns the schema, with the membership that the role migration gives (SET
@@ -534,7 +534,7 @@ func TestKeyTableTenancy(t *testing.T) {
 			t.Fatal(err)
 		}
 		for run := 1; run <= 2; run++ {
-			if _, err := ownerDB.ExecContext(ctx, testMigration(t)); err != nil {
+			if _, err := ownerDB.ExecContext(ctx, testMigration(t, schema)); err != nil {
 				t.Fatalf("run %d as the owner role: %v", run, err)
 			}
 		}
@@ -552,13 +552,16 @@ func TestKeyTableTenancy(t *testing.T) {
 
 func TestMigrationRole(t *testing.T) {
 	t.Run("ST-SUP-RP07-LC11-T04 The migration takes the purge role of the service and refuses a bad name", func(t *testing.T) {
-		text, err := Migration("shop_idempotency_purge", "shop_runtime")
-		if err != nil || !strings.Contains(text, "TO shop_idempotency_purge") || strings.Contains(text, "{{purge}}") {
+		text, err := Migration(KeySchema, "shop_idempotency_purge", "shop_runtime")
+		if err != nil || !strings.Contains(text, "TO shop_idempotency_purge") || strings.Contains(text, "{{") {
 			t.Fatalf("Migration of shop_idempotency_purge: %v", err)
 		}
 		for _, bad := range []string{"", "Shop", "shop purge", "shop;drop", `shop"x`, strings.Repeat("a", 64)} {
-			if _, err := Migration(bad, "shop_runtime"); err == nil {
+			if _, err := Migration(KeySchema, bad, "shop_runtime"); err == nil {
 				t.Errorf("Migration took the role name %q", bad)
+			}
+			if _, err := Migration(bad, "shop_idempotency_purge", "shop_runtime"); err == nil {
+				t.Errorf("Migration took the schema name %q", bad)
 			}
 		}
 	})

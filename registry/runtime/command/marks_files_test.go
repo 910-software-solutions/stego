@@ -110,7 +110,7 @@ func TestMarksWithFiles(t *testing.T) {
 				}
 			}
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE action = 'unlock' AND after::text LIKE '%attempts_reset%'`); n != 2 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'unlock' AND after::text LIKE '%attempts_reset%'`); n != 2 {
 			t.Errorf("%d resets are audited, want the 2 of the live row", n)
 		}
 	})

@@ -30,10 +30,10 @@ import (
 )
 
 // The tables of the runtime ledger (ST-SUP-RP08-LC09), which every declared ledger shares, in the schema of the
-// service.
+// runtime.
 var tables = []string{"accounts", "transfers", "entries", "balance_snapshots"}
 
-const schema = "public"
+const schema = "stego"
 
 // DefaultSnapshotEvery is the snapshot interval of a ledger that declares none: the entries per account between two
 // balance snapshots.
