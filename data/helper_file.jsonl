@@ -87,6 +87,7 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
+{"record_id":"ST-GEN-QRY04-H","file":"internal/compiler/base_value_from.go"}
 {"record_id":"ST-GEN-QRY04-H","file":"internal/compiler/old_copies.go"}
 {"record_id":"ST-GL04","file":"internal/openapicontract/file.go"}
 {"record_id":"ST-GL04","file":"internal/openapicontract/resume.go"}

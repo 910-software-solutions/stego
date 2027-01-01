@@ -192,7 +192,7 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	t.Helper()
 	postgres := tlsPostgres(t)
 	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
-		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "guests_wiring/check/tree_test.go": "tree_guests_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
+		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "guests_wiring/check/tree_test.go": "tree_guests_test.go", "guests_wiring/check/caller_test.go": "caller_guests_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -445,6 +445,33 @@ func TestTrashGuestsWiring(t *testing.T) {
 	t.Parallel()
 	p, binary := membershipProject(t, treeGuestsSchema, trashGuestsService)
 	checkMembership(t, p, binary, "TestTrashGuests", trashGuestsChecks)
+}
+
+// callerGuestsService is the service of trashGuestsService whose documents also have an archive, and whose documents and
+// notes say who made them and who wrote them last.
+var callerGuestsService = strings.NewReplacer(
+	"    trash: {keep_for: 30d}\n", "    trash: {keep_for: 30d}\n    archive: true\n",
+	"trash: remove, restore: remove}", "trash: remove, restore: remove, archive: remove, unarchive: remove}",
+	"delete, list, trash, restore]", "delete, list, trash, restore, archive, unarchive]",
+	"      - {name: title, type: string, min_length: 1, max_length: 255}\n", "      - {name: title, type: string, min_length: 1, max_length: 255}\n"+callerFields,
+	"      - {name: text, type: string, min_length: 1, max_length: 255}\n", "      - {name: text, type: string, min_length: 1, max_length: 255}\n"+callerFields,
+).Replace(trashGuestsService)
+
+const callerFields = "      - {name: created_by, type: string, value_from: caller_id}\n      - {name: updated_by, type: string, value_from: last_caller_id}\n"
+
+// callerGuestsChecks are the checks of the generated service that TestCallerGuestsWiring runs.
+var callerGuestsChecks = []string{
+	"ST-SUP-RP10-LC70-T19 A guest and a member each leave their own ID in a row, a guest reads the ID of a member, and no answer holds an address",
+	"ST-SUP-RP10-LC70-T20 An archive, an unarchive, a trash and a restore name who did them, as the audit does, and a row below that only goes along keeps its last person",
+}
+
+func TestCallerGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, treeGuestsSchema, callerGuestsService)
+	checkMembership(t, p, binary, "TestCallerGuests", callerGuestsChecks)
 }
 
 // wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can

@@ -142,8 +142,14 @@ func (m *marking) of(tenantKey string) string {
 		strings.Join(append([]string{"id", "parent", "removed"}, m.times("")...), ", "), row(`n."id" = ANY($2::text[]::uuid[])`), row(`n."id" = up.parent`), trashed, archived)
 }
 
-// set gives the statement that sets or clears a mark: assign is the assignment, and where the condition of the row.
+// set gives the statement that sets or clears a mark: assign is the assignment, and where the condition of the row. Each
+// field of the latest write gets $4, who changes the mark (ST-SUP-RP10-LC70).
 func (m *marking) set(tenantKey, assign, where string) string {
+	for _, f := range m.entity.Fields {
+		if f.FromLastCaller() {
+			assign += ", " + quote(f.ColumnName()) + " = $4"
+		}
+	}
 	live := ""
 	if m.entity.Tree != nil {
 		live = " AND " + quote(types.TreeRemovedColumn) + " IS NULL"

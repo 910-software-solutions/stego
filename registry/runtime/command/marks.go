@@ -45,7 +45,8 @@ type Marks struct {
 type Mark struct {
 	// Set marks the row $2 with the time now() and the subject ID $4, only while its version is $3 and it does not have
 	// the mark, and raises the version by one. Clear takes the mark away in the same way, without $4, only while the row
-	// has it. Each gives the new version and then the time of each mark that the entity declares, as Select gives them,
+	// has it. For an entity with a field of the latest write (CallerField.Last) each also writes $4, the subject ID of who
+	// changes the mark, into that field, so Clear has $4 too (ST-SUP-RP10-LC70). Each gives the new version and then the time of each mark that the entity declares, as Select gives them,
 	// and no field.
 	Set, Clear string
 	// Not is the condition that the row does not have the mark, as each statement of a list holds it, such as
@@ -358,6 +359,11 @@ func checkMarks[T any](spec EntitySpec[T]) (*Marks, error) {
 		mark Mark
 	}
 	var marks []named
+	// A change of a mark is a write of the row, so Clear also takes who does it when a field holds that.
+	clearParams := 3
+	if (&Entity[T]{spec: spec}).hasLast() {
+		clearParams = 4
+	}
 	if m.Trash != nil {
 		t := *m.Trash
 		if t.Below != nil {
@@ -392,7 +398,7 @@ func checkMarks[T any](spec EntitySpec[T]) (*Marks, error) {
 		if err := params(spec.Name, one.name+".Set", one.mark.Set, 4); err != nil {
 			return nil, err
 		}
-		if err := params(spec.Name, one.name+".Clear", one.mark.Clear, 3); err != nil {
+		if err := params(spec.Name, one.name+".Clear", one.mark.Clear, clearParams); err != nil {
 			return nil, err
 		}
 	}

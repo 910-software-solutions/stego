@@ -156,8 +156,9 @@ type Field struct {
 	// (a)). create lets only a create set it; never lets no collection write set it, and a create stores its
 	// default. Omitted means always. A command or a worker may change the field in each case.
 	Writable string `yaml:"writable,omitempty" json:"Writable,omitempty"`
-	// ValueFrom is caller_id on a string field that a create fills with the subject ID of the caller: no client value
-	// sets it, and no later write changes it (ST-DECL-EN03, ST-DECL-INV119). Empty means no such source.
+	// ValueFrom is, on a string field that holds the subject ID of a caller, caller_id for the caller of the create, which
+	// no later write changes, or last_caller_id for the caller of the latest write. No client value sets it (ST-DECL-EN03,
+	// ST-DECL-INV119). Empty means no such source.
 	ValueFrom string `yaml:"value_from,omitempty" json:"ValueFrom,omitempty"`
 	// Attempts limits the wrong checks of a compare-only secret field: the runtime counts each check of the field
 	// before it verifies the value, and fails each check at the limit (ST-DECL-EN03, ST-DECL-INV104, decision
@@ -275,19 +276,27 @@ const (
 // WritableValues are the values of the writable setting of a field, in the order a fault lists them.
 var WritableValues = []string{WritableAlways, WritableCreate, WritableNever}
 
-// ValueFromCallerID is the value_from of a field that a create fills with the subject ID of the caller
+// ValueFromCallerID is the value_from of a field that a create fills with the subject ID of the caller, and
+// ValueFromLastCallerID that of a field that a create and each later write of the row fill with it
 // (ST-DECL-INV119).
-const ValueFromCallerID = "caller_id"
+const (
+	ValueFromCallerID     = "caller_id"
+	ValueFromLastCallerID = "last_caller_id"
+)
 
 // ValueFromValues are the values of the value_from setting of a field.
-var ValueFromValues = []string{ValueFromCallerID}
+var ValueFromValues = []string{ValueFromCallerID, ValueFromLastCallerID}
 
-// FromCaller tells whether a create fills the field with the subject ID of the caller (ST-DECL-INV119).
-func (f Field) FromCaller() bool { return f.ValueFrom == ValueFromCallerID }
+// FromCaller tells whether the field holds the subject ID of a caller: that of the create, or that of the latest write
+// (ST-DECL-INV119).
+func (f Field) FromCaller() bool { return f.ValueFrom == ValueFromCallerID || f.FromLastCaller() }
 
-// Kept tells whether a collection write keeps the stored value of the field: its writable setting is create or
-// never, or its create takes the subject ID of the caller, so an update, an upsert of a stored row and a patch refuse
-// another value (ST-SUP-RC20-OC44 to ST-SUP-RC20-OC46, ST-DECL-INV119).
+// FromLastCaller tells whether the field holds the subject ID of the caller of the latest write.
+func (f Field) FromLastCaller() bool { return f.ValueFrom == ValueFromLastCallerID }
+
+// Kept tells whether a collection write takes no value of a client for the field of a stored row: its writable setting is
+// create or never, so an update, an upsert of a stored row and a patch refuse another value (ST-SUP-RC20-OC44 to
+// ST-SUP-RC20-OC46), or it holds the subject ID of a caller, which only the runtime sets (ST-DECL-INV119).
 func (f Field) Kept() bool {
 	return f.Writable == WritableCreate || f.Writable == WritableNever || f.FromCaller()
 }

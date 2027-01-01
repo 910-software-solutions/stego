@@ -98,15 +98,19 @@ definition document {
 - `fields` holds the names of the fields that an update changed, and no value.
   A change of a `secret` field is not named, so an update of only such a field
   has an empty list. The fields that STEGO fills by itself, such as
-  `updated_time`, are not named.
+  `updated_time`, are not named. Nor is a field named `created_by` or
+  `updated_by` that only keeps its old values.
 - An attempt that was refused or that failed is not in the list. It is in the
   audit.
 - A missing row and a missing permission give the same 404.
 
 **The ID of an actor is personal data.** It is the ID that the subject has in
-SpiceDB, an encoding of the issuer and the `sub` claim of the token. It is not a
-secret: when your sign-in provider uses an e-mail address as `sub`, the ID holds
-the address. STEGO keeps no names. Take the name from your own list of people,
+SpiceDB: the ID of the account, which STEGO made for the person. It holds no name
+and no e-mail address, and it stays the same when the person changes the address
+or adds another way to sign in. A field with `value_from` holds the same ID. A row
+of the audit from before STEGO had accounts holds the earlier ID, an encoding of
+the issuer and the `sub` claim of the token: when the sign-in provider used an
+e-mail address as `sub`, that ID holds the address. STEGO keeps no names. Take the name from your own list of people,
 and show a neutral text for an ID that you do not find there.
 
 ## What counts as a view

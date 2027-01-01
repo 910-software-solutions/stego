@@ -124,7 +124,7 @@ A firm works for a client. The client has no tenant, and never had an account.
 
 ## What a guest sees of other people
 
-- The IDs of accounts, and no names and no addresses. When you let a share reach the permission `activity` or `viewers`
+- The IDs of accounts, and no names and no addresses, also in a field with `value_from`. When you let a share reach the permission `activity` or `viewers`
   of the row, the guest reads the IDs of the members who changed or opened it.
 - A field that you fill with a name or an e-mail address shows it to each guest who reads the row.
 - The delete of a row ends its shares and its open invitations. When the delete takes other rows with it, as in a
@@ -164,7 +164,7 @@ with the release, and nobody shared that with them. If you do not want this, use
 | A field, a command or a slot by which a guest puts a person in a relation | A guest could let another person in | An operation that no share opens |
 | A command or a slot of a guest with `relationships_written` of a relation that an arrow uses | A guest could open their row to the people of a row that is not shared with them | A reference, which only the create sets, or a command that no share opens |
 | A field that is unique in the whole tenant and that a guest writes | A conflict tells the guest that another row has the value | The reference to the shared row in the key |
-| `created_by` or `updated_by` on an entity that a guest reads | They hold the e-mail address of a member | Leave the field out; the audit holds who made the row |
+| A `created_by` or `updated_by` with no `value_from` on an entity that a guest reads | Its old values can be the e-mail addresses of members | A field with `value_from`, which holds the ID of an account, and hide the old one: see [Name people by ID](upgrade.md#name-people-by-id) |
 
 For a change of a row, ask for the permission to contribute on the row above, as `edit` does here. Then a person whose
 share becomes smaller, from `partner` to `reader`, can no longer change their old notes.

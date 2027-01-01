@@ -425,7 +425,7 @@ A field is server-managed if any of the following apply:
 
 1. **`computed: true`** -- filled by a slot, never client-written
 2. **`type: timestamp`** -- server-assigned timestamps (`created_time`, `updated_time`, etc.)
-3. **Named `created_by` or `updated_by`** -- populated from the authenticated identity (JWT claims)
+3. **`value_from`** -- the subject ID of the caller: `caller_id` for the caller of the create, `last_caller_id` for the caller of the latest write
 4. **Named `generation`** -- server-managed version counter, incremented on mutation
 
 The `id` field (from `Meta`) is always server-assigned and excluded from all request schemas.
@@ -448,8 +448,8 @@ fields:
   - { name: labels, type: jsonb, optional: true }
   - { name: status, type: jsonb, computed: true, filled_by: status-aggregator }
   - { name: generation, type: int32, default: 1 }
-  - { name: created_by, type: string }
-  - { name: updated_by, type: string }
+  - { name: created_by, type: string, value_from: caller_id }
+  - { name: updated_by, type: string, value_from: last_caller_id }
   - { name: created_time, type: timestamp }
   - { name: updated_time, type: timestamp }
 ```
@@ -458,7 +458,7 @@ Generated `ClusterCreateRequest` schema includes only: `name` (required), `spec`
 
 The create handler must populate server-managed fields before persisting:
 - `id` -- generate UUID v7
-- `created_by`, `updated_by` -- extract from JWT identity in request context using `Attributes["email"]` (falling back to `UserID` if email is empty). This ensures compatibility with OpenAPI specs that type these fields as email format.
+- each field with `value_from` -- the subject ID of the verified caller, the permanent ID of the account that the audit holds as the actor. No handler reads the e-mail address of a caller, and no handler fills a field because of its name (ST-STD-TXN-R20).
 - `created_time`, `updated_time` -- set to `time.Now()`
 - `generation` -- use the declared `default` value (e.g. `1`)
 - `computed` fields -- leave nil/zero; filled asynchronously by their declared fill
@@ -466,7 +466,7 @@ The create handler must populate server-managed fields before persisting:
 The `kind` field in the request body (if present) is validated against the entity name but is not persisted -- it is a client-side type assertion. If absent, the server does not reject the request. If present and wrong, the server returns 400.
 
 The patch handler must update server-managed fields:
-- `updated_by` -- extract from JWT identity (same as create)
+- each field with `value_from: last_caller_id` -- the subject ID of the verified caller
 - `updated_time` -- set to `time.Now()`
 - `generation` -- increment by 1. This is a generator-level concern, not a fill. The generation field tracks the version of the customer's intent; every spec mutation must bump it so adapters can detect which version they're processing.
 
