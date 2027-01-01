@@ -291,7 +291,7 @@ func readVersion(p *applyPlan, row map[string]json.RawMessage) error {
 	if json.Unmarshal(row["version"], &version) != nil || version < 1 {
 		return fmt.Errorf("%s %q: the service does not return the version of the resource, which its patch needs in If-Match", p.resource.Kind, p.name)
 	}
-	p.version = rowversion.Tag(version)
+	p.version = rowversion.TagOf(version)
 	return nil
 }
 

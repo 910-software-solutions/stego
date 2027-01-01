@@ -569,7 +569,7 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		}
 	}
 	if versionSet {
-		headers.Set(rowversion.Header, rowversion.Tag(must64(version)))
+		headers.Set(rowversion.Header, rowversion.TagOf(must64(version)))
 	} else if c.RowRead {
 		tag, err := readTag(ctx, transport, route, headers)
 		if err != nil {

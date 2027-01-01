@@ -123,7 +123,7 @@ func recordLabel(service string) string {
 
 func (j *DomainJoin) resolver() companydomain.Resolver {
 	if j.Resolver == nil {
-		return net.DefaultResolver
+		return new(net.Resolver)
 	}
 	return j.Resolver
 }
