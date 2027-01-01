@@ -95,6 +95,44 @@ A person can have at most 100 shares in one tenant, and shares in at most 1,000 
 Each change writes one audit row on the row that is shared, in the tenant of the row: `share-row`, `withdraw-share`,
 `accept-share`, `end-share` and `leave-share`.
 
+## An example from start to end
+
+A firm works for a client. The client has no tenant, and never had an account.
+
+1. Somebody of the firm shares one engagement, with a recent sign-in:
+
+   ```sh
+   curl -X POST "$API/stego/share-invitations" -H "Authorization: Bearer $FIRM" -H "Stego-Tenant: $TENANT" \
+     -H 'Idempotency-Key: "share-1"' -H 'Content-Type: application/json' \
+     -d '{"entity": "Engagement", "id": "'$ROW'", "as": "partner"}'
+   ```
+
+   The answer has the `secret`. The app of the firm makes a link of it and sends the link.
+2. The client opens the link, signs in, and the page sends the secret:
+
+   ```sh
+   curl -X POST "$API/stego/share-invitations/accept" -H "Authorization: Bearer $CLIENT" \
+     -H 'Prefer: wait=20' -H 'Content-Type: application/json' -d '{"secret": "'$SECRET'"}'
+   ```
+
+   The service makes an account for the client and answers the `tenant_id` and the `share`. The client is a guest of the
+   tenant, and no member.
+3. The client reads the engagement with `Stego-Tenant: <tenant_id>`, and writes a note under it. Each other engagement
+   answers 404, and each list leaves it out.
+4. Later the client comes back. `GET /my-tenants` has no tenant for them. `GET /my-shares` has the engagement with its
+   tenant, so the app shows both lists.
+5. The work is done. The firm sends the line to `POST /shares/end`. The engagement and each note, those of the client
+   too, stay with the firm.
+
+## What a guest sees of other people
+
+- The IDs of accounts, and no names and no addresses. When you let a share reach the permission `activity` or `viewers`
+  of the row, the guest reads the IDs of the members who changed or opened it.
+- A field that you fill with a name or an e-mail address shows it to each guest who reads the row.
+- A guest cannot move a row: a change of a reference through which rights come to the row answers 404.
+- A command or a query of yours that returns data which it read with its own SQL, or a text with a name in it, shows
+  that to the guest. STEGO refuses a query that decided nothing, and it cannot read what your text says.
+
 ## See what each share opens
 
 `stego validate --json` gives, under `settings`, each operation that a share opens. Read this list before you release:
