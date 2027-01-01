@@ -657,7 +657,8 @@ tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To 
 of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give a row a photo, a PDF or
 another file, see [docs/files.md](docs/files.md), and for object storage and a malware scan
 [docs/object-storage.md](docs/object-storage.md). To keep the rows of an entity in a tree, such as folders
-in folders, see [docs/trees.md](docs/trees.md).
+in folders, see [docs/trees.md](docs/trees.md). To delete rows with the row that they belong to, such as the
+tasks of a project, see [docs/follows.md](docs/follows.md).
 
 New fill methods return an error until you implement them. They use the generated
 slot types and include a constructor and an interface check. STEGO does not

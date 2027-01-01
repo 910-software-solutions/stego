@@ -1974,12 +1974,12 @@ idempotent, so it refuses `acted`.
 
 The destination `authz.cleanup` removes the relationships of rows that a call
 deleted in a large number: with `DeleteAll` or `DeleteSome`, or below a deleted
-row of a [tree](trees.md). It has a claim slot of its own, so a large delete
+row of a [tree](trees.md), or with a row that they [follow](follows.md). It has a claim slot of its own, so a large delete
 holds back no new row and no revocation. STEGO uses it only when the schema
 proves that these relationships give nobody a permission on a row that is left.
-For a type such as a team, whose members have a role on a project, the
-relationships go through `authz`, before each later write of the same row. So
-the end of somebody's access never waits for a clean-up.
+The members of a team can have a role on a project. The relationships of such a
+type go through `authz`, before each later write of the same row. So the end of
+somebody's access never waits for a clean-up.
 
 **Note:** The deleted rows are gone for each caller of the service at the commit.
 SpiceDB still holds their relationships until the clean-up is done, for some
