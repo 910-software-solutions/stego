@@ -25,7 +25,7 @@ delivery:
 entities:
   - name: Shelf
     resource_type: shelf
-    permissions: {create: create_shelf, read: view, list: view, update: edit, delete: edit}
+    permissions: {create: create_shelf, read: view, list: view, update: edit}
     expected_cardinality: small
     relationships:
       - {relation: keeper, subject_source: field, subject_field: keeper, subject_type: user}
@@ -40,10 +40,10 @@ entities:
     events: {fields: [code], version: 2}
   - name: Box
     resource_type: box
-    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: edit, upsert: edit}
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upsert: edit}
     public_reasons: {create: a new box is decided on edit of its shelf}
     references:
-      shelf_id: {relation: shelf, permission: edit, within: none, follows: true}
+      shelf_id: {relation: shelf, permission: edit, within: none}
     fields:
       - {name: shelf_id, type: ref, to: Shelf, searchable: true}
       - {name: room, type: string, max_length: 40}
