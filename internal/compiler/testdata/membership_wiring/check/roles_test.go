@@ -175,23 +175,25 @@ func TestRoles(t *testing.T) {
 		if a := accept(f.b, "gus", made.Secret); a.status != http.StatusOK {
 			t.Fatalf("gus accepts: %d %s", a.status, a.text)
 		}
-		recover := func(base, by string) answer {
+		// The account of gus, read now: after the recovery that sign-in opens it no more.
+		gus := f.subject("gus")
+		recover := func(base, by, account string) answer {
 			t.Helper()
-			return in(base, by, http.MethodPost, "/stego/members/recovery", fmt.Sprintf(`{"account":%q,"end_others":true}`, f.subject("gus")))
+			return in(base, by, http.MethodPost, "/stego/members/recovery", fmt.Sprintf(`{"account":%q,"end_others":true}`, account))
 		}
 		use := func(base, sub, secret string) answer {
 			t.Helper()
 			return f.send(base, sub, http.MethodPost, "/stego/my-account/recover", fmt.Sprintf(`{"secret":%q}`, secret))
 		}
-		if a := recover(f.a, "gus"); a.status != http.StatusNotFound {
+		if a := recover(f.a, "gus", f.subject("ann")); a.status != http.StatusNotFound {
 			t.Errorf("an editor makes a recovery: %d %s", a.status, a.text)
 		}
-		f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("gus"))
-		f.eventually("the refusal of a recovery for an operator", func() bool { return recover(f.a, "ann").body.Code == "account.not_recoverable" })
-		f.write(v1.RelationshipUpdate_OPERATION_DELETE, "operator", f.subject("gus"))
+		f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", gus)
+		f.eventually("the refusal of a recovery for an operator", func() bool { return recover(f.a, "ann", gus).body.Code == "account.not_recoverable" })
+		f.write(v1.RelationshipUpdate_OPERATION_DELETE, "operator", gus)
 		var made2 struct{ Secret string }
 		f.eventually("the recovery", func() bool {
-			a := recover(f.a, "ann")
+			a := recover(f.a, "ann", gus)
 			must(t, json.Unmarshal([]byte(a.text), &made2))
 			return a.status == http.StatusCreated && strings.HasPrefix(made2.Secret, "stgr_")
 		})
@@ -203,7 +205,7 @@ func TestRoles(t *testing.T) {
 			t.Errorf("the recovery with an old sign-in answered %d %s", a.status, a.text)
 		}
 		delete(stale, "gus-new")
-		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusOK || !strings.Contains(a.text, f.subject("gus")[len("user:"):]) && !strings.Contains(a.text, f.subject("gus")) {
+		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusOK || !strings.Contains(a.text, gus) {
 			t.Fatalf("the recovery answered %d %s", a.status, a.text)
 		}
 		if a := use(f.a, "eve", made2.Secret); a.status != http.StatusNotFound || a.body.Code != "recovery.not_valid" {
