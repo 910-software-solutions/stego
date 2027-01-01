@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -117,6 +118,8 @@ type AfterSeal[T any] struct {
 	Changes []string
 
 	Select, SelectForUpdate, SelectForDelete, Insert, Update string
+	// SelectRemoved is the statement of Removal.SelectRemoved, or empty for an entity with none.
+	SelectRemoved string
 
 	Scan   func(row Scanner) (T, Meta, error)
 	Values func(value T) []any
@@ -147,18 +150,24 @@ func (a *AfterSeal[T]) check(entity string) error {
 // entityStatements are the statements, the scan and the values that an entity runs now.
 type entityStatements[T any] struct {
 	selectRow, forUpdate, forDelete, insert, update string
-	scan                                            func(row Scanner) (T, Meta, error)
-	values                                          func(value T) []any
+	// removed reads a row that a removal deletes, also when a row above it has a mark.
+	removed string
+	scan    func(row Scanner) (T, Meta, error)
+	values  func(value T) []any
 }
 
 // statements gives the statements of the entity: those of AfterSeal once the contract of its open seals dropped the
 // clear columns, else those of the spec.
 func (e *Entity[T]) statements() entityStatements[T] {
 	if a := e.spec.AfterSeal; a != nil && e.contracted.Load() {
-		return entityStatements[T]{a.Select, a.SelectForUpdate, a.SelectForDelete, a.Insert, a.Update, a.Scan, a.Values}
+		return entityStatements[T]{a.Select, a.SelectForUpdate, a.SelectForDelete, a.Insert, a.Update, cmp.Or(a.SelectRemoved, a.Select), a.Scan, a.Values}
 	}
 	sp := &e.spec
-	return entityStatements[T]{sp.Select, sp.SelectForUpdate, sp.SelectForDelete, sp.Insert, sp.Update, sp.Scan, sp.Values}
+	removed := sp.Select
+	if sp.Removal != nil {
+		removed = sp.Removal.SelectRemoved
+	}
+	return entityStatements[T]{sp.Select, sp.SelectForUpdate, sp.SelectForDelete, sp.Insert, sp.Update, removed, sp.Scan, sp.Values}
 }
 
 // readStatement and lockStatement give the Read and the Lock of the list that the entity runs now.

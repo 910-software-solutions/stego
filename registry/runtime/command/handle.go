@@ -352,6 +352,9 @@ type EntitySpec[T any] struct {
 	Tenant bool
 	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
 	Tree *Tree
+	// Removal declares that other rows follow the rows, or that the rows follow other ones, so a delete takes the rows
+	// below a row with it (ST-SUP-RP10-LC79), or is nil.
+	Removal *Removal
 	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
 }
@@ -898,6 +901,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 		return nil, err
 	}
 	spec.Tree = tree
+	if spec.Removal, err = checkRemoval(spec); err != nil {
+		return nil, err
+	}
 	if spec.Caller, err = checkCaller(spec); err != nil {
 		return nil, err
 	}
@@ -919,7 +925,7 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	}
 	if spec.SelectForUpdate != "" || spec.SelectForDelete != "" || spec.Insert != "" || spec.Update != "" || spec.Delete != "" ||
 		spec.Values != nil || spec.State != nil || spec.KeyChanged != nil || spec.Sealed || len(spec.Relationships) > 0 ||
-		len(spec.Relations) > 0 || spec.Tenant || spec.LockAtMost != 0 || spec.EventData != nil {
+		len(spec.Relations) > 0 || spec.Tenant || spec.Removal != nil || spec.LockAtMost != 0 || spec.EventData != nil {
 		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events or a Lock at most", spec.Name)
 	}
 	if spec.ResourceType != "" && spec.ReadPermission == "" {
@@ -3451,10 +3457,8 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := r.decideParents(ctx, "delete", parent, from2.value); err != nil {
 		return err
 	}
-	if e.spec.Tree != nil {
-		if done, err := r.deleteTree(ctx, from2); err != nil || done {
-			return err
-		}
+	if done, err := r.deleteWithBelow(ctx, from2); err != nil || done {
+		return err
 	}
 	if err := r.changeOne(ctx, "delete "+e.spec.Name, e.spec.Delete, from2.meta); err != nil {
 		return err

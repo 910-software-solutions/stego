@@ -139,11 +139,12 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 		return 0, false, err
 	}
 	all := len(rows)
-	if e.spec.Tree != nil {
-		// A row with rows below it goes with them, as in Delete, and the others in one statement (ST-SUP-RP10-LC67).
+	if e.takesBelow() {
+		// A row with rows below it goes with them, as in Delete, and the others in one statement (ST-SUP-RP10-LC67,
+		// ST-SUP-RP10-LC79).
 		single := rows[:0:0]
 		for _, row := range rows {
-			done, err := r.deleteTree(ctx, view[T]{value: row.value, meta: row.meta})
+			done, err := r.deleteWithBelow(ctx, view[T]{value: row.value, meta: row.meta})
 			if err != nil {
 				return 0, false, err
 			}

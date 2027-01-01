@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -489,24 +490,63 @@ func (s *state) stageRemoval(removal treeRemoval, by, origin string) error {
 	return nil
 }
 
-// deleteTree does the delete of a row of a tree that has rows below it, under the lock of the tree and after the
-// decisions, and reports false for a row that has none, which Delete deletes itself. The row leaves its tree and gets
-// the mark, so from the commit no read by ID, no create and no move finds it or a row below it; its relationships, its
-// audit row and its change event are those of a delete, and the message for the rows below commits with them.
-func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, error) {
+// deleteWithBelow does the delete of a row that has rows below it, in its tree (ST-SUP-RP10-LC67) or that follow it
+// (ST-SUP-RP10-LC79), after the decisions and under the lock of the row and of the tree. It reports false for a row that
+// has none, which Delete deletes itself. The row gets the mark, and leaves its tree, so from the commit no read by ID, no
+// create and no move finds it or a row below it; its relationships, its audit row and its change event are those of a
+// delete, and the message for the rows below commits with them.
+func (r *Repository[T]) deleteWithBelow(ctx context.Context, from view[T]) (bool, error) {
 	s, e := r.st, r.entity
-	step := "delete the tree of " + e.spec.Name
-	var below bool
-	if err := s.queryRow(ctx, e.spec.Tree.HasBelow, s.tenant.ID(), from.meta.ID).Scan(&below); err != nil {
-		return false, s.fail(ctx, step, err)
+	if !e.takesBelow() {
+		return false, nil
+	}
+	step := "delete " + e.spec.Name + " with the rows below it"
+	there := func(statements ...string) (there bool, err error) {
+		for _, statement := range statements {
+			if err := s.queryRow(ctx, statement, s.tenant.ID(), from.meta.ID).Scan(&there); err != nil {
+				return false, s.fail(ctx, step, err)
+			}
+			if there {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	below, mark := false, ""
+	if tree := e.spec.Tree; tree != nil {
+		var err error
+		if below, err = there(tree.HasBelow); err != nil {
+			return false, err
+		}
+		if below && !tree.Removable {
+			return false, s.breakWith(fmt.Errorf("%w: %s", ErrTreeNotEmpty, e.spec.Name))
+		}
+		mark = tree.Mark
+	}
+	if removal := e.spec.Removal; removal != nil {
+		for i := 0; i < len(removal.Below) && !below; i++ {
+			var err error
+			if below, err = there(removal.Below[i].Has); err != nil {
+				return false, err
+			}
+		}
+		if below {
+			// A row that refers to this one and does not follow it would keep it in the table. The delete holds this row FOR
+			// UPDATE, so no such row comes now, and one that comes after the commit finds the mark.
+			used, err := r.used(ctx, step, from.meta.ID)
+			if err != nil {
+				return false, err
+			}
+			if used {
+				return false, s.breakWith(fmt.Errorf("%w: %s", ErrInUse, e.spec.Name))
+			}
+		}
+		mark = cmp.Or(mark, removal.Mark)
 	}
 	if !below {
 		return false, nil
 	}
-	if !e.spec.Tree.Removable {
-		return false, s.breakWith(fmt.Errorf("%w: %s", ErrTreeNotEmpty, e.spec.Name))
-	}
-	if err := r.changeOne(ctx, step, e.spec.Tree.Mark, from.meta); err != nil {
+	if err := r.changeOne(ctx, step, mark, from.meta); err != nil {
 		return false, err
 	}
 	// The files of the marked row go now, so their bytes do not wait for the worker.
@@ -523,22 +563,27 @@ func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, err
 // TreeRemovalRules are the rules of TreeRemovalDestination, which the resolver of its parked messages applies.
 var TreeRemovalRules = outbox.Rules{Name: TreeRemovalDestination, Idempotent: true, MustLand: true}
 
-// TreeEntity is an entity with a Tree, whose rows RemoveBelow deletes: an *Entity of any type.
+// TreeEntity is an entity whose rows RemoveBelow deletes: an *Entity of any type with a Tree, with rows that follow its
+// rows, or whose rows follow other ones.
 type TreeEntity interface {
 	Declared
-	validTreeKey(id string) bool
-	removeStep(ctx context.Context, s *state, root string) (left bool, err error)
+	validRoot(id string) bool
+	removalEvent() string
+	removeStep(ctx context.Context, s *state, root string, all map[string]TreeEntity) (left bool, err error)
+	removeAllBelow(ctx context.Context, s *state, id string, budget *treeStep, all map[string]TreeEntity) (empty bool, err error)
+	removeOne(ctx context.Context, s *state, id string) error
 }
 
-func (e *Entity[T]) validTreeKey(id string) bool {
-	return e.spec.Tree != nil && !e.spec.ReadOnly && e.spec.ValidID(id)
+// validRoot tells whether id can name a marked row of the entity.
+func (e *Entity[T]) validRoot(id string) bool {
+	return e.takesBelow() && !e.spec.ReadOnly && e.spec.ValidID(id)
 }
 
 // TreeRemoval is the registration of TreeRemovalDestination on the outbox worker of a service with a tree, whose handler
 // is RemoveBelow. The destination is idempotent, because the state of a removal is in the rows alone; its messages must
 // land, because the rows below a marked root are out of reach for every caller; and it serves active tenants only
-// (ST-SUP-RC27-OC12). trees holds each entity with a Tree by its name, also one that is not Removable now: a release
-// before may have staged a removal of it. observe gets each run, or is nil.
+// (ST-SUP-RC27-OC12). trees holds each TreeEntity of the service by its name, also a tree that is not Removable now: a
+// release before may have staged a removal of it. observe gets each run, or is nil.
 func TreeRemoval(rt *Runtime, trees map[string]TreeEntity, observe WorkerObserver) outbox.Destination {
 	return outbox.Destination{Name: TreeRemovalRules.Name, Idempotent: TreeRemovalRules.Idempotent, MustLand: TreeRemovalRules.MustLand, ActiveTenants: true,
 		Handler: func(ctx context.Context, tx *sql.Tx, d outbox.Delivery) error {
@@ -583,7 +628,7 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 		// The release that staged the message is newer than this worker, as in a rolling release.
 		return outbox.NotUnderstood(fmt.Errorf("%w: %s: this release does not have the tree of the message", errMessage, TreeRemovalWorker))
 	}
-	if !entity.validTreeKey(removal.Root) {
+	if !entity.validRoot(removal.Root) {
 		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message names no row of a tree", errMessage, TreeRemovalWorker))
 	}
 	by, err := authz.StagingPrincipal(staging.NewStaging(), d.Principal)
@@ -597,7 +642,10 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	if err := rt.markStep(ctx, tx); err != nil {
 		return outbox.Conflict(fmt.Errorf("command: %s: set the writer marker: %w", TreeRemovalWorker, err))
 	}
-	writes := map[Declared]bool{entity: true}
+	writes, relations := map[Declared]bool{}, []authz.Relation(nil)
+	for _, e := range trees {
+		writes[e], relations = true, append(relations, e.relations()...)
+	}
 	recheckSeals(ctx, rt, writes)
 	s := newState(ctx, rt, tx, d.Tenant, by, modeConsumer, d.Origin, writes, nil)
 	s.onBehalfOf = removal.OnBehalfOf
@@ -605,8 +653,14 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	s.lockTimeout = DefaultLockTimeout
 	message := d.ID.String()
 	s.inbound = func(id string) string { return lengthPrefixed(message, id) }
+	s.changeEvents = map[string]ChangeEvents{}
+	for name, e := range trees {
+		if event := e.removalEvent(); event != "" && name != removal.Entity {
+			s.changeEvents[name] = ChangeEvents{Entity: name, Deleted: event}
+		}
+	}
 	if removal.Deleted != "" {
-		s.changeEvents = map[string]ChangeEvents{removal.Entity: {Entity: removal.Entity, Deleted: removal.Deleted}}
+		s.changeEvents[removal.Entity] = ChangeEvents{Entity: removal.Entity, Deleted: removal.Deleted}
 	}
 	if err := s.setLockTimeout(ctx); err != nil {
 		return consumerError(s.fail(ctx, "lock timeout", err))
@@ -616,11 +670,11 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	}
 	// The revocations of the rows below are not the own writes of the person: a next command that waits for its own
 	// writes (ST-SUP-RP10-LC60) does not wait for a large tree.
-	if s.az, err = rt.cfg.Authz.Bind(tx, d.Tenant, system, entity.relations()); err != nil {
+	if s.az, err = rt.cfg.Authz.Bind(tx, d.Tenant, system, relations); err != nil {
 		return outbox.TransientRefusal(internalf("the authorization handle was not bound"))
 	}
 	s.tuples, s.removed = &[]authz.TupleWrite{}, map[string][]string{}
-	left, err := entity.removeStep(ctx, s, removal.Root)
+	left, err := entity.removeStep(ctx, s, removal.Root, trees)
 	if err == nil {
 		err = s.writeTuples(ctx)
 	}
@@ -664,11 +718,11 @@ func (t *treeStep) full() bool {
 
 // removeStep deletes the rows of one step below the marked root, and the root with the last one. It reports whether
 // rows are left.
-func (e *Entity[T]) removeStep(ctx context.Context, s *state, root string) (bool, error) {
+func (e *Entity[T]) removeStep(ctx context.Context, s *state, root string, all map[string]TreeEntity) (bool, error) {
 	r := &Repository[T]{st: s, entity: e}
-	step := "remove the tree of " + e.spec.Name
+	step := "remove the rows below " + e.spec.Name
 	meta := Meta{ID: root}
-	err := s.queryRow(ctx, e.spec.Tree.SelectMarked, s.tenant.ID(), root).Scan(&meta.Version)
+	err := s.queryRow(ctx, e.markedStatement(), s.tenant.ID(), root).Scan(&meta.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -681,17 +735,17 @@ func (e *Entity[T]) removeStep(ctx context.Context, s *state, root string) (bool
 		now := budget.clock.Now()
 		budget.until = now.Add(s.deadline.Sub(now) / 2)
 	}
-	empty, err := r.emptyBelow(ctx, root, budget)
+	empty, err := e.removeAllBelow(ctx, s, root, budget, all)
 	if err != nil || !empty {
 		return true, err
 	}
 	return false, r.changeOne(ctx, step, e.spec.Delete, meta)
 }
 
-// emptyBelow deletes the rows below the row id, each after the rows below it, until none is left or the step is full;
+// emptyBelow deletes the rows of the tree below the row id, each after all rows below it, until none is left or the step is full;
 // it reports whether none is left. A row has one parent and the marked root has none, so no circle is below the root and
 // the walk ends.
-func (r *Repository[T]) emptyBelow(ctx context.Context, id string, budget *treeStep) (bool, error) {
+func (r *Repository[T]) emptyBelow(ctx context.Context, id string, budget *treeStep, all map[string]TreeEntity) (bool, error) {
 	for !budget.full() {
 		limit := treeStepRows - budget.rows
 		ids, parents, err := r.below(ctx, id, limit)
@@ -699,8 +753,8 @@ func (r *Repository[T]) emptyBelow(ctx context.Context, id string, budget *treeS
 			return false, err
 		}
 		for i, child := range ids {
-			if parents[i] {
-				if empty, err := r.emptyBelow(ctx, child, budget); err != nil || !empty {
+			if parents[i] || r.entity.followed() {
+				if empty, err := r.entity.removeAllBelow(ctx, r.st, child, budget, all); err != nil || !empty {
 					return false, err
 				}
 			}
@@ -748,7 +802,7 @@ func (r *Repository[T]) removeRow(ctx context.Context, id string) error {
 	s, e := r.st, r.entity
 	step := "remove " + e.spec.Name
 	st := e.statements()
-	value, meta, err := st.scan(s.opening(s.queryRow(ctx, st.selectRow, s.tenant.ID(), id)))
+	value, meta, err := st.scan(s.opening(s.queryRow(ctx, st.removed, s.tenant.ID(), id)))
 	err = scanFailed(err)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.conflict = &conflictError{text: "a row of " + e.spec.Name + " went during the removal of its tree"}
