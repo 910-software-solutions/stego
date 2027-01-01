@@ -27,12 +27,14 @@ var ErrSchema = errors.New("browser session schema or permissions differ")
 // apart, and is the cause class of the failure record: a fixed name.
 type Fault struct{ class, object, cause string }
 
-// The causes of a fault of the class table: a session table that does not exist, a PostgreSQL version out of range and
-// a public namespace that holds other objects. A table that is there and differs has none of them.
+// The causes of a fault of the class table: a session table that does not exist, a PostgreSQL version out of range, a
+// public namespace that holds other objects and a table that the migration Job could not make. A table that is there
+// and differs has none of them.
 const (
  tableMissing = "table_missing"
  versionRefused = "version_not_supported"
  namespaceInUse = "namespace_not_empty"
+ tableNotMade = "table_not_made"
 )
 
 func (f *Fault) Error() string { return "browser session schema: " + f.class + " " + f.object }
@@ -67,6 +69,8 @@ func (f *Fault) FaultRemedy() string {
   return "the session table needs PostgreSQL 16, 17 or 18: give the service a database on a server of one of these versions, then start it again"
  case namespaceInUse:
   return "the schema public holds other objects, and the session table is made only in an empty one: give the service a database of its own, then run the migration Job again"
+ case tableNotMade:
+  return "the migration Job could not make the session table: check that the database takes writes and that the owner may make a table in the schema public, then run the Job again"
  }
  return "the session table is not the one that this release makes: undo the change as the database owner. Or drop the table public.stego_browser_sessions, which signs each person out, and run the migration Job again. Then start the service again"
 }
@@ -289,7 +293,7 @@ func Bootstrap(ctx context.Context, conn *sql.Conn, runtimeRole string) (failure
   if err!=nil{return ErrSchema}
   // A public namespace that holds other objects gets no session table.
   if !empty{return &Fault{"table",sessions,namespaceInUse}}
-  if _,err=tx.ExecContext(ctx,SQL);err!=nil{return fault("table",sessions)}
+  if _,err=tx.ExecContext(ctx,SQL);err!=nil{return &Fault{"table",sessions,tableNotMade}}
   if _,err=tx.ExecContext(ctx,`GRANT SELECT,INSERT,UPDATE,DELETE ON public.stego_browser_sessions TO "`+runtimeRole+`"`);err!=nil{return fault("grant",sessions)}
  }
  if err=structure(ctx,tx,runtimeRole);err!=nil{return err}
