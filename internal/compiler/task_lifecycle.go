@@ -16,15 +16,22 @@ func hasBackgroundTasks(input AssemblerInput) bool {
 	return false
 }
 
-func writeSignalContext(buf *bytes.Buffer) {
+// writeSignalContext writes the context that a signal ends. With waits, the log lines of the process take their one
+// form first, as the start logs before the runtime of the service is there.
+func writeSignalContext(buf *bytes.Buffer, waits bool) {
+	if waits {
+		buf.WriteString("\tslog.SetDefault(slog.New(stegootel.NewProcessHandler(stegoServiceName)))\n")
+	}
 	buf.WriteString("\tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)\n\tdefer stop()\n")
 }
 
-func writeBackgroundStart(buf *bytes.Buffer, input AssemblerInput, renames map[int][]constructorRename, httpHandler string) {
+// writeBackgroundStart writes the run of the background tasks; serveHTTP is the expression of the function that serves
+// HTTP, or empty for a process with no HTTP server.
+func writeBackgroundStart(buf *bytes.Buffer, input AssemblerInput, renames map[int][]constructorRename, serveHTTP string) {
 	buf.WriteString("\tstegoStage = \"service.run\"\n")
 	buf.WriteString("\treturn stegoRunTasks(ctx, []stegoTask{\n")
-	if httpHandler != "" {
-		fmt.Fprintf(buf, "{name: \"http\", run: func(ctx context.Context) error { return stegoServeHTTP(ctx, listener, %s, 10*time.Second) }},\n", httpServerExpression(input, renames, httpHandler))
+	if serveHTTP != "" {
+		fmt.Fprintf(buf, "{name: \"http\", run: %s},\n", serveHTTP)
 	}
 	for i, cw := range input.Wirings {
 		if cw.Wiring == nil {

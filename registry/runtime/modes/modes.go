@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
 )
 
 // Mode is the name of a mode of the binary.
@@ -79,10 +81,10 @@ func Parse(args []string, getenv func(string) string) (Selection, error) {
 	var options optionValues
 	set.Var(&options, OptionName, "a mode to run: api, worker, controller or all; may be given more than once")
 	if err := set.Parse(args); err != nil {
-		return nil, fmt.Errorf("modes: %w", err)
+		return nil, refusedMode("modes: "+err.Error(), everyMode)
 	}
 	if set.NArg() > 0 {
-		return nil, fmt.Errorf("modes: unexpected argument %q", set.Arg(0))
+		return nil, refusedMode(fmt.Sprintf("modes: unexpected argument %q", set.Arg(0)), everyMode)
 	}
 	names := []string(options)
 	source := "--" + OptionName
@@ -99,13 +101,32 @@ func Parse(args []string, getenv func(string) string) (Selection, error) {
 	for _, name := range names {
 		m := Mode(strings.TrimSpace(name))
 		if !known(m) {
-			return nil, fmt.Errorf("modes: unknown mode %q in %s; the modes are api, worker, controller and all", m, source)
+			return nil, refusedMode(fmt.Sprintf("modes: unknown mode %q in %s; the modes are api, worker, controller and all", m, source), everyMode)
 		}
 		if !contains(selection, m) {
 			selection = append(selection, m)
 		}
 	}
 	return selection, nil
+}
+
+// refusedMode gives the refusal text of the mode selection with the fault, the object and the remedy of the setting
+// EnvironmentName, which the option --mode takes the place of.
+func refusedMode(text string, allowed string) error {
+	return badsetting.New(EnvironmentName, "or the option --mode must name modes of the service ("+allowed+" or all, joined by commas in the setting)", text)
+}
+
+// everyMode are the names of the modes of a service that states none.
+const everyMode = "api, worker, controller"
+
+// Undeclared gives the refusal of the mode m that the declaration of the service does not state; declared are the
+// modes that it states.
+func Undeclared(m Mode, declared Selection) error {
+	names := make([]string, len(declared))
+	for i, d := range declared {
+		names[i] = string(d)
+	}
+	return refusedMode(fmt.Sprintf("modes: the declaration does not state the mode %s; the modes of the service are %s and all", m, strings.Join(names, ", ")), strings.Join(names, ", "))
 }
 
 func contains(s Selection, m Mode) bool {

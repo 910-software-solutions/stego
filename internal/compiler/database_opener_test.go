@@ -229,7 +229,7 @@ func TestDatabaseOpenerWithIndependentConsumer(t *testing.T) {
 // TestDatabasePingFaultRecord proves that a start whose database refuses the login names the fault, the object, the
 // remedy and the cause in the failure record, as the start of an api names them (walkthrough 25, P3-11).
 func TestDatabasePingFaultRecord(t *testing.T) {
-	t.Run("ST-SUP-RC02-OC57-T05 A start whose database refuses the ping names the fault database.connection, the object, the remedy and the cause", func(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC57-T05 A start whose database refuses the login of the ping names the fault database.authentication, the object, the remedy and the cause", func(t *testing.T) {
 		w := databaseOpenerFixture()
 		w.Imports = []string{"internal/postgres"}
 		w.Constructors = []string{"postgres.NewStore(db)"}
@@ -293,7 +293,7 @@ func(connection)Ping(context.Context)error{return refused{}}
 			t.Fatalf("the failure record holds the text of the cause: %s", output)
 		}
 		record := failureRecordOf(t, output)
-		for key, want := range map[string]string{"stage": "database.ping", "fault": "database.connection", "object": "database",
+		for key, want := range map[string]string{"stage": "database.ping", "fault": "database.authentication", "object": "database",
 			"cause": "authentication_failed", "sqlstate": "28P01"} {
 			if got := record(key); got != want {
 				t.Fatalf("the failure record gives %s %q, want %q: %s", key, got, want, output)

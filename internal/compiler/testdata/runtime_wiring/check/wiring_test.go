@@ -437,7 +437,7 @@ func start(t *testing.T) *service {
 	s.declaredDefault = run(next, noDatabase)
 
 	// start starts the service process with args, in all modes when args is empty, and waits until it answers
-	// /livez; stop stops it and waits.
+	// /readyz; stop stops it and waits.
 	var stop func()
 	start := func(t *testing.T, args ...string) {
 		t.Helper()
@@ -457,7 +457,7 @@ func start(t *testing.T) *service {
 			}
 		}
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			response, err := http.Get(s.base + "/livez")
+			response, err := http.Get(s.base + "/readyz")
 			status := 0
 			if err == nil {
 				response.Body.Close()
@@ -467,11 +467,11 @@ func start(t *testing.T) *service {
 			}
 			select {
 			case <-exited:
-				t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+				t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 			default:
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the service does not answer /livez with 200: %d %v\n%s", status, err, s.log)
+				t.Fatalf("the service does not answer /readyz with 200: %d %v\n%s", status, err, s.log)
 			}
 		}
 	}

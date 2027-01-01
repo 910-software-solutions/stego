@@ -24,7 +24,7 @@ func TestRuntimeWiringInbox(t *testing.T) {
 			"Inboxes: subscriptions.Inboxes,",
 			"inboxText, err := subscriptions.Migration(WorkerRole)",
 			"Inbox: inboxText,",
-			`return "service.start.setting." + setting.component + "." + setting.variable`,
+			`return service.RefusedSetting("kafka-consumer", variable, problem)`,
 			`if err = checkConsumerTopic(); err != nil {`,
 			`if variable, problem := subscriptions.CheckSettings(); variable != "" {`,
 		} {

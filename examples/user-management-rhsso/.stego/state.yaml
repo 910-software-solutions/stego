@@ -31,13 +31,13 @@ last_applied:
                 mode: 420
         sha256: d1a2616544ab48352a222b9c965811c997ad70ec7c4eb17058b7b908db9b4f93
     compiler_build:
-        go_version: go1.27.5
+        go_version: go1.26.12
         goos: linux
         goarch: amd64
-        module_version: v0.4.2-0.20261230130730-ee250da0bf8c+dirty
-        vcs: git
-        revision: ee250da0bf8cfec094ed6890460812c23ddb4918
-        source_state: modified
+        module_version: (devel)
+        vcs: unknown
+        revision: unknown
+        source_state: unknown
     service_name: user-management
     service_hash: 7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9
     registry_sha: env-override
@@ -145,7 +145,7 @@ last_applied:
         internal/authz/authz.go: a6cc770545e83c663f1bcf7440a38692071c4f8801c4e5f6ea6646a35f5f636a
         internal/authz/schema.zed: 8017cd70a1a4df1968666b26b21ade317052f9332313b89979be29391b92dbc1
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
-        internal/stegoruntime/runtime.go: 51729d8731c3fe80b3876305299fc277dd218ad1254a819b0e4c8386b0f951e6
+        internal/stegoruntime/runtime.go: f15fff3754e6f2e8b273124a65991c5e4b20226ab21039329f3221b90a1493de
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
         internal/storage/migrate.go: 9222a8ca93d96292fe2bf00ed1d8513bc84a7c9d987476560a4de0cb4640eb78
         internal/storage/migrations/001_initial.sql: 1a2b4d964b1e7a2f5756ae33d3486866e89546189008d82ad6c68b6d3b68864d
@@ -158,7 +158,7 @@ last_applied:
         internal/tenancy/migrations/roles.sql: 14b52e7c3840dba3b1a493c37710dee0f6c0156291b23dd88516ea91176f4e21
         internal/tenancy/migrations/row_security.sql: caccad6f4187109df25ad4a8ee109608014161ef8c2dd5ef91ba2e503bd78c84
         internal/tenancy/row_security.go: bc32bf3a246f43078ab948524a9ce0942fcc670019ecccd2f916b01344fe4704
-        main.go: 6f74e433e2658f12628eb07911c3517b3beea2a229703b10afbd16789d1979ed
+        main.go: ce3c221526d7cc1f40e7281aa8abe580bc9bc9dd4b1a24134e59d5e247702e12
         probes/observations.json: 3219f8292bdb4a47a2882aa87528a231132ea9219db88c094ea0051559fad046
         probes/probes.go: 414006e5676083d05ec27f2be4c691f9527797a22d736d7bdc5539a673863fc1
         slots/after_create.go: 03242bcad46578176c9ac819f42390080ebebb94f72c480316f09740289ad80f
@@ -221,4 +221,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: e325e92c61816692af96241b3e4b2bda5b82528c45dc053106760b0b9aa5ae41
+record_sha256: 9b0f2dcc07f9bc4ad7e79ced94982daf821ac3e99ec02fc076f83e055ecbea4a

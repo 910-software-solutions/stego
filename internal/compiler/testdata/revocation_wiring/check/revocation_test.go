@@ -570,7 +570,7 @@ func start(t *testing.T) *service {
 	port, exited := s.run(t, "api")
 	s.base = "http://127.0.0.1:" + port
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
+		response, err := http.Get(s.base + "/readyz")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -579,11 +579,11 @@ func start(t *testing.T) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatal("the service stopped before it answered /livez")
+			t.Fatal("the service stopped before it answered /readyz")
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the service does not answer /livez with 200 in 30 seconds")
+			t.Fatal("the service does not answer /readyz with 200 in 30 seconds")
 		}
 	}
 	return s

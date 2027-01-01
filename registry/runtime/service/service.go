@@ -3,18 +3,20 @@ package service
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -29,6 +31,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
@@ -43,7 +46,8 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// ReachTimeout bounds the check that SpiceDB answers, which New makes before it gives the service.
+// ReachTimeout bounds the check that SpiceDB answers, which New makes before it gives the service, and the open of each
+// database pool, so a part that takes the connection and answers nothing is an outage with a line in the log soon.
 const ReachTimeout = 10 * time.Second
 
 // Parts are what varies with the declaration of one service, which the generated code gives New
@@ -365,42 +369,35 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*keySets, error) { return loadKeys(ctx, s, stages.timed(ctx)) }, (*keySets).stop)
 	running = append(running, keysLoad)
 	stage := stages.begin(StageMainPool)
-	if svc.pool, err = pgconn.Open(ctx, pools); err != nil {
+	if svc.pool, err = openDatabase(ctx, pools); err != nil {
 		return nil, &databaseError{err: err}
 	}
 	stages.end(ctx, stage)
 	// A database whose migration ledger does not hold the last migration of this release has not had the migration
-	// Job of the release: the process stops, and starts again until the Job is done (ST-SUP-RP14-LC07). The check
-	// runs before the release report, so a process that stops never reports its release.
-	if p.Release != "" {
-		stage := stages.begin(StageMigrationLedger)
-		if err := checkRelease(ctx, svc.pool, p.Service, p.Release, p.Migrations, p.EarlierMigrations); err != nil {
-			return nil, err
-		}
-		stages.end(ctx, stage)
-	}
+	// Job of the release: New refuses it, and NewWaiting asks the ledger again until the Job is done
+	// (ST-SUP-RP14-LC07). The check runs before the release report, so a refused start never reports its release.
 	if p.Workers.TenantSchema == "" {
 		return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
 	}
-	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+	stage = stages.begin(StageMigrationLedger)
+	if err := checkMigrations(ctx, svc.pool, p); err != nil {
+		logRefusedMigration(ctx, err)
 		return nil, err
 	}
-	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members); err != nil {
-		return nil, err
-	}
+	stages.end(ctx, stage)
 	// The process reports its release before the schema check, so a contract step sees it even while the check
 	// alerts (decision on finding F8, owner, 2026-11-13).
 	if p.Release != "" {
 		stage := stages.begin(StageReleaseReport)
 		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, lease.ServingLabel(s.ServiceVersion, p.serves()...)); err != nil {
-			return nil, err
+			return nil, &databaseError{err: err}
 		}
 		stages.end(ctx, stage)
 	}
 	stage = stages.begin(StageSchemaManifest)
 	classes, blocking, err := checkSchema(ctx, svc.pool, p)
 	if err != nil {
-		return nil, err
+		return nil, databaseFault(err)
 	}
 	stages.end(ctx, stage)
 	svc.blocked = blockedReason(blocking)
@@ -411,15 +408,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	charges := pools
 	charges.Pool = pgconn.PoolBounds{MaxOpen: chargeConnections, MaxIdle: 1, MaxLifetime: pools.Pool.MaxLifetime, MaxIdleTime: pools.Pool.MaxIdleTime}
 	closePool := func(db *sql.DB) { _ = db.Close() }
-	auditOpen := runStep(ctx, stages, StageAuditPool, func(ctx context.Context) (*sql.DB, error) { return pgconn.Open(ctx, pools) }, closePool)
-	chargesOpen := runStep(ctx, stages, StageChargesPool, func(ctx context.Context) (*sql.DB, error) { return pgconn.Open(ctx, charges) }, closePool)
+	auditOpen := runStep(ctx, stages, StageAuditPool, func(ctx context.Context) (*sql.DB, error) { return openDatabase(ctx, pools) }, closePool)
+	chargesOpen := runStep(ctx, stages, StageChargesPool, func(ctx context.Context) (*sql.DB, error) { return openDatabase(ctx, charges) }, closePool)
 	spiceReach := runStep(ctx, stages, StageSpiceDB, func(ctx context.Context) (*grpc.ClientConn, error) {
-		conn, err := DialSpiceDB(s.SpiceDB)
-		if err != nil {
-			return nil, &spiceDBError{err: err, settings: true}
-		}
 		// The connection is given with the error of the check too, so Close closes it.
-		return conn, reach(ctx, conn)
+		return dialAndReach(ctx, s.SpiceDB)
 	}, func(conn *grpc.ClientConn) { _ = conn.Close() })
 	running = append(running, auditOpen, chargesOpen, spiceReach)
 	if svc.auditDB, err = auditOpen.take(ctx); err != nil {
@@ -645,12 +638,28 @@ const LedgerTable = "stego_schema.migrations"
 // migration of the release (ST-SUP-RP14-LC07).
 var ErrMigrationPending = errors.New("the migration Job of this release has not finished")
 
+// checkMigrations refuses a database in which the migration Job of the release has not finished: its ledger does not hold
+// the last migration (checkRelease), or the lists of the accounts or of the members are not there. An outage of the
+// database is a databaseError.
+func checkMigrations(ctx context.Context, db *sql.DB, p Parts) error {
+	if p.Release != "" {
+		if err := checkRelease(ctx, db, p.Service, p.Release, p.Migrations, p.EarlierMigrations); err != nil {
+			return databaseFault(err)
+		}
+	}
+	if err := checkAccounts(ctx, db, p.Service, p.Workers.TenantSchema); err != nil {
+		return databaseFault(err)
+	}
+	return databaseFault(checkMembers(ctx, db, p.Service, p.Workers.TenantSchema, p.Members))
+}
+
 // checkRelease reads the migration ledger as the runtime role and refuses a database whose ledger is not there, that
 // the runtime role cannot read, or that does not hold the migration release, the last migration of this release
 // (ST-SUP-RP14-LC07). On plain Kubernetes nothing runs the migration Job before the rollout, so the pod of a new
-// release can start first: it stops, and Kubernetes starts it again until the Job is done. The refusal names the
-// ledger, the migration and what to do, on a log line of the level error and in its error, because the failure record
-// of the process names the stage only. Neither holds a value of a setting.
+// release can start first: it waits, alive and not ready, until the Job is done (NewWaiting). The refusal names the
+// ledger, the migration and what to do, in its error and on the log line of the level error that New writes
+// (logRefusedMigration), because the failure record of the process names no migration. Neither holds a value of a
+// setting.
 func checkRelease(ctx context.Context, db *sql.DB, service, release string, digests map[string]string, earlier map[string][]string) error {
 	// The catalog alone tells whether the ledger is there and readable, so that no name resolution in a schema
 	// without USAGE fails the read.
@@ -682,10 +691,9 @@ WHERE n.nspname = 'stego_schema' AND c.relname = 'migrations' AND c.relkind = 'r
 		state, cause = "does not hold the migration "+release+", the last migration of this release", MigrationCauseMissing
 	}
 	text := fmt.Sprintf("the migration ledger %s %s. Run the migration Job of this release (the service binary with the argument migrate, "+
-		"in Kubernetes the Job %s-migrate-<release> of the base) and wait until it completes; this process stops, and it starts again until then",
+		"in Kubernetes the Job %s-migrate-<release> of the base) and wait until it completes; this process is not ready until then",
 		LedgerTable, state, service)
-	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", release, "ledger", LedgerTable, "stage", "service.start.migration")
-	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: cause}
+	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: cause, text: text, migration: release}
 }
 
 // ErrMigrationChanged is the refusal of a start on a database whose migration ledger holds another body of a
@@ -721,8 +729,7 @@ func checkDigests(ctx context.Context, db *sql.DB, release string, digests map[s
 			text := fmt.Sprintf("the migration ledger %s holds another digest for the migration %s than this release gives for its body. "+
 				"The body of an applied migration never changes, so a change comes as a new schema step: deploy the release that applied it, "+
 				"or a release that keeps its body and brings the change in a new schema step; nothing repairs the digest", LedgerTable, name)
-			slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", name, "ledger", LedgerTable, "stage", "service.start.migration")
-			return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationChanged, text), cause: MigrationCauseDigest}
+			return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationChanged, text), cause: MigrationCauseDigest, text: text, migration: name}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -739,10 +746,9 @@ func checkDigests(ctx context.Context, db *sql.DB, release string, digests map[s
 	}
 	sort.Strings(missing)
 	text := fmt.Sprintf("the migration ledger %s holds no row of the migration %s of this release, which the migration Job of this release applies "+
-		"before the release migration %s. Run the migration Job of this release and wait until it completes; this process stops, and it starts again until then",
+		"before the release migration %s. Run the migration Job of this release and wait until it completes; this process is not ready until then",
 		LedgerTable, strings.Join(missing, ", "), release)
-	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", missing[0], "ledger", LedgerTable, "stage", "service.start.migration")
-	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
+	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing, text: text, migration: missing[0]}
 }
 
 // ErrMigrationLedger is the refusal of a start on a database whose migration ledger holds a migration of a later
@@ -819,8 +825,7 @@ WHERE attrelid = 'stego_schema.migrations'::pg_catalog.regclass AND attname = 'c
 			continue
 		}
 		text += ". Deploy that release or a later one; this release does not start on the database, and nothing in the database changed"
-		slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", migration, "ledger", LedgerTable, "stage", "service.start.migration")
-		return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationLedger, text), cause: MigrationCauseLater}
+		return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationLedger, text), cause: MigrationCauseLater, text: text, migration: migration}
 	}
 	return nil
 }
@@ -845,10 +850,29 @@ var migrationName = regexp.MustCompile(`^[0-9a-z_-]{1,200}$`)
 type migrationError struct {
 	err   error
 	cause string
+	// text is the text of the log line, and migration or table is the migration or the table that it names.
+	text, migration, table string
 }
 
 func (e *migrationError) Error() string { return e.err.Error() }
 func (e *migrationError) Unwrap() error { return e.err }
+
+// Transient tells that the migration Job of the release ends the refusal: a migration that is pending. A changed
+// body and a migration of a later release stay until a person deploys another release.
+func (e *migrationError) Transient() bool { return errors.Is(e.err, ErrMigrationPending) }
+
+// logRefusedMigration writes the log line of a refusal of the check of the migration ledger, which names the
+// migration. New writes it, so that the later checks of a start that waits do not repeat it.
+func logRefusedMigration(ctx context.Context, err error) {
+	var refused *migrationError
+	if errors.As(err, &refused) {
+		what := []any{"migration", refused.migration, "ledger", LedgerTable}
+		if refused.table != "" {
+			what = []any{"table", refused.table}
+		}
+		slog.ErrorContext(ctx, "service: "+refused.text, append([]any{otel.SlogEventKey, "service.start.migration_refused", "stage", "service.start.migration"}, what...)...)
+	}
+}
 
 // The fault classes of a start that the check of the migration ledger refused: a migration of the release that the
 // ledger does not hold, and a migration whose ledger row holds another digest.
@@ -890,7 +914,7 @@ func (e *migrationError) FaultRemedy() string {
 	if errors.Is(e.err, ErrMigrationLedger) {
 		return "a later release applied a migration that this release cannot accept, such as the contract step of a schema change: deploy that release or a later one; the log line service.start.migration_refused names the migrations"
 	}
-	return "run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job <service>-migrate-<release> of the base) and wait until it completes; this process starts again until then"
+	return "run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job <service>-migrate-<release> of the base); this process waits, not ready, until it completes"
 }
 
 // CauseClass gives the class of the cause, a fixed name.
@@ -928,7 +952,7 @@ WHERE r.rolname = $1::pg_catalog.text AND pg_catalog.pg_has_role(current_user, r
 		return nil, nil, fmt.Errorf("service: read the membership of the runtime role: %w", err)
 	}
 	if owner {
-		return nil, nil, fmt.Errorf("service: the runtime role %s is the owner role %s or a member of it; give DATABASE_URL the login of the runtime role", runtimeRole, p.OwnerRole)
+		return nil, nil, fmt.Errorf("service: the runtime role %s is the owner role %s or a member of it; give DATABASE_URL the login of the runtime role: %w", runtimeRole, p.OwnerRole, pgconn.ErrRuntimeRole)
 	}
 	want, err := joinedManifest(p, runtimeRole)
 	if err != nil {
@@ -1129,8 +1153,16 @@ func consumerRoles(p *Parts, workerRole string) []string {
 	return []string{workerRole}
 }
 
-// reach checks that SpiceDB answers its health check within ReachTimeout, so a service whose SpiceDB cannot be
-// reached does not start.
+// openDatabase opens a pool within ReachTimeout; the pool does not keep the limit.
+func openDatabase(ctx context.Context, cfg pgconn.Config) (*sql.DB, error) {
+	ctx, cancel := context.WithTimeout(ctx, ReachTimeout)
+	defer cancel()
+	return pgconn.Open(ctx, cfg)
+}
+
+// reach checks that SpiceDB answers its health check within ReachTimeout and takes the preshared key, so a service
+// whose SpiceDB it cannot use does not serve. The health check of SpiceDB asks for no key, so reach also makes one
+// call that does (authz.CheckKey): with it a wrong key stops each mode at its start, and not only the relay.
 func reach(ctx context.Context, conn *grpc.ClientConn) error {
 	ctx, cancel := context.WithTimeout(ctx, ReachTimeout)
 	defer cancel()
@@ -1141,17 +1173,106 @@ func reach(ctx context.Context, conn *grpc.ClientConn) error {
 	if answer.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 		return &spiceDBError{notServing: true}
 	}
+	if err := authz.CheckKey(ctx, conn); err != nil {
+		return &spiceDBError{err: err}
+	}
 	return nil
 }
 
+// dialAndReach opens the connection to SpiceDB and checks it (reach). It gives the connection with an error of the
+// check too, so the caller closes it.
+func dialAndReach(ctx context.Context, s SpiceDB) (*grpc.ClientConn, error) {
+	handshake := &handshake{}
+	conn, err := dialSpiceDB(s, handshake)
+	if err != nil {
+		return nil, &spiceDBError{err: err, settings: true}
+	}
+	if err := reach(ctx, conn); err != nil {
+		// gRPC gives a certificate that the handshake refused as UNAVAILABLE with a text alone, the code of a
+		// SpiceDB that is away. The handshake keeps the error itself, so a start does not wait for a certificate.
+		if refused := handshake.refused(); refused != nil {
+			return conn, &spiceDBError{err: refused}
+		}
+		return conn, err
+	}
+	return conn, nil
+}
+
+// refusedCertificate tells that a certificate that does not verify caused err.
+func refusedCertificate(err error) bool {
+	var authority x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	return errors.As(err, &authority) || errors.As(err, &invalid) || errors.As(err, &hostname)
+}
+
+// handshake keeps the last certificate error of the TLS handshakes of a connection.
+type handshake struct{ last atomic.Pointer[error] }
+
+func (h *handshake) refused() error {
+	if last := h.last.Load(); last != nil {
+		return *last
+	}
+	return nil
+}
+
+// recordingTLS is a TLS transport whose certificate errors handshake keeps.
+type recordingTLS struct {
+	credentials.TransportCredentials
+	handshake *handshake
+}
+
+func (c recordingTLS) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	var refused *tls.CertificateVerificationError
+	if errors.As(err, &refused) {
+		// The class of the cause alone: the error of the library holds the certificate.
+		var cause error = refused.Err
+		c.handshake.last.Store(&cause)
+	} else if err == nil {
+		c.handshake.last.Store(nil)
+	}
+	return conn, info, err
+}
+
+func (c recordingTLS) Clone() credentials.TransportCredentials {
+	return recordingTLS{TransportCredentials: c.TransportCredentials.Clone(), handshake: c.handshake}
+}
+
 // spiceDBError is a start whose SpiceDB the service cannot use: the settings of the connection are refused
-// (settings), SpiceDB does not answer its health check within ReachTimeout, or it answers that it does not serve
-// (notServing). The failure record of the process names the fault class, spicedb as its object, a fixed remedy and a
-// cause class, with no text of the cause, as the failure record of the migration job does for its SpiceDB steps
-// (walkthrough 24, D-m). Its error text names only the setting, never the endpoint, the key or the text of the cause.
+// (settings), SpiceDB does not answer its health check within ReachTimeout, it answers that it does not serve
+// (notServing), it refuses the preshared key, or its certificate is refused. The failure record of the process names
+// the fault class, spicedb as its object, a fixed remedy and a cause class, with no text of the cause, as the failure
+// record of the migration job does for its SpiceDB steps (walkthrough 24, D-m). Its error text names only the setting,
+// never the endpoint, the key or the text of the cause.
 type spiceDBError struct {
 	err                  error
 	settings, notServing bool
+}
+
+// keyRefused tells that SpiceDB answered and refused the preshared key.
+func (e *spiceDBError) keyRefused() bool {
+	switch e.CauseClass() {
+	case "authentication_failed", "permission_denied":
+		return true
+	}
+	return false
+}
+
+// certificateRefused tells that the certificate of SpiceDB does not verify.
+func (e *spiceDBError) certificateRefused() bool { return e.CauseClass() == "certificate_refused" }
+
+// Transient tells whether the refusal ends by itself: a SpiceDB that is away or that does not serve yet. Refused
+// settings, a refused key, a refused certificate and each other answer of SpiceDB stop the start.
+func (e *spiceDBError) Transient() bool {
+	if e.settings {
+		return false
+	}
+	switch e.CauseClass() {
+	case "not_serving", "unavailable", "timeout", "insufficient_resources":
+		return true
+	}
+	return false
 }
 
 func (e *spiceDBError) Error() string {
@@ -1160,6 +1281,10 @@ func (e *spiceDBError) Error() string {
 		return fmt.Sprintf("service: SpiceDB needs the settings %s and %s", SpiceDBEndpointSetting, SpiceDBKeyFileSetting)
 	case e.notServing:
 		return fmt.Sprintf("service: SpiceDB at the setting %s is not serving", SpiceDBEndpointSetting)
+	case e.keyRefused():
+		return fmt.Sprintf("service: SpiceDB refuses the preshared key of the setting %s", SpiceDBKeyFileSetting)
+	case e.certificateRefused():
+		return fmt.Sprintf("service: the certificate of SpiceDB at the setting %s does not verify", SpiceDBEndpointSetting)
 	}
 	return fmt.Sprintf("service: SpiceDB at the setting %s cannot be reached", SpiceDBEndpointSetting)
 }
@@ -1168,16 +1293,23 @@ func (e *spiceDBError) Error() string {
 func (e *spiceDBError) Unwrap() error { return e.err }
 
 // The fault classes of a start whose SpiceDB the service cannot use: the connection, as the migration job names it
-// (MigrateSpiceDBFault), and the settings of the connection.
+// (MigrateSpiceDBFault), the settings of the connection, the preshared key and the certificate.
 const (
-	SpiceDBConnectionFault = MigrateSpiceDBFault
-	SpiceDBSettingsFault   = "spicedb.settings"
+	SpiceDBConnectionFault  = MigrateSpiceDBFault
+	SpiceDBSettingsFault    = "spicedb.settings"
+	SpiceDBKeyFault         = "spicedb.key"
+	SpiceDBCertificateFault = "spicedb.certificate"
 )
 
-// FaultClass gives the fault class: the settings or the connection.
+// FaultClass gives the fault class: the settings, the preshared key, the certificate or the connection.
 func (e *spiceDBError) FaultClass() string {
-	if e.settings {
+	switch {
+	case e.settings:
 		return SpiceDBSettingsFault
+	case e.keyRefused():
+		return SpiceDBKeyFault
+	case e.certificateRefused():
+		return SpiceDBCertificateFault
 	}
 	return SpiceDBConnectionFault
 }
@@ -1187,26 +1319,43 @@ func (e *spiceDBError) FaultObject() string { return "spicedb" }
 
 // FaultRemedy gives what to do, a fixed text for each fault class.
 func (e *spiceDBError) FaultRemedy() string {
-	if e.settings {
+	switch e.FaultClass() {
+	case SpiceDBSettingsFault:
 		return "the settings of SpiceDB are refused: set " + SpiceDBEndpointSetting + " and " + SpiceDBKeyFileSetting + ", then start the service again"
+	case SpiceDBKeyFault:
+		return "SpiceDB refuses the preshared key: give the file of " + SpiceDBKeyFileSetting + " the key that the SpiceDB at " + SpiceDBEndpointSetting + " takes, then start the service again"
+	case SpiceDBCertificateFault:
+		return "the certificate of SpiceDB does not verify: check that it is valid and names the host of " + SpiceDBEndpointSetting + ", and, when a private authority signs it, that " +
+			SpiceDBCAFileSetting + " names the file of that authority; then start the service again"
 	}
-	return "the service cannot reach SpiceDB or SpiceDB does not serve: the service starts again; when it does not pass, check that SpiceDB runs and serves, that " +
-		SpiceDBEndpointSetting + " names it, that " + SpiceDBKeyFileSetting + " holds its preshared key, and, for a certificate of SpiceDB that a private authority signs, that " +
+	lead := "the service waits for SpiceDB"
+	if !e.Transient() {
+		lead = "the service cannot use SpiceDB"
+	}
+	return lead + "; check " + SpiceDBEndpointSetting + ", " + SpiceDBKeyFileSetting + " and, for a certificate of SpiceDB that a private authority signs, that " +
 		SpiceDBCAFileSetting + " names the file of that authority"
 }
 
 // CauseClass gives the class of the cause: invalid_setting for refused settings, not_serving for a health check that
-// answers that SpiceDB does not serve, the class of the gRPC status code of the health check, such as unavailable or
-// deadline_exceeded (authz.StatusClass), and else connection_failed. It never holds the text of the cause.
+// answers that SpiceDB does not serve, certificate_refused for a certificate that does not verify, the class of the
+// gRPC status code of the check, such as unavailable or deadline_exceeded (authz.StatusClass), and else
+// connection_failed. It never holds the text of the cause.
 func (e *spiceDBError) CauseClass() string {
 	switch {
 	case e.settings:
 		return "invalid_setting"
 	case e.notServing:
 		return "not_serving"
+	case refusedCertificate(e.err):
+		return "certificate_refused"
 	}
 	if class := authz.StatusClass(e.err); class != "" {
 		return class
+	}
+	// An error of the provider of the service, such as of the first write of the relay, gives its class itself.
+	var classed interface{ CauseClass() string }
+	if errors.As(e.err, &classed) && classed.CauseClass() != "" {
+		return classed.CauseClass()
 	}
 	return "connection_failed"
 }
@@ -1214,11 +1363,14 @@ func (e *spiceDBError) CauseClass() string {
 // DialSpiceDB connects to SpiceDB with its preshared key, over TLS 1.2 or later that the roots of the settings verify
 // (the system roots, with the CA file added; ST-SUP-RP14-LC14), or without TLS to a loopback address when the
 // settings allow it for a local test.
-func DialSpiceDB(s SpiceDB) (*grpc.ClientConn, error) {
+func DialSpiceDB(s SpiceDB) (*grpc.ClientConn, error) { return dialSpiceDB(s, &handshake{}) }
+
+func dialSpiceDB(s SpiceDB, handshake *handshake) (*grpc.ClientConn, error) {
 	if s.Endpoint == "" || s.Key == "" {
 		return nil, fmt.Errorf("service: SpiceDB needs the settings %s and %s", SpiceDBEndpointSetting, SpiceDBKeyFileSetting)
 	}
-	transport := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: s.Roots})
+	var transport credentials.TransportCredentials = recordingTLS{handshake: handshake,
+		TransportCredentials: credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: s.Roots})}
 	if s.InsecureLoopback {
 		transport = insecure.NewCredentials()
 	}
@@ -1238,13 +1390,39 @@ func (k presharedKey) GetRequestMetadata(context.Context, ...string) (map[string
 
 func (k presharedKey) RequireTransportSecurity() bool { return !k.plaintext }
 
-// databaseError is a start whose database pool did not open: the connection configuration of the adapter
-// (settings), the connection, or the checks of the runtime role refused it. The failure record of the process names
-// which of the three as its fault class, the database as its object, the remedy and a cause class, fixed texts with no
-// text of the cause (walkthrough 21, U-F).
+// databaseError is a start whose database pool did not open or did not answer: the connection configuration of the
+// adapter (settings), the connection, or the checks of the runtime role refused it. The failure record of the process
+// names which of them as its fault class, the database as its object, the remedy and a cause class, fixed texts with
+// no text of the cause (walkthrough 21, U-F).
 type databaseError struct {
 	err      error
 	settings bool
+	// login is the database login of the pool; the zero value is the one of the service (serviceLogin).
+	login databaseLogin
+}
+
+// databaseLogin is one of the database logins of a process: the object of a fault and the setting that names it.
+type databaseLogin struct{ object, setting string }
+
+// The database logins of the process. An empty login is serviceLogin.
+var (
+	serviceLogin = databaseLogin{object: "database", setting: DatabaseURLSetting}
+	workerLogin  = databaseLogin{object: "worker_database", setting: WorkerDatabaseURLSetting}
+	relayLogin   = databaseLogin{object: "relay_database", setting: RelayDatabaseURLSetting}
+)
+
+// databaseFault gives an error of a step that reads the database as a databaseError when the server or the network
+// is its cause, so the failure record names its class, object and remedy, and each other error as it is.
+func databaseFault(err error) error {
+	var classed interface{ FaultClass() string }
+	if err == nil || errors.As(err, &classed) {
+		return err
+	}
+	var coded interface{ SQLState() string }
+	if errors.As(err, &coded) || health.Transient(err) {
+		return &databaseError{err: err}
+	}
+	return err
 }
 
 func (e *databaseError) Error() string {
@@ -1253,36 +1431,80 @@ func (e *databaseError) Error() string {
 
 func (e *databaseError) Unwrap() error { return e.err }
 
+// Transient tells whether the refusal ends by itself, as while the database starts (health.Transient). Refused
+// settings and a login that is not the runtime role stay until a person corrects them.
+func (e *databaseError) Transient() bool {
+	return !e.settings && !errors.Is(e.err, pgconn.ErrRuntimeRole) && health.Transient(e.err)
+}
+
 // The fault classes of a database pool that did not open.
 const (
-	DatabaseSettingsFault    = "database.settings"
-	DatabaseRuntimeRoleFault = "database.runtime_role"
-	DatabaseConnectionFault  = "database.connection"
+	DatabaseSettingsFault       = "database.settings"
+	DatabaseRuntimeRoleFault    = "database.runtime_role"
+	DatabaseConnectionFault     = "database.connection"
+	DatabaseAuthenticationFault = "database.authentication"
+	DatabaseNotFoundFault       = "database.not_found"
+	DatabaseHostFault           = "database.host"
+	DatabaseCertificateFault    = "database.certificate"
 )
 
-// FaultClass gives the fault class: the settings, the runtime role or the connection.
+// FaultClass gives the fault class: the settings, the runtime role, the certificate of the server, the login, the
+// database that is not there, the host name, or the connection.
 func (e *databaseError) FaultClass() string {
+	var coded interface{ SQLState() string }
+	var dns *net.DNSError
 	switch {
 	case e.settings:
 		return DatabaseSettingsFault
 	case errors.Is(e.err, pgconn.ErrRuntimeRole):
 		return DatabaseRuntimeRoleFault
+	case refusedCertificate(e.err):
+		return DatabaseCertificateFault
+	case errors.As(e.err, &coded):
+		switch code := coded.SQLState(); {
+		case strings.HasPrefix(code, "28"):
+			return DatabaseAuthenticationFault
+		case code == "3D000":
+			return DatabaseNotFoundFault
+		}
+	case errors.As(e.err, &dns):
+		return DatabaseHostFault
 	}
 	return DatabaseConnectionFault
 }
 
-// FaultObject gives the object of the fault, the database of the service.
-func (e *databaseError) FaultObject() string { return "database" }
+// of gives the login of the error.
+func (e *databaseError) of() databaseLogin {
+	if e.login == (databaseLogin{}) {
+		return serviceLogin
+	}
+	return e.login
+}
 
-// FaultRemedy gives what to do, a fixed text for each fault class.
+// FaultObject gives the object of the fault: the database of the service, of the outbox worker or of the relay.
+func (e *databaseError) FaultObject() string { return e.of().object }
+
+// FaultRemedy gives what to do, a fixed text for each fault class, which names the setting of the login.
 func (e *databaseError) FaultRemedy() string {
+	setting := e.of().setting
 	switch e.FaultClass() {
 	case DatabaseSettingsFault:
-		return "the connection settings of the database are refused: correct DATABASE_URL and the TLS settings of the database, then start the service again"
+		return "the connection settings of the database are refused: correct " + setting + " and the TLS settings of the database, then start the service again"
 	case DatabaseRuntimeRoleFault:
-		return "the runtime role fails a check, such as a role that owns a table or holds BYPASSRLS: give the service the runtime role that the migration job makes, then start the service again"
+		return "the role of " + setting + " fails a check, such as a role that owns a table or holds BYPASSRLS: give the service the role that the migration job makes for it, then start the service again"
+	case DatabaseAuthenticationFault:
+		return "the database refused the login of " + setting + ": correct its user and its password, and check that the role may log in; then start the service again"
+	case DatabaseNotFoundFault:
+		return "the server has no database of the name in " + setting + ": make the database or correct the name, then start the service again"
+	case DatabaseCertificateFault:
+		return "the certificate of the database does not verify: check that it is valid, names the host of " + setting + " and is signed by an authority that the service trusts, then start the service again"
+	case DatabaseHostFault:
+		return "the host name in " + setting + " does not resolve; the service waits, not ready, and tries again. When it does not pass, correct the host name or its DNS record"
 	}
-	return "the database did not accept the connection or closed it, as while the database starts or after a restart of its server: the service starts again; when it does not pass, check DATABASE_URL and that the database runs"
+	if !e.Transient() {
+		return "the database refused the connection of " + setting + " for a reason that does not end by itself: check the setting, the TLS settings and the log of the database, then start the service again"
+	}
+	return "the database did not accept the connection or closed it, as while it starts; the service waits, not ready, and tries again. When it does not pass, check " + setting + " and that the database runs"
 }
 
 // CauseClass gives the class of the cause that the failure record cannot class from the standard library or the
@@ -1309,13 +1531,7 @@ func (e *databaseError) CauseClass() string {
 // JSON lines too. The generated code calls it first in NewService and in Migrate. The handler writes the lines of
 // the level of STEGO_LOG_LEVEL or higher, INFO when it has no value (decision on ST-SUP-Q210); a value that is not a
 // level gives INFO here, and the start of the service and the migration job refuse it (probe.Start, Migrate).
-func UseJSONLog() {
-	level, err := otel.ParseLogLevel(os.Getenv(logLevelSetting))
-	if err != nil {
-		level = slog.LevelInfo
-	}
-	slog.SetDefault(slog.New(otel.NewSlogHandlerAt(os.Stderr, level)))
-}
+func UseJSONLog() { slog.SetDefault(slog.New(otel.NewProcessHandler(""))) }
 
 // identifyLog gives the handler of log/slog that UseJSONLog set the service name and the instance identity that its
 // lines name (walkthrough 25, L-1). It does nothing when another handler is the default.

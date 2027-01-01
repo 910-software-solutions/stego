@@ -1,0 +1,287 @@
+package health
+
+import (
+	"context"
+	"crypto/x509"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/otel"
+)
+
+// This file is the wait of a start for a part that is away, such as the database or SpiceDB. The rule is one line:
+// stop when only a person can repair it, and wait, alive and not ready, when it repairs itself. Await runs a step of
+// the start until it passes, and tries again only after an error that Transient knows as an outage that ends by
+// itself. So an error that it does not know stops the start.
+
+// The bounds of the wait. The wait before a try is a random time from zero to a limit (full jitter), so the replicas
+// of a service do not all ask a part that comes back at one moment. The limit starts at WaitFirst and doubles to
+// WaitLimit: a part that restarts is found at once, and after a long outage a process is ready at most WaitLimit and
+// one try after the part. TryTimeout ends a try whose part answers nothing, such as a host that drops each packet;
+// it is above ReachTimeout of the service runtime and the 15 s of the slowest step of a browser service.
+const (
+	WaitFirst  = 250 * time.Millisecond
+	WaitLimit  = 5 * time.Second
+	TryTimeout = 30 * time.Second
+	// WaitLogEvery is the least time between two lines of one reason of a wait.
+	WaitLogEvery = time.Minute
+)
+
+// The events of a wait: a try that failed (WARN) and the end of a wait (INFO).
+const (
+	WaitEvent    = "service.start.waiting"
+	WaitEndEvent = "service.start.wait_ended"
+)
+
+// ErrStopped is the error of a wait that the end of its context stopped, as when the process gets SIGTERM. It is no
+// fault: the process ends with the exit code 0.
+var ErrStopped = errors.New("health: the process was told to stop while its start waited")
+
+// errTryTimeout is a try that did not end within TryTimeout.
+type errTryTimeout struct{ err error }
+
+func (e *errTryTimeout) Error() string {
+	return "health: the try did not end in time: " + e.err.Error()
+}
+func (e *errTryTimeout) Unwrap() error      { return e.err }
+func (e *errTryTimeout) Transient() bool    { return true }
+func (e *errTryTimeout) CauseClass() string { return "timeout" }
+
+// Transient tells whether err is an outage that ends by itself, so the same call with the same settings can pass
+// later. An error that says it itself, with a method Transient() bool, decides. Else it is true only for a cause of
+// this list: a connection that was refused, reset, aborted or closed, a host or a network that is not reachable, a
+// host name that does not resolve, a time limit that passed, and a SQLSTATE of a server that cannot serve now
+// (transientState). It is false for a certificate that is refused, whatever else the chain holds, for each other
+// SQLSTATE, such as a wrong password, and for each error that it does not know. tenant.Unavailable, which tells a
+// request that the database cannot serve it, takes more: a start that tries again must not hide a fault that stays.
+func Transient(err error) bool {
+	_, transient := outage(err)
+	return transient
+}
+
+// outage gives the fixed class of the cause of err, in the words of the failure record of the process, and whether
+// err is an outage that ends by itself. The class is empty for a cause that has none.
+func outage(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	class, transient := cause(err)
+	var marked interface{ Transient() bool }
+	if !errors.As(err, &marked) {
+		return class, transient
+	}
+	if class == "" {
+		var classed interface{ CauseClass() string }
+		if errors.As(err, &classed) {
+			class = classed.CauseClass()
+		}
+	}
+	return class, marked.Transient()
+}
+
+// cause reads the class and the kind of a cause of the database, the network or a certificate.
+func cause(err error) (string, bool) {
+	var authority x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	if errors.As(err, &authority) || errors.As(err, &invalid) || errors.As(err, &hostname) {
+		return "certificate_refused", false
+	}
+	var coded interface{ SQLState() string }
+	if errors.As(err, &coded) && coded.SQLState() != "" {
+		return transientState(coded.SQLState())
+	}
+	var dns *net.DNSError
+	var network net.Error
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused", true
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED), errors.Is(err, syscall.EPIPE):
+		return "connection_reset", true
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed), errors.Is(err, driver.ErrBadConn):
+		return "connection_closed", true
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTDOWN), errors.Is(err, syscall.ENETDOWN):
+		return "network_unreachable", true
+	case errors.As(err, &dns):
+		// A name that does not exist now can exist soon: the record of a Service or of a database that an operator
+		// makes comes after the pod that asks for it, and a resolver caches the answer that there is none.
+		return "name_not_resolved", true
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, syscall.ETIMEDOUT),
+		errors.As(err, &network) && network.Timeout():
+		return "timeout", true
+	}
+	return "", false
+}
+
+// transientState gives the class of a SQLSTATE and whether it ends by itself: a connection that failed (08, but not
+// 08P01, a protocol violation, which the same call gives again), a server that starts, stops or restarts (57P01,
+// 57P02, 57P03, 57P05), a server with no free connection, disk or memory (53), and a statement that another session
+// or its time limit ended (55P03, 57014, 40001, 40P01), as while the migration job runs. A database that does not
+// exist (3D000) and a refused login (28) are answers of a server that serves, so they stop the start.
+func transientState(code string) (string, bool) {
+	switch code {
+	case "08P01":
+		return "protocol_violation", false
+	case "57P03":
+		return "database_starting", true
+	case "57P01":
+		return "admin_shutdown", true
+	case "57P02":
+		return "crash_shutdown", true
+	case "57P05":
+		return "connection_closed", true
+	case "53300":
+		return "too_many_connections", true
+	case "55P03":
+		return "lock_timeout", true
+	case "57014":
+		return "statement_timeout", true
+	case "40001":
+		return "serialization_failure", true
+	case "40P01":
+		return "deadlock", true
+	case "3D000":
+		return "database_not_found", false
+	}
+	switch {
+	case strings.HasPrefix(code, "08"):
+		return "connection_failed", true
+	case strings.HasPrefix(code, "53"):
+		return "insufficient_resources", true
+	case strings.HasPrefix(code, "28"):
+		return "authentication_failed", false
+	}
+	return "database", false
+}
+
+// waiter holds the clock, the sleep and the jitter of a wait, which a test gives, and what the wait logged.
+type waiter struct {
+	now    func() time.Time
+	sleep  func(ctx context.Context, d time.Duration)
+	jitter func(limit time.Duration) time.Duration
+	limit  time.Duration
+	try    time.Duration
+	logged map[string]time.Time
+}
+
+func newWaiter() *waiter {
+	return &waiter{now: time.Now, try: TryTimeout, limit: WaitFirst, logged: map[string]time.Time{},
+		jitter: func(limit time.Duration) time.Duration { return rand.N(limit + 1) },
+		sleep: func(ctx context.Context, d time.Duration) {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+			case <-timer.C:
+			}
+		}}
+}
+
+// Await runs try until it passes and gives its value. After an error that Transient knows it waits and tries again,
+// without end; any other error it gives at once. stage gives the stage of an error for the log line of a try that
+// failed, or empty. Each try must close what it opened when it fails; release closes a value that came after the
+// time limit of its try. When ctx ends, Await gives ErrStopped at once after the try that runs.
+//
+// The context of a try ends with ctx, and with the time limit only while the try runs, so a value may keep it.
+func Await[T any](ctx context.Context, stage func(error) string, release func(T), try func(context.Context) (T, error)) (T, error) {
+	return await(ctx, newWaiter(), stage, release, try)
+}
+
+func await[T any](ctx context.Context, w *waiter, stage func(error) string, release func(T), try func(context.Context) (T, error)) (T, error) {
+	var none T
+	began, tries := w.now(), 0
+	for {
+		if ctx.Err() != nil {
+			return none, ErrStopped
+		}
+		tries++
+		value, err := once(ctx, w.try, release, try)
+		if err == nil {
+			if tries > 1 {
+				slog.InfoContext(ctx, "health: the start goes on, as the part that it waited for is back", otel.SlogEventKey, WaitEndEvent,
+					"tries", tries, "waited_ms", w.now().Sub(began).Milliseconds())
+			}
+			return value, nil
+		}
+		if ctx.Err() != nil {
+			return none, ErrStopped
+		}
+		if !Transient(err) {
+			return none, err
+		}
+		wait := w.jitter(w.limit)
+		w.limit = min(2*w.limit, WaitLimit)
+		w.log(ctx, err, stage, tries, wait)
+		w.sleep(ctx, wait)
+	}
+}
+
+// once runs one try under its time limit.
+func once[T any](ctx context.Context, limit time.Duration, release func(T), try func(context.Context) (T, error)) (T, error) {
+	var none T
+	// The context outlives a try that passed, as its value can hold it; it ends with ctx.
+	tryCtx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(limit, cancel)
+	value, err := try(tryCtx)
+	if inTime := timer.Stop(); !inTime && ctx.Err() == nil {
+		if err == nil {
+			release(value)
+			err = context.DeadlineExceeded
+		}
+		cancel()
+		return none, &errTryTimeout{err: err}
+	}
+	if err != nil {
+		cancel()
+		return none, err
+	}
+	return value, nil
+}
+
+// log writes one line for a try that failed: the first of a reason, and then at most one in WaitLogEvery for each
+// reason, so an outage of hours does not fill the log. The line names the stage, the fault class, the object, the
+// remedy and the cause class, fixed names and texts with no value, and the time to the next try.
+func (w *waiter) log(ctx context.Context, err error, stage func(error) string, tries int, wait time.Duration) {
+	class, _ := outage(err)
+	attrs := []any{otel.SlogEventKey, WaitEvent}
+	add := func(key, value string) {
+		if value != "" {
+			attrs = append(attrs, key, value)
+		}
+	}
+	if stage != nil {
+		add("stage", stage(err))
+	}
+	var fault interface {
+		FaultClass() string
+		FaultObject() string
+	}
+	reason := class
+	if errors.As(err, &fault) {
+		add("fault", fault.FaultClass())
+		add("object", fault.FaultObject())
+		// A part that is away can fail in more than one way, such as a connection that is once refused and once reset:
+		// the reason is the fault class of the part, and not the cause.
+		reason = fault.FaultClass() + " " + fault.FaultObject()
+	}
+	var remedied interface{ FaultRemedy() string }
+	if errors.As(err, &remedied) {
+		add("remedy", remedied.FaultRemedy())
+	}
+	add("cause", class)
+	now := w.now()
+	if last, ok := w.logged[reason]; ok && now.Sub(last) < WaitLogEvery {
+		return
+	}
+	w.logged[reason] = now
+	attrs = append(attrs, "tries", tries, "next_try_ms", wait.Milliseconds())
+	slog.WarnContext(ctx, "health: a part that the start needs is away; the process stays alive and not ready, and tries again", attrs...)
+}

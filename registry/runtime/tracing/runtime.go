@@ -27,6 +27,9 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/processid"
 )
 
 const QueueSize = 256
@@ -105,9 +108,13 @@ func newRuntime(declared string, localOutput io.Writer) (*Runtime, error) {
 		return nil, err
 	}
 	service := settings.service
-	instance, err := newInstanceID(rand.Reader)
-	if err != nil {
-		return nil, err
+	// The lines before this runtime starts name the instance of the process already (otel.NewProcessHandler).
+	instance := processid.Get()
+	if instance == "" {
+		var err error
+		if instance, err = newInstanceID(rand.Reader); err != nil {
+			return nil, err
+		}
 	}
 	runtime := &Runtime{instance: instance, resource: serviceResource(service, instance)}
 	if settings.endpoint == "" {
@@ -117,14 +124,14 @@ func newRuntime(declared string, localOutput io.Writer) (*Runtime, error) {
 	u := settings.origin
 	roots, err := traceRoots(settings.certificate)
 	if err != nil {
-		return nil, err
+		return nil, badsetting.New("OTEL_EXPORTER_OTLP_CERTIFICATE", "must be the absolute path of a file of PEM certificates that the service may read", err.Error())
 	}
 	options := []grpc.DialOption{grpc.WithNoProxy(), grpc.WithDisableRetry(), grpc.WithDisableServiceConfig(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: u.Hostname()})), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<10), grpc.MaxCallSendMsgSize(1<<20))}
 	if settings.token != "" {
 		token, err := readTelemetryToken(settings.token)
 		clear(token)
 		if err != nil {
-			return nil, err
+			return nil, badsetting.New(telemetryTokenSetting, "must be the absolute path of a file that holds the token of the collector and that only the service may read", err.Error())
 		}
 		options = append(options, grpc.WithPerRPCCredentials(telemetryTokenCredential{file: settings.token}))
 	}

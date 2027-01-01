@@ -62,8 +62,8 @@ A sample of each kind of line:
 {"timestamp":"2026-11-22T07:29:43.822602285Z","severity":"ERROR","service.name":"procurement","service.instance.id":"bf92e4a3-cf54-426b-85c5-f53949eea54f","event.name":"worker.run.failed","message":"A worker run did not commit","attributes":{"stego.worker":"record-jobs","stego.outcome":"rolled_back","stego.cause":"fill_error"}}
 {"timestamp":"2026-11-22T07:29:43.823000000Z","severity":"WARN","service.name":"procurement","service.instance.id":"bf92e4a3-cf54-426b-85c5-f53949eea54f","event.name":"command.consumer.run_failed","message":"a consuming worker's run did not commit: record-jobs rolled_back fill_error","attributes":{"stego.worker":"record-jobs","stego.destination":"procurement","stego.event_id":"0190a1b2-0000-7000-8000-000000000001","stego.attempt":3,"stego.outcome":"rolled_back","stego.cause":"fill_error"}}
 {"timestamp":"2026-11-22T07:27:14.240366648Z","severity":"INFO","service.name":"procurement","service.instance.id":"bf92e4a3-cf54-426b-85c5-f53949eea54f","event.name":"migrate.step.completed","message":"the step of the migration job completed","attributes":{"stego.step":"tables","stego.outcome":"ok","stego.duration_seconds":0.41}}
-{"timestamp":"2026-11-22T07:27:13.205904421Z","severity":"INFO","service.name":"procurement","event.name":"service.listening","message":"the server listens","attributes":{"stego.server":"http","stego.address":"[::]:8080"}}
-{"timestamp":"2026-11-22T07:20:01.000000000Z","severity":"ERROR","service.name":"procurement","event.name":"service.failed","message":"Service failed","attributes":{"stego.stage":"service.start.database","stego.modes":"api","stego.fault":"database.connection","stego.object":"database","stego.remedy":"...","stego.cause":"authentication_failed","stego.sqlstate":"28P01"}}
+{"timestamp":"2026-11-22T07:27:13.205904421Z","severity":"INFO","service.name":"procurement","service.instance.id":"bf92e4a3-cf54-426b-85c5-f53949eea54f","event.name":"service.listening","message":"the server listens","attributes":{"stego.server":"http","stego.address":"[::]:8080"}}
+{"timestamp":"2026-11-22T07:20:01.000000000Z","severity":"ERROR","service.name":"procurement","event.name":"service.failed","message":"Service failed","attributes":{"stego.stage":"service.start.database","stego.modes":"api","stego.fault":"database.authentication","stego.object":"database","stego.remedy":"...","stego.cause":"authentication_failed","stego.sqlstate":"28P01"}}
 {"timestamp":"2026-11-22T07:29:50.000000000Z","severity":"INFO","service.name":"procurement","service.instance.id":"bf92e4a3-cf54-426b-85c5-f53949eea54f","event.name":"stego.log","message":"a line of a fill"}
 ```
 
@@ -89,10 +89,12 @@ the keys under `attributes`:
 | `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
-| `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
-| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`); main writes one for each of its stages after `service.listening` (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.312.0 / 1.312.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
+| `service.listening` | The HTTP or the gRPC server listens. The HTTP server listens from the first moment of the process and answers the probes; the service serves after `service.start.completed` | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
+| `service.start.waiting` | A try of the start failed, as a part that it needs is away: the first try of each fault class and object, and then at most one line in a minute (see [A start that waits and a start that stops](delivery.md#a-start-that-waits-and-a-start-that-stops)) | `stego.stage`, `stego.fault`, `stego.object`, `stego.remedy`, `stego.cause`, `stego.tries`, `stego.next_try_ms` | WARN |
+| `service.start.wait_ended` | The part that the start waited for is back | `stego.tries`, `stego.waited_ms` | INFO |
+| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`); main writes one for each of its stages when the service is built (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.312.0 / 1.312.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
 | `service.start.runtime` | The service runtime started | `stego.duration_ms` | INFO |
-| `service.start.completed` | The HTTP server of main listens | `stego.duration_ms`, the time from the start of the process to the listener | INFO |
+| `service.start.completed` | The service is built, and its handler takes the requests | `stego.duration_ms`, the time from the start of the process to that moment | INFO |
 | `migrate.job.started` | The migration Job starts | none | INFO |
 | `migrate.step.started` | A step of the migration Job starts | `stego.step` | INFO |
 | `migrate.step.completed` | A step of the migration Job ends | `stego.step`, `stego.outcome` (`ok` or `failed`), `stego.duration_seconds`, `stego.cause` for a failed step that has a fixed class | INFO for `ok`, ERROR for `failed` |
@@ -117,7 +119,7 @@ validation middleware, which loads in the background from its constructor. `steg
 middleware that does not load, validate or route. A document that still does
 not load at the start, such as a changed binary, stops the process when main
 builds the handler: after the service runtime started and reported its
-release, and before the server listens.
+release, and before the service serves.
 
 A failed migration Job ends with the failure record of the process, which
 names the step in `stego.stage`. A start line with no end line names the

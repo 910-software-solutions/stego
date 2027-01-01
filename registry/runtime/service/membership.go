@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 
 	"google.golang.org/grpc/codes"
@@ -14,7 +13,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
-	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -24,7 +22,7 @@ const AdminsTailPath = "/{tenantId}/admins"
 // checkAccounts refuses a database that lacks the accounts that this release reads (ST-SUP-RP33-LC01).
 func checkAccounts(ctx context.Context, db *sql.DB, service, schema string) error {
 	ready, err := account.Ready(ctx, db, schema)
-	return checkMigrated(ctx, ready, err, service, schema, "the list of accounts", "stego_accounts")
+	return checkMigrated(ready, err, service, schema, "the list of accounts", "stego_accounts")
 }
 
 // checkMembers refuses a database that lacks the list of members that this release reads (ST-SUP-RP04-LC12).
@@ -45,7 +43,7 @@ func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles
 			continue
 		}
 		ready, err := part.ready(ctx, db, schema)
-		if err := checkMigrated(ctx, ready, err, service, schema, part.what, part.table); err != nil {
+		if err := checkMigrated(ready, err, service, schema, part.what, part.table); err != nil {
 			return err
 		}
 	}
@@ -54,7 +52,7 @@ func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles
 
 // checkMigrated refuses a database that is not ready for what, the table table with its functions, as checkRelease
 // refuses one whose migration job has not finished: a request would else fail with no word of the cause.
-func checkMigrated(ctx context.Context, ready bool, err error, service, schema, what, table string) error {
+func checkMigrated(ready bool, err error, service, schema, what, table string) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("service: %w", err)
@@ -63,9 +61,8 @@ func checkMigrated(ctx context.Context, ready bool, err error, service, schema, 
 	}
 	text := fmt.Sprintf("%s, %s of the schema %s with its functions, is not in the database, or the runtime role may not call them. "+
 		"Run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job %s-migrate-<release> of the base) and wait until it "+
-		"completes; this process stops, and it starts again until then", what, table, schema, service)
-	slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "table", table, "stage", "service.start.migration")
-	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
+		"completes; this process waits until then, alive and not ready", what, table, schema, service)
+	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing, text: text, table: table}
 }
 
 // errTenantRequired is the refusal of a request that names no tenant, or not exactly one (ST-SUP-RC27-OC11).

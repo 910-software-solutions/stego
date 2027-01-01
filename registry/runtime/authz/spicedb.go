@@ -43,6 +43,18 @@ func NewSpiceDB(conn grpc.ClientConnInterface) (*SpiceDB, error) {
 	return &SpiceDB{permissions: v1.NewPermissionsServiceClient(conn), schema: v1.NewSchemaServiceClient(conn)}, nil
 }
 
+// CheckKey gives an error when the SpiceDB on conn refuses the preshared key of the connection, or cannot answer now.
+// It makes one CheckPermission call with an empty request, which SpiceDB refuses as invalid only after it took the
+// key, so the call reads no tuple and needs no schema. Any other answer than a refused key and an outage passes.
+func CheckKey(ctx context.Context, conn grpc.ClientConnInterface) error {
+	_, err := v1.NewPermissionsServiceClient(conn).CheckPermission(ctx, &v1.CheckPermissionRequest{})
+	switch status.Code(err) {
+	case codes.Unauthenticated, codes.PermissionDenied, codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+		return spiceError("the check of the preshared key", err)
+	}
+	return nil
+}
+
 // RelationsOf gives the names of the relations of the definition that the schema SpiceDB serves declares, at full
 // consistency, in name order, through one ReflectSchema call. A definition that the schema does not declare is an
 // error that names it, so a reader never takes an unknown type for one with no relation.
