@@ -481,7 +481,8 @@ func (e *Entity[T]) settleFile(ctx context.Context, s *state, id, name, file str
 	}
 	field, st := e.spec.Files[i], e.statements()
 	step := "write the answer of a scan of " + e.spec.Name
-	before, meta, err := st.scan(s.opening(s.queryRow(ctx, st.forUpdate, s.tenant.ID(), id)))
+	// A file of a row that is away with one in the trash gets its answer too, since a restore brings the row back.
+	before, meta, err := st.scan(s.opening(s.queryRow(ctx, e.trashText(st.forUpdate), s.tenant.ID(), id)))
 	if err = scanFailed(err); errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

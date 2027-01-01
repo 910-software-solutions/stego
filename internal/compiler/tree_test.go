@@ -105,6 +105,43 @@ func TestTreeCompile(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-DECL-INV130-T G: a reference of the base that a head lets follow is refused with the follows step to declare and passes with it, and one that it takes follows from is refused with the unfollows step and passes after it", func(t *testing.T) {
+		flat := string(userManagementBase(t))
+		const reference = "      org_id: {relation: organization, permission: edit"
+		follows := strings.Replace(flat, reference, reference+", follows: true", 1)
+		if follows == flat {
+			t.Fatal("the base has no reference org_id of User")
+		}
+		stepped := withChanges(follows, "  - {id: user-org-id-follows, kind: follows, entity: User, field: org_id}\n", "  - {change: user-org-id-follows, phase: expand}\n")
+		const end, expand, contract = "  - {id: user-ends, kind: unfollows, entity: User, field: org_id}\n", "  - {change: user-ends, phase: expand}\n", "  - {change: user-ends, phase: contract}\n"
+		ending, ended := withChanges(follows, end, expand), withChanges(flat, end, expand+contract)
+		for _, c := range []struct {
+			name, base, head, says string
+			suggest                []SuggestedChange
+		}{
+			{"the first release of an unfollows", follows, ending, "", nil},
+			{"the second release of an unfollows", ending, ended, "", nil},
+			{"follows removed at expand", ending, withChanges(flat, end, expand), "user-ends has no contract step", []SuggestedChange{{ID: "user-ends", Kind: "unfollows", Entity: "User", Field: "org_id", Phase: "contract"}}},
+			{"both steps in one release", follows, ended, "its expand and its contract step in one release", []SuggestedChange{{ID: "user-ends", Kind: "unfollows", Entity: "User", Field: "org_id", Phase: "expand"}}},
+			{"follows added", flat, follows, "lets the rows of User follow Organization by org_id, which no schema step declares", []SuggestedChange{{ID: "user-org-id-follows", Kind: "follows", Entity: "User", Field: "org_id", Phase: "expand"}}},
+			{"follows removed", stepped, flat, "takes follows from the reference org_id of User", []SuggestedChange{{ID: "user-org-id-unfollows", Kind: "unfollows", Entity: "User", Field: "org_id", Phase: "expand"}}},
+			{"follows with its step", flat, stepped, "", nil},
+			{"follows of the base", stepped, stepped, "", nil},
+		} {
+			base := []byte(c.base)
+			check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)}, parseHead(t, c.head))
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if c.says == "" && len(check.Faults) != 0 {
+				t.Errorf("%s: %+v, want no fault", c.name, check.Faults)
+			} else if c.says != "" && !slices.ContainsFunc(check.Faults, func(f BaseFault) bool {
+				return strings.Contains(f.Message, c.says) && slices.Equal(f.Declare, c.suggest)
+			}) {
+				t.Errorf("%s: %+v, want %q with %+v", c.name, check.Faults, c.says, c.suggest)
+			}
+		}
+	})
 	t.Run("ST-DECL-INV118-T O: the architecture model gives each operation of a tree the decision of read, and a service with no tree keeps its model and its view", func(t *testing.T) {
 		in := nestedFixture(t)
 		before, data := deriveFixture(t, in)

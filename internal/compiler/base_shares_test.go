@@ -50,10 +50,10 @@ func TestBaseShares(t *testing.T) {
 			t.Errorf("want no fault, got %+v", got)
 		}
 	})
-	t.Run("ST-DECL-EN32 stego validate refuses guests as long as nothing serves them", func(t *testing.T) {
+	t.Run("ST-DECL-EN32 stego validate refuses guests in a service whose archetype has no part that serves them", func(t *testing.T) {
 		t.Parallel()
 		for _, fault := range declaration.ValidateComposition(parseHead(t, sharesBase), declaration.Facts{GuestsUnserved: true}) {
-			if fault.Path == "tenancy.guests" && strings.Contains(fault.Message, "does not serve") {
+			if fault.Path == "tenancy.guests" && strings.Contains(fault.Message, "no part that serves guests") {
 				return
 			}
 		}

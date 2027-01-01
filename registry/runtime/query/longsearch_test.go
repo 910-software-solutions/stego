@@ -236,60 +236,6 @@ func TestLongSearches(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-SUP-RP11-LC32-T07 The next list of a person whose last one was long or did not end takes the place before its first page, until a short one", func(t *testing.T) {
-		l := newLongLists(t, 4, 2)
-		var firsts atomic.Int64
-		count := func() { firsts.Add(1) }
-		l.first.Store(&count)
-		// waits tells whether a list of hal waits before its first page while the place of hal is taken.
-		waits := func() bool {
-			give := l.rt.searches.Try("user:hal", 1)
-			defer give()
-			before := firsts.Load()
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-			_ = l.list(ctx, "user:hal")
-			return firsts.Load() == before
-		}
-		if waits() {
-			t.Error("the first list of a person waits before its first page")
-		}
-		if !waits() {
-			t.Error("a list after one that was long does not wait")
-		}
-		if err := l.list(context.Background(), "user:hal"); err != nil {
-			t.Fatal(err)
-		}
-		l.pages.Store(1)
-		if err := l.list(context.Background(), "user:hal"); err != nil {
-			t.Fatal(err)
-		}
-		if waits() {
-			t.Error("a list after a short one waits before its first page")
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		stop := func() { cancel() }
-		l.first.Store(&stop)
-		_ = l.list(ctx, "user:hal")
-		l.first.Store(&count)
-		if !waits() {
-			t.Error("a list after one whose caller went away in its first page does not wait")
-		}
-	})
-	t.Run("ST-SUP-RP11-LC32-T08 The memory of the long lists is bounded, and a full one takes a new list again when old ones are over", func(t *testing.T) {
-		lists := &longLists{until: map[longList]time.Time{}}
-		for i := range maxLongLists + 5 {
-			lists.set(longList{person: fmt.Sprint(i)}, true)
-		}
-		if n := len(lists.until); n != maxLongLists || lists.known(longList{person: fmt.Sprint(maxLongLists)}) || !lists.known(longList{person: "7"}) {
-			t.Errorf("the memory holds %d lists, want %d", n, maxLongLists)
-		}
-		lists.until[longList{person: "7"}] = time.Now().Add(-time.Second)
-		lists.set(longList{person: "new"}, true)
-		if len(lists.until) != maxLongLists || !lists.known(longList{person: "new"}) || lists.known(longList{person: "7"}) {
-			t.Error("a list that is over keeps the room of a new one")
-		}
-	})
 	t.Run("ST-SUP-RP11-LC32-T09 A row whose right ends while the list waits, or during a later page of its search, is not in the list", func(t *testing.T) {
 		l := newLongLists(t, 4, 3)
 		// items gives the rows of one list with no order of its own.
@@ -306,9 +252,6 @@ func TestLongSearches(t *testing.T) {
 		if n, err := items(); n != 1 || err != nil {
 			t.Fatalf("the list gives %d rows and %v before the right ends, want 1", n, err)
 		}
-		// The place comes before the first page after a long list, so the list waits after its first page only when nothing is
-		// remembered.
-		l.rt.longLists.set(longList{person: "user:hal", entity: l.orders.e.spec.Name}, false)
 		firsts := make(chan struct{}, 1)
 		first := func() { firsts <- struct{}{} }
 		l.first.Store(&first)
@@ -351,6 +294,105 @@ func TestLongSearches(t *testing.T) {
 		c.life.leave()
 		if !c.life.mu.TryLock() {
 			t.Error("the call left a lock behind")
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T11 A short list waits for no long list of another person, and for none of its own person of another entity", func(t *testing.T) {
+		l := newLongLists(t, 8, 1)
+		// Long lists of other persons hold each shared place.
+		for i := 0; l.rt.searches.Try(fmt.Sprint("user:p-", i), 1) != nil; i++ {
+		}
+		if give := l.rt.lists.Try("user:ann\x00another entity", 1); give == nil {
+			t.Fatal("the place of a list is taken before the first list")
+		}
+		began := time.Now()
+		if err := l.list(context.Background(), "user:ann"); err != nil || time.Since(began) > time.Second {
+			t.Errorf("the short list gives %v after %v", err, time.Since(began))
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T12 Many lists of one person that start in one moment, also ones that are broken off, give the provider at most three first pages at a time", func(t *testing.T) {
+		l := newLongLists(t, 8, 1)
+		var running, most, all atomic.Int64
+		first := func() {
+			all.Add(1)
+			now := running.Add(1)
+			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
+			}
+			time.Sleep(5 * time.Millisecond)
+			running.Add(-1)
+		}
+		l.first.Store(&first)
+		var lists sync.WaitGroup
+		for i := range 40 {
+			lists.Go(func() {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if i%2 == 1 {
+					time.AfterFunc(10*time.Millisecond, cancel)
+				}
+				if err := l.list(ctx, "user:hal"); err != nil && ctx.Err() == nil {
+					t.Error(err)
+				}
+			})
+		}
+		lists.Wait()
+		if most.Load() != 3 || all.Load() < 20 {
+			t.Errorf("%d first pages ran at one time and %d in all, want 3 at a time and each list that stayed", most.Load(), all.Load())
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T13 The wait for the place of the list and the one for a shared place end in time together, and give everything back", func(t *testing.T) {
+		l := newLongLists(t, 8, 2)
+		shared := l.rt.searches.Try("user:hal", 1)
+		own := "user:hal\x00" + l.orders.e.spec.Name
+		give := l.rt.lists.Try(own, listsAtOnce)
+		began := time.Now()
+		time.AfterFunc(2*time.Second, give)
+		if err := l.list(context.Background(), "user:hal"); !errors.Is(err, ErrSearchBusy) || time.Since(began) > limit.MaxWait+time.Second {
+			t.Errorf("a long list with no shared place gives %v after %v", err, time.Since(began))
+		}
+		shared()
+		if l.rt.lists.Try(own, listsAtOnce) == nil || l.rt.searches.Try("user:hal", 1) == nil {
+			t.Error("the list that got no shared place keeps a place")
+		}
+	})
+	t.Run("ST-SUP-RP11-LC31-T04 A guest has one place for the lists of each tenant, the same one as for their lists as a member, also of an entity of large expected cardinality", func(t *testing.T) {
+		l := newLongLists(t, 4, 3)
+		l.orders = orderEntity(t, false)
+		l.q = mustListQuery(t, "list-orders", l.orders, "view")
+		var running, most atomic.Int64
+		hold := func(string) {
+			most.Store(max(most.Load(), running.Add(1)))
+			time.Sleep(5 * time.Millisecond)
+			running.Add(-1)
+		}
+		l.later.Store(&hold)
+		small := orderEntity(t, true)
+		var lists sync.WaitGroup
+		for i := range 10 {
+			subject, orders := "guest:hal", l.orders
+			if i%2 == 1 {
+				subject, orders = "user:hal", small
+			}
+			lists.Go(func() {
+				q := mustListQuery(t, "list-orders", orders, "view")
+				_, err := Run(context.Background(), l.rt, q, bound(t, "t1", subject, "list-orders"), struct{}{}, func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (int, error) {
+					r, err := Repo(h, orders)
+					if err != nil {
+						return 0, err
+					}
+					page, err := r.List(ctx, ListRequest{})
+					if err == nil && len(page.Items) != 1 {
+						err = fmt.Errorf("the list gives %d orders", len(page.Items))
+					}
+					return 0, err
+				})
+				if err != nil {
+					t.Errorf("a list of %s gives %v", subject, err)
+				}
+			})
+		}
+		lists.Wait()
+		if most.Load() != 1 {
+			t.Errorf("%d long searches of the person ran at one time, want 1", most.Load())
 		}
 	})
 }

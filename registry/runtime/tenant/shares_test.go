@@ -516,6 +516,23 @@ func TestShares(t *testing.T) {
 				t.Errorf("%s: a retired tenant keeps the block", name)
 			}
 		}
+		// The same person with the account that one of their sign-ins moved to since, by the administrator's recovery or by
+		// themselves, is taken out too.
+		env := newSharesPG(t)
+		account := func(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }
+		b, c := "user:"+account("b"), "user:"+account("c")
+		env.admins(t, "t1", "user:a", b)
+		if _, err := env.inviteTo(t, "t1", "user:a", "r1", "viewer", "older"); err != nil {
+			t.Fatal(err)
+		}
+		env.admins(t, "t1", "user:a")
+		digest := sha256.Sum256([]byte("sign-in of " + c))
+		if _, err := env.ownerDB.Exec("INSERT INTO public.stego_sign_in_changes (change, account_id, from_account, sign_in) VALUES ('recovered', $1, $2, $3)", account("c"), account("b"), digest[:]); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := env.take(t, c, "older", testLimits); !errors.Is(err, ErrNoInvitation) {
+			t.Errorf("the account that the sign-in moved to gave %v, want ErrNoInvitation", err)
+		}
 	})
 
 	t.Run("ST-SUP-RP04-LC23-T10 An account whose last sign-in moved away gets no share", func(t *testing.T) {

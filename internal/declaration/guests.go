@@ -163,7 +163,7 @@ func validateGuestsServed(service *types.ServiceDeclaration, facts Facts) []Vali
 		return nil
 	}
 	return []ValidationError{{Category: "service", Rule: ruleGuests, Path: guestsPath,
-		Message: "this version of STEGO checks guests and does not serve them yet, so nobody could share a row; the other faults of the guests are right, and you can correct them now. Remove tenancy.guests and shares until a later version serves them"}}
+		Message: "the archetype of this service has no part that serves guests, so nobody could share a row; choose one whose service runs on the command and the query components, such as rest-crud or rpc-service, or remove tenancy.guests and shares"}}
 }
 
 // admitsGuest tells whether the relation of the type admits a guest in any form.

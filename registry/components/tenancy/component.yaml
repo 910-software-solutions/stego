@@ -20,7 +20,9 @@ name: tenancy
 # Version 2.2.0 declares the members of a tenant, their roles and the invitations. It needs runtime v0.269.0.
 # Version 2.3.0 gives the operations of the domains, the directory and the sign-ins of a company, when the declaration
 # states tenancy.members.join (ST-SUP-Q344). It needs runtime v0.270.0.
-version: 2.3.0
+# Version 2.4.0 gives the operations of the recovery of an account (ST-SUP-RC27-OC35), when the declaration states
+# tenancy.members. It needs runtime v0.271.0.
+version: 2.4.0
 stage: ga
 output_namespace: internal/tenancy
 

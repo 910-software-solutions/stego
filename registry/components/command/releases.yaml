@@ -63,3 +63,13 @@ releases:
         second:commands/handlers/fills.go: sha256:56d2f89d0060d51372fafa1235f98cec20f7e6763b04042b22bf60af39b66ff0
         second:commands/handlers/handlers.go: sha256:bc03e4293686eb677cd326cb75819ac38e59228b9b0ef0e8c2bbcc6f4d686504
         second:commands/tickets_v2_tickets.pb.go: sha256:94e3abfc141baa2366ef67b7279019ec1e46ec5f654e325f1c89bd60c4cc0109
+    - version: 1.42.0
+      emitted:
+        first:commands/commands.go: sha256:7c3a59effda82788cf79f0408ca91482ed15b2e5646474412cc29413e2b816ad
+        first:commands/handlers/fills.go: sha256:b31c9477048d9a974be2ed712e7cad240d53253a4677a72377e3b94aa784bc1b
+        first:commands/handlers/handlers.go: sha256:bfa98664d8f86067ca9119d979df825bef7ccd77e5d23e70d0fa5c85e4d07cd0
+        first:commands/orders_v1_orders.pb.go: sha256:b6f17da2d51a37ebcb72b9b660f0e960c7c868de871a4a833c36a7699b0e22b4
+        second:commands/commands.go: sha256:a6acb700648f6b21977ae1ccb56d38056f70323c7d57339f483afe43236f70f7
+        second:commands/handlers/fills.go: sha256:56d2f89d0060d51372fafa1235f98cec20f7e6763b04042b22bf60af39b66ff0
+        second:commands/handlers/handlers.go: sha256:bc03e4293686eb677cd326cb75819ac38e59228b9b0ef0e8c2bbcc6f4d686504
+        second:commands/tickets_v2_tickets.pb.go: sha256:94e3abfc141baa2366ef67b7279019ec1e46ec5f654e325f1c89bd60c4cc0109

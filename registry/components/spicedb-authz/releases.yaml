@@ -33,3 +33,9 @@ releases:
         first:internal/authz/schema.zed: sha256:bbed47f1b466c6d97754d114fb8823515d6ce953a1bec810489011939491ba63
         second:internal/authz/authz.go: sha256:1950456dfe3812511c15b0d6059cc2cce5e7a6e78d39e38023687f426d8116ef
         second:internal/authz/schema.zed: sha256:ed1005f88ac664861ea44a38b6d0a94d36dde7c1d79b4ae1c4c62cb51f210aa1
+    - version: 1.12.0
+      emitted:
+        first:internal/authz/authz.go: sha256:1d87c3702498ac2401a73ed5d19b91261638abd78832fa0525998ea9232d10e1
+        first:internal/authz/schema.zed: sha256:bbed47f1b466c6d97754d114fb8823515d6ce953a1bec810489011939491ba63
+        second:internal/authz/authz.go: sha256:1950456dfe3812511c15b0d6059cc2cce5e7a6e78d39e38023687f426d8116ef
+        second:internal/authz/schema.zed: sha256:ed1005f88ac664861ea44a38b6d0a94d36dde7c1d79b4ae1c4c62cb51f210aa1

@@ -22,6 +22,7 @@ const (
 	minInvitationLife, maxInvitationLife = time.Hour, 168 * time.Hour
 	// maxAdminClaimWait is MaxAdminClaimWait of the package tenant of the runtime library.
 	maxAdminClaimWait  = 336 * time.Hour
+	maxRecoveryWait    = 720 * time.Hour
 	maxOpenInvitations = 1_000
 	maxTenantMembers   = 10_000
 	// maxMemberRoles is the most roles beside the admin role: one member can then hold the admin role too.
@@ -84,6 +85,9 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 		if len(label) > maxRoleLabelSize || strings.TrimSpace(label) != label || strings.ContainsFunc(label, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 			fault(rolePath(role)+".label", label, "the label of the role %s has a control character, a space at an end, or more than %d bytes", role, maxRoleLabelSize)
 		}
+	}
+	if wait, err := time.ParseDuration(members.Wait()); err != nil || wait < 0 || wait > maxRecoveryWait || wait%time.Second != 0 {
+		fault(membersPath+".recovery_wait", members.RecoveryWait, "the wait of a recovery is from 0s, which is no wait, to 720h, in whole seconds, and the declaration states %q", members.RecoveryWait)
 	}
 	if members.Join != nil {
 		domain, directory := members.Join.Domain, members.Join.Directory

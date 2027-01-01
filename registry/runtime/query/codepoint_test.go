@@ -54,13 +54,13 @@ func listStatements(e *entity) map[string]string {
 	got := map[string]string{}
 	got["filter"], _ = e.filterSQL(where, nil, 2)
 	got["filter with keys"], _ = e.filterSQL(where, []string{"k"}, 3)
-	got["first ordered page"], _ = e.orderedStatement(order, false, nil, "", 10, where, nil)
-	got["next ordered page"], _ = e.orderedStatement(order, true, []any{"n", int64(3)}, "k", 10, where, nil)
-	got["searched keys"], _ = e.orderedStatement(order, true, []any{nil, int64(3)}, "k", 0, where, []string{"k1"})
+	got["first ordered page"], _ = e.orderedStatement(order, false, nil, "", 10, where, nil, 0)
+	got["next ordered page"], _ = e.orderedStatement(order, true, []any{"n", int64(3)}, "k", 10, where, nil, 0)
+	got["searched keys"], _ = e.orderedStatement(order, true, []any{nil, int64(3)}, "k", 0, where, []string{"k1"}, 0)
 	filter, _ := e.filterSQL(where, nil, 2)
-	got["first key page"], got["next key page"] = e.keyStatements(filter, 4)
+	got["first key page"], got["next key page"] = e.keyStatements(filter, 4, 0)
 	filter, _ = e.filterSQL(where, nil, 3)
-	got["searched keys in the order of the key"], _ = e.orderedStatement(nil, true, nil, "k", 0, where, []string{"k"})
+	got["searched keys in the order of the key"], _ = e.orderedStatement(nil, true, nil, "k", 0, where, []string{"k"}, 0)
 	return got
 }
 

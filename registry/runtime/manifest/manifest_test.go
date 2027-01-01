@@ -875,6 +875,38 @@ func TestSearchPath(t *testing.T) {
 	})
 }
 
+func TestSearchPathDeclared(t *testing.T) {
+	t.Run("ST-SUP-RP15-LC01-T25 A table of the manifest in public is no fault for the table of its name in a schema of the runtime, and a table that the manifest does not name is one", func(t *testing.T) {
+		ctx := context.Background()
+		admin, reader := database(t)
+		var role string
+		if err := reader.QueryRow("SELECT current_user").Scan(&role); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range []string{"CREATE SCHEMA held", "GRANT USAGE ON SCHEMA held TO " + role, "CREATE TABLE held.books (id uuid)", "CREATE TABLE held.notes (id uuid)"} {
+			if _, err := admin.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m := want()
+		for _, name := range []string{"books", "notes"} {
+			m.Tables = append(m.Tables, Table{Schema: "held", Name: name, Columns: []Column{{Name: "id", Type: "uuid"}}})
+		}
+		if err := Check(ctx, reader, m); err != nil {
+			t.Fatalf("Check refused public.books beside held.books, and the manifest names both: %v", err)
+		}
+		if _, err := admin.Exec("CREATE TABLE public.notes (id uuid)"); err != nil {
+			t.Fatal(err)
+		}
+		err := Check(ctx, reader, m)
+		var mismatch *Mismatch
+		want := "the relation public.notes comes before held.notes on the search path of the session"
+		if !errors.As(err, &mismatch) || len(mismatch.Faults) != 1 || mismatch.Faults[0] != want {
+			t.Fatalf("Check gave %v, want the one fault %q", err, want)
+		}
+	})
+}
+
 func TestSearchPathFunctions(t *testing.T) {
 	t.Run("ST-SUP-RP15-LC01-T08 A function of a manifest name in a schema of the path is no fault when the schema of the manifest function is not on the path", func(t *testing.T) {
 		ctx := context.Background()

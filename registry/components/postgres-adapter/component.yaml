@@ -119,7 +119,10 @@ name: postgres-adapter
 # of its column (ST-DECL-INV125). It needs runtime v0.269.0.
 # Version 7.3.0 makes the column of a row that is being deleted, the index and the key of the parent for an entity
 # with a tree (ST-SUP-RC01-OC59). It needs runtime v0.270.0.
-version: 7.3.0
+# Version 7.4.0 makes the columns, the indexes and the job of the trash and the archive (ST-DECL-INV128), the columns of
+# the rows that follow another one (ST-DECL-INV130), and the schema changes of the kinds trash, archive, follows and
+# unfollows (ST-SUP-RC01-OC61). It needs runtime v0.271.0.
+version: 7.4.0
 stage: ga
 output_namespace: internal/storage
 

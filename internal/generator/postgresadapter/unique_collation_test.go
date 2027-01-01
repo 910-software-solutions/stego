@@ -44,7 +44,7 @@ func uniqueCollationLists(t *testing.T) []byte {
 	for _, key := range ctx.Collections[0].UpsertLookup() {
 		list.Filter = append(list.Filter, types.ListTerm{Field: key, Op: types.ListEquals, Param: key})
 	}
-	plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil)
+	plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil, command.Relations{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/registry"
 )
 
 func TestDatabaseAccessDeclaration(t *testing.T) {
@@ -157,6 +158,42 @@ func TestBackupContractManifest(t *testing.T) {
 	if !found {
 		t.Fatal("assembler did not emit the backup manifest")
 	}
+}
+
+// TestDatabaseChecksWait proves the form of the two checks of the database in the main of an archetype with a runtime
+// library. The binary of the browser service proves the wait for the schema (ST-SUP-RP14-LC26-T14).
+func TestDatabaseChecksWait(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T19 The main of an archetype with a runtime library asks the schema check and the access check again while the database is away", func(t *testing.T) {
+		w := databaseOpenerFixture()
+		w.DatabaseAccess = []gen.DatabaseObject{{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT"}}}
+		w.VerifyDatabaseAccess = true
+		w.Imports = append(w.Imports, "storage/schema")
+		w.SchemaCheck = &gen.SchemaCheckSpec{Namespace: "storage/schema", Function: "Verify", Stage: "Stage"}
+		w.Routes = []string{`mux.Handle("/",store)`}
+		for _, pin := range []*registry.RuntimePin{nil, {Module: "example.com/runtime", Version: "v0.1.0"}} {
+			files, err := Assemble(AssemblerInput{ModuleName: "example.com/access", GoVersion: "1.26.12", OutDirName: "out", Runtime: pin, Wirings: []ComponentWiring{{Name: "store", Wiring: w}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var main string
+			for _, file := range files {
+				if file.Path == "main.go" {
+					main = string(file.Bytes())
+				}
+			}
+			schemaAt, accessAt, storeAt := strings.Index(main, `stegoStage = "database.schema"`), strings.Index(main, `stegoStage = "database.access"`), strings.Index(main, "storage.NewStore(db)")
+			if schemaAt < 0 || accessAt < schemaAt || storeAt < accessAt {
+				t.Fatalf("main checks the schema, the access and the store in another order:\n%s", main)
+			}
+			schemaStep, accessStep := main[schemaAt:accessAt], main[accessAt:storeAt]
+			if waits := pin != nil; strings.Contains(schemaStep, "stegohealth.Await(ctx, ") != waits || strings.Contains(accessStep, "stegohealth.Await(ctx, ") != waits {
+				t.Errorf("with the runtime library %v the checks wait: %t, want %t:\n%s", pin, !waits, waits, main[schemaAt:storeAt])
+			}
+			if !strings.Contains(schemaStep, "schema.Verify(ctx, db)") || !strings.Contains(schemaStep, "stegoStage = schema.Stage(err)") || !strings.Contains(accessStep, "VerifyRuntime(ctx, db)") {
+				t.Errorf("main lost a check or its stage:\n%s", main[schemaAt:storeAt])
+			}
+		}
+	})
 }
 
 func TestDatabaseAccessStartup(t *testing.T) {

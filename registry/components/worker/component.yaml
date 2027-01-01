@@ -15,7 +15,9 @@
 # Version 0.11.0 gives each row that a fill reads its version. It needs runtime v0.270.0.
 kind: component
 name: worker
-version: 0.11.0
+# Version 0.12.0 gives a consuming worker the read of the rows that its rows follow (ST-SUP-RP10-LC79), and no row in
+# the trash in a read. It needs runtime v0.271.0.
+version: 0.12.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: workers

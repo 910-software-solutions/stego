@@ -478,6 +478,13 @@ func (p *wiringProject) goCommand(args ...string) {
 	}
 }
 
+// tidy resolves the modules of the project from the module cache of the repository's tests alone: localtest.GoEnv sets
+// GOPROXY off.
+func (p *wiringProject) tidy() {
+	p.t.Helper()
+	p.goCommand("mod", "tidy")
+}
+
 // goRun runs the pinned go command in the project and gives its error with its output.
 func (p *wiringProject) goRun(args ...string) error {
 	cmd := exec.Command(wiringPinnedGo(), args...)
@@ -1128,7 +1135,7 @@ func TestDuplicateCountWiring(t *testing.T) {
 		}
 		text := string(wiring)
 		loop := strings.Index(text, "range svcstorage.BackfillDuplicates")
-		migrate := strings.Index(text, "return service.Migrate(ctx, settings, service.Migration{")
+		migrate := strings.LastIndex(text, "return service.Migration{")
 		copies := strings.Index(text, "service.CopyBackfills(svcstorage.BackfillCopies, tenantSchema)")
 		if loop < 0 || copies < 0 || migrate < 0 || !(copies < loop && loop < migrate) {
 			t.Fatalf("the migration job of the wiring does not add the duplicate counts to its backfills after the copies and before the job runs:\n%s", text)

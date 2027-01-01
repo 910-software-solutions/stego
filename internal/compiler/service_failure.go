@@ -28,6 +28,8 @@ type stegoServiceFailure struct {
  tasks []string
  abortedTasks []string
  modes []string
+ // check tells that the process is the check of the start, which read no setting, so the record may name the reason.
+ check bool
 }
 
 func (e *stegoServiceFailure) Error() string { return "service failed at " + e.stage }
@@ -133,7 +135,8 @@ func stegoCauseClass(err error) string {
 func stegoReportFailure(output io.Writer, err error) {
  stage := "service.run"
  var tasks, abortedTasks, modes []string
- if failure, ok := err.(*stegoServiceFailure); ok { stage = failure.stage; tasks = failure.tasks; abortedTasks = failure.abortedTasks; modes = failure.modes }
+ check := false
+ if failure, ok := err.(*stegoServiceFailure); ok { check = failure.check; stage = failure.stage; tasks = failure.tasks; abortedTasks = failure.abortedTasks; modes = failure.modes }
  // A refused schema check names its fault class and the generated object, two fixed names of the generated code
  // and never the text of the cause (ST-SUP-RC02-OC57).
  var fault, object string
@@ -152,6 +155,14 @@ func stegoReportFailure(output io.Writer, err error) {
  if fault != "" && errors.As(err, &remedied) {
   if text := remedied.FaultRemedy(); stegoRemedyText(text) { remedy = text }
  }
+ // The check of the start names the reason of a fault of the declaration too: a text of the runtime about what stego
+ // generated from the declaration. The process of the check removed its environment before anything else, so the text
+ // can hold no value of a setting. No other process gives it.
+ var reason string
+ var reasoned interface{ FaultReason() string }
+ if check && fault != "" && errors.As(err, &reasoned) {
+  if text := reasoned.FaultReason(); stegoRemedyText(text) { reason = text }
+ }
  // The record has the one form of each line of the runtime (walkthrough 25, L-1): the timestamp in UTC, the
  // severity, the service name, the event name and the message, and its fields under attributes with the prefix
  // stego.; a list is one text with its names joined by commas.
@@ -164,7 +175,7 @@ func stegoReportFailure(output io.Writer, err error) {
  line = append(line, ` + "`" + `,"event.name":"service.failed","message":"Service failed","attributes":{"stego.stage":` + "`" + `...)
  line = text(line, stage)
  for _, attr := range []struct{ key, value string }{{"stego.tasks", strings.Join(tasks, ",")}, {"stego.aborted_tasks", strings.Join(abortedTasks, ",")},
-  {"stego.modes", strings.Join(modes, ",")}, {"stego.fault", fault}, {"stego.object", object}, {"stego.remedy", remedy},
+  {"stego.modes", strings.Join(modes, ",")}, {"stego.fault", fault}, {"stego.object", object}, {"stego.remedy", remedy}, {"stego.reason", reason},
   {"stego.cause", stegoCauseClass(err)}, {"stego.sqlstate", stegoSQLState(err)}} {
   if attr.value == "" { continue }
   line = append(line, ',')

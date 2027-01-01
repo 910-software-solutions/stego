@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // The schema manifest of the runtime data path (ST-SUP-RC01-OC12): what the generated commands and queries need of
@@ -103,6 +104,10 @@ const (
 	literalNumeric = "numeric"
 )
 
+// boundPrecision is the precision in bits at which literalConstant reads a bound: PostgreSQL writes each digit of a
+// numeric, and the digits of the largest double, about 1.8e308, and of the smallest, 5e-324, need less than this.
+const boundPrecision = 4096
+
 // literalConstant gives the type that PostgreSQL gives the literal text of a bound, and the constant as
 // pg_get_constraintdef writes it: a literal with a point or an exponent is numeric, and else an integer, a bigint
 // or a numeric by its size; a negative literal is the constant of its absolute value, negated. An integer of zero or
@@ -122,7 +127,7 @@ func literalConstant(literal string) (string, string) {
 	}
 	text := digits
 	if typ == literalNumeric {
-		value, _, err := big.ParseFloat(digits, 10, 256, big.ToNearestEven)
+		value, _, err := big.ParseFloat(digits, 10, boundPrecision, big.ToNearestEven)
 		if err == nil {
 			text = decimalText(digits, value)
 		}
@@ -186,6 +191,50 @@ func deparsedList(columns []string) string {
 	return strings.Join(out, ", ")
 }
 
+// indexSource gives the Go source of a unique index of the table in the manifest.
+func indexSource(table tableModel, index uniqueIndex) string {
+	columns := append(append([]string{}, table.lead...), index.columns...)
+	if index.predicate == "" {
+		return fmt.Sprintf("{Name: %q, Columns: %#v},\n", index.name, columns)
+	}
+	return fmt.Sprintf("{Name: %q, Columns: %#v, Predicate: %q},\n", index.name, columns, index.predicate)
+}
+
+// source gives the Go source of the index of the marked rows in the manifest.
+func (i markedIndex) source(table tableModel) string {
+	return fmt.Sprintf("{Name: %q, Columns: %#v, Predicate: %q, Lookup: true},\n", i.name(), i.keys(table), i.predicate())
+}
+
+// openMarks gives the models of the manifest what each change of a mark whose last step is expand leaves in its table
+// (withOpenMark), which the contract step of a later release drops while this release runs: the indexes, and in optional
+// the CHECKs. The columns are not in the manifest, because this release reads none of them.
+func openMarks(ctx gen.Context, models []tableModel, optional map[string][]syncTrigger) ([]tableModel, error) {
+	if !slices.ContainsFunc(ctx.SchemaChanges, func(c types.SchemaChange) bool { _, _, marks := c.Mark(); return marks }) {
+		return models, nil
+	}
+	left, err := modelsAt(ctx, len(ctx.SchemaHistory))
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(models)
+	for i := range out {
+		table, _ := findTable(left, out[i].name)
+		out[i].open = table.open
+		if leaving := table.open.leaving; leaving.trash || leaving.archive {
+			checks := leaving.checks(table.name)
+			for _, mark := range []types.Operation{types.OpTrash, types.OpArchive} {
+				if part := leaving.only(mark); part.trash || part.archive {
+					checks = append(checks, part.unmarked(table.name))
+				}
+			}
+			for _, check := range checks {
+				optional[table.name] = append(optional[table.name], syncTrigger{check: check.name, definition: check.definition})
+			}
+		}
+	}
+	return out, nil
+}
+
 // manifestSource gives the Go source of the manifest of the tables: for each table its columns with their types
 // and NOT NULL, its primary key, check and foreign key constraints with their definitions as pg_get_constraintdef
 // writes them, its primary key and unique indexes, its search indexes as lookup indexes, and on an
@@ -236,7 +285,8 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 		b.WriteString("},\nIndexes: []manifest.Index{\n")
 		fmt.Fprintf(&b, "{Name: %q, Columns: %#v},\n", primaryName(table.name), append(append([]string{}, table.lead...), keyColumn))
 		for _, columns := range table.unique {
-			fmt.Fprintf(&b, "{Name: %q, Columns: %#v},\n", uniqueName(table.name, columns), append(append([]string{}, table.lead...), columns...))
+			name, _, predicate := uniqueLive(table, columns)
+			b.WriteString(indexSource(table, uniqueIndex{name, columns, predicate}))
 		}
 		for _, column := range table.search {
 			// The manifest names the C collation of each key that the search index orders in it, so the schema check
@@ -262,10 +312,22 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			// The tree index (ST-SUP-RC01-OC59).
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", treeName(table.name, table.tree), treeKeys(table))
 		}
+		// The index of the marked rows (ST-SUP-RC01-OC60).
+		for _, index := range markedIndexes(table, table.marks) {
+			b.WriteString(index.source(table))
+		}
+		for _, column := range table.follows {
+			// The index of a reference by which the rows follow others (ST-SUP-RP10-LC79).
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", followsName(table.name, column), followsKeys(table, column))
+		}
+		if table.removed != "" {
+			// The index of the marked rows (ST-SUP-RP10-LC79).
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Predicate: %q, Lookup: true},\n", markedName(table.name, table.removed), markedKeys(table), markedPredicate(table))
+		}
 		// The partial unique index of each unique invariant (ST-SUP-RC01-OC17).
 		for _, invariant := range table.invariants {
 			if invariant.kind == invariantUnique {
-				fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Predicate: %q},\n", invariant.name, append(append([]string{}, table.lead...), invariant.columns...), invariant.predicate)
+				fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Predicate: %q},\n", invariant.index, append(append([]string{}, table.lead...), invariant.columns...), invariant.predicate)
 			}
 		}
 		b.WriteString("},\n")
@@ -290,6 +352,12 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			for _, invariant := range limits {
 				fmt.Fprintf(&b, "{Name: %q, Timing: \"AFTER\", Row: true, Events: []string{\"INSERT\", \"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
 					invariant.name, "public."+invariant.name, invariant.function, syncConfig)
+			}
+			for _, invariant := range limits {
+				if invariant.restore != "" {
+					fmt.Fprintf(&b, "{Name: %q, Timing: \"AFTER\", Events: []string{\"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
+						invariant.restoreName(), "public."+invariant.restoreName(), invariant.restore, syncConfig)
+				}
 			}
 			for _, invariant := range parents {
 				fmt.Fprintf(&b, "{Name: %q, Timing: \"AFTER\", Row: true, Events: []string{\"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
@@ -318,6 +386,18 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 				if trigger.notNull != "" {
 					fmt.Fprintf(&b, "{Name: %q, Kind: manifest.KindCheck, Definition: %q, NotValid: true},\n", trigger.notNull, trigger.notNullDefinition)
 				}
+			}
+			b.WriteString("},\n")
+		}
+		// The indexes that a change of a mark at expand leaves until its contract step, which drops them while this release
+		// runs (ST-SUP-RC01-OC60).
+		if left := markedIndexes(table, table.open.leaving); len(left)+len(table.open.whole) > 0 {
+			b.WriteString("OptionalIndexes: []manifest.Index{\n")
+			for _, index := range table.open.whole {
+				b.WriteString(indexSource(table, index))
+			}
+			for _, index := range left {
+				b.WriteString(index.source(table))
 			}
 			b.WriteString("},\n")
 		}
@@ -454,6 +534,9 @@ func generateSchemaManifest(ctx gen.Context) (gen.File, error) {
 	}
 	// This release writes the clear column of each open seal too (ST-SUP-RC01-OC49).
 	if models, err = openSeals(ctx, models, optional); err != nil {
+		return gen.File{}, err
+	}
+	if models, err = openMarks(ctx, models, optional); err != nil {
 		return gen.File{}, err
 	}
 	release, err := lastMigration(ctx)

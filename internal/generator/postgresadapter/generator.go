@@ -245,6 +245,7 @@ var reservedTypeNames = map[string]bool{
 	"BackfillDuplicates": true, "DuplicateCount": true, "duplicateQuote": true, "duplicateTenantList": true, "checkUnique": true, "tenantCount": true, "duplicatesWait": true,
 	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
 	"TreeCheck": true, "RegisterTreeStep": true, "checkTree": true, "treeWait": true,
+	"MarkStep": true, "RegisterMarkStep": true, "checkUnmarked": true, "markWait": true, "markedTables": true, "markedRefusal": true, "markedRows": true,
 	"CollationIndex": true, "BoundKey": true, "qualified": true, "validateBoundKeys": true, "boundKeysKnown": true, "boundKeysIn": true, "indexIs": true, "errSwapChanged": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
@@ -402,7 +403,7 @@ type Migration struct {
 type ContractStep struct {
 	Change, Schema, Table, Check, Definition, Trigger, Expand string
 	From, Old, New, TenantColumn, TenantSchema, Index         string
-	Key, Where                                                string
+	Key, Where, Removals                                      string
 	Statements                                                []ContractStatement
 	Drop, Seal, Unique                                        bool
 }
@@ -1993,6 +1994,7 @@ var (
 	backfillWait = contractWait{"schema_change.backfill_pending", "stego_schema.backfills", "the contract step waits for the backfill of its change: run the migration job of the release before until the backfill completes, then run the migration job again; the line migrate: the step is refused names the change and the rows left"}
 	reportsWait  = contractWait{"schema_change.release_reports", "stego_schema.releases", "the contract step finds no table of the release reports: run the migration job of the release of the expand step first; the line migrate: the step is refused names the change"}
 	releaseWait  = contractWait{"schema_change.release_before_running", "stego_schema.releases", "a release before the expand step still runs: stop it, then run the migration job again; the line migrate: the step is refused names the change and the releases"}
+	removalsWait = contractWait{"schema_change.removals_pending", "stego_schema.releases", "the contract step of an unfollows waits until the workers have deleted each row that was deleted with the row it followed: let the release of the expand step run, then run the migration job again; the line migrate: the step is refused names the change and the count"}
 	// The contract step of a unique change of a declared invariant waits while two rows hold one value of its key
 	// (ST-SUP-RC01-OC35).
 	duplicatesWait = contractWait{"schema_change.unique_duplicates", "stego_schema.backfills", "the contract step of a unique change waits while two or more rows of a tenant hold one value of the key of its invariant: find them with a GROUP BY of the key columns HAVING count(*) > 1 among the rows that the condition of the invariant selects, correct or remove them, then run the migration job again; the line migrate: the step is refused names the change and the count of the duplicate groups"}
@@ -2048,6 +2050,9 @@ func checkContract(ctx context.Context, tx *sql.Tx, c ContractStep) (err error) 
 	}()
 	if c.Seal {
 		return checkSeal(ctx, tx, c, table)
+	}
+	if c.Removals != "" {
+		return checkRemovals(ctx, tx, c)
 	}
 	if c.Unique {
 		return checkUnique(ctx, tx, c, table)
@@ -2132,6 +2137,24 @@ func checkContract(ctx context.Context, tx *sql.Tx, c ContractStep) (err error) 
 		return &contractRefusal{text: fmt.Sprintf("the contract step of the schema change %s waits for its backfill: rows of the listed tenants with the old column set and the new one empty: %d; run the migration job of the release before until the backfill completes", c.Change, left), wait: backfillWait}
 	}
 	return runningReleases(ctx, tx, c)
+}
+
+// checkRemovals checks the contract step c of an unfollows in tx (ST-SUP-RC01-OC61): no release before the expand step
+// runs, since only such a release still marks a row that the rows of the reference follow, and no removed row is left
+// that the next release, which does not read the mark for these rows, would show again. Row-level security of the
+// tables needs the setting of each tenant, so the count goes over the tenant list.
+func checkRemovals(ctx context.Context, tx *sql.Tx, c ContractStep) error {
+	if err := runningReleases(ctx, tx, c); err != nil {
+		return err
+	}
+	left, err := tenantCount(ctx, tx, c, c.Removals)
+	if err != nil {
+		return err
+	}
+	if left > 0 {
+		return &contractRefusal{text: fmt.Sprintf("the contract step of the schema change %s waits for the removal of deleted rows: %d rows are left that the next release would show again; let the release of the expand step run until its workers have deleted them, then run the migration job again", c.Change, left), wait: removalsWait}
+	}
+	return nil
 }
 
 // checkSeal checks the contract step c of a seal in tx (ST-SUP-RC01-OC50):
@@ -2369,6 +2392,8 @@ func runningReleases(ctx context.Context, tx *sql.Tx, c ContractStep) error {
 			old = "the search index " + c.Index
 		case c.Drop && c.From == "":
 			old = "the old table"
+		case c.Removals != "":
+			old = "the rows to follow"
 		}
 		return &contractRefusal{text: fmt.Sprintf("the contract step of the schema change %s waits for the release before to stop: the releases %s run and do not know the migration %s, so they still need %s; stop them, and run the migration job again", c.Change, strings.Join(running, ", "), c.Expand, old), wait: releaseWait}
 	}
@@ -2440,8 +2465,9 @@ func dropInvalid(ctx context.Context, conn *sql.Conn, index string) error {
 //
 // initial is the body of 001_initial, and collation the indexes that the job holds in the C collation: a body with
 // such an index has the digest of its body with the default collation as an earlier digest (earlierCollation), and
-// each index is registered for the rebuild of the job (RegisterCollationIndex).
-func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoints, initial string, collation []collationIndex) (gen.File, error) {
+// each index is registered for the rebuild of the job (RegisterCollationIndex). marked tells that a table has the trash
+// or the archive (ST-SUP-RC01-OC60).
+func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoints, initial string, collation []collationIndex, marked bool) (gen.File, error) {
 	var buf bytes.Buffer
 
 	fmt.Fprintf(&buf, "package %s\n\n", path.Base(ns))
@@ -2462,7 +2488,16 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 		fmt.Fprintf(&buf, "\tstegotenancy %q\n", rowSecurity)
 	}
 	fmt.Fprintf(&buf, ")\n\n")
-	buf.WriteString(migrationLedger)
+	ledger := migrationLedger
+	if marked {
+		// A refusal says how many rows are in the trash and in the archive (markedRows of mark_steps.go).
+		const pending = "if err := applyPending(ctx, db, ordered); err != nil {\n\t\treturn err\n"
+		if strings.Count(ledger, pending) != 1 {
+			return gen.File{}, fmt.Errorf("the migration ledger does not apply its pending migrations at one place")
+		}
+		ledger = strings.Replace(ledger, pending, strings.Replace(pending, "return err", "return markedRows(ctx, db, err)", 1), 1)
+	}
+	buf.WriteString(ledger)
 
 	// Initial migration registration.
 	// Generation registers no ledgered migration but 001_initial, the tenancy row-level security and the steps
@@ -2554,10 +2589,17 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 			if c.seal {
 				drop = ", Seal: true"
 			}
+			if c.removals != "" {
+				drop = fmt.Sprintf(", Removals: %q", c.removals)
+			}
 			if c.unique {
 				drop = fmt.Sprintf(", Unique: true, Key: %q, Where: %q", c.key, c.where)
 			}
 			fmt.Fprintf(&buf, "\t}%s})\n", drop)
+		case step.Mark != nil:
+			m := step.Mark
+			fmt.Fprintf(&buf, "\tRegisterMarkStep(%q, %q, MarkStep{Change: %q, Schema: \"public\", Table: %q, Columns: %#v, Secured: %t, Expand: %q, Needs: %q})\n",
+				step.Name, step.Body, m.change, m.table, m.columns, m.secured, m.expand, m.needs)
 		case step.Seal:
 			fmt.Fprintf(&buf, "\tRegisterSealStep(%q, %q, %q)\n", step.Name, step.Body, step.Change.ID)
 		default:

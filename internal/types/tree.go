@@ -51,10 +51,16 @@ var TreeOperations = []Operation{OpChildren, OpPath, OpSize, OpShared}
 func (o Operation) OfTree() bool { return slices.Contains(TreeOperations, o) }
 
 // DecidedBy gives the operation whose entry in the permissions of the entity decides o: read for each of
-// TreeOperations, which have no entry of their own (ST-DECL-INV118), and o itself for each other operation.
+// TreeOperations, which have no entry of their own (ST-DECL-INV118), restore for list_trash, list for list_archive
+// (ST-DECL-INV128), and o itself for each other operation.
 func (o Operation) DecidedBy() Operation {
-	if o.OfTree() {
+	switch {
+	case o.OfTree():
 		return OpRead
+	case o == OpListTrash:
+		return OpRestore
+	case o == OpListArchive:
+		return OpList
 	}
 	return o
 }

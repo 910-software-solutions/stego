@@ -3,6 +3,7 @@ package query
 import (
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -85,6 +86,11 @@ func TestSurface(t *testing.T) {
 				return
 			}
 			methods++
+			// The one method With is that of a repository, and it takes a View alone (ST-SUP-RP10-LC75).
+			view := strings.HasPrefix(owner, "Repository[") && m.Name == "With" && slices.Equal(params(m), []reflect.Type{reflect.TypeFor[View]()})
+			if view {
+				return
+			}
 			if strings.HasPrefix(m.Name, "Set") || strings.HasPrefix(m.Name, "With") || strings.HasPrefix(m.Name, "Bind") {
 				t.Errorf("%s has the setter %s", owner, m.Name)
 			}

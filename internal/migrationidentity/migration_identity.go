@@ -263,6 +263,11 @@ var partsClassifiedFor = map[string]string{
 	// has the new field Guests, which the migration job reads. WorkerParts has the new fields TreeTables, TreeAttempts
 	// and TreeValues, which it reads, and Trees, which it does not read and which workerPartsNotRead holds.
 	"v0.270.0": "h1:BSHlE9pPzO5Dzj+l5NA5fhZT0cvZZ02EJ280ae5ukus=",
+	// v0.271.0 is v0.270.0 with rows that follow another one, a trash and an archive, guests, the recovery of an account
+	// and the check of the start. It has no new public package. Parts has the new fields Trash and Children, which the
+	// migration job does not read and which partsNotRead holds. WorkerParts has the new fields ChildTables and
+	// TreeShares, which it reads.
+	"v0.271.0": "h1:wEhCo/YVhh8UIRu4f56GCSHp1Ii+ip4QHKrTvS484CE=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
@@ -278,7 +283,7 @@ var partsNotRead = []string{
 	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
-	"Limits", "SingleTenant",
+	"Limits", "SingleTenant", "Trash", "Children",
 }
 
 // partsReadForGrants are the fields of partsNotRead that the job reads after all when the wiring calls
@@ -288,8 +293,8 @@ var partsReadForGrants = []string{"Service", "SubjectType", "Provisioning"}
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
-// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables, TreeAttempts and TreeValues (the
-// grants of the worker role).
+// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables, ChildTables, TreeAttempts, TreeValues
+// and TreeShares (the grants of the worker role).
 var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox", "Trees"}
 
 // mainStops are the declarations of the generated main package that the migrate mode does not reach: run starts

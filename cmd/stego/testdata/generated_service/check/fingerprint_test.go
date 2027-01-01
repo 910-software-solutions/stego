@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +92,8 @@ type service struct {
 	base  string
 	log   *lockedBuffer
 	login func(role string) error
+	// run starts the binary with the arguments beside the running one, such as its controller, until the check ends.
+	run func(args ...string)
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary on
@@ -102,6 +105,9 @@ func start(t *testing.T) *service {
 
 // beforeMigration, when a check sets it, runs before the first migration job of startWith, with the job to run.
 var beforeMigration func(s *service, migrate func() ([]byte, error))
+
+// serveModes, when a check sets it, is the arguments of the binary that startWith starts, which runs every mode without them.
+var serveModes []string
 
 // startWith is start with the service and the check reaching SpiceDB at endpoint, such as a proxy in front of the
 // server of STEGO_TEST_SPICEDB.
@@ -195,30 +201,36 @@ func startWith(t *testing.T, endpoint string) *service {
 	_, _ = rand.Read(cursor)
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
-	process := exec.Command(binary)
 	ring := make([]byte, 32)
 	_, err = rand.Read(ring)
 	must(t, err)
-	process.Env = append(env, "PORT="+port, "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring))), "DATABASE_URL="+as(stegoruntime.RuntimeRole),
+	env = append(env, "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring))), "DATABASE_URL="+as(stegoruntime.RuntimeRole),
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
 		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0")
-	process.Stdout, process.Stderr = s.log, s.log
-	must(t, process.Start())
-	exited := make(chan struct{})
-	go func() { _ = process.Wait(); close(exited) }()
-	t.Cleanup(func() {
-		_ = process.Process.Signal(os.Interrupt)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = process.Process.Kill()
-		}
-		if t.Failed() {
-			t.Logf("service log:\n%s", s.log)
-		}
-	})
+	begin := func(port string, args ...string) <-chan struct{} {
+		process := exec.Command(binary, args...)
+		process.Env = append(slices.Clone(env), "PORT="+port)
+		process.Stdout, process.Stderr = s.log, s.log
+		must(t, process.Start())
+		exited := make(chan struct{})
+		go func() { _ = process.Wait(); close(exited) }()
+		t.Cleanup(func() {
+			_ = process.Process.Signal(os.Interrupt)
+			select {
+			case <-exited:
+			case <-time.After(10 * time.Second):
+				_ = process.Process.Kill()
+			}
+			if t.Failed() {
+				t.Logf("service log:\n%s", s.log)
+			}
+		})
+		return exited
+	}
+	s.run = func(args ...string) { begin(freePort(t), args...) }
+	exited := begin(port, serveModes...)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		response, err := http.Get(s.base + "/readyz")
 		if err == nil {

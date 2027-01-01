@@ -8,6 +8,7 @@ definition service {
 	permission provision = operator
 	permission retire = operator
 	permission see_guests = admin
+	permission see_partners = admin
 }
 
 definition outbox_destination {

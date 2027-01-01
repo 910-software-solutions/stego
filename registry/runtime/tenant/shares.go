@@ -74,7 +74,8 @@ $$;
 // no account yet, and the person last. So an acceptance and a move of the sign-in (account.Migration) never wait on each
 // other in a cycle, and the one that comes second sees what the first one did.
 //
-// The runtime role has no privilege on the two tables, and calls the functions only. Each function that writes for one
+// The runtime role has no privilege on the two tables, and calls the functions only. The worker role calls none of them but
+// stego_end_shares_of, and that one only in a service where it deletes rows that can be shared (SharesRemoverGrants). Each function that writes for one
 // tenant takes the tenant of the transaction, and takes the locks of stego_lock_members first, but for
 // stego_end_shares_of: the delete of a row runs it, while it holds the lock of that row. An acceptance locks the row after
 // the members, and before it writes the share, so the two never wait on each other in a cycle, and no share is written for a
@@ -229,6 +230,10 @@ DECLARE
 	v_member boolean;
 	v_blocked timestamptz;
 	v_account uuid := pg_catalog.substring(p_person, ':([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid;
+	-- Each account that this sign-in opened, now or before, as in stego_admit.
+	v_persons text[] := ARRAY(SELECT p_person UNION SELECT pg_catalog.split_part(p_person, ':', 1) || ':' || a.id
+		FROM {{schema}}.stego_sign_in_changes AS c CROSS JOIN LATERAL (VALUES (c.account_id), (c.from_account)) AS a (id)
+		WHERE c.sign_in = p_sign_in AND a.id IS NOT NULL);
 BEGIN
 	IF p_person IS NULL OR p_sign_in IS NULL OR p_max_guests IS NULL OR p_max_row IS NULL OR p_max_person IS NULL OR p_max_tenants IS NULL THEN
 		RAISE EXCEPTION 'stego_accept_to_row: no person, no sign-in or no limit';
@@ -252,7 +257,7 @@ BEGIN
 		RETURN QUERY SELECT 'gone'::text, v_member;
 		RETURN;
 	END IF;
-	SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
+	SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = ANY (v_persons) OR b.sign_in = p_sign_in);
 	IF v_blocked >= v.made_at THEN
 		RETURN QUERY SELECT 'blocked'::text, v_member;
 		RETURN;
@@ -327,6 +332,27 @@ func SharesMigration(schema, runtimeRole string) (string, error) {
 	}
 	return strings.NewReplacer(schemaTextPlaceholder, catalogfirst.Text(quotedSchema), schemaPlaceholder, quotedSchema,
 		runtimeRolePlaceholder, quotedRole).Replace(text), nil
+}
+
+// SharesRemoverGrants gives the text that the migration job runs after SharesMigration for the worker role. When the
+// worker role removes rows that can be shared, as the removal of the rows that go with a deleted row does
+// (ST-SUP-RP10-LC67), it may call stego_end_shares_of, which each delete of such a row runs, and no other function of the
+// shares. Otherwise the text takes back what an earlier release gave.
+func SharesRemoverGrants(schema, workerRole string, removes bool) (string, error) {
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return "", err
+	}
+	quotedRole, err := quoteName("worker role", workerRole)
+	if err != nil {
+		return "", err
+	}
+	function := quotedSchema + ".stego_end_shares_of(text, text, text[])"
+	text := "REVOKE ALL ON FUNCTION " + function + " FROM " + quotedRole + ";\n"
+	if removes {
+		text += "GRANT EXECUTE ON FUNCTION " + function + " TO " + quotedRole + ";\n"
+	}
+	return text, nil
 }
 
 // SharesReady is MembersReady for the shares and the invitations to rows.
