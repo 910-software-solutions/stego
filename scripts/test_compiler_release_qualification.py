@@ -146,7 +146,7 @@ class QualificationChecks(unittest.TestCase):
         record = {"format": 1, "source_revision": self.revision,
                   "artifact": {"name": BINARY, "size": len(binary),
                                "sha256": hashlib.sha256(binary).hexdigest()},
-                  "version": {"build": {"goos": "linux", "goarch": "amd64",
+                  "version": {"version": "dev", "build": {"goos": "linux", "goarch": "amd64",
                                         "revision": self.revision, "vcs": "git",
                                         "source_state": "clean"}}}
         build_bytes = json.dumps(record).encode()
@@ -200,7 +200,7 @@ class QualificationChecks(unittest.TestCase):
         record = {"format": 1, "source_revision": self.revision,
                   "artifact": {"name": BINARY, "size": len(binary),
                                "sha256": hashlib.sha256(binary).hexdigest()},
-                  "version": {"build": {"goos": "linux", "goarch": "amd64",
+                  "version": {"version": "dev", "build": {"goos": "linux", "goarch": "amd64",
                                         "revision": self.revision, "vcs": "git",
                                         "source_state": "clean"}}}
         build_bytes = json.dumps(record).encode()
