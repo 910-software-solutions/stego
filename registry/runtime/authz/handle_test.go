@@ -596,10 +596,12 @@ func (e *pgEnv) state(t *testing.T, id uuid.UUID) string {
 	return e.scalar(t, "SELECT state FROM stego_outbox.messages WHERE id = $1", id)
 }
 
-// waitState waits until the outbox message id is in state, for at most 10 seconds.
+// waitState waits until the outbox message id is in state, for at most 40 seconds. A message that another worker
+// claimed before it stopped stays leased until its lease ends, up to 15 seconds with workerConfig, and only then can a
+// second worker take it.
 func (e *pgEnv) waitState(t *testing.T, id uuid.UUID, state outbox.State) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if e.state(t, id) == string(state) {
 			return
 		}
