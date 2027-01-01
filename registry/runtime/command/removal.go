@@ -65,6 +65,10 @@ type Follower struct {
 	// Has reads one boolean, whether a row follows the row $2, and IDs the IDs of at most $3 such rows, in their order.
 	// In a tree, IDs gives the rows with no parent only: the rows below one go with it.
 	Has, IDs string
+	// Ending tells that the service takes follows off the reference, and is in the first of the two releases that do
+	// this (ST-SUP-RP10-LC81): a row that follows by it keeps the row, as one of Removal.InUse does, and the removal of a
+	// row that a release before marked still deletes it.
+	Ending bool
 }
 
 // checkRemoval checks EntitySpec.Removal and gives a copy of it, or nil for an entity with none.
