@@ -223,7 +223,7 @@ func checkDefaultProvisioning(service *types.ServiceDeclaration, schema *AuthzSc
 		return nil
 	}
 	var missing []string
-	for _, relation := range []string{p.Admin, p.Opener} {
+	for _, relation := range []string{p.Admin, p.Operator, p.Opener} {
 		if !hasRelation(definition, relation) {
 			missing = append(missing, "the relation "+relation)
 		}

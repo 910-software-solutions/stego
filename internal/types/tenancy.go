@@ -162,7 +162,7 @@ func (s *ServiceDeclaration) FillTenancy() {
 	}
 	if (s.Tenancy.Kind == "" || s.Tenancy.Kind == "pooled") && s.Tenancy.Provisioning == nil {
 		s.Tenancy.Provisioning = &TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "admin",
-			Opener: "opener", SelfService: &SelfService{Permission: "open_tenant"}, Omitted: true}
+			Operator: "operator", Opener: "opener", SelfService: &SelfService{Permission: "open_tenant"}, Omitted: true}
 	}
 }
 

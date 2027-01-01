@@ -1310,13 +1310,13 @@ func jsonResponse(status int, body []byte) idempotency.Response {
 	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
-// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email, or the
-// ID of the caller's account when the identity has none, and never the subject, which two providers can give to two
-// people (ST-SUP-RP33-LC03).
+// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
+// provider verified, or the ID of the caller's account. An address that is not verified is what the person typed, so it
+// could name another one, and two providers can give one subject to two people (ST-SUP-RP33-LC03).
 func callerName(ctx context.Context) string {
 	identity, _ := authn.FromContext(ctx)
-	if email := identity.Email(); email != "" {
-		return email
+	if identity.EmailVerified() {
+		return identity.Email()
 	}
 	account, _ := identity.Account()
 	return account
