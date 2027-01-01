@@ -461,8 +461,13 @@ Each answer gives the account as it is then:
   makes a new account for a sign-in in the list that opens none, and gives the
   relation to that account, and writes the line
   `migrate.provisioning.sign_in_taken_off`.
-- The browser backend cannot add a second sign-in yet: its tokens never reach
-  the page, so an app needs its own sign-in to do step 2.
+- **Ask before the second visit.** `GET <base path>/stego/my-account` also gives
+  `change_until`, the time until which this sign-in may change the account, or
+  null, and `sign_in_max_age`, in seconds. When it is null or near, send the
+  person to sign in again first.
+- **In an app with the browser backend,** the page has no token, so it cannot do
+  step 2. The browser backend does the three steps itself: see
+  [Add a sign-in in the browser](#add-a-sign-in-in-the-browser).
 
 | Answer | Meaning |
 |---|---|
@@ -474,6 +479,83 @@ Each answer gives the account as it is then:
 | 409 `account.sign_in_limit` | The account has 10 sign-ins. |
 | 429 `account.sign_in_changes_limit` | The account added 20 sign-ins in 24 hours. |
 | 409 `account.last_sign_in` | No other sign-in of the account works. |
+
+### Add a sign-in in the browser
+
+From the next stego release, a page of a browser service can let a signed-in
+person add a sign-in. No token reaches the page.
+
+1. Give the browser service the list of providers that the API has, with
+   `STEGO_SIGN_IN_PROVIDERS_FILE`. Add `browser` to each provider that a page can
+   offer:
+
+   ```yaml
+   - name: public
+     issuer: https://accounts.example.net
+     audience: 1234.apps.example.net
+     accept_id_token: true
+     browser:
+       client_id: 1234.apps.example.net
+       client_secret_file: /etc/stego/sign-in/public-secret
+       scopes: [email]
+   ```
+
+2. At the provider, register the address
+   `https://<host of the app>/auth/callback/<name>`.
+3. In the page, start with a POST and the CSRF value of `GET /auth/session`, and
+   send the whole window to the address in the answer. That address is one of your
+   app, and it goes on to the provider. A request of a script or a frame gets 403
+   there, so a harmful script in your page never sees the address of the provider:
+
+   ```js
+   const answer = await fetch("/auth/attach?provider=public&return_to=/settings",
+     { method: "POST", headers: { "X-CSRF-Token": session.csrf_token } });
+   const body = await answer.json();
+   if (answer.ok) location.assign(body.continue_url);
+   else if (body.error === "sign_in_not_recent") location.assign(body.login_url + "&return_to=/settings");
+   ```
+
+   With the TypeScript client, `await client.addSignIn("public")` does this step.
+
+4. The person signs in at the provider and comes back to
+   `/settings?sign_in=attached`. The session is the one from before.
+
+`GET /auth/providers` gives the names of the providers that a page can offer, with
+no session.
+
+| `sign_in` | Meaning |
+|---|---|
+| `attached`, `already_attached` | The account has the sign-in. |
+| `cancelled` | The person stopped at the provider. |
+| `sign_in_taken` | The sign-in opens another account that is in use. |
+| `sign_in_limit` | The account has 10 sign-ins. |
+| `sign_in_refused` | The provider or the API did not take the sign-in. |
+| `sign_in_not_recent`, `second_sign_in_not_recent` | One of the two sign-ins is too old. Start again. |
+| `no_account` | The session opens no account. |
+| `signed_out` | The session that started ended on the way. |
+| `unavailable` | The provider or the API did not answer. Start again. |
+
+- **Anybody can write a link with such a code.** Show it as a message only, and
+  read `GET <base path>/stego/my-account` for the sign-ins that the account has.
+- **Only the page can start it, and only the same browser and session finish
+  it.** So no other site can add a sign-in, neither theirs to this account nor
+  this person's to theirs.
+- The page cannot send a token to `POST …/stego/my-account/sign-ins` itself: the
+  browser backend answers 403.
+- The provider needs PKCE with S256 and a revocation address in its discovery
+  document. `client_id` is the `audience` when `accept_id_token` is true.
+- **To sign in with the added sign-in,** go to
+  `/auth/login?provider=<name>&return_to=/`. With no `provider`, the login goes to
+  the provider of `STEGO_BROWSER_ISSUER`, as before.
+- **A service worker of your app must leave `/auth/` alone:** in its `fetch`
+  handler, return with no `respondWith` for each address under `/auth/`. A request
+  that the worker sends itself is no navigation of the window, so
+  `/auth/attach/start` answers it with 403 and nobody can add a sign-in.
+- A provider that is away gives 503, and stops nobody else. The browser service
+  writes the line `browser.sign_in_provider.away`. It asks that provider again
+  after 1 second, and then after a wait that grows to 30 seconds.
+- The sign-in goes to the API of `api_prefix`. When another API has the accounts,
+  name it in `service.yaml`: `accounts_api: <a name of apis>`.
 
 ## What the service keeps
 

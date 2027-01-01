@@ -724,6 +724,7 @@ The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
 | `issuer`, `audience` | What each token of the provider must name. The issuer is the identity of the provider: another issuer is another provider. |
 | `algorithms`, `subject_claim`, `roles_claim`, `accept_id_token`, `ca_file` | As the settings of oidc-auth with these names, for this provider only. An entry with no `roles_claim` gives nobody a role. |
 | `keys_url` or `keys_file` | Only for a provider with no discovery document. |
+| `browser` | The client of the browser backend at this provider, with `client_id`, `client_secret_file` and `scopes`. The API does not use it, so one file serves both ([Add a sign-in in the browser](tenant-members.md#add-a-sign-in-in-the-browser)). |
 
 - **Each provider speaks only for its own people.** The service reads the
   issuer of a token to choose the entry, and then checks the token with the

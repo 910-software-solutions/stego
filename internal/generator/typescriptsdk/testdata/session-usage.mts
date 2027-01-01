@@ -12,4 +12,7 @@ client.logout();
 void [body, name, SDKError];
 
 const denied=new SDKError("http_error",403);
-const again: string|undefined=denied.loginUrl;client.login(again);client.login();
+const again: string|undefined=denied.loginUrl;client.login(again);client.login();client.login({provider:'google'});
+const names: readonly string[]=await client.signInProviders();await client.addSignIn(names[0]??'google');
+// @ts-expect-error The client gives no address of a provider.
+const address: string=await client.addSignIn('google');void address;

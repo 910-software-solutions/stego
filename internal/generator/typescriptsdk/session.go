@@ -42,7 +42,11 @@ export class SDKError extends Error { constructor(code: string, status?: number,
 export interface BrowserClient {
  request(method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, options?: RequestOptions): Promise<Readonly<JSONResponse>>;
  session(options?: RequestOptions): Promise<Readonly<Session>>;
- login(loginUrl?: string): void;
+ login(to?: string | { readonly provider: string }): void;
+ // The names of the sign-in providers beside the main one.
+ signInProviders(options?: RequestOptions): Promise<readonly string[]>;
+ // Goes to the provider, where the person signs in. The browser comes back to this page with sign_in=<code>.
+ addSignIn(provider: string, options?: RequestOptions): Promise<void>;
  // Opens the generated sign-out confirmation page.
  logout(): void;
 }

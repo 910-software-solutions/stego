@@ -35,4 +35,5 @@ client.uploadScan({id: 'r1', file: bytes, mediaType: 'text/html'});
 // @ts-expect-error Response-only fields cannot be sent.
 client.createRecord({body: {id: "r", name: "x", count: 0, enabled: false, server_id: "server"}});
 const again: string | undefined = new SDKError("sign_in_not_recent", 401).loginUrl;
-client.login(again); client.login();
+client.login(again); client.login(); client.login({provider: 'google'});
+const names: string[] = await client.signInProviders(); await client.addSignIn(names[0] ?? 'google');

@@ -18,9 +18,11 @@ export class SDKError extends Error {
     this.loginUrl = recentLogin(loginUrl) ? loginUrl : undefined;
   }
 }
-// The one address that the browser backend gives with sign_in_not_recent: its own login with max_age, and no other text
-// of an answer (ST-SUP-RP13-LC27).
-function recentLogin(value) { return typeof value === "string" && /^\/auth\/login\?max_age=(?:0|[1-9][0-9]{0,8})$/.test(value); }
+// The one address that the browser backend gives with sign_in_not_recent: its own login with max_age, and the provider of
+// the session when that is not the main one, and no other text of an answer (ST-SUP-RP13-LC27).
+function recentLogin(value) { return typeof value === "string" && /^\/auth\/login\?max_age=(?:0|[1-9][0-9]{0,8})(?:&provider=[a-z][a-z0-9-]{0,31})?$/.test(value); }
+// The name of a sign-in provider in the list of the deployment.
+function providerName(value) { return typeof value === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(value); }
 // The documented response headers that a client needs (walkthrough 21, P-D): each value has 1 to 1024 visible ASCII
 // characters or spaces, or the result gives null.
 function responseHeader(response, name) {
@@ -323,19 +325,38 @@ export function createBrowserClient() {
     return value;
   };
   const client = Object.create(null);
-  client.login = loginUrl => {
-    if (loginUrl !== undefined && !recentLogin(loginUrl)) fail("invalid_input");
-    let returnTo = "/";
+  // The page that is open now, to which the browser comes back.
+  const here = () => {
+    const location = globalThis.location;
+    const candidate = String(location.pathname ?? "/") + String(location.search ?? "");
+    return candidate.startsWith("/") && !candidate.startsWith("//") && !/[\\\r\n\x00]/.test(candidate) && candidate.length <= 2048 && new URL(candidate, origin).origin === origin ? candidate : "/";
+  };
+  client.login = to => {
+    const provider = to !== null && typeof to === "object" && Object.keys(to).length === 1 && own(to, "provider") ? to.provider : undefined;
+    if (to !== undefined && !recentLogin(to) && !providerName(provider)) fail("invalid_input");
     try {
-      const location = globalThis.location;
-      const candidate = String(location.pathname ?? "/") + String(location.search ?? "");
-      const target = new URL(candidate, origin);
-      if (candidate.startsWith("/") && !candidate.startsWith("//") && !/[\\\r\n\x00]/.test(candidate) && candidate.length <= 2048 && target.origin === origin) returnTo = candidate;
-      const login = new URL(loginUrl ?? "/auth/login", origin);
-      login.searchParams.set("return_to", returnTo);
-      location.assign(login.href);
+      const login = new URL(typeof to === "string" ? to : "/auth/login", origin);
+      if (provider !== undefined) login.searchParams.set("provider", provider);
+      login.searchParams.set("return_to", here());
+      globalThis.location.assign(login.href);
     } catch { fail("navigation_failed"); }
   };
+  client.signInProviders = options => run(options, async (signal, traceparent) => {
+    const { status, body } = await request("GET", "/auth/providers", undefined, undefined, signal, traceparent);
+    if (status !== 200 || !body || typeof body !== "object" || !Array.isArray(body.providers) || body.providers.length > 64 || !body.providers.every(providerName)) fail("invalid_response");
+    return body.providers;
+  });
+  // The window goes to the one next step of the browser backend, and that goes on to the provider. So the client never has
+  // the address of the provider (ST-SUP-RC02-OC70).
+  client.addSignIn = (provider, options) => run(options, async (signal, traceparent) => {
+    if (!providerName(provider)) fail("invalid_input");
+    const value = await session(signal, traceparent);
+    if (!value.authenticated) fail("reauth_required", 401);
+    const query = new URLSearchParams({ provider, return_to: here() });
+    const { status, body } = await request("POST", "/auth/attach?" + query, undefined, value.csrf_token, signal, traceparent);
+    if (status !== 200 || !body || typeof body !== "object" || body.continue_url !== "/auth/attach/start") fail("invalid_response");
+    try { globalThis.location.assign(new URL("/auth/attach/start", origin).href); } catch { fail("navigation_failed"); }
+  });
   client.session = options => run(options, async (signal, traceparent) => { const value = await session(signal, traceparent); const { csrf_token, ...publicValue } = value; return publicValue; });
   client.logout = options => run(options, async (signal, traceparent) => { const value = await session(signal, traceparent); if (!value.authenticated) return; const result = await request("POST", "/auth/logout", undefined, value.csrf_token, signal, traceparent); if (result.status !== 204) fail("invalid_response"); });
   if (contract.apiPrefix !== undefined) {

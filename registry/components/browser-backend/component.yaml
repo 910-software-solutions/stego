@@ -33,6 +33,9 @@ name: browser-backend
 # Version 4.26.0 passes the files of an API on, piece by piece, for each OpenAPI document of file_documents (ST-SUP-
 # RC02-OC61, ST-SUP-RC02-OC66), and sends the header Stego-Tenant to the API. One person has at most a part of the
 # places of an instance, with any number of sessions, so nobody shuts out the other users. It needs runtime v0.269.0.
+# The next version also has /auth/attach and /auth/attach/start, with which a signed-in person adds a sign-in of another provider of the list of
+# STEGO_SIGN_IN_PROVIDERS_FILE to their account at the API of the setting accounts_api (ST-SUP-RC02-OC70), and a login at
+# each of these providers with /auth/login?provider=<name> (ST-SUP-RC02-OC71).
 # Version 4.27.0 keeps at most sessions_per_person sessions of one person (ST-SUP-RC02-OC68), leads a person to a
 # new sign-in when the API asks for a recent one (ST-SUP-RC02-OC62), and passes on files of up to 5 GiB. It needs
 # runtime v0.269.0.
@@ -70,6 +73,11 @@ config:
     optional: true
     items:
       type: string
+  # The name of the entry of apis whose accounts take a second sign-in, and the API of api_prefix when it is omitted
+  # (ST-SUP-RC02-OC70).
+  accounts_api:
+    type: string
+    optional: true
   logout_scope:
     type: string
     optional: true
@@ -205,6 +213,12 @@ environment:
     secret: false
     secret_source: {name: "{service}-browser", key: client-secret}
     example: "/etc/stego/browser/client-secret"
+  - name: STEGO_SIGN_IN_PROVIDERS_FILE
+    type: path
+    required: false
+    description: "The YAML list of the sign-in providers of the API, at which a person can sign in and from which they can add a sign-in. When it has no value, there is only the main provider."
+    secret: false
+    example: "/etc/stego/sign-in/providers.yaml"
   - name: STEGO_BROWSER_SESSION_KEY_FILE
     type: path
     required: true

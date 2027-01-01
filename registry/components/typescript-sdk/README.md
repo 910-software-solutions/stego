@@ -120,6 +120,16 @@ A `401` has two causes, and `SDKError.code` tells them apart:
   and send the request again only for the same person. When the service refuses
   again, show it and do not sign in again by itself.
 
+When the deployment has a list of sign-in providers with `browser`, three calls use
+it. Each comes back to the page that is open:
+
+- `client.signInProviders()` gives the names of the providers beside the main one.
+- `client.login({provider: name})` signs the person in there.
+- `client.addSignIn(name)` adds a sign-in of that provider to the account of the
+  signed-in person. The page comes back with `sign_in=<code>`. For the codes, see
+  [Add a sign-in in the browser](../../../docs/tenant-members.md#add-a-sign-in-in-the-browser).
+  A service worker of the app must leave `/auth/` alone, or this fails.
+
 See the contract and test record (a retired record, in git history) for limits
 and open work. Browser telemetry and the full Hypershell UI migration remain
 open. The generated Go backend supplies its existing server telemetry.

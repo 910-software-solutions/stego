@@ -73,7 +73,7 @@ func TestProviderAway(t *testing.T) {
 		b := f.backend
 		ctx := context.Background()
 		renew := func(ctx context.Context, person string) error {
-			_, err := b.renew(ctx, person, "initial-refresh-value")
+			_, err := b.renew(ctx, b.provider, &b.away, session{Subject: person, Refresh: "initial-refresh-value"})
 			return err
 		}
 		refreshes := func() int { _, n, _ := f.oidc.counts(); return n }
@@ -93,7 +93,7 @@ func TestProviderAway(t *testing.T) {
 		f.oidc.mu.Lock()
 		f.oidc.limited = map[string]time.Duration{"slow": providerPause + 50*time.Millisecond}
 		f.oidc.mu.Unlock()
-		_, err := b.renew(ctx, "one", "slow")
+		_, err := b.renew(ctx, b.provider, &b.away, session{Subject: "one", Refresh: "slow"})
 		require(t, errors.Is(err, errNotAsked), "a slow 429 is taken for an answer")
 		before := refreshes()
 		for range 20 {
