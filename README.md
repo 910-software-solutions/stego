@@ -675,7 +675,9 @@ tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To 
 of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give a row a photo, a PDF or
 another file, see [docs/files.md](docs/files.md), and for object storage and a malware scan
 [docs/object-storage.md](docs/object-storage.md). To keep the rows of an entity in a tree, such as folders
-in folders, see [docs/trees.md](docs/trees.md).
+in folders, see [docs/trees.md](docs/trees.md). To give the rows of an entity a trash or an archive, see
+[docs/trash-and-archive.md](docs/trash-and-archive.md). To delete rows with the row that they belong to, such as
+the tasks of a project, see [docs/follows.md](docs/follows.md).
 
 A change of a stored row names the version of the row that the app read, in `If-Match`. A change with no version gets
 428, and a change of an old version gets 412. See [docs/row-versions.md](docs/row-versions.md).
@@ -1203,11 +1205,11 @@ hand; see [Specification checks](#specification-checks).
 <!-- stego:generated cli-commands -->
 | Command | Usage |
 |---|---|
-| `stego apply` | `stego apply [--saved-plan] [--replace-hand-edits] [--base <ref>] [--strict]` |
+| `stego apply` | `stego apply [--saved-plan] [--replace-hand-edits] [--base <ref>] [--strict] [--check-start-unconfined]` |
 | `stego architecture export` | `stego architecture export --format structurizr\|mermaid [--view <view>]` |
 | `stego architecture facts` | `stego architecture facts --topic personal-data\|tenant-isolation\|access\|audit\|data-protection\|owner-code\|retention\|configuration [--json]` |
 | `stego assets` | `stego assets --directory <folder> --output <zip>` |
-| `stego build` | `stego build --source <repo> --revision <commit> [--module <path>] --target <path> --go <sdk>/bin/go --work <folder> --output <folder> --module-cache <folder>` |
+| `stego build` | `stego build --source <repo> --revision <commit> [--module <path>] --target <path> --go <sdk>/bin/go --work <folder> --output <folder> --module-cache <folder> [--check-start-unconfined]` |
 | `stego build download` | `stego build download --source <repo> --revision <commit> [--module <path>] --target <path> --go <sdk>/bin/go --output <folder> [--runtime-folder <stego checkout>/registry/runtime]` |
 | `stego build verify` | `stego build verify --record <file> --record-sha256 <digest> --artifact <file>` |
 | `stego build verify-source` | `stego build verify-source --record <file> --record-sha256 <digest> --source <folder>` |

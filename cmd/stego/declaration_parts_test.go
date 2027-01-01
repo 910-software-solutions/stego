@@ -436,6 +436,8 @@ var partAnswers = []partAnswer{
 	{part: "entities.fields.attempts", project: "wallets", from: "attempts: {limit: 5, unlock_after: 24h}", to: "attempts: {limit: 6, unlock_after: 12h}"},
 	{part: "entities.relationships.subject_field", project: "shop", from: "subject_field: keeper,", to: "subject_field: hall,"},
 	{part: "entities.relationships.subject_source", project: "wallets", from: "subject_source: caller, subject_type: user", to: "subject_source: field, subject_field: name, subject_type: user", refusal: "(ST-SUP-Q118)"},
+	{part: "entities.trash", project: "records", from: "trash: {keep_for: 30d}", to: "trash: {keep_for: 10d}"},
+	{part: "entities.archive", project: "records", from: "    archive: true\n", to: "", refusal: "[entity-marks]"},
 	{part: "entities.references.within", project: "shop", from: "within: none", to: "within: room_id", refusal: "[reference-within]"},
 	{part: "entities.events.pii_reasons", project: "wallets", from: "      pii_reasons: {email: the ledger sends each customer a receipt}\n", to: "", refusal: "[event-fields]"},
 	{part: "tenancy.provisioning.provision", project: "shop", from: "provision: provision", to: "provision: close"},

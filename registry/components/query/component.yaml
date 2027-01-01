@@ -23,7 +23,9 @@ name: query
 # Version 1.14.0 names each entity and field by its permanent ID. It needs runtime v0.269.0.
 # Version 1.15.0 gives each row its version, reads the children, the path and the shared rows of a tree (ST-SUP-
 # RP11-LC26), and serves a query of an earlier version of the API at its address. It needs runtime v0.270.0.
-version: 1.15.0
+# Version 1.16.0 leaves a row in the trash or the archive out of each read but the lists of them, and a row that follows
+# a removed row or one in the trash out of each read (ST-SUP-RP10-LC79). It needs runtime v0.271.0.
+version: 1.16.0
 stage: ga
 output_namespace: queries
 

@@ -40,7 +40,9 @@ name: browser-backend
 # another provider of the list of STEGO_SIGN_IN_PROVIDERS_FILE to their account at the API of the setting accounts_api
 # (ST-SUP-RC02-OC70), and a login at each of these providers with /auth/login?provider=<name> (ST-SUP-RC02-OC71). It
 # needs runtime v0.270.0.
-version: 4.28.0
+# Version 4.29.0 waits, alive and not ready, while its session table, its database or its identity provider is away, and
+# gives the remedy of each refused table, issuer and certificate. It needs runtime v0.271.0.
+version: 4.29.0
 stage: ga
 output_namespace: browser
 config:

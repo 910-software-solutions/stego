@@ -139,6 +139,7 @@ func TestCommandPermission(t *testing.T) {
 		}
 
 		for _, token := range []string{`SELECT authz_token FROM app.orders WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE`,
+			`SELECT authz_token FROM public.values WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE`,
 			`SELECT authz_token FROM app.orders WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE`,
 			"select authz_token\n  from orders\n where tenant_id = $1 and id = $2 for share;"} {
 			if _, err := NewCommand(CommandSpec[testProbe]{Name: "good", Probe: newTestProbe, Permission: "reserve",

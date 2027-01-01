@@ -40,7 +40,7 @@ type Destination struct {
 
 // reservedDestinations are the destinations that only the authorization handle, the audit runtime and the delete of a
 // row of a tree write to (ST-SUP-RP10-LC07, ST-SUP-RP10-LC67).
-var reservedDestinations = map[string]bool{authz.DestinationName: true, audit.SinkDestination: true, TreeRemovalDestination: true}
+var reservedDestinations = map[string]bool{authz.DestinationName: true, authz.CleanupDestination: true, audit.SinkDestination: true, TreeRemovalDestination: true}
 
 // checkDestinations checks the declared destinations of a command or a worker and maps them by name.
 func checkDestinations(owner string, destinations []Destination) (map[string]Destination, error) {
@@ -77,11 +77,15 @@ func checkDestinations(owner string, destinations []Destination) (map[string]Des
 const ChangeEventDestination = "kafka"
 
 // The actions of a change event: created for a create, updated for an update and deleted for a delete
-// (ST-SUP-RC20-OC40).
+// (ST-SUP-RC20-OC40), and those of a change of a mark (ST-SUP-RP10-LC71).
 const (
-	ActionCreated = "created"
-	ActionUpdated = "updated"
-	ActionDeleted = "deleted"
+	ActionCreated    = "created"
+	ActionUpdated    = "updated"
+	ActionDeleted    = "deleted"
+	ActionTrashed    = "trashed"
+	ActionRestored   = "restored"
+	ActionArchived   = "archived"
+	ActionUnarchived = "unarchived"
 )
 
 // ChangeEvents are the names of the change events of one entity that a command or a worker declares it writes, as
@@ -93,6 +97,9 @@ type ChangeEvents struct {
 	Entity string
 	// Created, Updated and Deleted are the event names of the three actions.
 	Created, Updated, Deleted string
+	// Trashed, Restored, Archived and Unarchived are the event names of the changes of a mark, for an entity whose rows can
+	// go to the trash or the archive. With an empty one the change stages no event.
+	Trashed, Restored, Archived, Unarchived string
 }
 
 // name gives the event name of action.
@@ -102,8 +109,21 @@ func (c ChangeEvents) name(action string) string {
 		return c.Created
 	case ActionUpdated:
 		return c.Updated
+	case ActionTrashed:
+		return c.Trashed
+	case ActionRestored:
+		return c.Restored
+	case ActionArchived:
+		return c.Archived
+	case ActionUnarchived:
+		return c.Unarchived
 	}
 	return c.Deleted
+}
+
+// marked gives the event names of the changes of a mark that are there.
+func (c ChangeEvents) marked() []string {
+	return slices.DeleteFunc([]string{c.Trashed, c.Restored, c.Archived, c.Unarchived}, func(name string) bool { return name == "" })
 }
 
 // checkChangeEvents checks the change events of a command or a worker and maps them by entity name. A declaration
@@ -128,7 +148,7 @@ func checkChangeEvents(owner string, writes []Declared, destinations map[string]
 		if _, ok := byEntity[c.Entity]; ok {
 			return nil, fmt.Errorf("command: %s gives the change events of %s twice", owner, c.Entity)
 		}
-		for _, name := range []string{c.Created, c.Updated, c.Deleted} {
+		for _, name := range append([]string{c.Created, c.Updated, c.Deleted}, c.marked()...) {
 			probe := outbox.Message{ID: uuid.Max, Destination: ChangeEventDestination, ResourceKey: c.Entity, Kind: name,
 				Payload: json.RawMessage(`{}`)}
 			if name == "" || names[name] || outbox.ValidateMessage(probe) != nil {
@@ -219,6 +239,9 @@ func (s *state) stageChange(entity, resourceType, id, action string, data *event
 		return nil
 	}
 	name := c.name(action)
+	if name == "" {
+		return nil
+	}
 	r := rowRef{entity: entity, resourceType: resourceType, id: id}
 	inbound := s.inbound(id)
 	// The first event of one name for one row has the key of a collection write; each later one in the same call,
@@ -383,7 +406,7 @@ func (f *Effects) Stage(ctx context.Context, destination, effect string, entity 
 // changeEventName tells whether name is the name of a change event of the declaration.
 func (s *state) changeEventName(name string) bool {
 	for _, c := range s.changeEvents {
-		if name == c.Created || name == c.Updated || name == c.Deleted {
+		if name == c.Created || name == c.Updated || name == c.Deleted || slices.Contains(c.marked(), name) {
 			return true
 		}
 	}

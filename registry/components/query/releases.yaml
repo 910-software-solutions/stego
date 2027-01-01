@@ -33,3 +33,9 @@ releases:
         first:queries/serve/serve.go: sha256:d5c9d8d1dad21bf91bd6576e817cf5ee960935f662695ddbbae6f46ca86def1e
         second:queries/queries.go: sha256:f9047bbad9872be65ee148fd65475a4117f679107ad8971da0818e676e1bf00b
         second:queries/serve/serve.go: sha256:cc9342dc1085eb28088ae9bc4fed785cb619c97927484e7f3f53635d2b907105
+    - version: 1.16.0
+      emitted:
+        first:queries/queries.go: sha256:cac0a50678a3899f86242cee6921e151cd664d451a1baec33b1539491e4d7060
+        first:queries/serve/serve.go: sha256:d5c9d8d1dad21bf91bd6576e817cf5ee960935f662695ddbbae6f46ca86def1e
+        second:queries/queries.go: sha256:f9047bbad9872be65ee148fd65475a4117f679107ad8971da0818e676e1bf00b
+        second:queries/serve/serve.go: sha256:cc9342dc1085eb28088ae9bc4fed785cb619c97927484e7f3f53635d2b907105

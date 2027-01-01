@@ -9,8 +9,8 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate`, `index` and `tree`. The schema history puts the steps of the
-changes in order. A step moves one change
+`seal`, `relate`, `index`, `tree`, `follows`, `unfollows`, `trash`, `archive`, `untrash` and
+`unarchive`. The schema history puts the steps of the changes in order. A step moves one change
 to `expand` or to `contract`.
 
 ```yaml
@@ -499,6 +499,144 @@ move rows, stop the moves during the deploy, or look for such rows after it.
 a tree. No step removes a tree or moves it to another parent yet, so the check
 against the base refuses both. To stop its use, keep `tree` and take `children`,
 `path`, `size` and `shared` from the collections.
+
+## Trash and archive steps
+
+An entity whose table has rows gets or loses `trash` and `archive` by a schema
+change of its own (ST-SUP-RC01-OC60). The change has an `id`, a `kind` and an
+`entity`, and no other value:
+
+```yaml
+entities:
+  - name: Node
+    trash: {keep_for: 30d}
+schema_changes:
+  - {id: node-trash, kind: trash, entity: Node}
+schema_history:
+  - {change: node-trash, phase: expand}
+  - {change: node-trash, phase: contract}   # in a later release
+```
+
+| Kind | The expand step | The contract step |
+|---|---|---|
+| `trash` | Adds the columns `trashed_at` and `trashed_by`, and for a tree with a rule that is wider than one parent also `trashed_under`. Builds the index of the marked rows, and for each unique rule an index of the live rows beside the index of today | Drops the old unique indexes. It is always necessary |
+| `archive` | Adds the columns `archived_at` and `archived_by` and the index of the marked rows. This finishes the change | None |
+| `untrash` | Stops while a row is in the trash. Then it refuses a new mark and builds the unique indexes of all rows again | Stops again while a row has the mark, then drops the columns. It is always necessary |
+| `unarchive` | Stops while a row is in the archive. Then it refuses a new mark | Stops again while a row has the mark, then drops the index and the columns. It is always necessary |
+
+Put the setting in the entity in the release with the expand step of `trash` or
+`archive`, and take it out in the release with the expand step of `untrash` or
+`unarchive`. `keep_for` is no part of the table: change it in any release, with no
+schema change.
+
+**Between the two steps of `trash`** the old unique indexes still count a row in the
+trash. A value of such a row is then still taken. Nothing is ever there twice. Make
+the contract step when no pod of the release before runs.
+
+**Before `untrash` or `unarchive`**, empty the trash or the archive: first release a
+version with no operation and no command that sets the mark, then restore,
+unarchive or delete the rows. A step that finds a marked row stops the migration job,
+and its message tells how many rows have the mark. So no row comes back to
+life because a line went out of `service.yaml`. `stego compat` refuses the change while
+the release that runs has an operation that sets the mark, and warns when a command or
+a worker of it can do so.
+
+An entity of a first release, and one that an `add` step adds with the setting, has
+the columns in its first table and needs no change. Finish one change of a mark
+before the next one of the same mark. The two marks do not wait for each other.
+A change that gives a table with a trash its first rule that is wider than one parent,
+or that takes the last one away, is refused: take the trash off first.
+
+See [Trash and archive](trash-and-archive.md) for what the settings do.
+## Follows steps
+
+A reference with `follows: true` lets a row go with the row that it names (see
+[Rows that go with another row](follows.md)). The table of the named entity then
+has the nullable column `removed_at` and an index of its marked rows,
+`<table>_removed_at_marked`. A tree uses its column `tree_removed_at`. The table of
+the reference has the index `<table>_<reference>_follows`, in which a removal finds
+its rows. When the tables of the release before have rows, add `follows` with a
+follows step, which has an expand step only:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+schema_changes:
+  - {id: task-follows, kind: follows, entity: Task, field: project_id}
+schema_history:
+  - {change: task-follows, phase: expand}
+```
+
+The step adds the column, which writes no row again, and builds each index
+`CONCURRENTLY`. When other rows follow the same entity already, it builds only the
+index of the reference. An add step that brings the entity or the reference does
+the same work, so declare no follows change beside it.
+
+The release before does not know the mark. Until its last pod stops, such a pod
+still shows a deleted project and its tasks, and it can still add a task to it. The
+worker deletes such a task too. A row that refers to the project and does not
+follow it stops the removal: its message waits, and it ends when you delete that
+row. So do the first delete of a large row after the deploy.
+
+`stego compat` names the follows step to declare. An unfollows step takes `follows`
+away again.
+
+## Unfollows steps
+
+An unfollows step takes `follows: true` off a reference, in two releases
+(ST-SUP-RC01-OC61). You need both, because rows that a caller deleted can still be
+in their tables. The worker deletes them, and until then only `follows` hides them.
+
+The first release keeps `follows: true` and has the expand step:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+schema_changes:
+  - {id: task-ends, kind: unfollows, entity: Task, field: project_id}
+schema_history:
+  - {change: task-ends, phase: expand}
+```
+
+From this release, the delete of a project with a task is refused with 409
+`reference.in_use`. A delete that the release before began goes on: its rows stay
+hidden, and the worker deletes them.
+
+The second release takes `follows: true` out and has the contract step:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add}
+schema_history:
+  - {change: task-ends, phase: expand}
+  - {change: task-ends, phase: contract}
+```
+
+The migration job refuses the contract step, and changes nothing, in two cases:
+
+- A pod of a release before the expand step still runs.
+- A deleted row is left that the new release would show again. The line
+  `migrate: the step is refused` names the change and the number of rows. Let the
+  first release run until its worker deleted them, and run the job again. If the
+  number does not go down, do what [Run a service with a
+  tree](trees.md#run-a-service-with-a-tree) tells.
+
+Rows of a retired tenant do not count: no release shows them.
+
+**References on one way.** When a comment follows a task, and the task follows a
+project, end the upper reference first, or both in one release. `stego validate`
+refuses to end the lower one alone: a comment would keep a task that must go with
+its project.
+
+The column `removed_at` and the indexes stay in the tables. The pods of the first
+release read them while the second release starts. The column is empty and takes no
+space in a row. When you add `follows` again later, its step finds them.
 
 ## Unique steps
 

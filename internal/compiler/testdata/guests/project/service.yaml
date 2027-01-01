@@ -1,0 +1,72 @@
+# The example of guests: an advisory firm works for people who have no tenant, or one of their own. A person of the firm
+# shares one engagement with them. A partner writes notes under it, and a reader only reads.
+kind: service
+name: advice
+archetype: rest-crud
+language: go
+base_path: /api/advice/v1
+error_type_base: https://api.example.com/errors/
+
+tenancy:
+  kind: pooled
+  key: tenant_id
+  provisioning:
+    resource_type: service
+    provision: provision
+    retire: retire
+    admin: admin
+    self_service: {permission: open_tenant}
+    opener: opener
+  # The staff of the firm are its members, and the clients are its guests.
+  members:
+    permission: manage_members
+    view: see_members
+    admin_given_by: manage_admins
+    roles:
+      advisor: {label: Advisor}
+  guests:
+    permission: see_guests
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+audit:
+  level: change
+
+entities:
+  - name: Engagement
+    resource_type: engagement
+    permissions: {create: create_engagement, read: view, list: view, update: manage, delete: manage}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    shares:
+      partner: {given_by: manage}
+      reader: {given_by: manage}
+    fields:
+      - {name: title, type: string, min_length: 1, max_length: 200}
+
+  - name: Note
+    resource_type: note
+    permissions: {create: public, read: view, list: view, update: edit, delete: edit}
+    public_reasons: {create: a new note is decided on contribute of its engagement through the reference engagement_id}
+    references:
+      engagement_id: {relation: engagement, permission: contribute}
+    relationships:
+      - {relation: author, subject_source: caller, subject_type: user}
+    fields:
+      - {name: engagement_id, type: ref, to: Engagement}
+      - {name: text, type: string, min_length: 1, max_length: 2000}
+
+collections:
+  engagements:
+    entity: Engagement
+    operations: [create, read, update, delete, list]
+  notes:
+    entity: Note
+    scope: {engagement_id: Engagement}
+    operations: [create, read, update, delete, list]
+
+overrides:
+  postgres-adapter:
+    schema_generation: tables-v1
+    writer_lease: "off"

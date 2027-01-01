@@ -258,7 +258,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	files = append(files, routerFile)
 
 	// Generate errors file with RFC 9457 Problem Details support.
-	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase, len(ctx.EarlierVersions) > 0)
+	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase, len(ctx.EarlierVersions) > 0, marked(ctx.Entities))
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating errors: %w", err)
 	}
@@ -655,7 +655,7 @@ func deriveErrorPrefix(serviceName string) string {
 // generateErrors produces the errors.go file with RFC 9457 Problem Details
 // types, error constructors, and a handleError function for serialization.
 // runtime.go declares MaxRequestBody.
-func generateErrors(ns string, serviceName string, errorTypeBase string, versioned bool) (gen.File, error) {
+func generateErrors(ns string, serviceName string, errorTypeBase string, versioned, marks bool) (gen.File, error) {
 	var buf bytes.Buffer
 
 	prefix := deriveErrorPrefix(serviceName)
@@ -683,6 +683,9 @@ func generateErrors(ns string, serviceName string, errorTypeBase string, version
 	fmt.Fprintf(&buf, "\tTraceID          string            `json:\"trace_id,omitempty\"`\n")
 	fmt.Fprintf(&buf, "\tTimestamp        string            `json:\"timestamp,omitempty\"`\n")
 	fmt.Fprintf(&buf, "\tValidationErrors []ValidationError `json:\"validation_errors,omitempty\"`\n")
+	if marks {
+		fmt.Fprintf(&buf, "\t// Rows are the rows of a refused restore whose values are taken, each with its ID and its fields.\n\tRows any `json:\"rows,omitempty\"`\n")
+	}
 	fmt.Fprintf(&buf, "}\n\n")
 
 	// ValidationError struct.
@@ -1399,7 +1402,7 @@ func generateValidation(ns string, withFiles bool, earlier []int) (gen.File, err
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, relations command.Relations, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1485,6 +1488,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
+		marks := markProperties(e, entities)
+		for name, property := range marks {
+			schema.Properties[name] = property
+		}
 		nameMembers(&schema, e, apiVersion(basePath), false)
 		if e.WrittenName() == versionSchemaName {
 			return gen.File{}, fmt.Errorf("rest-api: the name %s of an entity is that of the version of a row in the API document; give the entity another name", versionSchemaName)
@@ -1567,6 +1574,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			}
 			request.Properties["id"] = outputOnlyProperty()
 			request.Properties["version"] = outputOnlyProperty()
+			for name := range marks {
+				request.Properties[name] = outputOnlyProperty()
+			}
 			if responseFormat == "envelope" {
 				if _, field := request.Properties["href"]; !field {
 					request.Properties["href"] = outputOnlyProperty()
@@ -1663,12 +1673,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				if len(listOp.Parameters) == 0 {
 					listOp.Parameters = nil
 				}
-				if tenants != nil && tenants.Guests != nil {
-					listOp.Responses["422"] = openAPIResponse{Description: "Problem share.list_too_large: the caller is a guest of the tenant who may view more than 10,000 entities of the type, or too many of other tenants; read each entity by its ID"}
-				}
-				if slices.ContainsFunc(entities, func(e types.Entity) bool { return e.Name == eb.Entity && searched(tenants, e) }) {
-					addSearchLimited(listOp.Responses)
-				}
+				addSearchRefusals(listOp.Responses, tenants, entities, eb.Entity)
 				collectionOps["get"] = listOp
 			case types.OpCreate:
 				responseSchema := rowSchema(ref)
@@ -1894,6 +1899,27 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 			}
 		}
+		if e := entityMap[eb.Entity]; meetsArchive(e, entities) {
+			for _, ops := range []map[string]openAPIOperation{collectionOps, itemOps} {
+				for method, op := range ops {
+					if method != "get" {
+						ops[method] = archivedConflict(method, op)
+					}
+				}
+			}
+		}
+		if e := entityMap[eb.Entity]; e.Marked() {
+			restore := restoreSchema(e, relations, presentKind(eb, collectionMap, entityMap, basePath), apiVersion(basePath))
+			if restore != nil && slices.Contains(eb.Operations, types.OpRestore) {
+				spec.Components.Schemas[restoreSchemaName(eb)] = *restore
+			}
+			for path, ops := range markOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed, apiVersion(basePath)), restore, keys, entities, errorTypeBase) {
+				if list, ok := ops["get"]; ok {
+					addSearchRefusals(list.Responses, tenants, entities, e.Name)
+				}
+				spec.Paths[path] = openAPIPathItem{Operations: ops}
+			}
+		}
 		if len(collectionOps) > 0 {
 			spec.Paths[collectionPath] = openAPIPathItem{Operations: collectionOps}
 		}
@@ -2113,7 +2139,11 @@ func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[
 		"account":         {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
 		"sign_ins":        {Type: "array", Items: &signIn},
 		"change_until":    {Type: "string", Format: "date-time", Nullable: true, Description: "The time until which the sign-in of the request may change the account, or null when the person must sign in again first"},
-		"sign_in_max_age": {Type: "integer", Description: "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"}}})
+		"sign_in_max_age": {Type: "integer", Description: "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"},
+		"open_recovery": {Type: "object", Required: []string{"tenant_id", "ready_at", "expires_at"}, Description: "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+			Properties: map[string]openAPISchema{"tenant_id": {Type: "string"}, "ready_at": {Type: "string", Format: "date-time", Description: "The time from which the recovery is good"}, "expires_at": {Type: "string", Format: "date-time"}}},
+		"recovery": {Type: "object", Required: []string{"at"}, Description: "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+			Properties: map[string]openAPISchema{"at": {Type: "string", Format: "date-time"}, "sign_in": {Type: "string", Format: "uuid", Description: "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"}}}}})
 	const recent = "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
 	unavailable := openAPIResponse{Description: "Service unavailable: send the request again after Retry-After",
 		Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}

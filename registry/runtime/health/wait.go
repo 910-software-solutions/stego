@@ -118,7 +118,7 @@ func cause(err error) (string, bool) {
 		return "connection_refused", true
 	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED), errors.Is(err, syscall.EPIPE):
 		return "connection_reset", true
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed), errors.Is(err, driver.ErrBadConn):
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed), errors.Is(err, driver.ErrBadConn), closedSession(err):
 		return "connection_closed", true
 	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTDOWN), errors.Is(err, syscall.ENETDOWN):
 		return "network_unreachable", true
@@ -131,6 +131,17 @@ func cause(err error) (string, bool) {
 		return "timeout", true
 	}
 	return "", false
+}
+
+// closedSession tells whether err is that of a call on a PostgreSQL session that ended before the call, as when the
+// database goes away between two calls. The driver gives an error of an unexported type for it, which tells that
+// nothing was sent and has a fixed text. Its other texts, such as "conn busy", are faults of the program.
+func closedSession(err error) bool {
+	var unsent interface {
+		error
+		SafeToRetry() bool
+	}
+	return errors.As(err, &unsent) && unsent.SafeToRetry() && unsent.Error() == "conn closed"
 }
 
 // transientState gives the class of a SQLSTATE and whether it ends by itself: a connection that failed (08, but not

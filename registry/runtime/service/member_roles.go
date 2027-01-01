@@ -33,6 +33,8 @@ type MemberRoles struct {
 	// the claim that proves it (ST-SUP-RP13-LC27).
 	SignInWithin time.Duration
 	SignInProof  authn.SignInProof
+	// RecoveryWait is how long a recovery of an account waits before it is good, or 0.
+	RecoveryWait time.Duration
 	// Life is the life of an invitation, OpenInvitations the most open ones of a tenant, and MaxMembers its most members.
 	Life                        time.Duration
 	OpenInvitations, MaxMembers int
@@ -62,6 +64,11 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
+	// The paths of the recovery of an account (ST-SUP-RC27-OC35).
+	MakeRecoveryPath     = MembersPath + "/recovery"
+	WithdrawRecoveryPath = MakeRecoveryPath + "/withdraw"
+	RecoverAccountPath   = MyAccountPath + "/recover"
+	RefuseRecoveryPath   = MyAccountPath + "/recovery/refuse"
 )
 
 // The paths after the base path that the tenant check lets through, because the caller belongs to no tenant yet or their
@@ -108,11 +115,18 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	if err := svc.door.fixAccept("accept-invitation", p.memberRoute(AcceptInvitationPath)); err != nil {
 		return nil, err
 	}
+	if err := svc.door.fixAccept("recover-account", p.memberRoute(RecoverAccountPath)); err != nil {
+		return nil, err
+	}
+	free, err := svc.freeAccount(p)
+	if err != nil {
+		return nil, err
+	}
 	spec := command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Former: m.Former, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Events: m.Events, Accounts: svc.accounts, Members: svc.tenants.members,
 		Shares:  svc.parts.Guests.spec(svc.parts.Workers.TenantSchema),
-		Cursors: svc.queries}
+		Cursors: svc.queries, Free: free, RecoveryWait: m.RecoveryWait}
 	if len(m.DomainRoles) > 0 {
 		spec.Domains = &command.DomainJoin{Roles: m.DomainRoles, Times: svc.domainTimes, AdminClaimWait: m.AdminClaimWait}
 	}
@@ -207,6 +221,14 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 		return people.CheckProof
 	case command.RefuseClaimCommand:
 		return people.RefuseClaim
+	case command.MakeRecoveryCommand:
+		return people.MakeRecovery
+	case command.WithdrawRecoveryCommand:
+		return people.WithdrawRecovery
+	case command.RecoverAccountCommand:
+		return people.RecoverAccount
+	case command.RefuseRecoveryCommand:
+		return people.RefuseRecovery
 	}
 	return nil
 }

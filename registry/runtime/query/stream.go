@@ -30,7 +30,9 @@ func (s *Stream[T, P]) Dropped() uint64 { return s.dropped.Load() }
 // of the stream's entity, and decides the read permission that the entity declares on it with the principal as
 // subject at the floor of ST-SUP-RP06-LC09 at the time of the send, which it reads through the bound READ ONLY
 // transaction alone. It sends the message only on an allow; on a deny it drops and counts the message and returns
-// nil. Once the stream ended or the fill returned, it returns ErrStreamEnded or ErrClosed and sends nothing.
+// nil, and it does the same for a row that went to the trash or was deleted since the read, when the entity has marks
+// or a marked parent (ST-SUP-RP10-LC72): the trash of a row changes no relationship, so no decision tells of it. Once
+// the stream ended or the fill returned, it returns ErrStreamEnded or ErrClosed and sends nothing.
 func (s *Stream[T, P]) Send(ctx context.Context, value Loaded[T]) error {
 	c := s.handle.core
 	if err := c.life.enter(); err != nil {
@@ -47,6 +49,11 @@ func (s *Stream[T, P]) Send(ctx context.Context, value Loaded[T]) error {
 	allowed, err := c.allowRead(ctx, e, id, token)
 	if err != nil {
 		return err
+	}
+	if allowed && e.marked() {
+		if allowed, err = c.there(ctx, e, id, seenBy(value)); err != nil {
+			return err
+		}
 	}
 	if !allowed {
 		s.dropped.Add(1)

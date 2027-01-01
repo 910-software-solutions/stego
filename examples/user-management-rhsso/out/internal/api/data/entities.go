@@ -81,6 +81,7 @@ var OrganizationEntity = command.Must(command.NewEntity(command.EntitySpec[Organ
 		"organizations_name_key": "name",
 	},
 	Relations: []string{"owner", "viewer"},
+	Cleanup:   true,
 }))
 
 // OrganizationRepository gives the repository of Organization of a command handle; the handle refuses an entity that its command does
@@ -203,6 +204,7 @@ var UserEntity = command.Must(command.NewEntity(command.EntitySpec[User]{
 		{Entity: "Organization", ResourceType: "organization", ID: func(v User) string { return v.OrgID }, Permission: "edit", Relation: "organization"},
 	},
 	Relations: []string{"organization", "owner"},
+	Cleanup:   true,
 }))
 
 // UserRepository gives the repository of User of a command handle; the handle refuses an entity that its command does
@@ -315,6 +317,7 @@ var OrgSettingEntity = command.Must(command.NewEntity(command.EntitySpec[OrgSett
 		{Entity: "Organization", ResourceType: "organization", ID: func(v OrgSetting) string { return v.OrgID }, Permission: "edit", Relation: "organization"},
 	},
 	Relations: []string{"organization"},
+	Cleanup:   true,
 }))
 
 // OrgSettingRepository gives the repository of OrgSetting of a command handle; the handle refuses an entity that its command does

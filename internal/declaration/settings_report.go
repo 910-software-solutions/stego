@@ -135,6 +135,7 @@ func memberSettings(members *types.TenantMembers) []Setting {
 	if roles := members.DirectoryRoles(); len(roles) > 0 {
 		settings = append(settings, stated(path+"join.directory.roles", strings.Join(roles, ", "))...)
 	}
+	settings = append(settings, resolved(path+"recovery_wait", members.RecoveryWait, types.DefaultRecoveryWait))
 	return append(settings, numberSetting(path+"max_members", members.MaxMembers, types.DefaultMaxMembers))
 }
 

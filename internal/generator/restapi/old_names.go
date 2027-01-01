@@ -112,13 +112,16 @@ func (w *runtimeHandlerWriter) checkNames(op types.Operation) {
 	if op == types.OpPatch {
 		message = w.patchMessage()
 	}
+	if op == types.OpRestore {
+		message = w.restoreMessage()
+	}
 	w.f("\tif names.Unknown != \"\" {\n\t\thandleError(w, r, Validation([]ValidationError{{Field: names.Unknown, Message: %q}}))\n\t\treturn\n\t}\n", message)
 	if required := w.requiredTwice(op); len(required) > 0 {
 		w.f("\tif name := names.Missing(%s); name != \"\" {\n\t\thandleError(w, r, Validation([]ValidationError{{Field: name, Message: \"the field is required\"}}))\n\t\treturn\n\t}\n", quoteAll(required))
 	}
 	refused := "names.Refused()"
 	switch op {
-	case types.OpCreate:
+	case types.OpCreate, types.OpRestore:
 		refused = "names.Disputed()"
 	case types.OpUpsert:
 		refused = "names.Refused(" + quoteAll(w.c.decl.UpsertLookup()) + ")"
@@ -129,7 +132,7 @@ func (w *runtimeHandlerWriter) checkNames(op types.Operation) {
 // requiredTwice gives the ID of each field with two or more names that the body of the operation must give under one of
 // them. The sets of scope and implicit fields are those of the entity, as in the document (generateOpenAPISpec).
 func (w *runtimeHandlerWriter) requiredTwice(op types.Operation) []string {
-	if op == types.OpPatch {
+	if op == types.OpPatch || op == types.OpRestore {
 		return nil
 	}
 	given := map[string]bool{}

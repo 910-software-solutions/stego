@@ -22,7 +22,9 @@ name: spicedb-authz
 # retires (ST-SUP-RP14-LC23). It needs runtime v0.269.0.
 # Version 1.11.0 decides each operation of a tree with the permission of read (ST-DECL-INV118), and holds the routes
 # of a join by a company in the operation-to-permission table. It needs runtime v0.270.0.
-version: 1.11.0
+# Version 1.12.0 holds the routes of a trash, an archive and a recovery in the operation-to-permission table. It needs
+# runtime v0.271.0.
+version: 1.12.0
 stage: ga
 output_namespace: internal/authz
 

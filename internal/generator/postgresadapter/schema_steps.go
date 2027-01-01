@@ -55,6 +55,8 @@ type schemaStep struct {
 	Validations []validation
 	// Tree is the check that the validate migration of a tree step runs first (ST-SUP-RC01-OC59).
 	Tree *treeCheck
+	// Mark is what the migration of a change of a mark checks in its transaction before its body (ST-SUP-RC01-OC60).
+	Mark *markStep
 	// Contract is the contract step of a change, which runs each statement in its own short transaction after its
 	// check (ST-SUP-RC01-OC24, ST-SUP-RC01-OC39); Expand is the migration of the expand step of its change.
 	Contract *contractStep
@@ -88,6 +90,10 @@ type contractStep struct {
 	// column, among the rows that where, its condition as the migration writes it, selects (ST-SUP-RC01-OC35).
 	unique     bool
 	key, where string
+	// removals tells that the step is the contract of an unfollows, and is the query that counts the removed rows of a
+	// tenant that the next release would show again: the step changes no table, and its check is the running releases and
+	// that count (ST-SUP-RC01-OC61).
+	removals string
 }
 
 // contractStatement is one statement of a contract step: its SQL; when, a query that gives whether the statement
@@ -195,6 +201,94 @@ func changeFault(change types.SchemaChange, format string, args ...any) error {
 	return &gen.DeclarationFault{Change: change.ID, Err: fmt.Errorf("schema change %s"+format, append([]any{change.ID}, args...)...)}
 }
 
+// modelsAt gives the models of the tables after the first steps steps of the schema history, as the database holds them:
+// the shape after these steps (gen.Context.AtSchemaStep), with what each change that is still at expand keeps until its
+// contract step.
+func modelsAt(ctx gen.Context, steps int) ([]tableModel, error) {
+	shaped, err := ctx.AtSchemaStep(steps)
+	if err != nil {
+		return nil, err
+	}
+	models, err := tableModels(shaped)
+	if err != nil {
+		return nil, err
+	}
+	if models, err = requiredAt(ctx, models, steps); err != nil {
+		return nil, err
+	}
+	// The old column of a rename or a retype stays in the table from its expand step until its contract step, so
+	// the models after each step between keep it, with its CHECK and its indexes.
+	expand, contract := map[string]int{}, map[string]int{}
+	for i, step := range ctx.SchemaHistory {
+		if step.Phase == "expand" {
+			expand[step.Change] = i + 1
+		} else {
+			contract[step.Change] = i + 1
+		}
+	}
+	for _, change := range ctx.SchemaChanges {
+		e, c := expand[change.ID], contract[change.ID]
+		if (change.Kind != "rename" && change.Kind != "retype") || e == 0 || e > steps || (c != 0 && c <= steps) {
+			continue
+		}
+		pair, err := pairOf(ctx, change)
+		if err != nil {
+			return nil, changeFault(change, ": %w", err)
+		}
+		earlier, err := modelsAt(ctx, e-1)
+		if err != nil {
+			return nil, err
+		}
+		models = withColumnOf(models, earlier, change, pair.k)
+	}
+	// The clear column of a seal stays in the table from its expand step until its contract step, and its sealed
+	// column is nullable until then (ST-SUP-RC01-OC49).
+	for _, change := range ctx.SchemaChanges {
+		e, c := expand[change.ID], contract[change.ID]
+		if change.Kind != "seal" || e == 0 || e > steps || (c != 0 && c <= steps) {
+			continue
+		}
+		earlier, err := modelsAt(ctx, e-1)
+		if err != nil {
+			return nil, err
+		}
+		if models, err = withSealing(ctx, models, earlier, change); err != nil {
+			return nil, changeFault(change, ": %w", err)
+		}
+	}
+	// What a change of a mark leaves in the table stays from its expand step until its contract step
+	// (ST-SUP-RC01-OC60). An archive leaves nothing.
+	for _, change := range ctx.SchemaChanges {
+		e, c := expand[change.ID], contract[change.ID]
+		if _, _, marks := change.Mark(); !marks || change.Kind == "archive" || e == 0 || e > steps || (c != 0 && c <= steps) {
+			continue
+		}
+		earlier, err := modelsAt(ctx, e-1)
+		if err != nil {
+			return nil, err
+		}
+		if models, err = withOpenMark(models, earlier, change); err != nil {
+			return nil, changeFault(change, ": %w", err)
+		}
+	}
+	// The old column or table of a drop stays in the database from its expand step until its contract step, so
+	// the models after each step between keep it, as the expand step leaves it (ST-SUP-RC01-OC34).
+	for _, change := range ctx.SchemaChanges {
+		e, c := expand[change.ID], contract[change.ID]
+		if change.Kind != "drop" || e == 0 || e > steps || (c != 0 && c <= steps) {
+			continue
+		}
+		earlier, err := modelsAt(ctx, e-1)
+		if err != nil {
+			return nil, err
+		}
+		if models, err = withDropped(models, earlier, change); err != nil {
+			return nil, changeFault(change, ": %w", err)
+		}
+	}
+	return models, nil
+}
+
 // schemaSteps gives the migration of each step of the schema history, in its order: the SQL that takes the tables
 // of the shape before the step to the shape after it (gen.Context.AtSchemaStep). It refuses a step that is not the
 // expand step of an add, an add that changes or removes what is there, a column that is NOT NULL and has no
@@ -207,76 +301,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 	for _, change := range ctx.SchemaChanges {
 		changes[change.ID] = change
 	}
-	var at func(steps int) ([]tableModel, error)
-	at = func(steps int) ([]tableModel, error) {
-		shaped, err := ctx.AtSchemaStep(steps)
-		if err != nil {
-			return nil, err
-		}
-		models, err := tableModels(shaped)
-		if err != nil {
-			return nil, err
-		}
-		if models, err = requiredAt(ctx, models, steps); err != nil {
-			return nil, err
-		}
-		// The old column of a retype stays in the table from its expand step until its contract step, so
-		// the models after each step between keep it, with its CHECK and its indexes.
-		expand, contract := map[string]int{}, map[string]int{}
-		for i, step := range ctx.SchemaHistory {
-			if step.Phase == "expand" {
-				expand[step.Change] = i + 1
-			} else {
-				contract[step.Change] = i + 1
-			}
-		}
-		for _, change := range ctx.SchemaChanges {
-			e, c := expand[change.ID], contract[change.ID]
-			if change.Kind != "retype" || e == 0 || e > steps || (c != 0 && c <= steps) {
-				continue
-			}
-			pair, err := pairOf(ctx, change)
-			if err != nil {
-				return nil, changeFault(change, ": %w", err)
-			}
-			earlier, err := at(e - 1)
-			if err != nil {
-				return nil, err
-			}
-			models = withColumnOf(models, earlier, change, pair.k)
-		}
-		// The clear column of a seal stays in the table from its expand step until its contract step, and its sealed
-		// column is nullable until then (ST-SUP-RC01-OC49).
-		for _, change := range ctx.SchemaChanges {
-			e, c := expand[change.ID], contract[change.ID]
-			if change.Kind != "seal" || e == 0 || e > steps || (c != 0 && c <= steps) {
-				continue
-			}
-			earlier, err := at(e - 1)
-			if err != nil {
-				return nil, err
-			}
-			if models, err = withSealing(ctx, models, earlier, change); err != nil {
-				return nil, changeFault(change, ": %w", err)
-			}
-		}
-		// The old column or table of a drop stays in the database from its expand step until its contract step, so
-		// the models after each step between keep it, as the expand step leaves it (ST-SUP-RC01-OC34).
-		for _, change := range ctx.SchemaChanges {
-			e, c := expand[change.ID], contract[change.ID]
-			if change.Kind != "drop" || e == 0 || e > steps || (c != 0 && c <= steps) {
-				continue
-			}
-			earlier, err := at(e - 1)
-			if err != nil {
-				return nil, err
-			}
-			if models, err = withDropped(models, earlier, change); err != nil {
-				return nil, changeFault(change, ": %w", err)
-			}
-		}
-		return models, nil
-	}
+	at := func(steps int) ([]tableModel, error) { return modelsAt(ctx, steps) }
 	before, err := at(0)
 	if err != nil {
 		return nil, err
@@ -300,13 +325,36 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		invariantUnique := change.UniqueOfInvariant(ctx.Entities, ctx.Invariants)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || fieldUnique) && step.Phase == "expand")
+		_, _, marks := change.Mark()
+		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || change.Kind == types.UnfollowsKind || (marks && (step.Phase == "expand" || change.Kind != "archive")) || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || change.Kind == "follows" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree, a follows, an archive and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal, a trash, an untrash, an unarchive, an unfollows and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {
 			return nil, err
+		}
+		if marks {
+			// The change of a mark gives a table its columns and indexes, or takes them away (ST-SUP-RC01-OC60).
+			expand := ""
+			for j, earlier := range ctx.SchemaHistory[:i] {
+				if earlier.Change == change.ID && earlier.Phase == "expand" {
+					expand = StepMigrationName(j+1, change.ID, earlier.Phase)
+				}
+			}
+			if (step.Phase == "contract") != (expand != "") {
+				return nil, fmt.Errorf("schema_history[%d]: a change of the kind %s has one expand step and then at most one contract step", i, change.Kind)
+			}
+			marked, err := markSteps(ctx, i+1, before, after, change, step.Phase, expand)
+			if err != nil {
+				return nil, changeFault(change, ": %w", err)
+			}
+			steps = append(steps, marked...)
+			before = after
+			continue
+		}
+		if err := sameReach(before, after); err != nil {
+			return nil, changeFault(change, "%w", err)
 		}
 		if invariantUnique {
 			name := StepMigrationName(i+1, change.ID, step.Phase)
@@ -372,6 +420,14 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 			steps = append(steps, schemaStep{Name: StepMigrationName(i+1, change.ID, step.Phase), Change: change, Phase: step.Phase, Body: body, Seal: true})
 			before = after
+			continue
+		}
+		if change.Kind == types.UnfollowsKind {
+			made, err := unfollowsStep(ctx, i, before, after, change)
+			if err != nil {
+				return nil, changeFault(change, ": %w", err)
+			}
+			steps = append(steps, made)
 			continue
 		}
 		if change.Kind == "relax" && step.Phase == "expand" {
@@ -453,7 +509,8 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		if err != nil {
 			return nil, changeFault(change, ": %w", err)
 		}
-		if added.body.Len() == 0 && len(added.indexes) == 0 && added.keys.Len() == 0 {
+		// A reference that follows again finds the mark and the index that its unfollows left (ST-SUP-RC01-OC61).
+		if added.body.Len() == 0 && len(added.indexes) == 0 && added.keys.Len() == 0 && change.Kind != types.FollowsKind {
 			return nil, changeFault(change, " adds nothing to the tables")
 		}
 		if len(added.indexes) > maxStepIndexes {
@@ -479,6 +536,15 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			steps = append(steps, schemaStep{Name: ValidateMigrationName(name), Change: change, Phase: step.Phase, Body: validateBody(added.validates), Validate: true, Validations: added.validates, Tree: tree})
 		}
 		before = after
+	}
+	// A unique change of an invariant at expand has its index only from its contract step, but the generators already read
+	// the invariant, so its trash must reach as far as the table lets it now.
+	final, err := tableModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := sameReach(before, final); err != nil {
+		return nil, fmt.Errorf("a unique change of an invariant%w", err)
 	}
 	return steps, nil
 }
@@ -621,9 +687,26 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(treeName(next.name, next.tree)), statement: concurrently(treeIndexSQL(next)),
 			definition: treeIndexDefinition(next)})
 	}
+	if !subset(old.follows, next.follows) {
+		return fmt.Errorf("the step takes the index of a reference by which the rows follow others from the table %s, and an add step only adds", old.name)
+	}
+	for _, column := range next.follows {
+		if !slices.Contains(old.follows, column) {
+			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(followsName(next.name, column)), statement: concurrently(followsIndexSQL(next, column)),
+				definition: followsIndexDefinition(next, column)})
+		}
+	}
+	if next.removed != old.removed {
+		if next.removed == "" {
+			return fmt.Errorf("the step takes the index of the removed rows from the table %s, and an add step only adds", old.name)
+		}
+		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(markedName(next.name, next.removed)), statement: concurrently(markedIndexSQL(next)),
+			definition: markedIndexDefinition(next)})
+	}
 	for _, columns := range next.unique {
 		if !slices.ContainsFunc(old.unique, func(u []string) bool { return slices.Equal(u, columns) }) {
-			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(uniqueName(next.name, columns)), statement: concurrently(uniqueIndexSQL(next, columns)),
+			name, _, _ := uniqueLive(next, columns)
+			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(name), statement: concurrently(uniqueIndexSQL(next, columns)),
 				definition: uniqueIndexDefinition(next, columns)})
 		}
 	}

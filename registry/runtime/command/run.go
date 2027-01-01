@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -100,6 +102,9 @@ type Config struct {
 	// Entities are the entities of the service. FromRequest makes a loaded value only of one of them
 	// (ST-SUP-RP10-LC32).
 	Entities []Declared
+	// Children are the child entities of the entities with a trash, whose rows go with a row that is deleted from the
+	// trash. One whose rows refer to rows of another one of them comes before it (ST-SUP-RP10-LC76).
+	Children []Child
 	// Telemetry starts the operation spans of SpanNames, or nil for none.
 	Telemetry *otel.Runtime
 	// Logger gives the log of an outcome row that was not written (ST-SUP-RP10-LC06). Nil logs nothing.
@@ -297,6 +302,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, fmt.Errorf("command: the entity %s has a file field over %d bytes, which only a service with a store outside the database takes (ST-SUP-RC20-OC65)", e.entityName(), files.MaxFileBytes)
 		}
 	}
+	if err := checkMarked(cfg.Entities); err != nil {
+		return nil, err
+	}
 	rt := &Runtime{cfg: cfg, slots: &slotSeal{entities: map[Declared]bool{}}}
 	if cfg.Ring != nil {
 		store := cfg.Files
@@ -461,12 +469,20 @@ type Resource struct {
 	// refuses another version before the fill, and refuses a request with no version when the fill changes the row
 	// (ST-SUP-RP10-LC77).
 	Entity string
+	// Live tells whether the row of the ID $2 in the tenant $1 is there: it is not removed, and it follows no removed row
+	// (ST-SUP-RP10-LC79). It gives one bool, false for a missing row. It is empty for an entity that follows no row and
+	// that no row follows.
+	Live string
 	// ValidID tells whether id is a key of the resource, such as a uuid.
 	ValidID func(id string) bool
 	// Service is the service name of the service-level resource <Type>:<Service>, such as service:todo-svc, on which
 	// Run decides a create of an entity with no parent, as Provision does (ST-SUP-RC27-OC09): no row names it, so
 	// Run reads no row, and Token and ValidID are empty. It is empty for every other command.
 	Service string
+	// Marks is the statement Marks.Of of the entity of the resource when its rows can go to the trash or the archive, and
+	// empty otherwise: a command whose resource is in the trash gets the answer of one that is not there, unless its fill
+	// reads the row through a view of the trash (ST-SUP-RP10-LC72, Repository.With).
+	Marks string
 }
 
 // Command is one checked command declaration.
@@ -491,7 +507,8 @@ type Command[P any] struct {
 }
 
 // NewCommand checks the declaration of one command.
-func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
+func NewCommand[P any](spec CommandSpec[P]) (_ *Command[P], err error) {
+	defer func() { err = fault.Refused("command", commandObject(spec.Name, spec.Writes), err) }()
 	if spec.Name == "" || spec.Probe == nil {
 		return nil, errors.New("command: a command needs a name and its probe")
 	}
@@ -514,6 +531,9 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 		return nil, fmt.Errorf("command: %s declares a permission, which Run decides, and a permission that its fill decides on a stored row", spec.Name)
 	}
 	if err := checkResource(spec.Name, spec.Permission, spec.Resource); err != nil {
+		return nil, err
+	}
+	if err := checkResourceMarks(spec.Name, spec.Resource, spec.Writes, spec.Reads); err != nil {
 		return nil, err
 	}
 	changeEvents, err := checkChangeEvents(spec.Name, spec.Writes, destinations, spec.ChangeEvents)
@@ -541,6 +561,15 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 	bound, own := boundRelations(spec.Relations, spec.Writes)
 	return &Command[P]{spec: spec, writes: writes, reads: reads, destinations: destinations, bound: bound, own: own,
 		changeEvents: changeEvents, lists: lists, resets: resets, witnesses: witnesses}, nil
+}
+
+// commandObject names a command in a fault of the declaration: with the entity when it writes one, such as Todo.update,
+// since each collection has an operation of the same name.
+func commandObject(name string, writes []Declared) string {
+	if len(writes) == 1 && writes[0] != nil {
+		return writes[0].entityName() + "." + name
+	}
+	return name
 }
 
 // boundRelations gives the relations of an authorization handle: the declared ones, which the fill may write, and
@@ -597,24 +626,27 @@ func checkWrites(owner string, declared []Declared) (map[Declared]bool, error) {
 // command that changes the row, so two of them at one time take turns: with SHARE each would hold the lock that stops the
 // write of the other, until the database ends one. It is SHARE for a command that only decides on the row. The lock comes
 // before the decision, so a caller who may not change the row takes a turn on it too; SHARE stopped the writers before as
-// well, and the rate limits of the caller bound it. Quotes, dollar quotes, comments, parentheses, WITH, TABLE and VALUES
-// are refused, and FOR KEY SHARE, which does not block that UPDATE, does not match.
+// well, and the rate limits of the caller bound it. Quotes, dollar quotes, comments and parentheses are refused, the form
+// leaves no place for WITH, TABLE or VALUES but as the name of a table, such as public.values of an entity Value, and FOR
+// KEY SHARE, which does not block that UPDATE, does not match.
 func checkResource(owner, permission string, r *Resource) error {
 	switch {
 	case permission == "" && r == nil:
 		return nil
 	case permission == "" || r == nil:
 		return fmt.Errorf("command: %s declares a permission without its resource, or a resource without a permission", owner)
-	case r.Service != "" && (r.Type == "" || r.Token != "" || r.ValidID != nil || r.Entity != ""):
-		return fmt.Errorf("command: the service-level resource of %s needs its type, and no token statement, no ValidID and no entity", owner)
+	case r.Service != "" && (r.Type == "" || r.Token != "" || r.Live != "" || r.ValidID != nil || r.Entity != ""):
+		return fmt.Errorf("command: the service-level resource of %s needs its type, and no statement, no ValidID and no entity", owner)
 	case r.Service != "":
 		return nil
 	case r.Type == "" || r.ValidID == nil:
 		return fmt.Errorf("command: the resource of %s needs its type and ValidID", owner)
+	case r.Live != "" && (!strings.Contains(r.Live, "$1") || !strings.Contains(r.Live, "$2")):
+		return fmt.Errorf("command: the statement Live of the resource of %s does not take the tenant as $1 and the ID as $2", owner)
 	}
 	if strings.ContainsAny(r.Token, `'"()`) || strings.Contains(r.Token, "$$") || strings.Contains(r.Token, "--") ||
-		strings.Contains(r.Token, "/*") || refusedWord.MatchString(r.Token) {
-		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment, a parenthesis, WITH, TABLE or VALUES", owner)
+		strings.Contains(r.Token, "/*") {
+		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment or a parenthesis", owner)
 	}
 	form := tokenStatement.FindStringSubmatch(r.Token)
 	if form == nil {
@@ -626,13 +658,9 @@ func checkResource(owner, permission string, r *Resource) error {
 	return nil
 }
 
-// tokenStatement is the one form of the token statement of a resource, and refusedWord the words that it never
-// holds.
-var (
-	tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*(\s*,\s*version)?\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
-		`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+(?:SHARE|NO\s+KEY\s+UPDATE)\s*;?\s*$`)
-	refusedWord = regexp.MustCompile(`(?i)\b(WITH|TABLE|VALUES)\b`)
-)
+// tokenStatement is the one form of the token statement of a resource.
+var tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*(\s*,\s*version)?\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
+	`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+(?:SHARE|NO\s+KEY\s+UPDATE)\s*;?\s*$`)
 
 // Request is what Run knows of one command request, from the generated handler.
 type Request struct {
@@ -884,6 +912,9 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if err != nil {
 			s.close()
 			call.Returned()
+			if s.resourceHidden(err) {
+				err = ErrDenied
+			}
 			return idempotency.Response{}, &fillFailure{err: err}
 		}
 		response, err := callFill(ctx, s, call, func(ctx context.Context) (idempotency.Response, error) {
@@ -1037,6 +1068,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	} else if id == "" || !r.ValidID(id) {
 		return ErrDenied
 	}
+	live := true
 	if r.Service == "" {
 		if err := s.setLockTimeout(ctx); err != nil {
 			return s.fail(ctx, "lock timeout", err)
@@ -1056,6 +1088,13 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 		// token of the row.
 		_ = token
 		s.resourceVersion = version.Int64
+		// A removed row, and a row that follows one, is denied as a missing row is, with the same calls: its
+		// relationships can still be there (ST-SUP-RP10-LC79).
+		if r.Live != "" {
+			if err := s.queryRow(ctx, r.Live, s.tenant.ID(), id).Scan(&live); err != nil {
+				return s.fail(ctx, "read whether the resource is removed", err)
+			}
+		}
 	}
 	allowed, err := s.evaluate(ctx, s.az, permission, r.Type, id, "", nil)
 	switch {
@@ -1071,13 +1110,13 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	case err != nil:
 		return internalf("the permission of the command was not decided")
 	}
-	if !allowed {
+	if !allowed || !live {
 		return ErrDenied
 	}
 	if r.Service == "" {
 		s.decide(r.Type, id)
 	}
-	return nil
+	return s.hideResource(ctx, r, id)
 }
 
 // checkResourceVersion refuses, after the permission of the command and before its fill, a request that names another
@@ -1162,6 +1201,9 @@ func callFill[R any](ctx context.Context, s *state, call *probe.Call, fill func(
 	case s.conflict != nil:
 		// A fill that ignores a conflict cannot commit (ST-SUP-RP10-LC25).
 		return zero, &fillFailure{err: s.conflict, conflict: true}
+	case s.resourceHidden(cmp.Or(s.broken, err)):
+		// The resource of the command is in the trash, so the call did not find it, whatever the fill did.
+		return zero, &fillFailure{err: ErrDenied}
 	case s.broken != nil:
 		return zero, &fillFailure{err: s.broken, logged: s.logged}
 	case err != nil:

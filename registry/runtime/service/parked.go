@@ -69,7 +69,7 @@ func newParked(svc *Service) (*parked, error) {
 	auditor := &resolveAuditor{writer: svc.writer, settings: svc.parts.AuditSettings, service: svc.parts.Service,
 		version: svc.version, declaration: svc.parts.DeclarationVersion}
 	hooks := map[string]outbox.StateHook{authz.DestinationName: svc.authz.StateHook(svc.telemetry.LoggerProvider())}
-	declared := append([]outbox.Rules{authz.Rules()}, svc.parts.Destinations...)
+	declared := append([]outbox.Rules{authz.Rules(), authz.CleanupRules()}, svc.parts.Destinations...)
 	if len(svc.parts.Workers.Trees) > 0 {
 		declared = append(declared, command.TreeRemovalRules)
 	}

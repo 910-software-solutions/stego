@@ -34,7 +34,35 @@ const (
 	EventCreated = "created"
 	EventUpdated = "updated"
 	EventDeleted = "deleted"
+	// The actions of a change of a mark, for an entity whose rows can go to the trash or the archive (ST-DECL-INV128).
+	EventTrashed    = "trashed"
+	EventRestored   = "restored"
+	EventArchived   = "archived"
+	EventUnarchived = "unarchived"
 )
+
+// EventActions gives the actions of the change events of the entity: a create, an update and a delete, and the changes
+// of each mark that it declares.
+func EventActions(e types.Entity) []string {
+	actions := []string{EventCreated, EventUpdated, EventDeleted}
+	if e.Trash != nil {
+		actions = append(actions, EventTrashed, EventRestored)
+	}
+	if e.Archive {
+		actions = append(actions, EventArchived, EventUnarchived)
+	}
+	return actions
+}
+
+// entityNamed gives the declared entity of a name, or one with that name alone.
+func entityNamed(ctx gen.Context, name string) types.Entity {
+	for _, e := range ctx.Entities {
+		if e.Name == name {
+			return e
+		}
+	}
+	return types.Entity{Name: name}
+}
 
 // changeEventName is an event name that is both an outbox message kind and a Kafka topic name that Kafka does not
 // refuse: at most 128 characters of letters, digits, periods, underscores and hyphens, starting with a letter or a
@@ -75,7 +103,7 @@ func CheckChangeEvents(ctx gen.Context, component, record string, entities []str
 		return fmt.Errorf("%s: the change events of the written entities go to Kafka through the outbox, so the service needs the outbox component (%s)", component, record)
 	}
 	for _, entity := range entities {
-		for _, action := range []string{EventCreated, EventUpdated, EventDeleted} {
+		for _, action := range EventActions(entityNamed(ctx, entity)) {
 			if name := ChangeEventType(ctx.ServiceName, entity, action); !changeEventName.MatchString(name) {
 				return fmt.Errorf("%s: the event type %q of the entity %s is not an outbox kind and a Kafka topic name: [a-zA-Z0-9._-], at most 128 characters, starting with a letter or a digit (%s)", component, name, entity, record)
 			}
@@ -92,9 +120,12 @@ func ChangeEventsSpec(ctx gen.Context, entities []string) string {
 	}
 	parts := make([]string, len(entities))
 	for i, entity := range entities {
-		parts[i] = fmt.Sprintf("{Entity: %q, Created: %q, Updated: %q, Deleted: %q}", entity,
-			ChangeEventType(ctx.ServiceName, entity, EventCreated), ChangeEventType(ctx.ServiceName, entity, EventUpdated),
-			ChangeEventType(ctx.ServiceName, entity, EventDeleted))
+		parts[i] = fmt.Sprintf("{Entity: %q", entity)
+		for _, action := range EventActions(entityNamed(ctx, entity)) {
+			// The field of an action is its name with a capital letter.
+			parts[i] += fmt.Sprintf(", %s: %q", strings.ToUpper(action[:1])+action[1:], ChangeEventType(ctx.ServiceName, entity, action))
+		}
+		parts[i] += "}"
 	}
 	return "\tChangeEvents: []command.ChangeEvents{" + strings.Join(parts, ", ") + "},\n"
 }

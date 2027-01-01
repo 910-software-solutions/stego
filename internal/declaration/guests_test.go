@@ -317,7 +317,7 @@ func TestGuests(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	t.Run("ST-DECL-EN32 Guests are refused as long as no part of the service serves them, and the numbers have defaults", func(t *testing.T) {
+	t.Run("ST-DECL-EN32 Guests are refused where no part of the service serves them, and the numbers have defaults", func(t *testing.T) {
 		service, _ := guestsCase(t)
 		if faults := validateGuestsServed(service, Facts{GuestsUnserved: true}); len(faults) != 1 || faults[0].Path != "tenancy.guests" {
 			t.Errorf("want one fault at tenancy.guests, got %+v", faults)

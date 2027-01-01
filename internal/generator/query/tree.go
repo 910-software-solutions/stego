@@ -8,6 +8,7 @@ import (
 
 	authzschema "github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/follows"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -66,6 +67,22 @@ func (e *entity) bindTree(trees map[string]*TreeRead) error {
 		return fmt.Errorf("its tree and the read of it do not go together")
 	}
 	return nil
+}
+
+// liveRows gives the condition that hides a removed row and the rows that follow it, for query.Spec.Live, or empty for
+// an entity that follows no row and that no row follows (ST-SUP-RP10-LC79).
+func liveRows(entities []types.Entity, e *entity) string {
+	return follows.New(entities, "tenant_id").Live(e.value.Entity.Name, follows.Row)
+}
+
+// liveInTrash gives the condition of liveRows for a view that reads the trash, for query.Spec.LiveInTrash, or empty for an
+// entity whose rows follow no row that can be in the trash.
+func liveInTrash(entities []types.Entity, e *entity) string {
+	rows := follows.New(entities, "tenant_id")
+	if rows.TrashAbove(e.value.Entity.Name) == "" {
+		return ""
+	}
+	return rows.InTrash().Live(e.value.Entity.Name, follows.Row)
 }
 
 // renderTree writes Tree of the query.Spec of an entity with a tree.

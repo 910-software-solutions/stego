@@ -192,7 +192,7 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	t.Helper()
 	postgres := tlsPostgres(t)
 	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
-		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
+		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "guests_wiring/check/tree_test.go": "tree_guests_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -231,6 +231,28 @@ func TestManyRowsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestManyRows", manyRowsChecks)
 }
 
+// The proof that a service with a tree can declare a query: the query component reads in the authorization schema how the
+// rights of a tree go down.
+func TestTreeQueryWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated service")
+	}
+	t.Parallel()
+	service := strings.NewReplacer("      - {name: title, type: string, min_length: 1, max_length: 255}\n", `      - {name: title, type: string, min_length: 1, max_length: 255}
+      - {name: parent_id, type: ref, to: Document, optional: true}
+    tree: {parent: parent_id, max_depth: 8}
+    references:
+      parent_id: {relation: parent, permission: edit}
+`).Replace(membershipService)
+	schema := strings.Replace(membershipSchema, "	relation owner: user\n", "	relation owner: user\n	relation parent: document\n", 1)
+	t.Run("ST-SUP-RP14-LC04-T09 A service with a tree and a declared query generates and builds, and the read of the query knows the tree", func(t *testing.T) {
+		p, _ := membershipProject(t, schema, service)
+		if text := p.read("out/queries/queries.go"); !strings.Contains(text, "query.Tree{") {
+			t.Errorf("the reads of the query component name no tree:\n%s", text)
+		}
+	})
+}
+
 // membersService and membersSchema are the service of the membership test with the roles manager and editor, which its
 // members give each other (ST-DECL-EN29).
 var (
@@ -245,6 +267,7 @@ var (
     join:
       domain: {roles: [editor], admin_claim_wait: 72h}
       directory: {roles: [editor, manager]}
+    recovery_wait: 5s
 authorization:
 `, 1)
 	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
@@ -260,6 +283,7 @@ authorization:
 // rolesChecks are the checks of the generated service that TestMemberRolesWiring runs.
 var rolesChecks = []string{
 	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC35-T04 An administrator gives a person their account back, and they work with the new sign-in on each replica while the old one ends",
 	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
 	"ST-SUP-RC27-OC36-T05 The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB",
 	"ST-SUP-RC27-OC31-T02 A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
@@ -279,11 +303,11 @@ func TestMemberRolesWiring(t *testing.T) {
 // checkRolesWiring checks what the generated wiring, the server and the architecture of membersService state.
 func checkRolesWiring(t *testing.T, p *wiringProject) {
 	t.Helper()
-	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the routes", func(t *testing.T) {
 		// The spaces that align the fields are not of the text.
 		wiring := strings.Join(strings.Fields(p.read("out/"+RuntimeWiringNamespace+"/runtime.go")), " ")
 		for _, want := range []string{`"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `DirectoryRoles: []string{"editor", "manager"}`, "AdminClaimWait: 259200000000000", `SignInProof: "auth_time"`} {
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", "RecoveryWait: 5000000000", `DomainRoles: []string{"editor"}`, `DirectoryRoles: []string{"editor", "manager"}`, "AdminClaimWait: 259200000000000", `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}
@@ -296,7 +320,8 @@ func checkRolesWiring(t *testing.T, p *wiringProject) {
 			"query:list-domains", "command:add-domain", "command:check-domain", "command:set-domain", "command:end-domain", "query:joinable-tenants", "command:join-tenant",
 			"query:get-directory", "command:connect-directory", "command:set-directory", "command:end-directory", "command:make-directory-secret", "command:end-directory-secret", "query:list-directory-users",
 			"query:list-directory-groups", "command:map-directory-group", "query:get-backups", "command:name-backups", "query:get-company-sign-in", "command:set-company-sign-in", "command:ask-company-proof",
-			"command:use-company-proof", "command:refuse-admin-claim"} {
+			"command:use-company-proof", "command:refuse-admin-claim",
+			"command:recover-member", "command:recover-account", "command:withdraw-recovery", "command:refuse-recovery"} {
 			if !strings.Contains(architecture, `"id": "`+want+`"`) {
 				t.Errorf("the architecture holds no %s", want)
 			}
@@ -356,6 +381,70 @@ func TestGuestsWiring(t *testing.T) {
 		}
 	}
 	checkMembership(t, p, binary, "TestGuests", guestsChecks)
+	checkMembership(t, p, binary, "TestGuestManyRows", []string{
+		"ST-SUP-RP11-LC31-T05 The reads of a person stay fast and none fails, while a guest with 19,000 rows in another tenant runs 20 lists at one time",
+	})
+}
+
+// treeGuestsService and treeGuestsSchema are the service of guestsService whose documents are a tree, and whose notes go with
+// their document (ST-SUP-RP10-LC79). A document and a note can each be shared. No row holds a personal value or a file, and
+// no worker consumes a message, so the worker role gets each right for the end of a share from the shares alone.
+var (
+	treeGuestsService = strings.NewReplacer(
+		"      - {name: title, type: string, min_length: 1, max_length: 255}\n", `      - {name: title, type: string, min_length: 1, max_length: 255}
+      - {name: parent_id, type: ref, to: Document, optional: true}
+    tree: {parent: parent_id, max_depth: 8}
+    references:
+      parent_id: {relation: parent, permission: edit}
+`,
+		"update: edit, delete: edit, list: view}", "update: edit, delete: remove, list: view}",
+		"{relation: document, permission: contribute}", "{relation: document, permission: contribute, follows: true}",
+		"    relationships:\n      - {relation: author,", "    shares:\n      reader: {given_by: remove}\n    relationships:\n      - {relation: author,",
+	).Replace(guestsService)
+	treeGuestsSchema = strings.NewReplacer(
+		"	permission view = owner + viewer + partner + reader\n", "	relation parent: document\n	permission view = owner + viewer + partner + reader + parent->view\n	permission remove = owner + parent->remove\n",
+		"	permission view = document->view\n", "	relation reader: user | guest\n	permission view = document->view + reader + remove\n	permission remove = document->remove\n",
+	).Replace(guestsSchema)
+)
+
+// treeGuestsChecks are the checks of the generated service that TestTreeGuestsWiring runs.
+var treeGuestsChecks = []string{
+	"ST-SUP-RP04-LC23-T17 A delete of a document takes the shared document below it and its shared note with it, and ends their shares, their invitations and the stored answers of their guests",
+	"ST-SUP-RP04-LC23-T18 A delete of a document with no document below it takes its shared note with it and ends the share",
+}
+
+// The proof of the end of the shares of the rows that go with a deleted row, which the outbox worker deletes as the worker
+// role.
+func TestTreeGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, treeGuestsSchema, treeGuestsService)
+	checkMembership(t, p, binary, "TestTreeGuests", treeGuestsChecks)
+}
+
+// trashGuestsService is the service of treeGuestsService whose documents have a trash with an end.
+var trashGuestsService = strings.NewReplacer(
+	"    tree: {parent: parent_id, max_depth: 8}\n", "    tree: {parent: parent_id, max_depth: 8}\n    trash: {keep_for: 30d}\n",
+	"permissions: {create: create_document, read: view, update: edit, delete: remove, list: view}", "permissions: {create: create_document, read: view, update: edit, delete: remove, list: view, trash: remove, restore: remove}",
+	"    entity: Document\n    operations: [create, read, update, delete, list]", "    entity: Document\n    operations: [create, read, update, delete, list, trash, restore]",
+).Replace(treeGuestsService)
+
+// trashGuestsChecks are the checks of the generated service that TestTrashGuestsWiring runs.
+var trashGuestsChecks = []string{
+	"ST-SUP-RP04-LC23-T19 The end of the time in the trash ends the shares, the invitations and the stored answers of the guests of the document, of the document below it and of the note that follows, and a document with time left keeps its share",
+}
+
+// The proof of the end of the shares of the rows whose time in the trash has ended: the controller deletes the row in the
+// trash as the role of the service, and the outbox worker the rows below it as the worker role.
+func TestTrashGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, treeGuestsSchema, trashGuestsService)
+	checkMembership(t, p, binary, "TestTrashGuests", trashGuestsChecks)
 }
 
 // wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can

@@ -404,7 +404,7 @@ func unitReads(t *testing.T, unit scanUnit, emits bool) []scanRead {
 						prefixes = append(prefixes, prefix)
 					}
 				}
-				if len(prefixes) == 0 {
+				if len(prefixes) == 0 && !countsOnly(x.file, enclosingFunc(toks, i)) {
 					reads = append(reads, scanRead{file: x.file, unresolved: "the environment is enumerated with no prefix"})
 				}
 				for _, y := range all {
@@ -451,6 +451,13 @@ func subscriptionPattern(file string, toks []tok, at int) int {
 		return at + 2
 	}
 	return -1
+}
+
+// countsOnly tells whether the function fn of file goes over the environment only to tell whether it holds a variable at
+// all, and reads the value of none. fault.Bare is the one such function: the argument check shows the reason of a fault
+// only in a process with no variable.
+func countsOnly(file, fn string) bool {
+	return fn == "Bare" && strings.HasSuffix(filepath.ToSlash(file), "registry/runtime/internal/fault/fault.go")
 }
 
 // enclosingFunc gives the name of the plain function, with no receiver, whose body holds the position, or "": at

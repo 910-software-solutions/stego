@@ -54,11 +54,9 @@ JOIN ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[])) AS
 	ON r.resource_type = e.resource_type AND r.row_id = e.row_id
 WHERE r.tenant_id = $1
 ORDER BY r.principal_id, r.key`
-	// The primary key of the key table starts with the tenant and the principal, so this reads only their own keys.
-	ownAnswersSQL = `SELECT principal_id, key FROM {schema}.idempotency_keys
-WHERE tenant_id = $1 AND principal_id = ANY($2::text[]) AND status = 'completed' AND expires_at > pg_catalog.now()
-ORDER BY principal_id, key`
-	closeSQL = `WITH closed AS (
+	guestKeysSQL  = `SELECT o_principal, o_key FROM {schema}.` + guestKeysFunction + `($1::text, $2::text[])`
+	guestCloseSQL = `SELECT {schema}.` + guestCloseFunction + `($1::text, $2::text[], $3::text[], $4::bytea[], $5::bytea[])`
+	closeSQL      = `WITH closed AS (
 	SELECT principal_id, key, headers, body
 	FROM ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::bytea[]), pg_catalog.unnest($5::bytea[])) AS c(principal_id, key, headers, body)
 ), entries AS (
@@ -106,16 +104,17 @@ func LockErasures(ctx context.Context, tx RowsTx, tenant, schema string, alone b
 	return err
 }
 
-// Erasure is what CloseAnswers knows of one delete, or of principals whose way to some rows ended: the tenant, the rows, the answer that it puts in place of each
-// stored one, the sealer of the service, or nil, and the schema of the key table, or empty for KeySchema.
+// Erasure is what CloseAnswers knows of one delete, or of guests whose share of a row ended: the tenant, the rows or the guests, the answer that it puts
+// in place of each stored one, the sealer of the service, or nil, and the schema of the key table, or empty for KeySchema.
 type Erasure struct {
 	Tenant string
 	Rows   []RowEntry
-	// Principals, when it is not empty, closes each answer of these principals in place of those of Rows.
-	Principals []string
-	Answer     Response
-	Sealer     Sealer
-	Schema     string
+	// Guests, when it is not empty, closes each answer of these principals of the type guest in place of those of Rows, by
+	// the functions of GuestAnswersMigration.
+	Guests []string
+	Answer Response
+	Sealer Sealer
+	Schema string
 }
 
 // CloseAnswers replaces the code, the headers and the body of each completed key whose answer can hold one of the
@@ -129,15 +128,15 @@ func CloseAnswers(ctx context.Context, tx RowsTx, e Erasure) (int64, error) {
 	if e.Schema != "" && !rolePattern.MatchString(e.Schema) {
 		return 0, errors.New("idempotency: the schema of the key table is not a lower-case SQL name")
 	}
-	if len(e.Principals) > 0 && len(e.Rows) == 0 {
-		principals, keys, err := heldAnswers(ctx, tx, withSchema(ownAnswersSQL, e.Schema), e.Tenant, e.Principals)
+	if len(e.Guests) > 0 && len(e.Rows) == 0 {
+		principals, keys, err := heldAnswers(ctx, tx, withSchema(guestKeysSQL, e.Schema), e.Tenant, e.Guests)
 		if err != nil {
 			return 0, err
 		}
 		return closeKeys(ctx, tx, e, principals, keys)
 	}
-	if len(e.Principals) > 0 {
-		return 0, errors.New("idempotency: a close is of rows or of principals")
+	if len(e.Guests) > 0 {
+		return 0, errors.New("idempotency: a close is of rows or of guests")
 	}
 	if len(e.Rows) == 0 {
 		return 0, nil
@@ -167,6 +166,14 @@ func closeKeys(ctx context.Context, tx RowsTx, e Erasure, principals, keys []str
 				return 0, err
 			}
 		}
+		if len(e.Guests) > 0 {
+			n, err := closeGuests(ctx, tx, e, principals[start:end], keys[start:end], headers, bodies)
+			if err != nil {
+				return 0, err
+			}
+			closed += n
+			continue
+		}
 		result, err := tx.ExecContext(ctx, withSchema(closeSQL, e.Schema), e.Tenant, principals[start:end], keys[start:end], headers, bodies, e.Answer.Status)
 		if err != nil {
 			return 0, err
@@ -178,6 +185,21 @@ func closeKeys(ctx context.Context, tx RowsTx, e Erasure, principals, keys []str
 		closed += n
 	}
 	return closed, nil
+}
+
+// closeGuests puts the closed answers in place of the stored ones of guests, and gives how many it closed.
+func closeGuests(ctx context.Context, tx RowsTx, e Erasure, guests, keys []string, headers, bodies [][]byte) (closed int64, err error) {
+	rows, err := tx.QueryContext(ctx, withSchema(guestCloseSQL, e.Schema), e.Tenant, guests, keys, headers, bodies)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&closed); err != nil {
+			return 0, err
+		}
+	}
+	return closed, rows.Err()
 }
 
 // heldAnswers reads the principal and the key of each answer that statement names.

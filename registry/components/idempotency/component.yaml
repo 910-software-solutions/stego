@@ -16,7 +16,9 @@ name: idempotency
 # closed (ST-SUP-RP07-LC14).
 # Version 0.7.0 leaves a field with value_from: caller_id out of the values that a request gives (ST-DECL-INV119). It
 # needs runtime v0.270.0.
-version: 0.7.0
+# Version 0.8.0 takes the operations trash, restore, archive and unarchive in required_on (ST-SUP-RC20-OC75). It needs
+# runtime v0.271.0.
+version: 0.8.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/idempotency

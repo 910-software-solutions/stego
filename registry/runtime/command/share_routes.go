@@ -411,7 +411,7 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 // share gives nothing of the row, also while they have another share (ST-SUP-RP07-LC14).
 func (s *shareRoutes) closeAnswers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, person string) error {
 	_, account, _ := strings.Cut(person, ":")
-	erasure := idempotency.Erasure{Tenant: t.ID(), Principals: []string{authz.GuestType + ":" + account}, Answer: s.rt.erasedAnswer()}
+	erasure := idempotency.Erasure{Tenant: t.ID(), Guests: []string{authz.GuestType + ":" + account}, Answer: s.rt.erasedAnswer()}
 	if s.rt.cfg.Ring != nil {
 		erasure.Sealer = answerSealer{ring: s.rt.cfg.Ring}
 	}
@@ -467,14 +467,33 @@ func shareState(row tenant.SharedRow, more map[string]any) map[string]any {
 	return state
 }
 
-// lockRow locks row against its delete, and gives gone when it is not there.
+// lockRow locks row against its delete, and gives gone when it is not there or in the trash. A row in the archive gets no
+// new share, as it gets no new relationship: ErrArchived (ST-SUP-RP10-LC73).
 func (s *shareRoutes) lockRow(ctx context.Context, q tenant.Querier, t tenant.Tenant, row tenant.SharedRow, gone error) error {
 	var there int
-	err := q.QueryRowContext(ctx, s.Shares.Entities[row.Entity].LockRow, t.ID(), row.Row).Scan(&there)
+	entity := s.Shares.Entities[row.Entity]
+	err := q.QueryRowContext(ctx, entity.LockRow, t.ID(), row.Row).Scan(&there)
 	if errors.Is(err, sql.ErrNoRows) {
 		return gone
 	}
-	return err
+	if err != nil || entity.Marks == "" {
+		return err
+	}
+	rows, err := q.QueryContext(ctx, entity.Marks, t.ID(), []string{row.Row})
+	if err != nil {
+		return err
+	}
+	walk, err := scanMarks(rows)
+	if err != nil {
+		return err
+	}
+	switch marks, there := walk.of(row.Row); {
+	case !there, marks.InTrash():
+		return gone
+	case marks.InArchive():
+		return ErrArchived
+	}
+	return nil
 }
 
 // shareInvitationItem is one invitation to a row in an answer.
@@ -745,13 +764,6 @@ func (s *shareRoutes) redeem(ctx context.Context, req Request, caller authn.Iden
 		return none(memberChangeError(err, hooked))
 	}
 	return result, made, nil
-}
-
-// secretOf tells whether text has the form of a secret with the prefix prefix.
-func secretOf(prefix, text string) bool {
-	random, ok := strings.CutPrefix(text, prefix)
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(random)
-	return ok && err == nil && len(decoded) == invitationSecretSize
 }
 
 // sharedWith is one share of the list of shares: the account of the person, and whether they are a guest here.

@@ -1,6 +1,9 @@
 package delivery
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,9 +55,11 @@ func TestLoadContainerfile(t *testing.T) {
 				return strings.Replace(s, "COPY fills/ ./fills/\n", "COPY <<EOF ./fills/\npackage fills\nEOF\n", 1)
 			},
 			"another output folder in the build than in the copy": func(s string) string {
-				return strings.Replace(s, " ./out'", " ./other'", 1)
+				return strings.Replace(s, " ./out'\n", " ./other'\n", 1)
 			},
-			"a comment changed": func(s string) string { return strings.Replace(s, "Do not edit it.", "Edit it.", 1) },
+			"no start check of the executable": func(s string) string { return strings.Replace(s, "RUN "+startCheck+"\n", "", 1) },
+			"a start check that runs as root":  func(s string) string { return strings.Replace(s, "USER "+ImageUser+"\nRUN", "RUN", 1) },
+			"a comment changed":                func(s string) string { return strings.Replace(s, "Do not edit it.", "Edit it.", 1) },
 		} {
 			changed := change(text)
 			if changed == text {
@@ -76,6 +81,42 @@ func TestLoadContainerfile(t *testing.T) {
 		_, err = LoadContainerfile([]byte(strings.Replace(text, "COPY fills/ ./fills/\n", "COPY --link --from=other /x /src/x\n", 1)))
 		if err == nil || !strings.Contains(err.Error(), "the build stage copies from another image: --link --from=other") {
 			t.Errorf("the refusal of a COPY with --from after another flag is %v", err)
+		}
+	})
+}
+
+func TestContainerfileStartCheck(t *testing.T) {
+	t.Run("ST-DLV-UC03-R04-T07 The image build runs the start check of the executable with an empty environment, fails with it, and says when the build host cannot run it", func(t *testing.T) {
+		dir := t.TempDir()
+		executable := filepath.Join(dir, "service")
+		script := func(name, text string) {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := WriteContainerfile("orders", ContainerSource{OutputDir: "out"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), " -o "+ImageExecutable+" ./out'\nUSER "+ImageUser+"\nRUN "+startCheck+"\nFROM scratch\n") {
+			t.Fatalf("the image build does not end with the start check:\n%s", data)
+		}
+		for _, c := range []struct {
+			name, arch, service, output string
+			fails                       bool
+		}{
+			{"a sound service", "x86_64", "test \"$*\" = check && test -z \"$DATABASE_URL\"", "", false},
+			{"a service that would stop at its start", "x86_64", "echo record; exit 1", "record\n", true},
+			{"a build host of another architecture", "aarch64", "exit 1", "NOTE: the check of the start did not run: this build host is not amd64\n", false},
+		} {
+			script("uname", "test \"$*\" = -m && echo "+c.arch)
+			script("service", c.service)
+			cmd := exec.Command("/bin/sh", "-ec", strings.ReplaceAll(startCheck, ImageExecutable, executable))
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "DATABASE_URL=x"}
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != c.fails || string(output) != c.output {
+				t.Errorf("%s gave %v and %q, want the output %q", c.name, err, output, c.output)
+			}
 		}
 	})
 }

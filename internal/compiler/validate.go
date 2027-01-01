@@ -104,6 +104,9 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	// A tree whose rows below a row cannot be deleted with it, and a share that each create gives its caller
 	// (ST-DECL-INV118).
 	warnings = append(warnings, declaration.TreeWarnings(service, schema)...)
+	// A tree whose row with rows below it cannot go to the trash or the archive (ST-DECL-INV128).
+	warnings = append(warnings, declaration.TreeMarkWarnings(service, schema)...)
+	warnings = append(warnings, declaration.KeepForWarnings(service, schema)...)
 	if moveAccessPending(projectDir, "v"+MoveAccessRuntimeVersion) {
 		warnings = append(warnings, declaration.MoveAccessWarnings(service, schema)...)
 	}
@@ -131,10 +134,6 @@ func moveAccessPending(projectDir, first string) bool {
 	}
 	return semver.Compare(archetype.Runtime.Version, first) < 0
 }
-
-// serveGuests lets a service have guests (ST-DECL-EN32). It is false until the security reading of their runtime is done,
-// so validate refuses tenancy.guests in each service.
-var serveGuests = false
 
 // guestReachSettings gives what each share of the service opens to a guest (ST-DECL-INV134).
 func guestReachSettings(service *types.ServiceDeclaration, projectDir string) []declaration.Setting {
@@ -826,7 +825,7 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
 	// The routes of the shares are of the runtime data path (ST-DECL-EN32).
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
-	facts.GuestsUnserved = !serveGuests || components != nil && !facts.RuntimeData
+	facts.GuestsUnserved = components != nil && !facts.RuntimeData
 	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
 	// setting subject_claim, or sub.
 	slices.Sort(names)

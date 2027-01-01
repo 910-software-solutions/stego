@@ -195,10 +195,18 @@ type runtimeWiringData struct {
 	// Trees are the entities with a tree that a collection, a command or a worker writes, in the order of the
 	// declaration, whose rows below a deleted row the outbox worker deletes (ST-SUP-RP10-LC67); TreeImports are the
 	// packages of their values, by the name that the wiring gives each; TreeAttempts tells that a field of one of them
-	// counts wrong checks, and TreeValues that one is personal or a file.
-	Trees                    []wiredTree
-	TreeImports              []wiredImport
-	TreeAttempts, TreeValues bool
+	// counts wrong checks, TreeValues that one is personal or a file, and TreeShares that a row of one of them can be
+	// shared.
+	Trees                                []wiredTree
+	TreeImports                          []wiredImport
+	TreeAttempts, TreeValues, TreeShares bool
+	// Trash are the entities with a keep_for that one of them writes, whose rows the controller deletes when their time in
+	// the trash has ended (ST-SUP-RP10-LC76).
+	Trash []wiredTrash
+	// Children are the child entities of the entities with a trash that one of them writes, one that refers to another one
+	// before it, and ChildTables the tables of those of an entity whose rows are removed in steps (ST-SUP-RP10-LC76).
+	Children    []wiredTrash
+	ChildTables []string
 	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
 	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
 	Limits       rateLimitData
@@ -212,17 +220,86 @@ type runtimeWiringData struct {
 // *command.Entity, and its table.
 type wiredTree struct{ Entity, Value, Table string }
 
+// wiredTrash is one entity of the job trash-purge in the runtime wiring: the Go expression of its generated declaration,
+// and the name of the change event of a delete, or empty for a service with no change events.
+type wiredTrash struct{ Value, Deleted string }
+
 // wiredImport is one package that the runtime wiring imports under a name of its own.
 type wiredImport struct{ Name, Path string }
 
-// trees sets the data of the tree entities of the declaration. The value of an entity comes from the first package that
+// entitySource is a generated package that declares the entities that it writes.
+type entitySource struct {
+	wiredImport
+	writes func(entity string) bool
+}
+
+// wired gives the declaration of the entity that the package writes, with the name of the change event of a delete.
+func (s entitySource) wired(svc *types.ServiceDeclaration, entity string, events bool) wiredTrash {
+	wired := wiredTrash{Value: s.Name + "." + entity + "Entity"}
+	if events {
+		wired.Deleted = command.ChangeEventType(svc.Name, entity, command.EventDeleted)
+	}
+	return wired
+}
+
+// children sets the data of the child entities of the entities with a trash, whose rows go with the row that they are in.
+func (d *runtimeWiringData) children(svc *types.ServiceDeclaration, sources []entitySource, events bool) {
+	byName := map[string]types.Entity{}
+	for _, e := range svc.Entities {
+		byName[e.Name] = e
+	}
+	placed := map[string]bool{}
+	var place func(e types.Entity)
+	place = func(e types.Entity) {
+		// The worker that removes a row in steps reads the child rows of each one, also when the service has none there.
+		inTrash, inSteps := false, false
+		for _, f := range e.Fields {
+			if to := byName[f.To]; f.Type == types.FieldTypeRef && to.Trash != nil && svc.LeavesWithTrash(e, types.Entity{}) {
+				inTrash, inSteps = true, inSteps || types.RemovedInSteps(svc.Entities, to)
+			}
+		}
+		if placed[e.Name] || !inTrash {
+			return
+		}
+		placed[e.Name] = true
+		// The rows that refer to rows of this one go first, or the foreign key would hold these.
+		for _, other := range svc.Entities {
+			if slices.ContainsFunc(other.Fields, func(f types.Field) bool { return f.Type == types.FieldTypeRef && f.To == e.Name }) {
+				place(other)
+			}
+		}
+		for _, source := range sources {
+			if source.Path == "" || !source.writes(e.Name) {
+				continue
+			}
+			if !slices.Contains(d.TreeImports, source.wiredImport) {
+				d.TreeImports = append(d.TreeImports, source.wiredImport)
+			}
+			d.Children = append(d.Children, source.wired(svc, e.Name, events))
+			if inSteps {
+				d.ChildTables = append(d.ChildTables, postgresadapter.TableName(e.Name))
+				d.holds(e)
+			}
+			return
+		}
+	}
+	for _, e := range svc.Entities {
+		place(e)
+	}
+}
+
+// holds keeps what a row of the entity, which the worker role deletes, can have besides its columns.
+func (d *runtimeWiringData) holds(e types.Entity) {
+	d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
+	d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
+	d.TreeShares = d.TreeShares || len(e.Shares) > 0
+}
+
+// trees sets the data of the tree entities of the declaration and of those with a time in the trash. The value of an entity comes from the first package that
 // declares it to be written: the data package of the collections, else the package of the commands, else that of the
-// workers. A tree that none of them writes has no value, and no row of it can be deleted.
+// workers. An entity that none of them writes has no value, and no row of it can be deleted.
 func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(component string, sub ...string) string) {
-	sources := []struct {
-		wiredImport
-		writes func(entity string) bool
-	}{
+	sources := []entitySource{
 		{wiredImport{"collectionentities", pkg(restAPIComponent, "data")}, func(entity string) bool {
 			return d.API != "" && slices.ContainsFunc(svc.Collections, func(c types.Collection) bool { return c.Entity == entity })
 		}},
@@ -233,8 +310,10 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 			return slices.ContainsFunc(svc.Workers, func(w types.Worker) bool { return slices.Contains(w.Writes, entity) })
 		}},
 	}
+	d.children(svc, sources, pkg(command.KafkaComponent) != "")
 	for _, e := range svc.Entities {
-		if e.Tree == nil {
+		keeps := e.Trash != nil && e.Trash.KeepFor != ""
+		if !types.RemovedInSteps(svc.Entities, e) && !keeps {
 			continue
 		}
 		for _, source := range sources {
@@ -244,9 +323,14 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 			if !slices.Contains(d.TreeImports, source.wiredImport) {
 				d.TreeImports = append(d.TreeImports, source.wiredImport)
 			}
+			if keeps {
+				d.Trash = append(d.Trash, source.wired(svc, e.Name, pkg(command.KafkaComponent) != ""))
+			}
+			if !types.RemovedInSteps(svc.Entities, e) {
+				break
+			}
 			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
-			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
-			d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
+			d.holds(e)
 			break
 		}
 	}
@@ -422,6 +506,8 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// The tenant check reads the pattern that the main router, mux, matches (ST-SUP-RC27-OC11).
 		MiddlewareWrapExpr: "%s.Middleware(mux, %s)",
 		MigrationJob:       &gen.MigrationJobSpec{Namespace: RuntimeWiringNamespace, Function: "Migrate", Stage: "MigrationStage"},
+		// The process with the one argument check makes the parts of the start on stand-ins and ends.
+		StartCheck: &gen.StartCheckSpec{Namespace: RuntimeWiringNamespace, Begin: "BeginCheck", Database: "CheckDatabase"},
 		// The modes of the process are read first, so a refused mode has its own stage (ST-GEN-INV26).
 		ModeSelection: &gen.ModeSelectionSpec{Namespace: RuntimeWiringNamespace, Function: "Modes"},
 		GoModRequires: map[string]string{
@@ -772,7 +858,7 @@ func writeMigrationJob(buf *bytes.Buffer, call, stage string) {
 	if call == "" {
 		return
 	}
-	fmt.Fprintf(buf, "\tif len(os.Args) == 2 && os.Args[1] == %q {\n\t\tif err := %s; err != nil {\n\t\t\tstegoReportFailure(os.Stderr, &stegoServiceFailure{stage: %s, cause: err})\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n", "migrate", call, stage)
+	fmt.Fprintf(buf, "\tif len(os.Args) == 2 && os.Args[1] == %q {\n\t\tif err := stegoGuard(func() error { return %s }); err != nil {\n\t\t\tstegoReportFailure(os.Stderr, &stegoServiceFailure{stage: %s, cause: err})\n\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n", "migrate", call, stage)
 }
 
 // jwtAuthComponent is the auth provider whose settings the verifier of the runtime data path takes.

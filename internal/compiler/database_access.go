@@ -162,6 +162,17 @@ func needsDatabaseAccessCheck(input AssemblerInput, consumed map[int]bool) bool 
 	return false
 }
 
+// writeDatabaseAccessCheck writes the check of the rights of the runtime login, at the stage database.access. A
+// process that waits asks a database that goes away during the check again.
+func writeDatabaseAccessCheck(buf *bytes.Buffer, alias, parent string, waits bool) {
+	buf.WriteString("\tstegoStage = \"database.access\"\n")
+	if waits {
+		buf.WriteString(waitingStep(parent, fmt.Sprintf("\t\tif err := %s.VerifyRuntime(ctx, db); err != nil {\n\t\t\tif stegohealth.Transient(err) { err = &stegoDatabaseFault{cause: err} }\n\t\t\treturn struct{}{}, err\n\t\t}\n", alias)))
+		return
+	}
+	fmt.Fprintf(buf, "\tif err := %s.VerifyRuntime(%s, db); err != nil { return err }\n", alias, parent)
+}
+
 func containsDatabasePrivilege(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {
@@ -174,8 +185,10 @@ func containsDatabasePrivilege(values []string, wanted string) bool {
 // schemaCheckCall gives the statements of main.go that run the schema check of a consumed wiring after the database
 // ping and before the access check: the stage database.schema, and on a refusal the stage that the Stage function of
 // the same package gives for the error, such as database.schema for a schema fault or database.access for a connection
-// that did not open (ST-SUP-RC02-OC57). It gives no statement when no wiring declares a schema check.
-func schemaCheckCall(input AssemblerInput, imports importResult, consumed map[int]bool, parent string) (string, error) {
+// that did not open (ST-SUP-RC02-OC57). A process that waits runs the check again while its error is an outage that ends
+// by itself, such as a table that the migration Job still makes. It gives no statement when no wiring declares a schema
+// check.
+func schemaCheckCall(input AssemblerInput, imports importResult, consumed map[int]bool, parent string, waits bool) (string, error) {
 	var out string
 	for i, component := range input.Wirings {
 		if component.Wiring == nil || component.Wiring.SchemaCheck == nil {
@@ -192,6 +205,10 @@ func schemaCheckCall(input AssemblerInput, imports importResult, consumed map[in
 		name := path.Base(check.Namespace)
 		if renamed := imports.Renames[i][name]; renamed != "" {
 			name = renamed
+		}
+		if waits {
+			out = "\tstegoStage = \"database.schema\"\n" + waitingStep(parent, fmt.Sprintf("\t\tif err := %s.%s(ctx, db); err != nil {\n\t\t\tstegoStage = %s.%s(err)\n\t\t\treturn struct{}{}, err\n\t\t}\n", name, check.Function, name, check.Stage))
+			continue
 		}
 		out = fmt.Sprintf("\tstegoStage = \"database.schema\"\n\tif err := %s.%s(%s, db); err != nil {\n\t\tstegoStage = %s.%s(err)\n\t\treturn err\n\t}\n", name, check.Function, parent, name, check.Stage)
 	}

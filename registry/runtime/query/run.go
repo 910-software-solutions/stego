@@ -17,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -102,9 +103,9 @@ type Runtime struct {
 	transfers   *files.Transfers
 	// searchAbandoned counts the lists over MaxForeignResults by entity; nil without a Meter.
 	searchAbandoned metric.Int64Counter
-	// searches are the places of the long searches, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
+	// searches are the places of the long searches, lists those of each person for each entity, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
 	searches   *limit.Share
-	longLists  *longLists
+	lists      *limit.Share
 	searchBusy metric.Int64Counter
 
 	cursorAEAD cipher.AEAD
@@ -169,7 +170,7 @@ func New(cfg Config) (*Runtime, error) {
 		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase,
 		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept,
 		files: cfg.Files, transfers: cfg.Transfers, share: cfg.Share,
-		searches: longSearches(cfg.DB.Stats().MaxOpenConnections), longLists: &longLists{until: map[longList]time.Time{}}}
+		searches: longSearches(cfg.DB.Stats().MaxOpenConnections), lists: listPlaces()}
 	if cfg.Meter != nil {
 		counter, err := cfg.Meter.Meter(instrumentation).Int64Counter("query.list.over_bound",
 			metric.WithDescription("The lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))
@@ -223,7 +224,8 @@ type Query struct {
 
 // NewQuery makes the declaration of the query named name, which reads the entities reads. A list of one of them
 // decides the permission that the entity declares for list.
-func NewQuery(name string, reads ...Readable) (*Query, error) {
+func NewQuery(name string, reads ...Readable) (_ *Query, err error) {
+	defer func() { err = fault.Refused("query", name, err) }()
 	if name == "" {
 		return nil, errors.New("query: a query needs a name")
 	}
@@ -243,7 +245,8 @@ func NewQuery(name string, reads ...Readable) (*Query, error) {
 // NewListQuery makes the declaration of the list query named name, which lists the entity lists on its declared
 // permission and also reads the entities reads. A list of lists decides permission; a list of another entity decides
 // the permission that the entity declares for list (ST-SUP-RP11-LC07).
-func NewListQuery(name string, lists Readable, permission string, reads ...Readable) (*Query, error) {
+func NewListQuery(name string, lists Readable, permission string, reads ...Readable) (_ *Query, err error) {
+	defer func() { err = fault.Refused("query", name, err) }()
 	if lists == nil || lists.info() == nil || permission == "" {
 		return nil, fmt.Errorf("query: the list query %s needs the entity it lists and its permission", name)
 	}
