@@ -586,6 +586,42 @@ func TestManyRows(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP06-LC30-T02 A delete of one row and of many marks each removal of their relationships, and a create marks nothing", func(t *testing.T) {
+		f := newFiler(t, 3, nil)
+		for k := range 3 {
+			f.add(fmt.Sprint("p", k))
+		}
+		if n := f.count(`SELECT count(*) FROM stego_outbox.messages WHERE yields`); n != 0 {
+			t.Fatalf("%d messages of the creates yield", n)
+		}
+		all := f.count(`SELECT count(*) FROM stego_outbox.messages WHERE destination = 'authz'`)
+		for _, remove := range []func(context.Context, *Repository[picture]) error{
+			func(ctx context.Context, r *Repository[picture]) error {
+				from, err := r.GetForDelete(ctx, "p0")
+				if err != nil {
+					return err
+				}
+				return r.Delete(ctx, from)
+			},
+			func(ctx context.Context, r *Repository[picture]) error {
+				_, err := r.DeleteAll(ctx, f.ofOrder.With("o1"), nil)
+				return err
+			},
+		} {
+			if err := f.edit("", func(ctx context.Context, _ *Handle[testProbe], r *Repository[picture], _ Loaded[order]) error {
+				return remove(ctx, r)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := f.count(`SELECT count(*) FROM stego_outbox.messages WHERE yields AND kind = 'authz.delete_relation'`); n != 6 {
+			t.Errorf("%d removals yield, want two for each row", n)
+		}
+		if n := f.count(`SELECT count(*) FROM stego_outbox.messages WHERE destination = 'authz'`) - all; n != 6 {
+			t.Errorf("the deletes wrote %d messages for the relay, want 6", n)
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC64-T04 One denied row, also one that is denied after its lock, makes DeleteAll not found and deletes nothing, and more rows than its bound are refused", func(t *testing.T) {
 		f := newFiler(t, 3, nil)
 		for k := range 3 {

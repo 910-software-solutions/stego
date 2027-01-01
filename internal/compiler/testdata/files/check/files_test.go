@@ -376,12 +376,15 @@ func (s *service) count(t *testing.T, query string, args ...any) int64 {
 	return n
 }
 
-// eventually waits until ok holds.
+// queue tells what the relay and the other workers still have to do. TestFiles sets it.
+var queue = func() string { return "" }
+
+// eventually waits until ok holds. Its failure names the step and the messages that wait.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(2 * time.Minute); !ok(); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("after 2 minutes: %s", what)
+			t.Fatalf("after 2 minutes: %s; the messages that wait: %s", what, queue())
 		}
 	}
 }
@@ -460,6 +463,15 @@ func TestFiles(t *testing.T) {
 	s.provisioned(t, "t1", owner, stranger)
 	s.provisioned(t, "t2", foreign)
 	// create makes a row and waits until its relations are in SpiceDB, which the relay writes after the commit.
+	queue = func() string {
+		var waiting string
+		if err := s.admin.QueryRow(`SELECT coalesce(string_agg(format('%s %s of %s, the oldest %s s', n, kind, destination, age), '; '), 'none')
+			FROM (SELECT count(*) AS n, kind, destination, round(extract(epoch FROM now() - min(created_at))) AS age FROM stego_outbox.messages
+			WHERE state NOT IN ('done', 'discarded') GROUP BY kind, destination) AS q`).Scan(&waiting); err != nil {
+			return err.Error()
+		}
+		return waiting
+	}
 	create := func(t *testing.T, path, body string) string {
 		t.Helper()
 		id := s.post(t, owner, path, body).want(t, "a create at "+path, http.StatusCreated).text(t, "id")

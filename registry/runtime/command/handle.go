@@ -558,10 +558,11 @@ func (r *Repository[T]) relateDeclared(ctx context.Context, id string, tuples []
 }
 
 // writeTuple enqueues one tuple write through the authorization handle, after lock_timeout, or, in a CreateAll and a
-// DeleteAll, keeps it for writeTuples. Each failure breaks the handle.
+// DeleteAll, keeps it for writeTuples. An OperationDeleteRelation is always of a row that the transaction deletes. Each
+// failure breaks the handle.
 func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.Tuple) error {
 	if s.tuples != nil {
-		*s.tuples = append(*s.tuples, authz.TupleWrite{Operation: op, Tuple: tuple})
+		*s.tuples = append(*s.tuples, authz.TupleWrite{Operation: op, Tuple: tuple, Deleted: op == authz.OperationDeleteRelation})
 		return nil
 	}
 	if err := s.setLockTimeout(ctx); err != nil {
@@ -574,7 +575,7 @@ func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.
 	case authz.OperationDelete:
 		_, err = s.az.Unrelate(ctx, tuple)
 	default:
-		_, err = s.az.UnrelateAll(ctx, tuple.Resource, tuple.Relation)
+		_, err = s.az.UnrelateDeleted(ctx, tuple.Resource, tuple.Relation)
 	}
 	if err != nil {
 		return s.afterWrite(ctx, "relate", err)

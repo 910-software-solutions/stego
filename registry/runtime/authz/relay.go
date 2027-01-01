@@ -240,11 +240,12 @@ func (r *Relay) Principal() Principal { return r.principal }
 func (r *Relay) AlertBound() time.Duration { return r.bound }
 
 // Destination returns the registration of the relay on the outbox worker (ST-SUP-RP06-LC06, ST-SUP-RP01-LC25): the
-// destination authz, idempotent and must land, with Deliver as its handler, Hook as its state hook and RelaySlots slots.
+// destination authz, idempotent and must land, with Deliver as its handler, Hook as its state hook and RelaySlots slots,
+// one of which passes over the removals of the relationships of deleted rows (ST-SUP-RP01-LC43).
 func (r *Relay) Destination() outbox.Destination {
 	rules := Rules()
 	return outbox.Destination{Name: rules.Name, Idempotent: rules.Idempotent, MustLand: rules.MustLand, Handler: r.Deliver, StateHook: r.Hook,
-		NotUnderstoodBound: NotUnderstoodBound, Slots: RelaySlots}
+		NotUnderstoodBound: NotUnderstoodBound, Slots: RelaySlots, Ahead: true}
 }
 
 // NotUnderstoodBound is the not-understood bound of the destination authz, and no setting changes it: a tuple that

@@ -59,6 +59,11 @@ type Destination struct {
 	// the destination has messages, so an idle worker polls as one with no extra slot (ST-SUP-RP01-LC34,
 	// ST-SUP-RP01-LC05). Zero asks for none.
 	Slots int
+	// Ahead, when true, makes one slot of the destination claim the oldest message that does not yield
+	// (Message.Yields) before any that does, so a small write does not wait behind the messages of a large delete. That
+	// slot takes the messages that yield when there is no other, so each slot works. A destination with one slot
+	// keeps the order of the queue (ST-SUP-RP01-LC43).
+	Ahead bool
 	// Failing, when set, gives the fixed failure class of the destination while it fails each delivery in a row, or
 	// empty. The readiness of the worker mode names it (Worker.Failing), as it names a Kafka inbox that fails.
 	Failing func() string
@@ -431,18 +436,19 @@ func (w *Worker) Run(ctx context.Context) error {
 	}()
 	// Each registered destination claims and delivers in slots of its own, a bulkhead: a destination whose attempts
 	// are slow, refused or at their deadline holds only its own slots (ST-SUP-RP01-LC34).
-	for _, slot := range slots {
+	given := map[string]int{}
+	for i, slot := range append(slots[:len(slots):len(slots)], extra...) {
+		var woken <-chan struct{}
+		if i >= len(slots) {
+			woken = w.wakes[slot]
+		}
+		// The second slot of a destination that asks for it passes over the messages that yield.
+		given[slot]++
+		ahead := given[slot] == 2 && w.destinations[slot].Ahead
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			w.runOne(claimCtx, workCtx, slot, nil)
-		}()
-	}
-	for _, slot := range extra {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			w.runOne(claimCtx, workCtx, slot, w.wakes[slot])
+			w.runOne(claimCtx, workCtx, slot, ahead, woken)
 		}()
 	}
 	workers.Wait()
@@ -549,10 +555,11 @@ func (w *Worker) wake(destination string) {
 	}
 }
 
-// runOne claims and steps the messages of destination in one slot until claimCtx ends. A slot of its own, with a nil
+// runOne claims and steps the messages of destination in one slot until claimCtx ends; with ahead, the slot takes a
+// message that yields only when there is no other (Destination.Ahead). A slot of its own, with a nil
 // woken, polls the queue each PollInterval while no message is due. An extra slot sleeps until woken gives it a turn,
 // claims until no message is due, and sleeps again, so it makes no claim while the destination is idle.
-func (w *Worker) runOne(claimCtx, workCtx context.Context, destination string, woken <-chan struct{}) {
+func (w *Worker) runOne(claimCtx, workCtx context.Context, destination string, ahead bool, woken <-chan struct{}) {
 	var databaseAttempts int64
 	asleep := woken != nil
 	for w.claiming(claimCtx) {
@@ -565,7 +572,7 @@ func (w *Worker) runOne(claimCtx, workCtx context.Context, destination string, w
 				continue
 			}
 		}
-		n, err := w.cycleOf(claimCtx, workCtx, destination)
+		n, err := w.cycleOf(claimCtx, workCtx, destination, ahead)
 		if err != nil {
 			if claimCtx.Err() != nil {
 				return
@@ -679,12 +686,16 @@ func (w *Worker) purgeTick(ctx context.Context) (int64, int, error) {
 // cycle claims at most one message on claimCtx and takes its next step on workCtx. It claims only when this worker
 // can deliver, so a waiting batch never spends its lease before its step starts.
 func (w *Worker) cycle(claimCtx, workCtx context.Context) (int, error) {
-	return w.cycleOf(claimCtx, workCtx, "")
+	return w.cycleOf(claimCtx, workCtx, "", false)
 }
 
-// cycleOf is cycle for the messages of destination only, or for every destination when it is empty.
-func (w *Worker) cycleOf(claimCtx, workCtx context.Context, destination string) (int, error) {
-	deliveries, err := w.queue.claim(claimCtx, destination, 1, w.config.LeaseDuration)
+// cycleOf is cycle for the messages of destination only, or for every destination when it is empty. With ahead it
+// takes a message that yields only when there is no other.
+func (w *Worker) cycleOf(claimCtx, workCtx context.Context, destination string, ahead bool) (int, error) {
+	deliveries, err := w.queue.claim(claimCtx, destination, ahead, 1, w.config.LeaseDuration)
+	if err == nil && ahead && len(deliveries) == 0 {
+		deliveries, err = w.queue.claim(claimCtx, destination, false, 1, w.config.LeaseDuration)
+	}
 	if err != nil {
 		return 0, err
 	}
