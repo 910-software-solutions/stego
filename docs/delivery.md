@@ -53,6 +53,7 @@ platform supplies those values.
 3. Give each service a locked AppProject: restrict `sourceRepos` and `destinations`, and refuse the namespaces
    `kube-system` and `argocd`. STEGO refuses the project `default`.
 4. Choose the revision of the environment files. A full commit pins them. A protected branch follows them.
+5. Let the shared pipeline run the migration job on a new empty database (see "Check the start before a release").
 
 ## Probes and modes
 
@@ -395,7 +396,8 @@ While a process waits:
 | The key document or the discovery document of the issuer: a network fault, a time limit, a status of 500 or more other than 501, or 429 | `authn.keys.load`, `authn.discovery` | `key_document_url`, `discovery_document` |
 | The migration Job of the release | `migration.pending` | `migration_ledger` |
 
-Each other fault stops the start with the failure record. A fault that the process does not know stops it too. The
+Each other fault stops the start with the failure record. A fault that the process does not know stops it too. A
+fault of the declaration is found before a release (see "Check the start before a release"). The
 classes of a database that stops the start are:
 
 | Fault | Cause | When |
@@ -547,26 +549,34 @@ of the tokens, the schema manifest, the entities of the commands, the collection
 outbox queue and all its destinations, the consumers, the tickers, the steps of the migration job, the constructors of
 the fills and the routes. It reads no setting, opens no connection and no listener, and ends in less than a second. A
 sound service gives the exit status 0. Any other service gives the exit status 1 and one failure record on the error
-output, a JSON line with the event `service.failed`. It gives:
+output, a JSON line with the event `service.failed`. Other lines, such as `telemetry.runtime.started`, are no fault.
+The record gives:
 
 - `stego.stage`: the stage of the start, such as `service.run`, or `process.init` for the package initialisation,
   which runs before each other stage.
 - `stego.fault` and `stego.object`: the part of the declaration, such as `declaration.destinations`, and the generated
   name, such as `outbox_worker` or `order.place`. The fault `panic` is a panic of a fill or of the generated code.
-- `stego.reason`: the reason. Only the check and the package initialisation give it, because they read no setting.
+- `stego.reason`: the reason, such as the text of a panic. Only the check and the package initialisation give it,
+  because they read no setting.
 - `stego.remedy`: what to do.
 
 These run the check:
 
 | Where | When the service would stop |
 |---|---|
-| `stego apply` | It builds the generated code from the module cache of the host, with no network. The code stays written, and the command fails with the reason. When the service cannot be built there, such as before the first `stego deps`, one line says that the check did not run. |
+| `stego apply` | It builds the generated code from the module cache of the host, with no network. The code stays written, and the command fails with the reason. An apply that changes nothing runs the check too. When the service cannot be built there, such as before the first `stego deps`, the command passes, and one NOTE line says that the check did not run and why. The first build of a service takes up to some minutes, and a later one some seconds. |
 | `stego build` | It fails with the reason and writes no result. |
 | The build of the `Containerfile`, such as on Konflux | The build fails, with the failure record in its log. |
 
+The check makes the HTTP service and the gRPC service of a declaration. The binary of a browser-service takes the
+argument too, but only its package initialisation is checked. The processes of `grpc-processes` and the workloads of
+`controller` have a main of their own and do not take the argument.
+
 The check opens no database, so it cannot find a schema that PostgreSQL or SpiceDB refuses. Run the migration job on a
-new empty database before a release too. In a checkout of STEGO, `scripts/check-application-start.py` does both steps:
-it runs the check, starts a PostgreSQL and a SpiceDB container by their digests, and runs `migrate` on them:
+new empty database before a release too: the CI file that STEGO writes only calls the shared pipeline of the platform,
+so the platform adds this step there. In a checkout of STEGO, `scripts/check-application-start.py` does both steps, as
+`.github/workflows/application-build.yml` does for the example `user-management`: it runs the check, starts a
+PostgreSQL and a SpiceDB container by their digests, and runs `migrate` on them:
 
 ```
 python3 scripts/check-application-start.py --application <file> --project <folder> \

@@ -66,7 +66,7 @@ func TestStartCheckService(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-GEN-INV16-T02 The start check of a binary with a fault that only the runtime finds ends with 1 and one failure record with the stage, the class, the object, the remedy and the reason, and no Go stack", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T30 The start check of a binary with a fault that only the runtime finds ends with 1 and one failure record with the stage, the class, the object, the remedy and the reason, and no Go stack", func(t *testing.T) {
 		for _, c := range []struct {
 			name, file, old, new                 string
 			stage, fault, object, reason, remedy string
@@ -140,7 +140,7 @@ func TestStartCheckMain(t *testing.T) {
 		t.Fatal("no main.go")
 		return "", nil
 	}
-	t.Run("ST-GEN-INV16-T03 main.go takes the argument check before it reads any setting, opens no database in the check and ends before it listens", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T31 main.go takes the argument check before it reads any setting, opens no database in the check and ends before it listens", func(t *testing.T) {
 		source, err := main(t, wired())
 		if err != nil {
 			t.Fatal(err)
@@ -158,7 +158,7 @@ func TestStartCheckMain(t *testing.T) {
 			t.Error("HoldsStartCheck does not take the generated main.go")
 		}
 	})
-	t.Run("ST-GEN-INV16-T04 A service with no start check of its parts ends the argument check after its package initialisation, and a second or an invalid check is refused", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T32 A service with no start check of its parts ends the argument check after its package initialisation, and a second or an invalid check is refused", func(t *testing.T) {
 		plain := wired()
 		plain[0].Wiring.StartCheck = nil
 		source, err := main(t, plain)

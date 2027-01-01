@@ -82,7 +82,7 @@ func TestMust(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-SUP-RP14-LC05-T28 After the package initialisation Must panics and ends no process", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T28 After the package initialisation a refused declaration gives its fault, and Must panics and ends no process", func(t *testing.T) {
 		defer func() {
 			if recover() == nil {
 				t.Fatal("Must did not panic on an error outside the package initialisation")
