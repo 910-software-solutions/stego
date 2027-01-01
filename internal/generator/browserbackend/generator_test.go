@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/localtest"
+	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/coder/websocket"
 )
 
@@ -449,11 +451,20 @@ func TestGeneratedSchemaInputs(t *testing.T) {
 	testDefaultBrowser(t, "^TestSchemaInputValidation$", "TestSchemaInputValidation")
 }
 
-// Only the four checks of the unmodified fixture share a binary. Each starts a new process
+// TestGeneratedBrowserStartWait runs the tests of testdata/start: the start of the service binary and of the backend
+// while a part is away, and the faults that stop it (ST-SUP-RP14-LC26, ST-SUP-RC02-OC57).
+func TestGeneratedBrowserStartWait(t *testing.T) {
+	testDefaultBrowser(t, "^TestBrowser(ServiceWaits|StartStopsWhileItWaits|StartWaitTelemetry|StartRefusals)$",
+		"TestBrowserServiceWaits", "TestBrowserStartStopsWhileItWaits", "TestBrowserStartWaitTelemetry", "TestBrowserStartRefusals")
+}
+
+// Only the checks of the unmodified fixture share a binary. Each starts a new process
 // in the package folder. The other checks generate different modules or need a live browser.
 var (
 	defaultBuild                  sync.Once
 	defaultProject, defaultBinary string
+	// defaultService is the service binary of the same module.
+	defaultService string
 )
 
 func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
@@ -466,6 +477,20 @@ func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 			t.Fatal(err)
 		}
 		writeRuntime(t, defaultProject, new(Generator), fixture(), false)
+		waits, err := os.ReadFile("testdata/start/wait_test.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(defaultProject, "out/browser/start_wait_test.go"), waits, 0644); err != nil {
+			t.Fatal(err)
+		}
+		service := filepath.Join(defaultProject, "service")
+		build := exec.Command("go", "build", "-mod=readonly", "-o", service, "./out")
+		build.Dir = defaultProject
+		build.Env = localtest.GoEnv()
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build the generated browser service: %v\n%s", err, out)
+		}
 		binaries := filepath.Join(defaultProject, ".tests")
 		if err := os.Mkdir(binaries, 0700); err != nil {
 			t.Fatal(err)
@@ -481,7 +506,7 @@ func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 		if err != nil || len(entries) != 1 || entries[0].Name() != "browser.test" {
 			t.Fatalf("expected only browser.test, got %v (%v)", entries, err)
 		}
-		defaultBinary = filepath.Join(binaries, "browser.test")
+		defaultBinary, defaultService = filepath.Join(binaries, "browser.test"), service
 	})
 	if defaultBinary == "" {
 		t.Fatal("the generated browser tests did not compile")
@@ -490,7 +515,7 @@ func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, defaultBinary, "-test.count=1", "-test.timeout=90s", "-test.v", "-test.run", pattern)
 	cmd.Dir = filepath.Join(defaultProject, "out", "browser")
-	cmd.Env = localtest.GoEnv(postgres...)
+	cmd.Env = append(localtest.GoEnv(postgres...), "STEGO_TEST_BROWSER_BINARY="+defaultService)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("generated browser tests %s: %v\n%s", pattern, err, out)
@@ -541,7 +566,10 @@ func writeRuntime(t *testing.T, project string, g *Generator, ctx gen.Context, l
 		}
 		files = append(files, generated...)
 	}
-	shared, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: fixture().ModuleName, OutDirName: "out", GoVersion: "1.26.12", Wirings: wirings})
+	// The runtime pin of the archetype makes main serve its probes first and wait for a part that is away. The replace
+	// line of RuntimeRequirement gives the library of this checkout for each version.
+	shared, err := compiler.Assemble(compiler.AssemblerInput{ServiceName: "browser", ModuleName: fixture().ModuleName, OutDirName: "out", GoVersion: "1.26.12", Wirings: wirings,
+		Runtime: &registry.RuntimePin{Module: path.Dir(gen.TracingRuntimePackage), Version: "v0.0.0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
