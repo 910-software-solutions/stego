@@ -204,7 +204,9 @@ func start(t *testing.T) *env {
 
 	spaces, nodes, all := api.NewSpacesHandler(rt, nil), api.NewSpaceNodesHandler(rt, slots.NewValidateGate(numberGate{})), api.NewAllNodesHandler(rt)
 	mux := http.NewServeMux()
-	route := func(pattern string, serve http.HandlerFunc) { mux.HandleFunc(strings.Replace(pattern, " /", " /api/v1/", 1), serve) }
+	route := func(pattern string, serve http.HandlerFunc) {
+		mux.HandleFunc(strings.Replace(pattern, " /", " /api/v1/", 1), serve)
+	}
 	route("POST /spaces", spaces.Create)
 	route("GET /spaces/{id}", spaces.Read)
 	route("DELETE /spaces/{id}", spaces.Delete)
