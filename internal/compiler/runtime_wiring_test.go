@@ -801,6 +801,7 @@ var wiringCheckIDs = []string{
 	"ST-SUP-RC27-OC11-T02 The provisioning routes pass the tenant check on an empty service",
 	"ST-SUP-RC27-OC09-T01 A caller without the provision permission cannot provision a tenant",
 	"ST-SUP-RC27-OC09-T03 A grant on the service-level resource of one tenant provisions and retires no tenant",
+	"ST-SUP-RP14-LC23-T04 In a generated service, only the holder of the Retire permission on the whole service gets past the route of the failed messages",
 	"ST-SUP-RC27-OC10-T01 A provision and a retire each leave one audit row in their transaction",
 	"ST-SUP-RC35-OC02-T02 A generated service runs one runner for each declared worker in the worker mode",
 	"ST-SUP-RC35-OC06-T04 A consuming worker that writes commits as the worker role, which may write nothing it did not declare",

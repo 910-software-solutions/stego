@@ -333,7 +333,10 @@ func read(ctx gen.Context) (plan, error) {
 		// holds the own memberships only (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 		p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.AdminsOperation, ResourceType: provisioning.ResourceType,
 			Permission: provisioning.Provision, Route: tenancy.AdminsRoute(ctx.BasePath), Tenant: "admins"},
-			tenantPlan{Operation: tenancy.MyTenantsOperation, Route: tenancy.MyTenantsRoute(ctx.BasePath), Tenant: "mine"})
+			tenantPlan{Operation: tenancy.MyTenantsOperation, Route: tenancy.MyTenantsRoute(ctx.BasePath), Tenant: "mine"},
+			// The failed messages of a job that retires, all at once, which the operator resolves (ST-SUP-RP14-LC23).
+			tenantPlan{Operation: tenancy.RetiringOperation, ResourceType: provisioning.ResourceType,
+				Permission: provisioning.Retire, Route: tenancy.RetiringRoute(ctx.BasePath), Tenant: "retiring"})
 		// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 		for _, o := range tenancy.MemberOperations(ctx.Tenancy.Members) {
 			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "members"}
