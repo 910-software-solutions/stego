@@ -122,7 +122,9 @@ choice of the company.
 From that moment:
 
 - Each guest is out. A request of a guest gets the answer of a tenant that is not theirs, 403 `tenant.not_provisioned`.
-  In the first 5 seconds it can be 404 in place of 403. A list that STEGO sends to a guest at that moment sends no row more.
+  In the first 5 seconds it can be 404 in place of 403. In that time a guest who sends a request again with a key that
+  they already used can get their own earlier answer again, and nothing new. A list that STEGO sends to a guest at that
+  moment sends no row more.
 - Nobody makes an invitation to a row, and nobody accepts an older one.
 - `GET /my-shares` of a guest leaves out the shares in this tenant.
 - A member who holds a share keeps it.
@@ -134,6 +136,10 @@ invitation, whose time did not end. To take the access away for good, end the sh
 > **A message that a guest left for a worker does not come back.** When the worker takes it while the tenant allows no
 > guests, the worker refuses it and parks it. To allow guests again does not send it again. An operator can: see
 > [See and resolve the parked messages](commands-queries-workers.md#see-and-resolve-the-parked-messages).
+
+> **Switch off after the rollout is done.** While a replica of a release before this one still runs, it does not ask for the
+> choice when it decides. So it can serve a guest whom it already knows until it checks again whether they may come in. The
+> choice is fully in force when each replica and each worker runs the new release.
 
 `new_tenants: not_allowed` makes each new tenant start with no guests. STEGO stores the choice when a tenant opens, so a
 later change of `new_tenants` changes only the tenants that open after it. The migration job gives a choice to each tenant
