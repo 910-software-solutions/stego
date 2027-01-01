@@ -789,9 +789,10 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	}
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
-	facts.GuestsUnserved = !serveGuests
 	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
+	// The routes of the shares are of the runtime data path (ST-DECL-EN32).
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
+	facts.GuestsUnserved = !serveGuests || components != nil && !facts.RuntimeData
 	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
 	// setting subject_claim, or sub.
 	slices.Sort(names)

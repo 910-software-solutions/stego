@@ -265,6 +265,29 @@ func TestGuests(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-DECL-EN32 The invitations of the guests have the sign-in, the life and the number of those of the members, and the settings report gives each", func(t *testing.T) {
+		const from = "permission: see_guests"
+		for _, c := range []struct{ setting, path string }{{"recent_sign_in: {within: 30s}", "recent_sign_in.within"}, {"recent_sign_in: {proof: issued_at}", "recent_sign_in.reason"},
+			{"invitation_life: 169h", "invitation_life"}, {"open_invitations: 0", "open_invitations"}, {"open_invitations: 1001", "open_invitations"}} {
+			faults := guestsFaults(t, from, from+", "+c.setting)
+			if len(faults) != 1 || faults[0].Path != "tenancy.guests."+c.path {
+				t.Errorf("%s gives %+v, want one fault at %s", c.setting, faults, c.path)
+			}
+		}
+		if faults := guestsFaults(t, from, from+", recent_sign_in: {within: 1h}, invitation_life: 1h, open_invitations: 5"); len(faults) != 0 {
+			t.Errorf("good settings give %+v", faults)
+		}
+		service, _ := guestsCase(t)
+		got := map[string]Setting{}
+		for _, s := range tenancySettings(service) {
+			got[s.Path] = s
+		}
+		for path, value := range map[string]string{"recent_sign_in.within": "15m", "recent_sign_in.proof": "auth_time", "invitation_life": "168h", "open_invitations": "100", "max_guests": "1000", "max_people": "20"} {
+			if s := got["tenancy.guests."+path]; s.Value != value || !s.Default {
+				t.Errorf("tenancy.guests.%s is %+v, want the default %s", path, s, value)
+			}
+		}
+	})
 	t.Run("ST-DECL-EN32 Guests are refused as long as no part of the service serves them, and the numbers have defaults", func(t *testing.T) {
 		service, _ := guestsCase(t)
 		if faults := validateGuestsServed(service, Facts{GuestsUnserved: true}); len(faults) != 1 || faults[0].Path != "tenancy.guests" {

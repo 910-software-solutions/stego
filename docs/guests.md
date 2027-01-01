@@ -15,6 +15,9 @@ tenancy:
     permission: see_guests   # lists all guests of the tenant, and may end each share
     max_guests: 1000         # the default; 1 to 10,000
     max_people: 20           # on one row, the default; 1 to 100
+    recent_sign_in: {within: 15m}   # the default, to share a row and to end a share
+    invitation_life: 168h    # the default; 1h to 168h
+    open_invitations: 100    # in one tenant, the default; 1 to 1,000
 entities:
   - name: Engagement
     resource_type: engagement
@@ -43,6 +46,48 @@ definition note {
 
 A guest has the type `guest` and never the type of a member. So a right of a member, and a wildcard such as `user:*`,
 never holds for a guest.
+
+## The routes of the shares
+
+These routes come with `guests`, also in a service with no `members`. Each one but the acceptance and `my-shares` takes
+`Stego-Tenant`. Each `POST` but the acceptance takes an `Idempotency-Key`.
+
+| Route, under `<base path>/stego` | What it does | Who may | Recent sign-in |
+|---|---|---|---|
+| `POST /share-invitations` | `{"entity": "Engagement", "id": "...", "as": "reader"}` makes an invitation to one row. The answer has its `secret`, this one time. | Who has the permission `given_by` on the row | yes |
+| `POST /share-invitations/{id}/withdraw` | Ends an open invitation. | The same, or the permission of the guests | no |
+| `POST /share-invitations/accept` | `{"secret": "stgs_..."}` gives the caller the share, and answers the `tenant_id` and the `share`. | Who has the secret and signs in | no |
+| `GET /shares?entity=...&id=...` | Lists the people of one row, and on the first page its open invitations. | Who may give a share of the row, or the permission of the guests | no |
+| `GET /shares` | Lists each share of the tenant. | The permission of the guests | no |
+| `POST /shares/end` | `{"entity", "id", "as", "account"}` ends the share of a person. | `given_by` on the row, or the permission of the guests | yes |
+| `POST /shares/leave` | `{"entity", "id", "as"}` ends a share of the caller. | Who has the share | no |
+| `GET /my-shares` | Lists the shares of the caller in each tenant, by IDs only. | Each person | no |
+
+`entity` is the permanent ID of the entity: its first name, which stays when you give the entity a new one.
+
+| Answer | Meaning |
+|---|---|
+| 404 `denied` | The caller may not do this, the row is not there, or the person has no such share. They look the same. |
+| 404 `invitation.not_valid` | The secret gives the caller nothing. The answer does not tell why. |
+| 409 `share.exists` | The caller has the share already. The invitation stays open for another person. |
+| 409 `share.limit`, `invitation.limit` | The row, the tenant or the person has as many as it may. |
+| 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. |
+
+Make the link and the page for it as for a member: see
+[Build an invitation in your app](tenant-members.md#build-an-invitation-in-your-app). After the acceptance, use the
+`tenant_id` of the answer as `Stego-Tenant`, and open the row of the `share`.
+
+An invitation opens the row only while the person who made it may still share the row. So it ends when that person loses
+the permission or leaves the tenant.
+
+> **A share stays when the person who gave it leaves.** Only the open invitations of that person end. Before somebody
+> leaves, look at the shares of their rows with `GET /shares`, and end those that you do not want.
+
+A person can have at most 100 shares in one tenant, and shares in at most 1,000 tenants. The settings
+`STEGO_GUEST_SHARES_PER_TENANT` (1 to 1,000) and `STEGO_GUEST_TENANTS` (1 to 5,000) of the deployment change this.
+
+Each change writes one audit row on the row that is shared, in the tenant of the row: `share-row`, `withdraw-share`,
+`accept-share`, `end-share` and `leave-share`.
 
 ## See what each share opens
 
