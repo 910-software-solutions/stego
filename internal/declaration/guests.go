@@ -120,6 +120,9 @@ func validateGuests(service *types.ServiceDeclaration) []ValidationError {
 			fault(guestsPath+"."+n.key, strconv.Itoa(n.n), "%s is a whole number from 1 to %d", n.key, n.high)
 		}
 	}
+	if start := guests.InNewTenants(); start != types.GuestsAllowed && start != types.GuestsNotAllowed {
+		fault(guestsPath+".new_tenants", start, "new_tenants says whether a new tenant allows guests before its administrator chooses; write %s, or %s, or leave it out for %[1]s", types.GuestsAllowed, types.GuestsNotAllowed)
+	}
 	for i, e := range service.Entities {
 		if e.ResourceType == types.GuestSubjectType {
 			fault(fmt.Sprintf("entities[%d].resource_type", i), e.ResourceType, "the entity %s has the resource type %s, which is the type of the people who are guests in a service with guests; give the entity another resource type", e.Name, types.GuestSubjectType)

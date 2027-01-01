@@ -62,6 +62,7 @@ const (
 	EndSharePath         = SharesPath + "/end"
 	LeaveSharePath       = SharesPath + "/leave"
 	MySharesPath         = "/stego/my-shares"
+	GuestSharingPath     = "/stego/guest-sharing"
 	// MyAccountPath is the path of the caller's own account, AddSignInPath of the addition of a sign-in to it, and
 	// DetachSignInPath of the end of one (ST-SUP-RC27-OC34). The path value signInId is the one that the service runtime reads.
 	MyAccountPath    = "/stego/my-account"
@@ -130,6 +131,9 @@ const (
 	EndShareOperation      = "end-share"
 	LeaveShareOperation    = "leave-share"
 	MySharesOperation      = "my-shares"
+	// Whether the tenant allows guests (ST-SUP-RC27-OC43).
+	GetGuestSharingOperation = "get-guest-sharing"
+	SetGuestSharingOperation = "set-guest-sharing"
 	// An administrator makes a recovery, and the person adds their new sign-in with it (ST-SUP-RC27-OC35).
 	MakeRecoveryOperation     = "recover-member"
 	WithdrawRecoveryOperation = "withdraw-recovery"
@@ -212,8 +216,9 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 
 // ShareOperations gives the operations of the shares of a tenant with the guests g, or none when the declaration states
 // none. The permission of one is that of the guests, which the list of all shares needs; a share of one row is decided on
-// the permission of the row that gives it too, and the operations with no permission give only what is the caller's own.
-func ShareOperations(g *types.TenantGuests) []MemberOperation {
+// the permission of the row that gives it too, and the operations with no permission give only what is the caller's own, or
+// tell a member whether the tenant allows guests. administrator is types.TenantAdministrator, which alone changes that.
+func ShareOperations(g *types.TenantGuests, administrator string) []MemberOperation {
 	if g == nil {
 		return nil
 	}
@@ -225,6 +230,8 @@ func ShareOperations(g *types.TenantGuests) []MemberOperation {
 		{EndShareOperation, "POST", EndSharePath, g.Permission},
 		{LeaveShareOperation, "POST", LeaveSharePath, ""},
 		{MySharesOperation, "GET", MySharesPath, ""},
+		{GetGuestSharingOperation, "GET", GuestSharingPath, ""},
+		{SetGuestSharingOperation, "POST", GuestSharingPath, administrator},
 	}
 }
 

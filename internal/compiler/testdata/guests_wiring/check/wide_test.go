@@ -193,6 +193,72 @@ func TestWideGuests(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC27-OC43-T03 An administrator switches the sharing with guests off and on: a guest is out on each replica, a message that they left does nothing, no invitation is made or accepted, and each share is back after", func(t *testing.T) {
+		const path, off, on = "/stego/guest-sharing", `{"allowed":false}`, `{"allowed":true}`
+		late := w.document("wait")
+		w.give("gus", late)
+		var older struct {
+			Secret string `json:"secret"`
+		}
+		must(t, json.Unmarshal([]byte(w.ok("ann", http.MethodPost, "/stego/share-invitations", shareOf(late, "")).text), &older))
+		if a := w.in(w.a, "gus", http.MethodGet, path, ""); a.status != http.StatusNotFound {
+			t.Errorf("the guest reads the choice: %d %s", a.status, a.text)
+		}
+		if a := w.in(w.a, "gus", http.MethodPost, path, off); a.status != http.StatusNotFound {
+			t.Errorf("the guest changes the choice: %d %s", a.status, a.text)
+		}
+		before := w.ok("ann", http.MethodGet, path, "").text
+		if !strings.HasPrefix(before, `{"allowed":true,"guests":`) {
+			t.Fatalf("the administrator reads %s", before)
+		}
+		// The worker asks for this message again until the title changes, and the switch comes before that.
+		if a := w.in(w.a, "gus", http.MethodPost, "/documents/"+late+"/sign", `{"text":"late"}`); a.status >= 300 {
+			t.Fatalf("the command answered %d %s", a.status, a.text)
+		}
+		tries := func() (n int, state string) {
+			must(t, w.admin.QueryRow("SELECT attempts, state FROM stego_outbox.messages WHERE destination = 'signs' ORDER BY sequence DESC LIMIT 1").Scan(&n, &state))
+			return n, state
+		}
+		w.eventually("the first try of the worker", func() bool { n, _ := tries(); return n > 0 })
+
+		if a := w.ok("ann", http.MethodPost, path, off); !strings.Contains(a.text, `"allowed":false`) {
+			t.Fatalf("the change answered %s", a.text)
+		}
+		// At once the authorization gives the guest nothing on each replica, and within seconds the tenant check neither.
+		for _, base := range []string{w.a, w.b} {
+			for _, id := range []string{late, w.shown} {
+				if a := w.in(base, "gus", http.MethodGet, "/documents/"+id, ""); a.status != http.StatusNotFound && a.status != http.StatusForbidden {
+					t.Errorf("right after the change the guest gets %d %s", a.status, a.text)
+				}
+			}
+			w.eventually("the tenant check refuses the guest", func() bool {
+				a := w.in(base, "gus", http.MethodGet, "/documents/"+w.shown, "")
+				return a.status == http.StatusForbidden && strings.Contains(a.text, "tenant.not_provisioned")
+			})
+		}
+		w.ok("ann", http.MethodPut, "/documents/"+late, `{"title":"go on"}`)
+		w.eventually("the end of the message", func() bool { _, state := tries(); return state == "parked" || state == "done" })
+		if n, state := tries(); state != "parked" || !strings.Contains(w.ok("ann", http.MethodGet, "/documents/"+late, "").text, `"title":"go on"`) {
+			t.Errorf("the message of the guest is %s after %d tries, and the document is %s", state, n, w.ok("ann", http.MethodGet, "/documents/"+late, "").text)
+		}
+		if a := w.in(w.b, "ann", http.MethodPost, "/stego/share-invitations", shareOf(late, "")); a.status != http.StatusConflict || !strings.Contains(a.text, "share.guests_not_allowed") {
+			t.Errorf("a new invitation answered %d %s", a.status, a.text)
+		}
+		if a := w.send(w.b, "zoe", http.MethodPost, "/stego/share-invitations/accept", fmt.Sprintf(`{"secret":%q}`, older.Secret)); a.status != http.StatusNotFound || !strings.Contains(a.text, "invitation.not_valid") {
+			t.Errorf("the older invitation answered %d %s", a.status, a.text)
+		}
+
+		if after := w.ok("ann", http.MethodPost, path, on).text; !strings.HasPrefix(after, strings.TrimSuffix(strings.Split(before, `,"open_invitations"`)[0], "}")) {
+			t.Errorf("before the switch the choice was %s, and after it is %s", before, after)
+		}
+		for _, base := range []string{w.a, w.b} {
+			w.eventually("the guest reads both documents again", func() bool {
+				return w.in(base, "gus", http.MethodGet, "/documents/"+late, "").status == http.StatusOK && w.in(base, "gus", http.MethodGet, "/documents/"+w.shown, "").status == http.StatusOK
+			})
+		}
+		w.end("gus", late)
+	})
+
 	t.Run("ST-SUP-RP04-LC23-T14 A list of a guest is the same with 1,100 hidden rows and with 12,000 rows elsewhere, with a filter, an order and a page size", func(t *testing.T) {
 		second := w.document("second plan")
 		w.give("gus", second)

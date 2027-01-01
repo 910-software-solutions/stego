@@ -424,8 +424,10 @@ func TestTreeGuestsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestTreeGuests", treeGuestsChecks)
 }
 
-// trashGuestsService is the service of treeGuestsService whose documents have a trash with an end.
+// trashGuestsService is the service of treeGuestsService whose documents have a trash with an end, and whose new tenants
+// allow no guests until their administrator says so.
 var trashGuestsService = strings.NewReplacer(
+	"guests: {permission: see_guests, max_people: 3}", "guests: {permission: see_guests, max_people: 3, new_tenants: not_allowed}",
 	"    tree: {parent: parent_id, max_depth: 8}\n", "    tree: {parent: parent_id, max_depth: 8}\n    trash: {keep_for: 30d}\n",
 	"permissions: {create: create_document, read: view, update: edit, delete: remove, list: view}", "permissions: {create: create_document, read: view, update: edit, delete: remove, list: view, trash: remove, restore: remove}",
 	"    entity: Document\n    operations: [create, read, update, delete, list]", "    entity: Document\n    operations: [create, read, update, delete, list, trash, restore]",
@@ -433,6 +435,7 @@ var trashGuestsService = strings.NewReplacer(
 
 // trashGuestsChecks are the checks of the generated service that TestTrashGuestsWiring runs.
 var trashGuestsChecks = []string{
+	"ST-SUP-RP04-LC24-T05 In a service whose new tenants allow no guests and that has no members, a tenant starts with none, and who holds the admin relation allows them",
 	"ST-SUP-RP04-LC23-T19 The end of the time in the trash ends the shares, the invitations and the stored answers of the guests of the document, of the document below it and of the note that follows, and a document with time left keeps its share",
 }
 
@@ -504,6 +507,7 @@ var wideGuestsChecks = []string{
 	"ST-SUP-RP04-LC23-T12 A guest reads who changed the shared row only when their share opens it, and who viewed it never, and is a viewer of the row",
 	"ST-SUP-RP04-LC23-T13 An upsert and a command of a guest write under the shared row only, and a message that they left does nothing after the share ended",
 	"ST-SUP-RP04-LC23-T14 A list of a guest is the same with 1,100 hidden rows and with 12,000 rows elsewhere, with a filter, an order and a page size",
+	"ST-SUP-RC27-OC43-T03 An administrator switches the sharing with guests off and on: a guest is out on each replica, a message that they left does nothing, no invitation is made or accepted, and each share is back after",
 	"ST-SUP-RP04-LC23-T15 In a service with members, files, the history, an upsert and a command, no operation gives a guest anything of another row or tells that it is there",
 }
 

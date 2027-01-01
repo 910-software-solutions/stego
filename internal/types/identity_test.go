@@ -250,6 +250,7 @@ var declarationKeys = map[string]string{
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
+	"TenantGuests.new_tenants":                     "none",
 	"TenantGuests.permission":                      "none",
 	"TenantProvisioning.admin":                     "none",
 	"TenantProvisioning.provision":                 "none",
