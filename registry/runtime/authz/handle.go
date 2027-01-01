@@ -928,6 +928,19 @@ func (h *Handle) revocation(ctx context.Context) (uuid.UUID, error) {
 // resource type, the one resource ID, which must be of the handle's tenant, and the one relation; an empty one is
 // refused. It refuses a relation the handle was not bound with before it writes anything.
 func (h *Handle) UnrelateAll(ctx context.Context, resource Resource, relation string) (Revocation, error) {
+	return h.unrelateAll(ctx, resource, relation, false)
+}
+
+// UnrelateDeleted is UnrelateAll for the resource of a row that the transaction deletes. No read gives that row any
+// more, so the relay lets each other tuple write pass: a large delete does not hold back the relationships of a new row
+// (ST-SUP-RP06-LC30). A later relationship can still name the row as its subject where no foreign key holds it, such as
+// a document that a fill shares with a deleted team: until the removal lands, the former members of the team can open
+// that document. A caller whose row stays calls UnrelateAll.
+func (h *Handle) UnrelateDeleted(ctx context.Context, resource Resource, relation string) (Revocation, error) {
+	return h.unrelateAll(ctx, resource, relation, true)
+}
+
+func (h *Handle) unrelateAll(ctx context.Context, resource Resource, relation string, deleted bool) (Revocation, error) {
 	allowed := Relation{ResourceType: resource.Type, Name: relation}
 	if !h.allowed[allowed] {
 		return Revocation{}, fmt.Errorf("authz: the handle may not write the relation %s", allowed)
@@ -941,7 +954,7 @@ func (h *Handle) UnrelateAll(ctx context.Context, resource Resource, relation st
 		return Revocation{}, err
 	}
 	tuple := Tuple{Resource: resource, Relation: relation}
-	return h.enqueue(ctx, OperationDeleteRelation, tuple, key)
+	return h.enqueue(ctx, OperationDeleteRelation, tuple, key, deleted)
 }
 
 // UnrelateTenant enqueues the delete of every relationship of resourceType whose resource ID is of the handle's
@@ -952,7 +965,7 @@ func (h *Handle) UnrelateTenant(ctx context.Context, resourceType string) (Revoc
 		return Revocation{}, err
 	}
 	tuple := Tuple{Resource: Resource{Type: resourceType, ID: TenantPrefix(h.tenant)}}
-	return h.enqueue(ctx, OperationDeleteTenant, tuple, "")
+	return h.enqueue(ctx, OperationDeleteTenant, tuple, "", false)
 }
 
 func (h *Handle) write(ctx context.Context, operation Operation, tuple Tuple) (Revocation, error) {
@@ -970,7 +983,7 @@ func (h *Handle) write(ctx context.Context, operation Operation, tuple Tuple) (R
 	if err != nil {
 		return Revocation{}, err
 	}
-	return h.enqueue(ctx, operation, tuple, key)
+	return h.enqueue(ctx, operation, tuple, key, false)
 }
 
 // guest refuses a write of a tuple whose subject is a guest, which gives a guest a right: only the runtime writes one, for
@@ -983,8 +996,8 @@ func (h *Handle) guest(operation Operation, tuple Tuple) error {
 }
 
 // enqueue records the tuple write in the transaction's revocation and enqueues it for the relay, under the outbox
-// resource key of the row of key.
-func (h *Handle) enqueue(ctx context.Context, operation Operation, tuple Tuple, key string) (Revocation, error) {
+// resource key of the row of key. The message yields when deleted is true.
+func (h *Handle) enqueue(ctx context.Context, operation Operation, tuple Tuple, key string, deleted bool) (Revocation, error) {
 	revocation, err := h.revocation(ctx)
 	if err != nil {
 		return Revocation{}, err
@@ -993,6 +1006,7 @@ func (h *Handle) enqueue(ctx context.Context, operation Operation, tuple Tuple, 
 	if err != nil {
 		return Revocation{}, err
 	}
+	message.Yields = deleted
 	if _, err := h.tx.ExecContext(ctx, "INSERT INTO "+h.runtime.schema+
 		".authz_revocation_tuples (message_id, revocation_id, tenant_id) VALUES ($1, $2, $3)",
 		message.ID, revocation, h.tenant.ID()); err != nil {
@@ -1035,6 +1049,8 @@ func (h *Handle) message(revocation uuid.UUID, operation Operation, tuple Tuple,
 type TupleWrite struct {
 	Operation Operation
 	Tuple     Tuple
+	// Deleted is true for an OperationDeleteRelation whose row the transaction deletes, as UnrelateDeleted.
+	Deleted bool
 }
 
 // WriteAll enqueues many tuple writes as Relate, Unrelate and UnrelateAll enqueue one, with the same checks, and with
@@ -1070,6 +1086,9 @@ func (h *Handle) WriteAll(ctx context.Context, writes []TupleWrite) (Revocation,
 		default:
 			err = fmt.Errorf("authz: %q is no write of a tuple", w.Operation)
 		}
+		if err == nil && w.Deleted && w.Operation != OperationDeleteRelation {
+			err = fmt.Errorf("authz: the %s of a tuple is not the removal of the relationships of a deleted row", w.Operation)
+		}
 		if err != nil {
 			return Revocation{}, err
 		}
@@ -1083,6 +1102,7 @@ func (h *Handle) WriteAll(ctx context.Context, writes []TupleWrite) (Revocation,
 		if messages[i], err = h.message(revocation, w.Operation, w.Tuple, keys[i]); err != nil {
 			return Revocation{}, err
 		}
+		messages[i].Yields = w.Deleted
 		ids[i] = messages[i].ID.String()
 	}
 	if _, err := h.tx.ExecContext(ctx, "INSERT INTO "+h.runtime.schema+

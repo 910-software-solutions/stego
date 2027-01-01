@@ -112,7 +112,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 		"kind", "text", "payload", "bytea", "outgoing_key", "text", "group_id", "text", "principal", "text", "origin", "text",
 		"state", "text", "created_at", "timestamp with time zone", "available_at", "timestamp with time zone",
 		"attempts", "bigint", "conflicts", "bigint", "lookups", "bigint", "must_land", "boolean", "idempotent", "boolean",
-		"private", "boolean", "row_deleted", "boolean", "failure_code", "text")
+		"private", "boolean", "row_deleted", "boolean", "yields", "boolean", "failure_code", "text")
 	for _, c := range [][2]string{{"lease_token", "uuid"}, {"lease_until", "timestamp with time zone"}, {"last_token", "uuid"},
 		{"dispatched_at", "timestamp with time zone"}, {"parked_from", "text"}, {"parked_at", "timestamp with time zone"},
 		{"done_at", "timestamp with time zone"}, {"resolved_by", "text"}, {"resolved_at", "timestamp with time zone"}, {"resolution", "text"},
@@ -124,7 +124,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 	}
 	// The defaults of the migration; an enqueue leaves these columns out.
 	defaults := map[string]string{"group_id": "''::text", "principal": "''::text", "origin": "''::text", "state": "'pending'::text",
-		"attempts": "0", "conflicts": "0", "lookups": "0", "must_land": "false", "idempotent": "false", "private": "false", "row_deleted": "false", "failure_code": "''::text"}
+		"attempts": "0", "conflicts": "0", "lookups": "0", "must_land": "false", "idempotent": "false", "private": "false", "row_deleted": "false", "yields": "false", "failure_code": "''::text"}
 	for i := range columns {
 		columns[i].Default = defaults[columns[i].Name]
 	}
@@ -174,7 +174,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 	}
 	// The columns that an enqueue writes; the rest are the relay's.
 	inserted := []string{"id", "tenant_id", "destination", "resource_key", "kind", "payload", "outgoing_key", "group_id", "principal",
-		"origin", "created_at", "available_at", "must_land", "idempotent", "private"}
+		"origin", "created_at", "available_at", "must_land", "idempotent", "private", "yields"}
 	// Only the worker role, which the Kafka inbox writes on, inserts the source position and the place (security review
 	// of PR #457, L1).
 	workerInserted := append(append([]string{}, inserted...), "source_partition", "source_offset", "place")
@@ -221,7 +221,9 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 				Predicate: "(state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text]))"},
 			{Name: "messages_done", Columns: []string{"done_at"}, Lookup: true, Predicate: "(state = 'done'::text)"},
 			{Name: "messages_destination_due", Columns: []string{"destination", "sequence"}, Lookup: true,
-				Predicate: "(state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text]))"}},
+				Predicate: "(state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text]))"},
+			{Name: "messages_destination_ahead", Columns: []string{"destination", "sequence"}, Lookup: true,
+				Predicate: "((NOT yields) AND (state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text])))"}},
 		RowSecurity: true, Policies: policies, CheckGrants: true, Grants: grants}, destinationsManifest(relayRole, workerRole)},
 		// The schema is the outbox's whole, so no other function, such as an overload of a relay function, is in it; and
 		// the relay role owns the relay functions only, since each SECURITY DEFINER function of it spans tenants.
@@ -254,6 +256,9 @@ var relayResults = map[string]string{
 	"stego_outbox.claim_destination": "TABLE(r_tenant text, r_id uuid, r_destination text, r_resource_key text, r_kind text, r_payload bytea, " +
 		"r_outgoing_key text, r_principal text, r_origin text, r_group text, r_state text, r_attempts bigint, r_conflicts bigint, " +
 		"r_lookups bigint, r_lease_until timestamp with time zone, r_dispatched_at timestamp with time zone, r_failure_code text)",
+	"stego_outbox.claim_ahead": "TABLE(r_tenant text, r_id uuid, r_destination text, r_resource_key text, r_kind text, r_payload bytea, " +
+		"r_outgoing_key text, r_principal text, r_origin text, r_group text, r_state text, r_attempts bigint, r_conflicts bigint, " +
+		"r_lookups bigint, r_lease_until timestamp with time zone, r_dispatched_at timestamp with time zone, r_failure_code text)",
 	"stego_outbox.move":          "TABLE(r_result text, r_state text, r_delay double precision, r_attempts bigint, r_conflicts bigint, r_lookups bigint)",
 	"stego_outbox.release":       "bigint",
 	"stego_outbox.purge_parked":  "bigint",
@@ -274,6 +279,7 @@ var relayResults = map[string]string{
 var relayFunctions = []string{
 	"stego_outbox.claim(timestamptz, integer, uuid, bigint)",
 	"stego_outbox.claim_destination(timestamptz, integer, uuid, bigint, text)",
+	"stego_outbox.claim_ahead(timestamptz, integer, uuid, bigint, text)",
 	"stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)",
 	"stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)",
 	"stego_outbox.release(timestamptz, uuid, uuid, bigint, text)",
@@ -347,6 +353,7 @@ CREATE TABLE IF NOT EXISTS stego_outbox.messages (
 	idempotent boolean NOT NULL DEFAULT false,
 	private boolean NOT NULL DEFAULT false,
 	row_deleted boolean NOT NULL DEFAULT false,
+	yields boolean NOT NULL DEFAULT false,
 	dispatched_at timestamptz,
 	failure_code text NOT NULL DEFAULT '' CHECK (octet_length(failure_code) <= 128),
 	parked_from text CHECK (parked_from IN ('dispatching', 'outcome_unknown', 'reconciling')),
@@ -421,6 +428,17 @@ BEGIN
 	END IF;
 END $do$;
 
+-- A queue of an earlier migration gets the column yields, which marks a message that lets the others of its
+-- destination pass (ST-SUP-RP01-LC43), as it got the column private.
+DO $do$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute AS a WHERE a.attrelid = 'stego_outbox.messages'::regclass
+		AND a.attname = 'yields' AND NOT a.attisdropped) THEN
+		PERFORM pg_catalog.set_config('lock_timeout', '1s', true);
+		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS yields boolean NOT NULL DEFAULT false;
+	END IF;
+END $do$;
+
 -- The payload is stored as bytea, exactly the bytes that Enqueue checked, and a destination may carry up to 1 MiB
 -- (MaxDestinationPayloadBytes) of them (ST-SUP-RP01-LC28). A table of an earlier migration with a jsonb payload
 -- column is changed to bytea, and the check is changed only when its definition differs: it is added NOT VALID and
@@ -491,6 +509,9 @@ var queueObjects = func() string {
 		// The claim of one destination reads only the open messages of its destination (security review of PR #411, M2).
 		index("messages_destination_due", `CREATE INDEX IF NOT EXISTS messages_destination_due ON stego_outbox.messages (destination, sequence)
 	WHERE state IN ('pending', 'dispatching', 'outcome_unknown', 'reconciling');`) +
+		// The claim that passes over the messages that yield reads none of them (ST-SUP-RP01-LC43).
+		index("messages_destination_ahead", `CREATE INDEX IF NOT EXISTS messages_destination_ahead ON stego_outbox.messages (destination, sequence)
+	WHERE NOT yields AND state IN ('pending', 'dispatching', 'outcome_unknown', 'reconciling');`) +
 		"\n" + catalogfirst.Unless(catalogfirst.RowSecurity(queue), `ALTER TABLE stego_outbox.messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stego_outbox.messages FORCE ROW LEVEL SECURITY;`) +
 		policy(catalogfirst.Policy{Name: "messages_tenant", Command: catalogfirst.EveryCommand, Roles: []string{"'{{runtime}}'", "'{{worker}}'"},
@@ -515,7 +536,7 @@ GRANT USAGE, CREATE ON SCHEMA stego_outbox TO {{relay}};
 REVOKE INSERT, UPDATE, DELETE ON stego_outbox.messages FROM {{runtime}}, {{worker}};
 GRANT SELECT ON stego_outbox.messages TO {{runtime}}, {{worker}};
 GRANT INSERT (id, tenant_id, destination, resource_key, kind, payload, outgoing_key, group_id, principal, origin,
-	must_land, idempotent, private, created_at, available_at) ON stego_outbox.messages TO {{runtime}}, {{worker}};
+	must_land, idempotent, private, yields, created_at, available_at) ON stego_outbox.messages TO {{runtime}}, {{worker}};
 -- Only the Kafka inbox, on the worker role, writes the source position of a record and its place (ST-SUP-RP01-LC35;
 -- security review of PR #457, L1).
 REVOKE INSERT (source_partition, source_offset, place) ON stego_outbox.messages FROM {{runtime}};
@@ -645,6 +666,77 @@ BEGIN
 	ready AS (
 		SELECT m.id FROM stego_outbox.messages AS m, now
 		WHERE m.destination = p_destination
+			AND m.state IN ('pending', 'outcome_unknown', 'reconciling')
+			AND m.available_at <= now.t
+			AND (m.lease_until IS NULL OR m.lease_until <= now.t)
+			AND NOT EXISTS (SELECT 1 FROM stego_outbox.messages AS earlier
+				WHERE earlier.tenant_id = m.tenant_id AND earlier.destination = m.destination
+					AND earlier.resource_key = m.resource_key
+					AND earlier.sequence < m.sequence AND m.place IS NULL AND earlier.place IS NULL
+					AND earlier.state NOT IN ('done', 'discarded'))
+			AND NOT EXISTS (SELECT 1 FROM stego_outbox.messages AS earlier
+				WHERE earlier.tenant_id = m.tenant_id AND earlier.destination = m.destination
+					AND earlier.resource_key = m.resource_key AND (earlier.place IS NOT NULL OR m.place IS NOT NULL)
+					AND (COALESCE(earlier.place, earlier.sequence), COALESCE(earlier.source_offset, -1), earlier.sequence)
+						< (COALESCE(m.place, m.sequence), COALESCE(m.source_offset, -1), m.sequence)
+					AND earlier.state NOT IN ('done', 'discarded'))
+		ORDER BY m.sequence LIMIT p_limit FOR UPDATE OF m SKIP LOCKED
+	)
+	UPDATE stego_outbox.messages AS m
+	SET lease_token = p_token, last_token = p_token, lease_until = now.t + p_lease_ms * interval '1 millisecond',
+		state = CASE WHEN m.state = 'pending' THEN 'dispatching' ELSE m.state END,
+		attempts = CASE WHEN m.state = 'pending' THEN m.attempts + 1 ELSE m.attempts END,
+		dispatched_at = CASE WHEN m.state = 'pending' THEN now.t ELSE m.dispatched_at END
+	FROM ready, now
+	WHERE m.id = ready.id
+	RETURNING m.tenant_id, m.id, m.destination, m.resource_key, m.kind, m.payload, m.outgoing_key, m.principal,
+		m.origin, m.group_id, m.state, m.attempts, m.conflicts, m.lookups, m.lease_until, m.dispatched_at, m.failure_code;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION stego_outbox.claim_ahead(p_now timestamptz, p_limit integer, p_token uuid, p_lease_ms bigint,
+	p_destination text)
+RETURNS TABLE (r_tenant text, r_id uuid, r_destination text, r_resource_key text, r_kind text, r_payload bytea,
+	r_outgoing_key text, r_principal text, r_origin text, r_group text, r_state text, r_attempts bigint,
+	r_conflicts bigint, r_lookups bigint, r_lease_until timestamptz, r_dispatched_at timestamptz, r_failure_code text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+	IF p_limit IS NULL OR p_limit < 1 OR p_limit > 32 THEN
+		RAISE EXCEPTION 'outbox: the claim limit is 1 to 32';
+	END IF;
+	IF p_lease_ms IS NULL OR p_lease_ms < 1000 OR p_lease_ms > 300000 THEN
+		RAISE EXCEPTION 'outbox: the lease is 1 s to 5 min';
+	END IF;
+	IF p_token IS NULL THEN
+		RAISE EXCEPTION 'outbox: the claim needs a lease token';
+	END IF;
+	IF p_destination IS NULL OR p_destination !~ '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' THEN
+		RAISE EXCEPTION 'outbox: the claim needs a destination name';
+	END IF;
+	-- As claim_destination, but it passes over each message that yields, so the one slot that claims with it delivers
+	-- the oldest message of the others while the messages of a large delete wait (ST-SUP-RP01-LC43).
+	RETURN QUERY
+	WITH now AS (SELECT COALESCE(p_now, pg_catalog.clock_timestamp()) AS t),
+	expired AS (
+		UPDATE stego_outbox.messages AS x
+		SET state = CASE WHEN x.row_deleted THEN 'discarded' ELSE 'outcome_unknown' END, lease_token = NULL,
+			lease_until = NULL, failure_code = CASE WHEN x.row_deleted THEN 'row-deleted' ELSE 'lease-expired' END,
+			available_at = now.t, conflicts = 0,
+			-- The row of a private message is deleted, so it does not run again (ST-SUP-RP01-LC41).
+			payload = CASE WHEN x.row_deleted THEN '{}'::bytea ELSE x.payload END,
+			resolution = CASE WHEN x.row_deleted THEN 'discarded' ELSE x.resolution END,
+			resolved_by = CASE WHEN x.row_deleted THEN NULL ELSE x.resolved_by END,
+			resolved_at = CASE WHEN x.row_deleted THEN now.t ELSE x.resolved_at END
+		FROM now
+		WHERE x.id IN (SELECT e.id FROM stego_outbox.messages AS e, now
+			WHERE e.state = 'dispatching' AND e.destination = p_destination AND e.lease_until <= now.t
+			ORDER BY e.sequence LIMIT 32 FOR UPDATE OF e SKIP LOCKED)
+		RETURNING x.id
+	),
+	ready AS (
+		SELECT m.id FROM stego_outbox.messages AS m, now
+		WHERE m.destination = p_destination AND NOT m.yields
 			AND m.state IN ('pending', 'outcome_unknown', 'reconciling')
 			AND m.available_at <= now.t
 			AND (m.lease_until IS NULL OR m.lease_until <= now.t)
@@ -1070,6 +1162,7 @@ BEGIN
 	FOREACH f IN ARRAY ARRAY[
 		'stego_outbox.claim(timestamptz, integer, uuid, bigint)',
 		'stego_outbox.claim_destination(timestamptz, integer, uuid, bigint, text)',
+		'stego_outbox.claim_ahead(timestamptz, integer, uuid, bigint, text)',
 		'stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)',
 		'stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)',
 		'stego_outbox.release(timestamptz, uuid, uuid, bigint, text)',
@@ -1131,6 +1224,11 @@ type Message struct {
 	// (ST-SUP-RP01-LC41). A payload of a private message may be larger than the limit of its destination by what the
 	// seal adds (PrivatePayloadLimit).
 	Private bool
+	// Yields is true for a message that lets the others of its destination pass: the slot of a destination with
+	// Destination.Ahead delivers the oldest message that does not yield before it. The order of a key holds
+	// (ST-SUP-RP01-LC43). The enqueuer marks only a message whose late delivery no other message of the destination
+	// waits for, such as the removal of the relationships of a deleted row.
+	Yields bool
 	// Position is the partition and the offset of the Kafka record of a message that the Kafka inbox writes, or nil
 	// for each other message. A message with a source that the queue writes while an open message of its key from
 	// the same partition has a higher offset takes its place just before the first such message, so its key keeps
@@ -1416,6 +1514,13 @@ func (q *Queue) enqueue(ctx context.Context, tx *sql.Tx, once bool, messages []M
 				group_id, principal, origin, must_land, idempotent, private, created_at, available_at)
 			SELECT $2, $3, $4, $5, $6, $7::bytea, $8, $9, $10, $11, $12, $13, true, now.t, now.t FROM now`
 		}
+		if message.Yields {
+			// Only a message that yields names the column yields, as with the column private.
+			statement = `WITH ` + nowCTE + `
+			INSERT INTO stego_outbox.messages (id, tenant_id, destination, resource_key, kind, payload, outgoing_key,
+				group_id, principal, origin, must_land, idempotent, yields, created_at, available_at)
+			SELECT $2, $3, $4, $5, $6, $7::bytea, $8, $9, $10, $11, $12, $13, true, now.t, now.t FROM now`
+		}
 		if message.Position != nil {
 			// Only a message of the Kafka inbox, on the worker role, names the position columns (security review of
 			// PR #457, L1).
@@ -1475,7 +1580,7 @@ func lockKey(tenantID, destination, resourceKey string) int64 {
 // (ST-SUP-RP01-LC04); the database may still hold the leases it wrote, and they expire (ST-SUP-RP01-LC04). A
 // cancellation of ctx is returned as such (ST-SUP-RP01-LC05).
 func (q *Queue) Claim(ctx context.Context, limit int, lease time.Duration) ([]Delivery, error) {
-	return q.claim(ctx, "", limit, lease)
+	return q.claim(ctx, "", false, limit, lease)
 }
 
 // ClaimDestination leases at most limit messages of destination for lease, one for each key, through the relay
@@ -1487,11 +1592,13 @@ func (q *Queue) ClaimDestination(ctx context.Context, destination string, limit 
 	if !labelPattern.MatchString(destination) {
 		return nil, errors.New("outbox: the claim needs a destination name")
 	}
-	return q.claim(ctx, destination, limit, lease)
+	return q.claim(ctx, destination, false, limit, lease)
 }
 
-// claim is Claim for every destination when destination is empty, and ClaimDestination otherwise.
-func (q *Queue) claim(ctx context.Context, destination string, limit int, lease time.Duration) ([]Delivery, error) {
+// claim is Claim for every destination when destination is empty, and ClaimDestination otherwise. With ahead, which
+// needs a destination, it passes over each message that yields, through the relay function claim_ahead
+// (ST-SUP-RP01-LC43).
+func (q *Queue) claim(ctx context.Context, destination string, ahead bool, limit int, lease time.Duration) ([]Delivery, error) {
 	if limit < 1 || limit > MaxBatchSize || lease < time.Second || lease > 5*time.Minute {
 		return nil, errors.New("outbox: the claim limit or the lease is out of its bounds")
 	}
@@ -1509,10 +1616,14 @@ func (q *Queue) claim(ctx context.Context, destination string, limit int, lease 
 	defer cancel()
 	sent := time.Now()
 	var rows *sql.Rows
-	if destination == "" {
+	switch {
+	case destination == "":
 		rows, err = q.db.QueryContext(ctx, `SELECT *, ''::text FROM stego_outbox.claim($1::timestamptz, $2::integer, $3::uuid, $4::bigint)`,
 			q.now(), limit, token, lease.Milliseconds())
-	} else {
+	case ahead:
+		rows, err = q.db.QueryContext(ctx, `SELECT * FROM stego_outbox.claim_ahead($1::timestamptz, $2::integer, $3::uuid, $4::bigint, $5::text)`,
+			q.now(), limit, token, lease.Milliseconds(), destination)
+	default:
 		rows, err = q.db.QueryContext(ctx, `SELECT * FROM stego_outbox.claim_destination($1::timestamptz, $2::integer, $3::uuid, $4::bigint, $5::text)`,
 			q.now(), limit, token, lease.Milliseconds(), destination)
 	}
@@ -1879,6 +1990,9 @@ func validateMessage(message Message, limit int) error {
 	}
 	if message.Position != nil && message.Private {
 		return errors.New("outbox: a message of the Kafka inbox is not private")
+	}
+	if message.Yields && (message.Position != nil || message.Private) {
+		return errors.New("outbox: a message that yields is not private and not of the Kafka inbox")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(message.Payload))
 	decoder.UseNumber()

@@ -318,3 +318,46 @@ func mustInt(t *testing.T, text string) int {
 	}
 	return n
 }
+
+func TestUnrelateDeleted(t *testing.T) {
+	t.Run("ST-SUP-RP06-LC30-T01 Only the removal of the relationships of a deleted row yields", func(t *testing.T) {
+		ctx := context.Background()
+		env := newPG(t)
+		rt := env.runtimeOf(t, &recorder{}, nil)
+		tx, handle := env.begin(t, rt, "t1", mustPerson(t, "alice"), rel("document#owner"))
+		tuple := func(key string) Tuple { return Tuple{Resource: doc(key), Relation: "owner", Subject: user("bob")} }
+		for name, write := range map[string]func() error{
+			"Relate":          func() error { _, err := handle.Relate(ctx, tuple("relate")); return err },
+			"Unrelate":        func() error { _, err := handle.Unrelate(ctx, tuple("unrelate")); return err },
+			"UnrelateAll":     func() error { _, err := handle.UnrelateAll(ctx, doc("all"), "owner"); return err },
+			"UnrelateDeleted": func() error { _, err := handle.UnrelateDeleted(ctx, doc("gone-one"), "owner"); return err },
+			"WriteAll": func() error {
+				_, err := handle.WriteAll(ctx, []TupleWrite{{Operation: OperationTouch, Tuple: tuple("many-touch")},
+					{Operation: OperationDeleteRelation, Tuple: tuple("many-all")}, {Operation: OperationDeleteRelation, Tuple: tuple("gone-many"), Deleted: true}})
+				return err
+			},
+		} {
+			if err := write(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		for _, operation := range []Operation{OperationTouch, OperationDelete} {
+			if _, err := handle.WriteAll(ctx, []TupleWrite{{Operation: operation, Tuple: tuple("x"), Deleted: true}}); err == nil {
+				t.Errorf("WriteAll took a %s that says its row is deleted", operation)
+			}
+		}
+		if _, err := handle.UnrelateDeleted(ctx, docIn("t2", "d1"), "owner"); err == nil {
+			t.Error("UnrelateDeleted took a resource of another tenant")
+		}
+		env.commit(t, tx, "t1")
+		if got := env.scalar(t, "SELECT string_agg(resource_key, ',' ORDER BY resource_key) FROM stego_outbox.messages WHERE yields"); got != "document:gone-many,document:gone-one" {
+			t.Errorf("the messages of %s yield", got)
+		}
+		if n := env.scalar(t, "SELECT count(*) FROM stego_outbox.messages WHERE NOT yields"); n != "5" {
+			t.Errorf("%s messages do not yield, want 5", n)
+		}
+		if d := env.relay(t, &roundPort{}).Destination(); !d.Ahead || d.Slots < 2 {
+			t.Errorf("the relay asks for %d slots, ahead %t", d.Slots, d.Ahead)
+		}
+	})
+}

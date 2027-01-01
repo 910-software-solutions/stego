@@ -590,7 +590,7 @@ func (r *Repository[T]) relateDeclared(ctx context.Context, id string, tuples []
 		return s.breakWith(internalf("the row of %s has a key that is not a resource key", e.spec.Name))
 	}
 	for _, t := range tuples {
-		if err := s.writeTuple(ctx, op, authz.Tuple{Resource: resource, Relation: t.relation, Subject: t.subject}); err != nil {
+		if err := s.writeTuple(ctx, authz.TupleWrite{Operation: op, Tuple: authz.Tuple{Resource: resource, Relation: t.relation, Subject: t.subject}}); err != nil {
 			return err
 		}
 	}
@@ -599,22 +599,24 @@ func (r *Repository[T]) relateDeclared(ctx context.Context, id string, tuples []
 
 // writeTuple enqueues one tuple write through the authorization handle, after lock_timeout, or, in a CreateAll and a
 // DeleteAll, keeps it for writeTuples. Each failure breaks the handle.
-func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.Tuple) error {
+func (s *state) writeTuple(ctx context.Context, w authz.TupleWrite) error {
 	if s.tuples != nil {
-		*s.tuples = append(*s.tuples, authz.TupleWrite{Operation: op, Tuple: tuple})
+		*s.tuples = append(*s.tuples, w)
 		return nil
 	}
 	if err := s.setLockTimeout(ctx); err != nil {
 		return s.fail(ctx, "relate", err)
 	}
 	var err error
-	switch op {
-	case authz.OperationTouch:
-		_, err = s.az.Relate(ctx, tuple)
-	case authz.OperationDelete:
-		_, err = s.az.Unrelate(ctx, tuple)
+	switch {
+	case w.Operation == authz.OperationTouch:
+		_, err = s.az.Relate(ctx, w.Tuple)
+	case w.Operation == authz.OperationDelete:
+		_, err = s.az.Unrelate(ctx, w.Tuple)
+	case w.Deleted:
+		_, err = s.az.UnrelateDeleted(ctx, w.Tuple.Resource, w.Tuple.Relation)
 	default:
-		_, err = s.az.UnrelateAll(ctx, tuple.Resource, tuple.Relation)
+		_, err = s.az.UnrelateAll(ctx, w.Tuple.Resource, w.Tuple.Relation)
 	}
 	if err != nil {
 		return s.afterWrite(ctx, "relate", err)
@@ -665,8 +667,9 @@ func (s *state) afterWrite(ctx context.Context, step string, err error) error {
 // that the schema declares on the type (EntitySpec.Relations), so also a tuple that a fill or an operator wrote, and
 // each relation of a declared relationship and of a reference. Each filter names exactly the row's resource type,
 // its tenant-qualified ID and the one relation, so the tuples of every other row stay. Each failure breaks the
-// handle.
-func (r *Repository[T]) unrelateAll(ctx context.Context, id string) error {
+// handle. gone tells that the transaction deletes the row, so the filtered deletes yield (ST-SUP-RP06-LC30); those of the
+// root of a tree that only gets its mark do not, because the row stays until the worker deletes it.
+func (r *Repository[T]) unrelateAll(ctx context.Context, id string, gone bool) error {
 	s, e := r.st, r.entity
 	if e.spec.ResourceType == "" {
 		return nil
@@ -684,7 +687,7 @@ func (r *Repository[T]) unrelateAll(ctx context.Context, id string) error {
 		return s.breakWith(internalf("the row of %s has a key that is not a resource key", e.spec.Name))
 	}
 	for _, relation := range relations {
-		if err := s.writeTuple(ctx, authz.OperationDeleteRelation, authz.Tuple{Resource: resource, Relation: relation}); err != nil {
+		if err := s.writeTuple(ctx, authz.TupleWrite{Operation: authz.OperationDeleteRelation, Tuple: authz.Tuple{Resource: resource, Relation: relation}, Deleted: gone}); err != nil {
 			return err
 		}
 	}
@@ -693,7 +696,8 @@ func (r *Repository[T]) unrelateAll(ctx context.Context, id string) error {
 
 // clearRemoved deletes, before a new row is related, the relationships of a removed row whose ID the new row ids takes
 // and which wait for the clean-up of the relay (ST-SUP-RP06-LC29): through the destination of the grants, so the deletes
-// land before the grants of the new row. A CreateAll asks once for all of its rows, at its end.
+// land before the grants of the new row. They do not yield (ST-SUP-RP06-LC30): the grants of the new row wait for them. A
+// CreateAll asks once for all of its rows, at its end.
 func (r *Repository[T]) clearRemoved(ctx context.Context, ids ...string) error {
 	s, e := r.st, r.entity
 	if !e.spec.Cleanup || s.tuples != nil {
@@ -704,7 +708,7 @@ func (r *Repository[T]) clearRemoved(ctx context.Context, ids ...string) error {
 		return s.afterWrite(ctx, "clean up", err)
 	}
 	for _, id := range removed {
-		if err := r.unrelateAll(ctx, id); err != nil {
+		if err := r.unrelateAll(ctx, id, false); err != nil {
 			return err
 		}
 	}
@@ -2049,7 +2053,7 @@ func (r *Repository[T]) relate(ctx context.Context, id string, touch, drop []ref
 		if err != nil {
 			return s.breakWith(internalf("a reference of %s has a key that is not a resource key", e.spec.Name))
 		}
-		return s.writeTuple(ctx, op, authz.Tuple{Resource: resource, Relation: ref.relation, Subject: authz.Subject{Type: ref.resourceType, ID: subject}})
+		return s.writeTuple(ctx, authz.TupleWrite{Operation: op, Tuple: authz.Tuple{Resource: resource, Relation: ref.relation, Subject: authz.Subject{Type: ref.resourceType, ID: subject}}})
 	}
 	for _, ref := range drop {
 		if err := write(ref, authz.OperationDelete); err != nil {
@@ -3569,7 +3573,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := r.deleteFiles(ctx, from2); err != nil {
 		return err
 	}
-	return r.deleted(ctx, from2.value, from2.meta)
+	return r.deleted(ctx, from2.value, from2.meta, true)
 }
 
 // changeOne runs a statement of the entity that changes the row of meta only while it has the version of meta, such as
@@ -3595,8 +3599,9 @@ func (r *Repository[T]) changeOne(ctx context.Context, step, statement string, m
 }
 
 // deleted does what each deleted row needs after its statement, for Delete and DeleteAll: its counts, its relations,
-// its audit event, its change event, and the end of each copy that the runtime keeps of it.
-func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta) error {
+// its audit event, its change event, and the end of each copy that the runtime keeps of it. gone is false for the root of
+// a tree that only gets its mark (deleteTree).
+func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta, gone bool) error {
 	s, e := r.st, r.entity
 	// The counts of wrong attempts of the row go with the row, in its transaction (decision ST-SUP-Q216 (a)).
 	if counters := countersOf(e.spec.Name); len(counters) > 0 {
@@ -3615,7 +3620,7 @@ func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta) error {
 	if err := s.endShares(ctx, e.spec.EndShares, meta.ID); err != nil {
 		return err
 	}
-	if err := r.unrelateAll(ctx, meta.ID); err != nil {
+	if err := r.unrelateAll(ctx, meta.ID, gone); err != nil {
 		return err
 	}
 	if err := s.buffer(e.auditType(), e.spec.Fields, meta.ID, e.spec.State(value), nil); err != nil {

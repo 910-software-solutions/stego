@@ -135,6 +135,10 @@ func TestCleanup(t *testing.T) {
 				t.Errorf("the relay got %q, want %q", got, want)
 			}
 		}
+		// The grants of the new row wait for these removals, so none of them lets another message pass (ST-SUP-RP06-LC30).
+		if got := c.texts(`SELECT resource_key FROM stego_outbox.messages WHERE destination = 'authz' AND yields`); len(got) != 0 {
+			t.Errorf("the removals before a new row yield: %v", got)
+		}
 		// Once the clean-up is done, a create has nothing to clear.
 		if err := removeAll(c); err != nil {
 			t.Fatal(err)

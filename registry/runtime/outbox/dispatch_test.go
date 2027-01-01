@@ -692,7 +692,7 @@ func TestDispatchPark(t *testing.T) {
 		}})
 		// The claim of a slot of the destination, as Run claims, gives the code of the last attempt.
 		step := func() {
-			if _, err := w.cycleOf(context.Background(), context.Background(), "billing"); err != nil {
+			if _, err := w.cycleOf(context.Background(), context.Background(), "billing", false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -2135,7 +2135,7 @@ func TestWaitAfterUnknown(t *testing.T) {
 			row := readRow(t, db, m.ID)
 			for i := 0; i < 100 && row.State != Done && row.State != Parked; i++ {
 				// The claim of a slot of the destination, as Run claims, gives the code of the last attempt.
-				if _, err := w.cycleOf(context.Background(), context.Background(), "billing"); err != nil {
+				if _, err := w.cycleOf(context.Background(), context.Background(), "billing", false); err != nil {
 					t.Fatal(err)
 				}
 				if row = readRow(t, db, m.ID); row.AvailableAt.After(clock.Now()) {

@@ -12,7 +12,8 @@ import (
 
 // RoundBound is the most tuples of one round, besides the marker (ST-SUP-RP06-LC13). Each tuple is of a delivery that
 // waits in a claim slot of its own, and a worker has at most outbox.MaxBatchSize slots, so a round takes every tuple
-// that waits and a larger bound changes nothing.
+// that waits and a larger bound changes nothing. The relay asks for RelaySlots slots, so at most that many tuples wait
+// in a process, and at most that many filtered deletes run at one time.
 const RoundBound = outbox.MaxBatchSize
 
 // RoundCeiling is the highest value that RoundBound may have: a round with its marker stays at about half of the 1000
@@ -65,8 +66,18 @@ type rounds struct {
 // land gives the tuple to the rounds of this process and waits for the token of the round that landed it. It returns
 // at the end of ctx too: a tuple that no round took by then is never sent, and the outcome of one that is in a round
 // is not known, as for a request that ran out of time. An error names only this tuple.
+//
+// The filtered delete of a relation cannot go in the one request of a round, and one of very many relationships can take
+// longer than an attempt. So its delivery makes it before it joins the rounds, without the floor lock, and it joins only
+// when the delete landed. The request of its round starts after that, so the token is at least as fresh as the delete. A
+// delete that fails or runs out of time ends its own delivery alone: no round waits for it, holds it or confirms it.
 func (r *Relay) land(ctx context.Context, operation Operation, tuple Tuple) (Token, error) {
 	l := &landing{ctx: ctx, operation: operation, tuple: tuple, landed: make(chan struct{})}
+	if operation == OperationDeleteRelation {
+		if l.result = r.deleteRelation(ctx, tuple); l.result.panicked || l.result.err != nil {
+			return l.outcome()
+		}
+	}
 	r.rounds.mu.Lock()
 	r.rounds.waiting = append(r.rounds.waiting, l)
 	if !r.rounds.running {
@@ -85,6 +96,22 @@ func (r *Relay) land(ctx context.Context, operation Operation, tuple Tuple) (Tok
 		}
 	}
 	return l.outcome()
+}
+
+// deleteRelation makes the filtered delete of the relation of tuple on its resource. A panic of the provider's client is
+// a result too, because its value can hold a name.
+func (r *Relay) deleteRelation(ctx context.Context, tuple Tuple) (result roundResult) {
+	defer func() {
+		if recover() != nil {
+			result = roundResult{panicked: true}
+		}
+	}()
+	filter, err := RelationFilter(tuple.Resource, tuple.Relation)
+	if err != nil {
+		return roundResult{err: Refused(err), provider: true}
+	}
+	_, err = r.relationships.Delete(ctx, []Filter{filter}, nil)
+	return roundResult{err: err, provider: true}
 }
 
 // outcome gives the result of the round to the delivery, with its own operation and tuple in the error. The provider
@@ -167,8 +194,8 @@ func (q *rounds) next() *landing {
 
 // take takes the tuples of a round, once the floor lock is granted (ST-SUP-RP06-LC13): the first tuple of single at
 // its turn, alone, or else the tuples that wait, at most RoundBound and at most one of each resource. A tuple of a
-// delivery that ended is not taken. A tuple behind another one of its resource stays for a later round, so the order of a resource
-// holds, and one request never holds a relationship twice, which the provider refuses.
+// delivery that ended is not taken. A tuple behind another one of its resource stays for a later round, so the order of
+// a resource holds, and one request never holds a relationship twice, which the provider refuses.
 func (q *rounds) take() []*landing {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -295,40 +322,21 @@ func oneCanCause(err error) bool {
 	return true
 }
 
-// write sends the tuples of members and a TOUCH of the marker in one request, and gives the token of the request. The
-// filtered delete of a relation cannot go in that request: the ones of the round go before it, at one time, under the
-// floor lock, so the token is at least as fresh as each of them. When one fails the request is not sent, and the round
-// goes again: a delete that landed changes nothing the next time.
+// write sends the tuples of members and a TOUCH of the marker in one request, and gives the token of the request. A
+// member with a filtered delete landed it before it joined the round (land), so it adds nothing to the request and takes
+// its token.
 func (r *Relay) write(ctx context.Context, members []*landing) (Token, error) {
 	touches := make([]Tuple, 0, len(members)+1)
-	var deletes, filtered []Filter
+	var deletes []Filter
 	for _, l := range members {
 		switch l.operation {
 		case OperationTouch:
 			touches = append(touches, l.tuple)
 		case OperationDelete:
 			deletes = append(deletes, FilterOf(l.tuple))
-		case OperationDeleteRelation:
-			filter, err := RelationFilter(l.tuple.Resource, l.tuple.Relation)
-			if err != nil {
-				return Token{}, Refused(err)
-			}
-			filtered = append(filtered, filter)
 		}
 	}
-	if err := r.deleteEach(ctx, filtered); err != nil {
-		return Token{}, err
-	}
 	return r.relationships.Write(ctx, append(touches, r.marker), deletes, nil)
-}
-
-// deleteEach makes the filtered deletes at one time, waits for all of them, and gives the first error of the list. A panic
-// of one is a panic of the caller.
-func (r *Relay) deleteEach(ctx context.Context, filtered []Filter) error {
-	return each(len(filtered), RoundBound, func(i int) error {
-		_, err := r.relationships.Delete(ctx, filtered[i:i+1], nil)
-		return err
-	})
 }
 
 // lockFloor begins a floor transaction and locks the floor row in it. The caller ends the transaction.

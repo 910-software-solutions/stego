@@ -240,12 +240,13 @@ func (r *Relay) Principal() Principal { return r.principal }
 func (r *Relay) AlertBound() time.Duration { return r.bound }
 
 // Destination returns the registration of the relay on the outbox worker (ST-SUP-RP06-LC06, ST-SUP-RP01-LC25): the
-// destination authz, idempotent and must land, with Deliver as its handler, Hook as its state hook, RelaySlots slots
-// and RetryMax as its longest wait.
+// destination authz, idempotent and must land, with Deliver as its handler, Hook as its state hook, RelaySlots slots,
+// one of which passes over the removals of the relationships of deleted rows (ST-SUP-RP01-LC43), and RetryMax as its
+// longest wait.
 func (r *Relay) Destination() outbox.Destination {
 	rules := Rules()
 	return outbox.Destination{Name: rules.Name, Idempotent: rules.Idempotent, MustLand: rules.MustLand, Handler: r.Deliver, StateHook: r.Hook,
-		NotUnderstoodBound: NotUnderstoodBound, Slots: RelaySlots, RetryMax: RetryMax}
+		NotUnderstoodBound: NotUnderstoodBound, Slots: RelaySlots, RetryMax: RetryMax, Ahead: true}
 }
 
 // RetryMax is the longest wait between two attempts of a tuple, and no setting changes it: a revocation must land soon
