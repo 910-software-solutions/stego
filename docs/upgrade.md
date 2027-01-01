@@ -537,7 +537,9 @@ the IDs get two fields of their own, and the old values stay where they are.
 2. Change the app: read `updated_by_id` first, and look the ID up in your own list
    of people. **`updated_by` names the last person from before the upgrade, and no
    longer changes.** For a row with no ID, show the old text.
-3. Run `stego compat --base <tag of the running release>`, and deploy.
+3. The entity changes, so the evidence of each fill that uses it is old: run
+   `stego test` and sign the fills again. Run `stego apply`, then
+   `stego compat --base <tag of the running release>`, and deploy.
 
 | A row | `created_by`, `updated_by` | `created_by_id` | `updated_by_id` |
 |---|---|---|---|
