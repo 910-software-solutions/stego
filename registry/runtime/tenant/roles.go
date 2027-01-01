@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_invitations (
 );
 ` + catalogfirst.Unless(catalogfirst.Exists(schemaTextPlaceholder+" || '.stego_invitations_tenant_id'"),
 	"CREATE INDEX IF NOT EXISTS stego_invitations_tenant_id ON {{schema}}.stego_invitations (tenant_id);") + `
-` + admissionTables + `REVOKE ALL ON {{schema}}.stego_member_roles, {{schema}}.stego_invitations FROM PUBLIC, {{runtime_role}};
+` + admissionTables + recoveryText + `REVOKE ALL ON {{schema}}.stego_member_roles, {{schema}}.stego_invitations FROM PUBLIC, {{runtime_role}};
 DELETE FROM {{schema}}.stego_invitations AS i USING {{schema}}.stego_tenants AS t
 	WHERE t.tenant_id = i.tenant_id AND t.retired_at IS NOT NULL;
 
@@ -329,7 +329,8 @@ REVOKE ALL ON FUNCTION {{schema}}.stego_drop_member(text, text) FROM PUBLIC, {{r
 var roleFunctions = []string{"stego_lock_members(text)", "stego_roles_of(text, text)", "stego_members_page(text, text, integer)",
 	"stego_set_roles(text, text, text[])", "stego_invite(text, uuid, text, bytea, text[], double precision, integer)", "stego_invitations_open(text)",
 	"stego_invitation(text, uuid)", "stego_withdraw(text, uuid)", "stego_invitation_of(bytea, text)", "stego_accept(text, bytea, text, uuid, bytea, text[], integer)",
-	"stego_admit(text, text, uuid, bytea, text, uuid, text[], integer)", "stego_block_join(text, text)"}
+	"stego_admit(text, text, uuid, bytea, text, uuid, text[], integer)", "stego_block_join(text, text)",
+	"stego_make_recovery(text, uuid, text, text, bytea, boolean, double precision)", "stego_recovery_of(bytea)", "stego_recover_account(text, bytea, text, text, uuid, integer)"}
 
 // MemberRolesMigration returns the SQL text that creates the roles of the members and the invitations in schema, for the
 // migration job to run as the owner role in the transaction of the text of MembersMigration and after it
