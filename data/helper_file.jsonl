@@ -118,6 +118,7 @@
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/files.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/messages.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/names.go"}
+{"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/renamable.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/render.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/witnesses.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/render.go"}
