@@ -183,8 +183,8 @@ func TestFilesOutside(t *testing.T) {
 				t.Fatalf("%.60s: %v", statement, err)
 			}
 		}
-		relate(t, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
-		relate(t, endpoint, key, "order", "o1", "owner", "user:u-7")
+		relate(t, f, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
+		relate(t, f, endpoint, key, "order", "o1", "owner", "user:u-7")
 		signing := authntest.NewKey(t, "k1")
 		settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
 			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,

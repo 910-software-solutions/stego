@@ -106,7 +106,7 @@ func TestNewShare(t *testing.T) {
 		if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
 			t.Fatal(err)
 		}
-		relate(t, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
+		relate(t, f, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
 		signing := authntest.NewKey(t, "k1")
 		settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
 			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
