@@ -34,6 +34,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
+	"github.com/910-software-solutions/stego/registry/runtime/authz"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -288,13 +289,32 @@ func (f *fixture) own(base, sub, method, path, body string, headers ...string) a
 	return f.send(base, sub, method, path, body, append(headers, tenantOf(f.mine[sub]))...)
 }
 
-// write touches or deletes a tuple of the unqualified service-level resource, as an operator does with zed.
-func (f *fixture) write(operation v1.RelationshipUpdate_Operation, relation, subject string) {
+// write touches or deletes a tuple of the unqualified service-level resource, as an operator does with zed, and gives
+// the token of the write.
+func (f *fixture) write(operation v1.RelationshipUpdate_Operation, relation, subject string) string {
 	f.t.Helper()
-	_, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{Operation: operation,
+	written, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{Operation: operation,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: unqualified}, Relation: relation,
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: subject}}}}}})
 	must(f.t, err)
+	return written.GetWrittenAt().GetToken()
+}
+
+// settle repeats a write whose effect showed, and raises the revocation floor to it under the lock of the floor, as the
+// relay does. SpiceDB may answer two checks at the same floor from two states, so without it a later check may not
+// see the write again.
+func (f *fixture) settle(operation v1.RelationshipUpdate_Operation, relation, subject string) {
+	f.t.Helper()
+	tx, err := f.admin.Begin()
+	must(f.t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	must(f.t, err)
+	token, err := authz.NewToken(f.write(operation, relation, subject))
+	must(f.t, err)
+	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	must(f.t, err)
+	must(f.t, tx.Commit())
 }
 
 // subject is the subject ID of the person sub: their account, which it makes when no act made it before.
@@ -365,6 +385,7 @@ func TestOpen(t *testing.T) {
 			n++
 			return f.open(f.a, fmt.Sprintf("late-%d", n)).status != http.StatusCreated
 		})
+		f.settle(remove, "opener", "*")
 		if a := f.open(f.b, "ann"); a.status != http.StatusNotFound || f.listed("ann") != 0 {
 			t.Fatalf("after the tuple is deleted the opening answered %d %s, want 404", a.status, a.text)
 		}
@@ -376,6 +397,7 @@ func TestOpen(t *testing.T) {
 		execAll(t, f.admin, "UPDATE stego_tenants SET provisioned_at = now() - interval '2 hours'")
 		f.write(touch, "opener", "*")
 		f.eventually("the grant to open a tenant", func() bool { return f.open(f.b, "yan").status == http.StatusCreated })
+		f.settle(touch, "opener", "*")
 	})
 	if !closed {
 		return

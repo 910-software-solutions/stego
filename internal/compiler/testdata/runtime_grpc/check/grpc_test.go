@@ -368,6 +368,25 @@ func (s *service) join(c *caller) {
 	}
 }
 
+// writeRelation writes one relation in SpiceDB and raises the revocation floor to that write, both under the lock of the
+// floor, as the relay of the service does. The service checks at least as fresh as the floor. So without the second
+// step, a check after an earlier round of the relay may read a state from before the relation.
+func (s *service) writeRelation(update *v1.RelationshipUpdate) {
+	s.t.Helper()
+	tx, err := s.admin.Begin()
+	must(s.t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	must(s.t, err)
+	written, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
+	must(s.t, err)
+	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
+	must(s.t, err)
+	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	must(s.t, err)
+	must(s.t, tx.Commit())
+}
+
 // order stores an order of the caller's tenant, with the caller as its owner when owned is true.
 func (s *service) order(c caller, sku string, owned bool) string {
 	id := uuid.NewString()
@@ -375,11 +394,10 @@ func (s *service) order(c caller, sku string, owned bool) string {
 	if owned {
 		resourceID, err := authz.ResourceID(c.tenant, id)
 		must(s.t, err)
-		_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+		s.writeRelation(&v1.RelationshipUpdate{
 			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "owner",
-				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}}}})
-		must(s.t, err)
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}})
 	}
 	return id
 }
@@ -532,11 +550,10 @@ func (s *service) provisioned(c caller) {
 	t.Helper()
 	operator := s.as("op-"+uuid.NewString()[:8], "ops-"+uuid.NewString()[:8])
 	const resourceID = "grpc-shop"
-	_, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+	s.writeRelation(&v1.RelationshipUpdate{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: resourceID}, Relation: "operator",
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: operator.subject}}}}}})
-	must(t, err)
+			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: operator.subject}}}})
 	body, err := json.Marshal(map[string]any{"tenant_id": c.tenant.ID(), "admins": []map[string]string{{"subject": "admin-of-" + c.tenant.ID()}}})
 	must(t, err)
 	if got := s.send(&operator, http.MethodPost, "/stego/tenants", "k-"+uuid.NewString(), "", string(body)); got.status != http.StatusCreated {
@@ -546,11 +563,10 @@ func (s *service) provisioned(c caller) {
 
 // relate writes the tuple resourceType:resourceID#relation@user:<subject of c> to SpiceDB.
 func (s *service) relate(resourceType, resourceID, relation string, c caller) {
-	_, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+	s.writeRelation(&v1.RelationshipUpdate{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: resourceID}, Relation: relation,
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}}}})
-	must(s.t, err)
+			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}})
 }
 
 // granted waits until SpiceDB answers, at its quantized revision, that c has permission on resourceType:resourceID,
