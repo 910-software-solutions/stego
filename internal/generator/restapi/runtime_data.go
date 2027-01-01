@@ -3388,6 +3388,10 @@ func (w *runtimeHandlerWriter) list() {
 		w.f("\tif errors.Is(err, query.ErrNotFound) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.entityLabel(c.decl.ParentEntity()))
 	}
 	w.f("\tif errors.Is(err, query.ErrBadRequest) {\n\t\thandleError(w, r, BadRequest(\"the list request is not valid\"))\n\t\treturn\n\t}\n")
+	if w.ctx.Tenancy.Guests != nil {
+		// A list of a guest never pages the table, so it is refused over its bound (ST-SUP-RP11-LC31).
+		w.f("\tif errors.Is(err, query.ErrGuestList) {\n\t\tproblem := errorForStatus(http.StatusUnprocessableEntity, \"the list is too large for a guest; read each row by its ID\")\n\t\tproblem.Code = query.ErrorCodeGuestList\n\t\thandleError(w, r, problem)\n\t\treturn\n\t}\n")
+	}
 	w.f("\tif query.Transient(err) {\n\t\tanswerUndecided(w, r, unavailableDatabase(err))\n\t\treturn\n\t}\n")
 	// A list whose caller went away is 499, not 500 (ST-SUP-Q260).
 	w.f("\tif query.CallerGone(r.Context(), err) {\n\t\tanswerCallerGone(w, r)\n\t\treturn\n\t}\n")

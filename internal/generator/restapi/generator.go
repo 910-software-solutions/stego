@@ -1626,6 +1626,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				if len(listOp.Parameters) == 0 {
 					listOp.Parameters = nil
 				}
+				if tenants != nil && tenants.Guests != nil {
+					listOp.Responses["422"] = openAPIResponse{Description: "Problem share.list_too_large: the caller is a guest of the tenant who may view more than 10,000 entities of the type, or too many of other tenants; read each entity by its ID"}
+				}
 				collectionOps["get"] = listOp
 			case types.OpCreate:
 				responseSchema := openAPISchema{Ref: ref}

@@ -188,7 +188,7 @@ var operationCodes = map[string][]string{
 	"inviteTenantMember":     {"invitation.limit"},
 	"removeTenantMember":     {"member.last_admin"},
 	"shareRow":               {"invitation.limit"},
-	"acceptShare":            {"invitation.not_valid", "share.exists", "share.limit"},
+	"acceptShare":            {"invitation.not_valid", "share.exists", "share.limit", "share.list_too_large"},
 }
 
 // inUseCode is the problem code of the answer 409 of a delete of a row that other rows refer to.
