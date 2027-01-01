@@ -147,7 +147,7 @@ func TestShareRoutes(t *testing.T) {
 		if got := f.viewers(t, orderOne); got != "guest:bob" {
 			t.Errorf("the viewers are %q", got)
 		}
-		if n := f.count("SELECT count(*) FROM stego_audit_log WHERE action = 'accept-share' AND resource_id = '" + orderOne + "'"); n != 1 {
+		if n := f.count("SELECT count(*) FROM audit_event WHERE action = 'accept-share' AND resource_id = '" + orderOne + "'"); n != 1 {
 			t.Errorf("%d audit rows of the acceptance, want 1", n)
 		}
 		f.must(t, http.StatusNotFound, "invitation.not_valid", "cid", accept, "", secret)
@@ -192,9 +192,9 @@ func TestShareRoutes(t *testing.T) {
 		f := newShareFixture(t, nil)
 		_, one := f.give(t, "i-1", orderOne)
 		_, two := f.give(t, "i-2", orderTwo)
-		f.kept[f.order(t, orderOne)] = true
+		f.kept["order:"+orderOne] = true
 		f.must(t, http.StatusNotFound, "invitation.not_valid", "bob", accept, "", one)
-		delete(f.kept, f.order(t, orderOne))
+		delete(f.kept, "order:"+orderOne)
 		f.exec("DELETE FROM orders WHERE id = '" + orderTwo + "'")
 		f.must(t, http.StatusNotFound, "invitation.not_valid", "bob", accept, "", two)
 		for _, secret := range []string{"", "stgs_", "stgs_" + base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "stgi_" + base64.RawURLEncoding.EncodeToString(make([]byte, 32))} {
