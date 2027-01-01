@@ -357,6 +357,19 @@ func (f *fakeSpiceDB) ReadSchema(ctx context.Context, _ *v1.ReadSchemaRequest) (
 // ReadRelationships serves the probe of the migration job that waits for the schema (ST-SUP-Q140): a resource type
 // that the written schema defines has no relationship to read here, and any other type is an unknown definition, as
 // SpiceDB answers it.
+// ReflectSchema answers as SpiceDB does for a schema with no definition of the filter: the service has no worker relation.
+func (f *fakeSpiceDB) ReflectSchema(ctx context.Context, _ *v1.ReflectSchemaRequest) (*v1.ReflectSchemaResponse, error) {
+	if err := f.authorize(ctx); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.schema == "" {
+		return nil, status.Error(codes.NotFound, "no schema is written")
+	}
+	return &v1.ReflectSchemaResponse{}, nil
+}
+
 func (f *fakeSpiceDB) ReadRelationships(request *v1.ReadRelationshipsRequest, stream grpc.ServerStreamingServer[v1.ReadRelationshipsResponse]) error {
 	if err := f.authorize(stream.Context()); err != nil {
 		return err

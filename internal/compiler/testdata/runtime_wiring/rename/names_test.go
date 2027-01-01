@@ -262,5 +262,13 @@ func TestNames(t *testing.T) {
 		if first.status != http.StatusCreated || second.status != http.StatusCreated || first.member(t, "id") != second.member(t, "id") {
 			t.Errorf("a create sent twice at the old address: %d %s, then %d %s", first.status, first.body, second.status, second.body)
 		}
+		// The delete of an order has a limit of its own, 3 at one time. The two addresses count as one route, so neither goes
+		// round the limit of the other.
+		for i, want := range []int{http.StatusNotFound, http.StatusNotFound, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests} {
+			at := []string{"/purchases/", "/orders/"}[i%2]
+			if status, _, text := send(http.MethodDelete, at+uuid.NewString(), ""); status != want {
+				t.Errorf("delete %d, at %s: %d %s, want %d", i+1, at, status, text, want)
+			}
+		}
 	})
 }
