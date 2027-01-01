@@ -127,6 +127,17 @@ func TestFileDocument(t *testing.T) {
 		if n := strings.Count(handler, "query.ServeVersions("); n != 1 {
 			t.Errorf("the handler serves %d lists of versions", n)
 		}
+		// An upload in parts names the version in the request that ends it too.
+		outside := photo
+		outside.Outside = true
+		for _, keeps := range []string{"keep", ""} {
+			outside.Versions = keeps
+			_, document := fileDocument(t, outside)
+			end := document.Paths.Value(base + "/uploads/{upload}").Patch
+			if named := end.Parameters.GetByInAndName("header", "If-Match") != nil; named != (keeps != "") || named != (end.Responses.Status(412) != nil) || named != (end.Responses.Status(428) != nil) {
+				t.Errorf("with the versions %q the end of an upload in parts takes If-Match: %v", keeps, named)
+			}
+		}
 		files, document = fileDocument(t, photo)
 		if h := document.Paths.Value(base).Put.Parameters.GetByInAndName("header", "If-Match"); h != nil {
 			t.Errorf("an upload to a field that keeps no versions takes %+v", h)

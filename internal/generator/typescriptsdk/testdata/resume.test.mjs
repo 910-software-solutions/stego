@@ -56,6 +56,14 @@ test('ST-SUP-RC24-OC20-T05 Each request of an upload in parts names the tenant t
     assert.deepEqual(s.requests.map(r => [r[0], r[2]['Stego-Tenant']]), ['PUT', 'PATCH', 'HEAD', 'PATCH'].map(method => [method, chosen.stegoTenant]));
   }
 });
+test('ST-SUP-RC24-OC20-T06 The first and the last request of an upload in parts name the version that the file replaces, also after the last answer is lost, and none names one that the caller did not', async () => {
+  const large = new Blob([bytes(20 * MiB + 5)], {type: 'application/pdf'});
+  for (const named of [{ifMatch: '"a1"'}, {}]) {
+    const s = service(n => n === 3 ? 'after' : undefined);
+    await createBrowserClient().uploadScan({id: 'r1', file: large, ...named});
+    assert.deepEqual(s.requests.map(r => [r[0], r[2]['If-Match']]), [['PUT', named.ifMatch], ['PATCH', undefined], ['PATCH', named.ifMatch], ['HEAD', undefined], ['PATCH', named.ifMatch]]);
+  }
+});
 test('ST-SUP-RC24-OC20-T02 An upload goes on after each kind of break, from the place that the service tells, with no byte lost or doubled', async () => {
   const data = bytes(20 * MiB + 5);
   // Lost: the answer of the start; a part before it came; the answer of a part; a part in its middle; the last answer.

@@ -170,6 +170,14 @@ curl -X PUT --data-binary @plan-2.pdf -H 'Content-Type: application/pdf' \
 
 The first upload of a row needs no `If-Match`.
 
+An [upload in parts](object-storage.md) names the version two times: at its start,
+and in the request with `Upload-Complete: ?1`. After a 428 at the end, the bytes are
+still there, so the client sends only the end again. After a 412 the upload is gone.
+The TypeScript client sends both from `ifMatch`.
+
+With a [malware scan](object-storage.md), each version has an answer of its own. A
+version that the scan refused gives 404, and the other ones stay readable.
+
 | Request | Answer |
 |---|---|
 | `GET <collection path>/<id>/<field>` | The last version |

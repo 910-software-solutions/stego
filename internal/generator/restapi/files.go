@@ -528,7 +528,7 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 		whole[name] = header
 	}
 	about := " an upload of the " + f.Name + " of one " + e.Name + " via " + c.Name
-	return map[string]openAPIOperation{
+	operations := map[string]openAPIOperation{
 		"head": revocationHeaders("head", openAPIOperation{
 			Summary:     "Read how much is stored of" + about,
 			OperationID: "check" + pascal + "Upload",
@@ -573,6 +573,18 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 			},
 		}),
 	}
+	if f.KeepsVersions() {
+		patch := operations["patch"]
+		patch.Parameters = append(patch.Parameters, openAPIParam{Name: "If-Match", In: "header", Schema: openAPISchema{Type: "string"},
+			Description: "In the request that ends the upload, the ETag of the version that the file replaces. Required when the row has a file with other bytes"})
+		patch.Responses["200"] = openAPIResponse{Description: "The last version has the same bytes already; nothing changed", Headers: whole, Content: jsonContent(fileSchema(f))}
+		patch.Responses["201"] = openAPIResponse{Description: "The upload is complete, and the file is the last version now", Headers: whole, Content: jsonContent(fileSchema(f))}
+		patch.Responses["409"] = openAPIResponse{Description: "Conflict. With the problem code file.offset: the bytes do not begin where the stored ones end, which Upload-Offset tells", Headers: uploadHeaders("Upload-Offset")}
+		patch.Responses["412"] = openAPIResponse{Description: "Precondition failed. With the problem code file.version_changed: the last version is not the one that If-Match names, which ends the upload; read the row again"}
+		patch.Responses["428"] = openAPIResponse{Description: "Precondition required. With the problem code file.version_required: the row has a file with other bytes, and the request names no version in If-Match. The bytes are stored: send the end again with If-Match"}
+		operations["patch"] = patch
+	}
+	return operations
 }
 
 // commandBody gives the request body of the command c with the JSON schema body: a command that takes files takes only
