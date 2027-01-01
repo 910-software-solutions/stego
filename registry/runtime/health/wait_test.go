@@ -22,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
+
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
@@ -67,6 +70,8 @@ func TestTransient(t *testing.T) {
 			{"a connection that ended in a message", fmt.Errorf("read: %w", io.ErrUnexpectedEOF), "connection_closed", true},
 			{"a closed connection", io.EOF, "connection_closed", true},
 			{"a bad connection of the pool", driver.ErrBadConn, "connection_closed", true},
+			{"a call on a session that ended", fmt.Errorf("begin: %w", endedSession(t)), "connection_closed", true},
+			{"a call on a session that was never open", new(pgconn.PgConn).Ping(t.Context()), "", false},
 			{"a host that is not reachable", dialError(syscall.EHOSTUNREACH), "network_unreachable", true},
 			{"a network that is not reachable", dialError(syscall.ENETUNREACH), "network_unreachable", true},
 			{"a name that does not resolve", &net.DNSError{Err: "no such host", IsNotFound: true}, "name_not_resolved", true},
@@ -103,6 +108,23 @@ func TestTransient(t *testing.T) {
 			}
 		}
 	})
+}
+
+// endedSession gives the error of the driver for a call on a PostgreSQL session that ended.
+func endedSession(t *testing.T) error {
+	t.Helper()
+	config, err := pgconn.ParseConfig("postgres://runtime@127.0.0.1/database?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, server := net.Pipe()
+	_ = server.Close()
+	session, err := pgconn.Construct(&pgconn.HijackedConn{Conn: client, Config: config, Frontend: pgproto3.NewFrontend(client, client)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = session.Close(t.Context())
+	return session.Ping(t.Context())
 }
 
 // waited is a waiter on a clock of its own, whose jitter gives the whole limit, with the limits that it drew.

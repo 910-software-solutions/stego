@@ -40,6 +40,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -168,6 +169,9 @@ type Outcome struct {
 	// is, for a conflict of a unique key, the declared fields of the key (ST-SUP-RP10-LC48); they hold no value of the
 	// request.
 	Field, Reason string
+	// Taken is, for ErrorCodeTaken, the refusal with each row whose value is taken, by its ID and the declared fields
+	// (ST-SUP-RP10-LC74), and nil otherwise. The problem gives its rows as the member rows.
+	Taken *TakenError
 }
 
 // ReasonUnique is the fixed reason of a conflict of a unique key: another row has the same value of the fields of the
@@ -257,7 +261,9 @@ func (f *fillFault) log() {
 // field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
 // 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty); a change that names
 // no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
-// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; ErrInUse, a delete of a row that other rows
+// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a refusal for the marks of a row is 409 with its
+// own code (ErrArchived, ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); ErrInUse,
+// a delete of a row that other rows
 // refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
@@ -311,6 +317,9 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		// The state of the tree refuses the write, and no other write raced it (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67).
 		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
+	if o, ok := markOutcome(err); ok {
+		return o
+	}
 	code := ErrorCode(err)
 	if code == audit.ErrorCodeConflict {
 		// A unique violation of a declared key names the fields of the key, never a value (ST-SUP-RP10-LC48).
@@ -356,7 +365,8 @@ func unavailableNow(err error) bool {
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
 	switch o.Code {
-	case ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeInUse:
+	case ErrorCodeInUse, ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeTreeTooLarge,
+		ErrorCodeArchived, ErrorCodeNotArchived, ErrorCodeNotInTrash, ErrorCodeTaken:
 		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
 		st.Code = int32(codes.FailedPrecondition)
 	case rowversion.CodeChanged:
@@ -366,6 +376,13 @@ func (o Outcome) RPCStatus() error {
 	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}
+	if o.Taken != nil {
+		var violations [][2]string
+		for _, row := range o.Taken.Rows {
+			violations = append(violations, [2]string{"rows." + row.ID, row.Fields + ": " + ReasonUnique})
+		}
+		st.Details = []*anypb.Any{violationsOf(violations...)}
+	}
 	return status.ErrorProto(st)
 }
 
@@ -373,14 +390,21 @@ func (o Outcome) RPCStatus() error {
 // form of its message: field_violations (1) of a FieldViolation with field (1) and description (2). It is written here
 // so the command runtime imports no more of the generated messages of googleapis than grpc does.
 func badRequest(field, description string) *anypb.Any {
-	var violation []byte
-	violation = protowire.AppendTag(violation, 1, protowire.BytesType)
-	violation = protowire.AppendString(violation, field)
-	violation = protowire.AppendTag(violation, 2, protowire.BytesType)
-	violation = protowire.AppendString(violation, description)
+	return violationsOf([2]string{field, description})
+}
+
+// violationsOf is badRequest for many violations, each the field and the description.
+func violationsOf(all ...[2]string) *anypb.Any {
 	var message []byte
-	message = protowire.AppendTag(message, 1, protowire.BytesType)
-	message = protowire.AppendBytes(message, violation)
+	for _, one := range all {
+		var violation []byte
+		violation = protowire.AppendTag(violation, 1, protowire.BytesType)
+		violation = protowire.AppendString(violation, one[0])
+		violation = protowire.AppendTag(violation, 2, protowire.BytesType)
+		violation = protowire.AppendString(violation, one[1])
+		message = protowire.AppendTag(message, 1, protowire.BytesType)
+		message = protowire.AppendBytes(message, violation)
+	}
 	return &anypb.Any{TypeUrl: "type.googleapis.com/google.rpc.BadRequest", Value: message}
 }
 
@@ -931,7 +955,7 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, httpStatus int, problemTy
 
 // writeFieldProblem is writeProblem with the declared field that an ErrInvalid names, when field is not empty.
 func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, problemType, code, field string) {
-	rt.writeProblemDetail(w, httpStatus, problemType, code, field, "")
+	rt.writeProblemDetail(w, httpStatus, problemType, code, field, "", nil)
 }
 
 // writeOutcome writes the problem of an outcome. The refusal of a file tells its limits in the detail
@@ -941,12 +965,12 @@ func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
 	if strings.HasPrefix(o.Code, "file.") || o.Code == CodeReferenceFull {
 		detail = o.Reason
 	}
-	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail)
+	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail, o.Taken)
 }
 
 // writeProblemDetail is writeFieldProblem with a detail, a fixed text that can hold limits and counts and never a value
-// of the request or of a row.
-func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, problemType, code, field, detail string) {
+// of the request or of a row, and with the rows of taken, when it is not nil.
+func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, problemType, code, field, detail string, taken *TakenError) {
 	switch {
 	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
 		// The revocation that the command waits for was still pending: the client sends it again after a second
@@ -972,7 +996,7 @@ func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, pro
 	if title == "" {
 		title = http.StatusText(httpStatus)
 	}
-	body := problemBody(httpStatus, title, problemType, code, field, detail)
+	body := problemBody(httpStatus, title, problemType, code, field, detail, taken)
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -980,8 +1004,8 @@ func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, pro
 	_, _ = io.WriteString(w, body)
 }
 
-// problemBody is the body of a problem response.
-func problemBody(httpStatus int, title, problemType, code, field, detail string) string {
+// problemBody is the body of a problem response. The member rows names each row of taken.
+func problemBody(httpStatus int, title, problemType, code, field, detail string, taken *TakenError) string {
 	var b strings.Builder
 	b.WriteString("{\"type\":" + jsonString(problemType) + ",\"title\":" + jsonString(title) + ",\"status\":" + strconv.Itoa(httpStatus))
 	if code != "" {
@@ -992,6 +1016,11 @@ func problemBody(httpStatus int, title, problemType, code, field, detail string)
 	}
 	if field != "" {
 		b.WriteString(",\"field\":" + jsonString(field))
+	}
+	if taken != nil {
+		// A TakenRow holds two texts, so it always encodes.
+		rows, _ := json.Marshal(taken.Rows)
+		b.WriteString(",\"rows\":" + string(rows))
 	}
 	b.WriteString("}")
 	return b.String()
@@ -1145,18 +1174,18 @@ func OneOf(value string, values ...string) bool { return slices.Contains(values,
 func FileName(value string) bool { _, ok := files.SafeName(value); return ok }
 
 // MustPattern compiles the declared pattern of a field, an RE2 expression that matches anywhere in the value as a
-// JSON Schema pattern does, and panics when it does not compile. The generated code calls it once for each pattern,
-// in a package-level variable; the generator compiled the pattern first.
-func MustPattern(pattern string) *regexp.Regexp { return regexp.MustCompile(pattern) }
-
-// Must gives v, and panics on an error: for a declaration that the generator checked, such as one of NewEntity,
-// NewCommand or authz.ParseRelation, which does not fail.
-func Must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
+// JSON Schema pattern does, and fails as Must does when it does not compile. The generated code calls it once for each
+// pattern, in a package-level variable; the generator compiled the pattern first.
+func MustPattern(pattern string) *regexp.Regexp {
+	compiled, err := regexp.Compile(pattern)
+	return Must(compiled, fault.Declared("pattern", "", "", err))
 }
+
+// Must gives v: for a declaration that the generator checked, such as one of NewEntity, NewCommand or
+// authz.ParseRelation. The generated code calls it in the package initialisation, before main can report a failure: there
+// an error writes the failure record of the process with its reason, and no Go stack, and ends the process with the exit
+// code 1. Outside the package initialisation Must panics on an error.
+func Must[T any](v T, err error) T { return fault.Must(v, err) }
 
 // ClonePointer gives a copy of the value that p points to, or nil.
 func ClonePointer[T any](p *T) *T {

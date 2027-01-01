@@ -368,8 +368,8 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(builders)
-		if strings.Join(builders, ",") != "FromContext,Invited,New,OfRequest,OpenTenant,ScanRows" {
-			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, Invited, New, OfRequest, OpenTenant and ScanRows", builders)
+		if strings.Join(builders, ",") != "FromContext,Invited,New,OfRequest,OpenTenant,RecoveryOf,ScanRows" {
+			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, Invited, New, OfRequest, OpenTenant, RecoveryOf and ScanRows", builders)
 		}
 		param := func(name string, i int) types.Type {
 			return scope.Lookup(name).Type().(*types.Signature).Params().At(i).Type()
@@ -507,6 +507,15 @@ func TestTenantIdentity(t *testing.T) {
 			"Withdraw":        func() error { _, err := Withdraw(ctx, db, "public", zero, "x"); return err },
 			"Accept": func() error {
 				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Newcomer{}, []string{"editor"}, 1)
+				return err
+			},
+			"MakeRecovery": func() error {
+				_, _, err := MakeRecovery(ctx, db, "public", zero, NewRecovery{ID: "x", Person: "user:a", Maker: "user:b", Life: time.Hour})
+				return err
+			},
+			"WithdrawRecovery": func() error { _, err := WithdrawRecovery(ctx, db, "public", zero, "user:a"); return err },
+			"Recover": func() error {
+				_, err := Recover(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Recovering{Issuer: "i", Subject: "s"})
 				return err
 			},
 			"Admit":     func() error { _, err := Admit(ctx, db, "public", zero, Admission{}); return err },
@@ -781,8 +790,8 @@ func TestTenantSources(t *testing.T) {
 			}
 			switch name {
 			case "ScanRows", "New", "FromContext":
-			// The tenant of a Source, and the ones of an opening row and of an invitation that the row reader read.
-			case "OfRequest", "OpenTenant", "Invited":
+			// The tenant of a Source, and the ones of an opening row, of an invitation and of a recovery that the row reader read.
+			case "OfRequest", "OpenTenant", "Invited", "RecoveryOf":
 			default:
 				t.Errorf("the exported function %s gives a Tenant", name)
 			}

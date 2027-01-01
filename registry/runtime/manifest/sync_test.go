@@ -547,6 +547,23 @@ ALTER TABLE public.books ENABLE TRIGGER books_note_sync;
 		stepCase(t, "present in another form", stepSchema+noteV2+"ALTER TABLE public.books ADD CONSTRAINT books_note_v2_complete CHECK (note_v2 IS NOT NULL);\n", optional, true)
 		stepCase(t, "present as another kind", stepSchema+noteV2+"ALTER TABLE public.books ADD CONSTRAINT books_note_v2_complete UNIQUE (tenant_id, note_v2);\n", optional, true)
 	})
+	t.Run("ST-SUP-RP15-LC01-T26 An optional index may be missing, and is the index of the manifest when present", func(t *testing.T) {
+		optional := stepManifest()
+		optional.Tables[1].OptionalIndexes = []Index{{Name: "books_pages_live", Columns: []string{"tenant_id", "pages"}, Predicate: "(note IS NULL)"}}
+		const live = "CREATE UNIQUE INDEX books_pages_live ON public.books (tenant_id, pages) WHERE note IS NULL;\n"
+		stepCase(t, "present", live, optional, false)
+		stepCase(t, "missing", "", optional, false)
+		stepCase(t, "present and not named by the manifest", live, stepManifest(), true)
+		stepCase(t, "present with another predicate", "CREATE UNIQUE INDEX books_pages_live ON public.books (tenant_id, pages) WHERE note IS NOT NULL;\n", optional, true)
+		stepCase(t, "present on each row", "CREATE UNIQUE INDEX books_pages_live ON public.books (tenant_id, pages);\n", optional, true)
+		stepCase(t, "present on other columns", "CREATE UNIQUE INDEX books_pages_live ON public.books (pages) WHERE note IS NULL;\n", optional, true)
+		stepCase(t, "present and not unique", "CREATE INDEX books_pages_live ON public.books (tenant_id, pages) WHERE note IS NULL;\n", optional, true)
+		twice := stepManifest()
+		twice.Tables[1].OptionalIndexes = []Index{{Name: "books_pkey", Columns: []string{"tenant_id", "id"}}}
+		if err := twice.Validate(); err == nil {
+			t.Error("an index that is needed and optional is taken")
+		}
+	})
 }
 
 func TestStepForeignKey(t *testing.T) {

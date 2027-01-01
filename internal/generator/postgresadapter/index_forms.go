@@ -81,7 +81,8 @@ func collationIndexes(ctx gen.Context) ([]collationIndex, error) {
 	// a long text value in the default collation would stall each write of the table.
 	for _, table := range models {
 		for _, columns := range table.unique {
-			item, ok, err := uniqueCollationIndex(uniqueName(table.name, columns), uniqueIndexSQL(table, columns), uniqueIndexDefinition(table, columns))
+			name, _, _ := uniqueLive(table, columns)
+			item, ok, err := uniqueCollationIndex(name, uniqueIndexSQL(table, columns), uniqueIndexDefinition(table, columns))
 			if err != nil {
 				return nil, err
 			}
@@ -105,7 +106,7 @@ func collationIndexes(ctx gen.Context) ([]collationIndex, error) {
 			if invariant.kind != invariantUnique {
 				continue
 			}
-			item, ok, err := uniqueCollationIndex(invariant.name, invariant.sql(table), invariant.definition(table))
+			item, ok, err := uniqueCollationIndex(invariant.index, invariant.sql(table), invariant.definition(table))
 			if err != nil {
 				return nil, err
 			}

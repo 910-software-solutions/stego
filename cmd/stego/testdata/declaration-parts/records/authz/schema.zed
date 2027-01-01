@@ -1,0 +1,25 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition binder {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+
+definition page {
+	relation binder: binder
+	permission view = binder->view
+	permission edit = binder->edit
+}

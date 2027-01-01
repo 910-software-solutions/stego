@@ -17,6 +17,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -67,6 +68,10 @@ type Destination struct {
 	// Failing, when set, gives the fixed failure class of the destination while it fails each delivery in a row, or
 	// empty. The readiness of the worker mode names it (Worker.Failing), as it names a Kafka inbox that fails.
 	Failing func() string
+	// RetryMax is the longest wait between two attempts of a message of the destination, 10 ms to 24 h, for a
+	// destination whose messages must land soon after it is back, such as authz (ST-SUP-RP01-LC44). Zero, and a value
+	// over WorkerConfig.RetryMax, give WorkerConfig.RetryMax.
+	RetryMax time.Duration
 }
 
 // TenantList tells whether a tenant is an active tenant of the tenant list, as tenant.Gate does.
@@ -261,6 +266,9 @@ func (w *Worker) Register(d Destination) error {
 	if d.Slots < 0 || d.Slots > MaxBatchSize {
 		return fmt.Errorf("outbox: the slots of %s are not from 0 to %d", d.Name, MaxBatchSize)
 	}
+	if d.RetryMax != 0 && (d.RetryMax < 10*time.Millisecond || d.RetryMax > 24*time.Hour) {
+		return fmt.Errorf("outbox: the longest wait of %s is not from 10 ms to 24 hours", d.Name)
+	}
 	if w.started.Load() {
 		return errors.New("outbox: a destination is registered before Run")
 	}
@@ -271,11 +279,15 @@ func (w *Worker) Register(d Destination) error {
 	}
 	// Each destination has a claim slot of its own, and the slots stay within MaxBatchSize (ST-SUP-RP01-LC34).
 	if len(w.destinations) >= MaxBatchSize {
-		return fmt.Errorf("outbox: the worker holds at most %d destinations", MaxBatchSize)
+		return fault.Declared("destinations", "outbox_worker", destinationsRemedy,
+			fmt.Errorf("outbox: the worker holds at most %d destinations", MaxBatchSize))
 	}
 	w.destinations[d.Name] = d
 	return nil
 }
+
+// destinationsRemedy is the remedy of a service with more destinations than a worker holds.
+var destinationsRemedy = fmt.Sprintf("the outbox worker of a service holds at most %d destinations, with those that stego registers for the audit sink, the authorization relay and the after slots: declare fewer destinations of consuming workers and effects, run stego apply and build the service again", MaxBatchSize)
 
 // Purger removes at most limit rows of a table that a component of the service keeps beside the queue, such as the
 // refused records of a Kafka inbox, and gives how many it removed. The purge timer of the worker runs it.
@@ -724,8 +736,14 @@ func (w *Worker) Purge(ctx context.Context, limit int, olderThan time.Duration) 
 	return w.queue.purge(ctx, limit, olderThan, purgeable)
 }
 
-func (w *Worker) retryDelay(attempts int64) time.Duration {
-	return jitterBackoff(w.config.RetryMin, w.config.RetryMax, attempts)
+// retryDelay is the wait of a message of the destination reg after the attempt number attempts: RetryMin that doubles
+// at each attempt up to the longest wait of the destination, of which a random part of at most half is taken off.
+func (w *Worker) retryDelay(reg Destination, attempts int64) time.Duration {
+	longest := w.config.RetryMax
+	if reg.RetryMax > 0 {
+		longest = min(longest, reg.RetryMax)
+	}
+	return jitterBackoff(w.config.RetryMin, longest, attempts)
 }
 
 // unknownDelay is the wait of a message whose destination this worker has no registration for. It stays queued

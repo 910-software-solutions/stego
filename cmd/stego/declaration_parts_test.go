@@ -436,6 +436,12 @@ var partAnswers = []partAnswer{
 	{part: "entities.fields.attempts", project: "wallets", from: "attempts: {limit: 5, unlock_after: 24h}", to: "attempts: {limit: 6, unlock_after: 12h}"},
 	{part: "entities.relationships.subject_field", project: "shop", from: "subject_field: keeper,", to: "subject_field: hall,"},
 	{part: "entities.relationships.subject_source", project: "wallets", from: "subject_source: caller, subject_type: user", to: "subject_source: field, subject_field: name, subject_type: user", refusal: "(ST-SUP-Q118)"},
+	{part: "tenancy.guests", project: "guests", from: "max_guests: 900", to: "max_guests: 800"},
+	{part: "tenancy.guests.permission", project: "guests", from: "permission: see_guests", to: "permission: see_partners"},
+	{part: "entities.shares", project: "guests", from: "reader: {given_by: manage}", to: "reader: {given_by: none}"},
+	{part: "entities.shares.given_by", project: "guests", from: "partner: {given_by: manage}", to: "partner: {given_by: none}"},
+	{part: "entities.trash", project: "records", from: "trash: {keep_for: 30d}", to: "trash: {keep_for: 10d}"},
+	{part: "entities.archive", project: "records", from: "    archive: true\n", to: "", refusal: "[entity-marks]"},
 	{part: "entities.references.within", project: "shop", from: "within: none", to: "within: room_id", refusal: "[reference-within]"},
 	{part: "entities.events.pii_reasons", project: "wallets", from: "      pii_reasons: {email: the ledger sends each customer a receipt}\n", to: "", refusal: "[event-fields]"},
 	{part: "tenancy.provisioning.provision", project: "shop", from: "provision: provision", to: "provision: close"},
@@ -521,7 +527,6 @@ var refusedProjects = map[string]struct {
 	parts   []string
 	refusal string
 }{
-	"guests": {[]string{"tenancy.guests", "entities.shares"}, "checks guests and does not serve them yet"},
 	"ledger": {[]string{"entities.ledger"}, "the service does not mount the ledger component yet"},
 }
 
@@ -538,6 +543,7 @@ var partNotes = map[string]string{
 	"commands.rate_limit.reason":            "the reader of the warnings of stego validate",
 	"queries.rate_limit.reason":             "the reader of the warnings of stego validate",
 	"tenancy.members.recent_sign_in.reason": "the reviewer of the declaration",
+	"tenancy.guests.recent_sign_in.reason":  "the reviewer of the declaration",
 	"rate_limits.reason":                    "the reader of the warnings of stego validate",
 }
 

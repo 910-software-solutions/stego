@@ -3124,6 +3124,47 @@
                       "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
                       "nullable": true
                     },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
+                    },
                     "sign_in_max_age": {
                       "type": "integer",
                       "description": "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"
@@ -3256,6 +3297,47 @@
                       "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
                       "nullable": true
                     },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
+                    },
                     "sign_in_max_age": {
                       "type": "integer",
                       "description": "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"
@@ -3328,6 +3410,47 @@
                       "format": "date-time",
                       "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
                       "nullable": true
+                    },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
                     },
                     "sign_in_max_age": {
                       "type": "integer",
@@ -3456,6 +3579,47 @@
                       "format": "date-time",
                       "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
                       "nullable": true
+                    },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
                     },
                     "sign_in_max_age": {
                       "type": "integer",

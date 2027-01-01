@@ -1,10 +1,8 @@
 # Say what a guest of another company may see
 
-> **Not served yet.** This version of STEGO checks `tenancy.guests` and `shares`, and then refuses them, because no part
-> of the service serves them. You can write and correct them now, and take them out until a later version.
-
 A **guest** is a person who is not a member of a tenant and who reaches one row of it. A person of the tenant shares the
 row by an invitation. The row stays in its tenant. The guest sees the row and the rows below it, and nothing else.
+The example that the tests run is in `internal/compiler/testdata/guests/project`.
 
 ```yaml
 tenancy:
@@ -129,10 +127,17 @@ A firm works for a client. The client has no tenant, and never had an account.
 - The IDs of accounts, and no names and no addresses, also in a field with `value_from`. When you let a share reach the permission `activity` or `viewers`
   of the row, the guest reads the IDs of the members who changed or opened it.
 - A field that you fill with a name or an e-mail address shows it to each guest who reads the row.
+- The delete of a row ends its shares and its open invitations. When the delete takes other rows with it, as in a
+  [tree](trees.md) or with [`follows`](follows.md), no guest reads one of them from that moment, and the worker ends
+  their shares when it deletes them.
 - A guest cannot move a row: a change of a reference through which rights come to the row answers 404.
 - A list of a guest holds the rows that they may view and never tells how many others the tenant has. A guest who may view
-  more than 10,000 rows of one entity, or about 50,000 rows of that entity in other tenants, gets 422
+  more than 10,000 rows of one entity, or about 20,000 rows of that entity in other tenants, gets 422
   `share.list_too_large` for each list of it, and still reads each row by its ID.
+- One guest runs one long list at a time on each replica, so their lists do not slow down your people. A list that waited
+  5 seconds answers 429 `rate.search_limited`.
+- The list of a guest also fails while they hold shares of somebody else with that many rows under them. The guest can
+  leave such a share.
 - The answer of a command or a query of yours holds what its fill puts in it. STEGO refuses an answer in which no
   permission was decided, and it does not read the text. So put nothing of another row in it.
 

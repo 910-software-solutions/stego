@@ -1,0 +1,150 @@
+package {{.Package}}
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+{{if .Tables}}
+// markedTables are the tables whose rows can be in the trash or in the
+// archive, each with the column of the time of each mark and its place.
+var markedTables = []struct{ table, column, place string }{
+{{range .Tables}}	{ {{printf "%q" .Table}}, {{printf "%q" .Column}}, {{printf "%q" .Place}} },
+{{end}}}
+
+// markedRefusal is a refusal of a step whose rows can be marked: its text also
+// says how many rows are in the trash and in the archive.
+type markedRefusal struct {
+	error
+	text string
+}
+
+func (r *markedRefusal) Error() string   { return r.text }
+func (r *markedRefusal) Refusal() string { return r.text }
+func (r *markedRefusal) Unwrap() error   { return r.error }
+
+// markedRows gives the refusal err of a step with the number of rows in the
+// trash and in the archive of each table, because no list of the service shows
+// such a row to the person who looks for the rows of the refusal
+// (ST-SUP-RC01-OC60, ST-SUP-RP10-LC75). It gives each other error, and a
+// refusal with no marked row, as it is.
+func markedRows(ctx context.Context, db Database, err error) error {
+	var refused interface{ Refusal() string }
+	if !errors.As(err, &refused) {
+		return err
+	}
+	// A step that waits for the release before to stop waits for no row, and one that waits for the marked rows says so.
+	var waits *contractRefusal
+	if errors.As(err, &waits) && (waits.wait == releaseWait || waits.wait == reportsWait || waits.wait.fault == "schema_change.rows_marked") {
+		return err
+	}
+	var places []string
+	for _, m := range markedTables {
+		table := "public." + quoteIdentifier(m.table)
+		var rows int64
+		// A table that a later step makes, or whose marks it adds, has none.
+		if counted := inTransaction(ctx, db, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
+			var count error
+			rows, count = tenantCount(ctx, tx, ContractStep{TenantColumn: {{printf "%q" .Tenant}}, TenantSchema: "public"}, "SELECT pg_catalog.count(*) FROM "+table+" WHERE "+quoteIdentifier(m.column)+" IS NOT NULL")
+			return count
+		}); counted == nil && rows > 0 {
+			places = append(places, fmt.Sprintf("%d rows of public.%s are in %s", rows, m.table, m.place))
+		}
+	}
+	if len(places) == 0 {
+		return err
+	}
+	return &markedRefusal{error: err, text: refused.Refusal() + "; look for the rows also where no list shows them: " + strings.Join(places, ", ")}
+}
+{{end}}{{if .Steps}}
+// MarkStep is what a step that takes the trash or the archive from an entity,
+// or that ends the change to the trash, checks before its statements commit
+// (ST-SUP-RC01-OC60): the change, the schema and the name of the table with no
+// quotes, and Columns, the columns that no row may have set. Secured tells
+// that the table forces its row-level security. A contract step has Expand,
+// the expand migration of its change, and Needs, what a release before that
+// migration still needs.
+type MarkStep struct {
+	Change, Schema, Table string
+	Columns               []string
+	Secured               bool
+	Expand, Needs         string
+}
+
+// markWait is the wait of a step while a row has the mark.
+var markWait = contractWait{"schema_change.rows_marked", "table", "rows of the table are in the trash or in the archive: with the release that runs now, bring them back or delete them, then run the migration job again; the line migrate: the step is refused names the change, the table and the count"}
+
+// RegisterMarkStep adds the migration of such a step, with its expand
+// migration, or none, as its compatible_with set. In one transaction it locks
+// the table, so no release writes a row or reads the table between the checks
+// and the commit, refuses while a release before the expand migration runs or
+// a row has the mark, and runs body.
+func RegisterMarkStep(name, body string, step MarkStep) {
+	compatible := []string{}
+	if step.Expand != "" {
+		compatible = append(compatible, step.Expand)
+	}
+	migrations = append(migrations, Migration{Name: name, Digest: Digest(body), Step: true, CompatibleWith: compatible, StatementTimeout: stepStatementTimeout, Body: body, Func: func(ctx context.Context, tx *sql.Tx) error {
+		table := quoteIdentifier(step.Schema) + "." + quoteIdentifier(step.Table)
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		if step.Expand != "" {
+			var waits *contractRefusal
+			if err := runningReleases(ctx, tx, ContractStep{Change: step.Change, Expand: step.Expand}); errors.As(err, &waits) {
+				return &contractRefusal{text: strings.Replace(waits.text, "the old column", step.Needs, 1), wait: waits.wait}
+			} else if err != nil {
+				return err
+			}
+		}
+		if err := checkUnmarked(ctx, tx, name, table, step); err != nil {
+			return err
+		}
+		if body == "" {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, body)
+		return err
+	}})
+}
+
+// checkUnmarked refuses while a row of any tenant has one of the columns set,
+// and gives the count and no value of a row. The owner role reads each row
+// while the table does not force its row-level security; no other session sees
+// that, because the transaction holds the lock of the table, and forces it
+// again, or rolls back.
+func checkUnmarked(ctx context.Context, tx *sql.Tx, name, table string, step MarkStep) error {
+	if len(step.Columns) == 0 {
+		return nil
+	}
+	force := func(word string) error {
+		if !step.Secured {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" "+word+" ROW LEVEL SECURITY")
+		return err
+	}
+	if err := force("NO FORCE"); err != nil {
+		return err
+	}
+	var parts []string
+	for _, column := range step.Columns {
+		var rows int64
+		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.count(*) FROM "+table+" WHERE "+quoteIdentifier(column)+" IS NOT NULL").Scan(&rows); err != nil {
+			return err
+		}
+		if rows > 0 {
+			parts = append(parts, fmt.Sprintf("%d rows have %s set", rows, column))
+		}
+	}
+	if len(parts) == 0 {
+		return force("FORCE")
+	}
+	wait := markWait
+	wait.object = step.Schema + "." + step.Table
+	return &contractRefusal{text: fmt.Sprintf("the step %s of the schema change %s waits for the marked rows of %s.%s: %s; bring these rows back or delete them with the release that runs now, then run the migration job again",
+		name, step.Change, step.Schema, step.Table, strings.Join(parts, " and ")), wait: wait}
+}
+{{end}}

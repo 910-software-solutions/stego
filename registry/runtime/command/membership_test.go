@@ -24,6 +24,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -165,8 +166,12 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 	if err != nil {
 		t.Fatal(err)
 	}
+	answers, err := idempotency.GuestAnswersMigration("public", e.roles[0], e.roles[1], false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.exec(list)
-	e.exec(members, shares)
+	e.exec(members, shares, answers)
 	accounts := e.accounts(t)
 	f := &memberFixture{env: e, logs: &logRecorder{}, provider: &landed{e: e, tuples: map[string]bool{}}, specs: map[tenant.RequestAction]TenantSpec{}}
 	f.rt = e.runtime(func(c *Config) {

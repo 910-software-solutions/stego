@@ -350,7 +350,7 @@ func realRuntime(t *testing.T) (map[string]string, string, string) {
 
 func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
 	t.Parallel()
-	const version = "v0.270.0"
+	const version = "v0.271.0"
 	t.Run("ST-BLD-UC02-R05-T01 The runtime folder that is STEGO's registry pin supplies it with no module proxy", func(t *testing.T) {
 		t.Parallel()
 		servers := runtimeStandIns(t)
@@ -609,7 +609,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 	})
 	t.Run("ST-BLD-UC02-R05-T12 A --runtime-folder is refused for a source with its own runtime folder, a module with no runtime pin, and a folder with no go.mod", func(t *testing.T) {
 		servers := runtimeStandIns(t)
-		const version = "v0.270.0"
+		const version = "v0.271.0"
 		folder, sum, modSum := runtimeCheckout(t, fixtureRuntime(), version)
 		own, ownRevision, _ := commitRuntimeSource(t, fixtureRuntime(), version, "", "", "probe")
 		plain, plainRevision := commitUserSource(t, version, sum, modSum, "", "probe")
@@ -883,6 +883,12 @@ func buildSourceIn(t testing.TB, root string) (string, string) {
 // go.sum is goSum.
 func generatedSourceIn(t testing.TB, root, version, sum, imported, require, goSum string) (string, string) {
 	t.Helper()
+	return generatedProgramIn(t, root, version, sum, "package main\n\nimport _ \""+imported+"\"\n\nfunc main() {}\n", require, goSum)
+}
+
+// generatedProgramIn is generatedSourceIn for a program with the source program.
+func generatedProgramIn(t testing.TB, root, version, sum, program, require, goSum string) (string, string) {
+	t.Helper()
 	project := filepath.Join(root, "source")
 	registry := filepath.Join(root, "registry")
 	files := map[string]string{
@@ -897,7 +903,7 @@ func generatedSourceIn(t testing.TB, root, version, sum, imported, require, goSu
 	input := compiler.ReconcilerInput{
 		ProjectDir: project, RegistryDir: registry, ModuleName: "example.com/tiny", GoVersion: "1.26.12",
 		Generators: map[string]gen.Generator{
-			"tiny-api":   buildGenerator{[]gen.File{{Path: "internal/api/tiny/main.go", Content: []byte("package main\n\nimport _ \"" + imported + "\"\n\nfunc main() {}\n")}}},
+			"tiny-api":   buildGenerator{[]gen.File{{Path: "internal/api/tiny/main.go", Content: []byte(program)}}},
 			"tiny-store": buildGenerator{},
 		},
 	}
@@ -1450,6 +1456,43 @@ func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
 		for name, digest := range before {
 			if fileSHA256(t, name) != digest {
 				t.Errorf("a failed check changed %s", name)
+			}
+		}
+	})
+}
+
+func TestBuildChecksTheStart(t *testing.T) {
+	t.Run("ST-BLD-UC03-R05-T09 stego build runs the start check of the executable, and gives the reason and no result for a service that would stop at its start", func(t *testing.T) {
+		localModuleSources(t, tinyModule+"@"+tinyVersion)
+		goTool := pinnedGo(t)
+		root := t.TempDir()
+		t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", root).Run() })
+		t.Setenv("DATABASE_URL", "postgres://setting-of-the-host")
+		for name, stops := range map[string]string{"sound": "", "stops": "yes"} {
+			program := "package main\n\nimport (\n\t\"os\"\n\n\t_ \"" + tinyModule + "\"\n)\n\nconst stops = \"" + stops + "\"\n\nfunc main() {\n" +
+				"\tif len(os.Args) == 2 && os.Args[1] == \"check\" {\n\t\tif stops != \"\" || len(os.Environ()) != 0 {\n" +
+				"\t\t\tos.Stderr.WriteString(`{\"event.name\":\"service.failed\",\"attributes\":{\"stego.stage\":\"service.run\",\"stego.fault\":\"declaration.destinations\",\"stego.object\":\"outbox_worker\",\"stego.reason\":\"at most 32\"}}`)\n" +
+				"\t\t\tos.Exit(1)\n\t\t}\n\t\treturn\n\t}\n\tos.Exit(2)\n}\n"
+			source, revision := generatedProgramIn(t, filepath.Join(root, name), "v0.1.0", "h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", program,
+				tinyModule+" "+tinyVersion, tinyModule+" "+tinyVersion+" "+tinySum+"\n"+tinyModule+" "+tinyVersion+"/go.mod "+tinyModSum+"\n")
+			cache, result := filepath.Join(root, name, "cache"), filepath.Join(root, name, "result")
+			if _, err := capture(t, runBuild, "download", "--source", source, "--revision", revision, "--target", "out/internal/api/tiny", "--go", goTool, "--output", cache); err != nil {
+				if strings.Contains(err.Error(), "is not the pinned official release") {
+					skipNotPinned(t, fmt.Sprintf("the Go SDK of this run is not the pinned one; set STEGO_TEST_PINNED_GO: %v", err))
+				}
+				t.Fatal(err)
+			}
+			_, err := capture(t, runBuild, append(buildArgs(source, revision, goTool, filepath.Join(root, name, "work"), result, cache), "--check-start-unconfined")...)
+			_, missing := os.Lstat(result)
+			if stops == "" {
+				if err != nil || missing != nil {
+					t.Errorf("the build of a sound service gave %v and the result %v", err, missing)
+				}
+				continue
+			}
+			want := "build: the service would stop at its start, at the stage service.run, with the fault declaration.destinations of outbox_worker: at most 32"
+			if err == nil || err.Error() != want || !os.IsNotExist(missing) {
+				t.Errorf("the build of a service that stops gave %v and the result %v, want %q and no result", err, missing, want)
 			}
 		}
 	})

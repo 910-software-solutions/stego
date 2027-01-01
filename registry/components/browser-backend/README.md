@@ -263,12 +263,28 @@ Secret holds the connection string of `<service>_migrator`.
 When Verify refuses the database, at startup or in the mode migrate, the
 failure record names the stage `database.schema`, the field `fault` (owner,
 login, table, column, constraint, index or grant) and the field `object` (the
-generated table, column, constraint or index). For the faults owner, login and
-grant, version 4.12.0 and later also names the field `remedy`, a fixed text that
+generated table, column, constraint or index), and a fixed text in the field
+`remedy`. For the faults owner, login and grant (version 4.12.0 and later) it
 names the section [Move a browser-service database to the owner and migrator
 logins](../../../docs/upgrade.md#move-a-browser-service-database-to-the-owner-and-migrator-logins)
 of the upgrade guide. It holds no value, password or database error text. The stage `database.access` is kept for a connection that
-did not open or a login that could not be read.
+did not open, a login that could not be read, or a database that went away during
+the check.
+
+A start of the service waits, alive and not ready, for what comes back by
+itself: the database, the session table that the migration Job makes, and the
+discovery document of the identity provider (no connection, a time limit, a
+host name that does not resolve, 429, and 5xx but 501). `/livez` answers 200,
+`/readyz` 503, and each other route 503 with `Retry-After`, so no session
+route answers before the backend is built. The line `service.start.waiting`
+names the part, and comes at most one time in a minute for each part. The
+backend clears the session keys of the file from memory before it waits. The
+start stops at once for what a person must repair, and the failure record
+names the fault, the object and a remedy: a table that differs, a role or a
+grant that fails the check, a PostgreSQL version out of range, a certificate
+that does not verify, or a discovery document that the backend refuses. The
+faults are in
+[A start that waits and a start that stops](../../../docs/delivery.md#a-start-that-waits-and-a-start-that-stops).
 
 The generated `browser/schema.Bootstrap` function is also available to your own
 code. Version 2 requires a separate schema owner and runtime login. An older deployment

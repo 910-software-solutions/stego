@@ -83,10 +83,13 @@ func newFilerOf(t *testing.T, atMost int, change func(*Config), shape func(*Enti
 	if f.pictures, err = NewEntity(s); err != nil {
 		t.Fatal(err)
 	}
-	cols := "id, order_id, content, extra, version, authz_token"
+	cols, live := "id, order_id, content, extra, version, authz_token", strings.Join(s.Marks.nots(), "")
+	if s.Marks != nil {
+		cols += ", trashed_at, archived_at"
+	}
 	if f.ofOrder, err = NewList(f.pictures, ListSpec{Name: "of-order",
-		Read:   "SELECT " + cols + " FROM pictures WHERE tenant_id = $1 AND order_id = $3 ORDER BY id LIMIT $2",
-		Lock:   "SELECT " + cols + " FROM pictures WHERE tenant_id = $1 AND id = ANY($2) AND order_id = $3 ORDER BY id FOR NO KEY UPDATE",
+		Read:   "SELECT " + cols + " FROM pictures WHERE tenant_id = $1 AND order_id = $3" + live + " ORDER BY id LIMIT $2",
+		Lock:   "SELECT " + cols + " FROM pictures WHERE tenant_id = $1 AND id = ANY($2) AND order_id = $3" + live + " ORDER BY id FOR NO KEY UPDATE",
 		Values: DeclaredValues(ListValue{Param: "order_id"})}); err != nil {
 		t.Fatal(err)
 	}

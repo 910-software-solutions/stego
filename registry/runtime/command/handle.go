@@ -17,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -217,6 +218,8 @@ type Meta struct {
 	ID      string
 	Version int64
 	Token   string
+	// Marks are the marks of the row, for an entity that declares Marks.
+	Marks RowMarks
 }
 
 // EntitySpec is what the generated code declares of one entity that a command or a worker writes: its names, its
@@ -305,6 +308,10 @@ type EntitySpec[T any] struct {
 	// entity that has none. A create, a move and the work on a child take the loaded value of each reference that
 	// is set, and nothing else (ST-SUP-RP10-LC05).
 	Parent []Reference[T]
+	// Follows are the references by which a row follows another one: a delete of that row removes this one too
+	// (ST-DECL-INV130). A create and a move of the reference are not found while that row is removed, or is below one that
+	// is (ST-SUP-RP10-LC79).
+	Follows []Follow[T]
 	// Within reads each field of a value that a reference of this entity, or of another entity to this one, is held
 	// within (Reference.Within), by its declared name, such as project_id and value.ProjectID; an empty string is a
 	// field that is not set (ST-SUP-RP10-LC37).
@@ -321,6 +328,11 @@ type EntitySpec[T any] struct {
 	// service's schema: a delete of a row clears each of them on the row's resource, whatever wrote the tuple
 	// (ST-SUP-Q118). The handle is bound with them, but a fill relates only its own relations.
 	Relations []string
+	// Cleanup is true when the schema proves that a relationship of a deleted row gives nobody a permission on a row
+	// that is left: no resource names a row of the entity but by a reference, which holds the row. The relationships of
+	// the rows of a DeleteAll and of a removal then go through authz.CleanupDestination, behind no grant and before
+	// none (ST-SUP-RP06-LC29).
+	Cleanup bool
 	// Sealed is true when the entity has a readable secret field, which Values gives as SealAt and Scan reads into
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
@@ -347,6 +359,11 @@ type EntitySpec[T any] struct {
 	Tenant bool
 	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
 	Tree *Tree
+	// Removal declares that other rows follow the rows, or that the rows follow other ones, so a delete takes the rows
+	// below a row with it (ST-SUP-RP10-LC79), or is nil.
+	Removal *Removal
+	// TrashAbove declares that the rows follow a row that can be in the trash, or is nil.
+	TrashAbove *TrashAbove
 	// Caller are the fields that hold the subject ID of the caller who created the row, or who wrote it last
 	// (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
@@ -354,6 +371,11 @@ type EntitySpec[T any] struct {
 	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
 	// with no resource type that a guest reads with no decision (ST-SUP-RP10-LC78).
 	Link bool
+	// Marks declares that the rows can go to the trash or the archive (ST-SUP-RP10-LC71), or is nil. WithUnique gives
+	// before with the fields of after that are in a unique rule: a restore takes a change of no other field. It is set
+	// exactly when Marks.Trash is, but for a read-only entity.
+	Marks      *Marks
+	WithUnique func(before, after T) T
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject
@@ -432,6 +454,16 @@ type Reference[T any] struct {
 	// declares creates_with_children: only a required reference can be the witness of a decision (ST-DECL-INV108,
 	// ST-SUP-RP10-LC59), and a bind refuses a witness through a reference that is not marked required.
 	Required bool
+	// Marks is the statement Marks.Of of the referenced entity when its rows can go to the trash or the archive
+	// (ST-SUP-RP10-LC72 to LC74), and empty otherwise and for the reference of the tree (Tree.Field). A create and a move
+	// to a marked row are refused with it, and for a child entity the marks of the referenced row hold for its rows too. A
+	// reference to a child entity of such an entity gives a statement in the same form that goes on from the row to its
+	// parent: the parent's ID is the ID of the row above.
+	Marks string
+	// Rows is, for a reference of a child entity to an entity with a trash, the statement that reads the IDs of the rows
+	// that name one referenced row: $1 is the tenant, $2 the ID of the referenced row and $3 the most IDs. The delete of a
+	// row in the trash takes these rows with it (ST-SUP-RP10-LC76).
+	Rows string
 }
 
 // Referrer is the composite foreign key of a reference of another entity to this one that is held within a field
@@ -451,6 +483,8 @@ type reference struct {
 	readPublic     bool
 	// field, within and key are the Field, Within and Key of the declared reference (ST-SUP-RP10-LC37).
 	field, within, key string
+	// marks is the Marks of the declared reference.
+	marks string
 	// atMost and count are the AtMost and Count of the declared reference.
 	atMost int
 	count  string
@@ -462,7 +496,7 @@ func (e *Entity[T]) references(value T) []reference {
 	for _, r := range e.spec.Parent {
 		if id := r.ID(value); id != "" {
 			refs = append(refs, reference{entity: r.Entity, resourceType: r.ResourceType, id: id, permission: r.Permission,
-				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key, atMost: r.AtMost, count: r.Count})
+				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key, marks: r.Marks, atMost: r.AtMost, count: r.Count})
 		}
 	}
 	return refs
@@ -612,17 +646,17 @@ func (s *state) writeTuple(ctx context.Context, w authz.TupleWrite) error {
 	return nil
 }
 
-// writeTuples enqueues the kept tuple writes of a call over many rows in one step, after it ended the shares of the rows
-// that the call deleted, and ends the keeping.
+// writeTuples enqueues the kept tuple writes of a call over many rows in one step, with the clean-up of the rows that
+// it removed, after it ended the shares of the rows that the call deleted, and ends the keeping.
 func (s *state) writeTuples(ctx context.Context) error {
-	writes, unshared := *s.tuples, s.unshared
-	s.tuples, s.unshared = nil, nil
+	writes, removed, unshared := *s.tuples, s.removed, s.unshared
+	s.tuples, s.removed, s.unshared = nil, nil, nil
 	for _, statement := range slices.Sorted(maps.Keys(unshared)) {
 		if err := s.endShares(ctx, statement, unshared[statement]...); err != nil {
 			return err
 		}
 	}
-	if len(writes) == 0 {
+	if len(writes) == 0 && len(removed) == 0 {
 		return nil
 	}
 	if err := s.setLockTimeout(ctx); err != nil {
@@ -630,6 +664,11 @@ func (s *state) writeTuples(ctx context.Context) error {
 	}
 	if _, err := s.az.WriteAll(ctx, writes); err != nil {
 		return s.afterWrite(ctx, "relate", err)
+	}
+	for _, resourceType := range slices.Sorted(maps.Keys(removed)) {
+		if err := s.az.RemoveRows(ctx, resourceType, removed[resourceType]); err != nil {
+			return s.afterWrite(ctx, "clean up", err)
+		}
 	}
 	return nil
 }
@@ -661,12 +700,37 @@ func (r *Repository[T]) unrelateAll(ctx context.Context, id string, gone bool) e
 	if len(relations) == 0 {
 		return nil
 	}
+	if s.removed != nil && e.spec.Cleanup {
+		s.removed[e.spec.ResourceType] = append(s.removed[e.spec.ResourceType], id)
+		return nil
+	}
 	resource, err := authz.NewResource(s.tenant, e.spec.ResourceType, id)
 	if err != nil {
 		return s.breakWith(internalf("the row of %s has a key that is not a resource key", e.spec.Name))
 	}
 	for _, relation := range relations {
 		if err := s.writeTuple(ctx, authz.TupleWrite{Operation: authz.OperationDeleteRelation, Tuple: authz.Tuple{Resource: resource, Relation: relation}, Deleted: gone}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearRemoved deletes, before a new row is related, the relationships of a removed row whose ID the new row ids takes
+// and which wait for the clean-up of the relay (ST-SUP-RP06-LC29): through the destination of the grants, so the deletes
+// land before the grants of the new row. They do not yield (ST-SUP-RP06-LC30): the grants of the new row wait for them. A
+// CreateAll asks once for all of its rows, at its end.
+func (r *Repository[T]) clearRemoved(ctx context.Context, ids ...string) error {
+	s, e := r.st, r.entity
+	if !e.spec.Cleanup || s.tuples != nil {
+		return nil
+	}
+	removed, err := s.az.Removed(ctx, e.spec.ResourceType, ids)
+	if err != nil {
+		return s.afterWrite(ctx, "clean up", err)
+	}
+	for _, id := range removed {
+		if err := r.unrelateAll(ctx, id, false); err != nil {
 			return err
 		}
 	}
@@ -771,7 +835,8 @@ func (e *Entity[T]) largestFile() (most int64) {
 // NewEntity checks the declaration of one entity and makes its repository declaration. It refuses a missing name,
 // statement or function, a statement that does not take the tenant as $1, a locked read without its lock clause,
 // and a negative LockAtMost.
-func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
+func NewEntity[T any](spec EntitySpec[T]) (_ *Entity[T], err error) {
+	defer func() { err = fault.Refused("entity", spec.Name, err) }()
 	if spec.Name == "" {
 		return nil, errors.New("command: an entity needs a name")
 	}
@@ -889,15 +954,29 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 			return nil, fmt.Errorf("command: a schema relation of %s: %w", spec.Name, err)
 		}
 	}
+	if err := checkFollows(spec.Name, spec.Follows); err != nil {
+		return nil, err
+	}
+	spec.Follows = slices.Clone(spec.Follows)
 	tree, err := checkTree(spec)
 	if err != nil {
 		return nil, err
 	}
 	spec.Tree = tree
+	if spec.Marks, err = checkMarks(spec); err != nil {
+		return nil, err
+	}
+	if spec.TrashAbove, err = checkTrashAbove(spec); err != nil {
+		return nil, err
+	}
+	if spec.Removal, err = checkRemoval(spec); err != nil {
+		return nil, err
+	}
 	if spec.Caller, err = checkCaller(spec); err != nil {
 		return nil, err
 	}
-	if spec.Link && (spec.ResourceType != "" || len(spec.Parent) > 0) {
+	// A link names its own row as a parent for the marks of the row, and decides nothing on it.
+	if spec.Link && (spec.ResourceType != "" || slices.ContainsFunc(spec.Parent, func(p Reference[T]) bool { return !p.ReadPublic || p.Marks == "" })) {
 		return nil, fmt.Errorf("command: the link %s has a resource type or a parent, and a link is read with no decision", spec.Name)
 	}
 	spec.Parent = slices.Clone(spec.Parent)
@@ -913,9 +992,12 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if !strings.Contains(spec.Select, "$1") || spec.Scan == nil || spec.Clone == nil || spec.ValidID == nil {
 		return nil, fmt.Errorf("command: the read-only entity %s needs a Select that takes the tenant as $1, Scan, Clone and ValidID", spec.Name)
 	}
+	if len(spec.Follows) > 0 {
+		return nil, fmt.Errorf("command: the read-only entity %s has Follows, which only a write reads", spec.Name)
+	}
 	if spec.SelectForUpdate != "" || spec.SelectForDelete != "" || spec.Insert != "" || spec.Update != "" || spec.Delete != "" ||
 		spec.Values != nil || spec.State != nil || spec.KeyChanged != nil || spec.Sealed || len(spec.Relationships) > 0 ||
-		len(spec.Relations) > 0 || spec.Tenant || spec.Link || spec.LockAtMost != 0 || spec.EventData != nil {
+		len(spec.Relations) > 0 || spec.Tenant || spec.Removal != nil || spec.Link || spec.LockAtMost != 0 || spec.EventData != nil {
 		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events, a Lock at most or the mark of a link", spec.Name)
 	}
 	if spec.ResourceType != "" && spec.ReadPermission == "" {
@@ -932,6 +1014,12 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	}
 	if spec.Tree = tree; len(spec.Caller) > 0 {
 		return nil, fmt.Errorf("command: the read-only entity %s fills no field with its caller", spec.Name)
+	}
+	if spec.TrashAbove, err = checkTrashAbove(spec); err != nil {
+		return nil, err
+	}
+	if spec.Marks, err = checkMarks(spec); err != nil {
+		return nil, err
 	}
 	spec.Parent = slices.Clone(spec.Parent)
 	return &Entity[T]{spec: spec}, nil
@@ -1195,8 +1283,10 @@ func (l *List[T]) With(params ...any) *List[T] {
 //
 // Every handle takes only a list that the generated CommandSpec.Lists or WorkerSpec.Lists of its declaration
 // declares, so a list that a fill makes itself is refused at its use (ST-SUP-RP10-LC38). A value is at most one of a
-// constant, the time of the run and a parameter, and each parameter name is given once.
-func NewList[T any](e *Entity[T], spec ListSpec) (*List[T], error) {
+// constant, the time of the run and a parameter, and each parameter name is given once. Each statement of a list of an
+// entity with Marks holds the condition of each mark.
+func NewList[T any](e *Entity[T], spec ListSpec) (_ *List[T], err error) {
+	defer func() { err = fault.Refused("list", spec.Name, err) }()
 	if e == nil || spec.Name == "" || !strings.Contains(spec.Read, "$1") {
 		return nil, errors.New("command: a list needs its entity, a name and a Read statement that takes the tenant as $1")
 	}
@@ -1219,6 +1309,9 @@ func NewList[T any](e *Entity[T], spec ListSpec) (*List[T], error) {
 		if e.spec.LockAtMost == 0 || e.spec.ReadOnly {
 			return nil, fmt.Errorf("command: the list %s locks rows of %s, which declares no Lock at most or is read-only", spec.Name, e.spec.Name)
 		}
+	}
+	if err := e.checkListMarks(spec.Name, spec.Read, spec.Lock, spec.ReadAfterSeal, spec.LockAfterSeal); err != nil {
+		return nil, err
 	}
 	params := map[string]bool{}
 	for i, v := range spec.Values.all() {
@@ -1299,6 +1392,7 @@ type rowRef struct {
 	id           string
 	token        string
 	lock         lockMode
+	version      int64
 	// write is the write token of a value that a write of this handle returned, or zero (ST-SUP-RP10-LC59).
 	write uint64
 	// value is the loaded value itself, which a within check reads (ST-SUP-RP10-LC37).
@@ -1312,7 +1406,7 @@ func refOf(r Ref) rowRef {
 	}
 	st, _ := ref.Owner.(*state)
 	return rowRef{st: st, entity: ref.EntityName, entityRef: ref.Entity, resourceType: ref.ResourceType, id: ref.ID,
-		token: ref.Token, lock: lockMode(ref.Lock), write: ref.Write, value: r}
+		token: ref.Token, lock: lockMode(ref.Lock), version: ref.Version, write: ref.Write, value: r}
 }
 
 // newLoaded makes the loaded value of one row that the handle state s read.
@@ -1324,7 +1418,7 @@ func newLoaded[T any](value T, meta Meta, e *Entity[T], s *state, lock lockMode)
 // wrote (ST-SUP-RP10-LC59).
 func newWritten[T any](value T, meta Meta, e *Entity[T], s *state, lock lockMode, write uint64) Loaded[T] {
 	return loaded.New(value, e.spec.Clone, loaded.Ref{Owner: s, Entity: e, EntityName: e.spec.Name, ResourceType: e.spec.ResourceType,
-		ID: meta.ID, Version: meta.Version, Token: meta.Token, Lock: uint8(lock), Write: write})
+		ID: meta.ID, Version: meta.Version, Token: meta.Token, Lock: uint8(lock), Write: write, Marks: meta.Marks})
 }
 
 // isChild reports whether the entity is a child: it has a Parent and no resource type, so it takes its authorization
@@ -1798,7 +1892,7 @@ func (r *Repository[T]) failWrite(ctx context.Context, step string, err error) e
 			}
 		}
 	}
-	if sqlState(err) == "23503" && pg.Constraint != "" {
+	if sqlState(err) == foreignKeyState && pg.Constraint != "" {
 		for _, ref := range e.spec.Parent {
 			if ref.Key == pg.Constraint {
 				return s.breakWith(&invalidError{field: ref.Field, reason: reasonWithin(ref.Within)})
@@ -1952,7 +2046,7 @@ func (r *Repository[T]) withinConstraint(err error) bool {
 // does for every statement (walkthrough 10, B4).
 func (r *Repository[T]) failConstraint(err error) error {
 	code := sqlState(err)
-	if code != "23514" && code != "23502" && code != "23503" {
+	if code != "23514" && code != "23502" && code != foreignKeyState {
 		return nil
 	}
 	pg, ok := pgconn.ViolationOf(err)
@@ -2051,7 +2145,7 @@ type view[T any] struct {
 func viewOf[T any](l Loaded[T]) view[T] {
 	value, ref, ok := loaded.Fields(l)
 	st, _ := ref.Owner.(*state)
-	return view[T]{value: value, meta: Meta{ID: ref.ID, Version: ref.Version, Token: ref.Token}, entity: ref.Entity,
+	return view[T]{value: value, meta: Meta{ID: ref.ID, Version: ref.Version, Token: ref.Token, Marks: ref.Marks}, entity: ref.Entity,
 		st: st, lock: lockMode(ref.Lock), ok: ok}
 }
 
@@ -2201,8 +2295,13 @@ type state struct {
 	unshared map[string][]string
 	// unguested are the guests who lost a share with a row that the attempt deleted, whose stored answers it closes.
 	unguested []string
+	// removed, when it is not nil, collects by resource type the IDs of the rows with EntitySpec.Cleanup that a DeleteAll
+	// or a removal deleted, whose relationships writeTuples hands to the clean-up of the relay (ST-SUP-RP06-LC29).
+	removed map[string][]string
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
+	// heldRows are the rows that a write named and whose marks checkHeld read after it.
+	heldRows map[rowKey]bool
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
 	// for one that does not (ST-SUP-RP10-LC59). writeSeq is the write token of the last write of the state; created
 	// holds the created-by-Create record of each row that a Create of this attempt wrote, by entity and ID, and
@@ -2214,6 +2313,15 @@ type state struct {
 	// trees holds the entity of each tree lock that the transaction holds, and whether it holds it alone
 	// (ST-SUP-RP10-LC66).
 	trees map[string]bool
+	// remarked is set once the attempt changed a mark: a value that it read before then tells old marks of the rows above
+	// its row (marksNow). hidden names the resource of the command while it is in the trash and the fill did not read it
+	// through a view of the trash (hideResource).
+	remarked bool
+	hidden   string
+	// purging is the ID of the row that PurgeTrash deletes, which stays when another one refers to it, or empty; inline is
+	// set for its steps of a tenant that is not active, whose rows below a row no message deletes.
+	purging string
+	inline  bool
 	// rooms counts, for each reference with AtMost that the attempt added a row to, the rows of the referenced row, whose
 	// lock the transaction holds (makeRoom).
 	rooms map[string]int
@@ -2477,6 +2585,8 @@ func (h *Handle[P]) Effects() *Effects { return &Effects{st: h.st} }
 type Repository[T any] struct {
 	st     *state
 	entity *Entity[T]
+	// view names the marked rows that the repository also reads (With).
+	view View
 }
 
 // Repo returns the repository of e in h. It refuses, with an error that names the entity and with no statement, an
@@ -2596,8 +2706,12 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 	err := sql.ErrNoRows
 	if e.spec.ValidID(id) {
 		st := e.statements()
-		value, meta, err = st.scan(s.opening(s.queryRow(ctx, st.selectRow, s.tenant.ID(), id)))
+		value, meta, err = st.scan(s.opening(s.queryRow(ctx, r.viewText(st.selectRow), s.tenant.ID(), id)))
 		err = scanFailed(err)
+	}
+	if err == nil && r.view.rule(meta.Marks, actRead) != nil {
+		// A row in the trash takes the decisions and gives the answer of one that is not there (ST-SUP-RP10-LC72).
+		err = sql.ErrNoRows
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		// A row that does not exist is decided as one that exists, so a deny and a missing row give the same
@@ -2625,7 +2739,8 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 			return nil, err
 		}
 	}
-	if err := r.readTree(ctx, value); err != nil {
+	place, err := r.readPlace(ctx, value, meta)
+	if err != nil {
 		return nil, err
 	}
 	if lock != lockNone {
@@ -2646,9 +2761,15 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 			statement = e.statements().forDelete
 		}
 		before := value
-		value, meta, err = lockOne(ctx, s, e, statement, id, meta)
+		value, meta, err = lockOne(ctx, r, r.viewText(statement), id, meta)
 		if err != nil {
 			return nil, err
+		}
+		if e.spec.Marks != nil && e.treeParent(before) != e.treeParent(value) {
+			// Another transaction moved the row before its lock, so other rows are above it now.
+			if place, err = r.readPlace(ctx, value, meta); err != nil {
+				return nil, err
+			}
 		}
 		// A child has no authorization token that tells of a change, and its decision is on the rows that it referred to
 		// before the lock. A row that another transaction moved in between has a parent that no one decided on, so
@@ -2670,6 +2791,9 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		return nil, err
 	}
 	e.hold(s, meta.ID, meta.Version, lock != lockNone)
+	if meta.Marks = place.of(meta.Marks); meta.Marks.InTrash() {
+		s.showResource(e.spec.ResourceType, meta.ID)
+	}
 	return newLoaded(value, meta, e, s, lock), nil
 }
 
@@ -2716,8 +2840,10 @@ func (r *Repository[T]) decideChildRead(ctx context.Context, value *T, id string
 }
 
 // lockOne locks the row of id inside a savepoint. When its token moved since the read of first, it decides again and
-// rolls the savepoint back, which releases the lock, for a row that is now denied (ST-SUP-RP10-LC23).
-func lockOne[T any](ctx context.Context, s *state, e *Entity[T], statement, id string, first Meta) (T, Meta, error) {
+// rolls the savepoint back, which releases the lock, for a row that is now denied (ST-SUP-RP10-LC23), and for one that
+// another transaction put in the trash meanwhile (ST-SUP-RP10-LC72).
+func lockOne[T any](ctx context.Context, r *Repository[T], statement, id string, first Meta) (T, Meta, error) {
+	s, e := r.st, r.entity
 	var zero T
 	step := "lock " + e.spec.Name
 	if err := s.setLockTimeout(ctx); err != nil {
@@ -2737,10 +2863,14 @@ func lockOne[T any](ctx context.Context, s *state, e *Entity[T], statement, id s
 	if err != nil {
 		return zero, Meta{}, s.failOf(ctx, e, step, err)
 	}
-	if meta.Token != first.Token {
+	hidden := s.refusal(r.view.rule(meta.Marks, actRead), e.spec.Name)
+	if meta.Token != first.Token || hidden != nil {
 		err := s.decideRead(ctx, e.spec.ResourceType, e.spec.ReadPermission, e.spec.Name, meta)
 		if err == nil {
 			err = s.checkCommandOn(ctx, e.spec.ResourceType, e.spec.Name, meta.ID, meta.Token)
+		}
+		if err == nil {
+			err = hidden
 		}
 		if err != nil {
 			if _, rbErr := s.exec(ctx, "ROLLBACK TO SAVEPOINT stego_command_lock"); rbErr != nil {
@@ -2789,11 +2919,8 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	if err := r.guestRead(allows); err != nil {
 		return nil, err
 	}
-	rows, err := r.readList(ctx, l, limit, args)
+	rows, _, err := r.readLive(ctx, l, limit, args)
 	if err != nil {
-		return nil, err
-	}
-	if rows, err = r.liveRows(ctx, rows); err != nil {
 		return nil, err
 	}
 	allowed, err := r.allowedRows(ctx, rows, false)
@@ -2850,7 +2977,7 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	if bounds.part > 0 {
 		most = min(most, bounds.part)
 	}
-	rows, err := r.readList(ctx, l, most+1, args)
+	rows, places, err := r.readLive(ctx, l, most+1, args)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2860,11 +2987,6 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	if len(rows) > e.spec.LockAtMost {
 		return nil, false, s.breakWith(internalf("the locked list %s of %s matches more than its Lock at most %d rows",
 			l.spec.Name, e.spec.Name, e.spec.LockAtMost))
-	}
-	// The limit counts the rows below a marked root too: the rows after the limit are not read, so the runtime cannot
-	// tell how many of them are live.
-	if rows, err = r.liveRows(ctx, rows); err != nil {
-		return nil, false, err
 	}
 	allowed, err := r.allowedRows(ctx, rows, true)
 	if err != nil {
@@ -2912,9 +3034,12 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 		if _, err := s.exec(ctx, "SAVEPOINT stego_command_lock"); err != nil {
 			return nil, false, s.fail(ctx, step, err)
 		}
-		locked, err := r.scanAll(ctx, step, l.lockStatement(), append([]any{s.tenant.ID(), ids}, args...))
+		locked, err := r.scanAll(ctx, step, r.listText(l.lockStatement()), append([]any{s.tenant.ID(), ids}, args...))
 		if err != nil {
 			return nil, false, err
+		}
+		for i := range locked {
+			locked[i].meta.Marks = places[locked[i].meta.ID].of(locked[i].meta.Marks)
 		}
 		var moved []scanned[T]
 		for _, row := range locked {
@@ -3107,7 +3232,57 @@ type scanned[T any] struct {
 }
 
 func (r *Repository[T]) readList(ctx context.Context, l *List[T], limit int, args []any) ([]scanned[T], error) {
-	return r.scanAll(ctx, "read the list "+l.spec.Name, l.readStatement(), append([]any{r.st.tenant.ID(), limit}, args...))
+	return r.scanAll(ctx, "read the list "+l.spec.Name, r.listText(l.readStatement()), append([]any{r.st.tenant.ID(), limit}, args...))
+}
+
+// listEnd is the end of the Read of a generated list, whose rows are in the order of their keys.
+const listEnd = ` ORDER BY "id" LIMIT $2`
+
+// listPage is the least number of rows that readLive reads at once after the first page.
+const listPage = 500
+
+// readLive reads the first limit rows of the list l that liveRows keeps, and what is above each of them by its ID. A row
+// below one in the trash or in the archive is in the table as each other row is, so a page can hold none that stays: the
+// list reads on after the last key until it has limit rows or the table has no more (ST-SUP-RP10-LC74).
+func (r *Repository[T]) readLive(ctx context.Context, l *List[T], limit int, args []any) ([]scanned[T], map[string]fate, error) {
+	rows, err := r.readList(ctx, l, limit, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	read := len(rows)
+	last := ""
+	if read > 0 {
+		last = rows[read-1].meta.ID
+	}
+	live, places, err := r.liveRows(ctx, rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	from, ordered := strings.CutSuffix(r.listText(l.readStatement()), listEnd)
+	if !ordered {
+		return live, places, nil
+	}
+	statement := fmt.Sprintf(`%s AND "id" > $%d%s`, from, len(args)+3, listEnd)
+	for page := limit; read == page && len(live) < limit; {
+		page = max(limit, listPage)
+		next, err := r.scanAll(ctx, "read the list "+l.spec.Name, statement, append(append([]any{r.st.tenant.ID(), page}, args...), last))
+		if err != nil {
+			return nil, nil, err
+		}
+		if read = len(next); read == 0 {
+			break
+		}
+		last = next[read-1].meta.ID
+		kept, above, err := r.liveRows(ctx, next)
+		if err != nil {
+			return nil, nil, err
+		}
+		live = append(live, kept[:min(len(kept), limit-len(live))]...)
+		for _, row := range kept {
+			places[row.meta.ID] = above[row.meta.ID]
+		}
+	}
+	return live, places, nil
 }
 
 func (r *Repository[T]) scanAll(ctx context.Context, step, statement string, args []any) ([]scanned[T], error) {
@@ -3174,6 +3349,9 @@ func (r *Repository[T]) loadAll(ctx context.Context, rows []scanned[T], lock loc
 			return nil, err
 		}
 		r.entity.hold(r.st, row.meta.ID, row.meta.Version, lock != lockNone)
+		if row.meta.Marks.InTrash() {
+			r.st.showResource(r.entity.spec.ResourceType, row.meta.ID)
+		}
 		out = append(out, newLoaded(row.value, row.meta, r.entity, r.st, lock))
 	}
 	return out, nil
@@ -3200,7 +3378,7 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 	if err != nil {
 		return nil, err
 	}
-	out, stored, err := r.create(ctx, value, refs, rows, nil)
+	out, stored, err := r.create(ctx, value, refs, rows, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -3219,8 +3397,8 @@ type createDecision struct {
 
 // create writes the one row value of a Create or a CreateAll, whose references refs name the loaded rows rows. It
 // gives the new files of the row, which the caller stores. decided, for a CreateAll, holds the decisions that the
-// call made before, so each referenced row is decided once.
-func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, rows []rowRef, decided map[createDecision][]decisionAllow) (Loaded[T], []files.New, error) {
+// call made before, so each referenced row is decided once, and named the rows whose marks it read before.
+func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, rows []rowRef, decided map[createDecision][]decisionAllow, named map[reference]bool) (Loaded[T], []files.New, error) {
 	s, e := r.st, r.entity
 	value, stored, err := r.newFiles(ctx, nil, "", value)
 	if err != nil {
@@ -3302,6 +3480,9 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 			return nil, nil, err
 		}
 	}
+	if err := r.checkNamed(ctx, refs, named); err != nil {
+		return nil, nil, err
+	}
 	// Every declared tuple is built and checked before the row statement (ST-SUP-Q118).
 	tuples, err := r.subjects(value, true)
 	if err != nil {
@@ -3326,6 +3507,18 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	written, meta, err := st.scan(s.opening(row))
 	if err != nil {
 		return nil, nil, r.failWrite(ctx, "create "+e.spec.Name, scanFailed(err))
+	}
+	if err := r.checkHeld(ctx, refs); err != nil {
+		return nil, nil, err
+	}
+	// A CreateAll looks at the rows that its new rows follow once, after the last one.
+	if decided == nil {
+		if err := r.checkFollowed(ctx, nil, written); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := r.clearRemoved(ctx, meta.ID); err != nil {
+		return nil, nil, err
 	}
 	if len(rows) > 0 {
 		if err := r.relate(ctx, meta.ID, refs, nil); err != nil {
@@ -3375,6 +3568,11 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 		return nil, err
 	}
 	value = e.keepCaller(from2.value, value)
+	if marks := from2.meta.Marks; s.remarked || marks.InTrash() || marks.InArchive() {
+		if err := r.allow(ctx, "update", from2, parents, r.updateAct(from2.value, value), from2.value, value); err != nil {
+			return nil, err
+		}
+	}
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}
@@ -3412,22 +3610,14 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 			return nil, err
 		}
 	}
+	if err := r.checkNamed(ctx, e.newReferences(from2.value, value), nil); err != nil {
+		return nil, err
+	}
 	// The subject of a field-sourced relationship is set at create and does not change (ST-SUP-Q118).
 	for _, rel := range e.spec.Relationships {
 		if rel.Field != nil && rel.Field(from2.value) != rel.Field(value) {
 			return nil, s.breakWith(&invalidError{field: rel.FieldName, reason: reasonCreateOnly})
 		}
-	}
-	step := "update " + e.spec.Name
-	st := e.statements()
-	value = e.lastCaller(s, value)
-	args := st.values(value)
-	if err := r.checkAuditSize(args, &from2, value); err != nil {
-		return nil, err
-	}
-	values, err := s.sealArgs(ctx, args)
-	if err != nil {
-		return nil, s.breakWith(err)
 	}
 	// A row that moves to another referenced row is a new row there.
 	added := e.references(value)
@@ -3437,19 +3627,15 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err := r.makeRoom(ctx, added); err != nil {
 		return nil, err
 	}
-	row, err := s.lockedRow(ctx, step, st.update,
-		append([]any{s.tenant.ID(), from2.meta.ID, from2.meta.Version}, values...)...)
+	stored, meta, err := r.writeRow(ctx, from2, value)
 	if err != nil {
 		return nil, err
 	}
-	stored, meta, err := st.scan(s.opening(row))
-	err = scanFailed(err)
-	if errors.Is(err, sql.ErrNoRows) {
-		s.conflict = &conflictError{text: "the version of a row of " + e.spec.Name + " moved"}
-		return nil, s.conflict
+	if err := r.checkHeld(ctx, e.newReferences(from2.value, value)); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return nil, r.failWrite(ctx, step, err)
+	if err := r.checkFollowed(ctx, &from2.value, stored); err != nil {
+		return nil, err
 	}
 	// A moved reference moves its relation: the old tuple goes and the new one is written.
 	var touch, drop []reference
@@ -3486,6 +3672,45 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	return newWritten(stored, meta, e, s, max(from2.lock, lockUpdate), s.nextWrite()), nil
 }
 
+// writeRow writes value over the row of from2 only while it has the version of from2, and gives the row as stored, with the
+// marks above it that from2 has.
+func (r *Repository[T]) writeRow(ctx context.Context, from2 view[T], value T) (T, Meta, error) {
+	s, e := r.st, r.entity
+	var zero T
+	step := "update " + e.spec.Name
+	st := e.statements()
+	value = e.lastCaller(s, value)
+	args := st.values(value)
+	if err := r.checkAuditSize(args, &from2, value); err != nil {
+		return zero, Meta{}, err
+	}
+	values, err := s.sealArgs(ctx, args)
+	if err != nil {
+		return zero, Meta{}, s.breakWith(err)
+	}
+	row, err := s.lockedRow(ctx, step, st.update,
+		append([]any{s.tenant.ID(), from2.meta.ID, from2.meta.Version}, values...)...)
+	if err != nil {
+		return zero, Meta{}, err
+	}
+	stored, meta, err := st.scan(s.opening(row))
+	err = scanFailed(err)
+	if errors.Is(err, sql.ErrNoRows) {
+		return zero, Meta{}, r.versionMoved()
+	}
+	if err != nil {
+		return zero, Meta{}, r.failWrite(ctx, step, err)
+	}
+	meta.Marks.TrashedAbove, meta.Marks.ArchivedAbove = from2.meta.Marks.TrashedAbove, from2.meta.Marks.ArchivedAbove
+	return stored, meta, nil
+}
+
+// versionMoved records the conflict of a write whose row has another version than its loaded value.
+func (r *Repository[T]) versionMoved() error {
+	r.st.conflict = &conflictError{text: "the version of a row of " + r.entity.spec.Name + " moved"}
+	return r.st.conflict
+}
+
 // Delete removes the row of from, a loaded value of this handle, only while the row still has from's version, as
 // Update states (ST-SUP-RP10-LC24).
 func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Ref) error {
@@ -3520,8 +3745,18 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := r.decideParents(ctx, "delete", parent, from2.value); err != nil {
 		return err
 	}
-	if e.spec.Tree != nil {
-		if done, err := r.deleteTree(ctx, from2); err != nil || done {
+	marks, err := r.marksNow(ctx, from2)
+	if err != nil {
+		return err
+	}
+	if err := s.refusal(r.view.rule(marks, actDelete), e.spec.Name); err != nil {
+		return err
+	}
+	if done, err := r.deleteWithBelow(ctx, from2, marks); err != nil || done {
+		return err
+	}
+	if marks.InTrash() {
+		if _, err := r.removeChildren(ctx, from2.meta.ID, nil); err != nil {
 			return err
 		}
 	}
@@ -3537,11 +3772,14 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 // changeOne runs a statement of the entity that changes the row of meta only while it has the version of meta, such as
 // Delete (ST-SUP-RP10-LC24).
 func (r *Repository[T]) changeOne(ctx context.Context, step, statement string, meta Meta) error {
-	s, e := r.st, r.entity
+	s := r.st
 	if err := s.setLockTimeout(ctx); err != nil {
 		return s.fail(ctx, step, err)
 	}
 	result, err := s.exec(ctx, statement, s.tenant.ID(), meta.ID, meta.Version)
+	if s.purging != "" && sqlState(err) == foreignKeyState {
+		return errReferred
+	}
 	if err != nil {
 		return r.failDelete(ctx, step, err)
 	}
@@ -3550,15 +3788,14 @@ func (r *Repository[T]) changeOne(ctx context.Context, step, statement string, m
 		return s.fail(ctx, step, err)
 	}
 	if n == 0 {
-		s.conflict = &conflictError{text: "the version of a row of " + e.spec.Name + " moved"}
-		return s.conflict
+		return r.versionMoved()
 	}
 	return nil
 }
 
 // deleted does what each deleted row needs after its statement, for Delete and DeleteAll: its counts, its relations,
 // its audit event, its change event, and the end of each copy that the runtime keeps of it. gone is false for the root of
-// a tree that only gets its mark (deleteTree).
+// a tree that only gets its mark (deleteWithBelow).
 func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta, gone bool) error {
 	s, e := r.st, r.entity
 	// The counts of wrong attempts of the row go with the row, in its transaction (decision ST-SUP-Q216 (a)).
@@ -3581,7 +3818,12 @@ func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta, gone bo
 	if err := r.unrelateAll(ctx, meta.ID, gone); err != nil {
 		return err
 	}
-	if err := s.buffer(e.auditType(), e.spec.Fields, meta.ID, e.spec.State(value), nil); err != nil {
+	before := e.spec.State(value)
+	if s.purging != "" && s.purging == meta.ID {
+		// The row says until when it was there for its readers, and who put it in the trash (ST-SUP-RP10-LC76).
+		before = e.markedState(value, meta.Marks, ActionTrashed, s.onBehalfOf)
+	}
+	if err := s.buffer(e.auditType(), e.spec.Fields, meta.ID, before, nil); err != nil {
 		return err
 	}
 	if err := s.stageChange(e.spec.Name, e.spec.ResourceType, meta.ID, ActionDeleted, e.deletedData(value)); err != nil {

@@ -22,7 +22,7 @@ import (
 {{if .Versions}}	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 {{end}}	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Members .Trees .Guests}}
+{{- if or .API .Commands .Members .Trees .Trash .Children .Guests}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -244,6 +244,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 			SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
 			Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+{{- if .Members.Wait}}
+			RecoveryWait: {{.Members.Wait.Nanoseconds}} /* {{.Members.Wait}} */,
+{{- end}}
 {{- if .Members.DomainRoles}}
 			// The people of a company join a tenant that proved the domain of the company, with one of these roles.
 			DomainRoles: []string{ {{- range $i, $r := .Members.DomainRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
@@ -269,7 +272,8 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- range .Guests.Entities}}
 				{{printf "%q" .ID}}: {ResourceType: {{printf "%q" .ResourceType}}, Relations: []string{ {{- range $i, $r := .Relations}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
 					GivenBy: map[string]string{ {{- range $i, $g := .Gives}}{{if $i}}, {{end}}{{printf "%q" $g.Name}}: {{printf "%q" $g.GivenBy}}{{end -}} },
-					LockRow: {{printf "%q" .LockRow}}},
+					LockRow: {{printf "%q" .LockRow}}{{if .Marks}},
+					Marks: {{printf "%q" .Marks}}{{end}}},
 {{- end}}
 			},
 			MaxGuests: {{.Guests.MaxGuests}}, MaxPeople: {{.Guests.MaxPeople}},
@@ -366,11 +370,17 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 			},
 			TreeTables: []string{ {{- range $i, $t := .Trees}}{{if $i}}, {{end}}{{printf "%q" $t.Table}}{{end -}} },
+{{- if .ChildTables}}
+			ChildTables: []string{ {{- range $i, $t := .ChildTables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} },
+{{- end}}
 {{- if .TreeAttempts}}
 			TreeAttempts: true,
 {{- end}}
 {{- if .TreeValues}}
 			TreeValues: true,
+{{- end}}
+{{- if .TreeShares}}
+			TreeShares: true,
 {{- end}}
 {{- end}}
 		},
@@ -402,6 +412,22 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 			Scans: []command.CheckedField{ {{- range $i, $s := .Files.Scans}}{{if $i}}, {{end}}{{$s}}{{end -}} },
 			{{.Files.ScanEvents}}{{else}}{{if .Files.ObjectStorage}},
 			{{end}}{{end}}},
+{{- end}}
+{{- if .Trash}}
+		// The entities whose rows the controller deletes when their time in the trash has ended (ST-SUP-RP10-LC76).
+		Trash: []command.TrashPurge{
+{{- range .Trash}}
+			{Entity: {{.Value}}{{if .Deleted}}, Deleted: {{printf "%q" .Deleted}}{{end}}},
+{{- end}}
+		},
+{{- end}}
+{{- if .Children}}
+		// The child entities whose rows go with a row that is deleted from the trash (ST-SUP-RP10-LC76).
+		Children: []command.Child{
+{{- range .Children}}
+			{Entity: {{.Value}}{{if .Deleted}}, Deleted: {{printf "%q" .Deleted}}{{end}}},
+{{- end}}
+		},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).
@@ -565,6 +591,9 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 {{- end}}
 	// Each log/slog line of the process is a JSON line, as each line of the log provider (walkthrough 21, U-E).
 	service.UseJSONLog()
+	if checking {
+		return checkService({{if .Telemetry}}telemetry, {{end}}ctx)
+	}
 	selection, err := selectModes()
 	if err != nil {
 		return nil, err
@@ -621,32 +650,28 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		}
 {{- end}}
 	}
+	return newRuntime(func(svcParts service.Parts) (*service.Service, error) { return service.NewWaiting(ctx, settings, svcParts, workerSettings) },
+		{{if .Telemetry}}telemetry, {{end}}selection, workerSettings)
+}
+
+// newRuntime makes the runtime of the service that open gives for the declared parts, with the handlers and the routes of
+// the declared commands and queries. NewService opens the service, and the check of the start checks it, so both make the
+// same handlers and register the same routes.
+func newRuntime(open func(service.Parts) (*service.Service, error), {{if .Telemetry}}telemetry Telemetry, {{end}}selection modes.Selection, workerSettings service.WorkerSettings) (rt *Runtime, err error) {
 {{- if .API}}
 	afterSlots := api.NewAfterSlots()
 	svcParts := parts(afterSlots)
-{{- if .Telemetry}}
-	svcParts.Instance = telemetry.Instance()
-{{- end}}
-	svc, err := service.NewWaiting(ctx, settings, svcParts, workerSettings)
-	if err != nil {
-		return nil, err
-	}
-	rt = &Runtime{svc: svc, routes: http.NewServeMux(), selection: selection, workerSettings: workerSettings, afterSlots: afterSlots}
-	if err = afterSlots.Meter(svc.Telemetry().MeterProvider()); err != nil {
-		_ = rt.Close()
-		return nil, err
-	}
 {{- else}}
 	svcParts := parts()
+{{- end}}
 {{- if .Telemetry}}
 	svcParts.Instance = telemetry.Instance()
 {{- end}}
-	svc, err := service.NewWaiting(ctx, settings, svcParts, workerSettings)
+	svc, err := open(svcParts)
 	if err != nil {
 		return nil, err
 	}
-	rt = &Runtime{svc: svc, routes: http.NewServeMux(), selection: selection, workerSettings: workerSettings}
-{{- end}}
+	rt = &Runtime{svc: svc, routes: http.NewServeMux(), selection: selection, workerSettings: workerSettings{{if .API}}, afterSlots: afterSlots{{end}}}
 	defer func() {
 		if err != nil {
 			_ = rt.Close()
@@ -658,6 +683,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		return nil, err
 	}
 	if err = rt.versions.Meter(svc.Telemetry().MeterProvider()); err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- if .API}}
+	if err = afterSlots.Meter(svc.Telemetry().MeterProvider()); err != nil {
 		return nil, err
 	}
 {{- end}}
@@ -740,6 +770,56 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	return rt, nil
 }
 
+// checking tells that the process checks the start and does not start the service (BeginCheck).
+var checking bool
+
+// BeginCheck makes this process the check of the start, the one argument check: NewService then makes every part of the
+// start that needs no setting, on stand-ins that open nothing, and the process ends before it listens. The check reads no
+// setting of the machine: a process that has a variable starts itself again with none (service.CheckApart), and BeginCheck
+// then sets the stand-ins that the library gives. main.go calls it before anything else, and only in the process of the check.
+func BeginCheck() {
+	service.CheckApart()
+{{- if .Inbox}}
+	names := make([]string, len(subscriptions.Subscriptions))
+	for i, s := range subscriptions.Subscriptions {
+		names[i] = s.Name
+	}
+	settings := service.CheckEnvironment(names...)
+{{- else}}
+	settings := service.CheckEnvironment()
+{{- end}}
+	for name, value := range settings {
+		// Setenv refuses only a name or a value that no process environment can hold.
+		_ = os.Setenv(name, value)
+	}
+	checking = true
+}
+
+// CheckDatabase gives the process of the check a pool that opens no connection, in place of the database that main.go opens
+// for its own constructors, such as the purge job of the idempotency keys; in each other process it gives nil.
+func CheckDatabase() *sql.DB {
+	if !checking {
+		return nil
+	}
+	return service.CheckDatabase()
+}
+
+// checkService is NewService in the process of the check: service.Check makes the parts that NewService, Run and Migrate
+// make, and newRuntime makes the handlers and the routes.
+func checkService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context) (*Runtime, error) {
+	return newRuntime(func(svcParts service.Parts) (*service.Service, error) {
+		job, err := migration()
+		if err != nil {
+			return nil, err
+		}
+		return service.Check(ctx, service.CheckConfig{Auth: declared, Parts: svcParts, Migration: job,
+			Start: startConfig(declaredModes, service.WorkerSettings{})})
+	}, {{if .Telemetry}}telemetry, {{end}}declaredModes, service.WorkerSettings{})
+}
+
+// Checking tells whether the process checks the start: the gRPC application then makes its handlers and opens no listener.
+func (rt *Runtime) Checking() bool { return checking }
+
 // basePath is the base path of the service, under which the runtime serves the parked-message routes.
 const basePath = {{printf "%q" .BasePath}}
 
@@ -785,20 +865,12 @@ func (rt *Runtime) Run(ctx context.Context) error {
 		// database (ST-SUP-RP05-LC15, ST-SUP-RP05-LC16).
 		slog.InfoContext(ctx, "the audit sink", "event.name", "service.audit_sink.selected", "port", audit.SinkDestination, "https", workerSettings.AuditSink.HTTPS())
 	}
-	// The api mode starts no component of the service runtime: its HTTP server is main's, and the health check
-	// answers its readiness. The workers run for the worker and controller modes.
-	var background modes.Selection
-	for _, m := range []modes.Mode{modes.Worker, modes.Controller} {
-		if rt.selection.Has(m) {
-			background = append(background, m)
-		}
-	}
-	if len(background) == 0 {
+	config := startConfig(rt.selection, workerSettings)
+	if len(config.Selection) == 0 {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	workers, err := rt.svc.Start(ctx, service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
-		LeaseSettings: lease.Settings{Renew: LeaseRelease}})
+	workers, err := rt.svc.Start(ctx, config)
 	if errors.Is(err, health.ErrStopped) {
 		// The process was told to stop while the workers waited for a part that was away.
 		return ctx.Err()
@@ -816,6 +888,19 @@ func (rt *Runtime) Run(ctx context.Context) error {
 		return err
 	}
 	return ctx.Err()
+}
+
+// startConfig is how a process of selection starts its worker and controller modes. The api mode starts no component of
+// the service runtime: its HTTP server is main's, and the health check answers its readiness.
+func startConfig(selection modes.Selection, workerSettings service.WorkerSettings) service.StartConfig {
+	var background modes.Selection
+	for _, m := range []modes.Mode{modes.Worker, modes.Controller} {
+		if selection.Has(m) {
+			background = append(background, m)
+		}
+	}
+	return service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
+		LeaseSettings: lease.Settings{Renew: LeaseRelease}}
 }
 
 // SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
@@ -936,29 +1021,46 @@ func Migrate(ctx context.Context) error {
 	if err != nil {
 		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
+	job, err := migration()
+	if err != nil {
+		return err
+	}
+{{- if or .OperatorRelation .OpenerRelation}}
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, *job.Parts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+{{- end}}
+	return service.Migrate(ctx, settings, job)
+}
+
+// migration gives what varies with the declaration of the migration job: the texts, the roles, the grants and the
+// backfills. The check of the start makes it too.
+func migration() (service.Migration, error) {
 	queueText, err := svcoutbox.Migration(OutboxRelayRole, RuntimeRole, WorkerRole)
 	if err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
+		return service.Migration{}, service.RefusedMigration("outbox_queue", err)
 	}
 {{- if .Inbox}}
 	// The table of the refused records of the Kafka inbox (ST-SUP-RP01-LC37).
 	inboxText, err := subscriptions.Migration(WorkerRole)
 	if err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
+		return service.Migration{}, service.RefusedMigration("kafka_inbox", err)
 	}
 {{- end}}
 	auditText, err := svcaudit.Migration(RuntimeRole)
 	if err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
+		return service.Migration{}, service.RefusedMigration("audit_tables", err)
 	}
 	authzText, err := svcauthz.Migration(RuntimeRole, RelayRole, OutboxRelayRole, WorkerRole)
 	if err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
+		return service.Migration{}, service.RefusedMigration("authorization_tables", err)
 	}
 	// The backfill of each open retype, which the job runs last, before the rollout (ST-GEN-UC13).
 	backfills, err := service.CopyBackfills(svcstorage.BackfillCopies, tenantSchema)
 	if err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
+		return service.Migration{}, service.RefusedMigration("backfills", err)
 	}
 {{- if .Duplicates}}
 	// The backfill of each open unique change of a declared invariant counts the duplicate groups of its key, which
@@ -966,7 +1068,7 @@ func Migrate(ctx context.Context) error {
 	for _, d := range svcstorage.BackfillDuplicates {
 		step, err := d.Step(tenantSchema)
 		if err != nil {
-			return &service.StepError{Step: service.StepSettings, Err: err}
+			return service.Migration{}, service.RefusedMigration("unique_changes", err)
 		}
 		key, parts := d.Settings()
 		backfills = append(backfills, service.Backfill{Change: d.Change, Step: step, Table: d.Table,
@@ -976,14 +1078,7 @@ func Migrate(ctx context.Context) error {
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts({{if .API}}nil{{end}})
-{{- if or .OperatorRelation .OpenerRelation}}
-	// The operators and the openers that the deployment names, read before the job opens the database
-	// (ST-SUP-RP14-LC15).
-	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
-	}
-{{- end}}
-	return service.Migrate(ctx, settings, service.Migration{
+	return service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },
 		Ledger:      func(ctx context.Context, conn *sql.Conn) error { return svcstorage.Migrate(ctx, conn) },
@@ -1010,7 +1105,7 @@ func Migrate(ctx context.Context) error {
 		// relates (ST-SUP-RP10-LC50, decision ST-SUP-Q212 (a)).
 		SealLeases: []string{ {{- range $i, $c := .Leases}}{{if $i}}, {{end}}{{printf "%q" $c}}{{end -}} },
 {{- end}}
-	})
+	}, nil
 }
 
 // MigrationStage gives the stage of a failure of Migrate, such as migrate.ledger_check, which names the step and no

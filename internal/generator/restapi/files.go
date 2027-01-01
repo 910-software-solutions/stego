@@ -131,7 +131,7 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 	}
 	token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", commandTableName(e.Name))
 	w.f("\tRetryOnConflict: command.UploadReruns,\n")
-	w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token)
+	w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s, %sValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token, w.resourceMarks(), command.LiveSpec(w.ctx.Entities, e.Name, "tenant_id"))
 }
 
 // fileHandlerFields writes the members of the handler that hold its download and upload handlers.

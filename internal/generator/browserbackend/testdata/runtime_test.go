@@ -380,11 +380,11 @@ func TestStorageEncryptionAndMigration(t *testing.T) {
 		db := database(t)
 		ctx := context.Background()
 		key := bytes.Repeat([]byte{7}, 32)
-		if _, err := newStore(ctx, db, key); err == nil {
+		if _, err := checkedStore(ctx, db, key); err == nil {
 			t.Fatal("missing migration accepted")
 		}
 		migrate(t, db)
-		s, err := newStore(ctx, db, key)
+		s, err := checkedStore(ctx, db, key)
 		if err != nil {
 			t.Fatal(err)
 		}

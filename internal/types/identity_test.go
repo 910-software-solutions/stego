@@ -150,6 +150,7 @@ var declarationKeys = map[string]string{
 	"RecentSignIn.within":                          "none",
 	"TenantMembers.admin_given_by":                 "none",
 	"TenantMembers.invitation_life":                "none",
+	"TenantMembers.recovery_wait":                  "none",
 	"TenantMembers.permission":                     "none",
 	"TenantMembers.roles{key}":                     "none",
 	"TenantMembers.view":                           "none",
@@ -245,6 +246,7 @@ var declarationKeys = map[string]string{
 	"Subscription.id":                              "id",
 	"Subscription.name":                            "reference", // the name itself, which reading replaces with the ID
 	"Subscription.source":                          "none",
+	"Trash.keep_for":                               "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",

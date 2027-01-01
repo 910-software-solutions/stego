@@ -92,6 +92,9 @@ type Reference struct {
 	// of a ticket, or WithinNone for a reference across that ancestor on purpose; empty states no choice
 	// (ST-DECL-EN02, ST-DECL-INV93, ST-DECL-Q42).
 	Within string `yaml:"within,omitempty" json:",omitempty"`
+	// Follows says that the row goes with the referenced row: a delete of that row deletes it too, and it is in the
+	// trash and in the archive while that row is (ST-DECL-INV130).
+	Follows bool `yaml:"follows,omitempty" json:",omitempty"`
 	// AtMost is the most rows of the entity that name one row through this reference, a whole number from 1 to
 	// MaxAtMost, or nil for no limit. A write that would make more is refused with 409 and the code reference.full; rows
 	// that are there stay (ST-DECL-EN02, ST-DECL-INV127).
@@ -108,6 +111,10 @@ func (r Reference) Most() int {
 	}
 	return *r.AtMost
 }
+
+// MaxFollows is the most references with Follows in a row from an entity upwards (ST-DECL-INV130), so a statement that
+// looks at the rows above a row reads at most as many.
+const MaxFollows = 3
 
 // WithinNone is the within of a reference that crosses its ancestor on purpose (ST-DECL-INV93).
 const WithinNone = "none"

@@ -119,6 +119,54 @@ func TestTree(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP14-LC03-T37 The job lets the worker role end the shares of deleted rows only for a service with a tree whose rows can be shared, by functions alone, and takes it back", func(t *testing.T) {
+		endpoint, key := startSpiceDB(t)
+		f := newFixture(t)
+		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
+		// held gives the functions of the shares and of the stored answers that the worker role may call, and then its rights on
+		// their tables.
+		held := func() string {
+			t.Helper()
+			var got string
+			if err := f.admin.QueryRow(`SELECT concat_ws(';',
+ (SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege($1, p.oid, 'EXECUTE')
+  AND (p.proname LIKE '%share%' OR p.proname LIKE 'idempotency%' OR p.proname IN ('stego_lock_members', 'stego_guest_tenants_of', 'stego_invite_to_row', 'stego_withdraw_to_row', 'stego_invitations_to_rows', 'stego_invitation_to_row_of', 'stego_accept_to_row'))),
+ (SELECT string_agg(p || ' ' || t, ',' ORDER BY t, p) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p,
+  unnest(ARRAY['stego_shares', 'stego_share_invitations', 'idempotency_keys', 'idempotency_rows']) t WHERE has_table_privilege($1, 'public.' || t, p)))`, f.worker).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		shared, unshared := f.branches(), f.branches()
+		shared.Parts.Guests, unshared.Parts.Guests = &Guests{}, &Guests{}
+		shared.Parts.Workers.TreeShares = true
+		const ends = "idempotency_guest_close,idempotency_guest_keys,stego_end_shares_of"
+		for _, step := range []struct {
+			name string
+			job  Migration
+			want string
+		}{{"a tree whose rows nobody shares", unshared, ""}, {"a tree whose rows can be shared", shared, ends}, {"the same service again", shared, ends}, {"a tree whose rows nobody shares any more", unshared, ""}} {
+			// The job ends with its check of the schema manifest, which holds the grants on the tables exactly.
+			if err := Migrate(context.Background(), settings, step.job); err != nil {
+				t.Fatalf("%s: %v", step.name, err)
+			}
+			if got := held(); got != step.want {
+				t.Errorf("%s: the worker role holds %q, want %q", step.name, got, step.want)
+			}
+			tx, err := f.admin.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("SET LOCAL ROLE " + quote(f.worker)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("SELECT response_body FROM public.idempotency_keys"); err == nil || !strings.Contains(err.Error(), "42501") {
+				t.Errorf("%s: a read of the stored answers as the worker role gave %v, want no privilege", step.name, err)
+			}
+			_ = tx.Rollback()
+		}
+	})
+
 	t.Run("ST-SUP-RP14-LC03-T35 The job gives the worker role SELECT and DELETE on the table of a tree and nothing more, and takes them back when the table is no tree", func(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)

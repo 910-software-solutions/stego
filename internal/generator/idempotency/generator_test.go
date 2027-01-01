@@ -140,6 +140,15 @@ func TestSettings(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC75-T52 Required on takes a change of a mark, which gives the settings no operation, and refuses a list of the trash", func(t *testing.T) {
+		with := generated(t, todoContext([]types.Operation{types.OpCreate, types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive}, "", todoBase))
+		if want := generated(t, todoContext([]types.Operation{types.OpCreate}, "", todoBase)); !reflect.DeepEqual(with, want) {
+			t.Error("the changes of the marks change the emitted settings")
+		}
+		if err := new(Generator).ValidateContext(todoContext([]types.Operation{types.OpCreate, types.OpListTrash}, "", todoBase)); err == nil {
+			t.Error("Required on takes listTrash")
+		}
+	})
 	t.Run("ST-SUP-RC30-OC02-T01 The five problem types sit under the declared problem base", func(t *testing.T) {
 		for _, base := range []string{todoBase, "https://problems.example.org/other/"} {
 			e := readSettings(t, generated(t, todoContext([]types.Operation{types.OpCreate}, "", base))["internal/idempotency/settings.go"])

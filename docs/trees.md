@@ -199,7 +199,9 @@ each entity. The same rules hold for it.
 The worker removes the rows below a deleted row through the outbox destination
 `command.tree-removals`. One message deletes at most 200 rows and stages the
 next one, so the removal of 100,000 rows takes some minutes and does not hold a
-lock for long.
+lock for long. The relationships of these rows go through the destination
+`authz.cleanup`, so new rows do not wait for them (see [See and resolve the parked
+messages](commands-queries-workers.md#see-and-resolve-the-parked-messages)).
 
 **When a removal cannot end.** Its message parks, as each message that must land
 does: the service writes the log line `outbox.parked` and raises the metric

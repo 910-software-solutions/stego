@@ -177,6 +177,8 @@ type fakeOIDC struct {
 	exchanges, refreshes, revokes int
 	// documents counts the reads of the discovery document.
 	documents int
+	// document, when it is set, answers in place of the discovery document, which it gets.
+	document func(w http.ResponseWriter, document map[string]any)
 	// asked is the query of the last authorization request.
 	asked            url.Values
 	entered, release chan struct{}
@@ -225,13 +227,18 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 	case "/.well-known/openid-configuration":
 		f.mu.Lock()
 		f.documents++
-		mode := f.mode
+		mode, answer := f.mode, f.document
 		f.mu.Unlock()
 		authorizationEndpoint := f.server.URL + "/authorize"
 		if mode == "cookie-host" {
 			authorizationEndpoint = origin + ":8443/authorize"
 		}
-		json.NewEncoder(w).Encode(map[string]any{"issuer": f.server.URL, "authorization_endpoint": authorizationEndpoint, "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "revocation_endpoint": f.server.URL + "/revoke", "response_types_supported": []string{"code"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"ES256"}, "code_challenge_methods_supported": []string{"S256"}})
+		document := map[string]any{"issuer": f.server.URL, "authorization_endpoint": authorizationEndpoint, "token_endpoint": f.server.URL + "/token", "jwks_uri": f.server.URL + "/keys", "revocation_endpoint": f.server.URL + "/revoke", "response_types_supported": []string{"code"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"ES256"}, "code_challenge_methods_supported": []string{"S256"}}
+		if answer != nil {
+			answer(w, document)
+			return
+		}
+		json.NewEncoder(w).Encode(document)
 	case "/keys":
 		json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]string{"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "key-1", "x": base64.RawURLEncoding.EncodeToString(f.key.X.FillBytes(make([]byte, 32))), "y": base64.RawURLEncoding.EncodeToString(f.key.Y.FillBytes(make([]byte, 32)))}}})
 	case "/authorize":
@@ -541,6 +548,15 @@ func setup(t *testing.T) *fixture {
 	f.options = options{Origin: origin, Upstream: f.upstream.URL, Upstreams: upstreams, UpstreamCA: trust(t, f.upstream), Issuer: f.oidc.server.URL, IssuerCA: trust(t, f.oidc.server), ClientID: clientID, SecretFile: privateFile(t, "secret", []byte(secret)), KeyFile: privateFile(t, "key", []byte(base64.StdEncoding.EncodeToString(key)))}
 	f.backend = f.start(t)
 	return f
+}
+
+// checkedStore makes the store of the keys and checks the database one time, with no wait.
+func checkedStore(ctx context.Context, db *sql.DB, keys ...[]byte) (*sessionStore, error) {
+	s, err := newStore(db, keys...)
+	if err != nil {
+		return nil, err
+	}
+	return s, s.verify(ctx)
 }
 func (f *fixture) start(t *testing.T) *Backend {
 	t.Helper()

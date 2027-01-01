@@ -34,7 +34,7 @@ const (
 	// ErrorCodeNoAccount refuses a change by a sign-in that opens no account: there is nothing to add to.
 	ErrorCodeNoAccount = "account.none"
 	// ErrorCodeSignInTaken refuses a sign-in that opens another account, which is in use.
-	ErrorCodeSignInTaken = "account.sign_in_taken"
+	ErrorCodeSignInTaken = command.ErrorCodeSignInTaken
 	// ErrorCodeSignInLimit refuses one more sign-in than account.MaxPerAccount.
 	ErrorCodeSignInLimit = "account.sign_in_limit"
 	// ErrorCodeSignInOften refuses more than account.MaxPerDay additions in a day.
@@ -65,6 +65,8 @@ type myAccount struct {
 	problemType string
 	// names gives the name of each provider of the list by its issuer.
 	names map[string]string
+	// recovery reads the open recovery for a person, in a service that declares members; else it is nil.
+	recovery func(ctx context.Context, person authz.Principal) (tenant.OpenRecovery, error)
 	// free tells whether an account holds no permission outside a tenant.
 	free func(ctx context.Context, account string) (bool, error)
 }
@@ -78,6 +80,29 @@ func signInDemand(m *MemberRoles) (time.Duration, authn.SignInProof) {
 	return m.SignInWithin, m.SignInProof
 }
 
+// freeAccount gives the reader that tells whether an account holds no permission on the resource of the whole service,
+// which the operator and the opener of tenants hold.
+func (svc *Service) freeAccount(p *Provisioning) (func(ctx context.Context, account string) (bool, error), error) {
+	resource, err := authz.ServiceResource(p.ResourceType, svc.parts.Service)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, account string) (bool, error) {
+		relations, err := svc.provider.RelationsOf(ctx, resource.Type)
+		if err != nil {
+			return false, err
+		}
+		for _, relation := range relations {
+			held, err := svc.provider.Exists(ctx, authz.Filter{ResourceType: resource.Type, ResourceID: resource.ID, Relation: relation,
+				SubjectType: svc.parts.SubjectType, SubjectID: account})
+			if held || err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}, nil
+}
+
 func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error) {
 	within, proof := signInDemand(svc.parts.Members)
 	recent, err := authn.NewRecentSignIn(within, proof, svc.parts.ProblemType)
@@ -86,26 +111,16 @@ func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error)
 	}
 	m := &myAccount{accounts: svc.accounts, verifier: svc.verifier, recent: recent, subjectType: svc.parts.SubjectType,
 		problemType: svc.parts.ProblemType, names: map[string]string{}}
+	if svc.parts.Members != nil {
+		m.recovery = func(ctx context.Context, person authz.Principal) (tenant.OpenRecovery, error) {
+			return tenant.RecoveryFor(ctx, svc.pool, svc.parts.Workers.TenantSchema, person)
+		}
+	}
 	for _, provider := range s.Providers {
 		m.names[provider.Issuer] = provider.Name
 	}
-	resource, err := authz.ServiceResource(p.ResourceType, svc.parts.Service)
-	if err != nil {
+	if m.free, err = svc.freeAccount(p); err != nil {
 		return nil, err
-	}
-	m.free = func(ctx context.Context, account string) (bool, error) {
-		relations, err := svc.provider.RelationsOf(ctx, resource.Type)
-		if err != nil {
-			return false, err
-		}
-		for _, relation := range relations {
-			held, err := svc.provider.Exists(ctx, authz.Filter{ResourceType: resource.Type, ResourceID: resource.ID, Relation: relation,
-				SubjectType: m.subjectType, SubjectID: account})
-			if held || err != nil {
-				return false, err
-			}
-		}
-		return true, nil
 	}
 	return m, nil
 }
@@ -129,6 +144,21 @@ type ownSignIn struct {
 	ThisOne    bool      `json:"this_one"`
 }
 
+// ownRecovery tells of a recovery by an administrator: its time, and the sign-in that it added, or none for a sign-in
+// that it ended. The audit log of the tenant tells who made it.
+type ownRecovery struct {
+	At     time.Time `json:"at"`
+	SignIn string    `json:"sign_in,omitempty"`
+}
+
+// openRecovery is an open recovery in the answer. It holds no secret, and not who made it, which the audit log of the
+// tenant tells.
+type openRecovery struct {
+	TenantID  string    `json:"tenant_id"`
+	ReadyAt   time.Time `json:"ready_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 func (m *myAccount) read(w http.ResponseWriter, r *http.Request) {
 	id, ok := authn.FromContext(r.Context())
 	if !ok {
@@ -148,6 +178,10 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 		// before it sends them to a second provider.
 		ChangeUntil  *time.Time `json:"change_until"`
 		SignInMaxAge int        `json:"sign_in_max_age"`
+		// Recovery is the last recovery of the account, or the one that ended the sign-in of the caller.
+		Recovery *ownRecovery `json:"recovery,omitempty"`
+		// Open is the recovery of the account that is not used, which the person can refuse.
+		Open *openRecovery `json:"open_recovery,omitempty"`
 	}{SignIns: []ownSignIn{}, SignInMaxAge: int(m.recent.MaxAge() / time.Second)}
 	if own, ok := id.Account(); ok {
 		held, err := m.accounts.SignIns(r.Context(), id)
@@ -159,11 +193,32 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 		if until := m.recent.Until(id).UTC(); !until.IsZero() {
 			body.ChangeUntil = &until
 		}
+		if m.recovery != nil {
+			person, err := authz.Person(m.subjectType, id)
+			if err != nil {
+				m.fail(w, r, err)
+				return
+			}
+			switch open, err := m.recovery(r.Context(), person); {
+			case err == nil:
+				body.Open = &openRecovery{TenantID: open.Tenant.ID(), ReadyAt: open.ReadyAt.UTC(), ExpiresAt: open.EndsAt.UTC()}
+			case !errors.Is(err, tenant.ErrNoRecovery):
+				m.fail(w, r, err)
+				return
+			}
+		}
 		used, _ := id.SignIn()
 		for _, h := range held {
 			body.SignIns = append(body.SignIns, ownSignIn{ID: h.ID, Issuer: h.Issuer, Name: m.names[h.Issuer],
 				AttachedAt: h.AttachedAt.UTC(), Works: h.Works, ThisOne: h.ID == used})
 		}
+	}
+	switch last, found, err := m.accounts.LastRecovery(r.Context(), id); {
+	case err != nil:
+		m.fail(w, r, err)
+		return
+	case found:
+		body.Recovery = &ownRecovery{At: last.At.UTC(), SignIn: last.SignIn}
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

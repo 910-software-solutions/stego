@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -55,8 +56,8 @@ func rateLimited(ctx gen.Context, collections map[string]types.Collection) (func
 // searchLimitedDescription is the description of the 429 answer of a list whose long resource search got no place.
 const searchLimitedDescription = "With the problem code rate.search_limited, other long lists of the caller still run: send the request again after Retry-After"
 
-// addSearchLimited adds the 429 answer of a list of an entity of small expected cardinality to the responses of an
-// operation (ST-SUP-RP11-LC32). addRateLimited comes after it.
+// addSearchLimited adds the 429 answer of a list that reads the resource search to the responses of an operation
+// (ST-SUP-RP11-LC32). addRateLimited comes after it.
 func addSearchLimited(responses map[string]openAPIResponse) {
 	response := responses["429"]
 	if response.Description != "" {
@@ -67,10 +68,21 @@ func addSearchLimited(responses map[string]openAPIResponse) {
 	responses["429"] = response
 }
 
-// searched tells whether a list of the entity e reads the rows that the resource search of the provider gives: each list of
-// an entity of small expected cardinality, and, in a service with guests, each list of a guest (ST-SUP-RP11-LC31).
+// addSearchRefusals adds the refusals of the resource search to the responses of a list of the entity: the 422 answer of a
+// guest over their bound (ST-SUP-RP11-LC31) and the 429 answer of addSearchLimited.
+func addSearchRefusals(responses map[string]openAPIResponse, tenants *gen.Tenancy, entities []types.Entity, entity string) {
+	if tenants != nil && tenants.Guests != nil {
+		responses["422"] = openAPIResponse{Description: "Problem share.list_too_large: the caller is a guest of the tenant who may view more than 10,000 entities of the type, or too many of other tenants; read each entity by its ID"}
+	}
+	if slices.ContainsFunc(entities, func(e types.Entity) bool { return e.Name == entity && searched(tenants, e) }) {
+		addSearchLimited(responses)
+	}
+}
+
+// searched tells whether a list of the entity e can read the rows that the resource search of the provider gives: each
+// list of an entity of small expected cardinality does, and each list of a guest (ST-SUP-RP11-LC31).
 func searched(tenants *gen.Tenancy, e types.Entity) bool {
-	return e.ExpectedCardinality == types.CardinalitySmall || tenants != nil && tenants.Guests != nil
+	return e.ExpectedCardinality == types.CardinalitySmall || tenants != nil && tenants.Guests != nil && e.ResourceType != ""
 }
 
 // addRateLimited adds the 429 answer of a rate limit, with Retry-After, to the responses of an operation, beside a

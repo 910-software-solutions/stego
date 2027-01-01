@@ -25,6 +25,10 @@ const (
 	MembersPath            = "/stego/members"
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
+	MakeRecoveryPath       = MembersPath + "/recovery"
+	WithdrawRecoveryPath   = MakeRecoveryPath + "/withdraw"
+	RecoverAccountPath     = MyAccountPath + "/recover"
+	RefuseRecoveryPath     = MyAccountPath + "/recovery/refuse"
 	LeaveTenantPath        = MembersPath + "/leave"
 	// The paths of the domains of a tenant and of a join by one.
 	DomainsPath         = "/stego/domains"
@@ -126,6 +130,11 @@ const (
 	EndShareOperation      = "end-share"
 	LeaveShareOperation    = "leave-share"
 	MySharesOperation      = "my-shares"
+	// An administrator makes a recovery, and the person adds their new sign-in with it (ST-SUP-RC27-OC35).
+	MakeRecoveryOperation     = "recover-member"
+	WithdrawRecoveryOperation = "withdraw-recovery"
+	RecoverAccountOperation   = "recover-account"
+	RefuseRecoveryOperation   = "refuse-recovery"
 	// MyAccountOperation is the caller's own account, and the two others the changes of its sign-ins (ST-SUP-RC27-OC34).
 	MyAccountOperation    = "my-account"
 	AddSignInOperation    = "add-sign-in"
@@ -155,6 +164,10 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 		{SetMemberRolesOperation, "POST", SetMemberRolesPath, m.Permission},
 		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
 		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
+		{MakeRecoveryOperation, "POST", MakeRecoveryPath, m.Permission},
+		{WithdrawRecoveryOperation, "POST", WithdrawRecoveryPath, m.Permission},
+		{RecoverAccountOperation, "POST", RecoverAccountPath, ""},
+		{RefuseRecoveryOperation, "POST", RefuseRecoveryPath, ""},
 	}
 	if len(m.DomainRoles()) > 0 {
 		// Only an administrator opens the tenant to a company; a join is decided by the proved domain of the caller alone.

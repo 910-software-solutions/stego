@@ -66,6 +66,14 @@ const (
 	OpPath     Operation = "path"
 	OpSize     Operation = "size"
 	OpShared   Operation = "shared"
+	// The operations of a collection over an entity whose rows can go to the trash or the archive (MarkOperations,
+	// ST-DECL-INV128).
+	OpTrash       Operation = "trash"
+	OpRestore     Operation = "restore"
+	OpListTrash   Operation = "list_trash"
+	OpArchive     Operation = "archive"
+	OpUnarchive   Operation = "unarchive"
+	OpListArchive Operation = "list_archive"
 	// OpActivity serves who created, changed and deleted a row, and OpViewers who viewed it and when they last did
 	// (ST-DECL-EN04, ST-SUP-RC20-OC70).
 	OpActivity Operation = "activity"
@@ -85,13 +93,18 @@ var ValidOperations = map[Operation]bool{
 	OpUpsert: true,
 	OpPatch:  true,
 
-	OpChildren: true,
-	OpPath:     true,
-	OpSize:     true,
-	OpShared:   true,
-
-	OpActivity: true,
-	OpViewers:  true,
+	OpChildren:    true,
+	OpPath:        true,
+	OpSize:        true,
+	OpShared:      true,
+	OpTrash:       true,
+	OpRestore:     true,
+	OpListTrash:   true,
+	OpArchive:     true,
+	OpUnarchive:   true,
+	OpListArchive: true,
+	OpActivity:    true,
+	OpViewers:     true,
 }
 
 // OldName is an earlier name of a field in the API, and the last major version of the API that serves it.
@@ -401,6 +414,10 @@ type Entity struct {
 	// Tree makes the rows of the entity a tree by an optional reference of the entity to itself, or nil for an
 	// entity that is no tree (ST-DECL-EN02, ST-DECL-INV118).
 	Tree *Tree `yaml:"tree,omitempty" json:"Tree,omitempty"`
+	// Trash lets a row go to the trash and come back, or is nil, and Archive lets a row be archived: out of the lists
+	// and read-only until it is unarchived (ST-DECL-EN02, ST-DECL-INV128). An entity may have both.
+	Trash   *Trash `yaml:"trash,omitempty" json:"Trash,omitempty"`
+	Archive bool   `yaml:"archive,omitempty" json:"Archive,omitempty"`
 	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
 	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
 	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`

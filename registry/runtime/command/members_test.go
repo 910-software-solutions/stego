@@ -63,7 +63,8 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	spec := MembersSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", Permission: "manage_members", View: "see_members",
 		Roles: map[string]MemberRole{"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},
 			"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Contributor"}},
-		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors, Shares: orderShares()}
+		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors, Shares: orderShares(),
+		Free: func(context.Context, string) (bool, error) { return true, nil }}
 	if change != nil {
 		change(&spec)
 	}
@@ -93,7 +94,8 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	for route, h := range map[string]func() http.Handler{"POST /stego/invitations": func() http.Handler { return f.routes.Invite }, "GET /stego/invitations": func() http.Handler { return f.routes.Invitations },
 		"POST /stego/invitations/{id}/withdraw": func() http.Handler { return f.routes.Withdraw }, "GET /stego/members": func() http.Handler { return f.routes.List },
 		"POST /stego/members/roles": func() http.Handler { return f.routes.SetRoles }, "POST /stego/members/remove": func() http.Handler { return f.routes.Remove },
-		"POST /stego/members/leave": func() http.Handler { return f.routes.Leave }} {
+		"POST /stego/members/leave": func() http.Handler { return f.routes.Leave }, "POST /stego/members/recovery": func() http.Handler { return f.routes.MakeRecovery },
+		"POST /stego/members/recovery/withdraw": func() http.Handler { return f.routes.WithdrawRecovery }} {
 		mux.Handle(route, f.gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h().ServeHTTP(w, r) })))
 	}
 	mux.Handle("POST /stego/invitations/accept", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.Accept.ServeHTTP(w, r) }))
@@ -130,6 +132,8 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 			mux.Handle("POST /stego/members/claims/{id}/refuse", f.gated(f.routes.RefuseClaim))
 		}
 	}
+	mux.Handle("POST /stego/my-account/recovery/refuse", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.RefuseRecovery.ServeHTTP(w, r) }))
+	mux.Handle("POST /stego/my-account/recover", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.RecoverAccount.ServeHTTP(w, r) }))
 	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
 	if err != nil {
 		t.Fatal(err)

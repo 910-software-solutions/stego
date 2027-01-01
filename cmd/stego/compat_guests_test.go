@@ -1,16 +1,11 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
-	"github.com/910-software-solutions/stego/internal/declaration"
-	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/parser"
 )
 
@@ -96,25 +91,14 @@ func TestCompatGuestReach(t *testing.T) {
 }
 
 func TestValidateGuests(t *testing.T) {
-	t.Run("ST-DECL-INV134-T stego validate gives what a share opens, and refuses guests until a part of the service serves them", func(t *testing.T) {
+	t.Run("ST-DECL-INV134-T stego validate gives what a share opens, and finds no fault in the guests", func(t *testing.T) {
 		project := td02Project(t, guestsService)
 		putFile(t, project, "schema.zed", guestsSchema)
-		// The binary of the other tests is a test build, which serves guests. This one is built as a release is.
-		released := filepath.Join(t.TempDir(), "stego")
-		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-ldflags=-w", "-o", released, ".")
-		build.Env = localtest.GoEnv()
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build stego: %v\n%s", err, output)
-		}
-		validate := exec.Command(released, "validate", "--json")
-		validate.Dir, validate.Env = project, stegoEnv()
-		output, err := validate.Output()
-		var document declaration.FaultsDocument
-		if failed := json.Unmarshal(output, &document); err == nil || failed != nil {
-			t.Fatalf("stego validate --json gave %v, and its document %v:\n%s", err, failed, output)
-		}
-		if len(document.Faults) != 1 || document.Faults[0].Path != "tenancy.guests" || !strings.Contains(document.Faults[0].Message, "does not serve them yet") {
-			t.Errorf("want one fault, at tenancy.guests, got %+v", document.Faults)
+		document, _ := validateJSON(t, project)
+		for _, fault := range document.Faults {
+			if strings.HasPrefix(fault.Path, "tenancy") || strings.HasPrefix(fault.Path, "entities") || strings.HasPrefix(fault.Path, "authorization") {
+				t.Errorf("the guests give the fault %+v", fault)
+			}
 		}
 		if got := reportedSetting(t, document, "entities[0].shares.partner.opens"); got.Value != "list of Engagement, read of Engagement" {
 			t.Errorf("the share opens %q", got.Value)

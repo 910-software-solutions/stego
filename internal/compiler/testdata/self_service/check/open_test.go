@@ -167,16 +167,19 @@ func start(t *testing.T) *fixture {
 		"STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring)+"\n")),
 		"STEGO_AUTHN_ISSUER="+f.issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_URL="+keys.URL+"/keys", "STEGO_AUTHN_CA_FILE="+ca,
 		"STEGO_AUTHN_COMPANY_DOMAIN=email=email,verified=email_verified")
-	f.a, f.b = replica(t, binary, env), replica(t, binary, env)
+	f.a, f.b = replica(t, binary, env, firstModes...), replica(t, binary, env, firstModes...)
 	f.restart = func() string { return replica(t, binary, env) }
 	return f
 }
 
-// replica starts the binary in every mode and gives its address.
-func replica(t *testing.T, binary string, env []string) string {
+// firstModes are the mode options of the two processes that start starts, or none for every mode.
+var firstModes []string
+
+// replica starts the binary with the options, in every mode when they name none, and gives its address.
+func replica(t *testing.T, binary string, env []string, options ...string) string {
 	t.Helper()
 	port, log := freePort(t), &strings.Builder{}
-	process := exec.Command(binary)
+	process := exec.Command(binary, options...)
 	process.Env = append(append(os.Environ(), env...), "PORT="+port)
 	process.Stdout, process.Stderr = log, log
 	must(t, process.Start())

@@ -1,0 +1,42 @@
+definition user {}
+
+// A person who is no member of the tenant and has a share of a row. No right of a member holds for them.
+definition guest {}
+
+definition service {
+	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
+	relation advisor: user
+	permission provision = operator
+	permission retire = operator
+	permission open_tenant = opener
+	permission manage_admins = admin
+	permission manage_members = admin
+	permission see_members = admin + advisor
+	permission see_guests = admin
+	permission create_engagement = admin + advisor
+}
+
+definition engagement {
+	relation owner: user
+	relation partner: user | guest
+	relation reader: user | guest
+	permission manage = owner
+	permission contribute = owner + partner
+	permission view = owner + partner + reader
+}
+
+// Each right on a note needs a right on its engagement, so nothing stays with a guest after the share ended.
+definition note {
+	relation engagement: engagement
+	relation author: user | guest
+	permission view = engagement->view
+	permission edit = (author + engagement->manage) & engagement->contribute
+}
+
+// The operators who resolve a parked outbox message.
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
