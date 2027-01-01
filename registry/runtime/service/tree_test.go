@@ -267,7 +267,7 @@ func TestTree(t *testing.T) {
 				t.Fatalf("%.60s: %v", statement, err)
 			}
 		}
-		relate(t, endpoint, key, "order", "root", "owner", "user:u-7")
+		relate(t, f, endpoint, key, "order", "root", "owner", "user:u-7")
 		signing := authntest.NewKey(t, "k1")
 		settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
 			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
@@ -343,7 +343,7 @@ func TestTree(t *testing.T) {
 		}
 		// The resolver of the parked messages knows the destination: a message that is not there is not found, and not of
 		// a destination that the release does not declare.
-		relate(t, endpoint, key, "outbox_destination", command.TreeRemovalDestination, "operator", "user:u-7")
+		relate(t, f, endpoint, key, "outbox_destination", command.TreeRemovalDestination, "operator", "user:u-7")
 		tx, err := tenant.Begin(ctx, svc.pool, mustTenant(t, "t1"), nil)
 		if err != nil {
 			t.Fatal(err)
