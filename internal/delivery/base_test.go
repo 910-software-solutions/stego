@@ -363,6 +363,27 @@ func TestBaseEnvironment(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DLV-UC07-R03-T14 The probes use HTTPS when the service states the Secret of its HTTP certificate, and no scheme in each other service", func(t *testing.T) {
+		for source, want := range map[*SecretSource]any{nil: nil, {Name: "{service}-tls", Key: "tls-crt"}: "HTTPS"} {
+			components := append(secretsFixture(), ComponentNeeds{Component: "edge", Needs: []Need{{Kind: "secret", Name: "{service}-tls", Keys: []string{"tls-crt"}}},
+				Variables: []Variable{{Name: CertificateVariable, Type: "path", Description: "The file of the certificate.", SecretSource: source}}})
+			files, err := WriteRequirements("orders", components)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, _, err := WriteBase("orders", testRelease, files.Requirements, healthCheckProbes, nil, WorkerShutdown{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			container := containerOf(t, string(base.Files[DeploymentFile]))
+			for _, probe := range []string{"livenessProbe", "readinessProbe"} {
+				probeOf(t, container, probe)
+				if got := container[probe].(map[string]any)["httpGet"].(map[string]any)["scheme"]; got != want {
+					t.Errorf("the scheme of the %s with the secret source %v is %v, want %v", probe, source, got, want)
+				}
+			}
+		}
+	})
 	t.Run("ST-DLV-UC07-R03-T06 No file of the base or of the Component holds a value, and LoadBase refuses an entry with one", func(t *testing.T) {
 		base := secretsBase(t)
 		if len(base.Files) != 13 {

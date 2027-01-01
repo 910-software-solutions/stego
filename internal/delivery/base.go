@@ -471,6 +471,7 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 	if len(modes) > 0 {
 		readiness = WorkerReadiness
 	}
+	scheme := probeScheme(stated.Environment)
 	// A Deployment that runs the worker and controller modes gets a grace period longer than their shutdown: the
 	// drain bound of the worker mode plus the lease release of the start configuration (ST-SUP-RC15-OC41, decision
 	// on ST-SUP-Q250 (a)). A Deployment of the api mode, or of a binary with no modes, keeps the default of
@@ -489,8 +490,8 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 		container := map[string]any{
 			"name":           service,
 			"image":          ImagePlaceholder(service),
-			"readinessProbe": httpProbe(readiness, port),
-			"livenessProbe":  httpProbe(probes.Liveness, port),
+			"readinessProbe": httpProbe(readiness, port, scheme),
+			"livenessProbe":  httpProbe(probes.Liveness, port, scheme),
 			"resources":      ResourceDefaults,
 		}
 		if split {
@@ -1040,9 +1041,30 @@ func probePort(requirements Requirements, variable string) (int, error) {
 // errNoProbePort is the fault of platform requirements that list no variable for the port of the probes.
 var errNoProbePort = errors.New("no default port for the probes")
 
-// httpProbe is an HTTP probe of the path on the port.
-func httpProbe(path string, port int) map[string]any {
-	return map[string]any{"httpGet": map[string]any{"path": path, "port": port}}
+// CertificateVariable names the file of the certificate of the HTTP server of the service. The server of a service whose
+// variable states a secret source serves HTTPS and nothing else, as browser-backend does, which does not start without
+// the certificate.
+const CertificateVariable = "STEGO_HTTP_TLS_CERT"
+
+// probeScheme gives the scheme of the probes: HTTPS when the variables state the Secret that gives the certificate of the
+// HTTP server, else an empty text, which Kubernetes takes as HTTP.
+func probeScheme(variables []AcceptedVariable) string {
+	for _, variable := range variables {
+		if variable.Name == CertificateVariable && variable.SecretSource != nil {
+			return "HTTPS"
+		}
+	}
+	return ""
+}
+
+// httpProbe is an HTTP probe of the path on the port with the scheme, when it is not empty. The kubelet does not check
+// the certificate of an HTTPS probe.
+func httpProbe(path string, port int, scheme string) map[string]any {
+	get := map[string]any{"path": path, "port": port}
+	if scheme != "" {
+		get["scheme"] = scheme
+	}
+	return map[string]any{"httpGet": get}
 }
 
 // containerPort is the container port of one ingress, named by the ingress when its name is a port name.
