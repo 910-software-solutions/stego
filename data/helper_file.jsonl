@@ -98,6 +98,7 @@
 {"record_id":"ST-SUP-RC01-G20","file":"internal/generator/postgresadapter/sealed_columns.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_drop.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_relax.go"}
+{"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_unfollows.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_seal.go"}
 {"record_id":"ST-SUP-RC01-G23","file":"internal/generator/postgresadapter/tree_steps.go.tmpl"}
 {"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/files.go.tmpl"}
