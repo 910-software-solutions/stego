@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -1200,8 +1201,17 @@ func DialSpiceDB(s SpiceDB) (*grpc.ClientConn, error) {
 	if s.InsecureLoopback {
 		transport = insecure.NewCredentials()
 	}
-	return grpc.NewClient(s.Endpoint, grpc.WithTransportCredentials(transport),
+	return grpc.NewClient(s.Endpoint, grpc.WithTransportCredentials(transport), grpc.WithConnectParams(spiceDBReconnect),
 		grpc.WithPerRPCCredentials(presharedKey{token: s.Key, plaintext: s.InsecureLoopback}))
+}
+
+// spiceDBReconnect are the waits between two tries to connect to SpiceDB (ST-SUP-RP14-LC28). Each request needs a
+// decision and each revocation a write, and while the connection waits, all of them fail. The default of gRPC waits up to
+// two minutes, so after an outage of some minutes the service stayed down long after SpiceDB was back. A process has one
+// connection, so a try each second is no load.
+var spiceDBReconnect = grpc.ConnectParams{
+	Backoff:           backoff.Config{BaseDelay: 250 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second},
+	MinConnectTimeout: 5 * time.Second,
 }
 
 // presharedKey sends the preshared key of SpiceDB on each call.
