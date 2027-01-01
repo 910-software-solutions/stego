@@ -228,9 +228,8 @@ type answer struct {
 // token gives a token of the sign-in sub, which the person made now.
 func (f *fixture) token(sub string) string {
 	claims := authntest.Claims(f.issuer, audience, sub, time.Now())
-	if f.claims == nil {
-		claims["auth_time"] = time.Now().Unix()
-	} else {
+	claims["auth_time"] = time.Now().Unix()
+	if f.claims != nil {
 		f.claims(sub, claims)
 	}
 	return authntest.Mint(f.t, authntest.Header("k1"), claims, f.key)
