@@ -641,10 +641,9 @@ type core struct {
 	overBound metric.Int64Counter
 	// searchAbandoned is the counter of lists over MaxForeignResults of the runtime, or nil.
 	searchAbandoned metric.Int64Counter
-	// searches, persons, longLists and searchBusy are those of the runtime.
+	// searches, lists and searchBusy are those of the runtime.
 	searches   *limit.Share
-	persons    *limit.Share
-	longLists  *longLists
+	lists      *limit.Share
 	searchBusy metric.Int64Counter
 }
 
@@ -700,7 +699,7 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 		return nil, errors.New("query: the transaction of a query is not READ COMMITTED")
 	}
 	c := &core{tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned,
-		searches: rt.searches, persons: rt.persons, longLists: rt.longLists, searchBusy: rt.searchBusy}
+		searches: rt.searches, lists: rt.lists, searchBusy: rt.searchBusy}
 	for _, r := range q.reads {
 		e := r.info()
 		c.reads[e] = true

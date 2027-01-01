@@ -331,8 +331,8 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // search read MaxForeignResults of those and has not ended, searchKeys gives no keys (nil), and the list pages the
 // table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
 //
-// Each page after the first one needs the places of a long search (searchTurn), which the search holds until it ends, and
-// the first page needs the one of the person when the last search of the list was long. It tells whether the search had more than one page:
+// The search takes the place of the person for the entity, and before its second page a shared one, and holds both until it
+// ends (searchTurn). It tells whether the search had more than one page:
 // between its first page and its end a removal can land, so the list decides the rows of such a search again.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {
 	c := r.core
@@ -341,13 +341,10 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) 
 	var token authz.PageToken
 	turn := &searchTurn{core: c, entity: e}
 	defer turn.end()
-	list := longList{person: c.principal.Subject().String(), entity: e.spec.Name}
-	for page, known := 1, c.longLists.known(list); ; page++ {
-		if page == 1 && known || page == 2 && !known {
-			if err := turn.own(ctx); err != nil {
-				return nil, false, err
-			}
-		}
+	if err := turn.own(ctx); err != nil {
+		return nil, false, err
+	}
+	for page := 1; ; page++ {
 		if page == 2 {
 			if err := turn.shared(ctx); err != nil {
 				return nil, false, err
@@ -355,9 +352,6 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) 
 		}
 		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
 		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit, Single: true})
-		if page == 1 {
-			c.longLists.set(list, err != nil && !errors.Is(err, authz.ErrNoSearch) || ctx.Err() != nil || !found.Next.IsZero())
-		}
 		if errors.Is(err, authz.ErrNoSearch) {
 			return nil, false, err
 		}

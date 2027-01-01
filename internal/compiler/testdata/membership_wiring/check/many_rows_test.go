@@ -100,7 +100,6 @@ func TestManyRows(t *testing.T) {
 					})
 				}
 			}
-			time.Sleep(time.Second)
 			var times, short []time.Duration
 			for range 40 {
 				status, took := read()
