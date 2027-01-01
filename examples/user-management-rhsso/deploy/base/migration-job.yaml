@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/component: migration
     app.kubernetes.io/name: user-management
     app.kubernetes.io/part-of: user-management
-  name: user-management-migrate-e6a371fa32
+  name: user-management-migrate-732c053c5f
 spec:
   activeDeadlineSeconds: 7200
   backoffLimit: 2
@@ -172,6 +172,18 @@ spec:
                   key: STEGO_AUTHN_CA_FILE
                   name: user-management-config
                   optional: true
+            - name: STEGO_AUTHN_COMPANY
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_AUTHN_COMPANY
+                  name: user-management-config
+                  optional: true
+            - name: STEGO_AUTHN_COMPANY_DOMAIN
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_AUTHN_COMPANY_DOMAIN
+                  name: user-management-config
+                  optional: true
             - name: STEGO_AUTHN_ISSUER
               valueFrom:
                 configMapKeyRef:
@@ -250,6 +262,18 @@ spec:
                   key: STEGO_DATABASE_TENANT_CONNECTIONS
                   name: user-management-config
                   optional: true
+            - name: STEGO_GUEST_SHARES_PER_TENANT
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_GUEST_SHARES_PER_TENANT
+                  name: user-management-config
+                  optional: true
+            - name: STEGO_GUEST_TENANTS
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_GUEST_TENANTS
+                  name: user-management-config
+                  optional: true
             - name: STEGO_HTTP_REQUIRE_TLS
               valueFrom:
                 configMapKeyRef:
@@ -266,6 +290,18 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   key: STEGO_HTTP_TLS_KEY
+                  name: user-management-config
+                  optional: true
+            - name: STEGO_JOIN_DOMAIN_LAPSE
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_JOIN_DOMAIN_LAPSE
+                  name: user-management-config
+                  optional: true
+            - name: STEGO_JOIN_DOMAIN_SIGHT
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_JOIN_DOMAIN_SIGHT
                   name: user-management-config
                   optional: true
             - name: STEGO_LOG_LEVEL

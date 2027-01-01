@@ -8,7 +8,7 @@ definition service {
 	permission provision = operator
 	permission retire = operator
 	permission see_guests = admin
-	permission see_all_guests = admin
+	permission see_partners = admin
 }
 
 definition outbox_destination {
@@ -21,6 +21,5 @@ definition engagement {
 	relation partner: user | guest
 	relation reader: user | guest
 	permission manage = owner
-	permission hand_over = owner
 	permission view = owner + partner + reader
 }

@@ -60,12 +60,29 @@ names the cause and what to change. These are the rules:
 |---|---|
 | The schema proves the delete permission, as above | No caller deletes a row that they may not delete |
 | Each other reference to an entity with a resource type follows too | A booking of a room and of a customer must not go with the room when nobody asked the customer |
+| An entity with no resource type has no other reference with a permission | Each of its rows is decided on both rows. Who may delete an item of a catalog must not take a line out of the order of another person. See [Rows with no resource type](#rows-with-no-resource-type) |
 | Each reference to the entity follows too | A row that stays would hold the row in its table |
 | No reference of the entity to itself, but the parent of a tree | Another row of the entity would hold the row in its table. See [Link two rows that follow](#link-two-rows-that-follow) |
 | At most 3 references in one way, and no circle | The reads stay fast, and the delete ends |
 | No ledger, and no row without a tenant | A delete takes the rows of one tenant, and it never takes an entry of a ledger |
 | No slot `before_delete`, `after_delete` or `on_entity_changed` on the entity | No slot runs for a row that goes with another one. Use a worker that takes the change event |
 | A collection, a command or a worker writes the entity | The service has the code that deletes a row only then |
+
+### Rows with no resource type
+
+An entity with no resource type has no permission of its own: each row is decided on
+the rows that it names. With one reference, such as the checks of a task, it may
+follow, and the schema needs no proof.
+
+With a second reference that has a permission, `follows` is refused. The line of an
+order that also names an item is such a row: a right on the item proves nothing for the
+order. Choose one of these:
+
+- Leave `follows` out. Then the item is not deleted while a line names it.
+- Give the line a resource type, and let both references follow. Its delete
+  permission then says who may take a line away, as in `permission remove =
+  order->remove + item->remove`. With it, who may delete the item also takes its lines
+  out of all orders. So write it only when you want that.
 
 ### Link two rows that follow
 

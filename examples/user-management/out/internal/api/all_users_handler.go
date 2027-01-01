@@ -68,13 +68,13 @@ func allUsersFromData(v data.User) User {
 
 // allUsersPresented gives the response value of one User: its secret fields are cleared, so no response and no stored
 // response holds them.
-func allUsersPresented(v User) any {
-	return presentEntity(v, "User", v.ID, "/api/user-mgmt/v1/users"+"/"+v.ID)
+func allUsersPresented(v User, version int64) any {
+	return presentVersion(presentEntity(v, "User", v.ID, "/api/user-mgmt/v1/users"+"/"+v.ID), version)
 }
 
 // allUsersPage is one page of a list of all-users.
 type allUsersPage struct {
-	items []User
+	items []versioned[User]
 	next  query.Cursor
 	more  bool
 }
@@ -145,7 +145,8 @@ func (h *AllUsersHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		page := allUsersPage{next: result.Next, more: result.More}
 		for _, item := range result.Items {
-			page.items = append(page.items, allUsersFromView(item.Value()))
+			view := item.Value()
+			page.items = append(page.items, versioned[User]{allUsersFromView(view), view.Version})
 		}
 		return page, nil
 	})
@@ -171,7 +172,7 @@ func (h *AllUsersHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(page.items))
 	for _, item := range page.items {
-		items = append(items, selectFields(allUsersPresented(item), fields))
+		items = append(items, selectFields(allUsersPresented(item.value, item.version), fields))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := map[string]any{"kind": "UserList", "size": len(items), "items": items}

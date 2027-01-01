@@ -68,7 +68,9 @@ name: cli-application
 # RC04-OC41), and takes the old name of a renamed field as a flag (ST-SUP-RC20-OC73). It needs runtime v0.269.0.
 # Version 2.2.0 takes the present names of a renamed entity and field, and keeps the old ones as aliases. It needs
 # runtime v0.269.0.
-version: 2.2.0
+# Version 2.3.0 reads the version of a row before each change of it and sends it in If-Match, or takes the version
+# that --if-version names (ST-SUP-RC04-OC42). It needs runtime v0.270.0.
+version: 2.3.0
 stage: ga
 output_namespace: cli
 config:

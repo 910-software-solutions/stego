@@ -20,7 +20,9 @@ name: jwt-auth
 # Identity, Verifier or GrantPolicy, imports the runtime package (docs/upgrade.md).
 # Version 3.1.0 takes the setting STEGO_PUBLIC_URL, with which a public document tells apps where to sign in
 # (ST-SUP-Q312). It needs runtime v0.269.0.
-version: 3.1.0
+# Version 3.2.0 reads STEGO_AUTHN_COMPANY_DOMAIN and STEGO_AUTHN_COMPANY, the claims that tell the company of a sign-
+# in, for a join by a domain or a directory. It needs runtime v0.270.0.
+version: 3.2.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).

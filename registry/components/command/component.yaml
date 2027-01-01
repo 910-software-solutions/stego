@@ -85,7 +85,12 @@ name: command
 # Version 1.40.0 reads the settings of the large files, STEGO_FILES_LARGE_TRANSFERS,
 # STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL and STEGO_FILES_ROW_GONE_WAIT, and names each entity by its permanent
 # ID. It needs runtime v0.269.0.
-version: 1.40.0
+# Version 1.41.0 holds each change of a stored row to the version of the row that the request names (ST-SUP-RP35), and
+# gives a file field with versions: keep a new version at each upload. It needs runtime v0.270.0.
+# Version 1.42.0 gives the repositories Trash, Restore, Archive, Unarchive and With for an entity with a trash or an
+# archive (ST-SUP-RP10-LC71), and takes the rows that follow a row with its delete (ST-SUP-RP10-LC79). It needs runtime
+# v0.271.0.
+version: 1.42.0
 stage: ga
 output_namespace: commands
 

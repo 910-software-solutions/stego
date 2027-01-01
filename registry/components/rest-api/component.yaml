@@ -139,7 +139,13 @@ name: rest-api
 # v0.269.0.
 # Version 4.57.0 serves a renamed entity at its old address too (ST-SUP-RC20-OC77), the invitations, the members and
 # their roles, and the sign-ins of an account (ST-SUP-RC20-OC35). It needs runtime v0.269.0.
-version: 4.57.0
+# Version 5.0.0 (breaking) takes each update, patch, delete and upsert of a stored row only with the version of the
+# row in If-Match: 428 with none and 412 with an old one (ST-SUP-RC20-OC76). The setting concurrency of a collection
+# goes away. It also serves two major versions of an API from one program (ST-SUP-RP34), the operations of a tree and
+# the versions of a file, and the ways in of the people of a company. It needs runtime v0.270.0.
+# Version 5.1.0 has the operations trash, restore, list_trash, archive, unarchive and list_archive (ST-SUP-RC20-OC75),
+# the recovery of an account by an administrator, and the routes of the shares with guests. It needs runtime v0.271.0.
+version: 5.1.0
 stage: ga
 output_namespace: internal/api
 

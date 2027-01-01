@@ -43,7 +43,7 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "0bdcc8ba2e263955c0a43403bec6592b4b6f8e2d23a17bd63a6c6ced68f3061f"
+	DeclarationVersion = "d56eef2ea5757471bb72d415c332d23e9364367711754d4b1ace580c51842d8e"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
@@ -436,11 +436,12 @@ func newRuntime(open func(service.Parts) (*service.Service, error), telemetry Te
 			rt.routes.Handle(o.Route, addSignIn)
 		case "detach-sign-in":
 			rt.routes.Handle(o.Route, detachSignIn)
+		case "retiring":
+			// The failed messages of a job that retires, all at once, for the operator.
+			if retiring := svc.RetiringMessages(); retiring != nil {
+				rt.routes.Handle(o.Route, retiring)
+			}
 		}
-	}
-	// The failed messages of a job that retires, all at once, for the operator.
-	if retiring := svc.RetiringMessages(); retiring != nil {
-		rt.routes.Handle(provisioning().RetiringRoute, retiring)
 	}
 	return rt, nil
 }

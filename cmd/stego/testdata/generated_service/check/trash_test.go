@@ -297,3 +297,49 @@ func TestTrashShared(t *testing.T) {
 		items.object("the restore of the item", items.mark(item, "restore", `"2"`, "{}"))
 	})
 }
+
+// TestTrashNamed runs a service whose nodes have papers, which follow, and lines, which a clip of any node can name.
+func TestTrashNamed(t *testing.T) {
+	serveModes = []string{"--mode", "api", "--mode", "worker"}
+	defer func() { serveModes = nil }()
+	s := start(t)
+	t.Run("ST-SUP-RP10-LC79-T24 A row of a tree of a built service with rows that follow it leaves the trash in steps when another entity can name the rows of its child entity, and one with such a row, or with rows below it, stays", func(t *testing.T) {
+		n := tree{service: s, who: s.as("owner", "tenant-trash-named"), after: new(string)}.newSpace(t, "named")
+		trashed := func(name string) string {
+			id := n.add("", "folder", name)
+			if r := n.request(http.MethodPost, "/papers", text(map[string]any{"name": name, "node_id": id})); r.status != http.StatusCreated {
+				t.Fatalf("the create of a paper in %s gave %s", name, r)
+			}
+			return id
+		}
+		free, named, folder := trashed("free"), trashed("named"), trashed("folder")
+		n.add(folder, "leaf", "below")
+		for end := time.Now().Add(20 * time.Second); n.line(named).status != http.StatusCreated; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the row gets no line")
+			}
+		}
+		_, err := s.admin.Exec(`INSERT INTO clips (id, tenant_id, node_id, line_id) SELECT gen_random_uuid(), tenant_id, $1, id FROM lines WHERE node_id = $2`, folder, named)
+		must(t, err)
+		left := func(id string) (rows [3]int) {
+			t.Helper()
+			must(t, s.admin.QueryRow(`SELECT (SELECT count(*) FROM nodes WHERE $1 IN (id, parent_id)), (SELECT count(*) FROM papers WHERE node_id = $1), (SELECT count(*) FROM lines WHERE node_id = $1)`, id).Scan(&rows[0], &rows[1], &rows[2]))
+			return rows
+		}
+		gone := func(id string) reply {
+			n.object("the trash", n.mark(id, "trash", n.version(id), "{}"))
+			return n.transfer(http.MethodDelete, id, "", nil, "If-Match", `"2"`)
+		}
+		n.wants("the delete of a row whose line a clip names", gone(named), http.StatusConflict, "reference.in_use")
+		n.wants("the delete of a row with a row below it", gone(folder), http.StatusConflict, "tree.not_empty")
+		n.wants("the delete of a row with a paper alone", gone(free), http.StatusNoContent, "")
+		for end := time.Now().Add(time.Minute); left(free) != [3]int{}; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("the rows %v of the deleted row, its papers and its lines are there after a minute", left(free))
+			}
+		}
+		if a, b := left(named), left(folder); a != [3]int{1, 1, 1} || b != [3]int{2, 1, 0} {
+			t.Errorf("the rows that stay are %v and %v, want the row, its paper and its line, and the folder, the row below it and its paper", a, b)
+		}
+	})
+}

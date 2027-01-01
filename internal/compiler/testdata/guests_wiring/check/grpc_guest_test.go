@@ -33,10 +33,9 @@ func TestGRPCGuests(t *testing.T) {
 	must(t, err)
 	partner := func(operation v1.RelationshipUpdate_Operation) {
 		t.Helper()
-		_, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{Operation: operation,
+		s.writeRelation(&v1.RelationshipUpdate{Operation: operation,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "partner",
-				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: authz.GuestType, ObjectId: guest.subject}}}}}})
-		must(t, err)
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: authz.GuestType, ObjectId: guest.subject}}}})
 	}
 	_, err = s.admin.Exec(`INSERT INTO stego_shares (tenant_id, entity, row_id, person, relation, member, invitation_id) VALUES ($1, 'Order', $2, $3, 'partner', false, gen_random_uuid())`,
 		owner.tenant.ID(), shared, "user:"+guest.subject)
@@ -84,19 +83,8 @@ func TestGRPCGuests(t *testing.T) {
 
 	t.Run("ST-SUP-RP04-LC23-T16 Over gRPC a guest reads the shared row, streams it alone and writes under it, gets the same answer for a hidden and for a missing row, and nothing after the end", func(t *testing.T) {
 		s.t = t
-		// The tuple of the share goes to SpiceDB with no relay, so the service knows no position to wait for, and for a short
-		// time SpiceDB may answer at a revision from before it or after it. The guest has the row when each read and each
-		// stream of two seconds gives it.
-		since := time.Now()
-		for deadline := since.Add(30 * time.Second); time.Since(since) < 2*time.Second; time.Sleep(100 * time.Millisecond) {
-			got, err := read(owner.tenant.ID(), shared)
-			ids, streamed := watch()
-			if err != nil || got.GetSku() != "a1" || streamed != nil || len(ids) != 1 {
-				since = time.Now()
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the guest reads %v, %v, and streams %v, %v", got, err, ids, streamed)
-			}
+		if got, err := read(owner.tenant.ID(), shared); err != nil || got.GetSku() != "a1" {
+			t.Fatalf("the guest reads %v, %v", got, err)
 		}
 		key := "k-" + uuid.NewString()
 		if err := note(shared, key); err != nil || notes() != 1 {

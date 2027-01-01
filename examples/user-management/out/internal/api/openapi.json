@@ -130,6 +130,9 @@
                                 "type": "string"
                               }
                             }
+                          },
+                          {
+                            "$ref": "#/components/schemas/StegoRowVersion"
                           }
                         ]
                       }
@@ -261,6 +264,12 @@
                   "type": "string"
                 }
               },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
                 "schema": {
@@ -291,6 +300,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -517,6 +529,9 @@
                                 "type": "string"
                               }
                             }
+                          },
+                          {
+                            "$ref": "#/components/schemas/StegoRowVersion"
                           }
                         ]
                       }
@@ -648,6 +663,12 @@
                   "type": "string"
                 }
               },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
                 "schema": {
@@ -678,6 +699,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -796,6 +820,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The version of the row that the change was made on: the ETag of the last read or write of the row, such as \"7\".",
+            "schema": {
+              "type": "string"
+            },
+            "x-stego-row-version": true
+          },
+          {
             "name": "Authz-Revocation-After",
             "in": "header",
             "required": false,
@@ -852,6 +886,12 @@
           },
           "409": {
             "description": "Conflict. With the problem code reference.in_use: something still refers to the row, so nothing was deleted; remove what refers to it first. With another code, the row changed during the request"
+          },
+          "412": {
+            "description": "Precondition failed, with the problem code row.version_changed: the row has changed since the version that If-Match names, or does not exist. Nothing changed; read the row again and make the change on it"
+          },
+          "428": {
+            "description": "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the ETag of the last read in If-Match"
           },
           "429": {
             "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
@@ -947,6 +987,12 @@
                     "unknown"
                   ]
                 }
+              },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -969,6 +1015,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -1152,6 +1201,9 @@
                                 "type": "string"
                               }
                             }
+                          },
+                          {
+                            "$ref": "#/components/schemas/StegoRowVersion"
                           }
                         ]
                       }
@@ -1226,6 +1278,25 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The version of the row that the change was made on: the ETag of the last read or write of the row, such as \"7\". Leave it out for a row that is not there yet; a row that has the key needs it.",
+            "schema": {
+              "type": "string"
+            },
+            "x-stego-row-version": true
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "The value * makes a new row only: when a row has the key, the answer is 412 with the problem code row.exists, and nothing changes. Send it with the first save of a row, so that a request that is sent again gets a clear answer.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "Authz-Revocation-After",
             "in": "header",
             "required": false,
@@ -1281,48 +1352,9 @@
                 "schema": {
                   "type": "string"
                 }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/OrgSetting"
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "href": {
-                          "type": "string"
-                        },
-                        "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "Created",
-            "headers": {
-              "Authz-Revocation": {
-                "description": "pending when the write enqueued a relationship tuple; absent when it enqueued none",
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "pending"
-                  ]
-                }
               },
-              "Authz-Revocation-Location": {
-                "description": "The path of the status of the write's revocation under /authz/revocations/{id}; absent when the write enqueued no tuple",
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
                 "schema": {
                   "type": "string"
                 }
@@ -1348,6 +1380,63 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending when the write enqueued a relationship tuple; absent when it enqueued none",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending"
+                  ]
+                }
+              },
+              "Authz-Revocation-Location": {
+                "description": "The path of the status of the write's revocation under /authz/revocations/{id}; absent when the write enqueued no tuple",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/OrgSetting"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "href": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -1362,6 +1451,12 @@
           },
           "409": {
             "description": "Conflict — the row of the key changed during the request, or a row that the caller cannot see holds the key"
+          },
+          "412": {
+            "description": "Precondition failed, with the problem code row.version_changed: the row has changed since the version that If-Match names, or does not exist. Nothing changed; read the row again and make the change on it. With the problem code row.exists: a row has the key, and If-None-Match asks for a new one only; read the row"
+          },
+          "428": {
+            "description": "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the ETag of the last read in If-Match"
           },
           "429": {
             "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
@@ -1531,6 +1626,9 @@
                                 "type": "string"
                               }
                             }
+                          },
+                          {
+                            "$ref": "#/components/schemas/StegoRowVersion"
                           }
                         ]
                       }
@@ -1670,6 +1768,12 @@
                   "type": "string"
                 }
               },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
                 "schema": {
@@ -1700,6 +1804,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -1826,6 +1933,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The version of the row that the change was made on: the ETag of the last read or write of the row, such as \"7\".",
+            "schema": {
+              "type": "string"
+            },
+            "x-stego-row-version": true
+          },
+          {
             "name": "Authz-Revocation-After",
             "in": "header",
             "required": false,
@@ -1879,6 +1996,12 @@
           },
           "403": {
             "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "412": {
+            "description": "Precondition failed, with the problem code row.version_changed: the row has changed since the version that If-Match names, or does not exist. Nothing changed; read the row again and make the change on it"
+          },
+          "428": {
+            "description": "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the ETag of the last read in If-Match"
           },
           "429": {
             "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
@@ -1982,6 +2105,12 @@
                     "unknown"
                   ]
                 }
+              },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -2004,6 +2133,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -2077,6 +2209,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The version of the row that the change was made on: the ETag of the last read or write of the row, such as \"7\".",
+            "schema": {
+              "type": "string"
+            },
+            "x-stego-row-version": true
+          },
+          {
             "name": "Authz-Revocation-After",
             "in": "header",
             "required": false,
@@ -2142,6 +2284,12 @@
                   "type": "string"
                 }
               },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
                 "schema": {
@@ -2172,6 +2320,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -2220,8 +2371,36 @@
               }
             }
           },
+          "412": {
+            "description": "Precondition failed, with the problem code row.version_changed: the row has changed since the version that If-Match names, or does not exist. Nothing changed; read the row again and make the change on it",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
+            }
+          },
           "422": {
             "description": "The Idempotency-Key was used with another request",
+            "headers": {
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the ETag of the last read in If-Match",
             "headers": {
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
@@ -2310,6 +2489,16 @@
             }
           },
           {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The version of the row that the change was made on: the ETag of the last read or write of the row, such as \"7\".",
+            "schema": {
+              "type": "string"
+            },
+            "x-stego-row-version": true
+          },
+          {
             "name": "Authz-Revocation-After",
             "in": "header",
             "required": false,
@@ -2365,6 +2554,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -2387,6 +2582,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -2398,6 +2596,12 @@
           },
           "403": {
             "description": "problem code tenant.not_provisioned: the caller belongs to no active tenant with the ID of Stego-Tenant"
+          },
+          "412": {
+            "description": "Precondition failed, with the problem code row.version_changed: the row has changed since the version that If-Match names, or does not exist. Nothing changed; read the row again and make the change on it"
+          },
+          "428": {
+            "description": "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the ETag of the last read in If-Match"
           },
           "429": {
             "description": "Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
@@ -2914,6 +3118,57 @@
                       "description": "The account of the caller, or null for a person who has none yet",
                       "nullable": true
                     },
+                    "change_until": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
+                      "nullable": true
+                    },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
+                    },
+                    "sign_in_max_age": {
+                      "type": "integer",
+                      "description": "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"
+                    },
                     "sign_ins": {
                       "type": "array",
                       "items": {
@@ -2956,7 +3211,9 @@
                   },
                   "required": [
                     "account",
-                    "sign_ins"
+                    "sign_ins",
+                    "change_until",
+                    "sign_in_max_age"
                   ]
                 }
               }
@@ -3034,66 +3291,56 @@
                       "description": "The account of the caller, or null for a person who has none yet",
                       "nullable": true
                     },
-                    "sign_ins": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "attached_at": {
-                            "type": "string",
-                            "format": "date-time"
-                          },
-                          "id": {
-                            "type": "string",
-                            "format": "uuid"
-                          },
-                          "issuer": {
-                            "type": "string",
-                            "description": "The issuer of the provider of the sign-in"
-                          },
-                          "name": {
-                            "type": "string",
-                            "description": "The name of the provider in the list of the service, when the service has a list"
-                          },
-                          "this_one": {
-                            "type": "boolean",
-                            "description": "True for the sign-in of the request"
-                          },
-                          "works": {
-                            "type": "boolean",
-                            "description": "False for a provider that the service does not trust now"
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "issuer",
-                          "attached_at",
-                          "works",
-                          "this_one"
-                        ]
-                      }
-                    }
-                  },
-                  "required": [
-                    "account",
-                    "sign_ins"
-                  ]
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "The account with the new sign-in",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "account": {
+                    "change_until": {
                       "type": "string",
-                      "format": "uuid",
-                      "description": "The account of the caller, or null for a person who has none yet",
+                      "format": "date-time",
+                      "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
                       "nullable": true
+                    },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
+                    },
+                    "sign_in_max_age": {
+                      "type": "integer",
+                      "description": "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"
                     },
                     "sign_ins": {
                       "type": "array",
@@ -3137,7 +3384,123 @@
                   },
                   "required": [
                     "account",
-                    "sign_ins"
+                    "sign_ins",
+                    "change_until",
+                    "sign_in_max_age"
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The account with the new sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string",
+                      "format": "uuid",
+                      "description": "The account of the caller, or null for a person who has none yet",
+                      "nullable": true
+                    },
+                    "change_until": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
+                      "nullable": true
+                    },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
+                    },
+                    "sign_in_max_age": {
+                      "type": "integer",
+                      "description": "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"
+                    },
+                    "sign_ins": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attached_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "issuer": {
+                            "type": "string",
+                            "description": "The issuer of the provider of the sign-in"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The name of the provider in the list of the service, when the service has a list"
+                          },
+                          "this_one": {
+                            "type": "boolean",
+                            "description": "True for the sign-in of the request"
+                          },
+                          "works": {
+                            "type": "boolean",
+                            "description": "False for a provider that the service does not trust now"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "issuer",
+                          "attached_at",
+                          "works",
+                          "this_one"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "sign_ins",
+                    "change_until",
+                    "sign_in_max_age"
                   ]
                 }
               }
@@ -3156,7 +3519,7 @@
             "description": "Too many requests: problem code account.sign_in_changes_limit, the account added as many sign-ins in a day as it may; or Too many requests. With the problem code rate.caller_limited, the caller sent more requests than its limit, and with rate.tenant_limited, the callers of the tenant did together. The request did nothing and used up no Idempotency-Key: send it again, with the same key, after Retry-After. The answer tells nothing of an earlier request with that key",
             "headers": {
               "Retry-After": {
-                "description": "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+                "description": "The seconds after which to send the request again",
                 "schema": {
                   "type": "integer"
                 }
@@ -3211,6 +3574,57 @@
                       "description": "The account of the caller, or null for a person who has none yet",
                       "nullable": true
                     },
+                    "change_until": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "The time until which the sign-in of the request may change the account, or null when the person must sign in again first",
+                      "nullable": true
+                    },
+                    "open_recovery": {
+                      "type": "object",
+                      "description": "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+                      "properties": {
+                        "expires_at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ready_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "The time from which the recovery is good"
+                        },
+                        "tenant_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tenant_id",
+                        "ready_at",
+                        "expires_at"
+                      ]
+                    },
+                    "recovery": {
+                      "type": "object",
+                      "description": "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "sign_in": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"
+                        }
+                      },
+                      "required": [
+                        "at"
+                      ]
+                    },
+                    "sign_in_max_age": {
+                      "type": "integer",
+                      "description": "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"
+                    },
                     "sign_ins": {
                       "type": "array",
                       "items": {
@@ -3253,7 +3667,9 @@
                   },
                   "required": [
                     "account",
-                    "sign_ins"
+                    "sign_ins",
+                    "change_until",
+                    "sign_in_max_age"
                   ]
                 }
               }
@@ -3569,6 +3985,9 @@
                                 "type": "string"
                               }
                             }
+                          },
+                          {
+                            "$ref": "#/components/schemas/StegoRowVersion"
                           }
                         ]
                       }
@@ -3700,6 +4119,12 @@
                   "type": "string"
                 }
               },
+              "ETag": {
+                "description": "The version of the row, such as \"7\": the next change of the row sends it in If-Match",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Idempotency-Kept": {
                 "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
                 "schema": {
@@ -3730,6 +4155,9 @@
                           "type": "string"
                         }
                       }
+                    },
+                    {
+                      "$ref": "#/components/schemas/StegoRowVersion"
                     }
                   ]
                 }
@@ -3956,6 +4384,9 @@
                                 "type": "string"
                               }
                             }
+                          },
+                          {
+                            "$ref": "#/components/schemas/StegoRowVersion"
                           }
                         ]
                       }
@@ -4194,6 +4625,11 @@
             "description": "The collection sets this field: the body may leave it out or give the value of the collection.",
             "maxLength": 50,
             "x-kept": true
+          },
+          "version": {
+            "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",
+            "x-output-only": true,
+            "nullable": true
           }
         },
         "required": [
@@ -4262,6 +4698,11 @@
           },
           "value": {
             "description": "Arbitrary JSON value"
+          },
+          "version": {
+            "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",
+            "x-output-only": true,
+            "nullable": true
           }
         },
         "required": [
@@ -4345,12 +4786,30 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 255
+          },
+          "version": {
+            "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",
+            "x-output-only": true,
+            "nullable": true
           }
         },
         "required": [
           "name"
         ],
         "additionalProperties": false
+      },
+      "StegoRowVersion": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The version of the row, which each change raises. The next change of the row names it in If-Match, in double quotes."
+          }
+        },
+        "required": [
+          "version"
+        ]
       },
       "User": {
         "type": "object",
@@ -4429,6 +4888,11 @@
               "member",
               "viewer"
             ]
+          },
+          "version": {
+            "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",
+            "x-output-only": true,
+            "nullable": true
           }
         },
         "required": [

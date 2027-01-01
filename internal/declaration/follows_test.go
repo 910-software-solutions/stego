@@ -207,6 +207,37 @@ collections:
 		}
 	})
 
+	t.Run("ST-DECL-INV130-T K: a row with no resource type follows no row when it is decided on a second one too, with and without a trash, and each of its references names the fix", func(t *testing.T) {
+		const check, text = "  - name: Check\n    references:\n      task_id: {permission: add, follows: true}\n    fields:\n      - {name: task_id, type: ref, to: Task}\n", "entities[3].references."
+		const remove = "delete: remove}\n    fields:\n      - {name: name, type: string}\n  - name: Task"
+		for _, c := range []struct {
+			name, reference, field string
+			also                   []string
+		}{
+			{"two rows of one entity", "      other_id: {permission: view, follows: true}\n", "      - {name: other_id, type: ref, to: Task}\n", []string{"task_id", "other_id"}},
+			{"rows of two entities", "      other_id: {permission: view, follows: true}\n", "      - {name: other_id, type: ref, to: Comment}\n", []string{"task_id", "other_id"}},
+			{"an optional second row", "      other_id: {permission: view, follows: true}\n", "      - {name: other_id, type: ref, to: Comment, optional: true}\n", []string{"task_id", "other_id"}},
+			{"a second row that it does not follow", "      other_id: {permission: view}\n", "      - {name: other_id, type: ref, to: Comment}\n", []string{"task_id"}},
+		} {
+			service := change(t, followsService, check, strings.NewReplacer("    fields:\n", c.reference+"    fields:\n").Replace(check)+c.field)
+			for _, service := range []string{service, change(t, service, remove, strings.Replace(remove, "}\n", ", trash: remove, restore: remove}\n    trash: {}\n", 1))} {
+				got := slices.DeleteFunc(faults(t, service, followsSchema), func(f ValidationError) bool { return !strings.Contains(f.Message, "Check has no resource type") })
+				var paths []string
+				for _, f := range got {
+					paths = append(paths, strings.TrimSuffix(strings.TrimPrefix(f.Path, text), ".follows"))
+					for _, want := range []string{"a right on one proves nothing for the other", "give Check a resource type whose delete permission is a union", "or remove follows", "ST-DECL-INV130"} {
+						if !strings.Contains(f.Message, want) {
+							t.Errorf("%s: the fault does not say %q: %s", c.name, want, f.Message)
+						}
+					}
+				}
+				if !slices.Equal(paths, c.also) {
+					t.Errorf("%s: the faults are at %v, want %v", c.name, paths, c.also)
+				}
+			}
+		}
+	})
+
 	t.Run("ST-DECL-INV130-T E: the drop of an entity whose rows follow another one is refused, and the drop of one that only refers to it is not", func(t *testing.T) {
 		dropped := func(name string) string {
 			service := change(t, followsService, "collections:\n", "  - name: Note\n    fields:\n      - {name: project_id, type: ref, to: Project, optional: true}\ncollections:\n  notes:\n    entity: Note\n    operations: [read]\n")

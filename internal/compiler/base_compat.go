@@ -2080,7 +2080,7 @@ func indexRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclarat
 // does not count a row in the trash, and the CHECK of an untrash or an unarchive. The bump that releases it sets it to
 // its own version, with no v before it: the next run of scripts/runtime-bump.sh refuses a Go source that still names the
 // version before as "vX.Y.Z".
-const MarksRuntimeVersion = "0.0.0-set-at-the-bump"
+const MarksRuntimeVersion = "0.271.0"
 
 // marksRuntimeFaults refuses a head with a new step of the trash or the archive when the record at the base pins a
 // runtime library before version first, or none: the schema check of that release refuses the indexes of the step, so

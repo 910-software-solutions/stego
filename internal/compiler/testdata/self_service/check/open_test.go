@@ -303,17 +303,33 @@ func (f *fixture) write(operation v1.RelationshipUpdate_Operation, relation, sub
 	return written.GetWrittenAt().GetToken()
 }
 
-// settle repeats a write whose effect showed, and raises the revocation floor to it under the lock of the floor, as the
-// relay does. SpiceDB may answer two checks at the same floor from two states, so without it a later check may not
-// see the write again.
+// settle is write that raises the revocation floor to the write, as raised does.
 func (f *fixture) settle(operation v1.RelationshipUpdate_Operation, relation, subject string) {
+	f.t.Helper()
+	f.raised(func() string { return f.write(operation, relation, subject) })
+}
+
+// relate touches the relations and raises the revocation floor to them, as raised does.
+func (f *fixture) relate(updates ...*v1.RelationshipUpdate) {
+	f.t.Helper()
+	f.raised(func() string {
+		written, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: updates})
+		must(f.t, err)
+		return written.GetWrittenAt().GetToken()
+	})
+}
+
+// raised runs a write at SpiceDB, which gives its token, and raises the revocation floor to it, both under the lock of
+// the floor, as the relay does. SpiceDB may answer two checks at the same floor from two states, so without it a check
+// may not see the write, also after one that saw it.
+func (f *fixture) raised(write func() string) {
 	f.t.Helper()
 	tx, err := f.admin.Begin()
 	must(f.t, err)
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
 	must(f.t, err)
-	token, err := authz.NewToken(f.write(operation, relation, subject))
+	token, err := authz.NewToken(write())
 	must(f.t, err)
 	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(f.t, err)
