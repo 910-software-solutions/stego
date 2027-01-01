@@ -15,8 +15,8 @@ import (
 )
 
 // A resource search costs the provider much, and one person can start many at once, so the searches take places
-// (ST-SUP-RP11-LC32). Each search takes the place of its person and its entity: so the lists of one entity that one person
-// runs at one time read one after another, and never wait for another person. A long search, which is not at its end after
+// (ST-SUP-RP11-LC32). Each search takes one of the listsAtOnce places of its person for its entity: so the lists of one
+// entity that one person runs at one time read a few at once, and never wait for another person. A long search, which is not at its end after
 // its first page, also takes one of a few shared places before its second page. A person has at most one of these, and the
 // persons get them in turn.
 
@@ -42,8 +42,13 @@ func longSearches(open int) *limit.Share {
 	return limit.NewShare(places, 1)
 }
 
-// listPlaces gives one place to each person for each entity, for the searches of a process.
-func listPlaces() *limit.Share { return limit.NewShare(math.MaxInt32, 1) }
+// listsAtOnce is the most searches of one entity that one person runs at one time in a process. A program that lists with
+// one account from many requests at once gets through about so many times the lists that one place lets through. With 4, a
+// read of another person sometimes took more than half a second beside 5 persons with many rows.
+const listsAtOnce = 3
+
+// listPlaces gives each person listsAtOnce places for each entity, for the searches of a process.
+func listPlaces() *limit.Share { return limit.NewShare(math.MaxInt32, listsAtOnce) }
 
 // connection is the transaction of a query, with the place of its tenant that it needs.
 type connection struct {
@@ -83,7 +88,7 @@ func (c connection) end() {
 	c.give()
 }
 
-// searchTurn is what one search holds of the places: first the one of its person and its entity, and then a shared one.
+// searchTurn is what one search holds of the places: first one of its person for its entity, and then a shared one.
 // Both waits together end within limit.MaxWait.
 type searchTurn struct {
 	core   *core
@@ -92,7 +97,7 @@ type searchTurn struct {
 	gives  []func()
 }
 
-// own takes the place of the person for the entity. A search that holds it delays only the same list of the same person.
+// own takes a place of the person for the entity. A search that holds it delays only the same list of the same person.
 func (s *searchTurn) own(ctx context.Context) error {
 	return s.take(ctx, s.core.lists, s.person()+"\x00"+s.entity.spec.Name)
 }

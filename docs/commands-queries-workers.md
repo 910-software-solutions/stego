@@ -1305,10 +1305,16 @@ of an earlier request with the same key whose answer was lost.
 One more answer has this form, in each mode: 429 with the code
 `rate.search_limited`, on the list of an entity with
 `expected_cardinality: small` and on a query that reads one. On each replica,
-one person runs one list of such an entity at a time, and one long list of all
-entities together. The next one waits. It gets this answer
-when the wait took 5 seconds. Long is a list for which the authorization
-provider finds more than 1000 rows of the person, in all tenants together.
+one person runs at most three lists of such an entity at a time, and one long
+list of all entities together. The next one waits. It gets this answer when the
+wait took 5 seconds. Long is a list for which the authorization provider finds
+more than 1000 rows of the person, in all tenants together.
+
+A service account is one person here. So a program that lists one entity with one
+account gets through about three lists for each answer time of the authorization
+provider, on each replica. In a measurement with an answer time of about 10 ms
+and 32 requests at a time, that was about 250 short lists a second. More
+replicas of the service let more lists through.
 
 Each generated client knows the answer:
 
