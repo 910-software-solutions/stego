@@ -174,8 +174,8 @@ it. Without the flag, the CLI does not send the write again. After an
 uncertain failure, callers must check resource state before they retry a
 write.
 
-When a rate limit of the service refuses a request (429 with the code
-`rate.caller_limited` or `rate.tenant_limited`), the CLI sends the request one
+When a limit of the service refuses a request (429 with the code
+`rate.caller_limited`, `rate.tenant_limited` or `rate.search_limited`), the CLI sends the request one
 more time, with the same key and body, after a `Retry-After` of one to five
 seconds that the deadline of the command allows. It does this for each request,
 with the flag or without it, because the service did no work for the request

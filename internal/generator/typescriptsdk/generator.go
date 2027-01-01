@@ -169,9 +169,9 @@ func errorCodes(config map[string]any) ([]string, error) {
 	}
 	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
 	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
-	// So are the answer 409 reference.in_use of a delete of a row that other rows refer to (ST-SUP-RC24-OC19), and the two
-	// answers 429 of the rate limits, with the retryAfter of the limit (ST-SUP-RC24-OC17).
-	for _, code := range []string{revocationPendingCode, inUseCode, "rate.caller_limited", "rate.tenant_limited"} {
+	// So are the answer 409 reference.in_use of a delete of a row that other rows refer to (ST-SUP-RC24-OC19), and the
+	// answers 429 of the limits, with the retryAfter of the limit (ST-SUP-RC24-OC17).
+	for _, code := range []string{revocationPendingCode, inUseCode, "rate.caller_limited", "rate.tenant_limited", "rate.search_limited"} {
 		if !slices.Contains(codes, code) {
 			codes = append(codes, code)
 		}

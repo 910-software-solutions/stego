@@ -1320,6 +1320,13 @@ before it does any work. So send the same request again, with the same key,
 after that time. The answer says that this request did nothing. It says nothing
 of an earlier request with the same key whose answer was lost.
 
+One more answer has this form, in each mode: 429 with the code
+`rate.search_limited`, on the list of an entity with
+`expected_cardinality: small` and on a query that reads one. One person runs one
+long list at a time on each replica, and the next one waits. It gets this answer
+when the wait took 5 seconds. Long is a list for which the authorization
+provider finds more than 1000 rows of the person, in all tenants together.
+
 Each generated client knows the answer:
 
 - The CLI waits for a `Retry-After` of at most 5 seconds and sends the request

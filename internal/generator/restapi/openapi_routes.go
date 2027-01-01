@@ -287,6 +287,9 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
 		refusals(op.Responses, q.Refusals)
+		if slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool { return searched(ctx.Tenancy, e) && slices.Contains(q.Reads, e.Name) }) {
+			addSearchLimited(op.Responses)
+		}
 		if err := add(ctx.BasePath+routePath, "get", op); err != nil {
 			return nil, err
 		}

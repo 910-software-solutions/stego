@@ -563,13 +563,14 @@ var ErrSearchExhausted = errors.New("authz: the search read its most provider pa
 // page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages and until
 // it dropped MaxSearchDropped results; so it never returns an empty page before the end, and returns
 // ErrSearchExhausted when a bound is reached with no result, with the Next page and the Dropped count of what it read.
+// With page.Single it gives each provider page as it is.
 func (h *Handle) Search(ctx context.Context, action, resourceType string, c Context, page Page) (SearchResult, error) {
 	floor, err := h.floor(ctx)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	request := SearchRequest{Subject: h.principal.subject, Action: Action{Name: action}, ResourceType: resourceType,
-		Context: c, Consistency: atFloor(floor, Token{}), Page: page}
+		Context: c, Consistency: atFloor(floor, Token{}), Page: page, Tenant: h.tenant}
 	var filled SearchResult
 	for range maxSearchCalls {
 		if page.Limit > 0 {
@@ -586,6 +587,9 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 		filled.Next, filled.Token = mapped.Next, mapped.Token
 		full := len(filled.Resources) > 0 && (page.Limit == 0 || len(filled.Resources) >= page.Limit)
 		if full || filled.Next.IsZero() {
+			return filled, nil
+		}
+		if page.Single {
 			return filled, nil
 		}
 		if filled.Dropped >= MaxSearchDropped {
@@ -635,7 +639,7 @@ func (h *Handle) Grants(ctx context.Context, resourceType, relation string, page
 // (ST-SUP-RP06-LC22).
 func (r *Runtime) mapSearch(ctx context.Context, t tenant.Tenant, resourceType string, result SearchResult) SearchResult {
 	mapped := SearchResult{Next: result.Next, Token: result.Token}
-	var dropped int64
+	dropped := int64(result.Dropped)
 	for _, resource := range result.Resources {
 		key, err := keyIn(t, resource.ID)
 		if err != nil || resource.Type != resourceType {

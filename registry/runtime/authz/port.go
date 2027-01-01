@@ -384,6 +384,9 @@ func (p PageToken) Provider() string {
 type Page struct {
 	Token PageToken
 	Limit int
+	// Single asks Handle.Search for one page of the provider. Such a page may be empty before the end: Next tells the
+	// end, and Dropped the results of other tenants. A provider reads nothing of it.
+	Single bool
 }
 
 // SearchRequest is a resource search, in the shape of OpenID AuthZEN 1.0: the resources of one type that the
@@ -395,13 +398,17 @@ type SearchRequest struct {
 	Context      Context
 	Consistency  Consistency
 	Page         Page
+	// Tenant, when it is set, is the tenant whose resources the caller keeps (ST-SUP-RP06-LC22). A provider may leave out
+	// a resource of another tenant and count it in Dropped, so it takes no second decision on a resource that
+	// Handle.Search drops.
+	Tenant tenant.Tenant
 }
 
 // SearchResult is one page of a resource search: the allowed resources, the token of the next page, which is zero
 // at the end, and the token the provider searched at. A page of Handle.Search also holds in Keys the row key of each
 // resource, in the same order, and holds only the resources of the handle's tenant (ST-SUP-RP06-LC22); Port and a
 // provider leave Keys empty. Dropped is the count of results that Handle.Search dropped for this page, those of
-// other tenants; a provider leaves it zero.
+// other tenants; a provider counts there those that it left out for SearchRequest.Tenant.
 type SearchResult struct {
 	Resources []Resource
 	Keys      []string

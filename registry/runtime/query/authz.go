@@ -398,7 +398,11 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 //
 // A list of a guest never pages the table, because the pages would tell how many rows of the tenant they may not view. Over
 // MaxSearchKeys or MaxGuestForeignResults it fails with ErrGuestList (ST-SUP-RP11-LC31).
-func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
+//
+// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends, and
+// so does the first page when the last search of the list was long. It tells whether the search had more than one page:
+// between its first page and its end a removal can land, so the list decides the rows of such a search again.
+func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {
 	c := r.core
 	e := &r.entity.e
 	guest, most := c.principal.IsGuest(), MaxForeignResults
@@ -406,18 +410,30 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 		most = MaxGuestForeignResults
 	}
 	seen, foreign, abandoned := map[string]bool{}, 0, false
+	place := func() {}
+	defer func() { place() }()
+	var noPlace error
+	list := longList{person: c.principal.Subject().String(), entity: e.spec.Name}
+	pages, known := 0, c.longLists.known(list)
 	keys, err := r.keysOf(ctx, []string{}, func(page authz.Page) (authz.SearchResult, error) {
 		if foreign >= most {
 			abandoned = true
-			return authz.SearchResult{}, authz.ErrSearchExhausted
+			return authz.SearchResult{}, errStopSearch
 		}
-		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
-		if errors.Is(err, authz.ErrSearchExhausted) {
-			if !guest {
-				abandoned = true
-				return authz.SearchResult{}, err
+		pages++
+		if pages == 1 && known || pages == 2 && !known {
+			give, err := c.searchPlace(ctx, e)
+			if err != nil {
+				noPlace = err
+				return authz.SearchResult{}, errStopSearch
 			}
-			err = nil // The page holds what the search found, and the next one goes on from it.
+			place = give
+		}
+		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
+		page.Single = true
+		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
+		if pages == 1 {
+			c.longLists.set(list, err != nil && !errors.Is(err, authz.ErrNoSearch) || ctx.Err() != nil || !found.Next.IsZero())
 		}
 		foreign += found.Dropped
 		found.Keys = slices.DeleteFunc(found.Keys, func(key string) bool {
@@ -427,30 +443,36 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 		})
 		return found, err
 	})
+	if noPlace != nil {
+		return nil, false, noPlace
+	}
 	if guest && (abandoned || errors.Is(err, ErrTooManyKeys)) {
 		c.countOverBound(ctx, e)
-		return nil, fmt.Errorf("%w: the entity %s", ErrGuestList, e.spec.Name)
+		return nil, false, fmt.Errorf("%w: the entity %s", ErrGuestList, e.spec.Name)
 	}
 	if abandoned {
 		c.abandoned(ctx, e)
-		return nil, nil
+		return nil, false, nil
 	}
 	if errors.Is(err, ErrTooManyKeys) {
 		overBound.warn(ctx, e.spec.Name)
 		c.countOverBound(ctx, e)
 	}
-	return keys, err
+	return keys, pages > 1, err
 }
+
+// errStopSearch is the error of a read of keysOf that stops for a reason that its caller knows.
+var errStopSearch = errors.New("query: the read of the keys stops")
 
 // keysOf appends to keys each key that read gives, page by page to the last one, and refuses more than MaxSearchKeys
 // in all with ErrTooManyKeys. A provider that does not search or reads no grants gives ErrNoSearch, and every other
-// failure of it the undecided error.
+// failure of it the undecided error. read ends the loop with errStopSearch for a reason of its own.
 func (r *Repository[T]) keysOf(ctx context.Context, keys []string, read func(authz.Page) (authz.SearchResult, error)) ([]string, error) {
 	name := r.entity.e.spec.Name
 	var token authz.PageToken
 	for {
 		found, err := read(authz.Page{Token: token, Limit: MaxLimit})
-		if errors.Is(err, authz.ErrNoSearch) {
+		if errors.Is(err, authz.ErrNoSearch) || errors.Is(err, errStopSearch) {
 			return nil, err
 		}
 		if err != nil {
@@ -571,8 +593,8 @@ const (
 // List takes the keys of all visible rows from the provider's resource search and reads only the rows of those keys;
 // for any other entity, and when the search mostly gives rows of other tenants (MaxForeignResults), it pages the table.
 // In both ways it reads in the order of the declared fields and then of the
-// key, and decides each chunk of rows with one batch evaluation, except for searched keys with no declared order, whose
-// decision is the search. Each search and each batch runs at least as fresh as
+// key, and decides each chunk of rows with one batch evaluation, except for the keys of a search of one page
+// with no declared order, whose decision is the search. Each search and each batch runs at least as fresh as
 // the revocation floor read at that page through the bound transaction (ST-SUP-RP06-LC04, ST-SUP-RP06-LC09). Each
 // read of personal data is audited before List returns (ST-SUP-RP11-LC08).
 func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResult[T], error) {
@@ -601,11 +623,11 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// of the table with few values would tell them how many rows of the tenant they may not see. So it also fails when the
 	// provider does not search (ST-SUP-RP11-LC31).
 	if e.spec.ResourceType != "" && (e.spec.Search || c.principal.IsGuest()) && c.authz != nil {
-		found, err := r.searchKeys(ctx)
+		found, long, err := r.searchKeys(ctx)
 		if err != nil && (c.principal.IsGuest() || !errors.Is(err, authz.ErrNoSearch)) {
 			return ListResult[T]{}, err
 		}
-		read.keys, read.searched = found, found != nil
+		read.keys, read.searched = found, found != nil && !long
 	}
 	result, _, err := r.tablePage(ctx, read)
 	c.decide(err == nil && e.spec.ResourceType != "")
@@ -620,7 +642,8 @@ type pageRead struct {
 	where []Equal
 	// keys, when it is not nil, keeps only the rows of these keys.
 	keys []string
-	// searched tells that the keys are those that the search on the list permission gave.
+	// searched tells that the keys are those that a search of one page on the list permission gave, so the search is their
+	// decision. The rows of a long search are decided again (ST-SUP-RP11-LC32).
 	searched bool
 	// digest is the text that the cursor of the page holds of all that chooses its rows.
 	digest string

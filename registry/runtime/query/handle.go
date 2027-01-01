@@ -20,6 +20,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"go.opentelemetry.io/otel/metric"
@@ -636,8 +637,12 @@ func (l *life) close() {
 // core is the part of a handle that does not depend on the probe type: the bound transaction, tenant and principal,
 // the query, the authorization handle and the audit of the reads of personal data.
 type core struct {
-	life      life
-	tx        *sql.Tx
+	life life
+	// connection is the transaction of the handle; a call changes it only while it has the handle alone (pause).
+	connection
+	// reconnect gives the handle a new connection after a wait, and lost is the error of a wait that failed.
+	reconnect func(context.Context) error
+	lost      error
 	tenant    tenant.Tenant
 	principal authz.Principal
 	query     *Query
@@ -655,6 +660,10 @@ type core struct {
 	overBound metric.Int64Counter
 	// searchAbandoned is the counter of lists over MaxForeignResults of the runtime, or nil.
 	searchAbandoned metric.Int64Counter
+	// searches, longLists and searchBusy are those of the runtime.
+	searches   *limit.Share
+	longLists  *longLists
+	searchBusy metric.Int64Counter
 }
 
 // Handle is the query handle that a query fill gets (ST-SUP-RP11-LC01): bound to one READ ONLY store transaction,
@@ -708,7 +717,8 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 	if isolation != "read committed" {
 		return nil, errors.New("query: the transaction of a query is not READ COMMITTED")
 	}
-	c := &core{tx: tx, tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned}
+	c := &core{tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned,
+		searches: rt.searches, longLists: rt.longLists, searchBusy: rt.searchBusy}
 	for _, r := range q.reads {
 		e := r.info()
 		c.reads[e] = true
@@ -719,12 +729,15 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 			return nil, fmt.Errorf("query: the query %s reads the entity %s, which holds pii, and the runtime has no audit", q.name, e.spec.Name)
 		}
 	}
-	if rt.authz != nil {
-		handle, err := rt.authz.Bind(tx, t, p, nil)
+	if err := c.bindTo(rt, connection{tx: tx, give: func() {}}); err != nil {
+		return nil, err
+	}
+	c.reconnect = func(ctx context.Context) error {
+		conn, err := rt.connect(ctx, t)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		c.authz = handle
+		return c.bindTo(rt, conn)
 	}
 	if rt.audit != nil {
 		c.audit = &auditor{rt: rt, done: map[string]bool{}}

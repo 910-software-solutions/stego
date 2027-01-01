@@ -44,5 +44,13 @@ the table, as for a large entity, and the runtime counts it in the metric
 `query.list.search_abandoned`, with the entity as an attribute. No alert is
 needed: the list is complete, and only its work is larger.
 
+A search of more than 1000 results is long. One person runs one long search at a
+time on each replica, and the others of the person wait for it, without a
+database connection. A list that waited 5 seconds answers 429 with the code
+`rate.search_limited` and `Retry-After`, and the runtime counts it in the metric
+`query.list.search_busy`, with the entity as an attribute. A person with a few
+pages open does not get this answer. There is nothing to set: the number of long
+searches of a replica follows from the size of its connection pool.
+
 The component needs pooled tenancy with the key tenant_id and the
 domain-probe component. The stage is ga.

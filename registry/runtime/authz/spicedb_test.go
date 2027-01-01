@@ -635,6 +635,40 @@ func TestSpiceDBProvider(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP06-LC05-T11 A search decides no resource of another tenant a second time, and counts each one", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		// 1,500 documents of t2 stand beside 3 of t1, so the search has a second page.
+		var tuples []Tuple
+		for tenantID, documents := range map[string]int{"t2": 1500, "t1": 3} {
+			for i := range documents {
+				tuples = append(tuples, Tuple{Resource: docIn(tenantID, fmt.Sprintf("d-%d", i)), Relation: "viewer", Subject: user("bob")})
+			}
+		}
+		var written Token
+		for part := range slices.Chunk(tuples, searchLimit) {
+			var err error
+			if written, err = db.provider.Touch(ctx, part, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		counted := &countedChecks{PermissionsServiceClient: db.provider.permissions}
+		provider := *db.provider
+		provider.permissions = counted
+		request := SearchRequest{Subject: user("bob"), Action: Action{Name: "view"}, ResourceType: "document", Consistency: AtLeast(written), Tenant: mustTenant(t, "t1")}
+		kept, dropped, pages := 0, 0, 0
+		for ; pages == 0 || !request.Page.Token.IsZero(); pages++ {
+			page, err := provider.Search(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept, dropped = kept+len(page.Resources), dropped+page.Dropped
+			request.Page.Token = page.Next
+		}
+		if kept != 3 || dropped != 1500 || pages != 2 || counted.items > 3 {
+			t.Errorf("the search kept %d, dropped %d in %d pages and decided %d again; want 3, 1500, 2 and at most 3", kept, dropped, pages, counted.items)
+		}
+	})
+
 	t.Run("ST-SUP-RP06-LC05-T10 The limit of a page can change during a search, and each resource comes once", func(t *testing.T) {
 		db := startSpiceDB(t, fixtureSchema)
 		// More resources than one lookup gives, so a page with no limit has a next page too.
@@ -1143,4 +1177,15 @@ func TestCauseKinds(t *testing.T) {
 			t.Errorf("the zero CauseRuns gives %v for a first failure", got)
 		}
 	})
+}
+
+// countedChecks counts the resources that CheckBulkPermissions decides.
+type countedChecks struct {
+	v1.PermissionsServiceClient
+	items int
+}
+
+func (c *countedChecks) CheckBulkPermissions(ctx context.Context, request *v1.CheckBulkPermissionsRequest, options ...grpc.CallOption) (*v1.CheckBulkPermissionsResponse, error) {
+	c.items += len(request.GetItems())
+	return c.PermissionsServiceClient.CheckBulkPermissions(ctx, request, options...)
 }
