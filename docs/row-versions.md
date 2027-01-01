@@ -127,8 +127,10 @@ moment, the answer can be 409.
 ## A file of a row
 
 An upload raises the version of its row. Read the row again before the next
-change of it. An upload itself needs no version: a file field takes one file,
-and a second one gets 409.
+change of it. An upload itself needs no version of the row: a file field takes
+one file, and a second one gets 409. A field with `versions: keep` takes the next
+file, and its `If-Match` names the file and not the row: see
+[Files](files.md).
 
 ## The generated clients
 

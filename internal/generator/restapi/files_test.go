@@ -128,7 +128,7 @@ func TestFileDocument(t *testing.T) {
 				t.Errorf("%s states no answer %d", op.OperationID, status)
 			}
 		}
-		row := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		row := entitySchema(document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value)
 		if row.Properties["photo"].Value.Properties["version"] == nil {
 			t.Error("the row does not show the number of its version")
 		}
