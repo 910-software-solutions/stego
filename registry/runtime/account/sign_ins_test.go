@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"slices"
@@ -59,6 +60,12 @@ func TestAttach(t *testing.T) {
 		held, err := a.SignIns(ctx, now)
 		if err != nil || len(held) != 2 || held[0].ID != first || held[0].Issuer != microsoft || held[1].ID != id || held[1].Issuer != google || !held[0].Works || !held[1].Works {
 			t.Errorf("the sign-ins are %+v, %v", held, err)
+		}
+		// The digest of the sign-in is the one of the ways into a tenant (command.ServeMembers).
+		digest := sha256.Sum256([]byte(google + "\x00g-1"))
+		var same bool
+		if err := e.owner.QueryRow("SELECT sign_in = $1 FROM public.stego_sign_in_changes", digest[:]).Scan(&same); err != nil || !same {
+			t.Errorf("the row has another digest of the sign-in: %v", err)
 		}
 		if n := e.count(t, "stego_sign_in_changes"); n != 1 {
 			t.Errorf("there are %d rows of changes, want 1", n)
@@ -158,6 +165,32 @@ func TestAttach(t *testing.T) {
 				t.Fatalf("the two gave %v, want one that has it and one ErrTaken", errs)
 			}
 			exec(t, e.owner, "DELETE FROM public.stego_sign_ins WHERE issuer = $1", google)
+		}
+	})
+
+	t.Run("ST-SUP-RP33-LC05-T05 An account adds at most 20 sign-ins in a day, and the end of one has no limit", func(t *testing.T) {
+		e, a := newAccounts(t)
+		e.ensured(t, a, microsoft, "ann")
+		by := known(t, a, microsoft, "ann")
+		add := func() (string, error) {
+			id, _, err := a.Attach(ctx, by, identity(t, google, "g-1"), "user", holdsNothing)
+			return id, err
+		}
+		for range MaxPerDay {
+			id, err := add()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Detach(ctx, by, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := add(); !errors.Is(err, ErrOften) {
+			t.Errorf("addition %d gave %v", MaxPerDay+1, err)
+		}
+		exec(t, e.owner, "UPDATE public.stego_sign_in_changes SET changed_at = changed_at - interval '1 day'")
+		if _, err := add(); err != nil {
+			t.Errorf("the next day gave %v", err)
 		}
 	})
 }

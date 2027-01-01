@@ -66,6 +66,7 @@ definition outbox_destination {
 }
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }

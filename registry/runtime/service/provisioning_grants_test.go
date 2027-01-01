@@ -135,6 +135,20 @@ func (g *grantsFixture) person(t *testing.T, issuer, sub string) (id string) {
 	return id
 }
 
+// firstWrite runs act before the first write of the relationships goes out.
+type firstWrite struct {
+	grpc.ClientConnInterface
+	act func()
+}
+
+func (c *firstWrite) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if act := c.act; act != nil && strings.HasSuffix(method, "/WriteRelationships") {
+		c.act = nil
+		act()
+	}
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
 func TestProvisioningGrants(t *testing.T) {
 	const issuer = "https://issuer.example"
 	g := newGrantsFixture(t)
@@ -228,6 +242,49 @@ func TestProvisioningGrants(t *testing.T) {
 		t.Setenv(OperatorsSetting, `[{"subject":"newcomer"},{"subject":"newcomer","issuer":"https://next.example"}]`)
 		g.migrate(t)
 		want(t, tuple("operator", issuer, "newcomer"))
+	})
+
+	t.Run("ST-SUP-RP14-LC15-T08 A grant follows a sign-in that moves while the job writes, and a listed sign-in that was taken off gives a line", func(t *testing.T) {
+		t.Setenv(OperatorsSetting, `[{"subject": "mover"}, {"subject": "leaver"}]`)
+		grants, err := ReadProvisioningGrants(Auth{}, g.declared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := g.admin.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := g.admin.Exec(statement, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		to := g.person(t, issuer, "the account that stays")
+		g.person(t, issuer, "leaver")
+		exec("INSERT INTO public.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in) SELECT 'detached', account_id, sign_in_id, issuer, sha256(convert_to(issuer, 'UTF8') || '\\x00'::bytea || convert_to(subject, 'UTF8')) FROM public.stego_sign_ins WHERE subject = 'leaver'")
+		exec("DELETE FROM public.stego_sign_ins WHERE subject = 'leaver'")
+		moves := &firstWrite{ClientConnInterface: g.conn, act: func() { exec("UPDATE public.stego_sign_ins SET account_id = $1 WHERE subject = 'mover'", to) }}
+		text := logged(func() {
+			if err := grants.apply(context.Background(), moves, conn, g.migration(nil).OwnerRole, "public"); err != nil {
+				t.Error(err)
+			}
+		})
+		if got := g.person(t, issuer, "mover"); got != to {
+			t.Fatalf("the sign-in opens %s, want %s", got, to)
+		}
+		for _, person := range []string{to, g.person(t, issuer, "leaver")} {
+			if !slices.Contains(g.tuples(t), name+"#operator@user:"+person) {
+				t.Errorf("the account %s has no grant: %q", person, g.tuples(t))
+			}
+		}
+		if n := strings.Count(strings.Join(g.tuples(t), " "), "#operator@"); n != 2 {
+			t.Errorf("%d persons are operators, want the two of the list", n)
+		}
+		if strings.Count(text, SignInTakenOffEvent) != 1 || !strings.Contains(text, `"place":2`) || strings.Contains(text, "leaver") {
+			t.Errorf("the lines of the job are %s", text)
+		}
 	})
 
 	t.Run("ST-SUP-RP14-LC15-T04 The job changes no other relation and no other resource", func(t *testing.T) {

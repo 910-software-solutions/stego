@@ -51,13 +51,8 @@ func identityHint(service *types.ServiceDeclaration, change types.SchemaChange) 
 	if id, ok := idByName(service, "", change.Entity); ok {
 		return fmt.Sprintf("; %s is a name, and a schema change names an entity by its id, so write entity: %s", change.Entity, id)
 	}
-	for _, at := range []struct{ key, name string }{{"field", change.Field}, {"from", change.From}} {
-		if at.key == "from" && change.Kind != "rename" {
-			continue
-		}
-		if id, ok := idByName(service, change.Entity, at.name); ok {
-			return fmt.Sprintf("; %s is a name, and a schema change names a field by its id, so write %s: %s", at.name, at.key, id)
-		}
+	if id, ok := idByName(service, change.Entity, change.Field); ok {
+		return fmt.Sprintf("; %s is a name, and a schema change names a field by its id, so write field: %s", change.Field, id)
 	}
 	return ""
 }

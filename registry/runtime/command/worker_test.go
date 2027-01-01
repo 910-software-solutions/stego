@@ -2084,7 +2084,7 @@ func TestCommandLists(t *testing.T) {
 		for _, c := range []struct {
 			action, read, cause, class string
 		}{
-			// The list of the release before a rename names a column that the release after it dropped.
+			// The list of the release before a drop names a column that the release after it dropped.
 			{"read-gone", `SELECT ` + all + `, "gone" FROM users WHERE tenant_id = $1 AND org_id = $3 ORDER BY id LIMIT $2`, "schema", "42"},
 			// The list of walkthrough 7, B1: the row has one column fewer than the generated Scan reads.
 			{"read-short", `SELECT "id"::text, "org_id", "email", "admin", "rank", "version" FROM users WHERE tenant_id = $1 AND $3::text <> '' ORDER BY id LIMIT $2`, "scan", "none"},

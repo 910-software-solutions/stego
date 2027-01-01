@@ -57,8 +57,10 @@ const (
 	audience = "user-management"
 	password = "td04-check"
 	base     = "/api/user-mgmt/v1"
-	change   = "user-email-rename"
+	change   = "user-badge-retype"
 	leaseOf  = "stego.backfill." + change
+	// seededBadge starts the badge of each user of seed.sql, and is in no other text of a job.
+	seededBadge = "777000777"
 	// ttl is the default lease TTL of the backfill (lease.DefaultTTL), and renew its renew interval.
 	ttl   = 15 * time.Second
 	renew = 5 * time.Second
@@ -470,6 +472,24 @@ func (d *database) refusedStart(release, mode string) string {
 	}
 }
 
+// badge gives the badge as the JSON of the release: a number in v1, and a string from v2 on.
+func (a *api) badge(value string) string {
+	if a.release == "v1" {
+		return value
+	}
+	return `"` + value + `"`
+}
+
+// badgeOf gives the JSON of the badge of a user in an answer of the release, with a number as it is written.
+func badgeOf(t *testing.T, r reply) string {
+	t.Helper()
+	var user struct{ Badge json.RawMessage }
+	if err := json.Unmarshal(r.body, &user); err != nil {
+		t.Fatalf("the answer %s is not a user: %v", r.body, err)
+	}
+	return string(user.Badge)
+}
+
 func (a *api) live() bool {
 	response, err := http.Get(a.base + "/livez")
 	if err != nil {
@@ -569,6 +589,10 @@ func (d *database) send(a *api, c caller, method, path, body string) reply {
 	if a.release != "v1" && (method == http.MethodPost || method == http.MethodPut) && strings.Contains(path, "/users") &&
 		strings.HasPrefix(body, "{") && !strings.Contains(body, `"locale"`) {
 		body = `{"locale":"en",` + strings.TrimPrefix(body, "{")
+	}
+	// A user has the required field badge, an int64 in v1 and a string from v2 on; a body that names none sends 1.
+	if (method == http.MethodPost || method == http.MethodPut) && strings.Contains(path, "/users") && strings.HasPrefix(body, "{") && !strings.Contains(body, `"badge"`) {
+		body = `{"badge":` + a.badge("1") + `,` + strings.TrimPrefix(body, "{")
 	}
 	var reader io.Reader
 	if body != "" {
@@ -767,7 +791,7 @@ func until(t *testing.T, within time.Duration, what string, condition func() boo
 	}
 }
 
-// probeLines gives the JSON console lines of the output that name the observation, of the change of the rename or of
+// probeLines gives the JSON console lines of the output that name the observation, of the change user-badge-retype or of
 // no change.
 func probeLines(output, name string) []map[string]any {
 	var lines []map[string]any
@@ -786,8 +810,8 @@ func probeLines(output, name string) []map[string]any {
 				document[strings.TrimPrefix(key, "stego.")] = value
 			}
 		}
-		// The tests of the backfill read the lines of the rename; the backfill of the retype of the same job reports
-		// under its own change.
+		// The tests of the backfill read the lines of the retype of badge; the backfill of another retype of the same job
+		// reports under its own change.
 		if document["change"] != nil && document["change"] != change {
 			continue
 		}
@@ -824,22 +848,22 @@ func TestEvolution(t *testing.T) {
 				t.Errorf("the unique index %s was %q before the expand migration and is %q after it", name, definition, uniqueAfter[name])
 			}
 		}
-		if uniqueBefore["users_email_key"] == "" {
-			t.Errorf("v1 has no unique index users_email_key: %v", uniqueBefore)
+		if c := columnsBefore["badge"]; c.typ != "bigint" || !c.notNull {
+			t.Errorf("the column badge of v1 is %v, want bigint NOT NULL", c)
 		}
-		if c, ok := columnsAfter["contact_email"]; !ok || c.notNull || c.typ != columnsBefore["email"].typ {
-			t.Errorf("the new column contact_email is %v (there %v), want nullable and of the type of email", c, ok)
+		if c, ok := columnsAfter["badge_string"]; !ok || c.notNull || c.typ != "text" {
+			t.Errorf("the new column badge_string is %v (there %v), want nullable and of the type text", c, ok)
 		}
 		// The unique index compares text in the code-point order: pg_get_indexdef names the C collation of each key
 		// (ST-SUP-RC01-OC57).
-		if !strings.Contains(uniqueAfter["users_contact_email_key"], `(tenant_id COLLATE "C", contact_email COLLATE "C")`) {
-			t.Errorf("contact_email has no valid unique index users_contact_email_key: %v", uniqueAfter)
+		if !strings.Contains(uniqueAfter["users_email_key"], `(tenant_id COLLATE "C", email COLLATE "C")`) {
+			t.Errorf("email has no valid unique index users_email_key: %v", uniqueAfter)
 		}
-		if strings.Join(triggers, ",") != "users_contact_email_sync" {
-			t.Errorf("the users table has the triggers %v, want the one new trigger users_contact_email_sync", triggers)
+		if strings.Join(triggers, ",") != "users_badge_sync" {
+			t.Errorf("the users table has the triggers %v, want the one new trigger users_badge_sync", triggers)
 		}
 		if len(columnsAfter) != len(columnsBefore)+3 {
-			t.Errorf("the table has the columns %v after the step, want those of v1 with contact_email, nickname and locale", columnsAfter)
+			t.Errorf("the table has the columns %v after the step, want those of v1 with badge_string, nickname and locale", columnsAfter)
 		}
 	})
 
@@ -849,8 +873,8 @@ func TestEvolution(t *testing.T) {
 		if !c.completed.Valid || c.moved != 10000 {
 			t.Fatalf("the checkpoint of %s has %d rows moved, completed %v; want 10000 and a time", change, c.moved, c.completed)
 		}
-		if n := d.count(`SELECT count(*) FROM public.users WHERE contact_email IS NULL OR contact_email <> email`); n != 0 {
-			t.Fatalf("%d users have no contact_email equal to email", n)
+		if n := d.count(`SELECT count(*) FROM public.users WHERE badge_string IS NULL OR badge_string <> badge::text`); n != 0 {
+			t.Fatalf("%d users have no badge_string equal to badge", n)
 		}
 		// No batch after completion: the job ended, and the checkpoint does not move.
 		time.Sleep(2 * time.Second)
@@ -860,18 +884,18 @@ func TestEvolution(t *testing.T) {
 	})
 
 	v2api := d.serve("v2")
-	t.Run("ST-GEN-UC12-R04-T01 After the rename the API still names the field email", func(t *testing.T) {
+	t.Run("ST-GEN-UC12-R04-T01 After the retype the API still names the field badge", func(t *testing.T) {
 		d.t = t
-		created := d.send(v2api, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"r04@acme.test","display_name":"R","role":"viewer"}`)
+		created := d.send(v2api, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"r04@acme.test","badge":"404","display_name":"R","role":"viewer"}`)
 		if created.status != http.StatusCreated {
-			t.Fatalf("a create through v2 with the field email answered %d %s, want 201", created.status, created.body)
+			t.Fatalf("a create through v2 with the field badge answered %d %s, want 201", created.status, created.body)
 		}
 		id, _ := created.object(t)["id"].(string)
 		d.relate(owner, "member", id, "owner")
 		d.relateParent(owner, "member", id, "organization", "organization", org)
 		read := d.send(v2api, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, "").object(t)
-		if read["email"] != "r04@acme.test" || read["contact_email"] != nil {
-			t.Fatalf("the read through v2 is %v, want email and no contact_email", read)
+		if read["badge"] != "404" || read["badge_string"] != nil {
+			t.Fatalf("the read through v2 is %v, want badge and no badge_string", read)
 		}
 	})
 
@@ -1033,13 +1057,13 @@ func TestEvolution(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-UC12-FL-T The email rename starts while v1 and v2 both run on a table with rows", func(t *testing.T) {
+	t.Run("ST-GEN-UC12-FL-T The badge retype starts while v1 and v2 both run on a table with rows", func(t *testing.T) {
 		d.t = t
 		if jobErr != nil || !v1Live {
 			t.Fatalf("the migration job of v2 ended with %v and v1 is live %v, want 0 and live:\n%s", jobErr, v1Live, job.out)
 		}
-		create := func(a *api, email string) string {
-			r := d.send(a, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"`+email+`","display_name":"F","role":"viewer"}`)
+		create := func(a *api, badge string) string {
+			r := d.send(a, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"u`+badge+`@flow.test","badge":`+a.badge(badge)+`,"display_name":"F","role":"viewer"}`)
 			if r.status != http.StatusCreated {
 				t.Fatalf("a create answered %d %s, want 201", r.status, r.body)
 			}
@@ -1050,34 +1074,34 @@ func TestEvolution(t *testing.T) {
 			d.relateParent(owner, "member", id, "organization", "organization", org)
 			return id
 		}
-		update := func(a *api, id, email string) {
-			r := d.send(a, owner, http.MethodPut, "/organizations/"+org+"/users/"+id, `{"email":"`+email+`","display_name":"F","role":"viewer"}`)
+		update := func(a *api, id, badge string) {
+			r := d.send(a, owner, http.MethodPut, "/organizations/"+org+"/users/"+id, `{"email":"u`+badge+`@flow.test","badge":`+a.badge(badge)+`,"display_name":"F","role":"viewer"}`)
 			if r.status != http.StatusOK {
 				t.Fatalf("an update answered %d %s, want 200", r.status, r.body)
 			}
 		}
-		read := func(a *api, id string) any {
-			return d.send(a, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, "").object(t)["email"]
+		read := func(a *api, id string) string {
+			return badgeOf(t, d.send(a, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, ""))
 		}
 		equal := func(id, want string) {
-			if n := d.count(`SELECT count(*) FROM public.users WHERE id = $1::uuid AND email = $2 AND contact_email = $2`, id, want); n != 1 {
-				t.Errorf("the row %s does not hold %s in both email and contact_email", id, want)
+			if n := d.count(`SELECT count(*) FROM public.users WHERE id = $1::uuid AND badge::text = $2 AND badge_string = $2`, id, want); n != 1 {
+				t.Errorf("the row %s does not hold %s in both badge and badge_string", id, want)
 			}
 		}
-		a, b := create(v1api, "a@flow.test"), create(v2api, "b@flow.test")
-		equal(a, "a@flow.test")
-		equal(b, "b@flow.test")
-		update(v2api, a, "a2@flow.test")
-		update(v1api, b, "b2@flow.test")
-		equal(a, "a2@flow.test")
-		equal(b, "b2@flow.test")
+		a, b := create(v1api, "1001"), create(v2api, "1002")
+		equal(a, "1001")
+		equal(b, "1002")
+		update(v2api, a, "2001")
+		update(v1api, b, "2002")
+		equal(a, "2001")
+		equal(b, "2002")
 		for _, c := range []struct {
 			replica *api
 			id      string
 			want    string
-		}{{v1api, a, "a2@flow.test"}, {v2api, a, "a2@flow.test"}, {v1api, b, "b2@flow.test"}, {v2api, b, "b2@flow.test"}} {
-			if got := read(c.replica, c.id); got != c.want {
-				t.Errorf("a read of %s gives the email %v, want %s", c.id, got, c.want)
+		}{{v1api, a, "2001"}, {v2api, a, "2001"}, {v1api, b, "2002"}, {v2api, b, "2002"}} {
+			if got := read(c.replica, c.id); got != c.replica.badge(c.want) {
+				t.Errorf("a read of %s through %s gives the badge %s, want %s", c.id, c.replica.release, got, c.replica.badge(c.want))
 			}
 		}
 	})
@@ -1145,8 +1169,8 @@ func TestBackfillLease(t *testing.T) {
 		if final != after || final.moved != 10000 || !final.completed.Valid || final.token < takenAt {
 			t.Fatalf("the checkpoint was %v when the second job ended and is %v after the first one went on; want 10000 rows, complete, with a token of the second job (%d or later), and no change by the first", after, final, takenAt)
 		}
-		if n := d.count(`SELECT count(*) FROM public.users WHERE contact_email IS DISTINCT FROM email`); n != 0 {
-			t.Fatalf("%d users have no contact_email equal to email", n)
+		if n := d.count(`SELECT count(*) FROM public.users WHERE badge_string IS DISTINCT FROM badge::text`); n != 0 {
+			t.Fatalf("%d users have no badge_string equal to badge", n)
 		}
 	})
 
@@ -1168,8 +1192,8 @@ func TestBackfillLease(t *testing.T) {
 		if c := d.checkpoint(); c.moved != 10000 || !c.completed.Valid {
 			t.Fatalf("after the lock the checkpoint is %v, want 10000 rows and complete", c)
 		}
-		if n := d.count(`SELECT count(*) FROM public.users WHERE contact_email IS DISTINCT FROM email`); n != 0 {
-			t.Fatalf("%d users, the locked one among them, have no contact_email equal to email", n)
+		if n := d.count(`SELECT count(*) FROM public.users WHERE badge_string IS DISTINCT FROM badge::text`); n != 0 {
+			t.Fatalf("%d users, the locked one among them, have no badge_string equal to badge", n)
 		}
 	})
 
@@ -1181,7 +1205,7 @@ func TestBackfillLease(t *testing.T) {
 		must(t, first.cmd.Process.Kill())
 		_ = first.wait(10 * time.Second)
 		release()
-		before := d.count(`SELECT count(*) FROM public.users WHERE contact_email IS NOT NULL`)
+		before := d.count(`SELECT count(*) FROM public.users WHERE badge_string IS NOT NULL`)
 		second := d.migrate("v2")
 		if err := second.wait(2*ttl + time.Minute); err != nil {
 			t.Fatalf("the second job: %v\n%s", err, second.out)
@@ -1222,8 +1246,8 @@ func TestBackfillProgress(t *testing.T) {
 			t.Fatalf("the job: %v\n%s", err, j.out)
 		}
 		output := j.out.String()
-		if strings.Contains(output, "@seed.test") {
-			t.Fatal("the output of the job holds an email value")
+		if strings.Contains(output, "@seed.test") || strings.Contains(output, seededBadge) {
+			t.Fatal("the output of the job holds a row value")
 		}
 		lines := probeLines(output, "schema.backfill.rows")
 		if len(lines) == 0 {
@@ -1243,7 +1267,7 @@ func TestBackfillProgress(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-UC13-FL-T The email rename backfills 10,000 rows under the lease while v1 and v2 write", func(t *testing.T) {
+	t.Run("ST-GEN-UC13-FL-T The badge retype backfills 10,000 rows under the lease while v1 and v2 write", func(t *testing.T) {
 		t.Parallel()
 		d := prepared(t)
 		owner := d.caller("u-owner", "t-09", "admin")
@@ -1256,7 +1280,7 @@ func TestBackfillProgress(t *testing.T) {
 		holder, _ := d.leaseRow()
 		// v1 writes while the jobs run: the sync trigger copies each write, and the backfill leaves it.
 		for i := range 3 {
-			r := d.send(v1api, owner, http.MethodPost, "/organizations/"+org+"/users", fmt.Sprintf(`{"email":"w%d@flow.test","display_name":"W","role":"viewer"}`, i))
+			r := d.send(v1api, owner, http.MethodPost, "/organizations/"+org+"/users", fmt.Sprintf(`{"email":"w%d@flow.test","badge":888000888%d,"display_name":"W","role":"viewer"}`, i, i))
 			if r.status != http.StatusCreated {
 				t.Fatalf("a write of v1 during the backfill answered %d %s", r.status, r.body)
 			}
@@ -1284,15 +1308,15 @@ func TestBackfillProgress(t *testing.T) {
 		if c.moved != 10000 || !c.completed.Valid {
 			t.Fatalf("the checkpoint is %v, want each of the 10000 seeded rows moved once and complete", c)
 		}
-		if n := d.count(`SELECT count(*) FROM public.users WHERE contact_email IS DISTINCT FROM email`); n != 0 {
-			t.Fatalf("%d users have no contact_email equal to email", n)
+		if n := d.count(`SELECT count(*) FROM public.users WHERE badge_string IS DISTINCT FROM badge::text`); n != 0 {
+			t.Fatalf("%d users have no badge_string equal to badge", n)
 		}
 		var moved float64
 		completed := 0
 		for _, j := range []*job{first, second} {
 			out := j.out.String()
-			if strings.Contains(out, "@seed.test") || strings.Contains(out, "@flow.test") {
-				t.Fatal("the output of a job holds an email value")
+			if strings.Contains(out, "@seed.test") || strings.Contains(out, "@flow.test") || strings.Contains(out, seededBadge) || strings.Contains(out, "888000888") {
+				t.Fatal("the output of a job holds a row value")
 			}
 			for _, line := range probeLines(out, "schema.backfill.rows") {
 				v, _ := line["value"].(float64)
@@ -1306,8 +1330,8 @@ func TestBackfillProgress(t *testing.T) {
 	})
 }
 
-// The tests of the contract step run the migration job of v3 of ST-GEN-TD04, which drops the old column email and
-// the sync trigger of user-email-rename, each on a database of its own after the migration job of v2.
+// The tests of the contract step run the migration job of v3 of ST-GEN-TD04, which drops the old column badge and
+// the sync trigger of user-badge-retype, each on a database of its own after the migration job of v2.
 
 // backfilled runs the migration job of v2 to its end: the expand steps and the whole backfill.
 func (d *database) backfilled() {
@@ -1343,7 +1367,7 @@ func (d *database) contractRows() int {
 	return d.count(`SELECT count(*) FROM stego_schema.migrations WHERE version LIKE '%_contract'`)
 }
 
-// unsetOne leaves one user with email set and contact_email empty after the backfill, as a session that passes the
+// unsetOne leaves one user with badge set and badge_string empty after the backfill, as a session that passes the
 // trigger and the completeness CHECK can, and adds the CHECK again NOT VALID.
 func (d *database) unsetOne() {
 	t := d.t
@@ -1351,9 +1375,9 @@ func (d *database) unsetOne() {
 	must(t, err)
 	defer tx.Rollback()
 	for _, statement := range []string{"SET LOCAL session_replication_role = replica",
-		`ALTER TABLE public.users DROP CONSTRAINT users_contact_email_complete`,
-		`UPDATE public.users SET contact_email = NULL WHERE id = (SELECT id FROM public.users ORDER BY id LIMIT 1)`,
-		`ALTER TABLE public.users ADD CONSTRAINT users_contact_email_complete CHECK ((contact_email IS NOT NULL) OR (email IS NULL)) NOT VALID`} {
+		`ALTER TABLE public.users DROP CONSTRAINT users_badge_string_complete`,
+		`UPDATE public.users SET badge_string = NULL WHERE id = (SELECT id FROM public.users ORDER BY id LIMIT 1)`,
+		`ALTER TABLE public.users ADD CONSTRAINT users_badge_string_complete CHECK ((badge_string IS NOT NULL) OR (badge IS NULL)) NOT VALID`} {
 		_, err := tx.Exec(statement)
 		must(t, err)
 	}
@@ -1383,7 +1407,7 @@ func TestContract(t *testing.T) {
 		release()
 		before := d.snapshot()
 		out := d.refused("with 7,000 rows left")
-		if !strings.Contains(out, change) || !strings.Contains(out, "new one empty: 7000;") || strings.Contains(out, "@seed.test") {
+		if !strings.Contains(out, change) || !strings.Contains(out, "new one empty: 7000;") || strings.Contains(out, "@seed.test") || strings.Contains(out, seededBadge) {
 			t.Errorf("the refusal with 7,000 rows left does not name the change and the count, or holds a row value:\n%s", out)
 		}
 		if after := d.snapshot(); after != before || d.contractRows() != 0 {
@@ -1412,12 +1436,12 @@ func TestContract(t *testing.T) {
 			t.Fatalf("the migration job of v3 failed:\n%s", j.out)
 		}
 		columns, unique, triggers := d.catalog()
-		if _, ok := columns["email"]; ok || len(triggers) != 0 || !columns["contact_email"].notNull ||
-			!strings.Contains(unique["users_contact_email_key"], `(tenant_id COLLATE "C", contact_email COLLATE "C")`) {
-			t.Fatalf("after the contract the users table has the columns %v, the unique indexes %v and the triggers %v; want no email, no trigger, contact_email NOT NULL with its unique index",
+		if _, ok := columns["badge"]; ok || len(triggers) != 0 || !columns["badge_string"].notNull ||
+			!strings.Contains(unique["users_email_key"], `(tenant_id COLLATE "C", email COLLATE "C")`) {
+			t.Fatalf("after the contract the users table has the columns %v, the unique indexes %v and the triggers %v; want no badge, no trigger, badge_string NOT NULL and the unique index of email",
 				columns, unique, triggers)
 		}
-		// The contract of the retype drops the old column rank and makes rank_string NOT NULL; the
+		// The contract of the retype of rank drops the old column rank and makes rank_string NOT NULL; the
 		// contract of the require makes locale NOT NULL and keeps its default (decision on ST-GEN-Q22 (a)).
 		if n := d.count(`SELECT count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.org_settings'::regclass AND a.attnum > 0 AND NOT a.attisdropped
   AND (a.attname = 'rank' OR (a.attname = 'rank_string' AND a.attnotnull))`); n != 1 {
@@ -1437,7 +1461,7 @@ func TestContract(t *testing.T) {
 			t.Fatalf("after the contract the organizations table has %d of the columns quota and quota_int64 NOT NULL, want only the second", n)
 		}
 		v3api := d.serve("v3")
-		created := d.send(v3api, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"r02@acme.test","display_name":"R","role":"viewer"}`)
+		created := d.send(v3api, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"r02@acme.test","badge":"3001","display_name":"R","role":"viewer"}`)
 		if created.status != http.StatusCreated {
 			t.Fatalf("a create through v3 answered %d %s", created.status, created.body)
 		}
@@ -1446,13 +1470,13 @@ func TestContract(t *testing.T) {
 		// The view and the edit of a member need the view of its organization too (ST-SUP-Q156); the harness runs
 		// no relay.
 		d.relateParent(owner, "member", id, "organization", "organization", org)
-		if read := d.send(v3api, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, ""); read.status != http.StatusOK || read.object(t)["email"] != "r02@acme.test" {
+		if read := d.send(v3api, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, ""); read.status != http.StatusOK || badgeOf(t, read) != `"3001"` {
 			t.Fatalf("a read through v3 answered %d %s", read.status, read.body)
 		}
-		if changed := d.send(v3api, owner, http.MethodPut, "/organizations/"+org+"/users/"+id, `{"email":"r02b@acme.test","display_name":"R","role":"viewer"}`); changed.status != http.StatusOK {
+		if changed := d.send(v3api, owner, http.MethodPut, "/organizations/"+org+"/users/"+id, `{"email":"r02b@acme.test","badge":"3002","display_name":"R","role":"viewer"}`); changed.status != http.StatusOK {
 			t.Fatalf("a change through v3 answered %d %s", changed.status, changed.body)
 		}
-		if list := d.send(v3api, owner, http.MethodGet, "/organizations/"+org+"/users", ""); list.status != http.StatusOK || !strings.Contains(string(list.body), "r02b@acme.test") {
+		if list := d.send(v3api, owner, http.MethodGet, "/organizations/"+org+"/users", ""); list.status != http.StatusOK || !strings.Contains(string(list.body), `"badge":"3002"`) {
 			t.Fatalf("a list through v3 answered %d %s", list.status, list.body)
 		}
 		for _, value := range []string{"4000000000", "9223372036854775807"} {
@@ -1470,7 +1494,7 @@ func TestContract(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-UC15-FL-T The email rename finishes while v2 and v3 both run, and v1 can no longer start", func(t *testing.T) {
+	t.Run("ST-GEN-UC15-FL-T The badge retype finishes while v2 and v3 both run, and v1 can no longer start", func(t *testing.T) {
 		t.Parallel()
 		d := prepared(t)
 		owner := d.caller("u-owner", "t-04", "admin")
@@ -1482,26 +1506,26 @@ func TestContract(t *testing.T) {
 		// v1 reports itself once the expand migration made the table of the reports; the contract waits for it to
 		// stop (decision on finding F8 of the schema-change research, owner, 2026-11-13).
 		until(t, 30*time.Second, "v1 reports itself", func() bool {
-			return d.count(`SELECT count(*) FROM stego_schema.releases WHERE version = 'v1'`) == 1
+			return d.count(`SELECT count(*) FROM stego_schema.releases WHERE `+ofV1) == 1
 		})
 		before := d.snapshot()
 		out := d.refused("while v1 runs")
-		if !strings.Contains(out, change) || !strings.Contains(out, "v1 (1 processes)") || strings.Contains(out, "v2 (") {
+		if !strings.Contains(out, change) || !strings.Contains(out, "the releases v1 serves:activity,viewers (1 processes) run") {
 			t.Errorf("the refusal while v1 runs does not name the change and v1 alone:\n%s", out)
 		}
 		if after := d.snapshot(); after != before || d.contractRows() != 0 {
 			t.Errorf("the job refused while v1 runs changed the schema or the ledger")
 		}
 		v1api.stop()
-		if n := d.count(`SELECT count(*) FROM stego_schema.releases WHERE version = 'v1'`); n != 0 {
+		if n := d.count(`SELECT count(*) FROM stego_schema.releases WHERE ` + ofV1); n != 0 {
 			t.Fatalf("v1 stopped and its report is still there (%d)", n)
 		}
 		if j := d.migrate("v3"); j.wait(5*time.Minute) != nil {
 			t.Fatalf("the migration job of v3 failed while v2 runs:\n%s", j.out)
 		}
 		v3api := d.serve("v3")
-		create := func(a *api, email string) string {
-			r := d.send(a, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"`+email+`","display_name":"F","role":"viewer"}`)
+		create := func(a *api, badge string) string {
+			r := d.send(a, owner, http.MethodPost, "/organizations/"+org+"/users", `{"email":"u`+badge+`@contract.test","badge":`+a.badge(badge)+`,"display_name":"F","role":"viewer"}`)
 			if r.status != http.StatusCreated {
 				t.Fatalf("a create answered %d %s, want 201", r.status, r.body)
 			}
@@ -1510,20 +1534,20 @@ func TestContract(t *testing.T) {
 			d.relateParent(owner, "member", id, "organization", "organization", org)
 			return id
 		}
-		read := func(a *api, id string) any {
-			return d.send(a, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, "").object(t)["email"]
+		read := func(a *api, id string) string {
+			return badgeOf(t, d.send(a, owner, http.MethodGet, "/organizations/"+org+"/users/"+id, ""))
 		}
-		a, b := create(v2api, "a@contract.test"), create(v3api, "b@contract.test")
-		if got := read(v3api, a); got != "a@contract.test" {
+		a, b := create(v2api, "4001"), create(v3api, "4002")
+		if got := read(v3api, a); got != `"4001"` {
 			t.Errorf("v3 reads the write of v2 as %v", got)
 		}
-		if got := read(v2api, b); got != "b@contract.test" {
+		if got := read(v2api, b); got != `"4002"` {
 			t.Errorf("v2 reads the write of v3 as %v", got)
 		}
 		// v2 restarts on the contracted schema, and its schema manifest accepts it.
 		v2api.stop()
 		again := d.serve("v2")
-		if got := read(again, b); got != "b@contract.test" {
+		if got := read(again, b); got != `"4002"` {
 			t.Errorf("the restarted v2 reads %v", got)
 		}
 		for name, a := range map[string]*api{"v2": v2api, "restarted v2": again, "v3": v3api} {
@@ -1546,6 +1570,10 @@ func TestContract(t *testing.T) {
 		}
 	})
 }
+
+// ofV1 selects the release reports of v1: its version label, also with the features that the process serves after it
+// (lease.ServingLabel).
+const ofV1 = `(version = 'v1' OR version LIKE 'v1 serves:%')`
 
 // ownSchemas selects the schemas of the database that are not of PostgreSQL itself: those of the service, of its
 // components and of the runtime.
@@ -1633,16 +1661,16 @@ func TestConverge(t *testing.T) {
 		if len(differ) > 0 || len(before) != len(after) {
 			t.Errorf("a new database and an upgraded one differ after the migration job of v3 (%d and %d lines):\n%s", len(after), len(before), strings.Join(differ, "\n"))
 		}
-		var users, email bool
+		var users, badge bool
 		for _, line := range after {
 			users = users || line == "table public.users r"
-			email = email || strings.HasPrefix(line, "column public.users.email ")
+			badge = badge || strings.HasPrefix(line, "column public.users.badge ")
 			if strings.HasPrefix(line, "trigger ") && strings.HasSuffix(strings.Fields(line)[2], "_sync") {
 				t.Errorf("a sync trigger is left after the contract: %s", line)
 			}
 		}
-		if !users || email {
-			t.Errorf("the catalog after v3 has the table users %v and the column users.email %v, want the table and no email column:\n%s", users, email, strings.Join(after, "\n"))
+		if !users || badge {
+			t.Errorf("the catalog after v3 has the table users %v and the column users.badge %v, want the table and no badge column:\n%s", users, badge, strings.Join(after, "\n"))
 		}
 	})
 }
@@ -1719,7 +1747,7 @@ func TestRelate(t *testing.T) {
 		controller.stop()
 		_, err = d.admin.Exec(`UPDATE stego_schema.seals SET created_at = created_at - interval '10 minutes' WHERE change_id = 'organization-tenant-relate'`)
 		must(t, err)
-		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE version = 'v1'`)
+		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE ` + ofV1)
 		must(t, err)
 		controller = d.start("v1r", "controller")
 		for !passLine(controller.log, "completed") {
@@ -1859,7 +1887,7 @@ func TestRelateField(t *testing.T) {
 		controller.stop()
 		_, err := d.admin.Exec(`UPDATE stego_schema.seals SET created_at = created_at - interval '10 minutes' WHERE change_id = 'organization-approver-relate'`)
 		must(t, err)
-		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE version = 'v1'`)
+		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE ` + ofV1)
 		must(t, err)
 		controller = d.start("v1r", "controller")
 		for !relatePass(controller.log, "organization-approver-relate", "completed") {

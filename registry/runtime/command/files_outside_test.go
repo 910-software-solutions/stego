@@ -209,7 +209,7 @@ func TestFilesOutside(t *testing.T) {
 			t.Error("a store that is down is not in the health of the job")
 		}
 		start := []string{"Content-Type", "image/png", UploadCompleteHeader, "?0", UploadLengthHeader, "9"}
-		for name, a := range map[string]answer{"a small one": o.put("p3", "content", "image/png", pictureOf(60, ""), nil), "a large one": o.put("p3", "extra", "image/png", large, nil),
+		for name, a := range map[string]fileAnswer{"a small one": o.put("p3", "content", "image/png", pictureOf(60, ""), nil), "a large one": o.put("p3", "extra", "image/png", large, nil),
 			"a start": o.call(http.MethodPut, "/pictures/p3/extra", nil, start...)} {
 			if a.status != http.StatusServiceUnavailable || a.code() != CodeFileWaiting || a.header.Get("Retry-After") == "" {
 				t.Errorf("%s gave %d %v", name, a.status, a.body)

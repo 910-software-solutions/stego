@@ -85,6 +85,7 @@ the keys under `attributes`:
 | `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time` that is a whole number of seconds, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
 | `account.sign_in.changed` | A person added a sign-in to their account or took one off. The row in `stego_sign_in_changes` is the record; the line is its copy outside of the database | `change` (`attached` or `detached`), `account` and `sign_in`, which are opaque IDs | INFO |
 | `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
+| `migrate.provisioning.sign_in_taken_off` | The migration job, for a person in the list of the operators or the openers whose sign-in was taken off an account. The job makes a new account for it and gives that one the relation | `relation`, `place` (in the list) and `stego.remedy` | WARN |
 | `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
@@ -916,11 +917,10 @@ checks (see above). Also:
 
 From runtime v0.264.0 (rest-crud 3.357.0, rpc-service and browser-service
 1.357.0), a service can sign in with [Dex](https://dexidp.io). This section is
-from the source of Dex v2.41.1 and v2.46.0. Three settings of `service.yaml`
-are different from those of other providers: `accept_id_token`, `audience` and
-`tenancy.claim`.
+from the source of Dex v2.41.1 and v2.46.0. Two settings of `service.yaml`
+are different from those of other providers: `accept_id_token` and `audience`.
 
-This declaration is for a Dex with one connector for each organisation:
+This declaration is for a Dex:
 
 ```yaml
 kind: service
@@ -1027,7 +1027,9 @@ Dex names no tenant, and STEGO needs none from it: the service keeps the list of
 who belongs to which tenant (see
 [Let several people share one tenant](tenant-members.md)). `sub` of Dex is made
 from the connector ID and the ID of the user at the connector, so a person who
-signs in through two connectors has two accounts.
+signs in through two connectors has two accounts. An `id` of a connector that you
+change gives each of its users a new account, with no tenant: do not change it, and
+do not give an old `id` to another connector.
 
 Limit each connector to the people that you want to let in, such as with `orgs`
 of the GitHub connector, `hostedDomains` of the Google connector, or `tenant` of
@@ -1345,8 +1347,9 @@ before you remove its key. If you remove a key too early, a read of a value of
 that key fails with 500, and the job logs the column and the row that do not
 open. Put the old key back to repair it.
 
-A secret field cannot be renamed or retyped, because each sealed value is
-bound to its column. Checking refuses such a schema change (ST-DECL-INV101).
+A secret field cannot be retyped, because each sealed value is bound to its
+column. Checking refuses such a schema change (ST-DECL-INV101). A new name that
+keeps the `id` of the field keeps the column, so each sealed value still opens.
 
 ### When the key ring leaked
 
@@ -1836,14 +1839,15 @@ gone:
 
 ## Provision or retire a tenant on more than one replica
 
-Each API replica keeps the answer of the tenant list for each tenant for at
-most 5 seconds (`tenant.MaxGateAge`). The replica that serves a Provision or
-a Retire drops its own answer for that tenant after the commit, so it acts on
-the change at once. Each other replica can keep its old answer for up to
-5 seconds after the commit (erp-demo production run, 2026-11-27):
+Each API replica keeps the list of the tenants of a person for at most
+5 seconds (`tenant.MaxMembersAge`). The replica that serves a Provision or
+a Retire drops its own answers after the commit, so it acts on the change at
+once. For each other replica:
 
-- After a Provision, another replica can refuse a request of the new tenant
-  with 403 and the code `tenant.not_provisioned` for up to 5 seconds.
+- After a Provision, a replica whose answer lacks the new tenant reads the list
+  again, so the tenant works at once. It does so at most 5 times in 5 seconds
+  for one person: a client that asked more often for a tenant that was not there
+  yet can get 403 `tenant.not_provisioned` for up to 5 seconds.
 - After a Retire, another replica can admit a request of the retired tenant
   for up to 5 seconds. A request that it admitted runs to its end, with its
   writes: up to 10 seconds for an HTTP request or a unary gRPC call, and up
@@ -1854,11 +1858,8 @@ What to do:
 
 - In a client or a setup script that sends its first requests just after a
   Provision, retry a 403 `tenant.not_provisioned` for up to 5 seconds, with a
-  short pause, such as 500 ms, between the attempts. Do not retry it after
-  that time: then the tenant is not provisioned. A service whose people open
-  their own tenants does not need this: its replicas keep no answer of a
-  tenant that is not in the list, so a new tenant works on each replica at
-  once (ST-SUP-RC27-OC11).
+  pause of 1 second or more between the attempts. Do not retry it after that
+  time: then the person does not belong to the tenant.
 - Before you tell a customer that a retire is done, wait 5 seconds plus the
   longest request time after the Retire answered: 15 seconds for a service
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`

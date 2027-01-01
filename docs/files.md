@@ -80,7 +80,7 @@ document describes them.
 
 ```sh
 curl -X PUT --data-binary @plan.pdf -H 'Content-Type: application/pdf' \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $TOKEN" -H "Stego-Tenant: $TENANT" \
   https://shop.example.com/api/files/v1/documents/<id>/content
 ```
 
@@ -98,6 +98,7 @@ curl -X PUT --data-binary @plan.pdf -H 'Content-Type: application/pdf' \
 | 409 `file.exists` | The row has another file, and the field does not keep versions: create a new row for a new file |
 | 411, 413, 415 | No length; larger than `max_bytes`, or no space for the tenant (`file.space`); a type that the field does not take |
 | 404 | The caller has no permission, or the row is not there |
+| 429 with `Retry-After` | The caller or the tenant is over a [rate limit](commands-queries-workers.md#limit-requests). An upload and a download count one request each |
 | 503 with `Retry-After` | Each place for a transfer is in use |
 
 An upload writes one audit row and the change event of an update. It calls no
@@ -110,7 +111,8 @@ Then the service refuses bytes with another hash.
 read on each request, also for one that ends in 304. The answer always has
 `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and
 `Content-Security-Policy: sandbox`, so a browser saves a file and does not open
-it as a page of the service. No route gives a link that works with no token.
+it as a page of the service. No route gives a link that works with no token
+and no `Stego-Tenant`, so a page fetches a file with the client.
 
 Before the first byte, the service writes one audit row for each download, also
 of a file that is no personal data. So an audit can tell who downloaded a file
@@ -348,6 +350,6 @@ Two things go later than the row:
   the next upload.
 - **Keep no versions any more:** take `versions` away. The earlier versions stay
   until their row is deleted, count in the space, and no request reads them.
-- **Rename, retype and seal:** a file field takes none of these schema changes. Each
-  of them makes a new column, and the value of a file field only points to bytes that
+- **Retype and seal:** a file field takes none of these schema changes. Each of them
+  makes a new column, and the value of a file field only points to bytes that
   are sealed already. Add another field and drop the old one.

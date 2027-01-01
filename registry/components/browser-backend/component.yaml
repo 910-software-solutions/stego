@@ -30,7 +30,13 @@ name: browser-backend
 # RC02-OC33). A renewal that the provider did not get, or could not answer now, keeps the session and answers 503 with
 # Retry-After (ST-SUP-RC02-OC64), an instance exchanges at most 8 codes at one time (ST-SUP-RC02-OC65), and a sign-out
 # form that does not come in 5 seconds gives its place back.
-version: 4.25.0
+# Version 4.26.0 passes the files of an API on, piece by piece, for each OpenAPI document of file_documents (ST-SUP-
+# RC02-OC61, ST-SUP-RC02-OC66), and sends the header Stego-Tenant to the API. One person has at most a part of the
+# places of an instance, with any number of sessions, so nobody shuts out the other users. It needs runtime v0.269.0.
+# Version 4.27.0 keeps at most sessions_per_person sessions of one person (ST-SUP-RC02-OC68), leads a person to a
+# new sign-in when the API asks for a recent one (ST-SUP-RC02-OC62), and passes on files of up to 5 GiB. It needs
+# runtime v0.269.0.
+version: 4.27.0
 stage: ga
 output_namespace: browser
 config:

@@ -1,6 +1,7 @@
 package types
 
 import (
+	"cmp"
 	"fmt"
 	"iter"
 	"maps"
@@ -9,9 +10,9 @@ import (
 	"strings"
 )
 
-// A service, an entity and a field have a permanent ID and a name (ST-DECL-INV125). The ID is what a release of STEGO first
-// called the thing: the table, the column, the schema history, the seal of a stored secret and the generated API go by
-// it. The name is what the author calls the thing now. A declaration that states no id has the name as the ID, and an
+// A service, an entity, a field, a command, a query, a worker and a controller have a permanent ID and a name (ST-DECL-INV125). The ID is what a release of STEGO first
+// called the thing: the table, the column, the schema history, the seal of a stored secret, the queue and the lease of a
+// worker, the audit and the generated API go by it. The name is what the author calls the thing now. A declaration that states no id has the name as the ID, and an
 // author who changes the name keeps the ID with id: <the first name>.
 //
 // In a declaration that was read, Name is the ID, and so is each reference: generation and every check that compares
@@ -19,19 +20,22 @@ import (
 // ID, and only a message to a person and MarshalYAML read it. The author writes the name in each reference, and the ID
 // in schema_changes and in the settings of a component.
 
-// The forms of the names of a service, an entity and a field (ST-DECL-INV86), which an ID has too. The name of a service
+// The forms of the names of a service, an entity, a field and an action (ST-DECL-INV86), which an ID has too. An
+// action is a command, a query, a worker or a controller. The name of a service
 // is also the name of its Kubernetes Service, a DNS-1035 label.
 var (
 	ServiceNameForm = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	EntityNameForm  = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
 	FieldNameForm   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+	ActionNameForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 )
 
 // IdentityFault is a fault of an id or of a name that reading found when it resolved the references (ST-DECL-INV126).
 // Reading never fails on one: the thing keeps its name as its ID, so the other checks still run, and checking gives
 // the fault with the others.
 type IdentityFault struct {
-	// Kind is service, entity or field, and Rule the rule of the fault: identity, name-form or identity-reference.
+	// Kind is service, entity, field, command, query, worker or controller, and Rule the rule of the fault: identity, name-form or identity-reference.
 	Kind, Rule, Path, Found string
 	Allowed                 []string
 	Message                 string
@@ -46,6 +50,18 @@ func (e Entity) WrittenName() string { return written(e.Label, e.Name) }
 // WrittenName gives the name that the author wrote for the field: Label, else Name.
 func (f Field) WrittenName() string { return written(f.Label, f.Name) }
 
+// WrittenName gives the name that the author wrote for the command: Label, else Name.
+func (c Command) WrittenName() string { return written(c.Label, c.Name) }
+
+// WrittenName gives the name that the author wrote for the query: Label, else Name.
+func (q Query) WrittenName() string { return written(q.Label, q.Name) }
+
+// WrittenName gives the name that the author wrote for the worker: Label, else Name.
+func (w Worker) WrittenName() string { return written(w.Label, w.Name) }
+
+// WrittenName gives the name that the author wrote for the controller: Label, else Name.
+func (c Controller) WrittenName() string { return written(c.Label, c.Name) }
+
 func written(label, name string) string {
 	if label != "" {
 		return label
@@ -53,12 +69,50 @@ func written(label, name string) string {
 	return name
 }
 
-// Renamed is a service, an entity or a field whose name is not its ID. Service is empty but for the service, and Field
-// for an entity. Service, Entity and Field are names as the author wrote them; EntityID and ID are the IDs.
+// Action is a command, a query, a worker or a controller of a declaration by its identity: Kind is one of these four
+// words, ID the permanent ID and Name the name that the author wrote. The four have one scope, because the audit, the
+// leases and the relation of a worker hold the ID alone.
+type Action struct {
+	Kind, ID, Name string
+}
+
+// Actions gives the actions of the declaration: the commands, the queries, the workers, then the controllers.
+func (sd *ServiceDeclaration) Actions() []Action {
+	var out []Action
+	sd.eachAction(func(kind, _ string, name, _, label *string) {
+		out = append(out, Action{Kind: kind, ID: *name, Name: written(*label, *name)})
+	})
+	return out
+}
+
+// eachAction gives the name, the id and the label of each action in the order of Actions, with its path.
+func (sd *ServiceDeclaration) eachAction(do func(kind, path string, name, id, label *string)) {
+	for i := range sd.Commands {
+		c := &sd.Commands[i]
+		do("command", fmt.Sprintf("commands[%d]", i), &c.Name, &c.ID, &c.Label)
+	}
+	for i := range sd.Queries {
+		q := &sd.Queries[i]
+		do("query", fmt.Sprintf("queries[%d]", i), &q.Name, &q.ID, &q.Label)
+	}
+	for i := range sd.Workers {
+		w := &sd.Workers[i]
+		do("worker", fmt.Sprintf("workers[%d]", i), &w.Name, &w.ID, &w.Label)
+	}
+	for i := range sd.Controllers {
+		c := &sd.Controllers[i]
+		do("controller", fmt.Sprintf("controllers[%d]", i), &c.Name, &c.ID, &c.Label)
+	}
+}
+
+// Renamed is a thing whose name is not its ID: a service, an entity, a field or an action. Service is empty but for
+// the service, Field for an entity, and Action, with its Kind, but for an action. Service, Entity, Field and
+// Action are names as the author wrote them; EntityID and ID are the IDs.
 type Renamed struct {
 	Service          string
 	Entity, EntityID string
 	Field, ID        string
+	Kind, Action     string
 }
 
 // String gives the name and the ID in one clause, such as "Client.surname has the id last_name".
@@ -66,14 +120,17 @@ func (r Renamed) String() string {
 	if r.Service != "" {
 		return fmt.Sprintf("the service %s has the id %s", r.Service, r.ID)
 	}
+	if r.Action != "" {
+		return fmt.Sprintf("the %s %s has the id %s", r.Kind, r.Action, r.ID)
+	}
 	if r.Field == "" {
 		return fmt.Sprintf("the entity %s has the id %s", r.Entity, r.ID)
 	}
 	return fmt.Sprintf("the field %s.%s has the id %s", r.Entity, r.Field, r.ID)
 }
 
-// Renamed gives the service, each entity and each field of the declaration whose name is not its ID, in the order of the
-// declaration, with those of dropped entities.
+// Renamed gives the service, each entity, each field and each action of the declaration whose name is not its ID, in
+// the order of the declaration, with those of dropped entities.
 func (sd *ServiceDeclaration) Renamed() []Renamed {
 	var out []Renamed
 	if sd.Label != "" {
@@ -89,10 +146,15 @@ func (sd *ServiceDeclaration) Renamed() []Renamed {
 			}
 		}
 	}
+	for _, o := range sd.Actions() {
+		if o.Name != o.ID {
+			out = append(out, Renamed{Kind: o.Kind, Action: o.Name, ID: o.ID})
+		}
+	}
 	return out
 }
 
-// renamedIn gives the service, the entities and the fields of Renamed that a message names, so that an author who reads an ID in it
+// renamedIn gives the things of Renamed that a message names, so that an author who reads an ID in it
 // finds the thing by its name, and one who wrote a name where an ID goes reads the ID. A message that holds both the
 // name and the ID needs no such note. A field counts only in a message that names its entity too: a field name is
 // often a common word.
@@ -108,9 +170,12 @@ func (sd *ServiceDeclaration) renamedIn(message string) []Renamed {
 	var out []Renamed
 	for _, r := range renamed {
 		name := r.Entity
-		if r.Service != "" {
-			// The name of a service is often a common word, so it counts only in a message on a service.
-			if in := serviceWords(message); words["service"] && in[r.ID] != in[r.Service] {
+		if kind, own := "service", r.Service; own != "" || r.Action != "" {
+			// The name of a service or an action is often a common word, so it counts only in a message on its kind.
+			if own == "" {
+				kind, own = r.Kind, r.Action
+			}
+			if in := kebabWords(message); words[kind] && in[r.ID] != in[own] {
 				out = append(out, r)
 			}
 			continue
@@ -130,12 +195,12 @@ func (sd *ServiceDeclaration) renamedIn(message string) []Renamed {
 
 var (
 	identityWord = regexp.MustCompile(`[A-Za-z][A-Za-z0-9_]*`)
-	serviceWord  = regexp.MustCompile(`[a-z][a-z0-9-]*`)
+	kebabWord    = regexp.MustCompile(`[a-z][a-z0-9-]*`)
 )
 
-func serviceWords(message string) map[string]bool {
+func kebabWords(message string) map[string]bool {
 	words := map[string]bool{}
-	for _, word := range serviceWord.FindAllString(message, -1) {
+	for _, word := range kebabWord.FindAllString(message, -1) {
 		words[word] = true
 	}
 	return words
@@ -154,8 +219,8 @@ func (sd *ServiceDeclaration) NoteRenamed(message string, beside ...string) stri
 	return message + " (" + strings.Join(notes, "; ") + ")"
 }
 
-// identify gives the service, each entity and each field its ID as Name and the written name as Label, and puts the ID in each reference
-// by name (ST-DECL-INV125). It runs on the declaration as read, before the dropped entities are taken apart.
+// identify gives each thing its ID as Name and the written name as Label, and puts the ID in each reference by name
+// (ST-DECL-INV125). It runs on the declaration as read, before the dropped entities are taken apart.
 func (sd *ServiceDeclaration) identify() {
 	fault := func(f IdentityFault) { sd.IdentityFaults = append(sd.IdentityFaults, f) }
 	service := resolveIDs("service", "the declaration", ServiceNameForm, []named{{name: sd.Name, id: sd.ID}}, fault)
@@ -179,7 +244,12 @@ func (sd *ServiceDeclaration) identify() {
 			fields[e.Name] = own[i]
 		}
 	}
-	if !renamed {
+	var declared []named
+	sd.eachAction(func(kind, path string, name, id, _ *string) {
+		declared = append(declared, named{kind: kind, name: *name, id: *id, path: path})
+	})
+	actions := resolveIDs("action", "the declaration", ActionNameForm, declared, fault)
+	if !renamed && !actions.renamed() {
 		return
 	}
 	// resolve gives the ID of a written name. A text that is no name and is the ID of a renamed thing is that thing's
@@ -198,6 +268,7 @@ func (sd *ServiceDeclaration) identify() {
 	out := references{
 		entity: func(path, name string) string { return resolve("entity", entities, path, name) },
 		field:  func(path, entity, name string) string { return resolve("field", fields[entity], path, name) },
+		action: func(path, name string) string { return resolve("command, query or worker", actions, path, name) },
 		folded: func(entity string) string {
 			if name := foldedName(entity, slices.Values(entities.order)); entities.names[name] != "" && !slices.ContainsFunc(sd.Entities, func(e Entity) bool { return strings.EqualFold(e.Name, entity) }) {
 				return name // the id of a renamed entity in another case, which resolve refuses
@@ -213,12 +284,16 @@ func (sd *ServiceDeclaration) identify() {
 		}
 		e.Name, e.Label = entities.order[i], label(e.Name, entities.order[i])
 	}
+	next := 0
+	out.eachAction(func(_, _ string, name, _, written *string) {
+		*name, *written = actions.order[next], label(*name, actions.order[next])
+		next++
+	})
 	out.IdentityFaults = sd.IdentityFaults
 	*sd = out
 }
 
-// asWritten gives a copy of the declaration with each entity, each field and each reference by the name that the
-// author wrote, and with each id: the reverse of identify, which MarshalYAML writes.
+// asWritten gives a copy of the declaration with each thing and each reference by the name that the author wrote, and with each id: the reverse of identify, which MarshalYAML writes.
 func (sd ServiceDeclaration) asWritten() ServiceDeclaration {
 	if len(sd.Renamed()) == 0 {
 		return sd
@@ -233,6 +308,10 @@ func (sd ServiceDeclaration) asWritten() ServiceDeclaration {
 		}
 		entities[e.Name], fields[e.Name] = e.WrittenName(), names
 	}
+	actions := map[string]string{}
+	for _, o := range sd.Actions() {
+		actions[o.ID] = o.Name
+	}
 	name := func(in map[string]string, id string) string {
 		if n, ok := in[id]; ok {
 			return n
@@ -244,6 +323,7 @@ func (sd ServiceDeclaration) asWritten() ServiceDeclaration {
 	out := references{
 		entity: func(_, id string) string { return name(entities, id) },
 		field:  func(_, entity, id string) string { return name(fields[entity], id) },
+		action: func(_, id string) string { return name(actions, id) },
 		folded: func(entity string) string { return foldedName(entity, maps.Keys(entities)) },
 	}.rewrite(sd)
 	for i := range out.Entities {
@@ -254,6 +334,9 @@ func (sd ServiceDeclaration) asWritten() ServiceDeclaration {
 		}
 		e.Name, e.Label = e.WrittenName(), ""
 	}
+	out.eachAction(func(_, _ string, name, _, label *string) {
+		*name, *label = written(*label, *name), ""
+	})
 	return out
 }
 
@@ -265,13 +348,14 @@ func label(name, id string) string {
 	return name
 }
 
-// named is an entity or a field as the author wrote it.
+// named is a thing as the author wrote it. kind is its own kind when its scope holds more than one.
 type named struct {
 	name, id, path string
+	kind           string
 	dropped        bool
 }
 
-// scope holds the names and the IDs of the entities of a declaration, or of the fields of an entity: order has the ID
+// scope holds the names and the IDs of the entities or the actions of a declaration, or of the fields of an entity: order has the ID
 // of each thing in the order of the declaration, ids the ID by the written name, and names the written name by the ID
 // of each thing whose name is not its ID.
 type scope struct {
@@ -288,7 +372,7 @@ func resolveIDs(kind, in string, form *regexp.Regexp, things []named, fault func
 	out := scope{order: make([]string, len(things)), ids: map[string]string{}, names: map[string]string{}}
 	at := func(t named, key string) string { return strings.TrimPrefix(t.path+key, ".") }
 	refuse := func(t named, key, found, format string, args ...any) {
-		fault(IdentityFault{Kind: kind, Rule: "identity", Path: at(t, key), Found: found, Message: fmt.Sprintf(format, args...)})
+		fault(IdentityFault{Kind: cmp.Or(t.kind, kind), Rule: "identity", Path: at(t, key), Found: found, Message: fmt.Sprintf(format, args...)})
 	}
 	taken := map[string]int{}
 	for i, t := range things {
@@ -299,17 +383,20 @@ func resolveIDs(kind, in string, form *regexp.Regexp, things []named, fault func
 			}
 		}
 	}
+	scopeKind := kind
+	kindOf := func(t named) string { return cmp.Or(t.kind, scopeKind) }
 	for i, t := range things {
 		if out.order[i] != "" || t.id == "" {
 			continue
 		}
 		out.order[i] = t.name
+		kind := kindOf(t)
 		other, used := taken[t.id]
 		switch {
 		case !form.MatchString(t.id):
 			refuse(t, ".id", t.id, "the id %q of the %s %s does not match %s; an id has the form of a name, because it is the first name of the %s", t.id, kind, t.name, form, kind)
 		case used:
-			refuse(t, ".id", t.id, "the %s %s of %s has the id %s, and so has %s; an id stands for one %s, so give %s the id that the base has for it, or no id when it is new", kind, t.name, in, t.id, things[other].name, kind, t.name)
+			refuse(t, ".id", t.id, "the %s %s of %s has the id %s, and so has the %s %s; an id stands for one thing, so give %s the id that the base has for it, or no id when it is new", kind, t.name, in, t.id, kindOf(things[other]), things[other].name, t.name)
 		default:
 			out.order[i], taken[t.id] = t.id, i
 			if !form.MatchString(t.name) {
@@ -319,15 +406,19 @@ func resolveIDs(kind, in string, form *regexp.Regexp, things []named, fault func
 		}
 	}
 	for i, t := range things {
-		id := out.order[i]
+		id, kind := out.order[i], kindOf(t)
 		if first, twice := out.ids[t.name]; twice {
 			if first != id {
-				refuse(t, ".name", t.name, "two of %s have the name %s, with the ids %s and %s; a reference by the name could mean each, so give one another name and keep its id", plural(kind, in), t.name, first, id)
+				refuse(t, ".name", t.name, "two of %s have the name %s, with the ids %s and %s; a reference by the name could mean each, so give one another name and keep its id", plural(scopeKind, in), t.name, first, id)
 			}
 			continue
 		}
 		out.ids[t.name] = id
 		if other, used := taken[t.name]; used && other != i && things[other].name != t.name && !things[other].dropped {
+			if t.kind != "" {
+				refuse(t, ".name", t.name, "the %s %s of %s has the name that is the id of the %s %s; the queue, the leases and the audit mean %s by %s for as long as it is declared, so give this %s another name", kind, t.name, in, kindOf(things[other]), things[other].name, things[other].name, t.name, kind)
+				continue
+			}
 			refuse(t, ".name", t.name, "the %s %s of %s has the name that is the id of %s; schema_changes and the stored data mean %s by %s for as long as it is declared, so give this %s another name; %s is free for a new %s only after a drop of %s", kind, t.name, in, things[other].name, things[other].name, t.name, kind, t.name, kind, things[other].name)
 		}
 		if id != t.name {
@@ -338,8 +429,11 @@ func resolveIDs(kind, in string, form *regexp.Regexp, things []named, fault func
 }
 
 func plural(kind, in string) string {
-	if kind == "entity" {
+	switch kind {
+	case "entity":
 		return "the entities of " + in
+	case "action":
+		return "the commands, queries, workers and controllers of " + in
 	}
 	return "the fields of " + in
 }
@@ -362,17 +456,19 @@ func foldedName(text string, names iter.Seq[string]) string {
 	return text
 }
 
-// references rewrites each reference to an entity or a field in a declaration. entity and field give the new text of a
-// reference at a path; field takes the entity by its text before the rewrite. folded gives the entity that the parent
+// references rewrites each reference to an entity, a field or an action in a declaration. entity, field and action
+// give the new text of a reference at a path; field takes the entity by its text before the rewrite. folded gives the entity that the parent
 // of a sum_limit names in another case.
 type references struct {
 	entity func(path, name string) string
 	field  func(path, entity, name string) string
+	// action takes a slot binding too, collection.slot, which is no action and stays.
+	action func(path, name string) string
 	folded func(entity string) string
 }
 
 // rewrite gives a copy of the declaration with each reference rewritten; it changes no slice or map of the one it
-// takes. Every key of the declaration that names an entity or a field is here, and
+// takes. Every key of the declaration that names an entity, a field or an action is here, and
 // TestPermanentIDs fails for a key that nobody marked. schema_changes and schema_history
 // hold IDs, and the settings of a component too, so they stay.
 func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
@@ -546,6 +642,7 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 	for i := range sd.Queries {
 		sd.Queries[i].Reads = entities(fmt.Sprintf("queries[%d].reads", i), sd.Queries[i].Reads)
 	}
+	sd.Controllers = slices.Clone(sd.Controllers) // identify gives each its ID
 	sd.Workers = slices.Clone(sd.Workers)
 	for i := range sd.Workers {
 		w, path := &sd.Workers[i], fmt.Sprintf("workers[%d]", i)
@@ -555,6 +652,7 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 	sd.Observations = slices.Clone(sd.Observations)
 	for i := range sd.Observations {
 		o := &sd.Observations[i]
+		o.EmittedBy = each(fmt.Sprintf("observations[%d].emitted_by", i), o.EmittedBy, r.action)
 		o.Fields = slices.Clone(o.Fields)
 		for j := range o.Fields {
 			// The type Entity.field reads the field; enum(...), bool and measure(...) name none.

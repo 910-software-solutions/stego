@@ -102,11 +102,10 @@ type runtimeWiringData struct {
 	Workers            string
 	Tickers, Consumers bool
 	// Jobs are the destinations that the workers consume, and Effects those of the components that a command or a
-	// worker has an effect for, each with its senders. RuntimeSends is the Go expression that tells whether the runtime
-	// itself sends to the destination name of a component: the audit trail and, while an entity feeds them, the change
-	// events.
+	// worker has an effect for, each with its senders. ChangeEvents tells that an entity feeds the change
+	// events: the runtime itself then sends to their destination, as it always sends to that of the audit trail.
 	Jobs, Effects []sentDestination
-	RuntimeSends  string
+	ChangeEvents  bool
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
 	Inbox string

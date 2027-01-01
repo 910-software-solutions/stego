@@ -10,9 +10,11 @@
 # acceptance that names it.
 # Version 0.9.0 takes the view of the command component with the statement of ST-SUP-RP07-LC14 for an entity with a
 # pii field. It needs runtime v0.268.0.
+# Version 0.10.0 gives a fill the file runtime when an entity that it reads or writes has a file field. It needs
+# runtime v0.269.0.
 kind: component
 name: worker
-version: 0.9.0
+version: 0.10.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: workers

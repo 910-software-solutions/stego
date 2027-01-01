@@ -23,11 +23,12 @@ that it lacks:
 
 ```text
 definition service {
+	relation operator: user
 	relation opener: user | user:*
 	relation admin: user
 	permission open_tenant = opener
-	permission provision = admin
-	permission retire = admin
+	permission provision = operator
+	permission retire = operator
 	permission create_note = admin
 }
 ```
@@ -37,6 +38,10 @@ relation `admin`. So nobody adds or retires a tenant for others until you name a
 operator, see below.
 
 ## Declare it
+
+A service that binds authorization and states no `tenancy` has all of this: a
+signed-in person can open a tenant, and an operator can add one. State the
+provisioning to change a name or a number:
 
 ```yaml
 tenancy:
@@ -428,7 +433,12 @@ Each answer gives the account as it is then:
 - **An email address joins nothing.** The person must sign in at both
   providers. The service never looks at the address, because a person can have
   an address at a provider that is not theirs.
-- **Both sign-ins must be recent,** at most 15 minutes old. The service reads
+- **Your app ties the second sign-in to the person who started it,** with
+  `state`, PKCE and a `nonce` in the same browser session or device. Else
+  somebody could send a person a link that adds the person's new sign-in to a
+  foreign account.
+- **Both sign-ins must be recent:** as recent as `recent_sign_in` of `members`
+  demands, or else at most 15 minutes old. The service reads
   the claim `auth_time`. Send the person to the provider with `max_age=900`,
   and ask for `auth_time` when your provider gives it only on request. A
   provider that never signs `auth_time` cannot be used for a change.
@@ -440,11 +450,17 @@ Each answer gives the account as it is then:
   out of the list does not count.
 - A sign-in that was taken off opens nothing on the replica that served the
   call at once, and on the others within 5 seconds. An open gRPC stream can go
-  on until its limit, as for a person who is taken out of a tenant.
+  on until its limit, `STEGO_GRPC_STREAM_TIMEOUT` (5 minutes when it is not set,
+  30 minutes at most).
+- An account adds at most 20 sign-ins in 24 hours. Taking one off has no limit.
+- **To give an account back,** the operator finds the change in
+  `stego_sign_in_changes` as the owner role: the row names the account, the
+  sign-in that did it and the time.
 - **An operator whom the deployment names** by a subject and an issuer must
   change that list too, before they take the old sign-in off. The migration job
   makes a new account for a sign-in in the list that opens none, and gives the
-  relation to that account.
+  relation to that account, and writes the line
+  `migrate.provisioning.sign_in_taken_off`.
 - The browser backend cannot add a second sign-in yet: its tokens never reach
   the page, so an app needs its own sign-in to do step 2.
 
@@ -456,6 +472,7 @@ Each answer gives the account as it is then:
 | 409 `account.sign_in_taken` | The sign-in opens another account that is in use. |
 | 409 `account.none` | The first sign-in opens no account. The person may have used the wrong one. |
 | 409 `account.sign_in_limit` | The account has 10 sign-ins. |
+| 429 `account.sign_in_changes_limit` | The account added 20 sign-ins in 24 hours. |
 | 409 `account.last_sign_in` | No other sign-in of the account works. |
 
 ## What the service keeps

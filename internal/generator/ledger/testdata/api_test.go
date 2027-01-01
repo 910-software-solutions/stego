@@ -11,9 +11,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/money"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // authorizer is the service authorizer of a test: it denies each permission in deny and each account in noDebit,
@@ -98,17 +103,31 @@ func notFound(t *testing.T, what string, status int, body string) {
 	}
 }
 
-// serve sends one request to the emitted endpoints, with the tenant acme in its context as the authentication of
-// the service puts it there, and gives the status and the body of the answer.
+// serve sends one request of a verified person to the emitted endpoints, behind the tenant check that admits the person to
+// the tenant acme, as the service mounts them, and gives the status and the body of the answer.
 func (f *fixture) serve(mux *http.ServeMux, method, target, body string) (int, string) {
 	f.t.Helper()
-	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	ctx, err := tenant.WithTenant(req.Context(), f.tn())
+	return f.send(tenanttest.Handler(f.t, "user", acme, mux), method, target, body)
+}
+
+// send sends one request with the token of a person to next, behind the verifier of the service.
+func (f *fixture) send(next http.Handler, method, target, body string) (int, string) {
+	f.t.Helper()
+	const issuer = "https://issuer.example"
+	key := authntest.NewKey(f.t, "k1")
+	keys, err := authn.ParseKeys(authntest.Document(key.JWK()))
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: "wallets", ProblemCode: "WALLETS", Keys: keys, Accounts: accounttest.Source(f.t)})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer verifier.Stop()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+authntest.Mint(f.t, authntest.Header("k1"), authntest.Claims(issuer, "wallets", "ann", time.Now()), key))
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req.WithContext(ctx))
+	verifier.Middleware(next).ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
 }
 
@@ -155,6 +174,27 @@ func TestAPI(t *testing.T) {
 		}
 		if n := f.count("transfers"); n != transfers {
 			t.Fatalf("%d transfers after the undeclared operations, want %d", n, transfers)
+		}
+	})
+}
+
+func TestTenantOfRequest(t *testing.T) {
+	t.Run("ST-SUP-RC31-OC09-T05 An endpoint takes the tenant that the tenant check proved for the caller, and answers 401 with none", func(t *testing.T) {
+		f := newFixture(t)
+		mux := f.routes(&authorizer{})
+		created := f.created(mux, strings.Replace(pendBody, "%s", "k1", 1))
+		body := strings.Replace(pendBody, "%s", "k2", 1)
+		for _, r := range [][3]string{{"GET", "/wallets/" + created.ID, ""}, {"POST", "/wallets", body}} {
+			if status, answer := f.serve(mux, r[0], r[1], r[2]); status != http.StatusOK && status != http.StatusCreated {
+				t.Errorf("%s %s in the tenant gave %d %s", r[0], r[1], status, answer)
+			}
+			// The caller is verified, and no tenant check ran.
+			if status, answer := f.send(mux, r[0], r[1], strings.Replace(r[2], "k2", "k3", 1)); status != http.StatusUnauthorized {
+				t.Errorf("%s %s with no tenant gave %d %s, want 401", r[0], r[1], status, answer)
+			}
+		}
+		if status, answer := f.send(tenanttest.Handler(t, "user", "another", mux), "GET", "/wallets/"+created.ID, ""); status != http.StatusNotFound {
+			t.Errorf("the transfer read in another tenant gave %d %s, want 404", status, answer)
 		}
 	})
 }

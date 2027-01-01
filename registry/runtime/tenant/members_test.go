@@ -32,6 +32,9 @@ func newMembersPG(t *testing.T) *pgEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The accounts, which account.Migration makes in the same run of the job before this text.
+	adminExec(t, env.ownerDB, `CREATE TABLE public.stego_sign_ins (account_id uuid)`,
+		`CREATE TABLE public.stego_sign_in_changes (change text, account_id uuid, from_account uuid, sign_in bytea)`)
 	adminExec(t, env.ownerDB, text)
 	return env
 }
@@ -709,5 +712,31 @@ func TestSetAdmins(t *testing.T) {
 			})
 		}
 		wg.Wait()
+	})
+}
+
+func TestMovedAccount(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC12-T14 An account whose last sign-in moved away gets no place in a tenant", func(t *testing.T) {
+		env := newMembersPG(t)
+		const moved, other, kept = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+		adminExec(t, env.ownerDB, "INSERT INTO public.stego_sign_in_changes (change, account_id, from_account) VALUES ('moved', '"+other+"', '"+moved+"'), ('moved', '"+other+"', '"+kept+"')",
+			"INSERT INTO public.stego_sign_ins (account_id) VALUES ('"+other+"'), ('"+kept+"')")
+		open := func(account, key string) error {
+			_, err := OpenTenant(context.Background(), env.runtimeDB, openingOf(sha256.Sum256([]byte(key)), limitsOf{1, 1000}, time.Second), opening(t, "of-"+key), given(personOf("user:"+account)), nil)
+			return err
+		}
+		var coded interface{ SQLState() string }
+		if err := open(moved, "a"); !errors.As(err, &coded) || coded.SQLState() != "40001" {
+			t.Errorf("the empty account gave %v, want the state 40001", err)
+		}
+		if n := env.count(t, "SELECT count(*) FROM public.stego_members"); n != 0 {
+			t.Errorf("%d places were made", n)
+		}
+		// An account that has a sign-in again, and one with none yet, such as one that a directory made, get theirs.
+		for key, account := range map[string]string{"b": kept, "c": "44444444-4444-4444-8444-444444444444"} {
+			if err := open(account, key); err != nil {
+				t.Errorf("the account %s gave %v", account, err)
+			}
+		}
 	})
 }

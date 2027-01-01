@@ -4,6 +4,10 @@ package types
 type Controller struct {
 	// Name is the controller's name, unique in the declaration.
 	Name string `yaml:"name"`
+	// ID is the permanent ID that the declaration states (ST-DECL-INV125), and Label the written name when it is not the
+	// ID. After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Sources are scan, watch or both: how the controller learns of work.
 	Sources []string `yaml:"sources,omitempty"`
 	// Resync is how often the controller reconciles everything again, such as 10m.

@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
@@ -139,9 +137,8 @@ const TenantServiceRelation = "service"
 
 // The members of the body of a Provision that name the first administrators, and their bounds (ST-SUP-RC27-OC13).
 const (
-	AdminsField     = "admins"
-	MaxAdmins       = 10
-	maxAdminPartLen = 1024
+	AdminsField = "admins"
+	MaxAdmins   = 10
 )
 
 // Admin is one administrator that the body of a Provision or of a change of the administrators names: the account of the
@@ -161,8 +158,8 @@ type persons func(ctx context.Context, q tenant.Querier) ([]authz.Subject, error
 
 // adminsOf checks the admins of a body against the spec, and gives the read of their subjects, in order: a Provision and
 // a change of the administrators need 1 to MaxAdmins persons, each once, also when a body names one person by two
-// sign-ins. Each is an account that exists, or a sign-in whose subject and issuer are not empty, are at most 1024 bytes
-// and hold no control character, of an issuer that the service trusts. A Retire takes no admins (ST-SUP-RC27-OC13).
+// sign-ins. Each is an account that exists, or a sign-in with a subject that a verified token can hold (authn.ValidSubject),
+// of an issuer that the service trusts. A Retire takes no admins (ST-SUP-RC27-OC13).
 func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 	if s.Action == tenant.RetireAction {
 		if given {
@@ -185,7 +182,7 @@ func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 		if issuer == "" && len(s.TrustedIssuers) == 1 {
 			issuer = s.TrustedIssuers[0]
 		}
-		if !adminPart(admin.Subject) || !adminPart(issuer) || !slices.Contains(s.TrustedIssuers, issuer) {
+		if !authn.ValidSubject(admin.Subject) || !slices.Contains(s.TrustedIssuers, issuer) {
 			return nil, errAdmins
 		}
 		signIns = append(signIns, account.SignIn{Issuer: issuer, Subject: admin.Subject})
@@ -216,20 +213,6 @@ func (s TenantSpec) adminsOf(admins []Admin, given bool) (persons, error) {
 		}
 		return subjects, nil
 	}, nil
-}
-
-// adminPart tells whether a subject or an issuer of an admin is not empty, is at most 1024 bytes, is valid UTF-8 and
-// holds no control character.
-func adminPart(value string) bool {
-	if value == "" || len(value) > maxAdminPartLen || !utf8.ValidString(value) {
-		return false
-	}
-	for _, r := range value {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
 }
 
 // adminTuples gives the tuple of each first administrator on the tenant-qualified service-level resource of t:
@@ -1054,7 +1037,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
-	case !hooked && sqlState(err) == "55P03":
+	case startAgain(err), !hooked && sqlState(err) == "55P03":
 		// Another call holds the lock of the tenant, of the person or of the openings: nothing committed, and a retry
 		// gets the answer of the tenant list.
 		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")
@@ -1078,6 +1061,11 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 func unavailableDB(err error) bool {
 	return tenant.Unavailable(err) || errors.Is(err, ErrUnavailable)
 }
+
+// startAgain tells whether the database ended the transaction and asks for the same call again (SQLSTATE 40001), such as an
+// opening of a tenant by a person whose sign-in moved to another account at that moment (stego_member_room). Nothing
+// committed, whatever ran before.
+func startAgain(err error) bool { return sqlState(err) == "40001" }
 
 // decidedTenant gives the outcome of the decision of a tenant permission: the Decision of an allow, ErrDenied, or the
 // error of a provider that did not decide.

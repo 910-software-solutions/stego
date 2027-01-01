@@ -92,24 +92,26 @@ func boardBase(ns, tenancyNS string) gen.Context {
 	return runtimeService(ns, tenancyNS, boardEntities(), boardCollections(false))
 }
 
-// boardRenameBase is the release before a rename: the owned entity Board with the unique field title of 1 to 40
-// characters, which the list of boards searches, and the optional field note. title is unique, so the release
-// before accepts the sync trigger of its rename only with the unique key of heading (decision on ST-GEN-Q18 (a)).
-func boardRenameBase(ns, tenancyNS string) gen.Context {
-	n, one := 40, 1
-	entities := []types.Entity{{Name: "Board", Fields: []types.Field{{Name: "title", Type: types.FieldTypeString, MinLength: &one, MaxLength: &n, Unique: true},
+// boardCodeBase is the release before the retype of one field: the owned entity Board with the required field code, an
+// int64 of 1 to 999999, which the list of boards searches, and the optional field note.
+func boardCodeBase(ns, tenancyNS string) gen.Context {
+	low, high := 1.0, 999999.0
+	entities := []types.Entity{{Name: "Board", Fields: []types.Field{{Name: "code", Type: types.FieldTypeInt64, Min: &low, Max: &high},
 		{Name: "note", Type: types.FieldTypeString, Optional: true}}}}
 	return runtimeService(ns, tenancyNS, entities, boardCollections(false))
 }
 
-// boardRename is boardRenameBase with the rename board-title-rename of Board.title to heading at expand, with the
-// entities as the compiler gives them (gen.StoredNames): the field keeps its API name title, in the column heading.
-func boardRename(ns, tenancyNS string) gen.Context {
-	ctx := boardRenameBase(ns, tenancyNS)
-	ctx.Entities[0].Fields[0].Name = "heading"
-	ctx.SchemaChanges = []types.SchemaChange{{ID: "board-title-rename", Kind: "rename", Entity: "Board", Field: "heading", From: "title"}}
-	ctx.SchemaHistory = []types.SchemaStep{{Change: "board-title-rename", Phase: "expand"}}
-	entities, err := gen.StoredNames(ctx.Entities, nil, ctx.Collections, ctx.SchemaChanges)
+// boardCodeRetype is boardCodeBase with the retype board-code-retype of Board.code from int64 to a string of 1 to 6
+// digits at expand, which is total both ways, with the entities as the compiler gives them (gen.RetypedNames): the
+// field keeps its name in the API, in the column code_string.
+func boardCodeRetype(ns, tenancyNS string) gen.Context {
+	one := 1
+	ctx := boardCodeBase(ns, tenancyNS)
+	ctx.Entities[0].Fields[0] = types.Field{Name: "code", Type: types.FieldTypeString, MinLength: &one, Pattern: "^[0-9]{1,6}$"}
+	ctx.SchemaChanges = []types.SchemaChange{{ID: "board-code-retype", Kind: "retype", Entity: "Board", Field: "code", From: "int64",
+		Conversion: "int64_to_text", InverseConversion: "text_to_int64", Definition: "int64, min 1, max 999999"}}
+	ctx.SchemaHistory = []types.SchemaStep{{Change: "board-code-retype", Phase: "expand"}}
+	entities, err := gen.RetypedNames(ctx.Entities, nil, ctx.Collections, ctx.SchemaChanges)
 	if err != nil {
 		panic(err)
 	}
@@ -117,11 +119,11 @@ func boardRename(ns, tenancyNS string) gen.Context {
 	return ctx
 }
 
-// boardRenameContract is boardRename with the contract step of board-title-rename after its expand step: the
-// release after the rename, which drops the old column title and the sync trigger (ST-GEN-UC15).
-func boardRenameContract(ns, tenancyNS string) gen.Context {
-	ctx := boardRename(ns, tenancyNS)
-	ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "board-title-rename", Phase: "contract"})
+// boardCodeContract is boardCodeRetype with the contract step of board-code-retype after its expand step: the release
+// after the retype, which drops the old column code and the sync trigger (ST-GEN-UC15).
+func boardCodeContract(ns, tenancyNS string) gen.Context {
+	ctx := boardCodeRetype(ns, tenancyNS)
+	ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "board-code-retype", Phase: "contract"})
 	return ctx
 }
 
@@ -138,8 +140,9 @@ func boardRetypeBase(ns, tenancyNS string) gen.Context {
 // string to int64 with text_to_int64 and int64_to_text and the fill value 0, whose conversion can fail; the retype
 // tag-level-retype of Tag.level from int64 to string with the pattern ^-?[0-9]{1,18}$ and the default 0, with
 // int64_to_text and text_to_int64, which is total both ways (a field with a default, walkthrough 14 W14-B3); and
-// the require board-locale-require of the new field Board.locale, a string of at most 10, with the fill value en. The entities are as the compiler gives them (gen.StoredNames): each
-// retyped field keeps its API name, in the column <field>_<type>.
+// the require board-locale-require of the new field Board.locale, a string of at most 10, with the fill value en. The
+// entities are as the compiler gives them (gen.RetypedNames): each retyped field keeps its API name, in the column
+// <field>_<type>.
 func boardRetype(ns, tenancyNS string) gen.Context {
 	ten := 10
 	ctx := boardRetypeBase(ns, tenancyNS)
@@ -153,7 +156,7 @@ func boardRetype(ns, tenancyNS string) gen.Context {
 	}
 	ctx.SchemaHistory = []types.SchemaStep{{Change: "board-revision-retype", Phase: "expand"}, {Change: "tag-level-retype", Phase: "expand"},
 		{Change: "board-locale-require", Phase: "expand"}}
-	entities, err := gen.StoredNames(ctx.Entities, nil, ctx.Collections, ctx.SchemaChanges)
+	entities, err := gen.RetypedNames(ctx.Entities, nil, ctx.Collections, ctx.SchemaChanges)
 	if err != nil {
 		panic(err)
 	}
@@ -272,8 +275,8 @@ func TestSchemaSteps(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC01-OC22-T06 A rename adds its sync trigger in a migration after the indexes of its new column", func(t *testing.T) {
-		files, _, err := new(postgresadapter.Generator).Generate(boardRename("boards", "boardtenancy"))
+	t.Run("ST-SUP-RC01-OC22-T06 A retype adds its sync trigger in a migration after the indexes of its new column", func(t *testing.T) {
+		files, _, err := new(postgresadapter.Generator).Generate(boardCodeRetype("boards", "boardtenancy"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,21 +286,20 @@ func TestSchemaSteps(t *testing.T) {
 		for _, match := range registered {
 			order = append(order, match[1])
 		}
-		name := "step_0001_board-title-rename_expand"
-		want := []string{"001_initial", "100_tenancy_row_security", name, name + "_index_01", name + "_index_02", postgresadapter.SyncMigrationName(name), name + "_validate"}
+		name := "step_0001_board-code-retype_expand"
+		want := []string{"001_initial", "100_tenancy_row_security", name, name + "_index_01", postgresadapter.SyncMigrationName(name), name + "_validate"}
 		if !slices.Equal(order, want) || !slices.IsSorted(order) {
 			t.Errorf("migrate.go registers %v, want %v in byte order", order, want)
 		}
-		// The unique index of heading is built before the trigger copies title into it (decision on ST-GEN-Q18 (a)).
-		indexes := generated(t, files, "boards/migrations/"+name+"_index_01.sql") + generated(t, files, "boards/migrations/"+name+"_index_02.sql")
-		if !strings.Contains(indexes, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "boards_heading_key" ON public."boards" ("tenant_id" COLLATE pg_catalog."C", "heading" COLLATE pg_catalog."C")`) {
-			t.Errorf("the index migrations of the rename do not build the unique key of heading:\n%s", indexes)
+		index := generated(t, files, "boards/migrations/"+name+"_index_01.sql")
+		if !strings.Contains(index, `CREATE INDEX CONCURRENTLY IF NOT EXISTS "boards_code_string_search" ON public."boards" ("tenant_id" COLLATE pg_catalog."C", "code_string" COLLATE pg_catalog."C")`) {
+			t.Errorf("the index migration of the retype does not build the search index of code_string:\n%s", index)
 		}
 		body, sync := generated(t, files, "boards/migrations/"+name+".sql"), generated(t, files, "boards/migrations/"+name+"_sync.sql")
 		if strings.Contains(body, "CREATE TRIGGER") || strings.Contains(body, "stego_steps") || strings.Contains(body, "stego_schema") {
 			t.Errorf("the migration %s adds the sync trigger or the backfill before the indexes:\n%s", name, body)
 		}
-		if !strings.Contains(sync, `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE ON public."boards"`) || !strings.Contains(sync, "INSERT INTO stego_schema.backfills") {
+		if !strings.Contains(sync, `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE ON public."boards"`) || !strings.Contains(sync, "INSERT INTO stego_schema.backfills") {
 			t.Errorf("the migration %s_sync does not add the sync trigger and the backfill row:\n%s", name, sync)
 		}
 		if !strings.Contains(migrate, `RegisterStep("`+name+`_sync", `) {
@@ -310,89 +312,89 @@ func TestSchemaSteps(t *testing.T) {
 			"both set to one role":                      {"runtime_role": "boards_owner", "owner_role": "boards_owner"},
 			"the owner role set to the default runtime": {"owner_role": "boards_runtime"},
 		} {
-			ctx := boardRename("boards", "boardtenancy")
+			ctx := boardCodeRetype("boards", "boardtenancy")
 			// With no runtime_role the runtime role is the service name with _runtime.
 			ctx.ServiceName = "boards"
 			ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: roles}
 			if _, _, err := new(postgresadapter.Generator).Generate(ctx); err == nil || !strings.Contains(err.Error(), "is also the owner role") {
-				t.Errorf("%s: the rename gives %v, want a refusal of a runtime role that is the owner role", name, err)
+				t.Errorf("%s: the retype gives %v, want a refusal of a runtime role that is the owner role", name, err)
 			}
 		}
-		ctx := boardRename("boards", "boardtenancy")
+		ctx := boardCodeRetype("boards", "boardtenancy")
 		ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: {"runtime_role": "boards_runtime", "owner_role": "boards_owner"}}
 		if _, _, err := new(postgresadapter.Generator).Generate(ctx); err != nil {
-			t.Errorf("the rename with two roles gives %v, want no refusal", err)
+			t.Errorf("the retype with two roles gives %v, want no refusal", err)
 		}
 	})
 
-	t.Run("ST-SUP-RC01-OC39-T02 The contract migration of a rename is its statements in their order, and the release after it holds no old column", func(t *testing.T) {
-		ctx := boardRenameContract("boards", "boardtenancy")
+	t.Run("ST-SUP-RC01-OC39-T02 The contract migration of a retype is its statements in their order, and the release after it holds no old column", func(t *testing.T) {
+		ctx := boardCodeContract("boards", "boardtenancy")
 		ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: {"runtime_role": "boards_runtime", "owner_role": "boards_owner"}}
 		files, _, err := new(postgresadapter.Generator).Generate(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := strings.Join([]string{
-			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_not_null" CHECK ("heading" IS NOT NULL) NOT VALID`,
-			`ALTER TABLE public."boards" VALIDATE CONSTRAINT "boards_heading_not_null"`,
-			`ALTER TABLE public."boards" ALTER COLUMN "heading" SET NOT NULL`,
-			`ALTER TABLE public."boards" DROP CONSTRAINT IF EXISTS "boards_heading_not_null"`,
-			`ALTER TABLE public."boards" ALTER COLUMN "title" DROP NOT NULL`,
-			`DROP TRIGGER IF EXISTS "boards_heading_sync" ON public."boards"`,
-			`ALTER TABLE public."boards" DROP CONSTRAINT IF EXISTS "boards_heading_complete"`,
-			`ALTER TABLE public."boards" DROP COLUMN IF EXISTS "title"`,
-			`DROP FUNCTION IF EXISTS stego_steps."boards_heading_sync"()`,
+			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_not_null" CHECK ("code_string" IS NOT NULL) NOT VALID`,
+			`ALTER TABLE public."boards" VALIDATE CONSTRAINT "boards_code_string_not_null"`,
+			`ALTER TABLE public."boards" ALTER COLUMN "code_string" SET NOT NULL`,
+			`ALTER TABLE public."boards" DROP CONSTRAINT IF EXISTS "boards_code_string_not_null"`,
+			`ALTER TABLE public."boards" ALTER COLUMN "code" DROP NOT NULL`,
+			`DROP TRIGGER IF EXISTS "boards_code_sync" ON public."boards"`,
+			`ALTER TABLE public."boards" DROP CONSTRAINT IF EXISTS "boards_code_string_complete"`,
+			`ALTER TABLE public."boards" DROP COLUMN IF EXISTS "code"`,
+			`DROP FUNCTION IF EXISTS stego_steps."boards_code_sync"()`,
 		}, ";\n") + ";\n"
-		if got := generated(t, files, "boards/migrations/step_0002_board-title-rename_contract.sql"); got != want {
+		if got := generated(t, files, "boards/migrations/step_0002_board-code-retype_contract.sql"); got != want {
 			t.Errorf("the contract migration is\n%s\nwant\n%s", got, want)
 		}
 		migrate := generated(t, files, "boards/migrate.go")
-		for _, text := range []string{`RegisterContractStep("step_0002_board-title-rename_contract", `, `Expand: "step_0001_board-title-rename_expand"`,
-			`Check: "boards_heading_complete", Definition: "CHECK (((heading IS NOT NULL) OR (title IS NULL)))", Trigger: "boards_heading_sync"`, `From: "title", Old: "\"title\""`,
+		for _, text := range []string{`RegisterContractStep("step_0002_board-code-retype_contract", `, `Expand: "step_0001_board-code-retype_expand"`,
+			`Check: "boards_code_string_complete", Definition: "CHECK (((code_string IS NOT NULL) OR (code IS NULL)))", Trigger: "boards_code_sync"`, `From: "code", Old: "\"code\""`,
 			// The drop of the trigger, its check again, the drop of the completeness CHECK and of the old column commit
 			// in one transaction (security review of PR #316, H1).
-			`{SQL: "DROP TRIGGER IF EXISTS \"boards_heading_sync\" ON public.\"boards\"", When: "", Long: false, Guard: true, Also: []string{"ALTER TABLE public.\"boards\" DROP CONSTRAINT IF EXISTS \"boards_heading_complete\"", "ALTER TABLE public.\"boards\" DROP COLUMN IF EXISTS \"title\""}}`,
-			`{SQL: "DROP FUNCTION IF EXISTS stego_steps.\"boards_heading_sync\"()", When: "", Long: false, Guard: false}`,
-			`{SQL: "ALTER TABLE public.\"boards\" VALIDATE CONSTRAINT \"boards_heading_not_null\"", When: "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conrelid = 'public.\"boards\"'::pg_catalog.regclass AND c.conname = 'boards_heading_not_null')", Long: true, Guard: false}`} {
+			`{SQL: "DROP TRIGGER IF EXISTS \"boards_code_sync\" ON public.\"boards\"", When: "", Long: false, Guard: true, Also: []string{"ALTER TABLE public.\"boards\" DROP CONSTRAINT IF EXISTS \"boards_code_string_complete\"", "ALTER TABLE public.\"boards\" DROP COLUMN IF EXISTS \"code\""}}`,
+			`{SQL: "DROP FUNCTION IF EXISTS stego_steps.\"boards_code_sync\"()", When: "", Long: false, Guard: false}`,
+			`{SQL: "ALTER TABLE public.\"boards\" VALIDATE CONSTRAINT \"boards_code_string_not_null\"", When: "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c WHERE c.conrelid = 'public.\"boards\"'::pg_catalog.regclass AND c.conname = 'boards_code_string_not_null')", Long: true, Guard: false}`} {
 			if !strings.Contains(migrate, text) {
 				t.Errorf("migrate.go does not hold %s", text)
 			}
 		}
 		manifest := generated(t, files, "boards/schema_manifest.go")
-		if strings.Contains(manifest, `{Name: "title", Type:`) || strings.Contains(manifest, "OptionalTriggers") || !strings.Contains(manifest, `{Name: "heading", Type: "character varying(40)", NotNull: true}`) ||
-			!strings.Contains(manifest, `const SchemaRelease = "step_0002_board-title-rename_contract"`) {
-			t.Errorf("the manifest of the release after the rename is\n%s", manifest)
+		if strings.Contains(manifest, `{Name: "code", Type:`) || strings.Contains(manifest, "OptionalTriggers") || !strings.Contains(manifest, `{Name: "code_string", Type: "text", NotNull: true}`) ||
+			!strings.Contains(manifest, `const SchemaRelease = "step_0002_board-code-retype_contract"`) {
+			t.Errorf("the manifest of the release after the retype is\n%s", manifest)
 		}
-		// The release of the rename names the NOT NULL CHECK of the contract step, which may be NOT VALID.
-		ctx = boardRename("boards", "boardtenancy")
+		// The release of the retype names the NOT NULL CHECK of the contract step, which may be NOT VALID.
+		ctx = boardCodeRetype("boards", "boardtenancy")
 		ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: {"runtime_role": "boards_runtime", "owner_role": "boards_owner"}}
 		files, _, err = new(postgresadapter.Generator).Generate(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if manifest := generated(t, files, "boards/schema_manifest.go"); !strings.Contains(manifest, `{Name: "boards_heading_not_null", Kind: manifest.KindCheck, Definition: "CHECK ((heading IS NOT NULL))", NotValid: true}`) {
-			t.Errorf("the manifest of the release of the rename does not name the NOT NULL CHECK of the contract step:\n%s", manifest)
+		if manifest := generated(t, files, "boards/schema_manifest.go"); !strings.Contains(manifest, `{Name: "boards_code_string_not_null", Kind: manifest.KindCheck, Definition: "CHECK ((code_string IS NOT NULL))", NotValid: true}`) {
+			t.Errorf("the manifest of the release of the retype does not name the NOT NULL CHECK of the contract step:\n%s", manifest)
 		}
-		// The contract of a rename of a field with a default first gives the new column the default, with the comment
+		// The contract of a retype of a field with a default first gives the new column the default, with the comment
 		// of a relaxed form that states it, in one transaction, while the column has no default (walkthrough 14,
 		// W14-B3).
-		ctx = boardRenameContract("boards", "boardtenancy")
-		ctx.Entities[0].Fields[0].Default = "untitled"
+		ctx = boardCodeContract("boards", "boardtenancy")
+		ctx.Entities[0].Fields[0].Default = "0"
 		files, _, err = new(postgresadapter.Generator).Generate(ctx)
 		if err != nil {
-			t.Fatalf("the contract of a rename of a field with a default: %v", err)
+			t.Fatalf("the contract of a retype of a field with a default: %v", err)
 		}
-		contract := generated(t, files, "boards/migrations/step_0002_board-title-rename_contract.sql")
-		first := "ALTER TABLE public.\"boards\" ALTER COLUMN \"heading\" SET DEFAULT 'untitled';\n" +
-			"COMMENT ON COLUMN public.\"boards\".\"heading\" IS 'stego relax step_0001_board-title-rename_expand\ndefault ''untitled''::character varying(40)';\n"
+		contract := generated(t, files, "boards/migrations/step_0002_board-code-retype_contract.sql")
+		first := "ALTER TABLE public.\"boards\" ALTER COLUMN \"code_string\" SET DEFAULT '0';\n" +
+			"COMMENT ON COLUMN public.\"boards\".\"code_string\" IS 'stego relax step_0001_board-code-retype_expand\ndefault ''0''::text';\n"
 		if !strings.HasPrefix(contract, first) {
 			t.Errorf("the contract migration of a field with a default is\n%s\nwant it to start with\n%s", contract, first)
 		}
-		if migrate := generated(t, files, "boards/migrate.go"); !strings.Contains(migrate, `{SQL: "ALTER TABLE public.\"boards\" ALTER COLUMN \"heading\" SET DEFAULT 'untitled'", When: "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.\"boards\"'::pg_catalog.regclass AND a.attname = 'heading' AND NOT a.attisdropped)", Long: false, Guard: false, Also: []string{"COMMENT ON COLUMN public.\"boards\".\"heading\" IS 'stego relax step_0001_board-title-rename_expand\ndefault ''untitled''::character varying(40)'"}}`) {
+		if migrate := generated(t, files, "boards/migrate.go"); !strings.Contains(migrate, `{SQL: "ALTER TABLE public.\"boards\" ALTER COLUMN \"code_string\" SET DEFAULT '0'", When: "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'public.\"boards\"'::pg_catalog.regclass AND a.attname = 'code_string' AND NOT a.attisdropped)", Long: false, Guard: false, Also: []string{"COMMENT ON COLUMN public.\"boards\".\"code_string\" IS 'stego relax step_0001_board-code-retype_expand\ndefault ''0''::text'"}}`) {
 			t.Errorf("migrate.go does not give the default with its comment while the column has none:\n%s", migrate)
 		}
-		if manifest := generated(t, files, "boards/schema_manifest.go"); !strings.Contains(manifest, `{Name: "heading", Type: "character varying(40)", NotNull: true, Default: "'untitled'::character varying(40)"}`) {
-			t.Errorf("the manifest of the release after the rename of a field with a default is\n%s", manifest)
+		if manifest := generated(t, files, "boards/schema_manifest.go"); !strings.Contains(manifest, `{Name: "code_string", Type: "text", NotNull: true, Default: "'0'::text"}`) {
+			t.Errorf("the manifest of the release after the retype of a field with a default is\n%s", manifest)
 		}
 	})
 	t.Run("ST-SUP-RC01-OC23-T02 The completeness CHECK and the backfill of a retype with no fill value allow a value that does not convert", func(t *testing.T) {
@@ -414,12 +416,16 @@ func TestSchemaSteps(t *testing.T) {
 			t.Errorf("the sync migration of a retype with no fill value does not hold %s:\n%s", want, sync)
 		}
 	})
-	t.Run("ST-SUP-RC01-OC22-T02 Generation refuses a step that is not the expand step of an add or a rename, or an add that the rows cannot take", func(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC22-T02 Generation refuses a step that is not the expand step of an add or a retype, or an add that the rows cannot take", func(t *testing.T) {
 		refused := map[string]func(*gen.Context){
 			"drop": func(ctx *gen.Context) {
 				ctx.Entities[0].Fields = ctx.Entities[0].Fields[:2]
 				ctx.SchemaChanges = append(ctx.SchemaChanges, types.SchemaChange{ID: "board-rank-drop", Kind: "drop", Entity: "Board", Field: "rank", Definition: "int32"})
 				ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "board-rank-drop", Phase: "expand"})
+			},
+			"is of a field in a unique key": func(ctx *gen.Context) {
+				*ctx = boardRetype(ctx.OutputNamespace, ctx.PeerNamespaces[gen.TenancyComponent])
+				ctx.SchemaChanges[0].Definition = "string, unique"
 			},
 			"unique after it": func(ctx *gen.Context) {
 				*ctx = boardRetype(ctx.OutputNamespace, ctx.PeerNamespaces[gen.TenancyComponent])
@@ -512,8 +518,8 @@ func TestSchemaMarker(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC01-OC43-T01 Generation refuses a ledgered migration that is not the baseline, the tenancy row-level security or a step", func(t *testing.T) {
-		for _, name := range []string{"001_initial", "100_tenancy_row_security", "step_0001_add-card_expand", "step_0012_note-title-rename_contract",
-			"step_0002_add-board-note_expand_index_01", "step_0002_add-board-note_expand_validate", "step_0003_note-rename_expand_sync"} {
+		for _, name := range []string{"001_initial", "100_tenancy_row_security", "step_0001_add-card_expand", "step_0012_note-size-retype_contract",
+			"step_0002_add-board-note_expand_index_01", "step_0002_add-board-note_expand_validate", "step_0003_note-retype_expand_sync"} {
 			if err := postgresadapter.CheckLedgerName(name); err != nil {
 				t.Errorf("%s is refused: %v", name, err)
 			}
