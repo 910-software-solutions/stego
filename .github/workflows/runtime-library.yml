@@ -65,9 +65,6 @@ jobs:
       - name: Scan the module for vulnerabilities
         working-directory: registry/runtime
         run: go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./...
-      - name: Test the module
-        working-directory: registry/runtime
-        run: go test -race -count=1 -mod=readonly -timeout=11m ./...
       - name: Fetch the module graph
         # In workspace mode the go command loads the whole module graph, with the go.mod files of requirements
         # that no test builds. Fetch them here, so that the next step reads them from the module cache.
@@ -90,3 +87,41 @@ jobs:
           (cd "$probe" && GOWORK="$work" go build -o /dev/null .)
       - name: Compare the API with the last tag
         run: scripts/runtime-apidiff.sh "$RUNNER_TEMP"
+  # The tests run in two parts at the same time, each on a runner of its own with the limit of the whole job: with the
+  # tests of release train 1 one job needed more than its 14 minutes. The part process is the two packages that need the
+  # most time, command and service; the part rest is every other package that go list names, so the tests of a new
+  # package always run. A package that process names and go list does not fails that part.
+  tests:
+    name: tests (${{ matrix.part }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [process, rest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Test the packages of the part
+        working-directory: registry/runtime
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          module="$(go list -m)"
+          all="$(go list -mod=readonly ./...)"
+          process="$(printf '%s\n' "$module/command" "$module/service")"
+          case "$PART" in
+          process) packages="$process" ;;
+          rest) packages="$(grep -v -x -F -e "$process" <<< "$all")" ;;
+          *) echo "::error::There is no part $PART."; exit 1 ;;
+          esac
+          test -n "$packages"
+          printf '%s\n' "$packages"
+          go test -race -count=1 -mod=readonly -timeout=11m $packages
