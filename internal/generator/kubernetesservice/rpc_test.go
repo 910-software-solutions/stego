@@ -3,8 +3,8 @@ package kubernetesservice
 import (
 	"bytes"
 	"encoding/json"
-	"regexp"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
