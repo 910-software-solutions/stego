@@ -422,7 +422,7 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
-		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && !change.UniqueOfField(c.Entities) && !invariant {
+		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && change.Kind != "follows" && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
 		if invariant {
@@ -501,6 +501,19 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 				references[change.Field] = ref
 				shaped.Entities[at].References = references
 			}
+			continue
+		}
+		if change.Kind == "follows" {
+			// A follows is undone by taking it off its reference, so the mark of the removed rows leaves the shape of the
+			// referenced entity, unless other rows follow it too (ST-DECL-INV130).
+			ref, ok := shaped.Entities[at].References[change.Field]
+			if !ok || !ref.Follows {
+				return Context{}, fmt.Errorf("schema change %q makes the rows of %s follow by the reference %s, which declares no follows", change.ID, change.Entity, change.Field)
+			}
+			references := maps.Clone(shaped.Entities[at].References)
+			ref.Follows = false
+			references[change.Field] = ref
+			shaped.Entities[at].References = references
 			continue
 		}
 		if change.Kind == "within" {

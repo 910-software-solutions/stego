@@ -300,9 +300,9 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		invariantUnique := change.UniqueOfInvariant(ctx.Entities, ctx.Invariants)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || fieldUnique) && step.Phase == "expand")
+		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || change.Kind == "follows" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree, a follows and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {
@@ -620,6 +620,15 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 		}
 		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(treeName(next.name, next.tree)), statement: concurrently(treeIndexSQL(next)),
 			definition: treeIndexDefinition(next)})
+	}
+	if !subset(old.follows, next.follows) {
+		return fmt.Errorf("the step takes the index of a reference by which the rows follow others from the table %s, and an add step only adds", old.name)
+	}
+	for _, column := range next.follows {
+		if !slices.Contains(old.follows, column) {
+			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(followsName(next.name, column)), statement: concurrently(followsIndexSQL(next, column)),
+				definition: followsIndexDefinition(next, column)})
+		}
 	}
 	if next.removed != old.removed {
 		if next.removed == "" {

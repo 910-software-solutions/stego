@@ -94,7 +94,7 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 // and drops the clear column at its contract step (ST-SUP-RC01-OC49, ST-SUP-RC01-OC50). An index builds the prefix
 // index of a string field in the search at its expand step (ST-SUP-RC01-OC55). A tree gives the table of its
 // entity the column and the index of a tree at its expand step, and checks the rows (ST-SUP-RC01-OC59).
-var generatedSchemaKinds = map[string]bool{"add": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true, "index": true, "tree": true}
+var generatedSchemaKinds = map[string]bool{"add": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true, "index": true, "tree": true, "follows": true}
 
 // unbuiltSchemaChanges refuses a declaration with a schema change of a kind that generation does not carry out
 // yet, naming the change and its kind. Checking still accepts it (stego validate), so the author can declare it.

@@ -343,6 +343,9 @@ type tableModel struct {
 	// removed is the column of the mark of a removed row (types.RemovedColumnOf) of an entity whose rows other rows
 	// follow, or empty for any other table. The table then has an index of its marked rows alone (ST-SUP-RP10-LC79).
 	removed string
+	// follows are the reference columns by which the rows follow a row of another table (types.Reference.Follows). Each one
+	// has an index, which finds the rows below a removed row (ST-SUP-RP10-LC79).
+	follows []string
 	// invariants are the declared invariants on the entity of the table that the adapter emits after its indexes
 	// (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	invariants []invariantModel
@@ -385,6 +388,9 @@ func treeName(table, column string) string { return sqlName(table, column, "tree
 
 // markedName gives the name of the index of the marked rows of a table (ST-SUP-RP10-LC79).
 func markedName(table, column string) string { return sqlName(table, column, "marked") }
+
+// followsName gives the name of the index of a reference by which the rows of a table follow others (ST-SUP-RP10-LC79).
+func followsName(table, column string) string { return sqlName(table, column, "follows") }
 
 // lowerName gives the name of the lower-case copy of a column: <column>_lower, cut as sqlName cuts a name, as the
 // runtime's manifest.LowerColumn and query.LowerColumn give it (ST-SUP-RC01-OC55).
@@ -482,6 +488,9 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 			if field.Type != types.FieldTypeRef || field.To == "" {
 				continue
 			}
+			if entity.References[field.Name].Follows {
+				table.follows = append(table.follows, field.ColumnName())
+			}
 			from, to := []string{field.ColumnName()}, []string{keyColumn}
 			if table.owned && owned[field.To] {
 				from, to = append(append([]string{}, table.lead...), from...), append(append([]string{}, table.lead...), to...)
@@ -576,6 +585,11 @@ func checkNamesApart(models []tableModel) error {
 		}
 		if table.tree != "" {
 			if err := claim(relations, treeName(table.name, table.tree), "the tree index of "+table.name+" ("+table.tree+")"); err != nil {
+				return tableFault(table, err)
+			}
+		}
+		for _, column := range table.follows {
+			if err := claim(relations, followsName(table.name, column), "the index of the rows of "+table.name+" that follow by "+column); err != nil {
 				return tableFault(table, err)
 			}
 		}
@@ -978,6 +992,23 @@ func treeIndexDefinition(table tableModel) string {
 		" USING btree (" + deparsedList(treeKeys(table)) + ")"
 }
 
+// followsKeys gives the key columns of the index of a reference by which the rows follow others: the tenant column, the
+// reference and the key, in which a removal reads the rows. Its tenant column has no COLLATE, as in the tree index.
+func followsKeys(table tableModel, column string) []string {
+	return append(append([]string{}, table.lead...), column, keyColumn)
+}
+
+func followsIndexSQL(table tableModel, column string) string {
+	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(followsName(table.name, column)),
+		sqlIdentifier(table.name), strings.Join(quoted(followsKeys(table, column)), ", "))
+}
+
+// followsIndexDefinition gives the definition of that index as pg_get_indexdef writes it.
+func followsIndexDefinition(table tableModel, column string) string {
+	return "CREATE INDEX " + deparsedName(followsName(table.name, column)) + " ON public." + deparsedName(table.name) +
+		" USING btree (" + deparsedList(followsKeys(table, column)) + ")"
+}
+
 // markedKeys gives the key columns of the index of the marked rows: the tenant column and the key. Nearly always it holds
 // no row, so a statement that asks whether the tenant has a marked row reads next to nothing (ST-SUP-RP10-LC79).
 func markedKeys(table tableModel) []string {
@@ -1113,6 +1144,10 @@ func indexSQL(table tableModel) string {
 	// The rows below a row of a tree are read through its tree index (ST-SUP-RC01-OC59).
 	if table.tree != "" {
 		out.WriteString(treeIndexSQL(table))
+	}
+	// A removal reads the rows that follow a row through the index of their reference (ST-SUP-RP10-LC79).
+	for _, column := range table.follows {
+		out.WriteString(followsIndexSQL(table, column))
 	}
 	// Each read of a row that follows another one looks whether the tenant has a marked row above (ST-SUP-RP10-LC79).
 	if table.removed != "" {

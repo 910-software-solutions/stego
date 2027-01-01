@@ -195,6 +195,27 @@ func TestFollows(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DECL-INV130-T F: a follows change names a reference that follows and that no add step brings, and has one expand step", func(t *testing.T) {
+		const contract = "  - {change: task-follows, phase: contract}\n"
+		for _, c := range []struct{ name, changes, before, steps, want string }{
+			{"a step for the reference of an existing entity", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n", "", "", ""},
+			{"a field that is no reference", "  - {id: task-follows, kind: follows, entity: Task, field: name}\n", "", "", "declares no reference of this name with follows: true"},
+			{"no field", "  - {id: task-follows, kind: follows, entity: Task}\n", "", "", "has no field; a follows needs it"},
+			{"a contract step", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n", "", contract, "has an expand step only"},
+			{"the same reference twice", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n  - {id: again, kind: follows, entity: Task, field: project_id}\n", "", "  - {change: again, phase: expand}\n", "names the same reference; keep the first one"},
+			{"an entity that an add step brings", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n  - {id: task-add, kind: add, entity: Task}\n", "  - {change: task-add, phase: expand}\n", "", "its step adds the mark too; remove this change"},
+		} {
+			got := schemaFaults(t, followsService+"schema_changes:\n"+c.changes+"schema_history:\n"+c.before+"  - {change: task-follows, phase: expand}\n"+c.steps, "schema-change-kind", "schema-change-entity", "schema-step")
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Errorf("%s gives %+v", c.name, got)
+				}
+			} else if !slices.ContainsFunc(got, func(f ValidationError) bool { return strings.Contains(f.Message, c.want) }) {
+				t.Errorf("%s gives %+v, want %q", c.name, got, c.want)
+			}
+		}
+	})
+
 	t.Run("ST-DECL-INV130-T C: a way of four references, a circle and a reference of an entity to itself are refused with the way", func(t *testing.T) {
 		four := change(t, followsService, "collections:\n", `  - name: Mark
     resource_type: mark

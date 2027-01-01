@@ -755,6 +755,7 @@ func validateBaseSchema(applied *AppliedState, base, head *types.ServiceDeclarat
 	faults = append(faults, uniqueAddFaults(base, head)...)
 	faults = append(faults, relaxFaults(base, head)...)
 	faults = append(faults, withinFaults(base, head)...)
+	faults = append(faults, followsFaults(base, head)...)
 	faults = append(faults, droppedEntityFaults(base, head)...)
 	faults = append(faults, eventFieldFaults(base, head)...)
 	faults = append(faults, resourceTypeFaults(base, head)...)
@@ -1515,6 +1516,8 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 			}
 		case "tree":
 			entity.Tree = ""
+		case "follows":
+			// followsFaults compares the references themselves.
 		case "unique":
 			if change.UniqueOfField(service.Entities) {
 				// A unique of a field is undone by taking its unique off the field and its group (ST-GEN-INV33,
@@ -1980,6 +1983,40 @@ func relaxFaults(base, head *types.ServiceDeclaration) []BaseFault {
 		}
 		if reason != "" {
 			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: change.Entity, Field: change.Field, Message: fmt.Sprintf("the relax %s of %s.%s does not relax the field in place: %s", change.ID, change.Entity, change.Field, reason)})
+		}
+	}
+	return faults
+}
+
+// followsFaults refuses follows: true on a reference that the base has without it, unless a follows step adds it, and the
+// end of follows, for which there is no step (ST-DECL-INV130): the table that the rows follow has the mark of its removed
+// rows, and the release that runs now has removed rows with rows below them. A reference that the head adds with its
+// field or its entity has its mark from the add step.
+func followsFaults(base, head *types.ServiceDeclaration) []BaseFault {
+	var faults []BaseFault
+	for _, now := range head.Entities {
+		at := slices.IndexFunc(base.Entities, func(e types.Entity) bool { return e.Name == now.Name })
+		if at < 0 {
+			continue
+		}
+		was := base.Entities[at]
+		for _, f := range now.Fields {
+			before, after := was.References[f.Name].Follows, now.References[f.Name].Follows
+			if before == after || !slices.ContainsFunc(was.Fields, func(w types.Field) bool { return w.Name == f.Name }) {
+				continue
+			}
+			fault := BaseFault{Rule: BaseCompatRule, Entity: now.Name, Field: f.Name}
+			if before {
+				fault.Message = fmt.Sprintf("the head takes follows from the reference %s of %s, and no schema step does this yet: a removed row of %s can still have rows of %s below it; keep follows: true", f.Name, now.Name, f.To, now.Name)
+			} else if slices.ContainsFunc(head.SchemaChanges, func(c types.SchemaChange) bool {
+				return c.Kind == "follows" && c.Entity == now.Name && c.Field == f.Name && !slices.ContainsFunc(base.SchemaChanges, func(b types.SchemaChange) bool { return b.ID == c.ID })
+			}) {
+				continue
+			} else {
+				fault.Message = fmt.Sprintf("the head lets the rows of %s follow %s by %s, which no schema step declares; the tables of the release that runs now have rows, so declare a follows step, which adds the mark of the removed rows to the table of %s", now.Name, f.To, f.Name, f.To)
+				fault.Declare = []SuggestedChange{{ID: kebab(now.Name) + "-" + kebab(f.Name) + "-follows", Kind: "follows", Entity: now.Name, Field: f.Name, Phase: "expand"}}
+			}
+			faults = append(faults, fault)
 		}
 	}
 	return faults
