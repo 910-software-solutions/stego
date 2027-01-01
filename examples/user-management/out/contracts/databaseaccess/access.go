@@ -14,6 +14,24 @@ import (
 )
 
 var ErrAccess = errors.New("database objects or runtime permissions differ")
+
+// accessError is a check that the database did not answer. Its text is that of ErrAccess, which errors.Is finds, and
+// it keeps the cause, so a start can tell a database that is away from a login or an object that differs.
+type accessError struct{ cause error }
+
+func (e *accessError) Error() string        { return ErrAccess.Error() }
+func (e *accessError) Is(target error) bool { return target == ErrAccess }
+func (e *accessError) Unwrap() error        { return e.cause }
+
+// unanswered gives the error of a check that ended with err: ErrAccess alone when the database answered, also with no
+// row, and else the accessError of err.
+func unanswered(err error) error {
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
+		return ErrAccess
+	}
+	return &accessError{err}
+}
+
 var roleName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 type object struct{ schema, name, kind, privileges string }
@@ -100,6 +118,7 @@ func GrantRuntime(ctx context.Context, conn *sql.Conn, runtimeRole string) (fail
 // VerifyRuntime checks the current runtime login without changing permissions.
 // It checks the same compiled object set as GrantRuntime. Component schema
 // and generation checks remain required. It does not audit unrelated objects.
+// The error of a database that did not answer keeps its cause.
 func VerifyRuntime(ctx context.Context, db *sql.DB) (failure error) {
 	if ctx == nil || db == nil {
 		return ErrAccess
@@ -107,21 +126,21 @@ func VerifyRuntime(ctx context.Context, db *sql.DB) (failure error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	defer func() {
-		if failure != nil && ctx.Err() != nil {
-			failure = errors.Join(ErrAccess, ctx.Err())
+		if failure != nil && failure != ErrAccess && ctx.Err() != nil {
+			failure = &accessError{errors.Join(failure, ctx.Err())}
 		}
 	}()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return ErrAccess
+		return unanswered(err)
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "SET LOCAL search_path=pg_catalog; SET LOCAL statement_timeout='4000'; SET LOCAL lock_timeout='1000'"); err != nil {
-		return ErrAccess
+		return unanswered(err)
 	}
 	var role string
-	if tx.QueryRowContext(ctx, "SELECT current_user").Scan(&role) != nil {
-		return ErrAccess
+	if err = tx.QueryRowContext(ctx, "SELECT current_user").Scan(&role); err != nil {
+		return unanswered(err)
 	}
 	if _, err = identity(ctx, tx, role, false, true); err != nil {
 		return err
@@ -129,8 +148,8 @@ func VerifyRuntime(ctx context.Context, db *sql.DB) (failure error) {
 	if err = checkObjects(ctx, tx, role, true); err != nil {
 		return err
 	}
-	if tx.Commit() != nil {
-		return ErrAccess
+	if err = tx.Commit(); err != nil {
+		return unanswered(err)
 	}
 	return nil
 }
@@ -153,7 +172,7 @@ func identity(ctx context.Context, tx *sql.Tx, role string, owner, required bool
  FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles o ON o.oid=d.datdba CROSS JOIN pg_catalog.pg_roles r
  WHERE d.datname=current_database() AND r.rolname=$1`, role, owner, required).Scan(&database, &safe)
 	if err != nil || !safe {
-		return "", ErrAccess
+		return "", unanswered(err)
 	}
 	for _, schema := range schemas {
 		err = tx.QueryRowContext(ctx, `SELECT n.nspowner IN(d.datdba,(SELECT oid FROM pg_catalog.pg_roles WHERE rolname='pg_database_owner'))
@@ -164,7 +183,7 @@ func identity(ctx context.Context, tx *sql.Tx, role string, owner, required bool
    FROM pg_catalog.pg_namespace n CROSS JOIN pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_roles r
    WHERE n.nspname=$1 AND d.datname=current_database() AND r.rolname=$2`, schema, role, required).Scan(&safe)
 		if err != nil || !safe {
-			return "", ErrAccess
+			return "", unanswered(err)
 		}
 	}
 	return database, nil
@@ -179,7 +198,7 @@ func checkObjects(ctx context.Context, tx *sql.Tx, role string, required bool) e
 		}
 		if item.kind == "table" {
 			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+name+" IN ACCESS SHARE MODE"); err != nil {
-				return ErrAccess
+				return unanswered(err)
 			}
 			if err := checkObject(ctx, tx, item, role, required); err != nil {
 				return err
@@ -209,7 +228,7 @@ func checkObject(ctx context.Context, tx *sql.Tx, item object, role string, requ
   CROSS JOIN pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_roles r
   WHERE n.nspname=$1 AND c.relname=$2 AND d.datname=current_database() AND r.rolname=$6`, item.schema, item.name, item.privileges, kind, required, role).Scan(&safe)
 	if err != nil || !safe {
-		return ErrAccess
+		return unanswered(err)
 	}
 	return nil
 }
