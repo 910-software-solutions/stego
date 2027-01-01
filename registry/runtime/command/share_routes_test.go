@@ -201,6 +201,14 @@ func TestShareRoutes(t *testing.T) {
 			f.must(t, http.StatusNotFound, "invitation.not_valid", "bob", accept, "", `{"secret":"`+secret+`"}`)
 		}
 		f.must(t, http.StatusOK, "", "bob", accept, "", one)
+		// The share stays while ann may not share the row, and only a repeated call then gives nothing.
+		f.kept["order:"+orderOne] = true
+		f.must(t, http.StatusOK, orderOne, "bob", "GET /stego/my-shares", "", "")
+		f.must(t, http.StatusNotFound, "invitation.not_valid", "bob", accept, "", one)
+		if got := f.viewers(t, orderOne); got != "guest:bob" {
+			t.Errorf("after ann lost the permission the viewers are %q", got)
+		}
+		delete(f.kept, "order:"+orderOne)
 		_, again := f.give(t, "i-3", orderOne)
 		f.must(t, http.StatusConflict, "share.exists", "bob", accept, "", again)
 		f.must(t, http.StatusOK, "", "cid", accept, "", again)

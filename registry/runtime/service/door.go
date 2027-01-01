@@ -71,6 +71,18 @@ func (d *door) fixCaller(name string, r limit.Rate, patterns ...string) error {
 	return nil
 }
 
+// acceptRate and acceptBurst are the fixed limit of each caller on a route that accepts an invitation by its secret.
+const acceptRate, acceptBurst = "10/m", 10
+
+// fixAccept fixes the limit of route, which accepts an invitation by a secret that a caller could guess.
+func (d *door) fixAccept(name, route string) error {
+	rate, err := limit.ParseRate(acceptRate, acceptBurst)
+	if err != nil {
+		return errors.New("service: the fixed limit of the acceptance of an invitation is not good")
+	}
+	return d.fixCaller(name, rate, route)
+}
+
 // passage is one request at the door: its verified identity and the pattern of its route, or empty for a request that no
 // route matches. callerOnly tells that the request takes nothing from the budget of a tenant.
 type passage struct {

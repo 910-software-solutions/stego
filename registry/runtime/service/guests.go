@@ -2,7 +2,6 @@ package service
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
-	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -22,9 +20,6 @@ const (
 	PersonSharesSetting = "STEGO_GUEST_SHARES_PER_TENANT"
 	ShareTenantsSetting = "STEGO_GUEST_TENANTS"
 )
-
-// acceptShareRate is the fixed limit of each caller on the acceptance of a share, on which a caller could guess a secret.
-const acceptShareRate, acceptShareBurst = "10/m", 10
 
 // Guests are the entities whose rows a person can get a share of, also one who is no member of the tenant, and the rules
 // of their shares (ST-DECL-EN32).
@@ -89,11 +84,7 @@ func (g *Guests) serve(svc *Service) (*command.ShareRoutes, error) {
 	if err != nil {
 		return nil, err
 	}
-	rate, err := limit.ParseRate(acceptShareRate, acceptShareBurst)
-	if err != nil {
-		return nil, errors.New("service: the fixed limit of the acceptance of a share is not good")
-	}
-	return routes, svc.door.fixCaller("accept-share", rate, p.memberRoute(AcceptSharePath))
+	return routes, svc.door.fixAccept("accept-share", p.memberRoute(AcceptSharePath))
 }
 
 // shareSetting reads the limit name, from 1 to most, or gives preset with no value.

@@ -138,6 +138,15 @@ func TestRoles(t *testing.T) {
 		if a := accept(f.b, "eve", made.Secret); a.status != http.StatusNotFound || a.body.Code != "invitation.not_valid" {
 			t.Errorf("the used secret answered eve %d %s", a.status, a.text)
 		}
+		limited := 0
+		for range 12 {
+			if a := accept(f.b, "moe", made.Secret); a.status == http.StatusTooManyRequests && a.body.Code == "rate.caller_limited" {
+				limited++
+			}
+		}
+		if limited != 2 {
+			t.Errorf("%d of 12 guesses of moe were limited, want 2", limited)
+		}
 		rows := members(f.a, "bob")
 		bob := rows[f.subject("bob")]
 		if len(rows) != 2 || !bob.Me || bob.Invitation != made.ID || len(bob.Roles) != 1 || bob.Roles[0].Role != "editor" || bob.Roles[0].Label != "Can write" || rows[f.subject("ann")].Me {

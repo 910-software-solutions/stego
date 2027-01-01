@@ -80,8 +80,14 @@ Make the link and the page for it as for a member: see
 An invitation opens the row only while the person who made it may still share the row. So it ends when that person loses
 the permission or leaves the tenant.
 
-> **A share stays when the person who gave it leaves.** Only the open invitations of that person end. Before somebody
-> leaves, look at the shares of their rows with `GET /shares`, and end those that you do not want.
+> **A share stays when the person who gave it leaves or loses the permission.** Only the open invitations of that person
+> end.
+
+To end a share that stayed:
+
+1. List the people of the row with `GET /shares?entity=...&id=...`, or each share of the tenant with `GET /shares`. The
+   first needs a permission that gives a share of the row, and both pass with the permission of the guests.
+2. Send `entity`, `id`, `as` and `account` of the line to `POST /shares/end`. The person loses the row within a few seconds.
 
 A person can have at most 100 shares in one tenant, and shares in at most 1,000 tenants. The settings
 `STEGO_GUEST_SHARES_PER_TENANT` (1 to 1,000) and `STEGO_GUEST_TENANTS` (1 to 5,000) of the deployment change this.
