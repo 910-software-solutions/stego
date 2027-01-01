@@ -462,6 +462,10 @@ type Resource struct {
 	// refuses another version before the fill, and refuses a request with no version when the fill changes the row
 	// (ST-SUP-RP10-LC77).
 	Entity string
+	// Live tells whether the row of the ID $2 in the tenant $1 is there: it is not removed, and it follows no removed row
+	// (ST-SUP-RP10-LC79). It gives one bool, false for a missing row. It is empty for an entity that follows no row and
+	// that no row follows.
+	Live string
 	// ValidID tells whether id is a key of the resource, such as a uuid.
 	ValidID func(id string) bool
 	// Service is the service name of the service-level resource <Type>:<Service>, such as service:todo-svc, on which
@@ -613,12 +617,14 @@ func checkResource(owner, permission string, r *Resource) error {
 		return nil
 	case permission == "" || r == nil:
 		return fmt.Errorf("command: %s declares a permission without its resource, or a resource without a permission", owner)
-	case r.Service != "" && (r.Type == "" || r.Token != "" || r.ValidID != nil || r.Entity != ""):
-		return fmt.Errorf("command: the service-level resource of %s needs its type, and no token statement, no ValidID and no entity", owner)
+	case r.Service != "" && (r.Type == "" || r.Token != "" || r.Live != "" || r.ValidID != nil || r.Entity != ""):
+		return fmt.Errorf("command: the service-level resource of %s needs its type, and no statement, no ValidID and no entity", owner)
 	case r.Service != "":
 		return nil
 	case r.Type == "" || r.ValidID == nil:
 		return fmt.Errorf("command: the resource of %s needs its type and ValidID", owner)
+	case r.Live != "" && (!strings.Contains(r.Live, "$1") || !strings.Contains(r.Live, "$2")):
+		return fmt.Errorf("command: the statement Live of the resource of %s does not take the tenant as $1 and the ID as $2", owner)
 	}
 	if strings.ContainsAny(r.Token, `'"()`) || strings.Contains(r.Token, "$$") || strings.Contains(r.Token, "--") ||
 		strings.Contains(r.Token, "/*") {
@@ -1041,6 +1047,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	} else if id == "" || !r.ValidID(id) {
 		return ErrDenied
 	}
+	live := true
 	if r.Service == "" {
 		if err := s.setLockTimeout(ctx); err != nil {
 			return s.fail(ctx, "lock timeout", err)
@@ -1060,6 +1067,13 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 		// token of the row.
 		_ = token
 		s.resourceVersion = version.Int64
+		// A removed row, and a row that follows one, is denied as a missing row is, with the same calls: its
+		// relationships can still be there (ST-SUP-RP10-LC79).
+		if r.Live != "" {
+			if err := s.queryRow(ctx, r.Live, s.tenant.ID(), id).Scan(&live); err != nil {
+				return s.fail(ctx, "read whether the resource is removed", err)
+			}
+		}
 	}
 	allowed, err := s.evaluate(ctx, s.az, permission, r.Type, id, "", nil)
 	switch {
@@ -1075,7 +1089,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	case err != nil:
 		return internalf("the permission of the command was not decided")
 	}
-	if !allowed {
+	if !allowed || !live {
 		return ErrDenied
 	}
 	if r.Service == "" {

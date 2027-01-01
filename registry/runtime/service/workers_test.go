@@ -637,13 +637,13 @@ func TestWorkerSlots(t *testing.T) {
 			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
 		for _, c := range []struct {
 			name string
-			// open is the bound that the operator sets, and others are the destinations beside authz.
+			// open is the bound that the operator sets, and others are the destinations beside those of the relay.
 			open, others, slots, short, pool int
 		}{
 			{"the default pool holds all eight", 16, 2, 11, 0, 16},
 			{"a pool of 12 holds one less", 12, 2, 10, 1, 12},
 			{"a small pool gives none and does not grow for them", 4, 2, 4, 7, 6},
-			{"a small pool grows for the own slot of each destination, the relay included", 4, 4, 5, 7, 7},
+			{"a small pool grows for the own slot of each destination, the relay and its clean-up included", 4, 4, 6, 7, 8},
 		} {
 			p := parts([]command.Declared{orderEntity(t)}, nil)
 			p.TenantConfig = func(dsn string) (pgconn.Config, error) {

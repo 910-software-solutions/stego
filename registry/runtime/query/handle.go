@@ -117,6 +117,11 @@ type Spec struct {
 	// Tree declares that the rows of the entity form a tree. Nil is an entity that is no tree: each of its statements
 	// is as it was before trees, and Children, Path, Size and Shared refuse it.
 	Tree *Tree
+	// Live is the generated condition, with AND before it, that a row of the entity is there (ST-SUP-RP10-LC79): it is not
+	// removed, and no row that it follows is. It names the row {row}, for which each statement puts its table or its alias,
+	// and $1 is the tenant. The mark of a tree is in Tree. Empty is an entity that follows no row and that no row follows:
+	// each of its statements is as it was before Live.
+	Live string
 }
 
 // ColumnType is the declared type of a column, by which the read audit converts its value (Spec.Types).
@@ -532,6 +537,9 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (_ *Entity[T], err e
 		if t, typed := spec.Types[column]; !seen[column] || column == spec.Key || (typed && t != ColumnText) {
 			return nil, fmt.Errorf("query: the entity %s declares %q in the C collation, which is not one of its text columns other than the key", spec.Name, column)
 		}
+	}
+	if spec.Live != "" && (!strings.HasPrefix(spec.Live, " AND ") || !strings.Contains(spec.Live, liveRow)) {
+		return nil, fmt.Errorf("query: the entity %s declares Live, which is no condition over %s", spec.Name, liveRow)
 	}
 	if err := spec.checkTree(); err != nil {
 		return nil, err

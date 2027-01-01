@@ -306,6 +306,10 @@ type EntitySpec[T any] struct {
 	// entity that has none. A create, a move and the work on a child take the loaded value of each reference that
 	// is set, and nothing else (ST-SUP-RP10-LC05).
 	Parent []Reference[T]
+	// Follows are the references by which a row follows another one: a delete of that row removes this one too
+	// (ST-DECL-INV130). A create and a move of the reference are not found while that row is removed, or is below one that
+	// is (ST-SUP-RP10-LC79).
+	Follows []Follow[T]
 	// Within reads each field of a value that a reference of this entity, or of another entity to this one, is held
 	// within (Reference.Within), by its declared name, such as project_id and value.ProjectID; an empty string is a
 	// field that is not set (ST-SUP-RP10-LC37).
@@ -322,6 +326,11 @@ type EntitySpec[T any] struct {
 	// service's schema: a delete of a row clears each of them on the row's resource, whatever wrote the tuple
 	// (ST-SUP-Q118). The handle is bound with them, but a fill relates only its own relations.
 	Relations []string
+	// Cleanup is true when the schema proves that a relationship of a deleted row gives nobody a permission on a row
+	// that is left: no resource names a row of the entity but by a reference, which holds the row. The relationships of
+	// the rows of a DeleteAll and of a removal then go through authz.CleanupDestination, behind no grant and before
+	// none (ST-SUP-RP06-LC29).
+	Cleanup bool
 	// Sealed is true when the entity has a readable secret field, which Values gives as SealAt and Scan reads into
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
@@ -348,6 +357,9 @@ type EntitySpec[T any] struct {
 	Tenant bool
 	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
 	Tree *Tree
+	// Removal declares that other rows follow the rows, or that the rows follow other ones, so a delete takes the rows
+	// below a row with it (ST-SUP-RP10-LC79), or is nil.
+	Removal *Removal
 	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
 	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
@@ -610,17 +622,17 @@ func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.
 	return nil
 }
 
-// writeTuples enqueues the kept tuple writes of a call over many rows in one step, after it ended the shares of the rows
-// that the call deleted, and ends the keeping.
+// writeTuples enqueues the kept tuple writes of a call over many rows in one step, with the clean-up of the rows that
+// it removed, after it ended the shares of the rows that the call deleted, and ends the keeping.
 func (s *state) writeTuples(ctx context.Context) error {
-	writes, unshared := *s.tuples, s.unshared
-	s.tuples, s.unshared = nil, nil
+	writes, removed, unshared := *s.tuples, s.removed, s.unshared
+	s.tuples, s.removed, s.unshared = nil, nil, nil
 	for _, statement := range slices.Sorted(maps.Keys(unshared)) {
 		if err := s.endShares(ctx, statement, unshared[statement]...); err != nil {
 			return err
 		}
 	}
-	if len(writes) == 0 {
+	if len(writes) == 0 && len(removed) == 0 {
 		return nil
 	}
 	if err := s.setLockTimeout(ctx); err != nil {
@@ -628,6 +640,11 @@ func (s *state) writeTuples(ctx context.Context) error {
 	}
 	if _, err := s.az.WriteAll(ctx, writes); err != nil {
 		return s.afterWrite(ctx, "relate", err)
+	}
+	for _, resourceType := range slices.Sorted(maps.Keys(removed)) {
+		if err := s.az.RemoveRows(ctx, resourceType, removed[resourceType]); err != nil {
+			return s.afterWrite(ctx, "clean up", err)
+		}
 	}
 	return nil
 }
@@ -658,12 +675,36 @@ func (r *Repository[T]) unrelateAll(ctx context.Context, id string) error {
 	if len(relations) == 0 {
 		return nil
 	}
+	if s.removed != nil && e.spec.Cleanup {
+		s.removed[e.spec.ResourceType] = append(s.removed[e.spec.ResourceType], id)
+		return nil
+	}
 	resource, err := authz.NewResource(s.tenant, e.spec.ResourceType, id)
 	if err != nil {
 		return s.breakWith(internalf("the row of %s has a key that is not a resource key", e.spec.Name))
 	}
 	for _, relation := range relations {
 		if err := s.writeTuple(ctx, authz.OperationDeleteRelation, authz.Tuple{Resource: resource, Relation: relation}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearRemoved deletes, before a new row is related, the relationships of a removed row whose ID the new row ids takes
+// and which wait for the clean-up of the relay (ST-SUP-RP06-LC29): through the destination of the grants, so the deletes
+// land before the grants of the new row. A CreateAll asks once for all of its rows, at its end.
+func (r *Repository[T]) clearRemoved(ctx context.Context, ids ...string) error {
+	s, e := r.st, r.entity
+	if !e.spec.Cleanup || s.tuples != nil {
+		return nil
+	}
+	removed, err := s.az.Removed(ctx, e.spec.ResourceType, ids)
+	if err != nil {
+		return s.afterWrite(ctx, "clean up", err)
+	}
+	for _, id := range removed {
+		if err := r.unrelateAll(ctx, id); err != nil {
 			return err
 		}
 	}
@@ -887,11 +928,18 @@ func NewEntity[T any](spec EntitySpec[T]) (_ *Entity[T], err error) {
 			return nil, fmt.Errorf("command: a schema relation of %s: %w", spec.Name, err)
 		}
 	}
+	if err := checkFollows(spec.Name, spec.Follows); err != nil {
+		return nil, err
+	}
+	spec.Follows = slices.Clone(spec.Follows)
 	tree, err := checkTree(spec)
 	if err != nil {
 		return nil, err
 	}
 	spec.Tree = tree
+	if spec.Removal, err = checkRemoval(spec); err != nil {
+		return nil, err
+	}
 	if spec.Caller, err = checkCaller(spec); err != nil {
 		return nil, err
 	}
@@ -911,9 +959,12 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if !strings.Contains(spec.Select, "$1") || spec.Scan == nil || spec.Clone == nil || spec.ValidID == nil {
 		return nil, fmt.Errorf("command: the read-only entity %s needs a Select that takes the tenant as $1, Scan, Clone and ValidID", spec.Name)
 	}
+	if len(spec.Follows) > 0 {
+		return nil, fmt.Errorf("command: the read-only entity %s has Follows, which only a write reads", spec.Name)
+	}
 	if spec.SelectForUpdate != "" || spec.SelectForDelete != "" || spec.Insert != "" || spec.Update != "" || spec.Delete != "" ||
 		spec.Values != nil || spec.State != nil || spec.KeyChanged != nil || spec.Sealed || len(spec.Relationships) > 0 ||
-		len(spec.Relations) > 0 || spec.Tenant || spec.Link || spec.LockAtMost != 0 || spec.EventData != nil {
+		len(spec.Relations) > 0 || spec.Tenant || spec.Removal != nil || spec.Link || spec.LockAtMost != 0 || spec.EventData != nil {
 		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events, a Lock at most or the mark of a link", spec.Name)
 	}
 	if spec.ResourceType != "" && spec.ReadPermission == "" {
@@ -2176,6 +2227,9 @@ type state struct {
 	unshared map[string][]string
 	// unguested are the guests who lost a share with a row that the attempt deleted, whose stored answers it closes.
 	unguested []string
+	// removed, when it is not nil, collects by resource type the IDs of the rows with EntitySpec.Cleanup that a DeleteAll
+	// or a removal deleted, whose relationships writeTuples hands to the clean-up of the relay (ST-SUP-RP06-LC29).
+	removed map[string][]string
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
@@ -3302,6 +3356,15 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	if err != nil {
 		return nil, nil, r.failWrite(ctx, "create "+e.spec.Name, scanFailed(err))
 	}
+	// A CreateAll looks at the rows that its new rows follow once, after the last one.
+	if decided == nil {
+		if err := r.checkFollowed(ctx, nil, written); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := r.clearRemoved(ctx, meta.ID); err != nil {
+		return nil, nil, err
+	}
 	if len(rows) > 0 {
 		if err := r.relate(ctx, meta.ID, refs, nil); err != nil {
 			return nil, nil, err
@@ -3425,6 +3488,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err != nil {
 		return nil, r.failWrite(ctx, step, err)
 	}
+	if err := r.checkFollowed(ctx, &from2.value, stored); err != nil {
+		return nil, err
+	}
 	// A moved reference moves its relation: the old tuple goes and the new one is written.
 	var touch, drop []reference
 	for _, m := range moves {
@@ -3494,10 +3560,8 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if err := r.decideParents(ctx, "delete", parent, from2.value); err != nil {
 		return err
 	}
-	if e.spec.Tree != nil {
-		if done, err := r.deleteTree(ctx, from2); err != nil || done {
-			return err
-		}
+	if done, err := r.deleteWithBelow(ctx, from2); err != nil || done {
+		return err
 	}
 	if err := r.changeOne(ctx, "delete "+e.spec.Name, e.spec.Delete, from2.meta); err != nil {
 		return err

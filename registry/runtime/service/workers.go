@@ -625,6 +625,9 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		}); err != nil {
 			return nil, err
 		}
+		if err := w.worker.Register(w.relay.Cleanup()); err != nil {
+			return nil, err
+		}
 		worker, relay, interval := w.worker, w.relay, p.WatchInterval
 		set = append(set, modes.Component{Name: RelayWatchName, Run: func(ctx context.Context) error {
 			return relay.Watch(ctx, interval, func(ctx context.Context) (time.Duration, error) {

@@ -114,6 +114,8 @@ type entity struct {
 	collated  []string
 	// tree is what the query runtime reads of the tree of the entity, or nil for an entity that is no tree.
 	tree *TreeRead
+	// live is the condition that hides a removed row and the rows that follow it, or empty (query.Spec.Live).
+	live string
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -287,6 +289,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		if err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}
+		e.live = liveRows(ctx.Entities, e)
 		if err := e.bindTree(trees); err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}

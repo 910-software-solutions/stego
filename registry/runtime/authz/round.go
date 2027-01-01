@@ -24,8 +24,8 @@ const _ = uint(RoundCeiling - RoundBound)
 
 // RelaySlots is the number of claim slots that the destination authz asks for (outbox.Destination.Slots), so the
 // deliveries of a burst wait together and land in the same rounds. The worker gives them within the connections that
-// its pool already has. With two more destinations it runs 11 slots and needs 13 connections, which the default pool of
-// 16 holds.
+// its pool already has. With CleanupDestination and two more destinations it runs 11 slots and needs 13 connections,
+// which the default pool of 16 holds.
 const RelaySlots = 8
 
 // landing is one tuple write that a delivery waits for.
@@ -325,32 +325,10 @@ func (r *Relay) write(ctx context.Context, members []*landing) (Token, error) {
 // deleteEach makes the filtered deletes at one time, waits for all of them, and gives the first error of the list. A panic
 // of one is a panic of the caller.
 func (r *Relay) deleteEach(ctx context.Context, filtered []Filter) error {
-	errs, panicked := make([]error, len(filtered)), make([]any, len(filtered))
-	var all sync.WaitGroup
-	for i, filter := range filtered {
-		all.Go(func() {
-			defer func() { panicked[i] = recover() }()
-			_, errs[i] = r.relationships.Delete(ctx, []Filter{filter}, nil)
-		})
-	}
-	all.Wait()
-	for i := range filtered {
-		if panicked[i] != nil {
-			panic(panicked[i])
-		}
-	}
-	for _, err := range errs {
-		// A refusal is of one tuple, so it decides before the failure of a call that it or its round ended.
-		if IsRefused(err) {
-			return err
-		}
-	}
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return each(len(filtered), RoundBound, func(i int) error {
+		_, err := r.relationships.Delete(ctx, filtered[i:i+1], nil)
+		return err
+	})
 }
 
 // lockFloor begins a floor transaction and locks the floor row in it. The caller ends the transaction.

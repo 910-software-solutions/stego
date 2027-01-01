@@ -9,7 +9,7 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate`, `index` and `tree`. The schema history puts the steps of the
+`seal`, `relate`, `index`, `tree` and `follows`. The schema history puts the steps of the
 changes in order. A step moves one change
 to `expand` or to `contract`.
 
@@ -499,6 +499,41 @@ move rows, stop the moves during the deploy, or look for such rows after it.
 a tree. No step removes a tree or moves it to another parent yet, so the check
 against the base refuses both. To stop its use, keep `tree` and take `children`,
 `path`, `size` and `shared` from the collections.
+
+## Follows steps
+
+A reference with `follows: true` lets a row go with the row that it names (see
+[Rows that go with another row](follows.md)). The table of the named entity then
+has the nullable column `removed_at` and an index of its marked rows,
+`<table>_removed_at_marked`. A tree uses its column `tree_removed_at`. The table of
+the reference has the index `<table>_<reference>_follows`, in which a removal finds
+its rows. When the tables of the release before have rows, add `follows` with a
+follows step, which has an expand step only:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+schema_changes:
+  - {id: task-follows, kind: follows, entity: Task, field: project_id}
+schema_history:
+  - {change: task-follows, phase: expand}
+```
+
+The step adds the column, which writes no row again, and builds each index
+`CONCURRENTLY`. When other rows follow the same entity already, it builds only the
+index of the reference. An add step that brings the entity or the reference does
+the same work, so declare no follows change beside it.
+
+The release before does not know the mark. Until its last pod stops, such a pod
+still shows a deleted project and its tasks, and it can still add a task to it. The
+worker deletes such a task too. A row that refers to the project and does not
+follow it stops the removal: its message waits, and it ends when you delete that
+row. So do the first delete of a large row after the deploy.
+
+`stego compat` names the follows step to declare. No step takes `follows` away yet,
+so the check against the base refuses it.
 
 ## Unique steps
 

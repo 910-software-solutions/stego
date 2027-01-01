@@ -186,6 +186,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateKeyBytes(service)...)
 	faults.Entities = append(faults.Entities, validateDeclaredInvariants(service)...)
 	faults.Entities = append(faults.Entities, validateTrees(service)...)
+	faults.Entities = append(faults.Entities, validateFollows(service)...)
 	faults.Entities = append(faults.Entities, validateRemovedSettings(service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities))...)

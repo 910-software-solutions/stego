@@ -116,6 +116,8 @@ type treeEnv struct {
 	nodes  *Entity[treeNode]
 	cmd    *Command[testProbe]
 	keys   atomic.Int64
+	// removes are the entities that step gives the worker: the node alone, or what a test gives.
+	removes map[string]TreeEntity
 }
 
 // newTreeEnv makes the environment; change, when given, changes the tree first, and nil with none true declares no tree.
@@ -138,7 +140,24 @@ func newTreeEnvOf(t *testing.T, nodeSpec EntitySpec[treeNode]) *treeEnv {
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON "+table+" TO "+e.roles[0])
 	}
 	e.exec(`INSERT INTO tree_spaces (tenant_id, id, name) VALUES ('t1', 's1', 'S1'), ('t1', 's2', 'S2')`)
-	spaceSpec := spec("Space", "space", "tree_spaces", []string{"name"},
+	var err error
+	if e.spaces, err = NewEntity(treeSpaceSpec()); err != nil {
+		t.Fatal(err)
+	}
+	if e.nodes, err = NewEntity(nodeSpec); err != nil {
+		t.Fatal(err)
+	}
+	e.removes = map[string]TreeEntity{"Node": e.nodes}
+	e.cmd = e.command("change-tree", func(s *CommandSpec[testProbe]) {
+		s.RetryOnConflict, s.ChangeEvents = 5, changeEventsOf("Space", "Node")
+		s.LockTimeout = 5 * time.Second
+	}, e.spaces, e.nodes)
+	return e
+}
+
+// treeSpaceSpec is the declaration of the space.
+func treeSpaceSpec() EntitySpec[treeSpace] {
+	s := spec("Space", "space", "tree_spaces", []string{"name"},
 		func(s Scanner) (treeSpace, Meta, error) {
 			var v treeSpace
 			var m Meta
@@ -148,19 +167,8 @@ func newTreeEnvOf(t *testing.T, nodeSpec EntitySpec[treeNode]) *treeEnv {
 		},
 		func(v treeSpace) []any { return []any{v.ID, v.Name} },
 		func(v treeSpace) map[string]any { return map[string]any{"id": v.ID, "name": v.Name} })
-	spaceSpec.Within = map[string]func(treeSpace) string{"space_id": func(v treeSpace) string { return v.ID }}
-	var err error
-	if e.spaces, err = NewEntity(spaceSpec); err != nil {
-		t.Fatal(err)
-	}
-	if e.nodes, err = NewEntity(nodeSpec); err != nil {
-		t.Fatal(err)
-	}
-	e.cmd = e.command("change-tree", func(s *CommandSpec[testProbe]) {
-		s.RetryOnConflict, s.ChangeEvents = 5, changeEventsOf("Space", "Node")
-		s.LockTimeout = 5 * time.Second
-	}, e.spaces, e.nodes)
-	return e
+	s.Within = map[string]func(treeSpace) string{"space_id": func(v treeSpace) string { return v.ID }}
+	return s
 }
 
 // seed inserts nodes of s1 as the superuser, each as id or id<parent, in the order given.
@@ -1072,7 +1080,7 @@ func (e *treeEnv) step(ctx context.Context, d outbox.Delivery) error {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := RemoveBelow(ctx, e.rt, map[string]TreeEntity{"Node": e.nodes}, tx, d); err != nil {
+	if err := RemoveBelow(ctx, e.rt, e.removes, tx, d); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -1474,7 +1482,7 @@ func TestTreeRemoval(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC67-T11 A step deletes no more rows after half of the time to its deadline, at least one row, and stages the rest", func(t *testing.T) {
 		e := newTreeEnv(t, nil)
 		e.seed("r")
-		e.exec(`INSERT INTO tree_nodes (tenant_id, id, space_id, parent_id, name) SELECT 't1', 'c' || i, 's1', 'r', 'c' || i FROM generate_series(1, 30) i`)
+		e.exec(`INSERT INTO tree_nodes (tenant_id, id, space_id, parent_id, name) SELECT 't1', 'c' || i, 's1', 'r', 'c' || i FROM generate_series(1, 60) i`)
 		if err := e.do(e.remove("r")); err != nil {
 			t.Fatal(err)
 		}
@@ -1486,8 +1494,9 @@ func TestTreeRemoval(t *testing.T) {
 		if err := e.step(ctx, e.removal()); err != nil {
 			t.Fatal(err)
 		}
-		if left := e.count(`SELECT count(*) FROM tree_nodes`); left < 11 || left > 30 {
-			t.Fatalf("%d rows are left, want a part of 31", left)
+		if left := e.count(`SELECT count(*) FROM tree_nodes`); left < 11 || left > 60 {
+			// Each row reads the clock once or more, and half of the time is 50 reads.
+			t.Fatalf("%d rows are left, want a part of 61", left)
 		}
 		// With no time at all, one row for each message.
 		before := e.count(`SELECT count(*) FROM tree_nodes`)

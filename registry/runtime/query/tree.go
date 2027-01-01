@@ -606,7 +606,7 @@ func (e *entity) rowColumnsStatement(columns string) string {
 	if e.spec.Tree != nil {
 		return e.unmarkedStatement(columns)
 	}
-	return "SELECT " + columns + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2"
+	return "SELECT " + columns + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2" + e.live("")
 }
 
 // rowArguments gives the arguments of rowColumnsStatement after the tenant, from $2.
@@ -622,7 +622,7 @@ func (e *entity) rowArguments(id string) []any {
 func (e *entity) pathStatement() string {
 	columns := append(slices.Clone(e.spec.Columns), e.spec.TokenColumn)
 	return e.aboveSQL() + "SELECT t." + strings.Join(columns, ", t.") + " FROM above AS a JOIN " + e.table + " AS t ON t." + TenantColumn +
-		" = $1 AND t." + e.spec.Key + " = a.id WHERE " + notMarked + " ORDER BY a.level"
+		" = $1 AND t." + e.spec.Key + " = a.id WHERE " + notMarked + e.live("t.") + " ORDER BY a.level"
 }
 
 // below gives the predicate of the rows directly below parent, under the alias t: the tenant, no mark and the parent.

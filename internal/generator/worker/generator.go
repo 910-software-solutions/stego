@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/follows"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -703,13 +704,27 @@ func renderRunners(m *model) []byte {
 						e = d
 					}
 				}
-				cols := command.ViewColumns(e, m.tenantKey)
-				quoted := make([]string, len(cols))
-				for i, c := range cols {
-					quoted[i] = strconv.Quote(c)
-				}
-				w.f("%q: {%s}", command.TableName(name), strings.Join(quoted, ", "))
+				w.f("%s", m.viewGrant(e))
 				break
+			}
+		}
+	}
+	// A read and a write of a row that follows another one look whether that one is removed (ST-SUP-RP10-LC79).
+	rows := follows.New(m.ctx.Entities, m.tenantKey)
+	for _, wk := range m.workers {
+		if wk.consumes == "" {
+			continue
+		}
+		for _, name := range slices.Concat(wk.decl.Writes, wk.decl.Reads) {
+			for _, e := range rows.Above(name) {
+				if seen[e.Name] {
+					continue
+				}
+				if !first {
+					w.f(", ")
+				}
+				first, seen[e.Name] = false, true
+				w.f("%s", m.viewGrant(e))
 			}
 		}
 	}
@@ -779,6 +794,16 @@ func renderRunners(m *model) []byte {
 		w.f("\n// decodeMessage gives the payload of a consumed message as JSON, and refuses a payload that is not one JSON value.\nfunc decodeMessage(payload []byte) (json.RawMessage, error) {\n\tif !json.Valid(payload) {\n\t\treturn nil, errors.New(\"the payload is not one JSON value\")\n\t}\n\treturn json.RawMessage(payload), nil\n}\n")
 	}
 	return w.Bytes()
+}
+
+// viewGrant gives the entry of ConsumerReadTables of the entity e.
+func (m *model) viewGrant(e types.Entity) string {
+	cols := command.ViewColumns(m.ctx.Entities, e, m.tenantKey)
+	quoted := make([]string, len(cols))
+	for i, c := range cols {
+		quoted[i] = strconv.Quote(c)
+	}
+	return fmt.Sprintf("%q: {%s}", command.TableName(e.Name), strings.Join(quoted, ", "))
 }
 
 // renderWorker writes the declaration of one worker (ST-SUP-RP10-LC16, ST-SUP-RP10-LC17).

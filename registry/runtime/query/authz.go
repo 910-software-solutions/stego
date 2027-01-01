@@ -263,7 +263,8 @@ func (e *entity) comparedOf(alias, column string) string {
 // indexes are in the C collation (CodePoint) it also gives " AND tenant_id COLLATE pg_catalog."C" = $1": the plain
 // predicate is in the default collation of the primary key and of the row-level security policy, and the second
 // one lets the planner use a search index that leads with the tenant column in the C collation. For a tree it also
-// hides the marked rows, so no list reads one (ST-SUP-RP11-LC26).
+// hides the marked rows, so no list reads one (ST-SUP-RP11-LC26), and for each entity the rows that are removed with a
+// row that they follow (Live).
 func (e *entity) tenantSQL() string { return e.tenantOf("") }
 
 // tenantOf is tenantSQL for the table under the alias with its period, such as t., or empty for none.
@@ -276,7 +277,19 @@ func (e *entity) tenantOf(alias string) string {
 	if e.spec.Tree != nil {
 		predicate += " AND " + alias + e.spec.Tree.Removed + " IS NULL"
 	}
-	return predicate
+	return predicate + e.live(alias)
+}
+
+// liveRow stands in Spec.Live for the row of the statement.
+const liveRow = "{row}"
+
+// live gives Spec.Live for the table under the alias with its period, or for the table by its own name when alias is
+// empty: a name with no table in it would mean a column of a table that the condition reads.
+func (e *entity) live(alias string) string {
+	if alias == "" {
+		alias = e.table + "."
+	}
+	return strings.ReplaceAll(e.spec.Live, liveRow+".", alias)
 }
 
 // prefixCondition gives the predicate of a prefix condition on the lower-case copy of a column, copy, whose text is
