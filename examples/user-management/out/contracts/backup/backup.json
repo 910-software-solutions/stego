@@ -77,6 +77,14 @@
       "component": "outbox",
       "object": {
         "schema": "stego_outbox",
+        "name": "destinations",
+        "kind": "table"
+      }
+    },
+    {
+      "component": "outbox",
+      "object": {
+        "schema": "stego_outbox",
         "name": "messages",
         "kind": "table"
       }

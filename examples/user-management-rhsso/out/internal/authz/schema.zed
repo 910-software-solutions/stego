@@ -1,11 +1,15 @@
 definition user {}
 
-// The service-level resource that an operator provisions and retires tenants on, whose ID is the service name.
+// The service-level resource, whose ID is the service name: an opener may open a tenant, and an operator provisions and
+// retires tenants. In a tenant, the same type holds its administrators.
 definition service {
 	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 	permission list_tenants = operator
+	permission open_tenant = opener
 }
 
 definition organization {
@@ -37,6 +41,8 @@ definition outbox_destination {
 	relation operator: user
 	permission resolve = operator
 }
+
+definition stego_service/suser_management {}
 
 definition stego_floor {
 	relation marker: stego_floor
