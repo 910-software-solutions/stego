@@ -101,6 +101,8 @@ type TenantMembers struct {
 	InvitationLife string `yaml:"invitation_life,omitempty" json:"InvitationLife,omitempty"`
 	// OpenInvitations is the most open invitations of a tenant, from 1 to 1,000. Nil means DefaultOpenInvitations.
 	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
+	// RecoveryWait is how long a recovery of an account waits before it is good, from 0s to 720h. Empty means no wait.
+	RecoveryWait string `yaml:"recovery_wait,omitempty" json:"RecoveryWait,omitempty"`
 	// MaxMembers is the most members of a tenant, from 1 to 10,000. Nil means DefaultMaxMembers.
 	MaxMembers *int `yaml:"max_members,omitempty" json:"MaxMembers,omitempty"`
 	// Join is the ways in which the people of a company join a tenant with no invitation. Nil means none.
@@ -160,6 +162,7 @@ const (
 	DefaultSignInWithin    = "15m"
 	DefaultInvitationLife  = "168h"
 	DefaultOpenInvitations = 100
+	DefaultRecoveryWait    = "0s"
 	DefaultMaxMembers      = 1000
 	SignInByAuthTime       = "auth_time"
 	SignInByIssuedAt       = "issued_at"
@@ -194,6 +197,9 @@ func (m TenantMembers) DirectoryRoles() []string {
 
 // Life gives the stated life of an invitation, or the default.
 func (m TenantMembers) Life() string { return cmp.Or(m.InvitationLife, DefaultInvitationLife) }
+
+// Wait gives the stated wait of a recovery, or the default, none.
+func (m TenantMembers) Wait() string { return cmp.Or(m.RecoveryWait, DefaultRecoveryWait) }
 
 // Open gives the stated most open invitations of a tenant, or the default.
 func (m TenantMembers) Open() int {

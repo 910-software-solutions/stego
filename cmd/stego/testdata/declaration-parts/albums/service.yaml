@@ -26,6 +26,7 @@ tenancy:
     recent_sign_in: {within: 20m, proof: issued_at, reason: the provider gives no time of the sign-in}
     invitation_life: 48h
     open_invitations: 60
+    recovery_wait: 72h
     max_members: 400
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change, viewers_kept: 60 days}

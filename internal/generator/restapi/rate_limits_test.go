@@ -44,7 +44,8 @@ func TestRateLimitedOperations(t *testing.T) {
 		for path, item := range doc.Paths.Map() {
 			for method, op := range item.Operations() {
 				response := op.Responses.Value("429")
-				if response == nil {
+				// The refusal of an account that added too many sign-ins is no answer of a rate limit of the service.
+				if response == nil || strings.Contains(*response.Value.Description, "account.sign_in_changes_limit") && !strings.Contains(*response.Value.Description, "rate.") {
 					without = append(without, method+" "+path)
 					continue
 				}

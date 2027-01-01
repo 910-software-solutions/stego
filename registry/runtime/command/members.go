@@ -3,10 +3,8 @@ package command
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,6 +116,11 @@ type MembersSpec struct {
 	OpenInvitations, MaxMembers int
 	// Accounts makes the account of a person who comes in and has none (ST-SUP-RP33-LC02).
 	Accounts *account.Accounts
+	// RecoveryWait is how long a recovery waits before it is good, 0 for none, so that the person can refuse one that they
+	// did not ask for.
+	RecoveryWait time.Duration
+	// Free tells whether an account holds no permission outside a tenant, for the recovery of an account.
+	Free func(ctx context.Context, account string) (bool, error)
 	// Members is the reader of the list of members, which a change makes forget the person.
 	Members *tenant.Members
 	// Shares are the shares of a service with guests, which follow each change of the members, or nil.
@@ -147,6 +150,8 @@ type MemberCursors interface {
 // MemberRoutes are the handlers of the routes of the members of a tenant.
 type MemberRoutes struct {
 	Invite, Invitations, Withdraw, Accept, List, SetRoles, Remove, Leave http.Handler
+	// MakeRecovery and RecoverAccount give a member who lost their sign-in their account back (ST-SUP-RC27-OC35).
+	MakeRecovery, WithdrawRecovery, RecoverAccount, RefuseRecovery http.Handler
 	// The routes of a service with MembersSpec.Domains, else nil. Joinable and Join serve a caller who may have no tenant
 	// yet, so the tenant check of the service exempts them, as it does Accept.
 	Domains, AddDomain, CheckDomain, SetDomain, EndDomain, Joinable, Join http.Handler
@@ -180,10 +185,10 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 		return nil, errors.New("command: the routes of the members need the command runtime")
 	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || spec.Permission == "" || spec.View == "":
 		return nil, errors.New("command: the routes of the members need the resource type, the schema of the tenant list, the subject type and the two permissions")
-	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil:
-		return nil, errors.New("command: the routes of the members need the list of members, the accounts, the cursors and the demand of a recent sign-in")
+	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil || spec.Free == nil:
+		return nil, errors.New("command: the routes of the members need the list of members, the accounts, the cursors, the demand of a recent sign-in and the reader of the permissions of an account")
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations ||
-		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers:
+		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers || spec.RecoveryWait < 0 || spec.RecoveryWait > tenant.MaxRecoveryWait:
 		return nil, errors.New("command: a limit of the members is out of its range")
 	}
 	if err := spec.Shares.check(); err != nil {
@@ -219,7 +224,9 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	}
 	routes := &MemberRoutes{Invite: m.changes(m.invite), Invitations: m.reads(ListInvitationsCommand, InvitationResourceType, spec.Permission, m.listInvitations),
 		Withdraw: m.changes(m.withdraw), Accept: http.HandlerFunc(m.accept), List: m.reads(ListMembersCommand, MemberResourceType, spec.View, m.listMembers),
-		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave)}
+		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave),
+		MakeRecovery: m.changes(m.makeRecovery), WithdrawRecovery: m.changes(m.withdrawRecovery), RecoverAccount: http.HandlerFunc(m.recoverAccount),
+		RefuseRecovery: http.HandlerFunc(m.refuseRecovery)}
 	if spec.Domains != nil {
 		if err := spec.Domains.check(m); err != nil {
 			return nil, err
@@ -271,6 +278,8 @@ type memberChange struct {
 	// read reads in a read-only transaction what the decision needs, and gives the permissions that the caller must hold,
 	// all of them; none, for the leaving of a tenant, which only the caller's own row decides. It may set resource.
 	read func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) (needs []string, err error)
+	// check, when it is not nil, asks after the decision what no statement of the database tells.
+	check func(ctx context.Context) error
 	// gives are the roles that the change gives or takes, which read may set.
 	gives []string
 	// between, when it is not nil, runs after the decision and before any lock, for a wait on the network.
@@ -406,6 +415,9 @@ func (m *members) decide(ctx context.Context, change *memberChange, req Request)
 		}
 		return m.allow(ctx, tx, req, needs)
 	})
+	if err == nil && change.check != nil {
+		err = change.check(ctx)
+	}
 	return held, err
 }
 
@@ -606,14 +618,15 @@ func memberChangeError(err error, hooked bool) error {
 		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned, tenant.ErrNoShare,
 		tenant.ErrShareExists, tenant.ErrShareLimit,
 		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen,
-		tenant.ErrNoDirectory, tenant.ErrDirectoryExists, tenant.ErrDirectoryLimit, tenant.ErrDirectoryUser, errDirectorySignIn, errDirectoryAdmin, errVersion, errCompanySignIn} {
+		tenant.ErrNoDirectory, tenant.ErrDirectoryExists, tenant.ErrDirectoryLimit, tenant.ErrDirectoryUser, errDirectorySignIn, errDirectoryAdmin, errVersion, errCompanySignIn,
+		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrRecoveryWaits, tenant.ErrSignInTaken, tenant.ErrCompanyMember} {
 		if errors.Is(err, known) {
 			return known
 		}
 	}
 	// A deadlock with the delete of a shared row, or a sign-in that moved to another account, ended this transaction, so a
 	// retry can pass, as after a lock wait.
-	if state := sqlState(err); startAgain(err) || !hooked && (state == "55P03" || state == "40P01" || unavailableDB(err)) {
+	if state := sqlState(err); startAgain(err) || errors.Is(err, tenant.ErrSignInMoved) || !hooked && (state == "55P03" || state == "40P01" || unavailableDB(err)) {
 		return unavailablef("the members of the tenant were not changed")
 	}
 	return internalf("the members of the tenant were not changed")
@@ -660,6 +673,16 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeMemberLimit)
 	case errors.Is(err, tenant.ErrNotProvisioned):
 		return conflict(ErrorCodeNotProvisioned)
+	case errors.Is(err, tenant.ErrNotAlone):
+		return conflict(ErrorCodeNotRecoverable)
+	case errors.Is(err, tenant.ErrRecoveryWaits):
+		return conflict(ErrorCodeRecoveryWaits)
+	case errors.Is(err, tenant.ErrSignInTaken):
+		return conflict(ErrorCodeSignInTaken)
+	case errors.Is(err, tenant.ErrCompanyMember):
+		return conflict(ErrorCodeCompanyMember)
+	case errors.Is(err, tenant.ErrNoRecovery):
+		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeRecovery, Audit: audit.OutcomeDenied}
 	case errors.Is(err, tenant.ErrNoInvitation):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeInvitation, Audit: audit.OutcomeDenied}
 	}
@@ -690,7 +713,8 @@ func (m *members) givenBy(roles []string) []string {
 // memberFields are the members of the states of these audit rows. None holds a person, an address, a title or a secret.
 var memberFields = audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain, "domain": audit.Plain, "domain_id": audit.Plain,
 	"state": audit.Plain, "sight": audit.Plain, "cause": audit.Plain, "directory_user_id": audit.Plain, "domain_too": audit.Plain, "gives_admin": audit.Plain,
-	"members": audit.Plain, "backups": audit.Plain, "active": audit.Plain, "added": audit.Plain, "removed": audit.Plain, "any_sign_in": audit.Plain, "kind": audit.Plain, "until": audit.Plain}
+	"members": audit.Plain, "backups": audit.Plain, "active": audit.Plain, "added": audit.Plain, "removed": audit.Plain, "any_sign_in": audit.Plain, "kind": audit.Plain, "until": audit.Plain,
+	"recovery_id": audit.Plain, "ready_at": audit.Plain, "issuer": audit.Plain, "made_by": audit.Plain, "sign_in_id": audit.Plain}
 
 // record writes the one audit row of a change in its transaction, with the caller as the actor (ST-SUP-RC27-OC26). Its
 // states hold roles, an ID and a time, and no secret, digest or name.
@@ -840,11 +864,10 @@ func (m *members) invite(_ *http.Request, body []byte, _ string) (*memberChange,
 	if err != nil {
 		return nil, "", err
 	}
-	random := make([]byte, invitationSecretSize)
-	if _, err := rand.Read(random); err != nil {
+	secret, err := newSecret(InvitationPrefix)
+	if err != nil {
 		return nil, "", err
 	}
-	secret := InvitationPrefix + base64.RawURLEncoding.EncodeToString(random)
 	type answer struct {
 		InvitationID string     `json:"invitation_id"`
 		Roles        []roleItem `json:"roles"`

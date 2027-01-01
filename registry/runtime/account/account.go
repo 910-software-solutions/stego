@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -53,9 +54,9 @@ type Accounts struct {
 	db                 *sql.DB
 	of, ensure, exists string
 	// list, attach and detach are the statements of the changes of an account by its own person.
-	list, attach, detach string
-	issuers              []string
-	now                  func() time.Time
+	list, attach, detach, recovered string
+	issuers                         []string
+	now                             func() time.Time
 	// read, when set by a test, runs after each read of a sign-in and before its answer is stored.
 	read func()
 
@@ -88,12 +89,13 @@ func newAccounts(db *sql.DB, schema string, issuers []string) (*Accounts, error)
 		return nil, errors.New("account: the service needs the issuers that it trusts")
 	}
 	return &Accounts{db: db, issuers: slices.Clone(issuers), now: time.Now, entries: map[SignIn]entry{},
-		of:     "SELECT a.o_account::text, a.o_sign_in::text FROM " + quotedSchema + ".stego_account_of($1, $2) AS a",
-		ensure: "SELECT " + quotedSchema + ".stego_ensure_account($1, $2)::text",
-		exists: "SELECT " + quotedSchema + ".stego_account_exists($1::uuid)",
-		list:   "SELECT s.o_sign_in::text, s.o_issuer, s.o_attached_at FROM " + quotedSchema + ".stego_sign_ins_of($1::uuid) AS s",
-		attach: "SELECT s.o_outcome, coalesce(s.o_sign_in::text, '') FROM " + quotedSchema + ".stego_attach_sign_in($1::uuid, $2::uuid, $3, $4, $5, nullif($6, '')::uuid) AS s",
-		detach: "SELECT s.o_outcome, coalesce(s.o_issuer, ''), coalesce(s.o_subject, '') FROM " + quotedSchema + ".stego_detach_sign_in($1::uuid, $2::uuid, $3::uuid, $4) AS s"}, nil
+		of:        "SELECT a.o_account::text, a.o_sign_in::text FROM " + quotedSchema + ".stego_account_of($1, $2) AS a",
+		ensure:    "SELECT " + quotedSchema + ".stego_ensure_account($1, $2)::text",
+		exists:    "SELECT " + quotedSchema + ".stego_account_exists($1::uuid)",
+		list:      "SELECT s.o_sign_in::text, s.o_issuer, s.o_attached_at FROM " + quotedSchema + ".stego_sign_ins_of($1::uuid) AS s",
+		recovered: "SELECT r.o_at, r.o_sign_in::text FROM " + quotedSchema + ".stego_last_recovery($1::uuid, $2, $3) AS r",
+		attach:    "SELECT s.o_outcome, coalesce(s.o_sign_in::text, '') FROM " + quotedSchema + ".stego_attach_sign_in($1::uuid, $2::uuid, $3, $4, $5, nullif($6, '')::uuid) AS s",
+		detach:    "SELECT s.o_outcome, coalesce(s.o_issuer, ''), coalesce(s.o_subject, '') FROM " + quotedSchema + ".stego_detach_sign_in($1::uuid, $2::uuid, $3::uuid, $4) AS s"}, nil
 }
 
 // With gives identity with the account of its sign-in, and identity as it is when the sign-in has no account
@@ -167,6 +169,14 @@ func (a *Accounts) Forget(in SignIn) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.entries, in)
+	a.drops++
+}
+
+// ForgetAccount is Forget for each sign-in of account, for a change that may have taken more than one off.
+func (a *Accounts) ForgetAccount(account string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	maps.DeleteFunc(a.entries, func(_ SignIn, e entry) bool { return e.account == account })
 	a.drops++
 }
 

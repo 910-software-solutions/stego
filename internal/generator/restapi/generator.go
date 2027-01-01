@@ -2113,7 +2113,11 @@ func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[
 		"account":         {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
 		"sign_ins":        {Type: "array", Items: &signIn},
 		"change_until":    {Type: "string", Format: "date-time", Nullable: true, Description: "The time until which the sign-in of the request may change the account, or null when the person must sign in again first"},
-		"sign_in_max_age": {Type: "integer", Description: "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"}}})
+		"sign_in_max_age": {Type: "integer", Description: "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"},
+		"open_recovery": {Type: "object", Required: []string{"tenant_id", "ready_at", "expires_at"}, Description: "The open recovery that an administrator made for this account, when there is one. Show it: a person who did not ask for it refuses it",
+			Properties: map[string]openAPISchema{"tenant_id": {Type: "string"}, "ready_at": {Type: "string", Format: "date-time", Description: "The time from which the recovery is good"}, "expires_at": {Type: "string", Format: "date-time"}}},
+		"recovery": {Type: "object", Required: []string{"at"}, Description: "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+			Properties: map[string]openAPISchema{"at": {Type: "string", Format: "date-time"}, "sign_in": {Type: "string", Format: "uuid", Description: "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account, or a new one"}}}}})
 	const recent = "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
 	unavailable := openAPIResponse{Description: "Service unavailable: send the request again after Retry-After",
 		Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}

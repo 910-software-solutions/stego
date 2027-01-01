@@ -91,6 +91,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 		ORDER BY s.attached_at, s.sign_in_id LIMIT {{max_sign_ins}}
 $$;
 
+CREATE OR REPLACE FUNCTION {{schema}}.stego_last_recovery(p_account uuid, p_issuer text, p_subject text) RETURNS TABLE (o_at timestamptz, o_sign_in uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+	IF p_account IS NOT NULL THEN
+		RETURN QUERY SELECT c.changed_at, c.sign_in_id FROM {{schema}}.stego_sign_in_changes AS c WHERE c.account_id = p_account AND c.change = 'recovered'
+			ORDER BY c.change_id DESC LIMIT 1;
+		IF FOUND THEN
+			RETURN;
+		END IF;
+	END IF;
+	-- The last thing that happened to the sign-in, when a recovery ended it. It opens no account, or a new one since.
+	RETURN QUERY SELECT l.changed_at, NULL::uuid FROM (SELECT c.changed_at, c.change FROM {{schema}}.stego_sign_in_changes AS c
+		WHERE c.sign_in = pg_catalog.sha256(pg_catalog.convert_to(p_issuer, 'UTF8') || '\x00'::bytea || pg_catalog.convert_to(p_subject, 'UTF8'))
+		ORDER BY c.change_id DESC LIMIT 1) AS l WHERE l.change = 'ended';
+END
+$$;
+
 CREATE OR REPLACE FUNCTION {{schema}}.stego_attach_sign_in(p_account uuid, p_via uuid, p_issuer text, p_subject text, p_type text, p_checked uuid)
 RETURNS TABLE (o_outcome text, o_sign_in uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -111,7 +128,7 @@ BEGIN
 		RETURN QUERY SELECT 'again'::text, v_sign_in;
 	ELSIF (SELECT count(*) FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = p_account) >= {{max_sign_ins}} THEN
 		RETURN QUERY SELECT 'full'::text, NULL::uuid;
-	ELSIF (SELECT count(*) FROM {{schema}}.stego_sign_in_changes AS c WHERE c.account_id = p_account AND c.change <> 'detached'
+	ELSIF (SELECT count(*) FROM {{schema}}.stego_sign_in_changes AS c WHERE c.account_id = p_account AND c.change NOT IN ('detached', 'ended')
 		AND c.changed_at > pg_catalog.now() - interval '1 day') >= {{max_changes}} THEN
 		RETURN QUERY SELECT 'often'::text, NULL::uuid;
 	ELSIF v_other IS NULL THEN
@@ -170,6 +187,8 @@ END
 $$;
 
 REVOKE ALL ON FUNCTION {{schema}}.stego_sign_ins_of(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION {{schema}}.stego_last_recovery(uuid, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {{schema}}.stego_last_recovery(uuid, text, text) TO {{runtime_role}};
 REVOKE ALL ON FUNCTION {{schema}}.stego_attach_sign_in(uuid, uuid, text, text, text, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION {{schema}}.stego_detach_sign_in(uuid, uuid, uuid, text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION {{schema}}.stego_sign_ins_of(uuid) TO {{runtime_role}};
@@ -185,7 +204,7 @@ GRANT EXECUTE ON FUNCTION {{schema}}.stego_ensure_account(text, text) TO {{runti
 
 // functions are the functions of migrationText that the runtime role calls, with their argument types.
 var functions = []string{"stego_account_of(text, text)", "stego_account_exists(uuid)", "stego_ensure_account(text, text)",
-	"stego_sign_ins_of(uuid)", "stego_attach_sign_in(uuid, uuid, text, text, text, uuid)", "stego_detach_sign_in(uuid, uuid, uuid, text[])"}
+	"stego_sign_ins_of(uuid)", "stego_last_recovery(uuid, text, text)", "stego_attach_sign_in(uuid, uuid, text, text, text, uuid)", "stego_detach_sign_in(uuid, uuid, uuid, text[])"}
 
 // quoteName quotes one SQL name, such as a schema or a role, and refuses an empty name or one with a NUL.
 func quoteName(kind, name string) (string, error) {
