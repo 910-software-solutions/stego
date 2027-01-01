@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
@@ -76,8 +77,11 @@ const ProviderAwayEvent = "authn.provider.away"
 
 // loadKeys loads the key set of each provider of the settings, all at one time. A provider of a list that is away does
 // not stop the start: it writes one line, and its keys load when a token asks for them. The start is refused when no
-// provider has keys, as with the one provider of the settings, because then nobody can use the service.
-func loadKeys(ctx context.Context, s Settings, timed func(string, time.Duration)) (*keySets, error) {
+// provider has keys, as with the one provider of the settings, because then nobody can use the service. Its error is
+// then that of a provider that is down, when one is, whatever the order of the list: that provider can come back, so
+// the start waits, and the line of each other provider tells its fault. quiet writes no line, for a start that asks
+// the providers again and again.
+func loadKeys(ctx context.Context, s Settings, timed func(string, time.Duration), quiet bool) (*keySets, error) {
 	sources := []authn.KeySource{keySource(s)}
 	if len(s.Providers) > 0 {
 		sources = sources[:0]
@@ -94,6 +98,7 @@ func loadKeys(ctx context.Context, s Settings, timed func(string, time.Duration)
 	loads.Wait()
 	err := errors.Join(errs...)
 	away := 0
+	var nobody error // why no provider has keys
 	for i := range s.Providers {
 		if errs[i] != nil {
 			continue
@@ -106,12 +111,17 @@ func loadKeys(ctx context.Context, s Settings, timed func(string, time.Duration)
 			if errors.As(missing, &fault) {
 				remedy = fault.FaultRemedy()
 			}
-			slog.WarnContext(ctx, "authn: a sign-in provider is away, and its people cannot use the service until it is back",
-				otel.SlogEventKey, ProviderAwayEvent, "provider", s.Providers[i].Name, "error", missing.Error(), "remedy", remedy)
-			if err == nil && away == len(sets) {
-				err = missing
+			if !quiet {
+				slog.WarnContext(ctx, "authn: a sign-in provider is away, and its people cannot use the service until it is back",
+					otel.SlogEventKey, ProviderAwayEvent, "provider", s.Providers[i].Name, "error", missing.Error(), "remedy", remedy)
+			}
+			if nobody == nil || !health.Transient(nobody) && health.Transient(missing) {
+				nobody = missing
 			}
 		}
+	}
+	if err == nil && away == len(sets) {
+		err = nobody
 	}
 	if err != nil {
 		(&keySets{sets}).stop()

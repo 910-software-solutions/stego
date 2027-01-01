@@ -201,7 +201,12 @@ func start(t *testing.T, extra ...string) *service {
 	}
 	s.refused = func(t *testing.T, extra ...string) string {
 		t.Helper()
-		output, err := run(append(append([]string{}, serving...), extra...))
+		// The service of the check runs beside this one, so this start gets a port of its own: a start opens its port first.
+		own, err := net.Listen("tcp", "127.0.0.1:0")
+		must(t, err)
+		free := fmt.Sprint(own.Addr().(*net.TCPAddr).Port)
+		own.Close()
+		output, err := run(append(append([]string{}, serving...), append([]string{"PORT=" + free}, extra...)...))
 		if err == nil {
 			t.Fatalf("the service started with %q", extra)
 		}
@@ -229,7 +234,7 @@ func start(t *testing.T, extra ...string) *service {
 			}
 		}
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			if response, err := http.Get("http://127.0.0.1:" + port + "/livez"); err == nil {
+			if response, err := http.Get("http://127.0.0.1:" + port + "/readyz"); err == nil {
 				response.Body.Close()
 				if response.StatusCode == http.StatusOK {
 					return

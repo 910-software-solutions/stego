@@ -23,14 +23,24 @@ import (
 // asks nothing of the sign-in provider.
 func NewWaiting(ctx context.Context, s Settings, p Parts, workers WorkerSettings) (*Service, error) {
 	var last error
+	named := "" // the migration or the table that the log names, so a wait of hours names it once
 	svc, err := health.Await(ctx, StartStage, func(svc *Service) { _ = svc.Close() }, func(ctx context.Context) (*Service, error) {
 		if last != nil {
 			if err := ask(ctx, s, p, last); err != nil {
+				// New names a refused migration in the log. After an outage of the database only ask meets it.
+				if refused := refusedMigration(err); refused != "" && refused != named {
+					named = refused
+					logRefusedMigration(ctx, err)
+				}
 				last = err
 				return nil, err
 			}
+			health.Progress(ctx)
 		}
 		svc, err := New(ctx, s, p)
+		if refused := refusedMigration(err); refused != "" {
+			named = refused
+		}
 		last = err
 		return svc, err
 	})
@@ -56,6 +66,15 @@ func NewWaiting(ctx context.Context, s Settings, p Parts, workers WorkerSettings
 	return svc, nil
 }
 
+// refusedMigration gives the migration or the table of a refusal of the migration ledger, or an empty text.
+func refusedMigration(err error) string {
+	var refused *migrationError
+	if !errors.As(err, &refused) {
+		return ""
+	}
+	return refused.migration + " " + refused.table
+}
+
 // ask asks the part that the error of the last try names, with the step of New that asks it, and gives nil when it
 // answers within ReachTimeout, so a part that drops each packet is asked again soon. It writes nothing and keeps
 // nothing open.
@@ -71,7 +90,8 @@ func ask(ctx context.Context, s Settings, p Parts, last error) error {
 		}
 		return err
 	case errors.Is(last, authn.ErrKeys):
-		keys, err := loadKeys(ctx, s, func(string, time.Duration) {})
+		// The line of the wait tells that the providers are away, at most once a minute, so loadKeys is quiet.
+		keys, err := loadKeys(ctx, s, func(string, time.Duration) {}, true)
 		keys.stop()
 		return err
 	}

@@ -635,9 +635,9 @@ CREATE INDEX stego_cp_0acbb8fdd4c6353d ON public.users (tenant_id COLLATE pg_cat
 				s := migrated(t)
 				execAll(t, s.admin, change.statement)
 				s.serve()
-				// serve waits for /livez. The fault lines come from slog before the service answers, but the probe
+				// serve waits for /readyz. The fault lines come from slog before the service answers, but the probe
 				// console writes the line of schema.manifest.mismatch from its own queue, so that line can come
-				// after /livez answers (CI run 45760106512 of PR #511). The check waits for it at most 10 s.
+				// after /readyz answers (CI run 45760106512 of PR #511). The check waits for it at most 10 s.
 				alerted := func(log string) bool {
 					return strings.Contains(log, "the database does not satisfy the schema manifest") && strings.Contains(log, change.fault) &&
 						strings.Contains(log, `"event.name":"schema.manifest.mismatch"`)

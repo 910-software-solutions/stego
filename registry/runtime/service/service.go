@@ -370,7 +370,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	// The key set loads at the same time as the steps of the database, as a key URL or a discovery document is a
 	// fetch over the network that does not depend on them; New takes it at its place below.
-	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*keySets, error) { return loadKeys(ctx, s, stages.timed(ctx)) }, (*keySets).stop)
+	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*keySets, error) { return loadKeys(ctx, s, stages.timed(ctx), false) }, (*keySets).stop)
 	running = append(running, keysLoad)
 	stage := stages.begin(StageMainPool)
 	if svc.pool, err = openDatabase(ctx, pools); err != nil {
@@ -923,7 +923,7 @@ func (e *migrationError) FaultRemedy() string {
 	if errors.Is(e.err, ErrMigrationLedger) {
 		return "a later release applied a migration that this release cannot accept, such as the contract step of a schema change: deploy that release or a later one; the log line service.start.migration_refused names the migrations"
 	}
-	return "run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job <service>-migrate-<release> of the base); this process waits, not ready, until it completes"
+	return "run the migration Job of this release (the service binary with the argument migrate); this process waits, not ready, until it completes. After that, look at the line service.start.migration_refused, the database name and the rights of the runtime role"
 }
 
 // CauseClass gives the class of the cause, a fixed name.
