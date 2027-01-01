@@ -20,6 +20,7 @@ const (
 name: tuner
 archetype: rest-crud
 language: go
+base_path: /api/tuner/v1
 authorization: {provider: spicedb, schema_path: schema.zed, subject_from_identity: user}
 tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}, guests: {permission: see_guests}}
 entities:

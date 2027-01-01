@@ -51,6 +51,14 @@ func (n tree) request(method, path, body string) reply {
 	if *n.after != "" {
 		request.Header.Set("Authz-Revocation-After", *n.after)
 	}
+	if method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
+		// The change names the version that its caller reads. A row that the caller cannot read has the version 1 for it.
+		version := `"1"`
+		if read := n.request(http.MethodGet, path, ""); read.status == http.StatusOK {
+			version = read.header.Get("ETag")
+		}
+		request.Header.Set("If-Match", version)
+	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
 	defer response.Body.Close()

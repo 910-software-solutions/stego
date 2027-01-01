@@ -51,6 +51,7 @@ var (
 	compilerOwners = map[string][]string{
 		"database_config.go":     {"postgres-adapter"},
 		"http_tls.go":            {"health-check"},
+		"http_start.go":          {"health-check"},
 		"assembler.go":           {"health-check"},
 		"runtime_wiring.go.tmpl": {"command", "kafka-producer", "kafka-consumer"},
 	}

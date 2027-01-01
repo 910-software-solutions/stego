@@ -259,7 +259,7 @@ func TestEmittedRouterRoutes(t *testing.T) {
 			}
 		})
 		t.Run("self-service", func(t *testing.T) {
-			const open = "POST /stego/my-tenants"
+			const open = "POST /api/v1/stego/my-tenants"
 			schema := routeSchema("\trelation opener: user:*\n\trelation admin: user\n\tpermission open_tenant = opener\n")
 			if routes := checkRouter(t, routeService(t, schema)); slices.Contains(routes, open) {
 				t.Errorf("the table holds %s with no self-service in the declaration", open)

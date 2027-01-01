@@ -121,7 +121,12 @@ func TestTreeClients(t *testing.T) {
 		if made.JSON201 == nil || made.JSON201.MadeBy != owner.subject {
 			t.Errorf("the create is %d %s", made.StatusCode(), made.Body)
 		}
-		circle, err := mine.UpdateNodesWithResponse(ctx, n.space, n.a, &sdk.UpdateNodesParams{StegoTenant: tenantID}, sdk.NodeCreateRequest{Name: "a", Variant: "folder", ParentId: &n.b})
+		stored, err := mine.ReadNodesWithResponse(ctx, n.space, n.a, &sdk.ReadNodesParams{StegoTenant: tenantID})
+		must(t, err)
+		if stored.JSON200 == nil {
+			t.Fatalf("the read of a is %d %s", stored.StatusCode(), stored.Body)
+		}
+		circle, err := mine.UpdateNodesWithResponse(ctx, n.space, n.a, &sdk.UpdateNodesParams{StegoTenant: tenantID, IfMatch: sdk.IfMatch(stored.JSON200.Version)}, sdk.NodeCreateRequest{Name: "a", Variant: "folder", ParentId: &n.b})
 		must(t, err)
 		var problem struct{ Code string }
 		if err := json.Unmarshal(circle.Body, &problem); err != nil || circle.StatusCode() != http.StatusConflict || problem.Code != "tree.circle" {

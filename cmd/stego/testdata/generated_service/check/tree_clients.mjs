@@ -47,7 +47,8 @@ token = owner;
 
 // A refusal gives its code when the declaration lists it, as each code of a problem does.
 const refusal = (status, apiCode) => e => e instanceof SDKError && e.status === status && e.apiCode === apiCode;
-await assert.rejects(client.updateNodes({space_id: space, stegoTenant: tenant, id: a, body: {name: 'a', variant: 'folder', parent_id: b}}), refusal(409, 'tree.circle'));
+const {body: read} = await client.readNodes({space_id: space, stegoTenant: tenant, id: a});
+await assert.rejects(client.updateNodes({space_id: space, stegoTenant: tenant, id: a, read, body: {name: 'a', variant: 'folder', parent_id: b}}), refusal(409, 'tree.circle'));
 let parent = b, authzRevocationAfter = after;
 const create = name => client.createNodes({space_id: space, stegoTenant: tenant, body: {name, variant: 'folder', parent_id: parent}, authzRevocationAfter});
 for (const name of ['third', 'fourth']) {
@@ -60,7 +61,7 @@ await assert.rejects(create('fifth'), refusal(409, 'tree.depth'));
 // This service deletes the rows below with a row, and too many shares are 10,000: a stand-in answers these two codes.
 const problem = (status, code) => new Response(JSON.stringify({status, code}), {status, headers: {'Content-Type': 'application/problem+json'}});
 stub = problem(409, 'tree.not_empty');
-await assert.rejects(client.deleteNodes({space_id: space, stegoTenant: tenant, id: a}), refusal(409, 'tree.not_empty'));
+await assert.rejects(client.deleteNodes({space_id: space, stegoTenant: tenant, id: a, read}), refusal(409, 'tree.not_empty'));
 stub = problem(422, 'tree.too_many_shared');
 await assert.rejects(client.listSharedNodes({space_id: space, stegoTenant: tenant}), refusal(422, 'tree.too_many_shared'));
 console.log('all checks of the client passed');
