@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -34,7 +35,9 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -125,11 +128,13 @@ type service struct {
 	t    *testing.T
 	base string
 	log  *strings.Builder
+	// admin is the database of the service as the administrator.
+	admin *sql.DB
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary,
 // provisions the tenant of the tokens, and starts the binary in the api mode with the environment extra, until it
-// answers /livez. It stops the service and drops the database and the roles when the test ends.
+// answers /readyz. It stops the service and drops the database and the roles when the test ends.
 func start(t *testing.T, binary string, extra ...string) *service {
 	dsn, endpoint, key := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY")
 	root, err := sql.Open("pgx", dsn)
@@ -173,13 +178,13 @@ func start(t *testing.T, binary string, extra ...string) *service {
 	// The tenant of the tokens is provisioned, so the tenant check of the service lets their requests through
 	// (ST-SUP-RC27-OC11); the check proves the verifier, so it adds the tenant as the administrator.
 	execAll(t, admin, `INSERT INTO stego_tenants (tenant_id) VALUES ('`+org+`') ON CONFLICT DO NOTHING`)
+	s := &service{t: t, log: &strings.Builder{}, admin: admin}
 	cursor, ring := make([]byte, 32), make([]byte, 32)
 	_, _ = rand.Read(cursor)
 	_, _ = rand.Read(ring)
 	env := append(common, "DATABASE_URL="+as(stegoruntime.RuntimeRole), "STEGO_MODE=api",
 		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0",
 		"STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring)+"\n")))
-	s := &service{t: t, log: &strings.Builder{}}
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
 	process := exec.Command(binary)
@@ -207,7 +212,7 @@ func start(t *testing.T, binary string, extra ...string) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if response, err := http.Get(s.base + "/livez"); err == nil {
+		if response, err := http.Get(s.base + "/readyz"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return s
@@ -215,11 +220,11 @@ func start(t *testing.T, binary string, extra ...string) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the service does not answer /livez:\n%s", s.log)
+			t.Fatalf("the service does not answer /readyz:\n%s", s.log)
 		}
 	}
 }
@@ -239,7 +244,6 @@ func run(binary string, env []string, args ...string) (string, error) {
 func token(t *testing.T, issuer, kid string, key *rsa.PrivateKey) string {
 	claims := authntest.Claims(issuer, audience, "user-1", time.Now())
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
-	claims["tenant"] = org
 	header := map[string]any{"alg": "RS256", "typ": "JWT"}
 	if kid != "" {
 		header["kid"] = kid
@@ -255,6 +259,8 @@ func (s *service) status(bearer string) int {
 	request, err := http.NewRequest(http.MethodGet, s.base+"/api/shop/v1/orders/00000000-0000-4000-8000-000000000000", nil)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+bearer)
+	request.Header.Set(tenant.Header, org)
+	s.join(bearer)
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
 	defer response.Body.Close()
@@ -263,6 +269,27 @@ func (s *service) status(bearer string) int {
 		t.Fatalf("the read gave %d %s, want 404 or 401", response.StatusCode, body)
 	}
 	return response.StatusCode
+}
+
+// join makes the person whom the bearer token names a member of the provisioned tenant, as the administrator: the check
+// proves the verifier, and a token that it refuses reaches no tenant check.
+func (s *service) join(bearer string) {
+	s.t.Helper()
+	parts := strings.Split(bearer, ".")
+	if len(parts) != 3 {
+		return
+	}
+	text, err := base64.RawURLEncoding.DecodeString(parts[1])
+	must(s.t, err)
+	var claims struct{ Iss, Sub string }
+	must(s.t, json.Unmarshal(text, &claims))
+	for _, statement := range []string{`INSERT INTO stego_accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+		`INSERT INTO stego_members (person, tenant_id) VALUES ('user:' || $1, '` + org + `') ON CONFLICT DO NOTHING`} {
+		_, err = s.admin.Exec(statement, accounttest.ID(claims.Iss, claims.Sub))
+		must(s.t, err)
+	}
+	_, err = s.admin.Exec(`INSERT INTO stego_sign_ins (issuer, subject, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, claims.Iss, claims.Sub, accounttest.ID(claims.Iss, claims.Sub))
+	must(s.t, err)
 }
 
 // keysPath is the path of the key URL on the key server of the check.
@@ -312,7 +339,6 @@ func serveKeys(t *testing.T, address string, document []byte) *keyServer {
 func mint(t *testing.T, issuer, alg, kid string, signer any) string {
 	claims := authntest.Claims(issuer, audience, "user-1", time.Now())
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
-	claims["tenant"] = org
 	header := map[string]any{"alg": alg, "typ": "JWT"}
 	if kid != "" {
 		header["kid"] = kid

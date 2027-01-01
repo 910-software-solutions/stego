@@ -2,7 +2,7 @@ package otel
 
 import (
 	"context"
-	"errors"
+	"crypto/rand"
 	"io"
 	"log/slog"
 	"math"
@@ -16,7 +16,9 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/logline"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/processid"
 )
 
 // SlogEvent is the event name of a log/slog line whose message is a text and that names no event of its own.
@@ -64,8 +66,12 @@ type slogIdentity struct{ service, instance string }
 // SetIdentity gives the service name and the instance identity that each later line of the handler, and of each
 // handler that WithAttrs and WithGroup made from it, names (walkthrough 25, L-1): the start of the service and the
 // migration job give those of the telemetry runtime (otel.Runtime.Service and Instance). Before it, a line names the
-// service of OTEL_SERVICE_NAME, or unknown_service, and no instance.
+// service of OTEL_SERVICE_NAME, or unknown_service, and no instance. An empty instance keeps the one that the handler
+// names already.
 func (h *SlogHandler) SetIdentity(service, instance string) {
+	if held := h.out.identity.Load(); instance == "" && held != nil {
+		instance = held.instance
+	}
 	h.out.identity.Store(&slogIdentity{service: service, instance: instance})
 }
 
@@ -160,7 +166,28 @@ func ParseLogLevel(value string) (slog.Level, error) {
 	case "error":
 		return slog.LevelError, nil
 	}
-	return slog.LevelInfo, errors.New("otel: STEGO_LOG_LEVEL must be debug, info, warn or error")
+	return slog.LevelInfo, badsetting.New(LogLevelSetting, "must be debug, info, warn or error", "otel: STEGO_LOG_LEVEL must be debug, info, warn or error")
+}
+
+// NewProcessHandler gives the handler of the lines of a process on its standard error, at the level of
+// STEGO_LOG_LEVEL. Its lines name service, or OTEL_SERVICE_NAME when it is set, and the instance identity of the
+// process, which the telemetry runtimes that start later take too (ST-SUP-RP03-LC16). The generated main makes it the
+// default of log/slog first, so the lines before the runtime of the service starts have the one form as well. A value
+// of STEGO_LOG_LEVEL that is not a level gives INFO here, and the start refuses it.
+func NewProcessHandler(service string) *SlogHandler {
+	level, err := ParseLogLevel(os.Getenv(LogLevelSetting))
+	if err != nil {
+		level = slog.LevelInfo
+	}
+	handler := NewSlogHandlerAt(os.Stderr, level)
+	if id, err := newInstanceID(rand.Reader); err == nil {
+		processid.Set(id)
+	}
+	if name := os.Getenv("OTEL_SERVICE_NAME"); service == "" || validServiceName(name) {
+		service = name
+	}
+	handler.SetIdentity(service, processid.Get())
+	return handler
 }
 
 // WithAttrs gives a handler that adds attrs to each line.

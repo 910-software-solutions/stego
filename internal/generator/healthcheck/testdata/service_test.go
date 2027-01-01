@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,7 +24,8 @@ func TestAssembledHealthBypassesOnlyProbeAuthentication(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, binary)
-		command.Env = append(os.Environ(), "PORT=0", "GORACE=atexit_sleep_ms=0")
+		port := freePort(t)
+		command.Env = append(os.Environ(), "PORT="+port, "GORACE=atexit_sleep_ms=0")
 		output, err := command.StderrPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -40,13 +42,10 @@ func TestAssembledHealthBypassesOnlyProbeAuthentication(t *testing.T) {
 		scanner := bufio.NewScanner(output)
 		address := ""
 		for scanner.Scan() {
-			line := scanner.Text()
 			// The line service.listening names the address, as JSON or as the text of the default handler.
-			if strings.Contains(line, "service.listening") {
-				if _, port, ok := strings.Cut(line, "[::]:"); ok {
-					address = "http://127.0.0.1:" + strings.TrimRight(port, "\"} ")
-					break
-				}
+			if line := scanner.Text(); strings.Contains(line, "service.listening") && strings.Contains(line, ":"+port) {
+				address = "http://127.0.0.1:" + port
+				break
 			}
 		}
 		if address == "" {
@@ -82,4 +81,19 @@ func TestAssembledHealthBypassesOnlyProbeAuthentication(t *testing.T) {
 		}
 
 	})
+}
+
+// freePort gives a free port of the loopback address: the service takes a port from 1 to 65535 and never 0.
+func freePort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }

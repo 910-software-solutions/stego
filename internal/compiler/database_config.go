@@ -15,7 +15,7 @@ func writeDatabaseConfiguration(buf *bytes.Buffer, component string) {
 		prefix += component + "."
 	}
 	buf.WriteString("\tstegoStage = \"database.configure\"\n")
-	fmt.Fprintf(buf, "\tdsn, err := stegoDatabaseURL()\n\tif err != nil {\n\t\tstegoStage = stegoDatabaseStage(%q)\n\t\treturn err\n\t}\n", prefix)
+	fmt.Fprintf(buf, "\tdsn, err := stegoDatabaseURL()\n\tif err != nil {\n\t\tstegoStage = stegoDatabaseStage(%q)\n\t\treturn &stegoDatabaseFault{cause: err, settings: true}\n\t}\n", prefix)
 }
 
 // The process reads database secrets before it creates a pool or a listener.
@@ -39,18 +39,41 @@ func stegoDatabaseStage(prefix string) string {
 
 // stegoDatabaseFault is a database pool of the process that did not open or did not answer the ping at start. Its
 // text is fixed; it unwraps to the error of the driver, so the failure record reads its SQLSTATE, such as 28P01, or
-// its network class, and never its text. The record names the fault database.connection, the object database and a
+// its network class, and never its text. The record names the fault class, the object database and a
 // fixed remedy, as the runtime of an api names them for a pool that did not open (walkthrough 25, P3-11).
-type stegoDatabaseFault struct{ cause error }
+type stegoDatabaseFault struct{ cause error; settings bool }
 
 func (f *stegoDatabaseFault) Error() string { return "the database of the service did not accept the connection" }
 func (f *stegoDatabaseFault) Unwrap() error { return f.cause }
-func (f *stegoDatabaseFault) FaultClass() string { return "database.connection" }
+// FaultClass gives the class as the service runtime classes a pool that did not open: a refused setting, a
+// certificate that does not verify, a refused login, a database that is not there, a host name that does not
+// resolve, or the connection.
+func (f *stegoDatabaseFault) FaultClass() string {
+ var dns *net.DNSError
+ switch code := stegoSQLState(f.cause); {
+ case f.settings: return "database.settings"
+ case stegoCauseClass(f.cause) == "certificate_refused": return "database.certificate"
+ case strings.HasPrefix(code, "28"): return "database.authentication"
+ case code == "3D000": return "database.not_found"
+ case code == "" && errors.As(f.cause, &dns): return "database.host"
+ }
+ return "database.connection"
+}
 func (f *stegoDatabaseFault) FaultObject() string { return "database" }
 func (f *stegoDatabaseFault) FaultRemedy() string {
- return "the database did not accept the connection or closed it, as while the database starts or after a restart of its server: the service starts again; when it does not pass, check DATABASE_URL and that the database runs"
+ switch f.FaultClass() {
+ case "database.settings": return "the setting DATABASE_URL or DATABASE_URL_FILE is refused: set one of the two, and give the file an absolute path that only the service may read, then start the service again"
+ case "database.authentication": return "the database refused the login of DATABASE_URL: correct its user and its password, and check that the role may log in; then start the service again"
+ case "database.not_found": return "the server has no database of the name in DATABASE_URL: make the database or correct the name, then start the service again"
+ case "database.certificate": return "the certificate of the database does not verify: check that it is valid, names the host of DATABASE_URL and is signed by an authority that the service trusts, then start the service again"
+ case "database.host": return "the host name in DATABASE_URL does not resolve; the service waits, not ready, and tries again. When it does not pass, correct the host name or its DNS record"
+ }
+ return "the database did not accept the connection or closed it, as while it starts; the service waits, not ready, and tries again. When it does not pass, check DATABASE_URL and that the database runs"
 }
-func (f *stegoDatabaseFault) CauseClass() string { return "connection_failed" }
+func (f *stegoDatabaseFault) CauseClass() string {
+ if f.settings { return "invalid_setting" }
+ return "connection_failed"
+}
 
 func stegoDatabaseURL() (string,error) {
  value:=os.Getenv("DATABASE_URL")

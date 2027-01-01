@@ -11,6 +11,59 @@ import (
 )
 
 func TestGate(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC11-T07 A person who opens a tenant on one replica is admitted at once on another that refused them before", func(t *testing.T) {
+		env := newPG(t)
+		ctx := context.Background()
+		own := mustRequested(t, "person-1")
+		replica := func(keepNoAbsent bool) *Gate {
+			t.Helper()
+			gate, err := NewGate(env.runtimeDB, "public", MaxGateAge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if keepNoAbsent {
+				gate.KeepNoAbsent()
+			}
+			return gate
+		}
+		active := func(gate *Gate) bool {
+			t.Helper()
+			ok, err := gate.Active(ctx, own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		}
+		other, plain := replica(true), replica(false)
+		if active(other) || active(plain) {
+			t.Fatal("a tenant that the list does not hold is active")
+		}
+		if err := Provision(ctx, env.runtimeDB, "public", own, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !active(other) {
+			t.Error("the replica that refused the person before the opening refuses them after it")
+		}
+		if active(plain) {
+			t.Error("a gate of a service with no self-service read the list again before its age ended")
+		}
+		// The answers of an active and of a retired tenant are kept as before.
+		if err := Retire(ctx, env.runtimeDB, "public", own, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !active(other) {
+			t.Error("the gate read the list again for an active tenant before its age ended")
+		}
+		other.Forget(own.ID())
+		if active(other) {
+			t.Error("a retired tenant is active after Forget")
+		}
+		reads := 0
+		other.read = func(string) { reads++ }
+		if active(other) || reads != 0 {
+			t.Errorf("the gate read the list %d times for a retired tenant whose answer it keeps", reads)
+		}
+	})
 	t.Run("ST-SUP-RC27-OC11-T03 The tenant gate answers from its cache for less than its age, at most 5 s, and then reads the list again", func(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()

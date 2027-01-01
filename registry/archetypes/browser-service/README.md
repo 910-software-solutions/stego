@@ -34,7 +34,7 @@ The backend sends a request under `api_prefix` to the API of
 `STEGO_BROWSER_API_URLS`, as `name=origin` pairs separated by commas, such
 as `fulfilment=https://fulfilment.example.com,billing=https://billing.example.com`.
 A browser service thus reaches at most 16 APIs: `api_prefix` and 15 entries.
-All APIs share one pool of 16 requests at one time, so each API has a smaller
+All APIs share one pool of 32 requests at one time, so each API has a smaller
 share when you declare more APIs. For the rules, the shares and the cost of
 the limit, see
 [More than one API](../../components/browser-backend/README.md#more-than-one-api).

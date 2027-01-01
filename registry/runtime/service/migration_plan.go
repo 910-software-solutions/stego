@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -18,11 +20,14 @@ import (
 // steps and the tenant keys of the joined schema manifest. Migrate runs it, and Check only makes it, so a declaration that
 // the job refuses at the step settings is refused by the check too.
 type migrationPlan struct {
-	// tenants is the schema of the tenant list, and tenantList the text of its table and of the release identity row.
+	// tenants is the schema of the tenant list, and tenantList the text of its table, of the release identity row, of the
+	// accounts and of the members.
 	tenants, tenantList string
 	tenantKeys          []tenantKey
 	// texts are the migration texts after the tables, in the order that the job runs them.
 	texts []stepText
+	// viewers is the text of the table of the viewers, for a service whose collection serves them.
+	viewers string
 }
 
 // stepText is the text of one step of the migration job.
@@ -52,6 +57,10 @@ func (m Migration) plan() (migrationPlan, error) {
 	if err != nil {
 		return refuse("idempotency_keys", err)
 	}
+	fileTables, err := fileText(m.Parts, m.RuntimeRole, m.WorkerRole)
+	if err != nil {
+		return refuse("file_tables", err)
+	}
 	workerText, floorText, err := workerGrants(m)
 	if err != nil {
 		return refuse("worker_grants", err)
@@ -69,9 +78,39 @@ func (m Migration) plan() (migrationPlan, error) {
 		return refuse("release_identity", err)
 	}
 	plan.tenantList += identityTable
+	// The accounts come in this step, so they are there before a later step of the same run that names a person, such as
+	// the operators of the deployment (ST-SUP-RP33-LC01).
+	accounts, err := account.Migration(plan.tenants, m.RuntimeRole)
+	if err != nil {
+		return refuse("accounts", err)
+	}
+	members, err := tenant.MembersMigration(plan.tenants, m.RuntimeRole)
+	if err != nil {
+		return refuse("members", err)
+	}
+	plan.tenantList += accounts + members
+	if m.Parts.Members != nil {
+		roles, err := tenant.MemberRolesMigration(plan.tenants, m.RuntimeRole, m.Parts.Members.Admin)
+		if err != nil {
+			return refuse("member_roles", err)
+		}
+		plan.tenantList += roles
+	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
 		return refuse("audit_sink", err)
+	}
+	// The table of the sink of a release before the partitions becomes a partition first, and the maintenance function
+	// takes the retention of the audit rows (ST-SUP-RP05-LC15).
+	sinkMaintain, err := auditsink.MaintainMigration(m.RuntimeRole, m.Parts.Workers.RetentionMonths)
+	if err != nil {
+		return refuse("audit_sink", err)
+	}
+	sinkTable = auditsink.PartitionMigration() + sinkTable + sinkMaintain
+	if m.Parts.ViewersKept > 0 {
+		if plan.viewers, err = query.ViewersMigration(m.RuntimeRole); err != nil {
+			return refuse("viewers", err)
+		}
 	}
 	if plan.tenantKeys, err = tenantKeys(*m.Parts, m.RuntimeRole); err != nil {
 		return refuse("tenant_keys", err)
@@ -85,6 +124,7 @@ func (m Migration) plan() (migrationPlan, error) {
 		{StepAuditSink, sinkTable},
 		{StepInbox, inboxText(m.Inbox, plan.tenants, m.WorkerRole)},
 		{StepIdempotencyKeys, keys},
+		{StepFileTables, fileTables},
 		// The grants of the worker role are in the one transaction of the authorization tables: a table-level REVOKE
 		// also takes back the column grants on the token of each protected table, which the authorization text gives
 		// again, and the floor exists only after that text. So no committed state lacks a grant that the running

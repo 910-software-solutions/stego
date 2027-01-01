@@ -1907,13 +1907,6 @@ func TestAssemble_ConstructorCollidesWithAssemblerInternalVars(t *testing.T) {
 				wantVar:     "err2 :=",
 				hasDB:       true,
 			},
-			{
-				name:        "port collision with routes",
-				constructor: "networking.NewPort()",
-				rawVarName:  "port",
-				wantVar:     "port2 :=",
-				hasRoutes:   true,
-			},
 		}
 
 		for _, tt := range tests {

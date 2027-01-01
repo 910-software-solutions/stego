@@ -97,6 +97,11 @@ func TestRuntimeGRPC(t *testing.T) {
 			t.Error("the stream query is not served through its Stream function on query.RunStream")
 		}
 	})
+	t.Run("ST-SUP-RC07-OC22-T05 The generated server gives the transport the tenant of each call", func(t *testing.T) {
+		if server := p.read("out/grpcapi/server.go"); !strings.Contains(server, "transport.Options{IdentityInfo: identityInfo, Tenant: rt.CallTenant()}") {
+			t.Errorf("the generated server does not share the places of the transport among the tenants:\n%s", server)
+		}
+	})
 	check, err := os.ReadFile(filepath.Join(grpcFixture, "check", "grpc_test.go"))
 	if err != nil {
 		t.Fatal(err)

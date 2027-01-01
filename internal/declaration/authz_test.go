@@ -217,9 +217,9 @@ func TestAuthorizationCoverage(t *testing.T) {
 		}
 		return changed
 	}
-	// TD02 states no tenancy: a pooled tenancy needs the tenant provisioning, which needs authorization (ST-DECL-INV78).
+	// TD02 states no tenancy: a stated pooled tenancy needs authorization (ST-DECL-INV78).
 	td02 := change(t, change(t, change(t, change(t, change(t, service,
-		"tenancy:\n  kind: pooled\n  key: tenant_id\n  claim: tenant\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n", ""),
+		"tenancy:\n  kind: pooled\n  key: tenant_id\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n", ""),
 		"authorization:\n  provider: spicedb\n  schema_path: authz/schema.zed\n  subject_from_identity: user\n", ""),
 		"    resource_type: document\n", ""),
 		td03Permissions, ""),
@@ -287,12 +287,15 @@ func TestAuthorizationCoverage(t *testing.T) {
 }
 
 func TestAuthorizationTenancy(t *testing.T) {
-	t.Run("ST-DECL-INV84-T A declaration that binds authorization without pooled tenancy is refused", func(t *testing.T) {
+	t.Run("ST-DECL-INV84-T A declaration that binds authorization with one tenant is refused, and one that omits tenancy is pooled", func(t *testing.T) {
 		service, schema := td03Files(t)
 		expectAccepted(t, checkTD03(t, service, schema))
-		block := "tenancy:\n  kind: pooled\n  key: tenant_id\n  claim: tenant\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n"
+		block := "tenancy:\n  kind: pooled\n  key: tenant_id\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n"
 		omitted := change(t, service, block, "")
-		expectOneFault(t, checkTD03(t, omitted, schema), "authorization-tenancy", "tenancy", "tenant-qualified", "pooled")
+		expectAccepted(t, checkTD03(t, omitted, withDefaultProvisioning(t, schema)))
+		if tenancy := readTD03(t, omitted).Tenancy; tenancy == nil || tenancy.Kind != "" && tenancy.Kind != "pooled" || tenancy.Key != "tenant_id" || tenancy.Provisioning == nil {
+			t.Errorf("want the pooled tenancy with its key and its tenant provisioning, got %+v", tenancy)
+		}
 		single := change(t, service, block, "tenancy:\n  kind: single\n  reason: one customer per deployment\n")
 		expectOneFault(t, checkTD03(t, single, schema), "authorization-tenancy", "tenancy.kind", "single", "pooled")
 		// A declaration that binds no authorization needs no tenancy.
@@ -303,6 +306,13 @@ func TestAuthorizationTenancy(t *testing.T) {
 			}
 		}
 	})
+}
+
+// withDefaultProvisioning is the schema of ST-DECL-TD03 whose definition service has each name of the default tenant
+// provisioning (ST-DECL-INV78).
+func withDefaultProvisioning(t *testing.T, schema string) string {
+	t.Helper()
+	return change(t, schema, "\tpermission provision = operator\n", "\trelation opener: user | user:*\n\tpermission open_tenant = opener\n\tpermission provision = operator\n")
 }
 
 // withoutAuthorizationParts is a declaration of ST-DECL-TD03 with its authorization setting and the authorization

@@ -74,6 +74,11 @@ func (m *model) usesSealed() bool {
 	return false
 }
 
+// usesFiles tells whether an entity has a file field, whose Go type is of the file runtime (ST-SUP-RC20-OC63).
+func (m *model) usesFiles() bool {
+	return slices.ContainsFunc(m.withViews(), (*entity).hasFiles)
+}
+
 func (m *model) usesAudit() bool {
 	for _, e := range m.withViews() {
 		for _, f := range e.fields {
@@ -113,6 +118,9 @@ func renderContract(m *model) []byte {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/authz\"\n")
 	}
 	w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
+	if m.usesFiles() || slices.ContainsFunc(m.commands, func(c *command) bool { return c.service != "" && c.hasFiles() }) {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
+	}
 	if m.usesSealed() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/sealed\"\n")
 	}
@@ -176,10 +184,21 @@ func renderServiceLevelHandle(w *writer, m *model, c *command) {
 	w.f("// Principal is the principal of the request.\nfunc (h *%sHandle) Principal() authz.Principal { return h.h.Principal() }\n\n", c.goName)
 	w.f("// Probe is the domain probe of the command.\nfunc (h *%sHandle) Probe() %s { return h.h.Probe() }\n\n", c.goName, probe)
 	w.f("// Effects stages the declared effects of the command.\nfunc (h *%sHandle) Effects() *command.Effects { return h.h.Effects() }\n\n", c.goName)
+	if c.hasFiles() {
+		if c.decl.Files != nil {
+			w.f("// File gives the file of the request that the request message names (ST-SUP-RC20-OC66).\nfunc (h *%sHandle) File(name string) (files.File, error) { return h.h.File(name) }\n\n", c.goName)
+		}
+		w.f("// NewFile makes a new file of data, for a file field of a row that the fill creates (ST-SUP-Q320).\nfunc (h *%sHandle) NewFile(mediaType string, data []byte) (files.File, error) { return h.h.NewFile(mediaType, data) }\n\n", c.goName)
+	}
 	for _, e := range c.writes {
 		w.f("// Create%s creates a row of %s. parents are the loaded values of the rows that its references name, each\n// decided with the permission that the declaration names for the reference (ST-SUP-RP10-LC05).\n", e.goName, e.decl.Name)
 		w.f("func (h *%sHandle) Create%s(ctx context.Context, value %s, parents ...command.Ref) (Loaded%s, error) {\n", c.goName, e.goName, e.goName, e.goName)
 		w.f("\tr, err := %sRepository(h.h)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn r.Create(ctx, value, parents...)\n}\n\n", e.goName)
+		if e.hasFiles() {
+			w.f("// CreateAll%s creates the rows of %s together, in few statements (ST-SUP-RP10-LC64). parents are as for\n// Create%s.\n", e.goName, e.decl.Name, e.goName)
+			w.f("func (h *%sHandle) CreateAll%s(ctx context.Context, values []%s, parents ...command.Ref) ([]Loaded%s, error) {\n", c.goName, e.goName, e.goName, e.goName)
+			w.f("\tr, err := %sRepository(h.h)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn r.CreateAll(ctx, values, parents...)\n}\n\n", e.goName)
+		}
 		w.f("// Get%s reads the row of %s with the ID id, which the read permission of the entity decides.\n", e.goName, e.decl.Name)
 		w.f("func (h *%sHandle) Get%s(ctx context.Context, id string) (Loaded%s, error) {\n", c.goName, e.goName, e.goName)
 		w.f("\tr, err := %sRepository(h.h)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn r.Get(ctx, id)\n}\n\n", e.goName)
@@ -295,6 +314,9 @@ func EntityFileWithViews(pkg string, names, views []string, entities []types.Ent
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n")
 	}
 	w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
+	if all.usesFiles() {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
+	}
 	if m.usesSealed() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/sealed\"\n")
 	}
@@ -545,7 +567,9 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 		}
 		w.f("commands.%s", ref.goName)
 	}
-	w.f("},\n\t\tKeyRequired: true,\n\t\tRetention: options.Retention,\n\t}\n")
+	w.f("},\n\t\tKeyRequired: true,\n\t\tRetention: options.Retention,\n")
+	renderRequestFiles(w, c)
+	w.f("\t}\n")
 	handle := "h"
 	if c.service != "" {
 		handle = "commands.New" + c.goName + "Handle(h)"
@@ -553,6 +577,10 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 	w.f("\tif fill != nil {\n\t\tspec.Fill = func(ctx context.Context, request *commands.%s, h *command.Handle[%s]) (*commands.%s, error) {\n\t\t\treturn fill(ctx, request, %s)\n\t\t}\n\t}\n\treturn spec\n}\n\n", c.request.name, probe, c.response.name, handle)
 	w.f("// %s gives the HTTP handler of the command %s at %s: it calls the one fill %s through command.Serve.\n", c.goName, c.decl.Name, c.pattern, c.decl.Fill[0])
 	w.f("func %s(rt *command.Runtime, fill commands.%sFill, options Options) (http.Handler, error) {\n\treturn command.Serve(rt, %sSpec(fill, options))\n}\n\n", c.goName, c.goName, lower)
+	if c.decl.Files != nil {
+		// A gRPC request holds no files, so a command that takes files has its HTTP handler alone (ST-SUP-RC20-OC66).
+		return
+	}
 	w.f("// %sRPC gives the gRPC handler of the command %s: the same fill, handle, transaction, permission, audit and\n// idempotency as its HTTP handler, with the idempotency key from the idempotency-key request metadata.\n", c.goName, c.decl.Name)
 	w.f("func %sRPC(rt *command.Runtime, fill commands.%sFill, options Options) (func(context.Context, *commands.%s) (*commands.%s, error), error) {\n\treturn command.ServeRPC(rt, %sSpec(fill, options))\n}\n\n", c.goName, c.goName, c.request.name, c.response.name, lower)
 }
@@ -618,7 +646,7 @@ type ListParam struct {
 // take the tenant as $1. Read takes the most rows as $2; Lock takes the IDs to lock as the text array $2, applies the
 // filter again, and locks FOR NO KEY UPDATE. Each term with a value binds it as a parameter from $3: a constant, the
 // time of the run for now, or a declared parameter, which the fill gives through the generated With function; is_set
-// binds none. Both order by the key, so a schema step that adds or renames a column changes the list with the release
+// binds none. Both order by the key, so a schema step that adds or retypes a column changes the list with the release
 // and no fill gives SQL text. Lock is empty for a list that does not lock. reads are the entities that the command or
 // the worker only reads: a parent term takes the loaded row of its parent as the fill has it, Loaded<Entity>View for
 // a parent of reads, else Loaded<Entity>.

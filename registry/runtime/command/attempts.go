@@ -16,6 +16,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -183,7 +184,7 @@ type Counter struct{ spec CounterSpec }
 // NewCounter checks the declaration of a counter: its names, a limit from 1 to 100, and a window of the decay from
 // MinUnlockAfter to MaxUnlockAfter in whole seconds, or zero for none.
 func NewCounter(spec CounterSpec) (_ *Counter, err error) {
-	defer func() { err = fault.Declared("counter", spec.Entity+"."+spec.Field, "", err) }()
+	defer func() { err = fault.Refused("counter", spec.Entity+"."+spec.Field, err) }()
 	if spec.Entity == "" || spec.Field == "" || strings.Contains(spec.Entity+spec.Field, ".") {
 		return nil, errors.New("command: a counter needs its entity and its field, with no period in them")
 	}
@@ -507,7 +508,7 @@ func (s *state) resetOn(ctx context.Context, c *Counter, resourceType, entity, i
 
 // AttemptsResetMarker is the key of the after state of the audit row of a reset of attempts, whose value is the
 // counter as <entity>.<field>.
-const AttemptsResetMarker = "attempts_reset"
+const AttemptsResetMarker = audit.AttemptsResetMarker
 
 // checkResets checks the declared resets of the attempts of a command: each names <entity>.<field> of an entity that
 // the command writes, and the command decides a permission of its own on a row, not on the service-level resource

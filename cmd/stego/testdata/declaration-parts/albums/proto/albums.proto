@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package albums.v1;
+
+message AddClipsRequest {
+  message Clip {
+    string name = 1;
+    string sound = 2;
+  }
+  string album_id = 1;
+  repeated Clip clips = 2;
+}
+
+message AddClipsResponse {
+  repeated string clip_ids = 1;
+}
+
+message RenameAlbumRequest {
+  string album_id = 1;
+  string title = 2;
+}
+
+message RenameAlbumResponse {}
+
+message LongAlbumsRequest {
+  string album_id = 1;
+}
+
+message LongAlbumsResponse {
+  int32 clips = 1;
+}
+
+message AlbumSizeRequest {
+  string album_id = 1;
+}
+
+message AlbumSizeResponse {
+  int64 bytes = 1;
+}

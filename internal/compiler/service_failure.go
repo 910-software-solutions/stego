@@ -90,6 +90,9 @@ func stegoCauseClass(err error) string {
   case code == "57P02": return "crash_shutdown"
   case code == "3D000": return "database_not_found"
   case code[:2] == "28": return "authentication_failed"
+  // The server refused a message of the client, such as a text with a byte that it does not take: no fault of the
+  // network.
+  case code == "08P01": return "protocol_violation"
   case code[:2] == "08": return "connection_failed"
   case code[:2] == "53": return "insufficient_resources"
   case code[:2] == "23": return "constraint_violation"

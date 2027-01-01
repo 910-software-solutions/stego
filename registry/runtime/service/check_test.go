@@ -116,14 +116,19 @@ func TestCheck(t *testing.T) {
 			stage, class, object string
 			reason               string
 		}{
-			"a claim name that the verifier refuses": {func(c *CheckConfig) { c.Parts.TenantClaim = "a..b" }, start, "declaration.authentication", "tenancy.claim", "claim path"},
-			"a problem type base with a user":        {func(c *CheckConfig) { c.Parts.ProblemType = "https://u@host.example/x/" }, start, "declaration.authentication", "error_type_base", "problem type base"},
-			"a problem type base that is no URL":     {func(c *CheckConfig) { c.Parts.ProblemType = "urn:problem:x/" }, start, "declaration.authentication", "error_type_base", "problem type base"},
-			"a header that is no field name":         {func(c *CheckConfig) { c.Auth.Header = "X Bad" }, start, "declaration.authentication", "auth_provider.header", "header name"},
-			"an algorithm twice":                     {func(c *CheckConfig) { c.Auth.Algorithms = []string{"RS256", "RS256"} }, start, "declaration.authentication", "auth_provider.algorithms", "algorithm"},
-			"a key ID with no key file":              {func(c *CheckConfig) { c.Auth.KeyID = "k1" }, start, "declaration.authentication", "key_source", "key ID"},
-			"a declared issuer that is no URL":       {func(c *CheckConfig) { c.Auth.Issuer = "not a url" }, start, "declaration.start", "service", "issuer"},
-			"parts with no grant":                    {func(c *CheckConfig) { c.Parts.Grants = nil }, start, "declaration.parts", "service", "GRANT"},
+			"a role claim that the verifier refuses": {func(c *CheckConfig) { c.Auth.RoleClaim = "a..b" }, start, "declaration.authentication", "auth_provider.role_claim", "claim path"},
+			"a rate limit with no such mode":         {func(c *CheckConfig) { c.Parts.Limits.Mode = "maybe" }, start, "declaration.rate_limits", "rate_limits", "enforce, report or none"},
+			"parts with no tenant list":              {func(c *CheckConfig) { c.Parts.Workers.TenantSchema = "" }, start, "declaration.tenancy", "tenant_list", "tenant list"},
+			"a scan of a field that is no file": {func(c *CheckConfig) {
+				c.Parts.Files = &FileParts{ObjectStorage: true, Scans: []command.CheckedField{{Entity: "Order", Field: "total", Provider: "clamav"}}}
+			}, "service.run", "declaration.start", "service", "scan"},
+			"a problem type base with a user":    {func(c *CheckConfig) { c.Parts.ProblemType = "https://u@host.example/x/" }, start, "declaration.authentication", "error_type_base", "problem type base"},
+			"a problem type base that is no URL": {func(c *CheckConfig) { c.Parts.ProblemType = "urn:problem:x/" }, start, "declaration.authentication", "error_type_base", "problem type base"},
+			"a header that is no field name":     {func(c *CheckConfig) { c.Auth.Header = "X Bad" }, start, "declaration.authentication", "auth_provider.header", "header name"},
+			"an algorithm twice":                 {func(c *CheckConfig) { c.Auth.Algorithms = []string{"RS256", "RS256"} }, start, "declaration.authentication", "auth_provider.algorithms", "algorithm"},
+			"a key ID with no key file":          {func(c *CheckConfig) { c.Auth.KeyID = "k1" }, start, "declaration.authentication", "key_source", "key ID"},
+			"a declared issuer that is no URL":   {func(c *CheckConfig) { c.Auth.Issuer = "not a url" }, start, "declaration.start", "service", "issuer"},
+			"parts with no grant":                {func(c *CheckConfig) { c.Parts.Grants = nil }, start, "declaration.parts", "service", "GRANT"},
 			"a table of the runtime as an entity": {func(c *CheckConfig) {
 				table := ordersManifest().Tables[0]
 				table.Schema, table.Name, table.TenantKey = "public", "authz_floor", nil
@@ -182,10 +187,10 @@ func TestCheck(t *testing.T) {
 		const nowhere = "postgres://u:" + secretValue + "@127.0.0.1:1/d"
 		c := checkedService(t)
 		calls := 0
-		c.Parts.TenantConfig, c.Parts.TenantClaim = tenantConfig(&calls), "a..b"
+		c.Parts.TenantConfig, c.Parts.ProblemType = tenantConfig(&calls), "urn:problem:x/"
 		_, err := New(context.Background(), Settings{DatabaseURL: nowhere, Issuer: "https://issuer.example", Audience: "todo"}, c.Parts)
-		if got := fault(err); got != "declaration.authentication tenancy.claim" || calls != 0 {
-			t.Errorf("New gave %q (%v) after %d connection configurations, want the fault of the claim after none", got, err, calls)
+		if got := fault(err); got != "declaration.authentication error_type_base" || calls != 0 {
+			t.Errorf("New gave %q (%v) after %d connection configurations, want the fault of the problem type base after none", got, err, calls)
 		}
 		c = checkedService(t)
 		table := manifest.Table{Schema: "public", Name: "orders"}

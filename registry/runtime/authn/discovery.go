@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -39,6 +40,10 @@ func (s *KeySet) discover(parent context.Context, client *http.Client, issuer st
 
 func readDiscovery(ctx context.Context, client *http.Client, issuer string) (string, error) {
 	data, _, err := fetch(ctx, client, discoveryURL(issuer))
+	var load *loadError
+	if errors.As(err, &load) {
+		return "", &loadError{error: errDiscovery, transient: load.transient, cause: load.cause}
+	}
 	if err != nil || checkJSON(data) != nil {
 		return "", errDiscovery
 	}

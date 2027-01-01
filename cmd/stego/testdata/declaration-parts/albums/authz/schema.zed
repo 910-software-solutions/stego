@@ -1,0 +1,37 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation opener: user | user:*
+	relation admin: user
+	relation auditor: user
+	relation manager: user
+	relation editor: user
+	permission provision = operator
+	permission retire = operator
+	permission list_tenants = operator
+	permission open_tenant = opener
+	permission see_history = auditor
+	permission see_viewers = auditor
+	permission manage_admins = admin
+	permission name_admins = admin
+	permission manage_members = admin + manager
+	permission see_members = admin + manager + editor
+}
+
+definition album {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+
+definition clip {
+	relation album: album
+	permission view = album->view
+	permission edit = album->edit
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}

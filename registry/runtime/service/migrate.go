@@ -19,18 +19,25 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // StepRefusedEvent is the event name of the line that says why a step of the migration job is refused.
 const StepRefusedEvent = "migrate.step.refused"
+
+// UnservedKeptEvent is the event name of the line that says that the migration job left an object of a feature that
+// this release does not serve for its next run (ST-SUP-RC28-OC10).
+const UnservedKeptEvent = "migrate.unserved.kept"
 
 // logLevelSetting is otel.LogLevelSetting, the setting of the lowest level of the log lines (decision on
 // ST-SUP-Q210).
@@ -58,6 +65,7 @@ const (
 	StepOwnerRole           = "owner_role"
 	StepJobLock             = "job_lock"
 	StepLedgerCheck         = "ledger_check"
+	StepJobsDrained         = "jobs_drained"
 	StepAuthorizationSchema = "authorization_schema"
 	StepTables              = "tables"
 	StepTenantKeys          = "tenant_keys"
@@ -76,6 +84,7 @@ const (
 	StepSchemaAgain         = "authorization_schema_again"
 	StepSchemaServed        = "authorization_schema_served"
 	StepSchemaReadBack      = "authorization_schema_read_back"
+	StepProvisioningGrants  = "provisioning_grants"
 	StepManifestBefore      = "manifest_before_backfill"
 	StepBackfill            = "backfill"
 	StepManifest            = "manifest"
@@ -86,6 +95,23 @@ const (
 // outside a transaction, so it blocks no write (authz.BuildPendingIndex; ST-SUP-RP06-LC27, security review sec-106,
 // L1).
 const StepAuthorizationIndex = "authorization_index"
+
+// StepAuditActivityIndex is the step that builds the index of the activity of a row on the audit table, for a service
+// whose collection serves it, and that drops the index of an earlier release for one whose collections do not
+// (ST-SUP-RC28-OC10). A job with neither to do has no such step.
+const StepAuditActivityIndex = "audit_activity_index"
+
+// StepViewers is the step that makes the table of the viewers of the rows for a service whose collection serves them,
+// and that drops the table of an earlier release for one whose collections do not (ST-SUP-RP11-LC28). A job with
+// neither to do has no such step.
+const StepViewers = "viewers"
+
+// The features of the release reports of a process (lease.ServingLabel): a later release that serves none keeps the
+// index of the activity, or the table of the viewers, while a process with that feature reports itself.
+const (
+	servesActivity = "activity"
+	servesViewers  = "viewers"
+)
 
 // BackfillTimeout is the longest time that the backfill step of the migration job runs when Migration gives none.
 // A job that it stops resumes from the checkpoint on its next run.
@@ -119,6 +145,10 @@ type Migration struct {
 	// WriteSchema writes the authorization schema of the release to SpiceDB, which refuses a schema that removes a
 	// definition or a relation that has relationships (ST-SUP-RC29-OC23).
 	WriteSchema func(ctx context.Context, conn grpc.ClientConnInterface) error
+	// ServiceMark is the empty definition of the schema that names the service by its permanent ID. Before each WriteSchema the job reads
+	// the schema that SpiceDB serves, and refuses the SpiceDB of another service, writing nothing (ST-SUP-RP14-LC21).
+	// The generator gives it for each service; empty checks nothing, for the job of an earlier generator.
+	ServiceMark string
 	// Definitions are the definitions of the schema that WriteSchema writes. After the last write the job waits
 	// until SpiceDB serves each of them (authz.AwaitSchema), so the release does not start while a read of a new
 	// resource type fails (StepSchemaServed; walkthrough 3, G4; ST-SUP-Q140).
@@ -239,6 +269,8 @@ func (e *StepError) faultOf() (class, object, remedy string) {
 	switch e.Step {
 	case StepOpen:
 		return MigrateDatabaseFault, "database", migrateDatabaseRemedy
+	case StepProvisioningGrants:
+		return MigrateSpiceDBFault, "spicedb", migrateSpiceDBRemedy
 	case StepAuthorizationSchema, StepSchemaAgain:
 		switch class := authz.StatusClass(e.Err); {
 		case class == "invalid_argument" || strings.HasPrefix(class, "invalid_argument.") ||
@@ -338,16 +370,19 @@ const (
 // each owned table to the tenant list that the joined schema manifest names (manifest.Table.TenantKey), added NOT
 // VALID (StepTenantKeys) and then validated (StepTenantKeysValidate); the outbox, audit, idempotency and authorization migrations, each in one transaction, the audit step
 // with the lease table and the row of the controller lease (ControllerLease); the grants of
-// the runtime role; the audit partitions of this month and the next; the delete of the release reports older than
+// the runtime role; the audit partitions of this month and the next; for a service that
+// serves the activity of a row, its index of the audit table (StepAuditActivityIndex); for one that serves the viewers of a row, their table (StepViewers); the delete of the release reports older than
 // one day (lease.CleanReleases); WriteSchema again, so the release ends on
-// its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
+// its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the operators and the openers that the deployment names (StepProvisioningGrants); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
 // manifest check again (StepManifest). It stops at the first step that fails, with a StepError that names the step. After the owner role
 // it takes the job lock, which it holds until the backfill, so a second job of the database waits for it (StepJobLock); and
 // it runs the tenant list and each migration text under a lock timeout of 1 s, and again after a pause when a lock
 // wait ends at that timeout, at most 10 times, so no read or write of the running release queues long behind it. Each step runs again
 // on a database that it made, so the job runs on every release. It writes the lines of JobStartedEvent,
 // StepStartedEvent, StepCompletedEvent and JobCompletedEvent with log/slog, and refuses a value of STEGO_LOG_LEVEL
-// that is not a level at the step settings (decision on ST-SUP-Q210).
+// that is not a level at the step settings (decision on ST-SUP-Q210). Before each WriteSchema it reads the schema that
+// SpiceDB serves, and refuses the SpiceDB of another service with a *SchemaOwnerError, writing nothing
+// (ST-SUP-RP14-LC21).
 func Migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	start := time.Now()
 	identifyLog(m.Service, "")
@@ -440,8 +475,32 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 	}
 	defer unlock()
-	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
+	tenants := plan.tenants
+	guard := schemaGuard{mark: m.ServiceMark, takeOver: s.SpiceDBTakeOver}
+	if err := step(StepLedgerCheck, func() error {
+		if err := m.LedgerCheck(ctx, conn); err != nil {
+			return err
+		}
+		var err error
+		guard.released, err = holdsRelease(ctx, conn, tenants)
 		return err
+	}); err != nil {
+		return err
+	}
+	// Before the job changes anything: a release that takes a background job out runs only when the last release of
+	// this environment sends it nothing more and no message of it is open.
+	if m.Parts.Senders != nil {
+		if err := step(StepJobsDrained, func() error {
+			return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
+				retired, err := tenant.Retired(ctx, tx, tenants)
+				if err != nil {
+					return err
+				}
+				return outbox.CheckRemoved(ctx, tx, m.OwnerRole, m.OutboxRelayRole, declaredSenders(m.Parts), retired)
+			})
+		}); err != nil {
+			return err
+		}
 	}
 	spice, err := DialSpiceDB(s.SpiceDB)
 	if err != nil {
@@ -456,7 +515,10 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		if since, err = authz.SchemaToken(ctx, spice); err != nil {
 			return err
 		}
-		return m.WriteSchema(ctx, spice)
+		if err := guard.check(ctx, spice); err != nil {
+			return err
+		}
+		return writeSchema(ctx, m, spice)
 	}); err != nil {
 		return err
 	}
@@ -476,14 +538,14 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	// After the tenant list, the foreign key of each owned table to it: added NOT VALID, which scans no row under its
 	// short strong lock, and then validated, which blocks no write (decision on ST-SUP-Q124 (a), orchestrator under
 	// the owner's delegation, 2026-11-14).
-	if err := step(StepTenantKeys, func() error { return addTenantKeys(ctx, conn, m.OwnerRole, plan.tenants, plan.tenantKeys) }); err != nil {
+	if err := step(StepTenantKeys, func() error { return addTenantKeys(ctx, conn, m.OwnerRole, tenants, plan.tenantKeys) }); err != nil {
 		return err
 	}
-	if err := step(StepTenantKeysValidate, func() error { return validateTenantKeys(ctx, conn, m.OwnerRole, plan.tenants, plan.tenantKeys) }); err != nil {
+	if err := step(StepTenantKeysValidate, func() error { return validateTenantKeys(ctx, conn, m.OwnerRole, tenants, plan.tenantKeys) }); err != nil {
 		return err
 	}
 	for _, t := range plan.texts {
-		if t.text == "" && t.name == StepInbox {
+		if t.text == "" && (t.name == StepInbox || t.name == StepFileTables) {
 			continue
 		}
 		if err := step(t.name, func() error { return textStep(ctx, conn, m.OwnerRole, t.name, t.text) }); err != nil {
@@ -515,6 +577,12 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err := step(StepAuditPartitions, func() error { return maintainAudit(ctx, conn, m.OwnerRole) }); err != nil {
 		return err
 	}
+	if err := activityIndexStep(ctx, conn, m, step); err != nil {
+		return err
+	}
+	if err := viewersStep(ctx, conn, m, plan.viewers, step); err != nil {
+		return err
+	}
 	// The job, not the runtime role, deletes the old release reports, and passes over a row that a session holds
 	// (security review of PR #316, M1).
 	if err := step(StepReleaseReports, func() error {
@@ -527,7 +595,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
-	if err := step(StepSchemaAgain, func() error { return m.WriteSchema(ctx, spice) }); err != nil {
+	// The check again: another job may have written its schema since the first write (ST-SUP-RP14-LC21).
+	if err := step(StepSchemaAgain, func() error {
+		if err := guard.check(ctx, spice); err != nil {
+			return err
+		}
+		return writeSchema(ctx, m, spice)
+	}); err != nil {
 		return err
 	}
 	// SpiceDB reads at a quantized revision, which for some seconds after the write does not know a new definition:
@@ -541,6 +615,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	// serves it (ST-SUP-RP10-LC59). The error names the step and holds no schema text.
 	if m.Schema != "" {
 		if err := step(StepSchemaReadBack, func() error { return readBack(ctx, spice, m.Schema) }); err != nil {
+			return err
+		}
+	}
+	// The operators and the openers that the deployment names, on the schema that SpiceDB serves now. With no list the
+	// job has no such step (ST-SUP-RP14-LC15).
+	if s.Grants != nil && len(s.Grants.lists) > 0 {
+		if err := step(StepProvisioningGrants, func() error { return s.Grants.apply(ctx, spice, conn, m.OwnerRole, tenants) }); err != nil {
 			return err
 		}
 	}
@@ -579,14 +660,47 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return err
 	}
 	// Last, the release identity row: the release and the workers digest of this job's release, so only a controller
-	// of this release reconciles the worker tuples (ST-SUP-RC35-OC13). It has the time limit of the last check.
+	// of this release reconciles the worker tuples (ST-SUP-RC35-OC13). It has the time limit of the last check. The
+	// record of the destinations goes in the same transaction, so a job that fails before it changes neither.
 	return step(StepReleaseIdentity, func() error {
 		ctx, cancel := context.WithTimeout(parent, manifest.Timeout)
 		defer cancel()
 		return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
-			return tenant.WriteIdentity(ctx, tx, plan.tenants, m.Parts.Identity())
+			if m.Parts.Senders != nil {
+				if err := outbox.Record(ctx, tx, m.OwnerRole, m.OutboxRelayRole, declaredSenders(m.Parts)); err != nil {
+					return err
+				}
+			}
+			return tenant.WriteIdentity(ctx, tx, tenants, m.Parts.Identity())
 		})
 	})
+}
+
+// declaredSenders gives the destinations of the release with those that the runtime adds: the authorization relay.
+func declaredSenders(p *Parts) []outbox.Declared {
+	return append([]outbox.Declared{{Destination: authz.DestinationName, Runtime: true}}, p.Senders...)
+}
+
+// schemaWrites is the most writes of the schema of one step: the controller of the running release can give a worker
+// that this release takes out its relationship again between the delete and the write.
+const schemaWrites = 3
+
+// writeSchema writes the schema of the release. Before it, it deletes the relationships of each worker relation of a
+// worker that the release does not have, because SpiceDB refuses a schema that removes a relation with relationships.
+func writeSchema(ctx context.Context, m Migration, spice grpc.ClientConnInterface) error {
+	keep := make([]string, 0, len(m.Parts.WorkerNames))
+	for _, name := range m.Parts.WorkerNames {
+		keep = append(keep, command.WorkerTenantRelation(name))
+	}
+	for attempt := 1; ; attempt++ {
+		emptied, err := authz.RemoveWorkerRelations(ctx, spice, keep)
+		if err != nil {
+			return err
+		}
+		if err = m.WriteSchema(ctx, spice); err == nil || len(emptied) == 0 || attempt == schemaWrites {
+			return err
+		}
+	}
 }
 
 // checkManifest checks the catalog of the database on the job's one connection (manifest.CheckCatalog), as the
@@ -872,7 +986,7 @@ type tableGrant struct {
 // UPDATE on the table of each entity that a consuming worker writes (WorkerParts.ConsumerTables), and no DELETE,
 // since a worker declares no delete; INSERT on the audit events and SELECT, INSERT and UPDATE on the chain
 // heads, which the audit row of each write needs; SELECT, INSERT and UPDATE on the key table, which RunConsumer
-// writes the message identity to; and SELECT on the revocation floor, which each decision reads. Each table keeps
+// writes the message identity to, and SELECT and DELETE on its table of rows; and SELECT on the revocation floor, which each decision reads. Each table keeps
 // its row-level security and its tenant policy for every role. A service with no consuming worker gets none
 // (decision on ST-SUP-Q141, orchestrator under the owner's delegation, 2026-11-15).
 func consumerGrants(p *Parts) []tableGrant {
@@ -894,7 +1008,9 @@ func consumerGrants(p *Parts) []tableGrant {
 		// The insert of an audit event returns no row, so it needs INSERT only (security review of PR #337, L4).
 		tableGrant{schema: audit.RecordSchema, table: audit.EventsTable, privileges: []string{"INSERT"}},
 		tableGrant{schema: audit.RecordSchema, table: audit.HeadsTable, privileges: []string{"SELECT", "INSERT", "UPDATE"}},
-		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}})
+		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}},
+		// An update of a worker that empties a pii field closes the stored answers of the row (ST-SUP-RP07-LC14).
+		tableGrant{schema: idempotency.KeySchema, table: idempotency.RowsTable, privileges: []string{"SELECT", "DELETE"}})
 	if p.AuthzSchema != "" {
 		grants = append(grants, tableGrant{schema: p.AuthzSchema, table: "authz_floor", privileges: []string{"SELECT"}},
 			// A consuming worker that creates a row with a reference relates its tuples and records their revocation:
@@ -939,7 +1055,8 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 	}
 	// Each fixed table is a schema and a name, which the statement quotes, so it names the table with its schema
 	// (ST-STD-TXN-R19).
-	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"}}
+	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"},
+		{idempotency.KeySchema, idempotency.RowsTable}}
 	for _, table := range fixed {
 		text.WriteString("REVOKE ALL ON TABLE " + quote(table[0]) + "." + quote(table[1]) + " FROM " + role + ";\n")
 	}
@@ -1089,10 +1206,93 @@ func maintainAudit(ctx context.Context, conn *sql.Conn, owner string) error {
 	return errors.New("the audit partition maintenance did not finish")
 }
 
+// activityIndexStep makes the index of the activity of a row with the step StepAuditActivityIndex when a collection of
+// the service serves it, and the release reports of the processes that serve it. When none does, it drops the index
+// that an earlier release made, once no process that serves activity reports itself; while one does, or while
+// another session holds the audit table past the lock timeout, the index stays for the next run of the job, as the
+// schema manifest accepts it (ST-SUP-RC28-OC10).
+func activityIndexStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error) error {
+	if m.Parts.Activity {
+		return step(StepAuditActivityIndex, func() error {
+			locked := func(run func(tx *sql.Tx) error) error {
+				return lockedStep(ctx, conn, m.OwnerRole, StepAuditActivityIndex, run)
+			}
+			if err := locked(func(tx *sql.Tx) error { return lease.EnsureReleases(ctx, tx, m.RuntimeRole) }); err != nil {
+				return err
+			}
+			return audit.BuildActivityIndex(ctx, conn, locked)
+		})
+	}
+	return unservedStep(ctx, conn, m, step, StepAuditActivityIndex, servesActivity,
+		func(tx *sql.Tx) (bool, error) { return audit.HasActivityIndex(ctx, tx) }, func(tx *sql.Tx) error { return audit.DropActivityIndex(ctx, tx) })
+}
+
+// viewersStep makes the table of the viewers of text with the step StepViewers when a collection of the service serves them,
+// and the release reports of the processes that serve them, and drops the table of an earlier release when none does,
+// as activityIndexStep does with the index (ST-SUP-RP11-LC28).
+func viewersStep(ctx context.Context, conn *sql.Conn, m Migration, text string, step func(name string, run func() error) error) error {
+	if m.Parts.ViewersKept > 0 {
+		return step(StepViewers, func() error {
+			return lockedStep(ctx, conn, m.OwnerRole, StepViewers, func(tx *sql.Tx) error {
+				if err := lease.EnsureReleases(ctx, tx, m.RuntimeRole); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, text)
+				return err
+			})
+		})
+	}
+	return unservedStep(ctx, conn, m, step, StepViewers, servesViewers,
+		func(tx *sql.Tx) (bool, error) { return query.HasViewers(ctx, tx) }, func(tx *sql.Tx) error { return query.DropViewers(ctx, tx) })
+}
+
+// unservedStep runs drop in the step name when the database has what only a process that serves the feature reads, as
+// has tells, and no step at all when it has not.
+func unservedStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error, name, feature string,
+	has func(tx *sql.Tx) (bool, error), drop func(tx *sql.Tx) error) error {
+	var there bool
+	if err := ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) (err error) { there, err = has(tx); return err }); err != nil {
+		return failed(name, err)
+	}
+	if !there {
+		return nil
+	}
+	return step(name, func() error { return dropUnserved(ctx, conn, m.OwnerRole, feature, drop) })
+}
+
+// dropUnserved runs drop, which drops what only a process that serves the feature reads, in one transaction of the
+// owner role, when no such process reports itself. When one does, or when a lock wait ends at the lock timeout, it
+// changes nothing and logs that the next run of the job tries again.
+func dropUnserved(ctx context.Context, conn *sql.Conn, owner, feature string, drop func(tx *sql.Tx) error) error {
+	kept := ""
+	err := ownerStep(ctx, conn, owner, func(tx *sql.Tx) error {
+		serving, err := lease.Serving(ctx, tx, feature)
+		if err != nil {
+			return err
+		}
+		if serving {
+			kept = "a process that serves it still reports itself"
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", textLockTimeout); err != nil {
+			return err
+		}
+		return drop(tx)
+	})
+	if lockTimedOut(err) {
+		kept, err = "another session holds a table that the drop locks", nil
+	}
+	if err == nil && kept != "" {
+		slog.InfoContext(ctx, "the migration job leaves an object that this release does not use for its next run: "+kept,
+			otel.SlogEventKey, UnservedKeptEvent, "feature", feature)
+	}
+	return err
+}
+
 // quote quotes one SQL name.
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
-// CopyBackfills gives the backfill of each copy, the batch of a rename at expand, over the tenant list stego_tenants
+// CopyBackfills gives the backfill of each copy, the batch of a retype at expand, over the tenant list stego_tenants
 // in tenantSchema (empty is public), with the default batch settings of the lease runtime, a pause of
 // BackfillPause between batches, and the validation of the completeness CHECK of each before it is marked complete
 // (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).

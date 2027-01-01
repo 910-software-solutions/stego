@@ -100,9 +100,15 @@ func ParseServiceDeclaration(path string) (*types.ServiceDeclaration, error) {
 }
 
 // ParseServiceDeclarationFromBytes parses a service declaration from raw YAML
-// bytes. The path is used only for error messages.
+// bytes, with the default tenancy filled in (types.FillTenancy). The path is
+// used only for error messages.
 func ParseServiceDeclarationFromBytes(data []byte, path string) (*types.ServiceDeclaration, error) {
-	return ParseKind(data, path, "service", serviceKind)
+	service, err := ParseKind(data, path, "service", serviceKind)
+	if err != nil {
+		return nil, err
+	}
+	service.FillTenancy()
+	return service, nil
 }
 
 func serviceKind(s *types.ServiceDeclaration) string { return s.Kind }
@@ -122,6 +128,7 @@ func ReadServiceDeclaration(data []byte, path string) (*types.ServiceDeclaration
 	if service.Kind != "service" {
 		return nil, nil, errorf(path, "expected kind %q, got %q", "service", service.Kind)
 	}
+	service.FillTenancy()
 	return &service, undeclared, nil
 }
 

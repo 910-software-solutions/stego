@@ -643,6 +643,8 @@ func TestRuntimeDataPath(t *testing.T) {
 		// components that served it on the GORM store refuse the run, and the fault names ST-SUP-RC20-OC39.
 		for _, components := range []string{storeArchetype, noQueryArchetype} {
 			lacking := newWiringProject(t, stego, components)
+			// The rate limits go first, because checking refuses them where no component counts requests (ST-DECL-INV124).
+			lacking.write("service.yaml", withoutRateLimits(t, lacking.read("service.yaml")))
 			if components == storeArchetype {
 				// The declaration of a release on the GORM store: its collections and entities, with no command, no
 				// query and no setting of the command component.
@@ -805,6 +807,7 @@ var wiringCheckIDs = []string{
 	"ST-SUP-RC27-OC12-T05 A retired tenant gets no worker run from the next tick, and its rows stay",
 	"ST-SUP-RC27-OC11-T01 A request for an unknown or retired tenant is refused before any handler",
 	"ST-SUP-RC20-OC37-T07 A collection create and read reach the generated handlers through the generated main.go",
+	"ST-SUP-RP14-LC19-T13 A route of the generated service refuses the caller that is over its limit, and no other caller or route",
 	"ST-SUP-RC32-OC02-T03 A declared command reaches its fill through the generated main.go",
 	"ST-SUP-RC33-OC02-T04 A declared query reaches its fill through the generated main.go",
 	"ST-SUP-RP14-LC04-T02 The generated service runs its workers through the service runtime",
@@ -841,6 +844,30 @@ const (
 	provisionRetired    = "ST-DECL-UC10-R05-T01 A retired tenant's rows stay and its workers stop"
 	provisionListed     = "ST-DECL-UC10-R06-T01 Workers visit only provisioned tenants"
 )
+
+// withoutRateLimits gives a declaration in block style without the rate limits of the service, of each collection and of
+// each query.
+func withoutRateLimits(t *testing.T, declaration string) string {
+	t.Helper()
+	var kept []string
+	inside := -1
+	for _, line := range strings.Split(declaration, "\n") {
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if inside >= 0 && indent > inside {
+			continue
+		}
+		inside = -1
+		if key := strings.TrimSpace(line); key == "rate_limits:" || strings.HasPrefix(key, "rate_limit: ") {
+			inside = indent
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(kept) == strings.Count(declaration, "\n")+1 {
+		t.Fatal("the declaration states no rate limits")
+	}
+	return strings.Join(kept, "\n")
+}
 
 // TestRuntimeWiring generates the test service with stego apply, builds it with the pinned Go, and runs the check of
 // testdata/runtime_wiring/check in its module once: the check runs the migration job and the service binary against

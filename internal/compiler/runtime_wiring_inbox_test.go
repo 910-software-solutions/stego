@@ -24,7 +24,7 @@ func TestRuntimeWiringInbox(t *testing.T) {
 			"Inboxes: subscriptions.Inboxes,",
 			"inboxText, err := subscriptions.Migration(WorkerRole)",
 			"Inbox: inboxText,",
-			`return "service.start.setting." + setting.component + "." + setting.variable`,
+			`return service.RefusedSetting("kafka-consumer", variable, problem)`,
 			`if err = checkConsumerTopic(); err != nil {`,
 			`if variable, problem := subscriptions.CheckSettings(); variable != "" {`,
 		} {
@@ -33,7 +33,7 @@ func TestRuntimeWiringInbox(t *testing.T) {
 			}
 		}
 		data.Inbox = ""
-		if source, err = renderRuntimeWiring(data); err != nil || strings.Contains(string(source), "subscriptions") {
+		if source, err = renderRuntimeWiring(data); err != nil || strings.Contains(string(source), "subscriptions.") {
 			t.Errorf("the runtime wiring of a service with no subscription names the inbox (%v)", err)
 		}
 	})

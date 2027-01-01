@@ -30,7 +30,7 @@ When the base ref has a record, the check refuses:
 - A declaration at the base ref that is not the declaration that its record
   names. Run `stego apply` on the base and commit the record.
 - A change to the stored shape of an entity of the base that no schema step
-  declares: a new, removed, renamed or retyped field, a new required field, a
+  declares: a new, removed or retyped field, a new required field, a
   new entity, a removed entity, or a new invariant of kind `unique`.
 - A schema history that does not start with the steps of the base, in the
   same order and unchanged.
@@ -49,13 +49,33 @@ When the base ref has a record, the check refuses:
   No kind of schema change builds such an index yet. A collection change
   that gives no index, and a change of permissions, are accepted. When
   generation does not carry out a kind of schema change of the declaration
-  yet, such as a rename, the check compares the indexes that the
-  collections describe.
+  yet, the check compares the indexes that the collections describe.
 - A new schema step when the base runs postgres-adapter before 6.1.0. Deploy
   a release with postgres-adapter 6.1.0 or later first.
 
+The check also holds the permanent ID of the service, each entity, each field
+and each command, query, worker and controller (ST-GEN-INV44). It refuses an ID of the base that the head does not have
+or changed, an `id` that the base does not have, and a new thing with an ID
+that a drop or a schema change used up. A worker that consumes a destination
+goes only when the base sends nothing to that destination any more. See
+[Remove a worker](workers.md#remove-a-worker).
+
+A new name with no `id` looks like a removal. So a fault that names a `drop`
+first gives the `id` line to write. Declare the `drop` only when the values can
+go, because its contract step deletes them for good. See
+[Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name).
+
 Each fault names the entity, the field, the rule and the schema change and
 phase to declare. See [schema changes](schema-changes.md).
+
+## What the check warns of
+
+A field that is public in the base and `pii` or `secret` in the head gets a
+warning. It names the field, and each store that can still hold an old value
+of it, with the retention of each. The warning changes no exit status. With
+`--json` it is in the member `warnings`. `stego plan --base <ref>` and
+`stego apply --base <ref>` print it too. See [Make a public field
+personal](schema-changes.md#make-a-public-field-personal).
 
 `stego apply --base <ref>` and `stego plan --base <ref>` run the same check
 before they plan, and write nothing when it refuses. Their flag `--strict`
@@ -84,6 +104,13 @@ class `fill` or `declaration`, and never says `No fault`. The error text
 stays out of its output; run `stego validate` to see the cause.
 The exit code is 0 with no fault, 1 with a fault, and 2 for a usage error, a ref that it cannot read, or a check of validate that it cannot run for a cause other than the registry.
 
+compat also warns on standard error when the head can refuse a request that
+the base serves: the mode of `rate_limits` changes from `report` or `none` to
+`enforce`, or a limit of the service or of a route is lower than at the base.
+It is no fault and does not change the exit code. Tell the clients before you
+deploy it; see [limit requests](commands-queries-workers.md#limit-requests).
+compat does not read `STEGO_RATE_LIMITS`, which a deployment can set.
+
 The check reads the record of the base, not the out folder. `stego apply`
 writes a missing generated file again with no flag, and refuses only a
 generated file that was edited by hand.
@@ -104,6 +131,11 @@ output or the exit status. When compat cannot generate the head, such as with
 no registry, it writes a note that it did not compare. The note gives only a
 cause class, `registry` or `generation`, and never the error text. Run
 `stego plan --base <ref>` to see the cause.
+
+compat also writes a warning for each role that the head takes out of
+`tenancy.members.roles`, and for another admin relation: a person who has the
+role keeps it, so take it from each person before the release (see
+[Let several people share one tenant](tenant-members.md)).
 
 To generate the head, compat does what `stego plan` does: it resolves the
 registry, which can clone it into your cache, and runs `go list` on the fills.

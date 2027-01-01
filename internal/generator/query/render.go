@@ -20,6 +20,7 @@ import (
 const (
 	queryImport  = "github.com/910-software-solutions/stego/registry/runtime/query"
 	auditImport  = "github.com/910-software-solutions/stego/registry/runtime/audit"
+	filesImport  = "github.com/910-software-solutions/stego/registry/runtime/files"
 	authnImport  = "github.com/910-software-solutions/stego/registry/runtime/authn"
 	authzImport  = "github.com/910-software-solutions/stego/registry/runtime/authz"
 	otelImport   = "github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -31,11 +32,12 @@ const (
 
 // ContractRuntimeImports gives the packages of the runtime library that the query slot contract out/queries imports
 // for the declared entities and queries: the audit package when an entity that a query reads has a pii field
-// (model.sensitive; a secret field is not in the read-only value), and the query runtime. A fill of the query slot
+// (model.sensitive; a secret field is not in the read-only value), the file runtime when one has a file field, and the query runtime. A fill of the query slot
 // may import them (ST-EXT-INV05, ST-EXT-UC01-R03), so the fill check admits them also before out/queries is
 // generated, and admits no package that the contract does not import.
 func ContractRuntimeImports(entities []types.Entity, queries []types.Query) []string {
 	var reads []string
+	pii, file := false, false
 	for _, q := range queries {
 		reads = append(reads, q.Reads...)
 	}
@@ -44,12 +46,17 @@ func ContractRuntimeImports(entities []types.Entity, queries []types.Query) []st
 			continue
 		}
 		for _, f := range e.Fields {
-			if f.Sensitivity == "pii" {
-				return []string{auditImport, queryImport}
-			}
+			pii, file = pii || f.Sensitivity == "pii", file || f.IsFile()
 		}
 	}
-	return []string{queryImport}
+	out := []string{queryImport}
+	if file {
+		out = append([]string{filesImport}, out...)
+	}
+	if pii {
+		out = append([]string{auditImport}, out...)
+	}
+	return out
 }
 
 // render gives the contract package and the handler package of the model.
@@ -138,6 +145,9 @@ func renderContract(m *model) []byte {
 	w.p("\nprobes %q", m.probeImport)
 	if m.sensitive() {
 		w.p("%q", auditImport)
+	}
+	if used[capability.ReadFile] || used[capability.ReadScannedFile] {
+		w.p("%q", filesImport)
 	}
 	w.p("%q\n)\n", queryImport)
 	w.p("// Cursor is the position of a list: the zero Cursor is its start. The handler reads it from the sealed text form")
@@ -284,6 +294,10 @@ func columnType(f capability.Field) string {
 		return "ColumnBytes"
 	case capability.ReadJSON:
 		return "ColumnJSON"
+	case capability.ReadFile:
+		return "ColumnFile"
+	case capability.ReadScannedFile:
+		return "ColumnScannedFile"
 	}
 	// A read with no column type gives a type that NewEntity refuses, so the service does not start (fail closed).
 	return "ColumnType(" + strconv.Quote(f.Read) + ")"
@@ -314,6 +328,10 @@ func readExpr(f capability.Field) string {
 		return "r.Float(" + c + ")"
 	case capability.ReadBytes:
 		return "r.Bytes(" + c + ")"
+	case capability.ReadFile:
+		return "r.File(" + c + ")"
+	case capability.ReadScannedFile:
+		return "r.ScannedFile(" + c + ")"
 	}
 	return "r.JSON(" + c + ")"
 }
@@ -457,8 +475,13 @@ func Declared(queryName string, err error) (int, string, bool) {
 }
 `)
 	w.raw(`
-// must gives v; a declaration that the runtime refuses ends the process with its failure record (query.Must).
-func must[T any](v T, err error) T { return query.Must(v, err) }
+// must gives v, and panics on a declaration that the runtime refuses, which the generator's checks rule out.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
 `)
 }
 
@@ -752,21 +775,26 @@ func renderDecide(m *model) []byte {
 		w.p("func Decide%s(ctx context.Context, h *%s.%sHandle, id string) error {", q.goName, m.pkg, q.goName)
 		w.p("repo, err := query.Repo(h, %s)\nif err != nil {\nreturn err\n}\n_, err = repo.Get(ctx, id)\nreturn err\n}\n", e.variable)
 	}
-	w.raw(`// must gives v; a declaration that the runtime refuses ends the process with its failure record (query.Must).
-func must[T any](v T, err error) T { return query.Must(v, err) }`)
+	w.raw(`// must gives v, and panics on a declaration that the runtime refuses, which the generator's checks rule out.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}`)
 	return w.Bytes()
 }
 
 // pointerFields makes each optional field of v that is not a slice a pointer, nil for a NULL column: a view of the
 // rest-api handlers then tells an unset optional field from "", 0 or false (ST-SUP-Q128 (B)). A jsonb or bytes field
-// is a slice, which is already nil for NULL.
+// is a slice, which is already nil for NULL, and a row with no file reads as the zero file.
 func pointerFields(v *capability.Value) {
 	optional := map[string]bool{}
 	for _, f := range v.Entity.Fields {
 		optional[f.ColumnName()] = f.Optional
 	}
 	for i, f := range v.Fields {
-		if !optional[f.Column] || f.Read == capability.ReadJSON || f.Read == capability.ReadBytes {
+		if !optional[f.Column] || f.Read == capability.ReadJSON || f.Read == capability.ReadBytes || f.Read == capability.ReadFile || f.Read == capability.ReadScannedFile {
 			continue
 		}
 		v.Fields[i].Pointer = true
@@ -820,6 +848,9 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 	if m.sensitive() {
 		w.p("%q", auditImport)
 	}
+	if used[capability.ReadFile] || used[capability.ReadScannedFile] {
+		w.p("%q", filesImport)
+	}
 	w.p("%q\n)\n", queryImport)
 	pointers := false
 	for _, e := range m.entities {
@@ -843,8 +874,13 @@ func optional[T any](r query.Row, column string, read func(string) (T, error)) (
 }
 `)
 	}
-	w.raw(`// must gives v; a declaration that the runtime refuses ends the process with its failure record (query.Must).
-func must[T any](v T, err error) T { return query.Must(v, err) }
+	w.raw(`// must gives v, and panics on a declaration that the runtime refuses, which the generator's checks rule out.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
 `)
 	source, err := format.Source(w.Bytes())
 	if err != nil {
@@ -870,12 +906,12 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		t, err := tenant.New(tenant.Claim(id))
+		p, err := authz.Person(h.cfg.SubjectType, id)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, err := authz.Person(h.cfg.SubjectType, id)
+		t, err := tenant.OfRequest(r.Context(), p)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return

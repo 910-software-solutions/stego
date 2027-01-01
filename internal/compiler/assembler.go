@@ -201,6 +201,7 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		consumedWirings[key.WiringIndex] = true
 	}
 
+	waits := startWaits(input)
 	fallible := hasRoutes || hasTasks || hasDB || hasFallibleConstructor(input, consumed)
 	imports := writeMainImports(&buf, input, hasRoutes, hasDB, hasSlots, fallible, consumedWirings)
 	if err := validateConstructorDependencies(input.Wirings, imports.PackageAliases); err != nil {
@@ -235,9 +236,9 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		mainStart = "\tstegoMainStarted = time.Now()\n"
 	}
 	if fallible {
-		parameter, argument := "", ""
+		parameter, argument, panicShown := "", "", "false"
 		if startCheck.begin != "" {
-			parameter, argument = "stegoCheck bool", "false"
+			parameter, argument, panicShown = "stegoCheck bool", "false", "stegoCheck"
 		}
 		buf.WriteString("func main() {\n" + mainStart)
 		writeStartCheck(&buf, startCheck.begin)
@@ -247,7 +248,12 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		if modeSelection != "" {
 			buf.WriteString("\tvar stegoModes []string\n")
 		}
-		buf.WriteString("\tdefer func() { if recover() != nil { stegoErr = stegoPanic{} }; if stegoErr != nil { stegoErr = &stegoServiceFailure{stage: stegoStage, cause: stegoErr")
+		fmt.Fprintf(&buf, "\tdefer func() { if value := recover(); value != nil { stegoErr = stegoPanicked(value, %s) };", panicShown)
+		if waits {
+			// A process that is told to stop while its start waits ends with the exit code 0.
+			buf.WriteString(" if errors.Is(stegoErr, stegohealth.ErrStopped) { stegoErr = nil };")
+		}
+		buf.WriteString(" if stegoErr != nil { stegoErr = &stegoServiceFailure{stage: stegoStage, cause: stegoErr")
 		if hasTasks {
 			buf.WriteString(", tasks: stegoTaskNames(stegoErr), abortedTasks: stegoAbortedTaskNames(stegoErr)")
 		}
@@ -264,7 +270,11 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	}
 
 	if hasRoutes || hasTasks {
-		writeSignalContext(&buf)
+		writeSignalContext(&buf, waits)
+	}
+	if waits {
+		// The process answers its probes from here on, while the steps below wait for a part that is away.
+		writeHTTPStart(&buf, startCheck.begin != "")
 	}
 
 	if hasDB {
@@ -274,7 +284,7 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 			parent = "ctx"
 		}
 		writeStartCheckDatabase(&buf, startCheck.database)
-		writeDBSetup(&buf, opener, databaseOpenerComponent(input), parent, startCheck.begin != "")
+		writeDBSetup(&buf, opener, databaseOpenerComponent(input), parent, waits, startCheck.begin != "")
 
 		check, err := schemaCheckCall(input, imports, consumedWirings, parent)
 		if err != nil {
@@ -331,6 +341,10 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	if hasRoutes {
 		buf.WriteString(httpLifecycleSource)
 		buf.WriteString(httpTLSSource)
+		buf.WriteString(httpAddressSource)
+		if waits {
+			buf.WriteString(httpStartSource)
+		}
 		// The stages of the start, which main logs when the server listens.
 		buf.WriteString(startStagesSource)
 	}
@@ -396,7 +410,7 @@ func writeMainImports(buf *bytes.Buffer, input AssemblerInput, hasRoutes, hasDB,
 
 	// Failure output also applies to services with only a fallible constructor.
 	if fallible {
-		for _, pkg := range []string{"context", "crypto/x509", "encoding/json", "errors", "io", "io/fs", "net", "os", "strings", "syscall", "time"} {
+		for _, pkg := range []string{"context", "crypto/x509", "encoding/json", "errors", "fmt", "io", "io/fs", "net", "os", "strings", "syscall", "time"} {
 			extraStdlib[pkg] = true
 		}
 	}
@@ -430,6 +444,8 @@ func writeMainImports(buf *bytes.Buffer, input AssemblerInput, hasRoutes, hasDB,
 	// os is used by the environment guard that main calls first, by writeDBSetup (DATABASE_URL) and by
 	// writeServerStart (PORT).
 	stdlibNeeded["os"] = true
+	// The failure record of the environment guard holds the time.
+	stdlibNeeded["time"] = true
 	// Add component-requested stdlib imports.
 	for pkg := range extraStdlib {
 		stdlibNeeded[pkg] = true
@@ -486,6 +502,15 @@ func writeMainImports(buf *bytes.Buffer, input AssemblerInput, hasRoutes, hasDB,
 		nonStdlibAliases[databaseAccessAlias] = true
 		pathRenames[fullPath] = map[string]string{"databaseaccess": databaseAccessAlias}
 		compImports = append(compImports, fmt.Sprintf("\t%s %q", databaseAccessAlias, fullPath))
+	}
+
+	// The process of an archetype with a runtime library waits for a part that is away with the health runtime
+	// (startWaits).
+	if startWaits(input) {
+		for _, runtime := range []struct{ alias, folder string }{{"stegohealth", "health"}, {"stegootel", "otel"}} {
+			nonStdlibAliases[runtime.alias] = true
+			compImports = append(compImports, fmt.Sprintf("\t%s %q", runtime.alias, input.Runtime.Module+"/"+runtime.folder))
+		}
 	}
 
 	// Slots package import — registered first so its hardcoded alias "slots"
@@ -587,7 +612,7 @@ func writeMainImports(buf *bytes.Buffer, input AssemblerInput, hasRoutes, hasDB,
 	}
 }
 
-func writeDBSetup(buf *bytes.Buffer, opener, component, parent string, declared bool) {
+func writeDBSetup(buf *bytes.Buffer, opener, component, parent string, waits, declared bool) {
 	writeDatabaseConfiguration(buf, component)
 	buf.WriteString("\tstegoStage = \"database.open\"\n")
 	if opener == "" {
@@ -602,11 +627,18 @@ func writeDBSetup(buf *bytes.Buffer, opener, component, parent string, declared 
 	buf.WriteString("\t\treturn &stegoDatabaseFault{cause: err}\n")
 	buf.WriteString("\t}\n")
 	buf.WriteString("\tdefer db.Close()\n\n")
-	writeDatabasePing(buf, "db", parent)
+	writeDatabasePing(buf, "db", parent, waits)
 }
 
-func writeDatabasePing(buf *bytes.Buffer, handle, parent string) {
+func writeDatabasePing(buf *bytes.Buffer, handle, parent string, waits bool) {
 	buf.WriteString("\tstegoStage = \"database.ping\"\n")
+	if waits {
+		// A database that is away does not stop the process: the runtime library asks it again until it answers.
+		fmt.Fprintf(buf, "\tif _, err := stegohealth.Await(%s, func(error) string { return stegoStage }, func(struct{}) {}, func(ctx context.Context) (struct{}, error) {\n", parent)
+		fmt.Fprintf(buf, "\t\tctx, cancel := context.WithTimeout(ctx, 5*time.Second)\n\t\tdefer cancel()\n\t\tif err := %s.PingContext(ctx); err != nil { return struct{}{}, &stegoDatabaseFault{cause: err} }\n", handle)
+		buf.WriteString("\t\treturn struct{}{}, nil\n\t}); err != nil { return err }\n")
+		return
+	}
 	fmt.Fprintf(buf, "\t{\n\t\tctx, cancel := context.WithTimeout(%s, 5*time.Second)\n", parent)
 	fmt.Fprintf(buf, "\t\terr := %s.PingContext(ctx)\n", handle)
 	buf.WriteString("\t\tcancel()\n\t\tif err != nil { return &stegoDatabaseFault{cause: err} }\n\t}\n")
@@ -668,7 +700,7 @@ func collectAllSlotVarNames(bindings []types.SlotDeclaration, hasSlots bool) map
 // variable disambiguation must reserve all of these to prevent collisions.
 func assemblerInternalVars(hasDB, hasRoutes, hasDiscovery, hasTasks bool) map[string]bool {
 	vars := make(map[string]bool)
-	for _, name := range []string{"stegoStage", "stegoErr", "stegoCheck", "stegoPanic", "stegoGuard", "stegoServiceFailure", "stegoServiceName", "stegoReportFailure",
+	for _, name := range []string{"stegoStage", "stegoErr", "stegoCheck", "stegoPanic", "stegoPanicked", "stegoGuard", "stegoServiceFailure", "stegoServiceName", "stegoReportFailure",
 		"stegoMainStarted", "stegoStartMark", "stegoStartMarks", "stegoStartStage", "stegoLogStartStages", "stegoProcessAge"} {
 		vars[name] = true
 	}
@@ -680,7 +712,7 @@ func assemblerInternalVars(hasDB, hasRoutes, hasDiscovery, hasTasks bool) map[st
 		vars["sql"] = true
 	}
 	if hasRoutes {
-		for _, name := range []string{"ctx", "stop", "listener", "err", "stegoHTTPServer", "stegoHTTPServerWithErrorLog", "stegoServeHTTP", "stegoHTTPError", "stegoHTTPRequests", "stegoHTTPDiagnostics", "stegoNewHTTPErrorLog", "stegoCloseHTTPDiagnostics"} {
+		for _, name := range []string{"ctx", "stop", "listener", "err", "stegoHTTP", "stegoHTTPServer", "stegoHTTPServerWithErrorLog", "stegoServeHTTP", "stegoHTTPError", "stegoHTTPRequests", "stegoHTTPDiagnostics", "stegoNewHTTPErrorLog", "stegoCloseHTTPDiagnostics"} {
 			vars[name] = true
 		}
 		for _, pkg := range httpLifecycleImports {
@@ -690,7 +722,6 @@ func assemblerInternalVars(hasDB, hasRoutes, hasDiscovery, hasTasks bool) map[st
 		vars["httpTLS"] = true
 		vars["tls"] = true
 		vars["addr"] = true
-		vars["port"] = true
 		// stdlib import aliases used in writeRouteRegistration and
 		// writeServerStart, which run AFTER constructors. A constructor
 		// variable with the same name (e.g. logger.NewLog() → "log")
@@ -1360,7 +1391,7 @@ func writeSlotWiring(buf *bytes.Buffer, input AssemblerInput, slotVarsByCollecti
 
 func writeRouteRegistration(buf *bytes.Buffer, input AssemblerInput, wiringRenames map[int][]constructorRename) {
 	// A route pattern that two parts register stops here with a panic; the stage names the place.
-	buf.WriteString("\tstegoStage = \"http.handler\"\n\tstegoStartStage(stegoStage)\n\tmux := http.NewServeMux()\n")
+	buf.WriteString("\tstegoStage = \"http.handler\"\n\tmux := http.NewServeMux()\n")
 	for i, cw := range input.Wirings {
 		if cw.Wiring == nil {
 			continue
@@ -1517,11 +1548,6 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 	// The handler: the middleware that wraps the routes, which may wait for work that a constructor started, such
 	// as the load of the document of the validation middleware.
 	buf.WriteString("\tstegoStartStage(\"http.handler\")\n")
-	buf.WriteString("\tport := os.Getenv(\"PORT\")\n")
-	buf.WriteString("\tif port == \"\" {\n")
-	buf.WriteString("\t\tport = \"8080\"\n")
-	buf.WriteString("\t}\n")
-	buf.WriteString("\taddr := \":\" + port\n")
 
 	// Build the handler expression by chaining middlewares.
 	// Inner middlewares (e.g. validation) wrap mux first, then auth wraps
@@ -1557,21 +1583,29 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 		handlerExpr = "topMux"
 	}
 	writeStartCheckEnd(buf, startCheck)
-	buf.WriteString("\tstegoStage = \"http.configure\"\n\tstegoStartStage(stegoStage)\n")
-	buf.WriteString("\thttpTLS, err := stegoHTTPTransport()\n\tif err != nil { return err }\n")
-	buf.WriteString("\tstegoStage = \"http.listen\"\n\tstegoStartStage(stegoStage)\n")
-	buf.WriteString("\tlistener, err := net.Listen(\"tcp\", addr)\n\tif err != nil { return err }\n")
-	buf.WriteString("\tif httpTLS != nil { listener = tls.NewListener(listener, httpTLS) }\n")
-	// The line of the listener has an event name of its own (otel.GeneratedEvent; walkthrough 25, L-1).
-	buf.WriteString("\tslog.InfoContext(ctx, \"the server listens\", \"event.name\", \"service.listening\", \"server\", \"http\", \"address\", listener.Addr().String())\n")
+	if startWaits(input) {
+		logger := "nil"
+		if name := httpErrorLogger(input, wiringRenames); name != "" {
+			logger = name + ".HTTPErrorLog()"
+		}
+		// The service is built: its handler takes the requests from the gate, and the start is complete.
+		fmt.Fprintf(buf, "\tstegoHTTP.open(%s, %s)\n\tstegoLogStartStages(ctx)\n", handlerExpr, logger)
+		if hasBackgroundTasks(input) {
+			writeBackgroundStart(buf, input, wiringRenames, "stegoHTTP.run")
+		} else {
+			buf.WriteString("\tstegoStage = \"http.serve\"\n\treturn stegoHTTP.run(ctx)\n")
+		}
+		return
+	}
+	writeHTTPListen(buf)
 	// The duration of each stage of the start, once the server listens (startStagesSource).
 	buf.WriteString("\tstegoLogStartStages(ctx)\n")
+	serve := fmt.Sprintf("stegoServeHTTP(ctx, listener, %s, 10*time.Second)", httpServerExpression(input, wiringRenames, handlerExpr))
 	if hasBackgroundTasks(input) {
 		buf.WriteString("\tdefer listener.Close()\n")
-		writeBackgroundStart(buf, input, wiringRenames, handlerExpr)
+		writeBackgroundStart(buf, input, wiringRenames, "func(ctx context.Context) error { return "+serve+" }")
 	} else {
-		buf.WriteString("\tstegoStage = \"http.serve\"\n")
-		fmt.Fprintf(buf, "\treturn stegoServeHTTP(ctx, listener, %s, 10*time.Second)\n", httpServerExpression(input, wiringRenames, handlerExpr))
+		fmt.Fprintf(buf, "\tstegoStage = \"http.serve\"\n\treturn %s\n", serve)
 	}
 }
 
@@ -1854,7 +1888,7 @@ func stdlibAliases(hasRoutes, hasTasks, hasDB bool, extraStdlib map[string]bool)
 		names = append(names, "sql")
 	}
 	// os is used by the environment guard, writeDBSetup (DATABASE_URL) and writeServerStart (PORT).
-	names = append(names, "os")
+	names = append(names, "os", "time")
 	if hasRoutes {
 		for _, pkg := range httpLifecycleImports {
 			names = append(names, path.Base(pkg))

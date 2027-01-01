@@ -72,25 +72,39 @@ func writeStartCheckEnd(buf *bytes.Buffer, call string) {
 }
 
 // startPanicSource gives a panic of the start, of the check or of the migration job as an error, so the process writes its
-// one failure record and no Go stack. It never keeps, formats or unwraps the panic value, which can hold a value of a
-// setting (ST-GEN-INV16).
+// one failure record and no Go stack. A process that reads settings never keeps, formats or unwraps the panic value, which
+// can hold a value of a setting (ST-GEN-INV16). The check removed its environment before, so it gives the value as the
+// reason.
 const startPanicSource = `
 
-// stegoPanic is a start that stopped with a panic. It holds nothing of the panic value.
-type stegoPanic struct{}
+// stegoPanic is a start that stopped with a panic. reason is empty but in the check of the start.
+type stegoPanic struct{ reason string }
 
 func (stegoPanic) Error() string { return "the start stopped with a panic" }
 
-// FaultClass, FaultObject and FaultRemedy give the failure record its fixed texts.
+// FaultClass, FaultObject, FaultRemedy and FaultReason give the failure record its texts.
 func (stegoPanic) FaultClass() string { return "panic" }
 func (stegoPanic) FaultObject() string { return "process" }
 func (stegoPanic) FaultRemedy() string {
- return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code and of no setting: run the service binary with the argument check, which needs no setting; when it fails too, correct the fill, or report the stage and the declaration to the maintainers of stego"
+ return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code: run the service binary with the argument check, which needs no setting and names the reason; correct the fill, or report the stage, the reason and the declaration to the maintainers of stego"
+}
+func (p stegoPanic) FaultReason() string { return p.reason }
+
+// stegoPanicked gives the error of the panic value: with its text when shown, which only the check is, as printable ASCII
+// of at most 512 bytes.
+func stegoPanicked(value any, shown bool) error {
+ if !shown { return stegoPanic{} }
+ text := []byte(fmt.Sprint(value))
+ if len(text) > 512 { text = text[:512] }
+ for i, c := range text {
+  if c < 0x20 || c > 0x7e { text[i] = ' ' }
+ }
+ return stegoPanic{reason: string(text)}
 }
 
 // stegoGuard runs run and gives a panic of it as an error.
 func stegoGuard(run func() error) (err error) {
- defer func() { if recover() != nil { err = stegoPanic{} } }()
+ defer func() { if value := recover(); value != nil { err = stegoPanicked(value, false) } }()
  return run()
 }
 `

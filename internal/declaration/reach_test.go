@@ -47,7 +47,7 @@ func TestTenancyAndAuditDefaults(t *testing.T) {
 		if faults := faultsOf(service); len(faults) != 0 {
 			t.Fatalf("TD02 is refused: %+v", faults)
 		}
-		want := map[string]any{"tenancy.kind": "pooled", "tenancy.key": "tenant_id", "tenancy.claim": "tenant_id", "audit.enabled": true, "audit.level": "change"}
+		want := map[string]any{"tenancy.kind": "pooled", "tenancy.key": "tenant_id", "audit.enabled": true, "audit.level": "change"}
 		for path, value := range want {
 			i := slices.IndexFunc(ResolvedSettings(service), func(s Setting) bool { return s.Path == path })
 			if i < 0 || ResolvedSettings(service)[i].Value != value || !ResolvedSettings(service)[i].Default {
@@ -89,7 +89,7 @@ func TestDefaultLeftWithoutReason(t *testing.T) {
 		{"audit off and no reason", "audit: {enabled: false}\n", true},
 		{"tenancy kind single and a reason", "tenancy: {kind: single, reason: one customer per deployment}\n", false},
 		{"audit off and a reason", "audit: {enabled: false, reason: no personal data}\n", false},
-		{"tenancy pooled and audit on and no reason", "tenancy: {kind: pooled, key: org_id, claim: org.id}\naudit: {enabled: true, level: change}\n", false},
+		{"tenancy pooled and audit on and no reason", "tenancy: {kind: pooled, key: org_id}\naudit: {enabled: true, level: change}\n", false},
 		{"TD02 unchanged", "", false},
 	}
 	for _, c := range cases {

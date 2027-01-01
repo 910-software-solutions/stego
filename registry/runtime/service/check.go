@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
+	"runtime/debug"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/opened"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
@@ -58,8 +61,11 @@ const (
 // anything else in the process of the check, and never in another process.
 func CheckEnvironment(subscriptions ...string) {
 	os.Clearenv()
+	// The Go runtime read the memory limit of the host before main (GOMEMLIMIT); the places of the file transfers
+	// depend on it.
+	debug.SetMemoryLimit(math.MaxInt64)
 	settings := map[string]string{
-		// The check writes its failure record and no line of a start.
+		// The lines of a start that has no fault stay out of the output, but for those of the telemetry.
 		logLevelSetting: "error",
 		// Lets the connection configuration of the adapter take checkDatabaseURL, which has no TLS and is never opened.
 		"STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK": "1",
@@ -92,7 +98,10 @@ func Check(ctx context.Context, c CheckConfig) (_ *Service, err error) {
 		return &checkError{stage: stage, err: fault.Declared("start", "service", "", err)}
 	}
 	identifyLog(c.Parts.Service, "")
-	s := checkSettings(c)
+	s, err := checkSettings(c)
+	if err != nil {
+		return nil, refuse(start, err)
+	}
 	if err := checkDeclaration(s, c.Parts); err != nil {
 		return nil, refuse(start, err)
 	}
@@ -114,8 +123,12 @@ func Check(ctx context.Context, c CheckConfig) (_ *Service, err error) {
 		return nil, refuse(start, err)
 	}
 	// A key set with no key: the verifier takes it and refuses every token.
-	svc.keys = &authn.KeySet{}
-	for _, wire := range []func() error{svc.wireQueue, svc.wireAuthz, svc.wireTelemetry, func() error { return svc.wireRuntimes(ctx, s) }} {
+	svc.keys = &keySets{of: []*authn.KeySet{{}}}
+	limits, err := newLimits(c.Parts.Limits, c.Parts.SingleTenant, nil)
+	if err != nil {
+		return nil, refuse(start, err)
+	}
+	for _, wire := range []func() error{svc.wireQueue, svc.wireAuthz, svc.wireTelemetry, func() error { return svc.wireRuntimes(ctx, s, limits) }} {
 		if err := wire(); err != nil {
 			return nil, refuse(start, err)
 		}
@@ -132,7 +145,7 @@ func Check(ctx context.Context, c CheckConfig) (_ *Service, err error) {
 }
 
 // checkSettings gives the settings of the check: what the declaration states, and stand-ins for the rest.
-func checkSettings(c CheckConfig) Settings {
+func checkSettings(c CheckConfig) (_ Settings, err error) {
 	stated := func(declared, standIn string) string {
 		if declared != "" {
 			return declared
@@ -146,12 +159,56 @@ func checkSettings(c CheckConfig) Settings {
 	if !s.Discovery && s.KeyFile == "" {
 		s.KeysURL = checkIssuer
 	}
-	if c.Parts.KeyRing || len(c.Parts.Reseal) > 0 || len(c.Parts.Seal) > 0 {
+	if ringNeeded(c.Parts, nil) != nil {
 		// The start reads the key ring from a file of the deployment. The key of the check seals nothing.
-		s.Ring, _ = sealed.ParseRing([]byte("1 " + base64.StdEncoding.EncodeToString(make([]byte, sealed.KeySize)) + "\n"))
+		if s.Ring, err = sealed.ParseRing([]byte("1 " + base64.StdEncoding.EncodeToString(make([]byte, sealed.KeySize)) + "\n")); err != nil {
+			return s, err
+		}
 	}
-	return s
+	if c.Parts.Files != nil {
+		s.Files, err = checkFiles(c.Parts)
+	}
+	return s, err
 }
+
+// checkFiles gives the settings of the files with the default places, a store that holds nothing and a scanner for each
+// provider that a declared scan names.
+func checkFiles(p Parts) (*FileSettings, error) {
+	transfers, err := files.NewTransfers(0, 0, p.SingleTenant)
+	if err != nil {
+		return nil, err
+	}
+	if err := transfers.AddLarge(0, 0); err != nil {
+		return nil, err
+	}
+	s := &FileSettings{Transfers: transfers, RowGone: files.RowGoneFor}
+	if p.Files.ObjectStorage {
+		s.Outside = &FileStoreSettings{stores: []files.Outside{checkedStore{}}, home: filesHomeOutside, above: files.MoveAbove}
+	}
+	for _, scan := range p.Files.Scans {
+		s.Scanners = append(s.Scanners, checkedScanner{name: scan.Provider})
+	}
+	return s, nil
+}
+
+// checkedStore is the object storage of the check, which the check never calls but for its name and its settings.
+type checkedStore struct{ files.Outside }
+
+func (checkedStore) Name() string { return "check" }
+func (checkedStore) Check(context.Context) (files.BucketState, error) {
+	return files.BucketState{}, errClosed
+}
+func (checkedStore) Close() {}
+
+// checkedScanner is the scanner name of the check, with the size that the scan provider of the runtime takes
+// (ReadFileScanners).
+type checkedScanner struct {
+	files.Scanner
+	name string
+}
+
+func (s checkedScanner) Name() string  { return s.name }
+func (checkedScanner) MaxBytes() int64 { return files.ScanBytes }
 
 // checkDeclaration refuses parts that lack a part (Parts.check), and a value of the declaration that the verifier refuses:
 // it gives the verifier each declared value with sound values for the others, so the refusal names the key of the
@@ -160,12 +217,16 @@ func checkDeclaration(s Settings, p Parts) error {
 	if err := p.check(); err != nil {
 		return fault.Declared("parts", "service", "", err)
 	}
+	if p.Workers.TenantSchema == "" {
+		return fault.Declared("tenancy", "tenant_list", "", errors.New("service: the tenant provisioning needs the schema of the tenant list"))
+	}
+	if _, err := newLimits(p.Limits, p.SingleTenant, nil); err != nil {
+		return fault.Declared("rate_limits", "rate_limits", "", err)
+	}
 	for _, declared := range []struct {
 		object, remedy string
 		set            func(*authn.Settings)
 	}{
-		{"tenancy.claim", "the verifier does not take the tenant claim of the declaration: give tenancy.claim a dotted path of claim names that the runtime takes, run stego apply and build the service again",
-			func(v *authn.Settings) { v.TenantClaim = p.TenantClaim }},
 		{"error_type_base", "the verifier does not take the problem type base of the declaration: give error_type_base an absolute URL with a host and with no user, query or fragment, run stego apply and build the service again",
 			func(v *authn.Settings) { v.ProblemType = p.ProblemType }},
 		{"name", "the name of the service gives no problem code prefix of 1 to 32 letters and digits: change name, run stego apply and build the service again",
@@ -230,14 +291,6 @@ func closedPool(bounds pgconn.PoolBounds) *sql.DB {
 func closedConnection() (*grpc.ClientConn, error) {
 	return grpc.NewClient("passthrough:///check.invalid", grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return nil, errClosed }))
-}
-
-// openPool opens a pool of the worker mode through pgconn.Open, or gives a pool that opens nothing to the check.
-func (svc *Service) openPool(ctx context.Context, cfg pgconn.Config) (*sql.DB, error) {
-	if svc.checking {
-		return closedPool(cfg.Pool), nil
-	}
-	return pgconn.Open(ctx, cfg)
 }
 
 // relationships gives the port that the relay writes through: SpiceDB, or the stand-in of the check.

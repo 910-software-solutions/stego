@@ -4,6 +4,12 @@ kind: service
 name: {{service}}
 archetype: browser-service
 language: go
+# A request of the API over the limit of its caller or its tenant is refused. Give a route that needs another number a
+# rate_limit.
+rate_limits:
+  mode: enforce
+  caller: {rate: 20/s, burst: 200}
+  tenant: {rate: 200/s, burst: 1000}
 overrides:
   browser-backend:
     api_prefix: /api/{{service}}

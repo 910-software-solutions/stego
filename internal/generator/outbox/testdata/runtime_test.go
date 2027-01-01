@@ -214,7 +214,7 @@ func formerMigration(t *testing.T) string {
 }
 
 // runtimeColumns are columns of the runtime queue table that the former table does not have.
-var runtimeColumns = []string{"tenant_id", "state", "conflicts", "outgoing_key", "parked_from", "must_land", "idempotent"}
+var runtimeColumns = []string{"tenant_id", "state", "conflicts", "outgoing_key", "parked_from", "must_land", "idempotent", "private"}
 
 // queueShape fails the test unless stego_outbox.messages is the runtime queue table, with its policies and its
 // relay functions.
@@ -232,8 +232,8 @@ func (e *env) queueShape(t *testing.T) {
 	}
 	if got := e.value(`SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p
 		JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner
-		WHERE n.nspname = 'stego_outbox' AND r.rolname = $1 AND p.prosecdef`, e.relayRole); got != "blocked,claim,claim_destination,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
-		t.Fatalf("the relay functions of stego_outbox are %s, want the twelve functions of the runtime migration (two overloads of move)", got)
+		WHERE n.nspname = 'stego_outbox' AND r.rolname = $1 AND p.prosecdef`, e.relayRole); got != "backlog,blocked,claim,claim_destination,empty_private,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
+		t.Fatalf("the relay functions of stego_outbox are %s, want the fourteen functions of the runtime migration (two overloads of move)", got)
 	}
 }
 
@@ -243,8 +243,8 @@ func TestMigrations(t *testing.T) {
 		e.migrateAll()
 		e.queueShape(t)
 		if got := e.value(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = 'stego_outbox' AND c.relkind = 'r'`); got != "1" {
-			t.Fatalf("the schema stego_outbox holds %s tables, want the queue table only", got)
+			WHERE n.nspname = 'stego_outbox' AND c.relkind = 'r'`); got != "2" {
+			t.Fatalf("the schema stego_outbox holds %s tables, want only the queue table and the record of the destinations", got)
 		}
 		if _, err := Migration("same"+outbox.RelaySuffix, "same_role", "same_role"); err == nil {
 			t.Fatal("the emitted migration took one role as the runtime role and the worker role")
@@ -711,8 +711,8 @@ func TestDeadLetters(t *testing.T) {
 		e := newEnv(t)
 		e.migrateAll()
 		if got := e.value(`SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables
-			WHERE table_schema = 'stego_outbox'`); got != "messages" {
-			t.Fatalf("the tables of stego_outbox are %s, want only the queue table messages", got)
+			WHERE table_schema = 'stego_outbox'`); got != "destinations,messages" {
+			t.Fatalf("the tables of stego_outbox are %s, want only the queue table messages and the record destinations", got)
 		}
 		if got := e.value(`SELECT count(*) FROM information_schema.tables WHERE table_name ILIKE '%dead%'
 			OR table_name ILIKE '%dlq%' OR table_name ILIKE '%poison%'`); got != "0" {

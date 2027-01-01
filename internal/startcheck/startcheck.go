@@ -241,7 +241,7 @@ func Holds(dir string) bool {
 // firstFault gives the first line of the output of go build that names a fault.
 func firstFault(output string, err error) string {
 	for _, line := range strings.Split(output, "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "go: downloading ") {
 			// The command that go names on the next line is not part of the reason.
 			line, _, _ = strings.Cut(line, "; to add it")
 			return printable(line)

@@ -43,7 +43,8 @@ const (
 
 // ContractRuntimeImports gives the packages of the runtime library that the worker slot contract out/workers imports
 // for the declared entities and workers: the audit package when an entity that a worker writes has a pii or secret
-// field (the repository declarations of command.EntityFile), and the command runtime. A fill of the worker slot may
+// field (the repository declarations of command.EntityFile), the file runtime when one of them has a file field, and the
+// command runtime. A fill of the worker slot may
 // import them (ST-EXT-INV05, ST-EXT-UC01-R03), so the fill check admits them also before out/workers is generated,
 // and admits no package that the contract does not import.
 func ContractRuntimeImports(entities []types.Entity, workers []types.Worker) []string {
@@ -58,6 +59,9 @@ func ContractRuntimeImports(entities []types.Entity, workers []types.Worker) []s
 		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/audit")
 	}
 	out = append(out, "github.com/910-software-solutions/stego/registry/runtime/command")
+	if command.HoldsFiles(entities, append(slices.Clone(writes), reads...)) {
+		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/files")
+	}
 	if command.WritesSecret(entities, writes) {
 		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/sealed")
 	}

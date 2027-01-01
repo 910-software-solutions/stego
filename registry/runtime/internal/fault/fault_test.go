@@ -23,7 +23,7 @@ func plantedFault() error {
 	if os.Getenv(plantedVariable) == "foreign" {
 		return errors.New("the error of another package with a planted-secret")
 	}
-	return Declared("entity", "AuditEvent", "", errors.New("command: the entity Value: the statement holds VALUES\nand a second line"))
+	return Refused("entity", "AuditEvent", errors.New("command: the entity Value: the statement holds VALUES\nand a second line"))
 }
 
 // planted is a variable of the package as the generated code declares one.
@@ -88,6 +88,9 @@ func TestMust(t *testing.T) {
 				t.Fatal("Must did not panic on an error outside the package initialisation")
 			}
 		}()
+		if err := Refused("entity", "Value", errors.New("refused")); err == nil || err.Error() != "refused" {
+			t.Errorf("Refused gave %v outside the package initialisation, want the fault", err)
+		}
 		Must(0, errors.New("refused"))
 	})
 }

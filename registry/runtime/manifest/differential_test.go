@@ -1370,9 +1370,10 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 	if err := closed(rows); err != nil {
 		return nil, err
 	}
-	for _, want := range t.Indexes {
+	for n, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 		got, ok := indexes[want.Name]
 		switch {
+		case !ok && n >= len(t.Indexes):
 		case !ok:
 			fault("index %s is missing", want.Name)
 		case !got.unique && !want.Lookup:
@@ -1383,7 +1384,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 			fault("index %s does not have the columns (%s) of the manifest", want.Name, strings.Join(want.Columns, ", "))
 		case got.predicate != want.Predicate:
 			fault("index %s does not have the predicate of the manifest", want.Name)
-		case !got.valid || !got.ready:
+		case (!got.valid || !got.ready) && n < len(t.Indexes):
 			fault("index %s is not valid", want.Name)
 		case !got.immediate:
 			fault("index %s is deferrable", want.Name)
@@ -1405,7 +1406,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		// cannot read holds the value: each unique index is one of the manifest too (review of PR #270). On the table
 		// of a declared entity, the unique index of a later add step is accepted in its exact form (acceptUnique).
 		namedIndexes := map[string]bool{}
-		for _, want := range t.Indexes {
+		for _, want := range slices.Concat(t.Indexes, t.OptionalIndexes) {
 			namedIndexes[want.Name] = true
 		}
 		var primary []string
@@ -1575,11 +1576,10 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		accepted := map[string]uint32{}
 		matches := map[string]syncMatch{}
 		if t.Entity && plainTable {
-			var keys []stepKey
-			for n, i := range indexes {
+			var keys [][]string
+			for _, i := range indexes {
 				if i.unique || i.primary {
-					keys = append(keys, stepKey{name: n, columns: i.columns, primary: i.primary,
-						exact: i.valid && i.ready && i.immediate && i.distinct && !i.expressions && i.predicate == "" && i.plainKeys})
+					keys = append(keys, i.columns)
 				}
 			}
 			for _, n := range extra {

@@ -41,6 +41,7 @@ definition document {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -59,8 +60,7 @@ error_type_base: https://errors.example.com/docs/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 experimental_acceptances:
   - {component: spicedb-authz, accepted_until: 2027-04-30, reason: the revocation tests take the authorization component}
   - {component: tenancy, accepted_until: 2027-04-30, reason: authorization needs pooled tenancy}

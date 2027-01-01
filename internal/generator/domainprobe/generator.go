@@ -603,8 +603,8 @@ func render(m *model) []byte {
 		w("\tEmittedBy: []string{%s},\n})\n\n", quoteList(o.decl.EmittedBy))
 	}
 	if len(m.observations) > 0 {
-		w("// declare makes the descriptor of one declared observation; one that the runtime refuses ends the process with\n")
-		w("// its failure record (probe.Must).\nfunc declare(spec probe.Spec) *probe.Observation { return probe.Must(probe.Declare(spec)) }\n\n")
+		w("// declare makes the descriptor of one declared observation. The generator checked the declaration as Declare\n")
+		w("// does, so it does not fail.\nfunc declare(spec probe.Spec) *probe.Observation {\n\to, err := probe.Declare(spec)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\treturn o\n}\n\n")
 	}
 	helpers := map[string]bool{}
 	for _, o := range m.observations {

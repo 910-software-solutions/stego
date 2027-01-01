@@ -254,7 +254,7 @@ func newEnv(t *testing.T, options ...envOption) *env {
 	}
 	t.Cleanup(func() { _ = e.workerDB.Close() })
 	e.maintainAudit()
-	if e.queue, err = outbox.New(e.pool, outbox.Options{Clock: cfg.queueClock}); err != nil {
+	if e.queue, err = outbox.New(e.pool, outbox.Options{Clock: cfg.queueClock, PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}}); err != nil {
 		t.Fatal(err)
 	}
 	if e.wqueue, err = outbox.New(e.workerDB, outbox.Options{Clock: cfg.queueClock}); err != nil {
@@ -375,7 +375,9 @@ func spec[T any](name, resourceType, table string, cols []string, scan func(Scan
 		// $4 is the ID in the values, which an update does not change.
 		Update: "UPDATE " + table + " SET " + strings.Join(sets, ", ") + ", version = version + 1 WHERE tenant_id = $1 AND id = $2 AND version = $3 AND $4::text = id RETURNING " + all,
 		Delete: "DELETE FROM " + table + " WHERE tenant_id = $1 AND id = $2 AND version = $3",
-		Scan:   scan, Values: values, State: state,
+		Unchanged: "SELECT count(*) FROM " + table + " AS t JOIN ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::bigint[])) AS r(id, version) " +
+			"ON t.id = r.id AND t.version = r.version WHERE t.tenant_id = $1",
+		Scan: scan, Values: values, State: state,
 		KeyChanged: func(T, T) bool { return false },
 		// The test types have no slice, map or pointer, so a copy of the struct is a deep copy.
 		Clone:   func(v T) T { return v },
@@ -1543,9 +1545,9 @@ func TestWriterMarker(t *testing.T) {
 		if got := read(e.rt, "k-marker-none"); got != "" {
 			t.Errorf("a release with no open change sets the writer marker %q", got)
 		}
-		marked := e.runtime(func(c *Config) { c.SchemaSteps = []string{"user-email-rename", "board-title-rename"} })
-		if got := read(marked, "k-marker-two"); got != "user-email-rename,board-title-rename" {
-			t.Errorf("the writer marker is %q, want user-email-rename,board-title-rename", got)
+		marked := e.runtime(func(c *Config) { c.SchemaSteps = []string{"user-age-retype", "board-code-retype"} })
+		if got := read(marked, "k-marker-two"); got != "user-age-retype,board-code-retype" {
+			t.Errorf("the writer marker is %q, want user-age-retype,board-code-retype", got)
 		}
 		// The marker is transaction-local: the next transaction on the pool does not hold it.
 		var after string

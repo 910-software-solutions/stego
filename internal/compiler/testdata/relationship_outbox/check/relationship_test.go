@@ -39,10 +39,12 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -71,25 +73,15 @@ func writeFile(t *testing.T, name string, data []byte) string {
 	return file
 }
 
-// serviceURL reads the HTTP port that this service bound. A port that the test
-// opens and closes can pass to a worker in another test before the service starts.
-func serviceURL(t *testing.T, log string) string {
+// freePort gives a free port of the loopback address: the service takes a port from 1 to 65535 and never 0.
+func freePort(t *testing.T) string {
 	t.Helper()
-	for line := range strings.SplitSeq(log, "\n") {
-		var event struct {
-			Name       string `json:"event.name"`
-			Attributes struct {
-				Server  string `json:"stego.server"`
-				Address string `json:"stego.address"`
-			} `json:"attributes"`
-		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Name == "service.listening" && event.Attributes.Server == "http" {
-			_, port, err := net.SplitHostPort(event.Attributes.Address)
-			must(t, err)
-			return "http://127.0.0.1:" + port
-		}
-	}
-	return ""
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	must(t, err)
+	return port
 }
 
 // serverTLS writes a server certificate for localhost, signed by a new CA, into the data folder of the server with
@@ -519,7 +511,9 @@ func start(t *testing.T) *service {
 	var logMu sync.Mutex
 	writer := writerFunc(func(p []byte) (int, error) { logMu.Lock(); defer logMu.Unlock(); return log.Write(p) })
 	process := exec.Command(binary)
-	process.Env = append(append(os.Environ(), common...), "PORT=0", "STEGO_LOG_LEVEL=info", "DATABASE_URL="+as(stegoruntime.RuntimeRole),
+	port := freePort(t)
+	s.base = "http://127.0.0.1:" + port
+	process.Env = append(append(os.Environ(), common...), "PORT="+port, "STEGO_LOG_LEVEL=info", "DATABASE_URL="+as(stegoruntime.RuntimeRole),
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
 		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0")
@@ -542,24 +536,19 @@ func start(t *testing.T) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		logMu.Lock()
-		lines := log.String()
-		logMu.Unlock()
-		if s.base = serviceURL(t, lines); s.base != "" {
-			if response, err := http.Get(s.base + "/livez"); err == nil {
-				response.Body.Close()
-				if response.StatusCode == http.StatusOK {
-					break
-				}
+		if response, err := http.Get(s.base + "/readyz"); err == nil {
+			response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				break
 			}
 		}
 		select {
 		case <-exited:
-			t.Fatal("the service stopped before it answered /livez")
+			t.Fatal("the service stopped before it answered /readyz")
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the service does not answer /livez with 200 in 30 seconds")
+			t.Fatal("the service does not answer /readyz with 200 in 30 seconds")
 		}
 	}
 	return s
@@ -579,19 +568,18 @@ type caller struct {
 // as mints a token for subject in the tenant tenantID.
 func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
@@ -600,6 +588,9 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	// the administrator, not through Provision.
 	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
 	}
 	return c
 }
@@ -614,6 +605,7 @@ func (s *service) send(t *testing.T, c caller, method, path, body string) (int, 
 	request, err := http.NewRequest(method, s.base+basePath+path, reader)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant.ID())
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}

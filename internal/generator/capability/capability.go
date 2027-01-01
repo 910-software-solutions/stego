@@ -43,15 +43,19 @@ func LowerFirst(name string) string {
 
 // Read kinds: how the generated load function reads a column from a stored row.
 const (
-	ReadText   = "text"
-	ReadInt    = "int"
-	ReadInt32  = "int32"
-	ReadBool   = "bool"
-	ReadTime   = "time"
-	ReadFloat  = "float"
-	ReadBytes  = "bytes"
-	ReadJSON   = "json"
-	columnName = `^[a-z_][a-z0-9_]{0,62}$`
+	ReadText  = "text"
+	ReadInt   = "int"
+	ReadInt32 = "int32"
+	ReadBool  = "bool"
+	ReadTime  = "time"
+	ReadFloat = "float"
+	ReadBytes = "bytes"
+	ReadJSON  = "json"
+	// ReadFile reads a file column: what its row holds of its file (ST-SUP-RC20-OC63).
+	ReadFile = "file"
+	// ReadScannedFile reads the file column of a field that declares a scan (ST-SUP-RP31-LC06).
+	ReadScannedFile = "scanned_file"
+	columnName      = `^[a-z_][a-z0-9_]{0,62}$`
 )
 
 var plainColumn = regexp.MustCompile(columnName)
@@ -140,6 +144,11 @@ func goTypeOf(f types.Field) (string, string, error) {
 		return "[]byte", ReadBytes, nil
 	case types.FieldTypeJsonb:
 		return "json.RawMessage", ReadJSON, nil
+	case types.FieldTypeFile:
+		if f.Scan != nil {
+			return "files.File", ReadScannedFile, nil
+		}
+		return "files.File", ReadFile, nil
 	}
 	return "", "", fmt.Errorf("the field %s has the type %q, which has no Go type", f.Name, f.Type)
 }

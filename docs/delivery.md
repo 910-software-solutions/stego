@@ -82,7 +82,10 @@ Deployments:
   If you do not, the worker pods start without that grant: they cannot pull the image, or they cannot get their
   cloud or Vault credentials.
 - The liveness probe of each one is `/livez`. It answers 200 while the process runs, and it reads no database
-  and no broker, so an outage of a dependency does not restart a pod.
+  and no broker, so an outage of a dependency does not restart a pod. It answers from the first moment of the
+  process, also while the start waits (see [A start that waits and a start that
+  stops](#a-start-that-waits-and-a-start-that-stops)). A script that must know that the service serves reads
+  `/readyz` or `/readyz/modes`, and not `/livez`.
 - `/readyz/modes` of the api pod tells whether the pod can take requests of the API: it reads the api mode only,
   which the pod runs, and not the worker and controller modes. Thus an outage of Kafka or of the audit sink does
   not remove the API from the endpoints of its Service. It answers 503 while the HTTP server does not accept, at
@@ -99,8 +102,9 @@ Deployments:
   service cannot serve the request now` for the database (rest-api 4.38.0). It serves again at the first request
   after the dependency is back. The Kubernetes guidance on probes and the reports of outages that such readiness
   checks made say the same: a readiness probe checks what only this pod can fix, not a dependency that all pods
-  share. A new pod does not start while it cannot reach SpiceDB: its start fails with the stage
-  `service.start.spicedb` (see below), so a rollout during the outage stops at its first pod. To see such an outage,
+  share. A new pod waits, alive and not ready, while it cannot reach SpiceDB (see [A start that waits and a start
+  that stops](#a-start-that-waits-and-a-start-that-stops)), so a rollout during the outage waits at its first pod,
+  and goes on when SpiceDB is back. To see such an outage,
   alert on the 503 answers of the service, on the warn lines `query: the authorization provider could not decide
   the read` and `command: the authorization provider could not decide`, and on the probes of SpiceDB and of the
   database.
@@ -120,8 +124,7 @@ Deployments:
   `STEGO_RELAY_DATABASE_URL`, the audit sink settings and the Kafka settings, is only in the worker Deployment.
   Thus the API pod holds no credential of the worker role, the relay role or Kafka.
   A variable that only the api mode reads (`read_by_mode: api`), such as the CORS settings `CORS_ALLOWED_*` and
-  the gRPC settings `STEGO_GRPC_ADDR`, `STEGO_GRPC_STREAM_TIMEOUT` and `STEGO_GRPC_STREAM_IO_TIMEOUT`, is only in
-  the api Deployment. The worker Deployment and the migration Job do not get it. From grpc-application 2.4.0, the
+  the gRPC settings, such as `STEGO_GRPC_ADDR` and `STEGO_GRPC_STREAM_TIMEOUT`, is only in the api Deployment. The worker Deployment and the migration Job do not get it. From grpc-application 2.4.0, the
   gRPC TLS files `STEGO_GRPC_TLS_CERT` and `STEGO_GRPC_TLS_KEY` are read by the api mode too, so only the api
   Deployment mounts the Secret `<service>-grpc-tls`, which holds the private key of the gRPC server. The worker
   modes serve no gRPC call. The two variables are required when the process runs the api mode.
@@ -270,6 +273,10 @@ The service uses two kinds of database role:
   `<service>-database` and `<service>-database-relay`. The runtime role is not the owner role and is no member of
   it: the service does not start when it is.
 
+The role migration makes these roles with no login. [Give the database logins their
+passwords](operations.md#give-the-database-logins-their-passwords) tells how the database administrator gives each
+one its password.
+
 So the platform makes two Secrets for the database: `<service>-database` with the keys `url` and `worker-url`,
 and `<service>-database-owner` with the key `url`. The Deployment, the Component secret-files and their
 projections never reference `<service>-database-owner`. `stego apply` refuses a base where they do. The Job
@@ -356,15 +363,57 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | `migrate.open` | `database.connection` | `database` | The job cannot open the database, such as with the cause `connection_refused`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.connection` | `spicedb` | The job cannot reach SpiceDB, such as with the cause `unavailable`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_refused` | `spicedb` | SpiceDB refuses the schema, such as with the cause `invalid_argument.relationships_exist`. |
+  | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_owner` | `spicedb` | The SpiceDB belongs to another service, so the Job wrote nothing to it (cause `refused`, ST-SUP-RP14-LC21). The line `migrate.step.refused` gives the ID of the other service. See [One SpiceDB for each service](operations.md#one-spicedb-for-each-service). |
   | `migrate.authorization_schema_served` | `spicedb.schema_not_served` | `spicedb` | SpiceDB does not serve each definition before the time limit of the job. |
   | `migrate.authorization_schema_read_back` | `spicedb.schema_read_back` | `spicedb` | After the write, SpiceDB serves another schema than the schema of the release, such as one that another job or an operator wrote at the same time (runtime v0.209.0, a service that declares `creates_with_children`, ST-SUP-RP10-LC59). |
   | `migrate.tables` | `schema_change.unique_duplicates` | the unique index | Two or more rows hold one value of the key of a unique step (cause `constraint_violation`, SQLSTATE 23505). |
+  | `migrate.tables` | - | - | A step drops a file field, or an entity with one, while a file of it is left (SQLSTATE 23001). The message of the database names the field. Delete these rows with the release before, or keep the field (see [Change a file field](files.md#change-a-file-field)). |
   | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step (SQLSTATE 23503). |
 
-A start of the service whose database pool did not open gives the stage `service.start.database`, the fault
-`database.connection`, `database.settings` or `database.runtime_role`, the object `database`, a remedy and a cause,
-such as `connection_closed` while the database server restarts. A pod that stops so starts again; when it does not
-pass, do what the remedy says.
+### A start that waits and a start that stops
+
+A start stops only when a person must repair something. When a part that it needs is away and can come back alone,
+the process stays alive and waits.
+
+While a process waits:
+
+- `/livez` answers 200, so the kubelet does not restart the pod. `/readyz` and `/readyz/modes` answer 503 with the
+  fixed text `not ready: the service starts`, so the pod gets no traffic. Each other route answers 503 with
+  `Retry-After`, and no handler of the service runs. The port of a gRPC server is not open yet.
+- The process tries again without end. The wait before a try is a random time up to a limit, which grows from
+  250 ms to 5 s. The process is ready some seconds after the part is back.
+- The log holds the line `service.start.waiting` for the first failed try, and then at most one line in a minute
+  for each fault class and object. It gives the stage, the fault, the object, the remedy, the cause, the count of
+  the tries and the time to the next try. The line `service.start.wait_ended` tells the end of the wait.
+- `SIGTERM` ends the process at once with the exit code 0.
+
+| The start waits for | Fault | Object |
+|---|---|---|
+| The database, the worker database or the relay database: a connection that is refused, reset or closed, or that gets no answer in 10 s; a server that starts, stops or restarts (57P03, 57P01, 57P02); a server with no free connection (53300) | `database.connection` | `database`, `worker_database`, `relay_database` |
+| A host name of a database that does not resolve | `database.host` | the same |
+| SpiceDB that does not answer or does not serve | `spicedb.connection` | `spicedb` |
+| The key document or the discovery document of the issuer: a network fault, a time limit, a status of 500 or more other than 501, or 429 | `authn.keys.load`, `authn.discovery` | `key_document_url`, `discovery_document` |
+| The migration Job of the release | `migration.pending` | `migration_ledger` |
+
+Each other fault stops the start with the failure record. A fault that the process does not know stops it too. The
+classes of a database that stops the start are:
+
+| Fault | Cause | When |
+|---|---|---|
+| `database.authentication` | `authentication_failed` | The database refuses the login: a wrong user or password (SQLSTATE class 28). |
+| `database.not_found` | `database_not_found` | The server has no database with the name of the connection string (3D000). |
+| `database.certificate` | `certificate_refused` | The certificate of the server does not verify. |
+| `database.runtime_role` | `refused` | The login is not a runtime role. |
+| `database.settings` | `invalid_setting` | The connection string is refused before a connection. |
+| `database.connection` | the class of the SQLSTATE, such as `protocol_violation` (08P01) | Each other refusal of the server. |
+
+The object names the login: `database`, `worker_database` or `relay_database`. A setting that a process refuses
+gives the fault `setting`, the variable in lower case as the object, and a remedy that names the variable and what it
+must hold, also for `PORT`, `STEGO_MODE`, `STEGO_LOG_LEVEL`, the `OTEL_` variables and a variable of a library, such
+as `PGHOST` (exit code 2). A port that another process holds gives the fault `http.listen` and the object `port`.
+
+A browser service waits for its database in the same way. It stops when its session schema is not there or its
+issuer does not answer.
 
 From runtime v0.192.0 two more refusals of a start give a fault, an object, a remedy and a cause in the record
 (walkthrough 24). Before, they gave the stage alone, such as `component.stego-runtime.constructor[0]`, and the reason
@@ -372,10 +421,12 @@ was only on a separate log line:
 
 | Stage | Fault | Object | Cause | When |
 |---|---|---|---|---|
-| `service.start.spicedb` | `spicedb.connection` | `spicedb` | `unavailable`, `timeout` or another class of the gRPC status code, or `not_serving` | The start cannot reach SpiceDB in 10 s, or SpiceDB answers that it does not serve. The fault is the fault of the migration Job for the same cause. |
+| `service.start.spicedb` | `spicedb.connection` | `spicedb` | `unavailable`, `timeout` or another class of the gRPC status code, or `not_serving` | The start cannot reach SpiceDB in 10 s, or SpiceDB answers that it does not serve: the start waits. The fault is the fault of the migration Job for the same cause. |
+| `service.start.spicedb` | `spicedb.key` | `spicedb` | `authentication_failed` or `permission_denied` | SpiceDB refuses the preshared key of `STEGO_SPICEDB_KEY_FILE`. |
+| `service.start.spicedb` | `spicedb.certificate` | `spicedb` | `certificate_refused` | The certificate of SpiceDB does not verify. |
 | `service.start.spicedb` | `spicedb.settings` | `spicedb` | `invalid_setting` | `STEGO_SPICEDB_ENDPOINT` or `STEGO_SPICEDB_KEY_FILE` gives no value. |
 | `service.start.setting.spicedb-authz.STEGO_SPICEDB_CA_FILE` | `setting` (from runtime v0.214.0; before, none) | `stego_spicedb_ca_file` (before, none) | none | From runtime v0.214.0 the record of each refused setting gives the fault `setting`, the variable in lower case as the object, and a remedy that names the setting and what is wrong with it, such as `the setting STEGO_SPICEDB_CA_FILE names a file that holds no PEM certificate: correct it, then start the process again`. The migration Job gives the same fault, object and remedy at the stage `migrate.settings`. Before, the record gave the stage only (walkthrough 29, CA-CAUSE). From runtime v0.203.0 (rest-crud 3.271.0, rpc-service and browser-service 1.271.0): the file of `STEGO_SPICEDB_CA_FILE` is not there, is not a regular file, is larger than the limit of a setting file, holds no PEM certificate, or has a mode that gives other users access or the group write access (such as 0644). A value together with `STEGO_SPICEDB_INSECURE_LOOPBACK=1` is refused too. See [Trust a SpiceDB that a private CA signs](#trust-a-spicedb-that-a-private-ca-signs). |
-| `service.start.migration` | `migration.pending` | `migration_ledger` | `ledger_missing`, `ledger_not_granted` or `migration_missing` | The ledger is not there, the runtime role may not read it, or it does not hold a migration of the release. Run the migration Job of the release. |
+| `service.start.migration` | `migration.pending` | `migration_ledger` | `ledger_missing`, `ledger_not_granted` or `migration_missing` | The ledger is not there, the runtime role may not read it, or it does not hold a migration of the release: the start waits. Run the migration Job of the release. |
 | `service.start.migration` | `migration.changed` | `migration_ledger` | `digest_changed` | The ledger holds another body of a migration of the release. |
 
 None of these fields holds an endpoint, a key, a migration name or a digest. The log line before the record still
@@ -388,7 +439,7 @@ object, a remedy and a cause, as the record of an api does:
 |---|---|---|---|---|
 | `database.access` (migration Job) | `database.connection` | `database` | the class of the SQLSTATE, such as `authentication_failed` with `stego.sqlstate` `28P01`, or of the network, such as `connection_refused`; else `connection_failed` | The Job cannot open the owner connection of `STEGO_MIGRATION_DATABASE_URL`, or cannot read the owner login. |
 | `service.start.setting.browser-backend.<variable>` (migration Job) | `database.settings` | `database` | `invalid_setting` | `STEGO_MIGRATION_DATABASE_URL`, its `_FILE` form or `STEGO_RUNTIME_DATABASE_ROLE` is refused. |
-| `database.open`, `database.ping` (pod) | `database.connection` | `database` | the class of the SQLSTATE or of the network, else `connection_failed` | The pool of the pod does not open, or the database does not answer the ping. |
+| `database.open`, `database.ping` (pod) | `database.connection`, or a class of [the table above](#a-start-that-waits-and-a-start-that-stops) | `database` | the class of the SQLSTATE or of the network, else `connection_failed` | The pool of the pod does not open, or the database refuses the ping. The pod waits while the database is away. |
 
 The remedy is a fixed text. No field holds a connection string, a password, a login name or the text of the error.
 A refused schema check keeps the stage `database.schema` and its fault class, such as `table` or `grant`.
@@ -448,10 +499,9 @@ it did (see the start check below). A Job finishes within two hours, so do not d
 app.kubernetes.io/component=migration,app.kubernetes.io/name=<service>` shows its state.
 
 The serving process checks the order at start: it reads the migration ledger `stego_schema.migrations`, and when
-the ledger does not hold the last migration of its release, the process stops with the stage
-`service.start.migration` and an error line that names the ledger and the migration, and says to run the migration
-Job of the release and to wait until it completes. The pod restarts, with the back-off of Kubernetes, until the Job
-is done, and then starts. The process also stops at the stage `service.start.migration` when the ledger holds another
+the ledger does not hold the last migration of its release, the process waits, alive and not ready, with the stage
+`service.start.migration` and a line that says to run the migration Job of the release and to wait until it
+completes. It reads the ledger again until the Job is done, and then starts. The process stops at the stage `service.start.migration` when the ledger holds another
 digest of the body of a migration of its release: the error line names the migration and the two digests. The body of
 an applied migration never changes, and nothing repairs a digest. The migration Job refuses the same database at its
 ledger check, with the same fault. `stego plan`, `stego apply` and `stego compat` refuse such a release before it is
@@ -627,6 +677,27 @@ When the server cannot get the memory of the rule:
   container. Keep free memory for the count of active statements times
   `work_mem`.
 
+### The connections of one tenant
+
+A tenant that is alone uses the whole main pool of a process. While another
+tenant is active, the requests of one tenant hold at most three quarters of it:
+12 connections of a pool of 16. The rest stays free for the others. A tenant is
+active while a request of it runs or waits, and for 5 minutes after its last
+one. Each process decides this for itself.
+
+The process ends no request to take a connection back. So the first request of
+a tenant that comes back can wait until a running one ends, and it is the first
+to get that connection. A request that gets none waits in the line of its
+tenant, at most 5 seconds, and then gets 503 with `Retry-After: 1`. The process
+then writes the warn line `database.share.busy`, at most one in each 10 seconds.
+
+`STEGO_DATABASE_TENANT_CONNECTIONS` changes the 12, from 1 to the size of
+the pool. For a service with one large tenant, set it higher or raise the pool.
+The size of the pool shares nothing. The process does not start with a value
+over the size of the pool. A service with `tenancy: {kind: single}` has no
+such part. Workers, the check of the tenant and the audit take their
+connections outside it.
+
 ## Secrets as files
 
 The Component `deploy/components/secret-files/` gives each secret to the service as a file, in place of an
@@ -730,8 +801,8 @@ The kubelet tries again, and the pod starts when the Secret holds the key.
 
 From runtime v0.203.0 (rest-crud 3.271.0, rpc-service and browser-service 1.271.0), a service connects to a SpiceDB
 whose certificate a private certificate authority signs, such as a CA issuer of cert-manager. Without
-`STEGO_SPICEDB_CA_FILE`, the service verifies SpiceDB with the system roots only, and the start fails with the stage
-`service.start.spicedb` and the cause `unavailable`. From runtime v0.214.0 its remedy, and the remedy of the
+`STEGO_SPICEDB_CA_FILE`, the service verifies SpiceDB with the system roots only, and the start stops with the stage
+`service.start.spicedb`, the fault `spicedb.certificate` and the cause `certificate_refused`. From runtime v0.214.0 its remedy, and the remedy of the
 migration Job, also names `STEGO_SPICEDB_CA_FILE`. `STEGO_SPICEDB_CA_FILE` names a PEM file of certificate
 authorities. The process adds them to the system roots, and still verifies the name of the server. The api, worker
 and controller modes and the migration Job read the file. The generated Deployments and the migration Job take the

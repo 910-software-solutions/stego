@@ -107,17 +107,33 @@ func Text(text string) string {
 	return string(clean)
 }
 
-// Must gives v. The generated code calls it in the variables of its packages, before main can report a failure: a panic
-// there writes a Go stack and no record. So on an error in the package initialisation, Must writes the failure record of
-// the process and ends it with the exit code 1. After the package initialisation, such as in a request, it panics, and
-// the caller's recover decides: no request ends the process.
+// Refused is Declared for a constructor whose value the generated code keeps in a variable of a package, such as
+// command.NewEntity. Its caller there is the package initialisation, before main can report a failure: it could only
+// panic, which writes a Go stack and no record. So in the package initialisation Refused writes the failure record of the
+// process and ends it with the exit code 1. After it, such as in a request or a test, Refused gives the fault.
+func Refused(part, object string, err error) error {
+	err = Declared(part, object, "", err)
+	if err != nil && initialising() {
+		end(err)
+	}
+	return err
+}
+
+// Must gives v: for a value that the generator checked and whose function is no constructor of Refused, such as
+// authz.ParseRelation. It ends the process on an error in the package initialisation, as Refused does. After the package
+// initialisation it panics, and the caller's recover decides: no request ends the process.
 func Must[T any](v T, err error) T {
 	if err == nil {
 		return v
 	}
-	if !initialising() {
-		panic(err)
+	if initialising() {
+		end(err)
 	}
+	panic(err)
+}
+
+// end writes the failure record of err and ends the process.
+func end(err error) {
 	var declared *Declaration
 	if !errors.As(err, &declared) {
 		// The error of another package can hold a value, so the record gives a fixed reason in its place.
@@ -125,7 +141,6 @@ func Must[T any](v T, err error) T {
 	}
 	Report(os.Stderr, declared)
 	os.Exit(1)
-	return v
 }
 
 // errForeign is the reason of an error that is no fault of the declaration.

@@ -32,12 +32,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 
 	"github.com/example/service/out/internal/stegoruntime"
@@ -111,6 +113,15 @@ func start(t *testing.T) *service {
 
 // migrated makes a database of its own with the roles of the tenancy component and runs the migration job on it.
 func migrated(t *testing.T) *service {
+	s := prepared(t)
+	if output, err := s.migrateJob(); err != nil {
+		t.Fatalf("the migration job failed: %v\n%s", err, output)
+	}
+	return s
+}
+
+// prepared makes a database of its own with the roles of the tenancy component, on which no migration job ran.
+func prepared(t *testing.T) *service {
 	dsn, endpoint, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_EXAMPLE_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
 		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB and STEGO_EXAMPLE_BINARY: a missing result is not a pass")
@@ -162,9 +173,6 @@ func migrated(t *testing.T) *service {
 		migrate.Env = append(append(os.Environ(), env...), "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole))
 		return migrate.CombinedOutput()
 	}
-	if output, err := s.migrateJob(); err != nil {
-		t.Fatalf("the migration job failed: %v\n%s", err, output)
-	}
 	broker := kafkatest.Start(t)
 	topicOnce.Do(func() { broker.CreateTopic(t, changeTopic, 3) })
 	env = append(env, kafkaoutbox.BrokersSetting+"="+broker.Plain.Addr(), kafkaoutbox.InsecureLoopbackSetting+"=1",
@@ -190,7 +198,7 @@ func freePort(t *testing.T) string {
 	return fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
 }
 
-// serve starts the service binary on the migrated database until it answers /livez.
+// serve starts the service binary on the migrated database until it answers /readyz.
 func (s *service) serve() { s.serveMode("") }
 
 // serveMode is serve in the mode given, or in every mode of the service when the mode is empty.
@@ -199,7 +207,7 @@ func (s *service) serveMode(mode string) {
 	port, exited := s.startProcess(mode)
 	s.base = "http://127.0.0.1:" + port
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
+		response, err := http.Get(s.base + "/readyz")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -208,11 +216,11 @@ func (s *service) serveMode(mode string) {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the service does not answer /livez: %v\n%s", err, s.log)
+			t.Fatalf("the service does not answer /readyz: %v\n%s", err, s.log)
 		}
 	}
 }
@@ -268,14 +276,28 @@ func (s *service) as(subject, tenantID string, roles ...string) caller {
 	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		s.t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
+	s.join(&c)
 	return c
+}
+
+// join makes the caller a member of its tenant when the tenant list holds the tenant as active, so the tenant check of the
+// generated service lets its requests through (ST-SUP-RC27-OC11). The checks of this file prove other contracts, so the
+// fixture writes the row as the administrator.
+func (s *service) join(c *caller) {
+	s.t.Helper()
+	if c == nil || c.subject == "" {
+		return
+	}
+	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+ WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
+		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
+	}
 }
 
 // mint mints a token for subject in tenantID with the roles given, and does not provision the tenant.
 func (s *service) mint(subject, tenantID string, roles ...string) caller {
 	t := s.t
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	if len(roles) > 0 {
 		claims["roles"] = roles
 	}
@@ -283,14 +305,14 @@ func (s *service) mint(subject, tenantID string, roles ...string) caller {
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(s.ctx, token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
-	c.tenant, err = tenant.New(tenant.Claim(id))
-	must(t, err)
+	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
@@ -377,6 +399,7 @@ func (s *service) do(c caller, request *http.Request) reply {
 	t := s.t
 	t.Helper()
 	request.Header.Set("X-Internal-Token", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant.ID())
 	begin := time.Now()
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
@@ -635,6 +658,17 @@ CREATE INDEX stego_cp_0acbb8fdd4c6353d ON public.users (tenant_id COLLATE pg_cat
 	})
 }
 
+// envValue gives the value of the variable name in env, or empty.
+func envValue(env []string, name string) string {
+	value := ""
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, name+"="); ok {
+			value = v
+		}
+	}
+	return value
+}
+
 func TestStartFailure(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC05-T04 The service binary of the example names the missing setting or the database in its failure record, with no value", func(t *testing.T) {
 		s := migrated(t)
@@ -663,13 +697,11 @@ func TestStartFailure(t *testing.T) {
 		if output := run(env); !strings.Contains(output, `"stego.stage":"service.start.setting.postgres-adapter.DATABASE_URL"`) {
 			t.Fatalf("a start with no DATABASE_URL does not name the setting in its failure record:\n%s", output)
 		}
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		must(t, err)
-		closed := listener.Addr().String()
-		must(t, listener.Close())
-		unreachable := append(env, "DATABASE_URL=postgres://"+stegoruntime.RuntimeRole+":"+password+"@"+closed+"/app?sslmode=disable")
-		if output := run(unreachable); !strings.Contains(output, `"stego.stage":"service.start.database"`) {
-			t.Fatalf("a start on a closed database port does not name the database in its failure record:\n%s", output)
+		// A login that the database refuses stops the start too; a database that is away does not (TestStartWait).
+		refused := strings.Replace(envValue(s.processEnv(freePort(t)), "DATABASE_URL"), ":"+password+"@", ":not-the-secret@", 1)
+		if output := run(append(env, "DATABASE_URL="+refused)); !strings.Contains(output, `"stego.stage":"service.start.database"`) ||
+			!strings.Contains(output, `"stego.fault":"database.authentication"`) || strings.Contains(output, "not-the-secret") {
+			t.Fatalf("a start with a refused password does not name the login of the database in its failure record:\n%s", output)
 		}
 	})
 }
@@ -789,7 +821,7 @@ type rollout struct {
 	stop   func()
 }
 
-// start starts the service process in all modes and waits until it answers /livez; the wait has no deadline of its
+// start starts the service process in all modes and waits until it answers /readyz; the wait has no deadline of its
 // own.
 func (r *rollout) start(t *testing.T) {
 	t.Helper()
@@ -809,7 +841,7 @@ func (r *rollout) start(t *testing.T) {
 			<-exited
 		}
 	}
-	for !r.probe(t, "/livez") {
+	for !r.probe(t, "/readyz") {
 	}
 }
 
@@ -944,11 +976,12 @@ func TestProvisionRetire(t *testing.T) {
 		s.grantOperator(operator)
 		s.awaitAllowed(operator, "service", stegoruntime.Service, "provision")
 		id := "acme-" + short()
-		if got := s.sendKeyed(operator, http.MethodPost, "/stego/tenants", "k-"+short(), `{"tenant_id":"`+id+`"}`); got.status != http.StatusCreated || got.member(t, "tenant_id") != id {
+		if got := s.sendKeyed(operator, http.MethodPost, "/stego/tenants", "k-"+short(), `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`); got.status != http.StatusCreated || got.member(t, "tenant_id") != id {
 			t.Fatalf("the provision of %s answered %d %s, want 201", id, got.status, got.body)
 		}
 
 		user := s.mint("u-"+short(), id)
+		s.join(&user)
 		created := s.sendKeyed(user, http.MethodPost, "/organizations", "k-"+short(), `{"name":"Acme `+short()+`"}`)
 		if created.status != http.StatusCreated {
 			t.Fatalf("the create of an organization answered %d %s, want 201", created.status, created.body)

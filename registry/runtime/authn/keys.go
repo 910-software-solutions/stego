@@ -27,6 +27,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 )
 
 // The bounds of the key set (ST-SUP-RP13-LC04, LC07, LC09, LC10).
@@ -116,6 +118,56 @@ func (k keyFault) FaultRemedy() string {
 	return "the key document is refused, such as one that is not a JSON key set, has no RSA or EC signing key, or has a key ID twice: give the key set of the issuer, then start the service again"
 }
 
+// loadError is a load of a key document or of a discovery document that got no usable answer: its fault is errLoad or
+// errDiscovery, whose text, fault class, object and remedy it gives. transient tells an outage that ends by itself:
+// a network error, a time limit, or an answer 429 or 5xx (health.Transient, retryStatus). A start waits for it and
+// stops for each other cause, such as a refused certificate or an answer 404. It holds no text of the provider.
+type loadError struct {
+	error
+	transient bool
+	cause     string
+}
+
+func (e *loadError) Unwrap() error { return e.error }
+
+// Transient tells whether the outage ends by itself.
+func (e *loadError) Transient() bool { return e.transient }
+
+// CauseClass gives the fixed class of the cause: unavailable for an outage, certificate_refused, or refused for an
+// answer of the provider that is no key document.
+func (e *loadError) CauseClass() string { return e.cause }
+
+// FaultRemedy gives what to do: for an outage a fixed text that tells that the service waits, and else the remedy of
+// the fault class.
+func (e *loadError) FaultRemedy() string {
+	if e.transient {
+		return "the provider of the keys is away; the service waits, not ready, and tries again. When it does not pass, check that STEGO_AUTHN_KEYS_URL or the discovery document of STEGO_AUTHN_ISSUER answers over verified TLS"
+	}
+	var remedied interface{ FaultRemedy() string }
+	if errors.As(e.error, &remedied) {
+		return remedied.FaultRemedy()
+	}
+	return ""
+}
+
+// loadFailure gives the loadError of a request that got no answer.
+func loadFailure(err error) error {
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &certificate):
+		return &loadError{error: errLoad, cause: "certificate_refused"}
+	case health.Transient(err):
+		return &loadError{error: errLoad, transient: true, cause: "unavailable"}
+	}
+	return &loadError{error: errLoad, cause: "refused"}
+}
+
+// retryStatus tells whether the status of an answer is one of a provider that cannot serve now: 429 and each 5xx but
+// 501, which tells that the server does not know the call.
+func retryStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500 && status != http.StatusNotImplemented
+}
+
 type discoveryFault string
 
 func (d discoveryFault) Error() string        { return "authn: keys refused: " + string(d) }
@@ -129,7 +181,7 @@ func (d discoveryFault) FaultObject() string { return "discovery_document" }
 
 // FaultRemedy gives what to do with a refused discovery document, a fixed text.
 func (d discoveryFault) FaultRemedy() string {
-	return "the discovery document of STEGO_AUTHN_ISSUER is refused or cannot be loaded: check that <issuer>/.well-known/openid-configuration answers over verified TLS, that its issuer is STEGO_AUTHN_ISSUER byte for byte, and that its jwks_uri is an HTTPS URL; then start the service again"
+	return "the discovery document of the sign-in provider is refused or cannot be loaded: check that <issuer>/.well-known/openid-configuration answers over verified TLS, that its issuer is the one of STEGO_AUTHN_ISSUER or of the entry in STEGO_SIGN_IN_PROVIDERS_FILE, byte for byte, and that its jwks_uri is an HTTPS URL; then start the service again"
 }
 
 const (
@@ -149,7 +201,8 @@ const (
 	errDiscoveryIssuer = discoveryFault("discovery document issuer")
 	errDiscoveryKeys   = discoveryFault("discovery document key set URL")
 
-	errOutage = refusal("the key set is out of date")
+	errOutage    = refusal("the key set is out of date")
+	errNoKeysYet = refusal("the key set has no keys yet")
 )
 
 // KeySource names where the key set loads its keys: exactly one of Issuer, URL, File and PEMFile. Generated code
@@ -175,6 +228,12 @@ type KeySource struct {
 	// compared. Set: Verify accepts only a token whose kid is KeyID, byte for byte, and refuses a token with another
 	// kid or with no kid with a refusal that names the key ID (ST-SUP-RP13-LC19, security review sec-86 N5).
 	KeyID string
+	// Late lets NewKeySet give a key set that could not load yet, for one provider of several: its failure must not stop
+	// the others (ST-SUP-RP13-LC29). The first token that asks for a key loads it, under the bounds of every load, and
+	// until then each token is refused with ErrKeysAway. Missing tells why there are no keys. A source that is wrong in
+	// itself, such as a CA file that holds no certificate, is refused as without Late. It is only for an Issuer, a URL
+	// and a File.
+	Late bool
 	// Tracer records one span for each key load. Nil: no telemetry.
 	Tracer trace.Tracer
 	// Timed, when it is not nil, gets the duration of each load of NewKeySet that passed: LoadDiscovery for the
@@ -222,6 +281,8 @@ type KeySet struct {
 	now       func() time.Time
 	loaded    time.Time
 	attempted time.Time
+	// missing is the error of the last load while no load has passed.
+	missing   error
 	flight    chan struct{}
 	closed    bool
 	stop      context.Context
@@ -265,6 +326,9 @@ func (k KeySource) Check() error {
 	}
 	if k.CAFile != "" && k.URL == "" && k.Issuer == "" {
 		return setting("a CA file is only for a URL or an issuer")
+	}
+	if k.Late && k.PEMFile != "" {
+		return setting("a late load is not for a PEM file")
 	}
 	if k.KeyID != "" && k.PEMFile == "" {
 		return setting("a key ID is only for a PEM file")
@@ -325,24 +389,68 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 			// The discovery document names the key document once, at start (ST-SUP-RP13-LC21).
 			s.source = "discovery"
 			began := time.Now()
-			if target, err = s.discover(ctx, client, source.Issuer); err != nil {
+			switch target, err = s.discover(ctx, client, source.Issuer); {
+			case err == nil:
+				source.timed(LoadDiscovery, began)
+			case source.Late && ctx.Err() == nil:
+				s.missing = err
+			default:
 				s.Stop()
 				return nil, err
 			}
-			source.timed(LoadDiscovery, began)
 		}
-		s.load = func(ctx context.Context) ([]byte, time.Duration, error) { return fetch(ctx, client, target) }
+		s.load = func(ctx context.Context) ([]byte, time.Duration, error) {
+			if target == "" {
+				// The discovery document did not load at the start (Late). At most one load runs at a time, so target has
+				// one writer, and the lock of refresh orders the loads.
+				location, err := s.discover(ctx, client, source.Issuer)
+				if err != nil {
+					return nil, 0, err
+				}
+				target = location
+			}
+			return fetch(ctx, client, target)
+		}
 	}
 	s.mu.Lock()
 	s.attempted = s.now()
 	s.mu.Unlock()
+	if s.missing != nil {
+		return s, nil
+	}
 	began := time.Now()
 	if err := s.refresh(ctx, true); err != nil {
+		if source.Late && ctx.Err() == nil {
+			return s, nil
+		}
 		s.Stop()
 		return nil, err
 	}
 	source.timed(LoadKeyDocument, began)
 	return s, nil
+}
+
+// Missing is the error of the last load when no load has passed yet, and nil when the key set has had keys. Only a key set
+// of a source with Late can have one.
+func (s *KeySet) Missing() error {
+	if s == nil {
+		return errNotReady
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.missing
+}
+
+// without is the refusal of a token when no key with its key ID is in the cache. A cache that is empty or too old cannot
+// tell that the provider has no such key. The caller holds the lock.
+func (s *KeySet) without(now time.Time) error {
+	switch {
+	case s.loaded.IsZero():
+		return errNoKeysYet
+	case now.Sub(s.loaded) >= OutageWindow:
+		return errOutage
+	}
+	return errUnknownKey
 }
 
 // httpsURL reports whether the text is an absolute HTTPS URL with a host and no user, fragment or opaque part.
@@ -482,10 +590,8 @@ func (s *KeySet) lookup(ctx context.Context, kid string, hasKid bool) (publicKey
 	if flight == nil {
 		if cooling {
 			s.mu.Unlock()
-			if !known {
-				return publicKey{}, errUnknownKey
-			}
-			return publicKey{}, errOutage
+			// A known key ID is here only past the outage window.
+			return publicKey{}, s.without(now)
 		}
 		flight = s.start(ctx, now)
 	}
@@ -502,7 +608,7 @@ func (s *KeySet) lookup(ctx context.Context, kid string, hasKid bool) (publicKey
 	}
 	key, known = s.keys[kid]
 	if !known {
-		return publicKey{}, errUnknownKey
+		return publicKey{}, s.without(s.now())
 	}
 	if s.now().Sub(s.loaded) >= OutageWindow {
 		return publicKey{}, errOutage
@@ -551,15 +657,19 @@ func (s *KeySet) refresh(parent context.Context, first bool) error {
 		err = errLoad
 		span.SetAttributes(attribute.String("authn.keys.outcome", "canceled"))
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		err = errLoad
+		err = &loadError{error: errLoad, transient: true, cause: "timeout"}
 		span.SetAttributes(attribute.String("authn.keys.outcome", "deadline"))
 	case err != nil:
 		span.SetAttributes(attribute.String("authn.keys.outcome", "failure"))
 	default:
 		s.keys = keys
 		s.loaded = s.now()
+		s.missing = nil
 		s.fresh = fresh
 		span.SetAttributes(attribute.String("authn.keys.outcome", "success"))
+	}
+	if err != nil && s.loaded.IsZero() {
+		s.missing = err
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -579,15 +689,18 @@ func fetch(ctx context.Context, client *http.Client, target string) ([]byte, tim
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, 0, errLoad
+		return nil, 0, loadFailure(err)
 	}
 	defer response.Body.Close()
+	if retryStatus(response.StatusCode) {
+		return nil, 0, &loadError{error: errLoad, transient: true, cause: "unavailable"}
+	}
 	if response.StatusCode != http.StatusOK || response.ContentLength > MaxDocumentBytes {
 		return nil, 0, errLoad
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxDocumentBytes+1))
 	if err != nil {
-		return nil, 0, errLoad
+		return nil, 0, loadFailure(err)
 	}
 	if len(data) > MaxDocumentBytes {
 		return nil, 0, errDocumentSize

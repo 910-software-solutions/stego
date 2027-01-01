@@ -531,6 +531,10 @@ func runPlan(args []string) error {
 	if err := refuseChangedBodies(gate, plan, os.Stdout); err != nil {
 		return err
 	}
+	// An API that breaks a client of the release at the base is refused too (ST-GEN-INV46).
+	if err := refuseBrokenAPI(gate, plan, input.ProjectDir, os.Stdout); err != nil {
+		return err
+	}
 	if strictSecretSources && plan.HasChanges() {
 		fmt.Print(compiler.FormatPlan(plan))
 		return refusePendingPlan(plan)
@@ -735,6 +739,10 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 	}
 	// A changed body of a released migration is refused before anything is written (ST-GEN-INV38).
 	if err := refuseChangedBodies(gate, plan, os.Stdout); err != nil {
+		return false, err
+	}
+	// An API that breaks a client of the release at the base is refused too (ST-GEN-INV46).
+	if err := refuseBrokenAPI(gate, plan, input.ProjectDir, os.Stdout); err != nil {
 		return false, err
 	}
 	if savedPlan {
