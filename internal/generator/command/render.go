@@ -31,6 +31,9 @@ func (m *model) withViews() []*entity {
 func (m *model) usesTime() bool {
 	for _, e := range m.withViews() {
 		for _, f := range e.fields {
+			if e.marks != nil && e.marks.keep > 0 && !e.readOnly {
+				return true
+			}
 			if strings.Contains(f.goType, "time.Time") || f.unlockAfter > 0 {
 				return true
 			}

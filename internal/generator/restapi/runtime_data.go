@@ -513,7 +513,11 @@ func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]s
 	if err != nil {
 		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search, trees)
+	marks, err := query.MarkReads(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
+	}
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search, trees, marks)
 	if err != nil {
 		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
@@ -521,7 +525,7 @@ func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]s
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "entities.go"), Content: entityFile},
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "views.go"), Content: viewFile},
 	}
-	linkFile, err := renderChainLinks(ctx, collections)
+	linkFile, err := renderChainLinks(ctx, collections, relations, marks)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3152,7 +3156,7 @@ func (w *runtimeHandlerWriter) list() {
 // link has no resource type: the query runtime and the command runtime decide nothing on it. Its declaration for the
 // command runtime has write statements that match no row and write nothing, so no write goes through a link. It gives
 // nil when no collection has a parent chain.
-func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte, error) {
+func renderChainLinks(ctx gen.Context, collections []*runtimeCollection, relations command.Relations, marks map[string]*query.MarkRead) ([]byte, error) {
 	entities := map[string]types.Entity{}
 	for _, e := range ctx.Entities {
 		entities[e.Name] = e
@@ -3217,16 +3221,22 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 		}
 		fmt.Fprintf(&b, ".\n// The parent chain check reads it with no permission decision, and reads no other field of the row\n// (ST-SUP-RC20-OC24).\ntype %sLink struct {\n\tID   string\n\tLink string\n}\n\n", name)
 		fmt.Fprintf(&b, "// %sLinkView is the declaration of the link of %s for the query runtime. It has no resource type, so a read\n// through it decides no permission.\n", camel, entity)
-		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\",\n\tColumns: []string{%s},\n}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
-			camel, name+"Link", table, viewColumns, name, name, load)
+		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\",\n\tColumns: []string{%s},\n%s}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
+			camel, name+"Link", table, viewColumns, marks[entity].LinkMarks(), name, name, load)
 		fmt.Fprintf(&b, "// Entity%sLinkView is the declaration of the link of %s that the parent chain check of a query reads through.\nfunc Entity%sLinkView() *query.Entity[%sLink] { return %sLinkView }\n\n", name, entity, name, name, camel)
 		fmt.Fprintf(&b, "// %sLinkEntity is the declaration of the link of %s for the command runtime. It has no resource type, so a read\n// through it decides no permission. Its write statements match no row, so no write goes through it.\n", name, entity)
 		fmt.Fprintf(&b, "var %sLinkEntity = command.Must(command.NewEntity(command.EntitySpec[%sLink]{\n\tName: %q,\n", name, name, name+"Link")
 		fmt.Fprintf(&b, "\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", "SELECT "+row, "SELECT "+row+" FOR NO KEY UPDATE", "SELECT "+row+" FOR UPDATE")
 		fmt.Fprintf(&b, "\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", "SELECT "+from+" AND false", "SELECT "+row+" AND $3::bigint IS NULL AND false",
 			fmt.Sprintf(`DELETE FROM public.%s WHERE %s = $1 AND "id" = $2::uuid AND "version" = $3 AND false`, strconv.Quote(table), tenant))
+		// The link of a row in the trash, by its own mark or by one above it, is not there: the link names the row as a
+		// child names its parent, whose marks the runtime reads, and decides nothing on it (ST-SUP-RP10-LC72).
+		parent := ""
+		if of := relations.MarksOf(entity, ctx.Tenancy.Key); of != "" {
+			parent = fmt.Sprintf("\tParent: []command.Reference[%sLink]{{Entity: %q, ResourceType: %q, ID: func(v %sLink) string { return v.ID }, ReadPublic: true, Marks: %q}},\n", name, entity, entities[entity].ResourceType, name, of)
+		}
 		fmt.Fprintf(&b, "\tScan: func(row command.Scanner) (%sLink, command.Meta, error) {\n\t\tvar v %sLink\n\t\terr := row.Scan(%s)\n\t\treturn v, command.Meta{ID: v.ID}, err\n\t},\n", name, name, scan)
-		fmt.Fprintf(&b, "\tValues:     func(%sLink) []any { return nil },\n\tState:      func(v %sLink) map[string]any { return map[string]any{\"id\": v.ID} },\n\tKeyChanged: func(before, after %sLink) bool { return false },\n\tClone:      func(v %sLink) %sLink { return v },\n\tValidID:    command.ValidUUID,\n}))\n\n", name, name, name, name, name)
+		fmt.Fprintf(&b, "\tValues:     func(%sLink) []any { return nil },\n\tState:      func(v %sLink) map[string]any { return map[string]any{\"id\": v.ID} },\n\tKeyChanged: func(before, after %sLink) bool { return false },\n\tClone:      func(v %sLink) %sLink { return v },\n\tValidID:    command.ValidUUID,\n%s}))\n\n", name, name, name, name, name, parent)
 		fmt.Fprintf(&b, "// %sLinkRepository gives the repository of the link of %s of a command handle.\nfunc %sLinkRepository[P any](h *command.Handle[P]) (*command.Repository[%sLink], error) {\n\treturn command.Repo(h, %sLinkEntity)\n}\n\n", name, entity, name, name, name)
 	}
 	out, err := format.Source(b.Bytes())

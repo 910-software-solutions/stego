@@ -63,7 +63,7 @@ func treeView(t *testing.T, ctx gen.Context, names ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := ViewFile("data", names, ctx.Entities, nil, nil, nil, trees)
+	source, err := ViewFile("data", names, ctx.Entities, nil, nil, nil, trees, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,13 +147,13 @@ func TestTreeSpec(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP11-LC26-T18 A read of a tree with no read of its tree is refused, and so is a tree with no schema", func(t *testing.T) {
 		ctx := treeContext()
-		if source, err := ViewFile("data", []string{"Node"}, ctx.Entities, nil, nil, nil, nil); err == nil || source != nil || !strings.Contains(err.Error(), "Node") {
+		if source, err := ViewFile("data", []string{"Node"}, ctx.Entities, nil, nil, nil, nil, nil); err == nil || source != nil || !strings.Contains(err.Error(), "Node") {
 			t.Errorf("a view of a tree with no TreeRead gives %v, want a refusal that names Node", err)
 		}
-		if _, err := ViewFile("data", []string{"Space"}, ctx.Entities, nil, nil, nil, nil); err != nil {
+		if _, err := ViewFile("data", []string{"Space"}, ctx.Entities, nil, nil, nil, nil, nil); err != nil {
 			t.Errorf("a view of an entity with no tree gives %v", err)
 		}
-		if _, err := ViewFile("data", []string{"Space"}, ctx.Entities, nil, nil, nil, map[string]*TreeRead{"Space": {}}); err == nil {
+		if _, err := ViewFile("data", []string{"Space"}, ctx.Entities, nil, nil, nil, map[string]*TreeRead{"Space": {}}, nil); err == nil {
 			t.Error("a TreeRead of an entity with no tree is accepted")
 		}
 		for what, change := range map[string]func(*gen.Context){
