@@ -107,6 +107,9 @@ BEGIN
 		RETURN false;
 	END IF;
 	INSERT INTO {{schema}}.stego_members (person, tenant_id, added_at) VALUES (p_person, p_tenant, pg_catalog.clock_timestamp());
+	IF pg_catalog.to_regclass({{schema_quoted_text}} || '.stego_join_blocks') IS NOT NULL THEN
+		DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant AND person = p_person;
+	END IF;
 	RETURN true;
 END
 $$;
@@ -180,6 +183,12 @@ BEGIN
 		UNION SELECT m.person FROM {{schema}}.stego_members AS m WHERE m.tenant_id = p_tenant) AS p ORDER BY p.person COLLATE "C" LOOP
 		PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.member:' || v_person, 0));
 	END LOOP;
+	-- A service with guests has the blocks. The operator takes the person out, so no older invitation brings them back.
+	IF pg_catalog.to_regclass({{schema_quoted_text}} || '.stego_join_blocks') IS NOT NULL THEN
+		INSERT INTO {{schema}}.stego_join_blocks (tenant_id, person) SELECT p_tenant, m.person FROM {{schema}}.stego_members AS m
+			WHERE m.tenant_id = p_tenant AND m.person <> ALL (p_persons)
+			ON CONFLICT (tenant_id, person) DO UPDATE SET blocked_at = pg_catalog.now(), by_directory = false;
+	END IF;
 	RETURN QUERY DELETE FROM {{schema}}.stego_members AS m WHERE m.tenant_id = p_tenant AND m.person <> ALL (p_persons)
 		RETURNING 'removed'::text, m.person;
 	FOREACH v_person IN ARRAY p_persons LOOP
@@ -198,6 +207,9 @@ BEGIN
 	END IF;
 	IF EXISTS (SELECT 1 FROM {{schema}}.stego_tenants WHERE tenant_id = p_tenant AND retired_at IS NULL) THEN
 		RAISE EXCEPTION 'stego_end_members: the tenant % is not retired', p_tenant;
+	END IF;
+	IF pg_catalog.to_regclass({{schema_quoted_text}} || '.stego_join_blocks') IS NOT NULL THEN
+		DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant;
 	END IF;
 	DELETE FROM {{schema}}.stego_members WHERE tenant_id = p_tenant;
 END

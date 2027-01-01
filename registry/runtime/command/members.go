@@ -611,7 +611,8 @@ func memberChangeError(err error, hooked bool) error {
 			return known
 		}
 	}
-	// A deadlock with the delete of a shared row ended this transaction, so a retry can pass, as after a lock wait.
+	// A deadlock with the delete of a shared row, or a sign-in that moved to another account, ended this transaction, so a
+	// retry can pass, as after a lock wait.
 	if state := sqlState(err); startAgain(err) || !hooked && (state == "55P03" || state == "40P01" || unavailableDB(err)) {
 		return unavailablef("the members of the tenant were not changed")
 	}

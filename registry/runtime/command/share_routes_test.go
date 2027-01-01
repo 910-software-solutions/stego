@@ -1,14 +1,18 @@
 package command
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -218,6 +222,75 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusOK, "", "dan", accept, "", over)
 		if got := f.viewers(t, orderOne); got != "guest:bob guest:dan" {
 			t.Errorf("the viewers are %q", got)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC39-T06 An acceptance and a move of the sign-in of the person at one time leave a share that its person can open", func(t *testing.T) {
+		for _, acceptsFirst := range []bool{true, false} {
+			f := newShareFixture(t, nil)
+			_, secret := f.give(t, "i-1", orderOne)
+			keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(verifier.Stop)
+			f.exec("SELECT public.stego_ensure_account('" + memberIssuer + "', 'bob'), public.stego_ensure_account('" + memberIssuer + "', 'eve')")
+			signedIn := func(sub string) authn.Identity {
+				identity, err := accounttest.Verified(t, verifier, authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "orders", sub, time.Now()), f.signing))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return identity
+			}
+			bob, eve := signedIn("bob"), signedIn("eve")
+			// The test holds the lock of bob, so both wait for it, in the order in which they came.
+			held, err := f.env.admin.Conn(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const lock = "(pg_catalog.hashtextextended('stego.member:' || $1, 0))"
+			if _, err := held.ExecContext(f.ctx, "SELECT pg_advisory_lock"+lock, memberSubject("bob")); err != nil {
+				t.Fatal(err)
+			}
+			accepted, moved := make(chan *httptest.ResponseRecorder, 1), make(chan error, 1)
+			steps := []func(){func() { accepted <- f.do(t, "bob", accept, "", secret) }, func() {
+				_, _, err := f.accounts.Attach(f.ctx, eve, bob, "user", func(context.Context, string) (bool, error) { return true, nil })
+				moved <- err
+			}}
+			if !acceptsFirst {
+				slices.Reverse(steps)
+			}
+			for i, step := range steps {
+				go step()
+				for start := time.Now(); f.count("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())") <= i; time.Sleep(10 * time.Millisecond) {
+					if time.Since(start) > 10*time.Second {
+						t.Fatalf("call %d does not wait for the lock of the person", i+1)
+					}
+				}
+			}
+			if _, err := held.ExecContext(f.ctx, "SELECT pg_advisory_unlock"+lock, memberSubject("bob")); err != nil {
+				t.Fatal(err)
+			}
+			_ = held.Close()
+			w, err := <-accepted, <-moved
+			if acceptsFirst {
+				if w.Code != http.StatusOK || !errors.Is(err, account.ErrTaken) {
+					t.Errorf("the acceptance, which came first, answered %d %s, and the move gave %v", w.Code, w.Body, err)
+				}
+			} else if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || err != nil || f.count("SELECT count(*) FROM stego_shares") != 0 {
+				t.Errorf("the move, which came first, gave %v, and the acceptance answered %d %s", err, w.Code, w.Body)
+			} else {
+				// The same request again opens the account that has the sign-in now.
+				f.must(t, http.StatusOK, orderOne, "bob", accept, "", secret)
+			}
+			want := map[bool]string{true: "bob", false: "eve"}[acceptsFirst]
+			if n := f.count("SELECT count(*) FROM stego_shares WHERE person = $1", memberSubject(want)); n != 1 {
+				t.Errorf("%s has %d shares, want 1", want, n)
+			}
 		}
 	})
 

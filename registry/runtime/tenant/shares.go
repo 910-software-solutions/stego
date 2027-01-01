@@ -70,12 +70,16 @@ $$;
 // change, and ends each share of a person whose membership ended. Until it did, stego_guest_tenants_of gives no tenant for
 // such a share, so a person who was removed does not come back as a guest.
 //
+// The locks of an acceptance come in one order with those of the accounts: the tenant, the members, the sign-in when it has
+// no account yet, and the person last. So an acceptance and a move of the sign-in (account.Migration) never wait on each
+// other in a cycle, and the one that comes second sees what the first one did.
+//
 // The runtime role has no privilege on the two tables, and calls the functions only. Each function that writes for one
 // tenant takes the tenant of the transaction, and takes the locks of stego_lock_members first, but for
 // stego_end_shares_of: the delete of a row runs it, while it holds the lock of that row. An acceptance locks the row after
 // the members, and before it writes the share, so the two never wait on each other in a cycle, and no share is written for a
 // row that is gone.
-var sharesText = lockMembersText + `CREATE TABLE IF NOT EXISTS {{schema}}.stego_shares (
+var sharesText = lockMembersText + blocksTable + `CREATE TABLE IF NOT EXISTS {{schema}}.stego_shares (
 	tenant_id text NOT NULL REFERENCES {{schema}}.stego_tenants (tenant_id),
 	entity text NOT NULL CHECK (octet_length(entity) BETWEEN 1 AND 255),
 	row_id text NOT NULL CHECK (octet_length(row_id) BETWEEN 1 AND 255),
@@ -224,6 +228,7 @@ DECLARE
 	v {{schema}}.stego_share_invitations;
 	v_member boolean;
 	v_blocked timestamptz;
+	v_account uuid := pg_catalog.substring(p_person, ':([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid;
 BEGIN
 	IF p_person IS NULL OR p_sign_in IS NULL OR p_max_guests IS NULL OR p_max_row IS NULL OR p_max_person IS NULL OR p_max_tenants IS NULL THEN
 		RAISE EXCEPTION 'stego_accept_to_row: no person, no sign-in or no limit';
@@ -247,15 +252,18 @@ BEGIN
 		RETURN QUERY SELECT 'gone'::text, v_member;
 		RETURN;
 	END IF;
-	-- The blocks are there only in a service whose members invite each other.
-	IF pg_catalog.to_regclass({{schema_quoted_text}} || '.stego_join_blocks') IS NOT NULL THEN
-		SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
-		IF v_blocked >= v.made_at THEN
-			RETURN QUERY SELECT 'blocked'::text, v_member;
-			RETURN;
-		END IF;
+	SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
+	IF v_blocked >= v.made_at THEN
+		RETURN QUERY SELECT 'blocked'::text, v_member;
+		RETURN;
 	END IF;
 	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.member:' || p_person, 0));
+	-- stego_attach_sign_in moves a sign-in under this lock, from an account that holds no share. A person whose sign-in moved
+	-- after the call read their account would get a share that nobody can open, so the call starts again.
+	IF EXISTS (SELECT 1 FROM {{schema}}.stego_sign_in_changes AS c WHERE c.from_account = v_account)
+		AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = v_account) THEN
+		RAISE EXCEPTION 'stego_accept_to_row: the sign-in of the person opens another account now' USING ERRCODE = '40001';
+	END IF;
 	IF (SELECT count(*) FROM {{schema}}.stego_shares AS s WHERE s.tenant_id = p_tenant AND s.person = p_person) >= p_max_person
 		OR (SELECT count(DISTINCT s.person) FROM {{schema}}.stego_shares AS s WHERE s.tenant_id = p_tenant AND s.entity = v.entity AND s.row_id = v.row_id AND s.person <> p_person) >= p_max_row
 		OR (NOT v_member AND (SELECT count(DISTINCT s.person) FROM {{schema}}.stego_shares AS s WHERE s.tenant_id = p_tenant AND NOT s.member AND s.person <> p_person) >= p_max_guests)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
@@ -110,9 +111,25 @@ func Block(ctx context.Context, q Querier, schema string, t Tenant, person strin
 	return nil
 }
 
-// admissionTables are the way of each member and the blocks. A block holds the account and the digest of a sign-in, and
-// no issuer, subject, name or address.
-const admissionTables = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_joins (
+// blocksTable is the table of the blocks: the people who were removed from a tenant, by an administrator or by the operator,
+// and whom no older invitation brings back. A service with members has it, and one with guests. A block holds the account
+// and the digest of a sign-in, and no issuer, subject, name or address. A table of a release before the directories gets
+// the column by_directory.
+var blocksTable = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_join_blocks (
+	tenant_id text NOT NULL REFERENCES {{schema}}.stego_tenants (tenant_id),
+	person text NOT NULL CHECK (octet_length(person) BETWEEN 1 AND 255),
+	sign_in bytea CHECK (octet_length(sign_in) = 32),
+	blocked_at timestamptz NOT NULL DEFAULT now(),
+	by_directory boolean NOT NULL DEFAULT false,
+	PRIMARY KEY (tenant_id, person)
+);
+` + catalogfirst.Unless(catalogfirst.Column("{{schema_quoted_text}} || '.stego_join_blocks'", "by_directory"),
+	"ALTER TABLE {{schema}}.stego_join_blocks ADD COLUMN IF NOT EXISTS by_directory boolean NOT NULL DEFAULT false;") + `REVOKE ALL ON {{schema}}.stego_join_blocks FROM PUBLIC, {{runtime_role}};
+DELETE FROM {{schema}}.stego_join_blocks AS b USING {{schema}}.stego_tenants AS t WHERE t.tenant_id = b.tenant_id AND t.retired_at IS NOT NULL;
+`
+
+// admissionTables are the way of each member and the blocks.
+var admissionTables = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_joins (
 	tenant_id text NOT NULL,
 	person text NOT NULL,
 	way text NOT NULL CHECK (way IN ('invitation', 'domain', 'directory')),
@@ -123,17 +140,8 @@ const admissionTables = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_joins (
 	PRIMARY KEY (tenant_id, person),
 	FOREIGN KEY (person, tenant_id) REFERENCES {{schema}}.stego_members (person, tenant_id) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS {{schema}}.stego_join_blocks (
-	tenant_id text NOT NULL REFERENCES {{schema}}.stego_tenants (tenant_id),
-	person text NOT NULL CHECK (octet_length(person) BETWEEN 1 AND 255),
-	sign_in bytea CHECK (octet_length(sign_in) = 32),
-	blocked_at timestamptz NOT NULL DEFAULT now(),
-	by_directory boolean NOT NULL DEFAULT false,
-	PRIMARY KEY (tenant_id, person)
-);
-REVOKE ALL ON {{schema}}.stego_joins, {{schema}}.stego_join_blocks FROM PUBLIC, {{runtime_role}};
-DELETE FROM {{schema}}.stego_join_blocks AS b USING {{schema}}.stego_tenants AS t WHERE t.tenant_id = b.tenant_id AND t.retired_at IS NOT NULL;
-`
+REVOKE ALL ON {{schema}}.stego_joins FROM PUBLIC, {{runtime_role}};
+` + blocksTable
 
 // admissionText creates stego_admit, which each way in calls, and stego_block_join. An invitation proves itself by its
 // row, which stego_accept read under the same locks, and one that was made after a block lifts it.

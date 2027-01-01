@@ -198,7 +198,7 @@ var operationCodes = map[string][]string{
 	"setCompanySignIn":       {"company_sign_in.not_yours"},
 	"connectTenantDirectory": {"directory.exists", "directory.sign_in", "directory.not_found", "directory.limit", "directory.admin_role", "member.last_admin"},
 	"shareRow":               {"invitation.limit"},
-	"acceptShare":            {"invitation.not_valid", "share.exists", "share.limit"},
+	"acceptShare":            {"invitation.not_valid", "share.exists", "share.limit", "share.list_too_large"},
 }
 
 // inUseCode is the problem code of the answer 409 of a delete of a row that other rows refer to.

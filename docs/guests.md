@@ -130,6 +130,9 @@ A firm works for a client. The client has no tenant, and never had an account.
   of the row, the guest reads the IDs of the members who changed or opened it.
 - A field that you fill with a name or an e-mail address shows it to each guest who reads the row.
 - A guest cannot move a row: a change of a reference through which rights come to the row answers 404.
+- A list of a guest holds the rows that they may view and never tells how many others the tenant has. A guest who may view
+  more than 10,000 rows of one entity, or about 50,000 rows of that entity in other tenants, gets 422
+  `share.list_too_large` for each list of it, and still reads each row by its ID.
 - The answer of a command or a query of yours holds what its fill puts in it. STEGO refuses an answer in which no
   permission was decided, and it does not read the text. So put nothing of another row in it.
 
@@ -154,11 +157,29 @@ with the release, and nobody shared that with them. If you do not want this, use
 | `given_by` with a permission that does not hold all that the share gives | A person could give more than they have | A permission whose holders have each permission of the share |
 | A command or a query of a guest that reads an entity with no read permission | Its fill could show any row of the tenant | A read permission on that entity |
 | A field, a command or a slot by which a guest puts a person in a relation | A guest could let another person in | An operation that no share opens |
+| A command or a slot of a guest with `relationships_written` of a relation that an arrow uses | A guest could open their row to the people of a row that is not shared with them | A reference, which only the create sets, or a command that no share opens |
 | A field that is unique in the whole tenant and that a guest writes | A conflict tells the guest that another row has the value | The reference to the shared row in the key |
 | `created_by` or `updated_by` on an entity that a guest reads | They hold the e-mail address of a member | Leave the field out; the audit holds who made the row |
 
 For a change of a row, ask for the permission to contribute on the row above, as `edit` does here. Then a person whose
 share becomes smaller, from `partner` to `reader`, can no longer change their old notes.
+
+## What the end of a share does not do
+
+- **It does not withdraw the other open invitations to the row.** A person who has the secret of a second one comes back
+  with it. `GET /shares?entity=...&id=...` lists them: withdraw each one that you do not want any more.
+- **A request that runs at that moment goes on.** It was allowed when it began. The person can get its answer again with
+  the same request and the same `Idempotency-Key`, until the key ends. Nobody else gets it. Each answer from before the end
+  is closed: the key gives 410.
+- **A socket of your own code stays open.** STEGO decides again for each message of a stream of a query, and for each part
+  of a file. It does not know a WebSocket or another connection that your fill or your server opened: decide there again
+  before each message, or close it after a short time.
+- **A message that a command of the guest left for a worker** is decided again when the worker takes it. So it changes
+  nothing when the guest may not do it any more.
+
+When a guest becomes a member, they keep the shares and hold them as a member. The rows that they made as a guest keep the
+guest as the author, so `author` gives them no right as a member. Write a command that gives the row a new author when they
+must change old rows, or let a role of the members do it.
 
 ## Take a share away
 

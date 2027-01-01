@@ -332,6 +332,19 @@ const MaxForeignResults = authz.MaxSearchDropped
 // gives more than MaxSearchKeys keys: the entity is not small, and the list fails closed (ST-SUP-RP11-LC20).
 var ErrTooManyKeys = errors.New("query: the resource search gives more keys than an entity of small expected cardinality may have")
 
+// MaxGuestForeignResults is the most results of other tenants that a list of a guest reads in the resource search. It is
+// larger than MaxForeignResults, because a guest of many tenants has no other way to a list: theirs never pages the table
+// (ST-SUP-RP11-LC31).
+const MaxGuestForeignResults = 5 * MaxForeignResults
+
+// ErrGuestList is the error of a list of a guest who may view more than MaxSearchKeys rows of the entity in the tenant, or
+// whose search read MaxGuestForeignResults results of other tenants before its end. The caller gets 422 with the code
+// ErrorCodeGuestList, and reads each row by its key.
+var ErrGuestList = errors.New("query: the guest may view too many rows for a list")
+
+// ErrorCodeGuestList is the fixed code of the answer of ErrGuestList.
+const ErrorCodeGuestList = "share.list_too_large"
+
 // overBound is the warning of a list over MaxSearchKeys: at most one log line in each overBoundEvery, which counts
 // the lists over the bound since the last line, so a caller who repeats such a list cannot flood the log.
 var overBound = &boundWarning{every: overBoundEvery, now: time.Now}
@@ -382,17 +395,30 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // The provider cannot search one tenant only, so it also gives what the principal reaches in other tenants. When the
 // search read MaxForeignResults of those and has not ended, searchKeys gives no keys (nil), and the list pages the
 // table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
+//
+// A list of a guest never pages the table, because the pages would tell how many rows of the tenant they may not view. Over
+// MaxSearchKeys or MaxGuestForeignResults it fails with ErrGuestList (ST-SUP-RP11-LC31).
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
+	guest, most := c.principal.IsGuest(), MaxForeignResults
+	if guest {
+		most = MaxGuestForeignResults
+	}
 	seen, foreign, abandoned := map[string]bool{}, 0, false
 	keys, err := r.keysOf(ctx, []string{}, func(page authz.Page) (authz.SearchResult, error) {
-		if foreign >= MaxForeignResults {
+		if foreign >= most {
 			abandoned = true
 			return authz.SearchResult{}, authz.ErrSearchExhausted
 		}
 		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
-		abandoned = errors.Is(err, authz.ErrSearchExhausted)
+		if errors.Is(err, authz.ErrSearchExhausted) {
+			if !guest {
+				abandoned = true
+				return authz.SearchResult{}, err
+			}
+			err = nil // The page holds what the search found, and the next one goes on from it.
+		}
 		foreign += found.Dropped
 		found.Keys = slices.DeleteFunc(found.Keys, func(key string) bool {
 			again := seen[key]
@@ -401,19 +427,17 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 		})
 		return found, err
 	})
+	if guest && (abandoned || errors.Is(err, ErrTooManyKeys)) {
+		c.countOverBound(ctx, e)
+		return nil, fmt.Errorf("%w: the entity %s", ErrGuestList, e.spec.Name)
+	}
 	if abandoned {
 		c.abandoned(ctx, e)
 		return nil, nil
 	}
-	if errors.Is(err, ErrTooManyKeys) && !e.spec.Search {
-		c.abandoned(ctx, e)
-		return nil, nil // A guest of a large entity, which a list pages for each member too.
-	}
 	if errors.Is(err, ErrTooManyKeys) {
 		overBound.warn(ctx, e.spec.Name)
-		if c.overBound != nil {
-			c.overBound.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
-		}
+		c.countOverBound(ctx, e)
 	}
 	return keys, err
 }
@@ -440,6 +464,13 @@ func (r *Repository[T]) keysOf(ctx context.Context, keys []string, read func(aut
 			return keys, nil
 		}
 		token = found.Next
+	}
+}
+
+// countOverBound counts a list that fails closed because its search gives too much.
+func (c *core) countOverBound(ctx context.Context, e *entity) {
+	if c.overBound != nil {
+		c.overBound.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
 	}
 }
 
@@ -567,10 +598,11 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
 	// one order with one form of cursor, so a list may change between them at any page.
 	// A guest holds few rows, of an entity of each size, so each list of a guest reads only the rows of the search: a page
-	// of the table with few values would tell them how many rows of the tenant they may not see (ST-SUP-RP11-LC31).
+	// of the table with few values would tell them how many rows of the tenant they may not see. So it also fails when the
+	// provider does not search (ST-SUP-RP11-LC31).
 	if e.spec.ResourceType != "" && (e.spec.Search || c.principal.IsGuest()) && c.authz != nil {
 		found, err := r.searchKeys(ctx)
-		if err != nil && !errors.Is(err, authz.ErrNoSearch) {
+		if err != nil && (c.principal.IsGuest() || !errors.Is(err, authz.ErrNoSearch)) {
 			return ListResult[T]{}, err
 		}
 		read.keys, read.searched = found, found != nil

@@ -3,7 +3,10 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -19,6 +22,8 @@ func TestGuest(t *testing.T) {
 		// The guest may view the order o-1 only.
 		rt := e.runtimeOf(t, &fakeDecision{decide: func(r authz.EvaluationRequest) bool {
 			return r.Subject.Type != authz.GuestType || keyOf(r.Resource) == "o-1"
+		}, search: func(authz.SearchRequest) authz.SearchResult {
+			return authz.SearchResult{Resources: []authz.Resource{resourceIn(t, "t1", "order", "o-1")}}
 		}})
 		open, orders := reservationEntity(t), orderEntity(t, false)
 		linkSpec := open.e.spec
@@ -159,6 +164,74 @@ func TestGuest(t *testing.T) {
 				})
 				if err != nil || got != 2 || calls != want {
 					t.Errorf("the list %s gives %s %d orders in %d pages (%v), want 2 in %d", name, subject, got, calls, err, want)
+				}
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP11-LC31-T03 A list of a guest never pages the table: over its bound, and with no search, it fails, whatever the tenant holds", func(t *testing.T) {
+		tenants := map[int]*env{0: newEnv(t), 2500: newEnv(t)}
+		for hidden, e := range tenants {
+			e.insert(t, fmt.Sprintf("INSERT INTO app.orders (tenant_id, id, total) SELECT 't1', 'h-' || g, g FROM generate_series(1, %d) AS g", hidden))
+			e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) VALUES ('t1', 'o-0', 1)")
+		}
+		for _, c := range []struct {
+			name         string
+			own, foreign int
+			small        bool // the entity declares a small expected cardinality
+			unsearched   bool
+			want         error
+		}{
+			{name: "a guest of many tenants", own: 1, foreign: MaxGuestForeignResults - 1},
+			{name: "a guest of many tenants, of a small entity", own: 1, foreign: MaxForeignResults + 1, small: true},
+			{name: "a guest of more tenants than the bound", own: 1, foreign: MaxGuestForeignResults + MaxLimit, want: ErrGuestList},
+			{name: "the same with no row of their own first", foreign: MaxGuestForeignResults + MaxLimit, want: ErrGuestList},
+			{name: "the same of a small entity", own: 1, foreign: MaxGuestForeignResults + MaxLimit, small: true, want: ErrGuestList},
+			{name: "as many rows as the bound", own: MaxSearchKeys},
+			{name: "more rows than the bound", own: MaxSearchKeys + 1, want: ErrGuestList},
+			{name: "more rows of a small entity than the bound", own: MaxSearchKeys + 1, small: true, want: ErrGuestList},
+			{name: "a provider that does not search", own: 1, unsearched: true, want: authz.ErrNoSearch},
+		} {
+			for hidden, e := range tenants {
+				fake := &fakeDecision{decide: func(r authz.EvaluationRequest) bool { return keyOf(r.Resource) == "o-0" }}
+				if !c.unsearched {
+					fake.search = func(r authz.SearchRequest) authz.SearchResult {
+						from, _, _ := r.Page.Token.CursorFor("fake")
+						at, _ := strconv.Atoi(from)
+						out, end := authz.SearchResult{}, min(at+r.Page.Limit, c.own+c.foreign)
+						for i := at; i < end; i++ {
+							tenant := "t2"
+							if i < c.own {
+								tenant = "t1"
+							}
+							out.Resources = append(out.Resources, resourceIn(t, tenant, "order", fmt.Sprintf("o-%d", i)))
+						}
+						if end < c.own+c.foreign {
+							out.Next = authz.NewPageToken("fake", strconv.Itoa(end), authz.Fresh())
+						}
+						return out
+					}
+				}
+				rt, orders := e.runtimeOf(t, fake), orderEntity(t, c.small)
+				q := mustQuery(t, "look", orders)
+				page, err := Run(context.Background(), rt, q, bound(t, "t1", "guest:g-1", "look"), struct{}{}, func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (ListResult[Order], error) {
+					r, err := Repo(h, orders)
+					if err != nil {
+						return ListResult[Order]{}, err
+					}
+					return r.List(ctx, ListRequest{Limit: 2})
+				})
+				if c.want == nil {
+					if err != nil || len(page.Items) != 1 || page.More {
+						t.Errorf("%s, with %d hidden rows: %d orders, more %t, %v; want the one order", c.name, hidden, len(page.Items), page.More, err)
+					}
+					continue
+				}
+				if !errors.Is(err, c.want) {
+					t.Errorf("%s, with %d hidden rows: %v, want %v", c.name, hidden, err, c.want)
+				}
+				if status, code := answerOf(context.Background(), err, nil); c.want == ErrGuestList && (status != http.StatusUnprocessableEntity || code != "share.list_too_large") {
+					t.Errorf("%s is answered %d %s", c.name, status, code)
 				}
 			}
 		}

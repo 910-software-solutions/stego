@@ -45,6 +45,8 @@
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/add-clips/clips.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/add-cover-sheet/cover.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/empty-album/empty.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/guests_wiring/project/fills/sign-document/fill.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/guests_wiring/project/fills/stamp-documents/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/document-card/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/share-document/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/unshare-document/fill.go"}
