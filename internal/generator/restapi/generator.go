@@ -1629,7 +1629,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				if tenants != nil && tenants.Guests != nil {
 					listOp.Responses["422"] = openAPIResponse{Description: "Problem share.list_too_large: the caller is a guest of the tenant who may view more than 10,000 entities of the type, or too many of other tenants; read each entity by its ID"}
 				}
-				if slices.ContainsFunc(entities, func(e types.Entity) bool { return e.Name == eb.Entity && searched(e) }) {
+				if slices.ContainsFunc(entities, func(e types.Entity) bool {
+					return e.Name == eb.Entity && searched(e, tenants != nil && tenants.Guests != nil)
+				}) {
 					addSearchLimited(listOp.Responses)
 				}
 				collectionOps["get"] = listOp

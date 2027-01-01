@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -125,10 +126,20 @@ func (c connection) end() {
 	c.give()
 }
 
+// personOf gives the key of the place of a principal: a guest is the person of the account, who has one place as a guest
+// and as a member together.
+func personOf(p authz.Principal) string {
+	subject := p.Subject()
+	if p.IsGuest() {
+		subject.Type = "user"
+	}
+	return subject.String()
+}
+
 // searchPlace takes the place of a long search of the principal and gives the function that gives it back. A search that
 // must wait holds no connection for that time (pause).
 func (c *core) searchPlace(ctx context.Context, e *entity) (func(), error) {
-	person := c.principal.Subject().String()
+	person := personOf(c.principal)
 	if give := c.searches.Try(person, 1); give != nil {
 		return give, nil
 	}

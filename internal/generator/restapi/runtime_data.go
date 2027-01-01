@@ -3392,7 +3392,7 @@ func (w *runtimeHandlerWriter) list() {
 		// A list of a guest never pages the table, so it is refused over its bound (ST-SUP-RP11-LC31).
 		w.f("\tif errors.Is(err, query.ErrGuestList) {\n\t\tproblem := errorForStatus(http.StatusUnprocessableEntity, \"the list is too large for a guest; read each row by its ID\")\n\t\tproblem.Code = query.ErrorCodeGuestList\n\t\thandleError(w, r, problem)\n\t\treturn\n\t}\n")
 	}
-	if searched(e) {
+	if searched(e, w.ctx.Tenancy.Guests != nil) {
 		// A list whose long search got no place is 429, as the query runtime answers it (ST-SUP-RP11-LC32).
 		w.f("\tif errors.Is(err, query.ErrSearchBusy) {\n\t\tproblem := errorForStatus(http.StatusTooManyRequests, \"other long lists of the caller still run; try again after Retry-After\")\n\t\tproblem.Code = query.ErrorCodeSearchBusy\n\t\tw.Header().Set(\"Retry-After\", query.RetryAfter())\n\t\thandleError(w, r, problem)\n\t\treturn\n\t}\n")
 	}

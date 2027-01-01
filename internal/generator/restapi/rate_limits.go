@@ -53,8 +53,7 @@ func rateLimited(ctx gen.Context, collections map[string]types.Collection) (func
 // searchLimitedDescription is the description of the 429 answer of a list whose long resource search got no place.
 const searchLimitedDescription = "With the problem code rate.search_limited, other long lists of the caller still run: send the request again after Retry-After"
 
-// addSearchLimited adds the 429 answer of a list of an entity of small expected cardinality to the responses of an
-// operation (ST-SUP-RP11-LC32). addRateLimited comes after it.
+// addSearchLimited adds the 429 answer of a list that reads the resource search to the responses of an operation (ST-SUP-RP11-LC32). addRateLimited comes after it.
 func addSearchLimited(responses map[string]openAPIResponse) {
 	response := responses["429"]
 	if response.Description != "" {
@@ -65,8 +64,11 @@ func addSearchLimited(responses map[string]openAPIResponse) {
 	responses["429"] = response
 }
 
-// searched tells whether a list of the entity e reads the rows that the resource search of the provider gives.
-func searched(e types.Entity) bool { return e.ExpectedCardinality == types.CardinalitySmall }
+// searched tells whether a list of the entity e can read the rows that the resource search of the provider gives: each
+// list of an entity of small expected cardinality does, and each list of a guest (ST-SUP-RP11-LC31).
+func searched(e types.Entity, guests bool) bool {
+	return e.ExpectedCardinality == types.CardinalitySmall || guests && e.ResourceType != ""
+}
 
 // addRateLimited adds the 429 answer of a rate limit, with Retry-After, to the responses of an operation, beside a
 // declared refusal with that status.

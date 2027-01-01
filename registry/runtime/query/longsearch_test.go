@@ -288,4 +288,45 @@ func TestLongSearches(t *testing.T) {
 			t.Error("a list that is over keeps the room of a new one")
 		}
 	})
+	t.Run("ST-SUP-RP11-LC31-T04 A guest has one place for the lists of each tenant, the same one as for their lists as a member, also of an entity of large expected cardinality", func(t *testing.T) {
+		l := newLongLists(t, 4, 3)
+		l.orders = orderEntity(t, false)
+		l.q = mustListQuery(t, "list-orders", l.orders, "view")
+		var running, most atomic.Int64
+		hold := func(string) {
+			most.Store(max(most.Load(), running.Add(1)))
+			time.Sleep(5 * time.Millisecond)
+			running.Add(-1)
+		}
+		l.later.Store(&hold)
+		small := orderEntity(t, true)
+		var lists sync.WaitGroup
+		for i := range 10 {
+			subject, orders := "guest:hal", l.orders
+			if i%2 == 1 {
+				subject, orders = "user:hal", small
+			}
+			lists.Go(func() {
+				q := mustListQuery(t, "list-orders", orders, "view")
+				_, err := Run(context.Background(), l.rt, q, bound(t, "t1", subject, "list-orders"), struct{}{}, func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (int, error) {
+					r, err := Repo(h, orders)
+					if err != nil {
+						return 0, err
+					}
+					page, err := r.List(ctx, ListRequest{})
+					if err == nil && len(page.Items) != 1 {
+						err = fmt.Errorf("the list gives %d orders", len(page.Items))
+					}
+					return 0, err
+				})
+				if err != nil {
+					t.Errorf("a list of %s gives %v", subject, err)
+				}
+			})
+		}
+		lists.Wait()
+		if most.Load() != 1 {
+			t.Errorf("%d long searches of the person ran at one time, want 1", most.Load())
+		}
+	})
 }

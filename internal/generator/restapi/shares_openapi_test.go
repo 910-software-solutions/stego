@@ -84,8 +84,8 @@ func TestShareDocument(t *testing.T) {
 		if got := body("endShare").Properties; len(got["as"].Value.Enum) != 2 || got["entity"].Value.Enum[0] != entity || got["account"] == nil {
 			t.Errorf("the end takes %v", got)
 		}
-		if text := string(data); !strings.Contains(text, "share.list_too_large") {
-			t.Error("a list does not state the refusal of a guest")
+		if text := string(data); !strings.Contains(text, "share.list_too_large") || !strings.Contains(text, "rate.search_limited") {
+			t.Error("a list does not state the refusals of a guest")
 		}
 		if text := string(document(t, nil)); strings.Contains(text, "hareInvitation") || strings.Contains(text, "/stego/shares") || strings.Contains(text, "my-shares") || strings.Contains(text, "share.list_too_large") {
 			t.Error("the document of a service with no guests names an operation of the shares")
