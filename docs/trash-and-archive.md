@@ -58,9 +58,28 @@ entity count as two parents, and an optional one counts. Such a row is a part of
 | Goes to the archive | It is read-only until that parent leaves the archive |
 | Is deleted, or its time in the trash ends | The parent is not deleted while the child row is there: a `DELETE` gets 409 `reference.in_use`, and the job leaves the parent in the trash |
 
-So no line of an order is lost with an item. To delete the item, delete its lines first:
+So no line of an order is lost with an item. This is the rule when the references have no
+`follows`. To let the child row go with a parent, write [`follows:
+true`](follows.md) on the references: see the next part. To delete the item without it, delete its lines first:
 after a restore of the item, or in a command with [the view of the
 trash](#in-a-command-a-query-or-a-worker). Checking warns about it when you set `keep_for`.
+
+**A row that follows another one** has a reference with [`follows: true`](follows.md),
+also when it has a resource type of its own, such as the tasks of a project. The trash
+does with it what a delete does, at once and for any number of rows:
+
+| The row that it names | The row that follows |
+|---|---|
+| Goes to the trash | Nobody finds it, also not a person with a share on it, and nobody makes a new one |
+| Comes back | It comes back with it, unless it is in the trash by itself |
+| Is deleted, or its time in the trash ends | It is deleted too |
+| Goes to the archive | It stays as it is: archive it in the same command |
+
+A row that follows two rows, such as a link between two tasks, goes with the first of
+them. Checking refuses a trash when the schema does not prove that who may take the row
+to the trash may also do it to each row that follows: with the permission of `trash`, or
+of `delete` for an entity with no trash. It also refuses a unique rule of such rows that
+does not hold the reference, because a row that nobody sees would keep its value.
 
 In a tree, the rows of a child entity go with the row when no other row refers to them.
 When another reference names them, a folder that holds such rows, or that has rows below
@@ -195,8 +214,8 @@ The trash of a row writes one row only, with one exception: when a unique rule o
 values. This takes about 0.5 s for 10,000 rows and about 5 s for 100,000. Checking
 warns when your entity has such a rule.
 
-Rows of another entity with a resource type of its own do not go with the row. Mark
-them in the same command. A reference holds in the trash too: a delete of a row to
+Rows of another entity with a resource type of its own do not go with the row, unless
+they [follow it](#declare-them). Mark them in the same command. A reference holds in the trash too: a delete of a row to
 which another row refers is refused with 409 `reference.in_use`, also when one of the
 two is in the trash.
 The `at_most` of a reference counts a row in the trash too, so a restore is never over it.
@@ -268,13 +287,14 @@ needs new values for the rows below.
 
 **The end of the time.** With a `keep_for`, the controller of the service runs the
 job `trash-purge`. It deletes each row whose time has ended, as a `DELETE` does: with
-its files, its shares, the rows below it and the rows of its child entities. The audit row names `trash-purge` as the
-actor, and the person who put the row in the trash. You can change `keep_for` in any
+its files, its shares, the rows below it, the rows that follow it and the rows of its
+child entities. The audit row names `trash-purge` as the actor, and the person who put the row in the trash. You can change `keep_for` in any
 release, and the new time holds for the rows that are in the trash already.
 
-**A row that stays.** The job cannot delete a row to which a row of an entity with a
-resource type of its own, or a child row with [two parents](#declare-them), still refers. The row stays in the trash, hidden, and the job
-tries again every 15 minutes. After 24 hours the job is degraded and names the entity.
+**A row that stays.** The job cannot delete a row to which another one still refers that
+does not follow it: a row of an entity with a resource type of its own, or a child row
+with [two parents](#declare-them). The row stays in the trash, hidden, and the job tries
+again every 15 minutes. After 24 hours the job is degraded and names the entity.
 Delete the rows that refer to it, or change them. No worker of the service can have the name `trash-purge`.
 
 **Space.** The files of a row in the trash or in the archive count in the space of the

@@ -185,7 +185,8 @@ func followsWay(all []follower, f follower, before []string) (way []string, circ
 
 // followsFaults checks each reference with follows: true against the schema (ST-DECL-INV130): a delete of the
 // referenced row decides nothing on the rows that go with it, so the schema must prove that its permission holds for
-// each of them.
+// each of them. The trash of that row takes them away too, and for good at the end of its time, so its permission must hold
+// for the trash of each of them, or for the delete of a row with no trash of its own.
 func followsFaults(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
 	if service == nil || schema == nil {
 		return nil
@@ -195,41 +196,50 @@ func followsFaults(service *types.ServiceDeclaration, schema *AuthzSchema) []Val
 		if f.From.Name == f.To.Name {
 			continue // validateFollows reports it.
 		}
-		if reason := followsUnproved(schema, f, types.OpDelete); reason != "" {
+		reason := followsUnproved(schema, f, types.OpDelete, types.OpDelete)
+		if reason == "" && f.To.Trash != nil {
+			own := types.OpDelete
+			if f.From.Trash != nil {
+				own = types.OpTrash
+			}
+			reason = followsUnproved(schema, f, types.OpTrash, own)
+		}
+		if reason != "" {
 			faults = append(faults, f.fault("authorization", "%s", reason))
 		}
 	}
 	return faults
 }
 
-// followsUnproved gives why the schema does not prove that the permission of the operation on a referenced row holds
-// for each row that follows it, with the fix, or empty when it does: the relation of the reference admits only the type
+// followsUnproved gives why the schema does not prove that the permission of the operation op on a referenced row holds
+// for the operation does on each row that follows it, with the fix, or empty when it does: the relation of the reference admits only the type
 // of the referenced entity, and the permission of the row is a union with a term relation->permission, by the rule of
 // ST-DECL-INV108. An entity with no resource type is decided on the referenced row, so it needs no proof.
-func followsUnproved(schema *AuthzSchema, f follower, op types.Operation) string {
+func followsUnproved(schema *AuthzSchema, f follower, op, does types.Operation) string {
 	above, relation := f.To.Permissions[op], f.From.References[f.field.Name].Relation
-	for _, e := range []types.Entity{f.To, f.From} {
+	for i, e := range []types.Entity{f.To, f.From} {
+		of := []types.Operation{op, does}[i]
 		if e.ResourceType == "" {
 			continue
 		}
-		switch e.Permissions[op] {
+		switch e.Permissions[of] {
 		case "":
-			return fmt.Sprintf("%s names no permission for %s, which decides who may delete the rows; name it in its permissions, or remove follows", e.Name, op)
+			return fmt.Sprintf("%s names no permission for %s, which decides who may %s the rows; name it in its permissions, or remove follows", e.Name, of, of)
 		case types.PermissionPublic:
-			return fmt.Sprintf("the permission of %s for %s is public, so the schema proves nothing for it; name a permission, or remove follows", e.Name, op)
+			return fmt.Sprintf("the permission of %s for %s is public, so the schema proves nothing for it; name a permission, or remove follows", e.Name, of)
 		}
 	}
 	if f.From.ResourceType == "" {
 		return ""
 	}
-	own := f.From.Permissions[op]
+	own := f.From.Permissions[does]
 	if !schema.cleanRelation(f.From.ResourceType, relation, f.To.ResourceType) {
 		return fmt.Sprintf("the relation %q of %s in the schema %s does not admit only %s, with no caveat, expiration, wildcard or relation of it, so the schema proves nothing for the rows; let it admit only %s, or remove follows",
 			relation, f.From.ResourceType, schema.Path, f.To.ResourceType, f.To.ResourceType)
 	}
 	if !schema.proves(f.From.ResourceType, own, schema.arrowTo(relation, f.To.ResourceType, above)) {
 		return fmt.Sprintf("the schema %s does not prove that who may %s a row of %s may %s each row of %s that follows it; make %s of %s a union with the term %s->%s, or remove follows",
-			schema.Path, op, f.To.Name, op, f.From.Name, own, f.From.ResourceType, relation, above)
+			schema.Path, op, f.To.Name, does, f.From.Name, own, f.From.ResourceType, relation, above)
 	}
 	return ""
 }

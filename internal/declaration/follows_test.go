@@ -369,4 +369,49 @@ collections:
 			}
 		}
 	})
+	t.Run("ST-DECL-INV130-T J: a row goes to the trash with the row that it follows when the schema proves the trash for it, and no rule holds a value of a row that is away", func(t *testing.T) {
+		const project, taskEntity = "    resource_type: project\n    permissions: {read: view, list: view, delete: remove}", "    resource_type: task\n    permissions: {read: view, list: view, delete: remove}"
+		// trashed gives an entity a trash whose permission is the named one.
+		trashed := func(entity, permission string) string {
+			return strings.Replace(entity, "}", ", trash: "+permission+", restore: "+permission+"}\n    trash: {keep_for: 30d}", 1)
+		}
+		const taskName, text = "to: Project}\n      - {name: name, type: string}", "to: Task}\n      - {name: text, type: string}"
+		base := change(t, followsService, project, trashed(project, "remove"))
+		for _, c := range []struct {
+			name, from, to, path string
+			texts                []string
+		}{
+			{name: "a trash of who may delete"},
+			{name: "a trash of who may only add", from: trashed(project, "remove"), to: trashed(project, "add"), path: task, texts: []string{"who may trash a row of Project may delete each row of Task that follows it", "the term project->add"}},
+			{name: "a row below with a trash of its own", from: taskEntity, to: trashed(taskEntity, "add"), path: task, texts: []string{"who may trash a row of Project may trash each row of Task"}},
+			{name: "a unique field of a row below", from: taskName, to: strings.Replace(taskName, "string}", "string, unique: true}", 1), path: task, texts: []string{"the unique field name is wider than the rows of one Project", `put "project_id" in the key`}},
+			{name: "a field that is unique in the row above", from: taskName, to: strings.Replace(taskName, "string}", "string, unique_composite: [project_id, name]}", 1)},
+			{name: "a unique field of a row below that one", from: text, to: strings.Replace(text, "string}", "string, unique: true}", 1), path: comment, texts: []string{"wider than the rows of one Task"}},
+		} {
+			service := base
+			if c.from != "" {
+				service = strings.Replace(base, c.from, c.to, 1)
+				if service == base {
+					t.Fatalf("%s: the declaration does not hold %q", c.name, c.from)
+				}
+			}
+			got := slices.DeleteFunc(checkTD03(t, service, followsSchema), func(f ValidationError) bool { return f.Rule != ruleFollows && f.Rule != ruleEntityMarks })
+			if c.path == "" {
+				if len(got) != 0 {
+					t.Errorf("%s gives %+v", c.name, got)
+				}
+				continue
+			}
+			i := slices.IndexFunc(got, func(f ValidationError) bool { return f.Path == c.path })
+			if i < 0 {
+				t.Errorf("%s: want a fault at %s, got %+v", c.name, c.path, got)
+				continue
+			}
+			for _, text := range c.texts {
+				if !strings.Contains(got[i].Message, text) {
+					t.Errorf("%s: the fault does not name %q: %s", c.name, text, got[i].Message)
+				}
+			}
+		}
+	})
 }

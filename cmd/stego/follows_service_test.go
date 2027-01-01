@@ -198,6 +198,62 @@ func TestFollows(t *testing.T) {
 	t.Run(followsInUse, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsInUse) })
 }
 
+// trashFollowsService is followsService whose projects and tasks have a trash, with pairs, which go with each of their two
+// projects.
+var (
+	trashFollowsService = strings.NewReplacer(
+		"permissions: {create: public, read: view, list: view, patch: edit, delete: remove}\n    public_reasons: {create: a new project", "permissions: {create: public, read: view, list: view, patch: edit, delete: remove, trash: remove, restore: remove}\n    trash: {keep_for: 30d}\n    public_reasons: {create: a new project",
+		"delete: remove, activity: view, viewers: view}\n    public_reasons: {create: a new task", "delete: remove, activity: view, viewers: view, trash: remove, restore: remove}\n    trash: {keep_for: 30d}\n    public_reasons: {create: a new task",
+		"operations: [create, read, list, patch, delete]", "operations: [create, read, list, patch, delete, trash, restore, list_trash]",
+		"operations: [create, read, update, patch, delete, list, activity, viewers]\n    patchable: [name]\n  comments:", "operations: [create, read, update, patch, delete, list, activity, viewers, trash, restore, list_trash]\n    patchable: [name]\n  comments:",
+		"collections:\n", `  - name: Pair
+    resource_type: pair
+    permissions: {create: public, read: view, list: view, delete: remove}
+    public_reasons: {create: a new pair is decided on both projects through the references}
+    references:
+      left_id: {relation: left, permission: add, follows: true}
+      right_id: {relation: right, permission: add, follows: true}
+    fields:
+      - {name: left_id, type: ref, to: Project}
+      - {name: right_id, type: ref, to: Project}
+      - {name: name, type: string, min_length: 1, max_length: 255}
+collections:
+  pairs:
+    entity: Pair
+    operations: [create, read, delete, list]
+`).Replace(followsService)
+	trashFollowsSchema = followsSchema + `
+definition pair {
+	relation left: project
+	relation right: project
+	permission view = left->view + right->view
+	permission remove = left->remove + right->remove
+}
+`
+)
+
+// The checks of testdata/generated_service/check/trash_follows_test.go.
+const (
+	trashFollowsAway = "ST-SUP-RP10-LC79-T17 A row that follows one in the trash of a built service is away with it for each read, list and write, also one that follows two rows with either of them, and comes back with it"
+	trashFollowsEnd  = "ST-SUP-RP10-LC79-T18 A row that leaves the trash of a built service for good takes each row that follows it, also one that follows two rows and one in the trash itself, for a delete and at the end of the time, and a row that does not follow keeps it"
+)
+
+// TestTrashFollows is TestFollows for the trash of trashFollowsService.
+func TestTrashFollows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := td02Project(t, trashFollowsService)
+	putFile(t, project, "authz/schema.zed", trashFollowsSchema)
+	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
+		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
+	}
+	output, runErr := runServiceCheck(t, project, "TestTrashFollows", "fingerprint_test.go", "list_test.go", "tree_test.go", "follows_test.go", "trash_follows_test.go")
+	t.Run(trashFollowsAway, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashFollows", trashFollowsAway) })
+	t.Run(trashFollowsEnd, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashFollows", trashFollowsEnd) })
+}
+
 // The checks of testdata/generated_service/check/unfollows_test.go.
 const (
 	unfollowsInUse = "ST-SUP-RP10-LC81-T03 A built service at the expand step refuses the delete of a row with rows of the ending reference and changes nothing, and each other delete still takes its rows with it"

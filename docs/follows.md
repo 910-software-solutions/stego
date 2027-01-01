@@ -115,6 +115,14 @@ a row refers to it that does not follow it, such as an invoice of the project. T
 holds also for a project that names another project, such as the one it was copied
 from.
 
+## Follows and the trash
+
+When the row has a [trash](trash-and-archive.md), the rows that follow it go to the trash
+with it and come back with it. They are deleted when it leaves the trash for good. The
+schema must then also prove the permission of `trash`, in the same way as the one of
+`delete`. See [Declare them](trash-and-archive.md#declare-them). The archive does not
+reach the rows that follow.
+
 ## Run a service with such rows
 
 The removal uses the worker, the outbox destination and the steps of the removal
