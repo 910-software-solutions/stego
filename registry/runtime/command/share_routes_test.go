@@ -42,7 +42,7 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 	}
 	shares := orderShares()
 	order := shares.Entities["ent-order"]
-	order.Name, order.GivenBy, order.LockRow = "Order", map[string]string{"viewer": "share_order"}, "SELECT 1 FROM orders WHERE tenant_id = $1 AND id = $2 FOR KEY SHARE"
+	order.GivenBy, order.LockRow = map[string]string{"viewer": "share_order"}, "SELECT 1 FROM orders WHERE tenant_id = $1 AND id = $2 FOR KEY SHARE"
 	shares.Entities["ent-order"] = order
 	spec := ShareRoutesSpec{ResourceType: "service", SubjectType: "user", Permission: "see_guests", Shares: shares,
 		Limits: tenant.ShareLimits{Guests: 2, RowPeople: 2, PersonShares: 2, Tenants: 5}, OpenInvitations: 4, Life: time.Hour,
@@ -114,7 +114,7 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 }
 
 func shareBody(row, more string) string {
-	return `{"entity":"Order","id":"` + row + `","as":"viewer"` + more + `}`
+	return `{"entity":"ent-order","id":"` + row + `","as":"viewer"` + more + `}`
 }
 
 func ofPerson(sub string) string { return `,"account":"` + accounttest.ID(memberIssuer, sub) + `"` }
@@ -141,7 +141,7 @@ func TestShareRoutes(t *testing.T) {
 		if w := f.do(t, "bob", "GET /stego/shares", "", ""); w.Code != http.StatusForbidden {
 			t.Errorf("before the acceptance the tenant check answered %d", w.Code)
 		}
-		want := `{"tenant_id":"team","share":{"entity":"Order","id":"` + orderOne + `","as":"viewer"}}`
+		want := `{"tenant_id":"team","share":{"entity":"ent-order","id":"` + orderOne + `","as":"viewer"}}`
 		f.must(t, http.StatusOK, want, "bob", accept, "", secret)
 		f.must(t, http.StatusOK, want, "bob", accept, "", secret)
 		if got := f.viewers(t, orderOne); got != "guest:bob" {
@@ -151,12 +151,12 @@ func TestShareRoutes(t *testing.T) {
 			t.Errorf("%d audit rows of the acceptance, want 1", n)
 		}
 		f.must(t, http.StatusNotFound, "invitation.not_valid", "cid", accept, "", secret)
-		f.must(t, http.StatusOK, `"guest":true,"invitation_id":"`+made.ID, "ann", "GET /stego/shares?entity=Order&id="+orderOne, "", "")
+		f.must(t, http.StatusOK, `"guest":true,"invitation_id":"`+made.ID, "ann", "GET /stego/shares?entity=ent-order&id="+orderOne, "", "")
 		f.must(t, http.StatusOK, `"tenant_id":"team"`, "bob", "GET /stego/my-shares", "", "")
 		// A guest gives, lists and ends nothing of another person.
 		f.decision.setAllow(func(string, string, string) bool { return true })
 		for route, body := range map[string]string{invite: shareBody(orderOne, ""), end: shareBody(orderOne, ofPerson("bob")), "POST /stego/share-invitations/" + made.ID + "/withdraw": "",
-			"GET /stego/shares": "", "GET /stego/shares?entity=Order&id=" + orderOne: ""} {
+			"GET /stego/shares": "", "GET /stego/shares?entity=ent-order&id=" + orderOne: ""} {
 			f.must(t, http.StatusNotFound, "", "bob", route, "g-"+route[:8], body)
 		}
 		f.must(t, http.StatusOK, want, "ann", end, "e-1", shareBody(orderOne, ofPerson("bob")))
@@ -176,7 +176,7 @@ func TestShareRoutes(t *testing.T) {
 		f.join(t, "bob", `"manager"`)
 		f.must(t, http.StatusNotFound, "", "bob", invite, "i-1", shareBody(orderOne, ""))
 		f.must(t, http.StatusNotFound, "", "ann", invite, "i-2", shareBody("0190a0a0-0000-7000-8000-00000000000f", ""))
-		for field, body := range map[string]string{"entity": strings.Replace(shareBody(orderOne, ""), "Order", "Ordre", 1), "id": shareBody("o1", ""), "as": strings.Replace(shareBody(orderOne, ""), "viewer", "owner", 1)} {
+		for field, body := range map[string]string{"entity": strings.Replace(shareBody(orderOne, ""), "ent-order", "ent-ordre", 1), "id": shareBody("o1", ""), "as": strings.Replace(shareBody(orderOne, ""), "viewer", "owner", 1)} {
 			f.must(t, http.StatusBadRequest, field, "ann", invite, "i-"+field, body)
 		}
 		f.signedIn.Store(3600)

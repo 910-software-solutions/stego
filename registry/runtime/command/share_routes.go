@@ -102,9 +102,7 @@ type ShareRoutes struct {
 // shareRoutes is a checked ShareRoutesSpec with its runtime.
 type shareRoutes struct {
 	ShareRoutesSpec
-	rt *Runtime
-	// ids gives the permanent ID of an entity by its name.
-	ids    map[string]string
+	rt     *Runtime
 	cursor *query.Query
 }
 
@@ -124,17 +122,16 @@ func ServeShares(rt *Runtime, spec ShareRoutesSpec) (*ShareRoutes, error) {
 	if err := errors.Join(spec.Shares.check(), spec.Limits.Check()); err != nil {
 		return nil, err
 	}
-	s := &shareRoutes{ShareRoutesSpec: spec, rt: rt, ids: map[string]string{}}
+	s := &shareRoutes{ShareRoutesSpec: spec, rt: rt}
 	for id, entity := range spec.Shares.Entities {
-		if entity.Name == "" || entity.LockRow == "" || s.ids[entity.Name] != "" {
-			return nil, fmt.Errorf("command: the shared entity %s needs a name of its own and the statement that locks a row", id)
+		if entity.LockRow == "" {
+			return nil, fmt.Errorf("command: the shared entity %s needs the statement that locks a row", id)
 		}
 		for relation, permission := range entity.GivenBy {
 			if permission == "" || !slices.Contains(entity.Relations, relation) {
 				return nil, fmt.Errorf("command: the share %s of the entity %s needs its permission and must be one of its relations", relation, id)
 			}
 		}
-		s.ids[entity.Name] = id
 	}
 	var err error
 	if s.cursor, err = query.NewQuery(sharesQuery); err != nil {
@@ -144,7 +141,8 @@ func ServeShares(rt *Runtime, spec ShareRoutesSpec) (*ShareRoutes, error) {
 		End: s.changes(s.end), Leave: s.changes(s.leave), Mine: http.HandlerFunc(s.mine)}, nil
 }
 
-// shareItem is one share in a request and in an answer: the name of the entity, the ID of the row and the relation.
+// shareItem is one share in a request and in an answer: the permanent ID of the
+// entity, which a new name of it does not change, the ID of the row and the relation.
 type shareItem struct {
 	Entity string `json:"entity"`
 	ID     string `json:"id"`
@@ -153,23 +151,23 @@ type shareItem struct {
 
 // row gives the shared row of an item of a request, or the field that is not good.
 func (s *shareRoutes) row(item shareItem) (tenant.SharedRow, string) {
-	entity, ok := s.ids[item.Entity]
+	entity, ok := s.Shares.Entities[item.Entity]
 	if !ok {
 		return tenant.SharedRow{}, EntityField
 	}
 	if id, err := uuid.Parse(item.ID); err != nil || id.String() != item.ID {
 		return tenant.SharedRow{}, IDField
 	}
-	if !slices.Contains(s.Shares.Entities[entity].Relations, item.As) {
+	if !slices.Contains(entity.Relations, item.As) {
 		return tenant.SharedRow{}, AsField
 	}
-	return tenant.SharedRow{Entity: entity, Row: item.ID, Relation: item.As}, ""
+	return tenant.SharedRow{Entity: item.Entity, Row: item.ID, Relation: item.As}, ""
 }
 
 // item gives a shared row as an answer has it, and false for an entity that the service no longer has.
 func (s *shareRoutes) item(row tenant.SharedRow) (shareItem, bool) {
-	entity, ok := s.Shares.Entities[row.Entity]
-	return shareItem{Entity: entity.Name, ID: row.Row, As: row.Relation}, ok
+	_, ok := s.Shares.Entities[row.Entity]
+	return shareItem{Entity: row.Entity, ID: row.Row, As: row.Relation}, ok
 }
 
 // account gives the account of a person of the list of shares.
@@ -762,14 +760,14 @@ func (s *shareRoutes) list(w http.ResponseWriter, r *http.Request) {
 	var row tenant.SharedRow
 	var gives []string
 	if values.Has(EntityField) || values.Has(IDField) {
-		entity := s.ids[values.Get(EntityField)]
+		entity, ok := s.Shares.Entities[values.Get(EntityField)]
 		id, err := uuid.Parse(values.Get(IDField))
-		if entity == "" || err != nil {
+		if !ok || err != nil {
 			s.rt.writeProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid)
 			return
 		}
-		row = tenant.SharedRow{Entity: entity, Row: id.String()}
-		gives = slices.Compact(slices.Sorted(maps.Values(s.Shares.Entities[entity].GivenBy)))
+		row = tenant.SharedRow{Entity: values.Get(EntityField), Row: id.String()}
+		gives = slices.Compact(slices.Sorted(maps.Values(entity.GivenBy)))
 	}
 	req := Request{Tenant: b.Tenant, Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent(), Resource: b.Tenant.ID()}
 	var body []byte

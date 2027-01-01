@@ -22,8 +22,6 @@ type SharedEntity struct {
 	// one that the schema still has and that an earlier release gave.
 	ResourceType string
 	Relations    []string
-	// Name is the name of the entity, which a request gives and an answer has, and which a later release may change.
-	Name string
 	// GivenBy is the permission on a row that gives each relation, by the relation. A relation of Relations that is not
 	// in it can be ended, and nobody can give it.
 	GivenBy map[string]string
