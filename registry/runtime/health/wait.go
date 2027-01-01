@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,7 +27,9 @@ import (
 // of a service do not all ask a part that comes back at one moment. The limit starts at WaitFirst and doubles to
 // WaitLimit: a part that restarts is found at once, and after a long outage a process is ready at most WaitLimit and
 // one try after the part. TryTimeout ends a try whose part answers nothing, such as a host that drops each packet;
-// it is above ReachTimeout of the service runtime and the 15 s of the slowest step of a browser service.
+// it is above ReachTimeout of the service runtime and the 15 s of the slowest step of a browser service. It is the
+// limit of one step of a try: a try of more than one step tells each step that passed (Progress), so a database that
+// is slow and sound never makes a start build again without end.
 const (
 	WaitFirst  = 250 * time.Millisecond
 	WaitLimit  = 5 * time.Second
@@ -54,6 +57,15 @@ func (e *errTryTimeout) Error() string {
 func (e *errTryTimeout) Unwrap() error      { return e.err }
 func (e *errTryTimeout) Transient() bool    { return true }
 func (e *errTryTimeout) CauseClass() string { return "timeout" }
+
+// FaultRemedy gives the remedy of the part that did not answer, when its error names one.
+func (e *errTryTimeout) FaultRemedy() string {
+	var remedied interface{ FaultRemedy() string }
+	if errors.As(e.err, &remedied) && remedied.FaultRemedy() != "" {
+		return remedied.FaultRemedy()
+	}
+	return "one step of the start did not end within its time limit; the process waits, not ready, and tries again. When it does not pass, look at the load and the network of the database, SpiceDB and the sign-in provider"
+}
 
 // Transient tells whether err is an outage that ends by itself, so the same call with the same settings can pass
 // later. An error that says it itself, with a method Transient() bool, decides. Else it is true only for a cause of
@@ -190,7 +202,8 @@ func newWaiter() *waiter {
 // failed, or empty. Each try must close what it opened when it fails; release closes a value that came after the
 // time limit of its try. When ctx ends, Await gives ErrStopped at once after the try that runs.
 //
-// The context of a try ends with ctx, and with the time limit only while the try runs, so a value may keep it.
+// The context of a try ends with ctx, and with the time limit only while the try runs, so a value may keep it. The
+// time limit is that of one step: a try of more than one step calls Progress after each step that passed.
 func Await[T any](ctx context.Context, stage func(error) string, release func(T), try func(context.Context) (T, error)) (T, error) {
 	return await(ctx, newWaiter(), stage, release, try)
 }
@@ -224,14 +237,69 @@ func await[T any](ctx context.Context, w *waiter, stage func(error) string, rele
 	}
 }
 
+// Progress tells that a step of the try of ctx passed, so the time limit of the try begins again for the next step.
+// It does nothing for a context that is not of a try of Await, and after the end of the try.
+func Progress(ctx context.Context) {
+	if limit, ok := ctx.Value(tryLimitKey{}).(*tryLimit); ok {
+		limit.again()
+	}
+}
+
+type tryLimitKey struct{}
+
+// tryLimit is the time limit of one step of a try. It ends the context of the try once, and never after the try.
+type tryLimit struct {
+	mu       sync.Mutex
+	limit    time.Duration
+	timer    *time.Timer
+	over     bool // the limit ended the try
+	finished bool // the try ended first
+}
+
+func newTryLimit(limit time.Duration, cancel context.CancelFunc) *tryLimit {
+	l := &tryLimit{limit: limit}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.timer = time.AfterFunc(limit, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !l.finished {
+			l.over = true
+			cancel()
+		}
+	})
+	return l
+}
+
+func (l *tryLimit) again() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.finished && !l.over && l.timer.Stop() {
+		l.timer.Reset(l.limit)
+	}
+}
+
+// finish ends the limit and tells whether the try ended in time.
+func (l *tryLimit) finish() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.timer.Stop()
+	l.finished = true
+	return !l.over
+}
+
 // once runs one try under its time limit.
 func once[T any](ctx context.Context, limit time.Duration, release func(T), try func(context.Context) (T, error)) (T, error) {
 	var none T
 	// The context outlives a try that passed, as its value can hold it; it ends with ctx.
 	tryCtx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(limit, cancel)
-	value, err := try(tryCtx)
-	if inTime := timer.Stop(); !inTime && ctx.Err() == nil {
+	step := newTryLimit(limit, cancel)
+	value, err := try(context.WithValue(tryCtx, tryLimitKey{}, step))
+	if inTime := step.finish(); !inTime && ctx.Err() == nil {
+		if refused(err) {
+			cancel()
+			return none, err
+		}
 		if err == nil {
 			release(value)
 			err = context.DeadlineExceeded
@@ -244,6 +312,20 @@ func once[T any](ctx context.Context, limit time.Duration, release func(T), try 
 		return none, err
 	}
 	return value, nil
+}
+
+// refused tells whether err, which came after the time limit of its try, is an answer that stays, such as a refused
+// setting or a wrong password, and not only the end of the context. An error with no class of its own can be the end
+// of the context in the words of a driver, so the start tries again.
+func refused(err error) bool {
+	if err == nil || Transient(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	switch class, _ := outage(err); class {
+	case "", "canceled", "connection_failed":
+		return false
+	}
+	return true
 }
 
 // log writes one line for a try that failed: the first of a reason, and then at most one in WaitLogEvery for each

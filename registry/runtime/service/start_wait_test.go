@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -261,6 +263,58 @@ func TestStartWaits(t *testing.T) {
 		defer cancel()
 		if _, err := svc.Start(ending, config); !errors.Is(err, runtimehealth.ErrStopped) {
 			t.Errorf("Start of a process that stops gave %v, want ErrStopped", err)
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC26-T12 A migration that is missing after an outage of the database is named one time in the log", func(t *testing.T) {
+		capture()
+		link := newPartLink(t, hostOfDSN(t, settings.DatabaseURL))
+		s := settings
+		s.DatabaseURL = at(t, settings.DatabaseURL, link.addr)
+		p := parts(nil, nil)
+		p.Release = "zz_of_the_next_release"
+		waiting, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := NewWaiting(waiting, s, p, WorkerSettings{}); done <- err }()
+		waitFor(t, "database")
+		link.join(t)
+		waitFor(t, "migration_ledger")
+		// The next tries ask the ledger again and again.
+		time.Sleep(3 * time.Second)
+		cancel()
+		if err := <-done; !errors.Is(err, runtimehealth.ErrStopped) {
+			t.Errorf("the start gave %v, want ErrStopped", err)
+		}
+		if n := strings.Count(logs.String(), `"service.start.migration_refused"`); n != 1 || !strings.Contains(logs.String(), p.Release) {
+			t.Errorf("%d lines name the missing migration, want 1:\n%s", n, logs)
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC26-T13 A list of providers that are all away writes one line for each provider, and the start waits for the one that is down in any order of the list", func(t *testing.T) {
+		wrong, down := authntest.NewServer(t), authntest.NewServer(t)
+		wrong.Publish(signing)
+		wrong.SetDiscovery([]byte(`{"issuer":"https://other.example","jwks_uri":"` + wrong.URL() + `"}`))
+		down.Fail(http.StatusServiceUnavailable)
+		list := []SignInProvider{{Name: "wrong", Issuer: wrong.Issuer(""), CAFile: wrong.CAFile(t), Audience: "todo"},
+			{Name: "down", Issuer: down.Issuer(""), CAFile: down.CAFile(t), Audience: "todo"}}
+		for range 2 {
+			capture()
+			s := settings
+			s.Issuer, s.Audience, s.KeysFile, s.Providers = "", "", "", slices.Clone(list)
+			waiting, cancel := context.WithTimeout(ctx, 4*time.Second)
+			svc, err := NewWaiting(waiting, s, parts(nil, nil), WorkerSettings{})
+			cancel()
+			if svc != nil || !errors.Is(err, runtimehealth.ErrStopped) {
+				t.Errorf("with %s first the start gave %v, want a wait to its end", list[0].Name, err)
+			}
+			if n := strings.Count(logs.String(), `"`+ProviderAwayEvent+`"`); n != 2 {
+				t.Errorf("with %s first the wait wrote %d lines of providers, want one for each of the 2", list[0].Name, n)
+			}
+			if n := strings.Count(logs.String(), `"`+runtimehealth.WaitEvent+`"`); n != 1 {
+				t.Errorf("with %s first the wait wrote %d lines of the wait, want 1", list[0].Name, n)
+			}
+			slices.Reverse(list)
 		}
 	})
 }
