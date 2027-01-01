@@ -130,6 +130,11 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
 		"secret": {Type: "string", Format: "password", WriteOnly: true, Sensitive: true, Description: "The secret of the invitation. It goes in the body only, never in a path or a query"}}))}
+	// A fixed limit of these two routes, which holds in each mode of the limits.
+	for _, op := range []openAPIOperation{accept, restore} {
+		op.Responses["429"] = openAPIResponse{Description: "Too many requests: problem code rate.caller_limited, a caller gives at most 10 secrets in a minute",
+			Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}
+	}
 	return tenant, map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept},
 		base + tenancy.RecoverAccountPath: {"post": restore}}
 }

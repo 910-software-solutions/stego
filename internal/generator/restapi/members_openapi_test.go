@@ -17,7 +17,10 @@ import (
 
 // memberOperationIDs are the operations of the members of a tenant, and whether each selects a tenant.
 var memberOperationIDs = map[string]bool{"listTenantInvitations": true, "inviteTenantMember": true, "withdrawTenantInvitation": true, "acceptTenantInvitation": false,
-	"listTenantMembers": true, "setTenantMemberRoles": true, "removeTenantMember": true, "leaveTenant": true}
+	"listTenantMembers": true, "setTenantMemberRoles": true, "removeTenantMember": true, "leaveTenant": true, "recoverTenantMember": true, "recoverMyAccount": false}
+
+// secretOperationIDs are the two that take a secret in place of a tenant and of a key.
+var secretOperationIDs = []string{"acceptTenantInvitation", "recoverMyAccount"}
 
 func TestMemberDocument(t *testing.T) {
 	document := func(t *testing.T, members *types.TenantMembers) []byte {
@@ -50,11 +53,11 @@ func TestMemberDocument(t *testing.T) {
 				found[op.OperationID] = op
 				selects := slices.ContainsFunc(op.Parameters, func(p *openapi3.ParameterRef) bool { return p.Value.Name == "Stego-Tenant" && p.Value.Required })
 				keyed := slices.ContainsFunc(op.Parameters, func(p *openapi3.ParameterRef) bool { return p.Value.Name == "Idempotency-Key" && p.Value.Required })
-				if selects != memberOperationIDs[op.OperationID] || keyed != (method == "POST" && op.OperationID != "acceptTenantInvitation") {
+				if selects != memberOperationIDs[op.OperationID] || keyed != (method == "POST" && !slices.Contains(secretOperationIDs, op.OperationID)) {
 					t.Errorf("%s %s: the tenant is required %t and the key %t", method, path, selects, keyed)
 				}
 				recent := strings.Contains(*op.Responses.Value("401").Value.Description, "auth.sign_in_not_recent")
-				if want := slices.Contains([]string{"inviteTenantMember", "setTenantMemberRoles", "removeTenantMember"}, op.OperationID); recent != want {
+				if want := slices.Contains([]string{"inviteTenantMember", "setTenantMemberRoles", "removeTenantMember", "recoverTenantMember", "recoverMyAccount"}, op.OperationID); recent != want {
 					t.Errorf("%s states a recent sign-in %t, want %t", op.OperationID, recent, want)
 				}
 			}
@@ -65,8 +68,16 @@ func TestMemberDocument(t *testing.T) {
 		body := func(id string) *openapi3.Schema {
 			return found[id].RequestBody.Value.Content.Get("application/json").Schema.Value
 		}
-		if secret := body("acceptTenantInvitation").Properties["secret"].Value; !secret.WriteOnly || secret.Extensions["x-sensitive"] != true {
-			t.Error("the secret of the acceptance is not write-only")
+		for _, id := range secretOperationIDs {
+			if secret := body(id).Properties["secret"].Value; !secret.WriteOnly || secret.Extensions["x-sensitive"] != true {
+				t.Errorf("the secret of %s is not write-only", id)
+			}
+			if limited := found[id].Responses.Value("429"); limited == nil || !strings.Contains(*limited.Value.Description, "rate.caller_limited") {
+				t.Errorf("%s does not state its fixed limit", id)
+			}
+		}
+		if secret := found["recoverTenantMember"].Responses.Value("201").Value.Content.Get("application/json").Schema.Value.Properties["secret"].Value; secret.Extensions["x-sensitive"] != true {
+			t.Error("the secret of the answer of a recovery is not marked")
 		}
 		if secret := found["inviteTenantMember"].Responses.Value("201").Value.Content.Get("application/json").Schema.Value.Properties["secret"].Value; secret.Extensions["x-sensitive"] != true {
 			t.Error("the secret of the answer of an invitation is not marked")
