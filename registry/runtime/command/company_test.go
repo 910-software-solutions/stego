@@ -33,7 +33,7 @@ func (item proofItem) check() string { return "POST /stego/company-proof/" + ite
 const askTeam = `{"tenant_id":"team","domain":"corp.com"}`
 
 func TestCompanySignIn(t *testing.T) {
-	t.Run("A place that the company gave opens with its sign-in only, and the switch lets each one of the account in", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC19-T01 A place that the company gave opens with its sign-in only, and the switch lets each one of the account in", func(t *testing.T) {
 		d := connected(t)
 		d.joined(t, "bob")
 		d.join(t, "cid", `"editor"`)
@@ -71,7 +71,7 @@ func TestCompanySignIn(t *testing.T) {
 			}
 		}
 	})
-	t.Run("An administrator whose company sign-in is broken comes in by another one for a day, by the DNS of the company", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC38-T01 An administrator whose company sign-in is broken comes in by another one for a day, by the DNS of the company", func(t *testing.T) {
 		d := connected(t)
 		d.proved(t, d.zone, "domain")
 		d.joined(t, "bob")
@@ -135,7 +135,7 @@ func TestAdminClaim(t *testing.T) {
 		d.joined(t, "eva")
 		return d
 	}
-	t.Run("A member from before the loss becomes the administrator by the DNS of the company, and nobody else", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC21-T01 A member from before the loss becomes the administrator by the DNS of the company, and nobody else", func(t *testing.T) {
 		d := lost(t, 0)
 		d.must(t, http.StatusOK, `"no_administrator"`, "bob", "GET /stego/members/backups", "", "")
 		d.link(t, "bob", "bobs-private")
@@ -159,7 +159,7 @@ func TestAdminClaim(t *testing.T) {
 		}
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", item.check(), "", "")
 	})
-	t.Run("A domain that was proved after the loss, or that DNS lost, gives nobody the role", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC21-T01 A domain that was proved after the loss, or that DNS lost, gives nobody the role", func(t *testing.T) {
 		d := lost(t, 0)
 		d.exec("UPDATE stego_domains SET proved_at = now()")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", "POST /stego/company-proof", "", askTeam)
@@ -168,7 +168,7 @@ func TestAdminClaim(t *testing.T) {
 		d.exec("UPDATE stego_domains SET missing = false, seen_at = now() - interval '2 days'")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", "POST /stego/company-proof", "", askTeam)
 	})
-	t.Run("Only the company whose directory the tenant connected gets the role, by its own domain", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC21-T01 Only the company whose directory the tenant connected gets the role, by its own domain", func(t *testing.T) {
 		d := connected(t)
 		of := d.address
 		d.address = func(sub string, claims map[string]any) {
@@ -201,7 +201,7 @@ func TestAdminClaim(t *testing.T) {
 		d.exec("DELETE FROM stego_domains WHERE domain = 'partner.com'")
 		d.ask(t, "joy", tenant.ProofOfAdmin)
 	})
-	t.Run("A claim is of one loss: at the next one it is gone, and a new one waits", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC21-T02 A claim is of one loss: at the next one it is gone, and a new one waits", func(t *testing.T) {
 		d := connected(t)
 		d.wait(48 * time.Hour)
 		d.proved(t, d.zone, "domain")
@@ -229,7 +229,7 @@ func TestAdminClaim(t *testing.T) {
 		d.zone.set(false, append(d.zone.records(), *item.Record)...)
 		d.must(t, http.StatusOK, `"state":"waiting"`, "bob", item.check(), "", "")
 	})
-	t.Run("With a wait the claim is due later, and a member from before the loss can refuse it for good", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC21-T02 With a wait the claim is due later, and a member from before the loss can refuse it for good", func(t *testing.T) {
 		d := lost(t, 48*time.Hour)
 		item := d.ask(t, "bob", tenant.ProofOfAdmin)
 		d.zone.set(false, append(d.zone.records(), *item.Record)...)

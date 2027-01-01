@@ -302,7 +302,10 @@ that it gets 429 with `Retry-After`, and a directory waits and sends the request
 
 A wrong secret gets 401. However many come, one replica has one database read open for
 them at a time and writes one line `directory.secret.refused` in a minute, with the
-count that it held back. The right secret of a directory is never refused for them.
+count that it held back. The right secret of a directory is never refused for them. When
+a request waits more than 5 seconds for the read, it gets 503 with `Retry-After`, and a
+directory sends it again. The service sees only the address of the proxy in front of it,
+so set a limit by address there.
 
 Each change writes an audit row in the record of the tenant. Its actor is the
 account of the caller, or the connection of the directory.

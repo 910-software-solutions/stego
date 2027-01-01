@@ -277,7 +277,11 @@ func TestTenantMembers(t *testing.T) {
 		{"a directory that gives an unknown role", "join: {directory: {roles: [auditor]}}", "join.directory.roles[0]", "not one of tenancy.members.roles"},
 		{"a domain that names a role two times", "join: {domain: {roles: [editor, editor]}}", "join.domain.roles[1]", "two times"},
 	} {
-		t.Run(inv122+" "+c.name+" is refused", func(t *testing.T) {
+		id := inv122
+		if strings.HasPrefix(c.path, "join") {
+			id = "ST-DECL-INV131-T"
+		}
+		t.Run(id+" "+c.name+" is refused", func(t *testing.T) {
 			fault := expectOneFault(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+c.setting+"}", ""), "tenant-members", c.text)
 			if fault.Path != "tenancy.members."+c.path {
 				t.Errorf("want the fault at %s, got %s", c.path, fault.Path)
@@ -286,8 +290,12 @@ func TestTenantMembers(t *testing.T) {
 	}
 	t.Run(inv122+" The two ends of each range and the weaker proof with a reason pass", func(t *testing.T) {
 		for _, setting := range []string{"recent_sign_in: {within: 1m}, invitation_life: 1h, open_invitations: 1, max_members: 1",
-			"recent_sign_in: {within: 24h, proof: issued_at, reason: the provider signs no auth_time}, invitation_life: 168h, open_invitations: 1000, max_members: 10000",
-			"join: {domain: {roles: [editor]}}", "join: {directory: {roles: [editor]}}",
+			"recent_sign_in: {within: 24h, proof: issued_at, reason: the provider signs no auth_time}, invitation_life: 168h, open_invitations: 1000, max_members: 10000"} {
+			expectAccepted(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+setting+"}", ""))
+		}
+	})
+	t.Run("ST-DECL-INV131-T Each way to join alone and both, with the longest wait, pass", func(t *testing.T) {
+		for _, setting := range []string{"join: {domain: {roles: [editor]}}", "join: {directory: {roles: [editor]}}",
 			"join: {domain: {roles: [editor], admin_claim_wait: 336h}, directory: {roles: [editor]}}"} {
 			expectAccepted(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+setting+"}", ""))
 		}

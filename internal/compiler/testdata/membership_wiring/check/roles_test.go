@@ -172,10 +172,10 @@ func TestRoles(t *testing.T) {
 		return
 	}
 
-	t.Run("A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC31-T02 A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB", func(t *testing.T) {
 		domains(t, f, crew, in, create, func(sub string) answer { return change(f.a, "ann", sub) })
 	})
-	t.Run("The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T05 The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB", func(t *testing.T) {
 		directories(t, f, crew, in, create, grants)
 	})
 	t.Run("ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends", func(t *testing.T) {

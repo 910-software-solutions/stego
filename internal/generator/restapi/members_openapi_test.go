@@ -82,7 +82,7 @@ func TestMemberDocument(t *testing.T) {
 			t.Error("the document of a service with no members names an operation of theirs")
 		}
 	})
-	t.Run("The document gives the operations of each declared way to join and of no other one, and the clients are made from it", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC35-T11 The document gives the operations of each declared way to join and of no other one, and the clients are made from it", func(t *testing.T) {
 		// Each operation, with the way that has it, and whether it is one of the tenant that Stego-Tenant selects.
 		type of struct {
 			way    string

@@ -137,7 +137,7 @@ func TestDirectory(t *testing.T) {
 		})
 	}
 	name := "Group"
-	t.Run("A person of the directory waits, comes in by their own sign-in once, and no other sign-in opens the record", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T01 A person of the directory waits, comes in by their own sign-in once, and no other sign-in opens the record", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := env.put(t, "t1", d, sent("bob", true), true); err != nil {
 			t.Fatal(err)
@@ -162,7 +162,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("the members are %q", got)
 		}
 	})
-	t.Run("Whom the directory ends is out at once, stays out by each way in, and comes back when the directory or a later invitation says so", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T01 Whom the directory ends is out at once, stays out by each way in, and comes back when the directory or a later invitation says so", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := errors.Join(env.put(t, "t1", d, sent("bob", true), true), env.visit(t, "t1", "user:b", "bob", "corp"), env.put(t, "t1", d, sent("bob", false), false)); err != nil {
 			t.Fatal(err)
@@ -196,7 +196,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("after the delete the domain gave %v, or the record stays", err)
 		}
 	})
-	t.Run("A block of an administrator holds against the directory, and an invitation after the end holds against an old end", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T01 A block of an administrator holds against the directory, and an invitation after the end holds against an old end", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := errors.Join(env.put(t, "t1", d, sent("bob", true), true), env.visit(t, "t1", "user:b", "bob", "corp")); err != nil {
 			t.Fatal(err)
@@ -223,7 +223,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("a new end gave %v and left %q", err, env.listed(t, "t1"))
 		}
 	})
-	t.Run("A member who was there is bound when the directory sends them, so its end counts", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T01 A member who was there is bound when the directory sends them, so its end counts", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		account := uuid.NewString()
 		adminExec(t, env.ownerDB, "INSERT INTO test_sign_ins VALUES ('"+directoryIssuer+"', 'bob', '"+account+"')")
@@ -240,7 +240,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("the end gave %v and left %q", err, env.listed(t, "t1"))
 		}
 	})
-	t.Run("A group gives and takes its roles, takes no role by hand, and gives the admin role only with the switch", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T02 A group gives and takes its roles, takes no role by hand, and gives the admin role only with the switch", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		bob, id := sent("bob", true), uuid.NewString()
 		if err := errors.Join(env.put(t, "t1", d, bob, true), env.visit(t, "t1", "user:b", "bob", "corp"), env.setRoles(t, "t1", "user:b", "editor", "manager")); err != nil {
@@ -273,7 +273,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("after the end of the group the members are %q", got)
 		}
 	})
-	t.Run("The last administrator goes too: the backup persons rise in order, and a mistake of the directory heals itself", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC20-T01 The last administrator goes too: the backup persons rise in order, and a mistake of the directory heals itself", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		for _, sub := range []string{"ann", "bob", "cid"} {
 			if err := errors.Join(env.put(t, "t1", d, sent(sub, true), true), env.visit(t, "t1", "user:"+sub, sub, "corp")); err != nil {
@@ -304,7 +304,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("after the directory took it back the members are %q", got)
 		}
 	})
-	t.Run("A secret opens its own tenant until it ends, two are the most, and a token ends with its secret", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T03 A secret opens its own tenant until it ends, two are the most, and a token ends with its secret", func(t *testing.T) {
 		env, _ := newDirectoryPG(t)
 		digest := func(text string) [SecretDigestSize]byte { return sha256.Sum256([]byte(text)) }
 		ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
@@ -335,7 +335,7 @@ func TestDirectory(t *testing.T) {
 			}
 		}
 	})
-	t.Run("One tenant sees and changes nothing of the directory of another, also with the ID of its connection", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T03 One tenant sees and changes nothing of the directory of another, also with the ID of its connection", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		env.admins(t, "t2", "user:z")
 		env.connect(t, "t2")
@@ -379,7 +379,7 @@ func TestDirectory(t *testing.T) {
 			}
 		}
 	})
-	t.Run("The end of the connection deletes each name and secret and keeps the members, and a retired tenant keeps nothing", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T04 The end of the connection deletes each name and secret and keeps the members, and a retired tenant keeps nothing", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := errors.Join(env.put(t, "t1", d, sent("bob", true), true), env.visit(t, "t1", "user:b", "bob", "corp")); err != nil {
 			t.Fatal(err)
@@ -404,7 +404,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("a retired tenant keeps %d rows", n)
 		}
 	})
-	t.Run("A disable whose transaction began before a join, and that comes after it, ends the place", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T01 A disable whose transaction began before a join, and that comes after it, ends the place", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := env.put(t, "t1", d, sent("bob", true), true); err != nil {
 			t.Fatal(err)
@@ -443,7 +443,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("an invitation after the end gave %v", err)
 		}
 	})
-	t.Run("Two records never share a user name or a sign-in, and a new external ID ends the binding", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC18-T01 Two records never share a user name or a sign-in, and a new external ID ends the binding", func(t *testing.T) {
 		env, d := newDirectoryPG(t)
 		if err := errors.Join(env.put(t, "t1", d, sent("bob", true), true), env.visit(t, "t1", "user:b", "bob", "corp")); err != nil {
 			t.Fatal(err)

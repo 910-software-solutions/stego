@@ -238,8 +238,8 @@ authorization:
 var rolesChecks = []string{
 	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
 	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
-	"The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB",
-	"A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC36-T05 The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC31-T02 A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
 }
 
 // The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.

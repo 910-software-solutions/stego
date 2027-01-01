@@ -150,3 +150,4 @@
 {"record_id":"ST-GL22","file":"internal/compiler/rate_limits.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/senders.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/api_version.go"}
+{"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/join_openapi.go"}

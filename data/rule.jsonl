@@ -224,3 +224,4 @@
 {"id":"ST-SUP-INV22-RL","title":"registry.declaresVariables","invariant_id":"ST-SUP-INV22","file":"internal/registry/environment.go"}
 {"id":"ST-SUP-INV23-RL","title":"registry.secretHasNoDefault","invariant_id":"ST-SUP-INV23","file":"internal/registry/environment.go"}
 {"id":"ST-SUP-INV24-RL","title":"registry.factsAgree","invariant_id":"ST-SUP-INV24","file":"internal/registry/environment.go"}
+{"id":"ST-DECL-INV131-RL","title":"declaration.joinFaults","invariant_id":"ST-DECL-INV131","file":"internal/declaration/members.go"}

@@ -145,7 +145,7 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("the operator gave %v, or left the block", err)
 		}
 	})
-	t.Run("Whom the operator takes out comes back by a later invitation alone, and one with another role stays", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC22-T07 Whom the operator takes out comes back by a later invitation alone, and one with another role stays", func(t *testing.T) {
 		env := newRolesPG(t)
 		env.admins(t, "t1", "user:a", "user:b", "user:c")
 		if err := env.setRoles(t, "t1", "user:c", "admin", "editor"); err != nil {

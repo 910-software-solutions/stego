@@ -155,7 +155,7 @@ func (d *directoryFixture) wantMembers(t *testing.T, want string) {
 }
 
 func TestDirectory(t *testing.T) {
-	t.Run("An administrator connects the directory of their own sign-in, and one with no company or no right does not", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC37-T01 An administrator connects the directory of their own sign-in, and one with no company or no right does not", func(t *testing.T) {
 		d := unconnected(t)
 		d.join(t, "bob", `"editor"`)
 		d.must(t, http.StatusNotFound, ErrorCodeNoDirectory, "ann", "GET /stego/directory", "", "")
@@ -180,7 +180,7 @@ func TestDirectory(t *testing.T) {
 		d.scim(t, http.StatusOK, "", "GET /Users", "")
 		d.must(t, http.StatusNotFound, ErrorCodeNoDirectory, "ann", "POST /stego/directory/secrets/"+first+"/end", "s5", "")
 	})
-	t.Run("A private account at the provider of many companies connects nothing", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC37-T01 A private account at the provider of many companies connects nothing", func(t *testing.T) {
 		d := unconnected(t)
 		company := d.address
 		d.address = func(sub string, claims map[string]any) { company(sub, claims); delete(claims, "tid") }
@@ -193,7 +193,7 @@ func TestDirectory(t *testing.T) {
 		d.must(t, http.StatusOK, noTenants, "gus", joinableRoute, "", "")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "gus", joinRoute, "", joinTeam)
 	})
-	t.Run("A person waits until they come in by their own sign-in, and an address, another company and another tenant open nothing", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 A person waits until they come in by their own sign-in, and an address, another company and another tenant open nothing", func(t *testing.T) {
 		d := connected(t)
 		d.add(t, "bob")
 		d.wantMembers(t, "ann=admin")
@@ -217,7 +217,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("%d audit rows of the join", n)
 		}
 	})
-	t.Run("Each form of a disable takes the person out at once, and no other way lets them in until the directory does", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 Each form of a disable takes the person out at once, and no other way lets them in until the directory does", func(t *testing.T) {
 		d := connected(t)
 		d.proved(t, d.zone, "domain")
 		id := d.joined(t, "bob")
@@ -250,7 +250,7 @@ func TestDirectory(t *testing.T) {
 			t.Errorf("%d audit rows of a disable, want 3", n)
 		}
 	})
-	t.Run("A member who came by an invitation follows the directory from the moment that it sends them", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 A member who came by an invitation follows the directory from the moment that it sends them", func(t *testing.T) {
 		d := connected(t)
 		d.join(t, "bob", `"manager"`)
 		id := d.add(t, "bob")
@@ -266,7 +266,7 @@ func TestDirectory(t *testing.T) {
 		}
 		d.wantMembers(t, "ann=admin bob=manager")
 	})
-	t.Run("A removal by an administrator holds against the directory", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 A removal by an administrator holds against the directory", func(t *testing.T) {
 		d := connected(t)
 		id := d.joined(t, "bob")
 		d.must(t, http.StatusOK, "", "ann", "POST /stego/members/remove", "r", personBody("bob", ""))
@@ -276,7 +276,7 @@ func TestDirectory(t *testing.T) {
 		d.join(t, "bob", `"editor"`)
 		d.wantMembers(t, "ann=admin bob=editor")
 	})
-	t.Run("A group gives a role that an administrator mapped, and the admin role only with the switch", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC37-T01 A group gives a role that an administrator mapped, and the admin role only with the switch", func(t *testing.T) {
 		d := connected(t)
 		bob, cid := d.joined(t, "bob"), d.joined(t, "cid")
 		group := idOf(t, d.scim(t, http.StatusCreated, `"members":[]`, "POST /Groups", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"Crew","externalId":"g1"}`))
@@ -300,7 +300,7 @@ func TestDirectory(t *testing.T) {
 		d.scim(t, http.StatusNoContent, "", "DELETE /Groups/"+group, "")
 		d.scim(t, http.StatusOK, `"totalResults":0`, "GET /Groups", "")
 	})
-	t.Run("When the directory ends the last administrator the backup person takes over in the same change", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC20-T02 When the directory ends the last administrator the backup person takes over in the same change", func(t *testing.T) {
 		d := connected(t)
 		d.joined(t, "bob")
 		d.must(t, http.StatusOK, `"warnings":["one_administrator","no_backup"]`, "bob", "GET /stego/members/backups", "", "")
@@ -316,7 +316,7 @@ func TestDirectory(t *testing.T) {
 			t.Error("the backup person is not the administrator, or there is no audit row of it")
 		}
 	})
-	t.Run("Who came in by another way after the directory sent them goes with a delete too", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 Who came in by another way after the directory sent them goes with a delete too", func(t *testing.T) {
 		d := connected(t)
 		d.proved(t, d.zone, "domain")
 		bob, cid := d.add(t, "bob"), d.add(t, "cid")
@@ -337,7 +337,7 @@ func TestDirectory(t *testing.T) {
 			}
 		}
 	})
-	t.Run("A disable and a join at the same time never leave the person in", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 A disable and a join at the same time never leave the person in", func(t *testing.T) {
 		d := connected(t)
 		for i := range 6 {
 			sub := fmt.Sprintf("racer-%d", i)
@@ -377,7 +377,7 @@ func TestDirectory(t *testing.T) {
 		}
 		d.wantMembers(t, "ann=admin")
 	})
-	t.Run("An administrator cannot take the last admin role by a switch or a group, and a backup person makes it possible", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC37-T01 An administrator cannot take the last admin role by a switch or a group, and a backup person makes it possible", func(t *testing.T) {
 		d := connected(t)
 		bob := d.joined(t, "bob")
 		d.joined(t, "cid")
@@ -394,7 +394,7 @@ func TestDirectory(t *testing.T) {
 		d.must(t, http.StatusOK, "", "bob", "POST /stego/directory/set", "c2", `{"gives_admin":false}`)
 		d.wantMembers(t, "ann=editor bob=editor cid=admin+editor")
 	})
-	t.Run("With the directory alone nobody comes in by the domain", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T01 With the directory alone nobody comes in by the domain", func(t *testing.T) {
 		d := connected(t)
 		d.proved(t, d.zone, "domain")
 		d.must(t, http.StatusOK, `"by":"domain"`, "bob", joinableRoute, "", "")
@@ -402,7 +402,7 @@ func TestDirectory(t *testing.T) {
 		d.must(t, http.StatusOK, noTenants, "bob", joinableRoute, "", "")
 		d.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", joinTeam)
 	})
-	t.Run("The end of the connection takes a choice, deletes each name, and ends the secrets", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC37-T01 The end of the connection takes a choice, deletes each name, and ends the secrets", func(t *testing.T) {
 		for choice, want := range map[string]string{"keep": "ann=admin bob=editor cid=manager", "remove": "ann=admin cid=manager"} {
 			d := connected(t)
 			d.joined(t, "bob")
@@ -416,7 +416,7 @@ func TestDirectory(t *testing.T) {
 			}
 		}
 	})
-	t.Run("No name, address or secret is in an audit row", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC33-T01 No name, address or secret is in an audit row", func(t *testing.T) {
 		d := connected(t)
 		id := d.joined(t, "bob")
 		d.scim(t, http.StatusOK, "", "PATCH /Users/"+id, patchOp+`{"op":"replace","path":"displayName","value":"Another name"}]}`)
@@ -433,7 +433,7 @@ func TestDirectory(t *testing.T) {
 }
 
 func TestSCIM(t *testing.T) {
-	t.Run("The questions of Entra and Okta get their answers, and another question is refused", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T02 The questions of Entra and Okta get their answers, and another question is refused", func(t *testing.T) {
 		d := connected(t)
 		bob := d.add(t, "Bob")
 		d.add(t, "cid")
@@ -463,7 +463,7 @@ func TestSCIM(t *testing.T) {
 			d.scim(t, http.StatusOK, text, route, "")
 		}
 	})
-	t.Run("An address, a method, a body, a version and a person that are not good each get the answer of the standard", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T02 An address, a method, a body, a version and a person that are not good each get the answer of the standard", func(t *testing.T) {
 		d := connected(t)
 		bob := d.add(t, "bob")
 		for route, status := range map[string]int{"GET /Users/x": 404, "GET /Users/": 404, "GET /Users/" + bob + "/x": 404, "GET /Me": 404, "POST /Bulk": 404, "DELETE /Users": 405, "POST /Users/" + bob: 405,
@@ -479,7 +479,7 @@ func TestSCIM(t *testing.T) {
 			d.scim(t, http.StatusBadRequest, scim.InvalidValue, "POST /Groups", `{"displayName":"G","members":[{"value":"`+member+`"}]}`)
 		}
 	})
-	t.Run("A secret of another form, an unknown one and none open nothing, and a token is good for its connection", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC36-T02 A secret of another form, an unknown one and none open nothing, and a token is good for its connection", func(t *testing.T) {
 		d := connected(t)
 		unknown := DirectorySecretPrefix + strings.Repeat("A", 43)
 		for _, header := range []string{"", "Bearer", "Bearer x", "Bearer " + unknown, "Basic " + d.secret, "Bearer " + strings.TrimPrefix(d.secret, DirectorySecretPrefix)} {
@@ -529,119 +529,125 @@ func (d *directoryFixture) userID(t *testing.T, sub string) string {
 }
 
 func TestDirectoryRate(t *testing.T) {
-	d := connected(t)
-	codes, retry := map[int]int{}, ""
-	for range DirectoryBurst + 50 {
-		r := httptest.NewRequest(http.MethodGet, scimPath+"/ServiceProviderConfig", nil)
-		r.Header.Set("Authorization", "Bearer "+d.secret)
-		w := httptest.NewRecorder()
-		d.routes.SCIM.ServeHTTP(w, r)
-		if codes[w.Code]++; w.Code == http.StatusTooManyRequests {
-			retry = w.Header().Get("Retry-After")
-			if !strings.Contains(w.Body.String(), "urn:ietf:params:scim:api:messages:2.0:Error") {
-				t.Fatalf("the refusal is %s", w.Body)
+	t.Run("ST-SUP-RC27-OC36-T03 A connection above its rate gets 429 with Retry-After, and the people keep their own", func(t *testing.T) {
+		d := connected(t)
+		codes, retry := map[int]int{}, ""
+		for range DirectoryBurst + 50 {
+			r := httptest.NewRequest(http.MethodGet, scimPath+"/ServiceProviderConfig", nil)
+			r.Header.Set("Authorization", "Bearer "+d.secret)
+			w := httptest.NewRecorder()
+			d.routes.SCIM.ServeHTTP(w, r)
+			if codes[w.Code]++; w.Code == http.StatusTooManyRequests {
+				retry = w.Header().Get("Retry-After")
+				if !strings.Contains(w.Body.String(), "urn:ietf:params:scim:api:messages:2.0:Error") {
+					t.Fatalf("the refusal is %s", w.Body)
+				}
 			}
 		}
-	}
-	if codes[http.StatusOK] < DirectoryBurst || codes[http.StatusTooManyRequests] == 0 || len(codes) != 2 || retry != "1" {
-		t.Errorf("the answers were %v with Retry-After %q, want %d and then refusals", codes, retry, DirectoryBurst)
-	}
-	// A wrong secret takes nothing from the budget of the connection, and the people keep theirs.
-	d.must(t, http.StatusOK, "", "ann", "GET /stego/directory", "", "")
+		if codes[http.StatusOK] < DirectoryBurst || codes[http.StatusTooManyRequests] == 0 || len(codes) != 2 || retry != "1" {
+			t.Errorf("the answers were %v with Retry-After %q, want %d and then refusals", codes, retry, DirectoryBurst)
+		}
+		// A wrong secret takes nothing from the budget of the connection, and the people keep theirs.
+		d.must(t, http.StatusOK, "", "ann", "GET /stego/directory", "", "")
+	})
 }
 
 func TestForgetPerson(t *testing.T) {
-	d := connected(t)
-	d.joined(t, "bob")
-	d.add(t, "cat") // cat never comes in here, and has an account from elsewhere.
-	cat, bob, bobID := memberSubject("cat"), memberSubject("bob"), d.userID(t, "bob")
-	if _, err := d.admin.Exec("SELECT stego_ensure_account($1, 'cat')", memberIssuer); err != nil {
-		t.Fatal(err)
-	}
-	d.rt.cfg.DirectorySchema = "public"
-	cmd := d.command("forget-person", nil, d.orders)
-	held := func() (n int) {
-		t.Helper()
-		if err := d.admin.QueryRow("SELECT count(*) FROM stego_directory_users").Scan(&n); err != nil {
+	t.Run("ST-SUP-RP10-LC80-T01 An erasure deletes the record of a person, also of one who never came in, and refuses a member", func(t *testing.T) {
+		d := connected(t)
+		d.joined(t, "bob")
+		d.add(t, "cat") // cat never comes in here, and has an account from elsewhere.
+		cat, bob, bobID := memberSubject("cat"), memberSubject("bob"), d.userID(t, "bob")
+		if _, err := d.admin.Exec("SELECT stego_ensure_account($1, 'cat')", memberIssuer); err != nil {
 			t.Fatal(err)
 		}
-		return n
-	}
-	runs := 0
-	forget := func(person string) error {
-		t.Helper()
-		runs++
-		kind, id, _ := strings.Cut(person, ":")
-		_, err := d.runOn(d.rt, cmd, d.env.request("team", u7(t), fmt.Sprintf("forget-%d", runs), `{}`), func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
-			return ok, h.ForgetPerson(ctx, authz.Subject{Type: kind, ID: id})
-		})
-		return err
-	}
-	if err := forget(bob); !errors.Is(err, tenant.ErrStillMember) || held() != 2 {
-		t.Fatalf("the erasure of a member gave %v and left %d records, want a refusal and 2", err, held())
-	}
-	d.off(t, bobID)
-	for _, person := range []string{bob, cat, bob, "user:nobody"} {
-		if err := forget(person); err != nil {
-			t.Fatalf("the erasure of %s gave %v", person, err)
+		d.rt.cfg.DirectorySchema = "public"
+		cmd := d.command("forget-person", nil, d.orders)
+		held := func() (n int) {
+			t.Helper()
+			if err := d.admin.QueryRow("SELECT count(*) FROM stego_directory_users").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
 		}
-	}
-	if held() != 0 {
-		t.Errorf("%d records are left, want none", held())
-	}
-	// The digest keeps them out, also by the domain, until the directory sends them again.
-	d.must(t, http.StatusNotFound, "", "bob", joinRoute, "", joinTeam)
+		runs := 0
+		forget := func(person string) error {
+			t.Helper()
+			runs++
+			kind, id, _ := strings.Cut(person, ":")
+			_, err := d.runOn(d.rt, cmd, d.env.request("team", u7(t), fmt.Sprintf("forget-%d", runs), `{}`), func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+				return ok, h.ForgetPerson(ctx, authz.Subject{Type: kind, ID: id})
+			})
+			return err
+		}
+		if err := forget(bob); !errors.Is(err, tenant.ErrStillMember) || held() != 2 {
+			t.Fatalf("the erasure of a member gave %v and left %d records, want a refusal and 2", err, held())
+		}
+		d.off(t, bobID)
+		for _, person := range []string{bob, cat, bob, "user:nobody"} {
+			if err := forget(person); err != nil {
+				t.Fatalf("the erasure of %s gave %v", person, err)
+			}
+		}
+		if held() != 0 {
+			t.Errorf("%d records are left, want none", held())
+		}
+		// The digest keeps them out, also by the domain, until the directory sends them again.
+		d.must(t, http.StatusNotFound, "", "bob", joinRoute, "", joinTeam)
+	})
 }
 
 func TestWrongDirectorySecrets(t *testing.T) {
-	d := connected(t)
-	get := func(secret string) int {
-		r := httptest.NewRequest(http.MethodGet, scimPath+"/ServiceProviderConfig", nil)
-		r.Header.Set("Authorization", "Bearer "+secret)
-		w := httptest.NewRecorder()
-		d.handler.ServeHTTP(w, r)
-		return w.Code
-	}
-	secrets := &d.spec.Directory.secrets
-	before := secrets.reads
-	var strangers sync.WaitGroup
-	var wrong atomic.Int64
-	for range 50 {
-		strangers.Go(func() {
-			for range 40 {
-				random := make([]byte, invitationSecretSize)
-				_, _ = rand.Read(random)
-				if get(DirectorySecretPrefix+base64.RawURLEncoding.EncodeToString(random)) != http.StatusUnauthorized {
-					wrong.Add(1)
+	t.Run("ST-SUP-RC27-OC36-T04 Many wrong secrets cost a few reads and one line, and the directory is served meanwhile", func(t *testing.T) {
+		d := connected(t)
+		get := func(secret string) int {
+			r := httptest.NewRequest(http.MethodGet, scimPath+"/ServiceProviderConfig", nil)
+			r.Header.Set("Authorization", "Bearer "+secret)
+			w := httptest.NewRecorder()
+			d.handler.ServeHTTP(w, r)
+			return w.Code
+		}
+		secrets := &d.spec.Directory.secrets
+		before := secrets.reads
+		var strangers sync.WaitGroup
+		var wrong atomic.Int64
+		for range 50 {
+			strangers.Go(func() {
+				for range 40 {
+					random := make([]byte, invitationSecretSize)
+					_, _ = rand.Read(random)
+					if get(DirectorySecretPrefix+base64.RawURLEncoding.EncodeToString(random)) != http.StatusUnauthorized {
+						wrong.Add(1)
+					}
 				}
+			})
+		}
+		// The directory gets each answer while the strangers ask.
+		for i := range 50 {
+			if code := get(d.secret); code != http.StatusOK {
+				t.Errorf("the request %d of the directory gave %d", i, code)
 			}
-		})
-	}
-	// The directory gets each answer while the strangers ask.
-	for i := range 50 {
-		if code := get(d.secret); code != http.StatusOK {
-			t.Errorf("the request %d of the directory gave %d", i, code)
 		}
-	}
-	strangers.Wait()
-	if wrong.Load() != 0 {
-		t.Errorf("%d wrong secrets gave another answer than 401", wrong.Load())
-	}
-	if reads := secrets.reads - before; reads >= 1000 {
-		t.Errorf("2050 secrets took %d reads, want far fewer", reads)
-	}
-	// One line went out, and the rest is counted for the next.
-	if held := d.spec.Directory.refused.held; held != 1999 {
-		t.Errorf("%d lines are held back after 2000 wrong secrets, want 1999", held)
-	}
-	refused := &refusedSecrets{}
-	now := time.Now()
-	for i, want := range []bool{true, false, false} {
-		if _, ok := refused.allow(now.Add(time.Duration(i) * time.Second)); ok != want {
-			t.Errorf("the line %d is written: %t, want %t", i, ok, want)
+		strangers.Wait()
+		if wrong.Load() != 0 {
+			t.Errorf("%d wrong secrets gave another answer than 401", wrong.Load())
 		}
-	}
-	if held, ok := refused.allow(now.Add(refusedEvery)); !ok || held != 2 {
-		t.Errorf("the line after a minute is written: %t, with %d held back, want 2", ok, held)
-	}
+		if reads := secrets.reads - before; reads >= 1000 {
+			t.Errorf("2050 secrets took %d reads, want far fewer", reads)
+		}
+		// One line went out, and the rest is counted for the next.
+		if held := d.spec.Directory.refused.held; held != 1999 {
+			t.Errorf("%d lines are held back after 2000 wrong secrets, want 1999", held)
+		}
+		refused := &refusedSecrets{}
+		now := time.Now()
+		for i, want := range []bool{true, false, false} {
+			if _, ok := refused.allow(now.Add(time.Duration(i) * time.Second)); ok != want {
+				t.Errorf("the line %d is written: %t, want %t", i, ok, want)
+			}
+		}
+		if held, ok := refused.allow(now.Add(refusedEvery)); !ok || held != 2 {
+			t.Errorf("the line after a minute is written: %t, with %d held back, want 2", ok, held)
+		}
+	})
 }

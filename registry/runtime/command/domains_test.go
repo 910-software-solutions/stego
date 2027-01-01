@@ -107,7 +107,7 @@ const (
 )
 
 func TestDomains(t *testing.T) {
-	t.Run("An administrator proves a domain, and a person of the company joins with its role", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC31-T01 An administrator proves a domain, and a person of the company joins with its role", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		var d domainItem
 		body := f.must(t, http.StatusCreated, `"state":"pending"`, "ann", "POST /stego/domains", "k", corp)
@@ -151,7 +151,7 @@ func TestDomains(t *testing.T) {
 			t.Errorf("%d audit rows of the join", n)
 		}
 	})
-	t.Run("Only a sign-in that proves the same domain opens the tenant", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC17-T02 Only a sign-in that proves the same domain opens the tenant", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		f.proved(t, z, "k")
 		accounts := f.count("SELECT count(*) FROM stego_accounts")
@@ -165,7 +165,7 @@ func TestDomains(t *testing.T) {
 		}
 		f.must(t, http.StatusBadRequest, "", "bob", joinRoute, "", `{"tenant_id":"team","role":"admin"}`)
 	})
-	t.Run("Only an administrator with a recent sign-in opens the tenant to a company", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC32-T01 Only an administrator with a recent sign-in opens the tenant to a company", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		d := f.proved(t, z, "k")
 		f.must(t, http.StatusOK, "", "bob", joinRoute, "", joinTeam)
@@ -189,7 +189,7 @@ func TestDomains(t *testing.T) {
 			t.Error("an ended domain keeps its token")
 		}
 	})
-	t.Run("A person whom an administrator removed joins again only by a later invitation", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC31-T01 A person whom an administrator removed joins again only by a later invitation", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		f.proved(t, z, "k")
 		early := f.invited(t, "ann", "i1", `"editor"`)
@@ -207,7 +207,7 @@ func TestDomains(t *testing.T) {
 		f.must(t, http.StatusOK, "", "bob", "POST /stego/members/leave", "l", "")
 		f.must(t, http.StatusOK, "", "bob", joinRoute, "", joinTeam)
 	})
-	t.Run("A join looks an old record up again, and a record that is gone closes the tenant", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC17-T03 A join looks an old record up again, and a record that is gone closes the tenant", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		d := f.proved(t, z, "k")
 		before := z.count()
@@ -227,7 +227,7 @@ func TestDomains(t *testing.T) {
 		f.must(t, http.StatusOK, "", "dan", joinRoute, "", joinTeam)
 		f.must(t, http.StatusConflict, ErrorCodeMemberLimit, "hal", joinRoute, "", joinTeam)
 	})
-	t.Run("The controller ends a domain whose record was not seen for seven days, also when it is there again", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC17-T03 The controller ends a domain whose record was not seen for seven days, also when it is there again", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		d := f.proved(t, z, "k")
 		run := func() {
@@ -264,7 +264,7 @@ func TestDomains(t *testing.T) {
 		}
 		f.must(t, http.StatusOK, `"state":"pending"`, "ann", "POST /stego/domains/"+fresh.DomainID+"/check", "c2", "")
 	})
-	t.Run("Two joins and a removal at one time leave one state, and the runtime role reads no table", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC17-T02 Two joins and a removal at one time leave one state, and the runtime role reads no table", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		f.proved(t, z, "k")
 		var group sync.WaitGroup
