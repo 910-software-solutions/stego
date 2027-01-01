@@ -330,19 +330,20 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // The provider cannot search one tenant only, so it also gives what the principal reaches in other tenants. When the
 // search read MaxForeignResults of those and has not ended, searchKeys gives no keys (nil), and the list pages the
 // table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
+//
+// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
 	keys, seen, foreign := []string{}, map[string]bool{}, 0
 	var token authz.PageToken
-	for {
-		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit})
+	place := func() {}
+	defer func() { place() }()
+	for long := false; ; {
+		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
+		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit, Single: true})
 		if errors.Is(err, authz.ErrNoSearch) {
 			return nil, err
-		}
-		if errors.Is(err, authz.ErrSearchExhausted) {
-			c.abandoned(ctx, e)
-			return nil, nil
 		}
 		if err != nil {
 			return nil, undecided(ctx, e.spec.Name, err)
@@ -369,6 +370,13 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 			return nil, nil
 		}
 		token = found.Next
+		if !long {
+			give, err := c.searchPlace(ctx, e)
+			if err != nil {
+				return nil, err
+			}
+			long, place = true, give
+		}
 	}
 }
 

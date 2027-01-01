@@ -89,6 +89,7 @@ var titles = map[int]string{
 	http.StatusUnauthorized:        "the request is not authenticated",
 	http.StatusNotFound:            "the resource is not found",
 	http.StatusMethodNotAllowed:    "the method is not allowed",
+	http.StatusTooManyRequests:     "too many long lists at one time",
 	http.StatusInternalServerError: "the query failed",
 	http.StatusServiceUnavailable:  "the read could not be decided",
 	StatusClientClosedRequest:      "the client closed the request",
@@ -183,6 +184,8 @@ func statusOf(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrBadCursor), errors.Is(err, ErrBadRequest):
 		return http.StatusBadRequest
+	case errors.Is(err, ErrSearchBusy):
+		return http.StatusTooManyRequests
 	case Transient(err):
 		// A read that the provider could not decide now, or that the database could not serve now; a refusal of the
 		// provider is 500 (ST-SUP-Q140; walkthrough 10, B7).
@@ -216,7 +219,8 @@ const ErrorCodeUnavailable = "unavailable"
 // answerOf gives the status and the fixed code of an error of Run for a request of the context ctx: a declared
 // refusal of refusal is its status and code; a database that cannot serve now is 503 unavailable; an error that
 // statusOf answers 500 is 499 client_closed when its caller went away (CallerGone) and has the code internal else;
-// another status has no code.
+// a
+// list whose long search got no place (ErrSearchBusy) is 429 with its code; another status has no code.
 func answerOf(ctx context.Context, err error, refusal func(error) (int, string, bool)) (int, string) {
 	status, code := statusOf(err), ""
 	if refusal != nil {
@@ -232,6 +236,8 @@ func answerOf(ctx context.Context, err error, refusal func(error) (int, string, 
 		code = ErrorCodeInternal
 	case status == http.StatusServiceUnavailable && !undecidedNow(err):
 		code = ErrorCodeUnavailable
+	case errors.Is(err, ErrSearchBusy):
+		code = ErrorCodeSearchBusy
 	}
 	return status, code
 }
@@ -256,6 +262,8 @@ func (rt *Runtime) writeCodedProblem(w http.ResponseWriter, status int, code str
 		// The revocation that the read waits for was still pending: the client reads again after a second
 		// (decision ST-SUP-Q238 (b)).
 		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case status == http.StatusTooManyRequests && code == ErrorCodeSearchBusy:
+		w.Header().Set("Retry-After", RetryAfter())
 	case status == http.StatusServiceUnavailable:
 		// A 503 is a read that the provider could not decide now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", RetryAfter())

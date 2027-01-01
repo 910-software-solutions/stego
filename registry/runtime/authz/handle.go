@@ -468,7 +468,7 @@ var ErrSearchExhausted = errors.New("authz: the search read its most provider pa
 // (ST-SUP-RP06-LC22). Because a drop can empty a provider page, Search reads further provider pages until it has
 // page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages and until
 // it dropped MaxSearchDropped results; so it never returns an empty page before the end, and returns
-// ErrSearchExhausted when a bound is reached with no result.
+// ErrSearchExhausted when a bound is reached with no result. With page.Single it gives each provider page as it is.
 func (h *Handle) Search(ctx context.Context, action, resourceType string, c Context, page Page) (SearchResult, error) {
 	floor, err := h.floor(ctx)
 	if err != nil {
@@ -492,6 +492,9 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 		filled.Next, filled.Token = mapped.Next, mapped.Token
 		full := len(filled.Resources) > 0 && (page.Limit == 0 || len(filled.Resources) >= page.Limit)
 		if full || filled.Next.IsZero() {
+			return filled, nil
+		}
+		if page.Single {
 			return filled, nil
 		}
 		if filled.Dropped >= MaxSearchDropped {
