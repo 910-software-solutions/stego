@@ -168,7 +168,7 @@ type WorkerParts struct {
 	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
 	// (ST-SUP-RP07-LC14). TreeShares tells that a row of one of them can be shared: its delete ends its shares and closes
 	// the stored answers of the guests who held one, so the worker role may call the functions that do it
-	// (tenant.SharesRemoverGrants, idempotency.GuestAnswersMigration), and gets no right on the stored answers.
+	// (tenant.SharesWorkerGrants, idempotency.GuestAnswersMigration), and gets no right on the stored answers.
 	TreeTables []string
 	// ChildTables are the tables in public of the child entities of Trees with a trash, whose rows go with the row that they
 	// are in: the worker role gets the grants of TreeTables on them too (ST-SUP-RP10-LC76).
