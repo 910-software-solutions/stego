@@ -125,6 +125,41 @@ func TestRuntimeGRPC(t *testing.T) {
 	}
 }
 
+// TestGuestsGRPC runs the gRPC test service with guests: a partner of an order reads it and adds a note to it.
+func TestGuestsGRPC(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	postgres := tlsPostgres(t)
+	p := newGRPCProject(t, stegoBinary(t))
+	p.write("service.yaml", strings.NewReplacer("admin: admin}\n", "admin: admin}\n  guests: {permission: see_guests}\n",
+		"    permissions: {read: view, list: view}\n", "    permissions: {read: view, list: view}\n    shares:\n      partner: {given_by: manage}\n").Replace(p.read("service.yaml")))
+	p.write("authz/schema.zed", strings.NewReplacer("definition user {}\n", "definition user {}\n\ndefinition guest {}\n", "	permission place_order = placer\n", "	permission place_order = placer\n	permission see_guests = admin\n",
+		"	permission view = owner + viewer\n	permission edit = owner\n", "	relation partner: user | guest\n	permission view = owner + viewer + partner\n	permission edit = owner + partner\n	permission manage = owner\n").Replace(p.read("authz/schema.zed")))
+	p.stego("apply")
+	for from, to := range map[string]string{filepath.Join(grpcFixture, "check", "grpc_test.go"): "grpc_test.go", filepath.Join("testdata", "guests_wiring", "check", "grpc_guest_test.go"): "guest_test.go"} {
+		check, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.write("out/grpccheck/"+to, string(check))
+	}
+	p.useLocalRuntime()
+	p.goCommand("mod", "tidy")
+	binary := filepath.Join(p.dir, "bin", "service")
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	endpoint, key := startWiringSpiceDB(t)
+	output, runErr := runTLSCheck(t, p.dir, "./out/grpccheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_GRPC_BINARY="+binary),
+		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestGRPCGuests$")
+	const id = "ST-SUP-RP04-LC23-T16 Over gRPC a guest reads the shared row, streams it alone and writes under it, gets the same answer for a hidden and for a missing row, and nothing after the end"
+	t.Run(id, func(t *testing.T) {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestGRPCGuests/"+strings.ReplaceAll(id, " ", "_")+" ") {
+			t.Fatalf("the check did not run and pass (%v):\n%s", runErr, output)
+		}
+	})
+}
+
 func TestGRPCSecretPathParameter(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the stego binary")

@@ -159,12 +159,18 @@ func TestMembershipWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestMembers", membershipChecks)
 }
 
-// membershipProject generates and builds the service of the declaration and gives its project and binary.
-func membershipProject(t *testing.T, schema, service string) (*wiringProject, string) {
+// membershipProject generates and builds the service of the declaration, with the project files of the folders more, and
+// gives its project and binary.
+func membershipProject(t *testing.T, schema, service string, more ...string) (*wiringProject, string) {
 	t.Helper()
 	p := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
 	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(revocationFixture, "project"))); err != nil {
 		t.Fatal(err)
+	}
+	for _, folder := range more {
+		if err := os.CopyFS(p.dir, os.DirFS(folder)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	p.write("authz/schema.zed", schema)
 	p.write("service.yaml", service)
@@ -186,7 +192,7 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	t.Helper()
 	postgres := tlsPostgres(t)
 	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
-		"membership_wiring/check/guests_test.go": "guests_test.go"} {
+		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -315,4 +321,74 @@ func TestGuestsWiring(t *testing.T) {
 		}
 	}
 	checkMembership(t, p, binary, "TestGuests", guestsChecks)
+}
+
+// wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can
+// meet: members, a file on each of two entities, who changed and who viewed a row, an upsert, and a command that leaves a
+// message for a worker. A partner may use the command and read who changed the row.
+var (
+	wideGuestsService = strings.NewReplacer(
+		"  guests: {permission: see_guests, max_people: 3}\n", `  guests: {permission: see_guests, max_people: 3}
+  members:
+    permission: manage_members
+    view: see_members
+    admin_given_by: manage_admins
+    roles:
+      editor: {label: Can write}
+`,
+		"  - {component: idempotency, ", "  - {component: worker, accepted_until: 2027-04-30, reason: the generated service runs its declared workers}\n  - {component: idempotency, ",
+		"route: POST /documents/{documentId}/viewers", "route: POST /documents/{documentId}/share",
+		"import_path: docs/v1/docs.proto}\n", "import_path: docs/v1/docs.proto}\n      - {path: proto/guests.proto, import_path: guests/v1/guests.proto}\n",
+		"      - {name: title, type: string, min_length: 1, max_length: 255}\n", `      - {name: title, type: string, min_length: 1, max_length: 255}
+      - {name: scan, type: file, max_bytes: 1MiB, media_types: [any], sensitivity: public}
+`,
+		"permissions: {create: create_document, read: view, update: edit, delete: edit, list: view}", "permissions: {create: create_document, read: view, update: edit, delete: edit, list: view, upload: edit, activity: contribute, viewers: edit}",
+		"    operations: [create, read, update, delete, list]\ncommands:\n", `    operations: [create, read, update, delete, list, activity, viewers]
+commands:
+  - name: sign-document
+    writes: [Note, Document]
+    resource_type: document
+    permission: contribute
+    resource_member: documentId
+    route: POST /documents/{documentId}/sign
+    fill: sign-document
+    effects:
+      - {destination: signs, name: signed}
+`,
+		"      - {name: text, type: string, min_length: 1, max_length: 255}\n", `      - {name: text, type: string, min_length: 1, max_length: 255}
+      - {name: label, type: string, max_length: 40}
+      - {name: proof, type: file, max_bytes: 1MiB, media_types: [any], sensitivity: public}
+`,
+		"permissions: {create: public, read: view, update: edit, delete: edit, list: view}", "permissions: {create: public, read: view, update: edit, delete: edit, list: view, upsert: edit, upload: edit, viewers: edit}",
+		"    operations: [create, read, update, delete, list]\n  documents:", "    operations: [create, read, update, delete, list, upsert, viewers]\n    upsert_key: [document_id, label]\n  documents:",
+	).Replace(guestsService) + `workers:
+  - name: stamp-documents
+    trigger: consumes signs
+    writes: [Document]
+    resource_type: document
+    permission: stamp
+    fill: stamp-documents
+`
+	wideGuestsSchema = strings.NewReplacer("definition service {\n", "definition tenant {\n	relation worker_stamp_documents: service_account\n	permission stamp = worker_stamp_documents\n}\n\ndefinition service {\n",
+		"	permission create_document = admin\n", "	relation editor: user\n	permission manage_admins = admin\n	permission manage_members = admin\n	permission see_members = admin + editor\n	permission create_document = admin + editor\n",
+		"definition document {\n", "definition document {\n	relation tenant: tenant\n	permission stamp = tenant->worker_stamp_documents\n").Replace(guestsSchema)
+)
+
+// wideGuestsChecks are the checks of the generated service that TestWideGuestsWiring runs.
+var wideGuestsChecks = []string{
+	"ST-SUP-RP04-LC23-T11 A guest reads the file of the shared row, writes one of their own row, and gets no byte of another row or after the end",
+	"ST-SUP-RP04-LC23-T12 A guest reads who changed the shared row only when their share opens it, and who viewed it never, and is a viewer of the row",
+	"ST-SUP-RP04-LC23-T13 An upsert and a command of a guest write under the shared row only, and a message that they left does nothing after the share ended",
+	"ST-SUP-RP04-LC23-T14 A list of a guest is the same with 1,100 hidden rows and with 12,000 rows elsewhere, with a filter, an order and a page size",
+	"ST-SUP-RP04-LC23-T15 In a service with members, files, the history, an upsert and a command, no operation gives a guest anything of another row or tells that it is there",
+}
+
+// The proof of the guests in a service with each part that a request of theirs can meet.
+func TestWideGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, wideGuestsSchema, wideGuestsService, filepath.Join("testdata", "guests_wiring", "project"))
+	checkMembership(t, p, binary, "TestWideGuests", wideGuestsChecks)
 }

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 )
@@ -237,19 +240,59 @@ func (f *fixture) related(resourceType string) (out []string) {
 	}
 }
 
-// state gives a text of each row and each tuple that an act of a guest could change.
-func (f *fixture) state() string {
+// unrelated are the tables that change with no act of a guest, or that say that a guest was refused: the audit of each
+// refusal and its copies, the leases, the running releases and what the relay did.
+var unrelated = []string{"public.audit_", "stego_audit_sink.", "public.leases", "stego_outbox.destinations", "stego_schema."}
+
+// state gives a digest of each other table, and each tuple, that an act of a guest could change: also the messages, the
+// stored answers, the files and who viewed a row.
+func (f *fixture) state() map[string]string {
 	f.t.Helper()
-	var text string
-	must(f.t, f.admin.QueryRow(`SELECT (SELECT coalesce(string_agg(d::text, ';' ORDER BY d::text), '') FROM documents d) || (SELECT coalesce(string_agg(n::text, ';' ORDER BY n::text), '') FROM notes n)
-		|| (SELECT coalesce(string_agg(m::text, ';' ORDER BY m::text), '') FROM stego_members m) || (SELECT coalesce(string_agg(s::text, ';' ORDER BY s::text), '') FROM stego_shares s)
-		|| (SELECT coalesce(string_agg(i::text, ';' ORDER BY i::text), '') FROM stego_share_invitations i)`).Scan(&text))
-	return text + strings.Join(f.related("document"), ";") + strings.Join(f.related("note"), ";") + strings.Join(f.tuples(), ";")
+	rows, err := f.admin.Query("SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")
+	must(f.t, err)
+	out := map[string]string{"tuples": strings.Join(f.related("document"), ";") + strings.Join(f.related("note"), ";") + strings.Join(f.tuples(), ";")}
+	for rows.Next() {
+		var schema, table, digest string
+		must(f.t, rows.Scan(&schema, &table))
+		name := schema + "." + table
+		if slices.ContainsFunc(unrelated, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+			continue
+		}
+		where := ""
+		if name == "stego_outbox.messages" {
+			where = " WHERE destination <> 'audit-sink'"
+		}
+		must(f.t, f.admin.QueryRow("SELECT md5(coalesce(string_agg(t::text, ';' ORDER BY t::text), '')) || ' of ' || count(*) FROM "+quote(schema)+"."+quote(table)+" AS t"+where).Scan(&digest))
+		out[name] = digest
+	}
+	must(f.t, rows.Err())
+	return out
 }
+
+// settled gives the state once it stays the same for half a second: the relay, the workers and the copies of the audit run
+// on after an answer.
+func (f *fixture) settled() (state map[string]string) {
+	f.t.Helper()
+	state = f.state()
+	f.eventually("a state that stays", func() bool {
+		before := state
+		time.Sleep(500 * time.Millisecond)
+		state = f.state()
+		return maps.Equal(before, state)
+	})
+	return state
+}
+
+// timestamp is the time of a problem answer, which is the one part of it that changes from call to call.
+var timestamp = regexp.MustCompile(`"timestamp":"[^"]*"`)
+
+// place is a row and a note under it that a request names.
+type place struct{ row, note string }
 
 // wall sends each operation of the document that selects a tenant as sub, with the row and the note, which sub has no
 // share of, in each place of its path, its query and its body. It expects each to be refused, or to be a list with
-// nothing of them, no word of hidden in an answer, and no change.
+// nothing of them, no word of hidden in an answer, and no change. The same operation with a row and a note that are not there
+// has the same answer, so none tells that the row is there.
 func (f *fixture) wall(t *testing.T, tenant, sub, row, note string, hidden []string) {
 	t.Helper()
 	data, err := os.ReadFile("../internal/api/openapi.json")
@@ -258,71 +301,97 @@ func (f *fixture) wall(t *testing.T, tenant, sub, row, note string, hidden []str
 		Paths map[string]map[string]json.RawMessage `json:"paths"`
 	}
 	must(t, json.Unmarshal(data, &doc))
-	before, sent := f.state(), 0
+	shut, absent := place{row, note}, place{"0190a0a0-0000-7000-8000-00000000dead", "0190a0a0-0000-7000-8000-00000000beef"}
+	before, sent := f.settled(), 0
 	for path, item := range doc.Paths {
 		for method, raw := range item {
-			var op struct {
-				Parameters []struct {
-					Name string `json:"name"`
-				} `json:"parameters"`
-				Body struct {
-					Content map[string]struct {
-						Schema map[string]any `json:"schema"`
-					} `json:"content"`
-				} `json:"requestBody"`
-			}
-			if json.Unmarshal(raw, &op) != nil || !slices.ContainsFunc(op.Parameters, func(p struct {
-				Name string `json:"name"`
-			}) bool {
-				return p.Name == "Stego-Tenant"
-			}) {
+			var op operation
+			if json.Unmarshal(raw, &op) != nil || !slices.ContainsFunc(op.Parameters, func(p parameter) bool { return p.Name == "Stego-Tenant" }) {
 				continue
-			}
-			target := strings.TrimPrefix(path, "/api/notes/v1")
-			if target == path {
-				target = "/../../.." + path
-			}
-			// The last place of a path of a note is the note, and each other one the row.
-			parts := strings.Split(target, "/")
-			for i, part := range parts {
-				if strings.HasPrefix(part, "{") {
-					if parts[i] = row; parts[i-1] == "notes" {
-						parts[i] = note
-					}
-				}
-			}
-			target = strings.Join(parts, "/")
-			if strings.HasSuffix(target, "/stego/shares") {
-				target += "?entity=Document&id=" + row
-			}
-			body := ""
-			for _, content := range op.Body.Content {
-				value, err := json.Marshal(f.sample(data, content.Schema, row, sub))
-				must(t, err)
-				body = string(value)
 			}
 			method = strings.ToUpper(method)
 			for _, base := range []string{f.a, f.b} {
-				a := f.send(base, sub, method, target, body, tenantOf(tenant))
-				sent++
-				listed := method == http.MethodGet && a.status == http.StatusOK && !strings.Contains(target, row)
-				if !listed && a.status != http.StatusNotFound {
-					t.Errorf("%s has %s %s with %s: %d %s", sub, method, target, body, a.status, a.text)
-				}
-				for _, word := range hidden {
-					if strings.Contains(a.text, word) {
-						t.Errorf("the answer of %s %s holds %q: %s", method, target, word, a.text)
+				var texts [2]string
+				for i, at := range []place{shut, absent} {
+					target, body, media := f.request(data, path, op, at, sub)
+					a := f.send(base, sub, method, target, body, tenantOf(tenant), "Content-Type: "+media)
+					sent++
+					listed := method == http.MethodGet && a.status == http.StatusOK && !strings.Contains(target, at.row)
+					if !listed && a.status != http.StatusNotFound {
+						t.Errorf("%s has %s %s with %s: %d %s", sub, method, target, body, a.status, a.text)
 					}
+					for _, word := range hidden {
+						if strings.Contains(a.text, word) {
+							t.Errorf("the answer of %s %s holds %q: %s", method, target, word, a.text)
+						}
+					}
+					var names []string
+					for name := range a.header {
+						names = append(names, name)
+					}
+					slices.Sort(names)
+					texts[i] = strings.NewReplacer(at.row, "ROW", at.note, "NOTE").Replace(fmt.Sprintf("%d %s %s %q", a.status, a.header.Get("Content-Type"), timestamp.ReplaceAllString(a.text, ""), names))
+				}
+				if texts[0] != texts[1] {
+					t.Errorf("%s %s tells %s that a row is there:\n%s\n%s", method, path, sub, texts[0], texts[1])
 				}
 			}
 		}
 	}
-	if sent < 30 {
+	if sent < 60 {
 		t.Errorf("the wall sent %d requests, want each operation of the document", sent)
 	}
-	if after := f.state(); after != before {
-		t.Errorf("an act of %s changed something:\n%s\n%s", sub, before, after)
+	after := f.settled()
+	for name := range after {
+		if after[name] != before[name] {
+			t.Errorf("an act of %s changed %s: %s, and now %s", sub, name, before[name], after[name])
+		}
 	}
+}
+
+type parameter struct {
+	Name string `json:"name"`
+}
+
+// operation is what the wall reads of one operation of the document.
+type operation struct {
+	Parameters []parameter `json:"parameters"`
+	Body       struct {
+		Content map[string]struct {
+			Schema map[string]any `json:"schema"`
+		} `json:"content"`
+	} `json:"requestBody"`
+}
+
+// request gives the path, the body and its media type of a good request of op that names the row and the note of at.
+func (f *fixture) request(document []byte, path string, op operation, at place, sub string) (target, body, media string) {
+	f.t.Helper()
+	target = strings.TrimPrefix(path, "/api/notes/v1")
+	if target == path {
+		target = "/../../.." + path
+	}
+	// The place after notes in a path is the note, and each other one the row.
+	parts := strings.Split(target, "/")
+	for i, part := range parts {
+		if strings.HasPrefix(part, "{") {
+			if parts[i] = at.row; parts[i-1] == "notes" {
+				parts[i] = at.note
+			}
+		}
+	}
+	if target = strings.Join(parts, "/"); strings.HasSuffix(target, "/stego/shares") {
+		target += "?entity=Document&id=" + at.row
+	}
+	media = "application/json"
+	for name, content := range op.Body.Content {
+		if name != "application/json" {
+			return target, "the bytes of a file", "application/octet-stream"
+		}
+		value, err := json.Marshal(f.sample(document, content.Schema, at.row, sub))
+		must(f.t, err)
+		body = string(value)
+	}
+	return target, body, media
 }
 
 // sample gives a good value of a schema of the document, with row as each ID, and the account of sub as each person.
@@ -361,7 +430,8 @@ func (f *fixture) sample(document []byte, schema map[string]any, row, sub string
 	case schema["type"] == "boolean":
 		return true
 	case schema["type"] == "array":
-		return []any{}
+		items, _ := schema["items"].(map[string]any)
+		return []any{f.sample(document, items, row, sub)}
 	}
 	return "x"
 }
