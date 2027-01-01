@@ -70,6 +70,11 @@ func (e *Entity[T]) keepCaller(stored, value T) T {
 	return value
 }
 
+// hasLast tells whether a field of the entity holds who wrote the row last.
+func (e *Entity[T]) hasLast() bool {
+	return slices.ContainsFunc(e.spec.Caller, func(f CallerField[T]) bool { return f.Last })
+}
+
 // lastCaller gives the value that s writes on a stored row: each field of the latest write names the principal of s.
 func (e *Entity[T]) lastCaller(s *state, value T) T {
 	for _, f := range e.spec.Caller {

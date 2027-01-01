@@ -370,6 +370,9 @@ fields:
 - A file whose scan ends is a change of the row by the worker of the scan, as the
   audit says it. So `updated_by` names that worker after an upload to a field with
   a scan.
+- An archive, a trash and the way back from each are changes of the row too. A row
+  below it that only goes along keeps who changed it last.
+- For a guest it is the ID of the account of the guest.
 - In a new entity, use the lines above. For an entity that has rows, see
   [Name people by ID](upgrade.md#name-people-by-id).
 
