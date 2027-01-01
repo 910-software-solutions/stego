@@ -489,6 +489,10 @@ type ConfigField struct {
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
+	// ID is the permanent ID of the collection, when it is not the name, and Label the name that the author wrote, when it
+	// is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID     string `yaml:"id,omitempty" json:"-"`
+	Label  string `yaml:"-" json:"-"`
 	Name   string `yaml:"-"`
 	Entity string `yaml:"entity"`
 	// EntityLabel is the written name of the entity, only when it is not its ID (Entity.Label).
@@ -676,18 +680,20 @@ type ServiceDeclaration struct {
 	// (ST-GEN-Q47): reading the declaration takes them out of Entities and Collections, so that only the code that
 	// gives back the stored shape of an earlier step reads them. EntityOrder and CollectionOrder are the names of
 	// all entities and of all collections in the order of the declaration.
-	DroppedEntities    []Entity          `yaml:"-"`
-	DroppedCollections []Collection      `yaml:"-"`
-	EntityOrder        []string          `yaml:"-"`
-	CollectionOrder    []string          `yaml:"-"`
-	Slots              []SlotDeclaration `yaml:"slots"`
-	Mixins             []string          `yaml:"mixins,omitempty"`
-	Overrides          map[string]any    `yaml:"overrides,omitempty"`
-	FillModules        []FillModule      `yaml:"fill_modules,omitempty"`
-	Idempotency        *Idempotency      `yaml:"idempotency,omitempty"`
-	Tenancy            *Tenancy          `yaml:"tenancy,omitempty"`
-	Audit              *Audit            `yaml:"audit,omitempty"`
-	Controllers        []Controller      `yaml:"controllers,omitempty"`
+	DroppedEntities    []Entity     `yaml:"-"`
+	DroppedCollections []Collection `yaml:"-"`
+	EntityOrder        []string     `yaml:"-"`
+	CollectionOrder    []string     `yaml:"-"`
+	// destinationLabels has the written name of each destination of a component's setting whose name is not its ID.
+	destinationLabels map[string]string `yaml:"-"`
+	Slots             []SlotDeclaration `yaml:"slots"`
+	Mixins            []string          `yaml:"mixins,omitempty"`
+	Overrides         map[string]any    `yaml:"overrides,omitempty"`
+	FillModules       []FillModule      `yaml:"fill_modules,omitempty"`
+	Idempotency       *Idempotency      `yaml:"idempotency,omitempty"`
+	Tenancy           *Tenancy          `yaml:"tenancy,omitempty"`
+	Audit             *Audit            `yaml:"audit,omitempty"`
+	Controllers       []Controller      `yaml:"controllers,omitempty"`
 	// Files are the settings of the files of the service, for one with a file field (ST-DECL-EN01).
 	Files *ServiceFiles `yaml:"files,omitempty"`
 	// Commands are the business commands that the service's own code carries out (ST-DECL-EN18).

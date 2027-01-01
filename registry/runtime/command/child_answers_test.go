@@ -16,7 +16,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // lockedAnswer is what one request saw and did, whose fill makes one locked read of a child: the answer of the

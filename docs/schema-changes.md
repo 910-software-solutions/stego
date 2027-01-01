@@ -79,6 +79,35 @@ The waiting messages of the worker, its lease, its audit and its relation
 `worker_send_mail` in SpiceDB go by the ID, so the worker goes on with its work
 under the new name. The four kinds share one scope: no two of them have one ID.
 
+Each other thing with a name takes the line too:
+
+```yaml
+collections:
+  clients: {id: customers, entity: Client, operations: [read, list]}
+subscriptions:
+  - {name: orders-in, id: shop-orders, source: shop, events: [shop.order.created]}
+commands:
+  - {name: place-order, writes: [Order], fill: place-order, effects: [{name: greet, id: welcome, destination: letters}]}
+workers:
+  - {name: send-mail, trigger: consumes letters, destination_id: mail, writes: [Order], fill: send-mail}
+invariants:
+  - {name: single_order, id: one_open_order, kind: unique, on: Order, by: [client_id], where: state = 'open'}
+```
+
+- **A destination** has its line where it is declared. For a destination that a
+  worker consumes, this is the `destination_id` of the worker, because the `id`
+  there is the ID of the worker. For an item of the setting `destinations` of a
+  component, it is the `id` of the item. The effects name the destination.
+- **An effect** is one thing, also when more than one command or worker stages
+  it. Write the same `id` on each of its lines.
+- **A ledger** takes the line on an account, and on a transfer code as
+  `{name: refill, id: top_up}`.
+
+What waits in the queue, the key by which a partner knows a repeated message,
+the index of an invariant and the rows of a ledger go by the ID. The name of a
+collection, a command or an effect in the API and in the code of a fill stays
+the ID too, so no client and no fill changes.
+
 - **Write the name** in each reference of the declaration: `to`, `writes`,
   `patchable`, `scope`, `emitted_by`, an invariant and the other keys.
 - **Write the ID** in `schema_changes`, in `schema_history` and in the settings
@@ -93,11 +122,13 @@ one release, only you can see that two IDs are crossed.
 When you forget the `id`, STEGO sees a thing that is gone, and refuses the
 change. The fault gives the line to write. Do not declare a `drop` for the old
 name: the contract step of a drop deletes the stored values for good. For a
-command, a query, a controller and a worker on a schedule, `stego compat` cannot
-tell a new name from a removal and an addition in one release. So take the old
-one out in a release of its own when it must go.
-A worker that consumes a destination goes in two releases: see
-[Remove a worker](workers.md#remove-a-worker).
+command, a query, a controller, a worker on a schedule, a collection, an effect
+and an invariant, `stego compat` cannot tell a new name from a removal and an
+addition in one release. So take the old one out in a release of its own when
+it must go. A destination, and a worker that consumes one, go in two releases:
+see [Remove a worker](workers.md#remove-a-worker). An account and a transfer
+code of a ledger never go, because no row of a ledger is ever deleted: keep the
+line, and use it no more.
 
 | What you want | What to do |
 |---|---|

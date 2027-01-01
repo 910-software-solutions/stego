@@ -26,7 +26,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // eraser is the command test env with a runtime that has a key ring and a problem base, as each service with a pii

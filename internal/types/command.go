@@ -77,6 +77,10 @@ type Command struct {
 type Effect struct {
 	Destination string `yaml:"destination"`
 	Name        string `yaml:"name"`
+	// ID is the permanent ID of the effect, when it is not the name, and Label the name that the author wrote, when it
+	// is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 }
 
 // String writes the effect as destination: name, as the specification writes it.

@@ -1,8 +1,10 @@
 package types
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -30,12 +32,17 @@ var declarationKeys = map[string]string{
 	"Authorization.schema_path":                    "none",
 	"Authorization.subject_from_identity":          "none",
 	"Authorization.system_subject_type":            "none",
+	"JoinByDirectory.roles":                        "none",
+	"JoinByDomain.admin_claim_wait":                "none",
+	"JoinByDomain.roles":                           "none",
+	"TenantGuests.invitation_life":                 "none",
 	"Collection.can":                               "none",
 	"EarlierVersion.deprecated":                    "none",
 	"EarlierVersion.until":                         "none",
 	"VersionedName.name":                           "reference", // of old_patchable; one of old_operations is no field
 	"Collection.concurrency":                       "none",
 	"Collection.entity":                            "reference",
+	"Collection.id":                                "id",
 	"Collection.implicit":                          "none",
 	"Collection.implicit{key}":                     "reference",
 	"Collection.operations":                        "none",
@@ -69,7 +76,8 @@ var declarationKeys = map[string]string{
 	"Controller.tenants":                           "none",
 	"DeclaredInvariant.by":                         "reference",
 	"DeclaredInvariant.kind":                       "none",
-	"DeclaredInvariant.name":                       "none",
+	"DeclaredInvariant.id":                         "id",
+	"DeclaredInvariant.name":                       "reference", // the name itself, which reading replaces with the ID
 	"DeclaredInvariant.on":                         "reference",
 	"DeclaredInvariant.parent":                     "reference",
 	"DeclaredInvariant.range":                      "reference",
@@ -80,8 +88,9 @@ var declarationKeys = map[string]string{
 	"DeliveryEnvironments.revision":                "none",
 	"DeliverySource.path":                          "none",
 	"DeliverySource.repo":                          "none",
-	"Effect.destination":                           "none",
-	"Effect.name":                                  "none",
+	"Effect.destination":                           "reference",
+	"Effect.id":                                    "id",
+	"Effect.name":                                  "reference", // the name itself, which reading replaces with the ID
 	"Entity.activity_after_delete":                 "none",
 	"Entity.cleanup_owners":                        "none",
 	"Entity.cleanup_targets":                       "reference",
@@ -155,8 +164,8 @@ var declarationKeys = map[string]string{
 	"Idempotency.retention":                        "none",
 	"Ledger.currency":                              "none",
 	"Ledger.pending_timeout":                       "none",
-	"Ledger.transfer_codes":                        "none",
-	"LedgerAccount.name":                           "none",
+	"LedgerAccount.id":                             "id",
+	"LedgerAccount.name":                           "reference", // the name itself, which reading replaces with the ID
 	"LedgerAccount.normal":                         "none",
 	"LedgerAccount.owner":                          "none", // a code in lower snake case, which no entity name has
 	"ListTerm.field":                               "reference",
@@ -227,21 +236,20 @@ var declarationKeys = map[string]string{
 	"SlotAuthorization.relationships_written":      "none",
 	"SlotDeclaration.audit_annotations":            "none",
 	"SlotDeclaration.chain":                        "none",
-	"SlotDeclaration.collection":                   "none",
+	"SlotDeclaration.collection":                   "reference",
 	"SlotDeclaration.fan-out":                      "none",
 	"SlotDeclaration.gate":                         "none",
 	"SlotDeclaration.runs_as":                      "none",
 	"SlotDeclaration.slot":                         "none",
 	"Subscription.events":                          "none", // kinds of another service
-	"Subscription.name":                            "none",
+	"Subscription.id":                              "id",
+	"Subscription.name":                            "reference", // the name itself, which reading replaces with the ID
 	"Subscription.source":                          "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
 	"TenantGuests.permission":                      "none",
 	"TenantProvisioning.admin":                     "none",
-	"TenantProvisioning.opener":                    "none",
-	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",
@@ -254,7 +262,10 @@ var declarationKeys = map[string]string{
 	"Worker.permission":                            "none",
 	"Worker.reads":                                 "reference",
 	"Worker.resource_type":                         "none",
-	"Worker.trigger":                               "none", // an interval or a destination
+	"TransferCode.id":                              "id",
+	"TransferCode.name":                            "reference", // the name itself, which reading replaces with the ID
+	"Worker.destination_id":                        "id",
+	"Worker.trigger":                               "none", // an interval or a destination, which reading replaces with the ID (testPartsHoldTheirIDs)
 	"Worker.writes":                                "reference",
 	"WorkerList.entity":                            "reference",
 	"WorkerList.name":                              "none",
@@ -374,8 +385,17 @@ entities:
     fields:
       - {name: new_body, id: old_body, type: string}
       - {name: new_order, id: old_order, type: ref, to: NewOrder}
+  - name: NewWallet
+    id: OldWallet
+    kind: ledger
+    fields:
+      - {name: new_memo, id: old_memo, type: string}
+    ledger:
+      transfer_codes: [{name: new_topup, id: old_topup}]
+      accounts: [{name: new_member, id: old_member, normal: credit}]
 collections:
-  orders:
+  new-orders:
+    id: old-orders
     entity: NewOrder
     operations: [list]
     scope: {new_buyer: NewCustomer}
@@ -383,21 +403,23 @@ collections:
     upsert_key: [new_total]
     patchable: [new_state]
     old_patchable: [{name: new_end, last_version: 1}]
-  notes:
+  new-notes:
+    id: old-notes
     entity: NewNote
     operations: [list]
     scope: {new_order: NewOrder}
 invariants:
-  - {name: one_open, kind: unique, on: NewOrder, by: [new_buyer], where: "new_state = 'new_state' and new_total <> 0"}
-  - {name: no_clash, kind: no_overlap, on: NewOrder, by: [new_buyer], range: "new_start, new_end"}
-  - {name: within_limit, kind: sum_limit, on: NewOrder.new_total, parent: newcustomer.new_limit}
-  - {name: by_reference, kind: sum_limit, on: NewOrder.new_total, parent: new_buyer.new_limit}
+  - {name: new_open, id: old_open, kind: unique, on: NewOrder, by: [new_buyer], where: "new_state = 'new_state' and new_total <> 0"}
+  - {name: new_clash, id: old_clash, kind: no_overlap, on: NewOrder, by: [new_buyer], range: "new_start, new_end"}
+  - {name: new_within, id: old_within, kind: sum_limit, on: NewOrder.new_total, parent: newcustomer.new_limit}
+  - {name: new_by, id: old_by, kind: sum_limit, on: NewOrder.new_total, parent: new_buyer.new_limit}
 commands:
   - name: new-pay
     id: old-pay
     writes: [NewOrder]
     reads: [NewCustomer]
     resets_attempts: [NewCustomer.new_name]
+    effects: [{name: new-greet, id: old-greet, destination: new-letters}, {name: new-ship, id: old-ship, destination: new-partner}]
     lists: [{name: open, entity: NewOrder, filter: [{field: new_state, op: equals, value: new_state}]}]
 queries:
   - {name: new-find, id: old-find, reads: [NewOrder]}
@@ -408,10 +430,18 @@ workers:
     writes: [NewOrder]
     reads: [NewCustomer]
     lists: [{name: open, entity: NewOrder, filter: [{field: new_state, op: is_set}]}]
+  - {name: new-write, id: old-write, trigger: consumes new-letters, destination_id: old-letters, writes: [NewOrder], effects: [{name: new-ship, id: old-ship, destination: new-partner}]}
+  - {name: new-take, id: old-take, trigger: consumes new-feed, writes: [NewOrder]}
+subscriptions:
+  - {name: new-feed, id: old-feed, source: billing, events: [billing.invoice.created]}
+slots:
+  - {slot: after_create, collection: new-orders, chain: [tell]}
+overrides:
+  https-destination: {destinations: [{name: new-partner, id: old-partner, must_land: true}]}
 controllers:
   - {name: new-loop, id: old-loop}
 observations:
-  - {name: paid, kind: event, severity: info, emitted_by: [new-pay, new-find, new-sweep], fields: [{name: total, type: NewOrder.new_total}, {name: how, type: enum(new_state | other)}]}
+  - {name: paid, kind: event, severity: info, emitted_by: [new-pay, new-find, new-sweep, new-orders.after_create], fields: [{name: total, type: NewOrder.new_total}, {name: how, type: enum(new_state | other)}]}
 schema_changes:
   - {id: drop-note, kind: drop, entity: OldNote}
 schema_history:
@@ -474,7 +504,7 @@ func testEachReferenceOfTheDeclarationIsResolved(t *testing.T) {
 	if got := sd.Collections[0].Implicit["old_state"]; got != "new_state" {
 		t.Errorf("the value of an implicit field is %q, want new_state: a value is no name", got)
 	}
-	if !slices.Equal(sd.EntityOrder, []string{"OldCustomer", "OldOrder", "OldPlace", "OldNote"}) || len(sd.DroppedEntities) != 1 || len(sd.DroppedCollections) != 1 {
+	if !slices.Equal(sd.EntityOrder, []string{"OldCustomer", "OldOrder", "OldPlace", "OldNote", "OldWallet"}) || len(sd.DroppedEntities) != 1 || len(sd.DroppedCollections) != 1 {
 		t.Errorf("the order is %v with %d dropped entities and %d dropped collections; the parts must agree on the IDs", sd.EntityOrder, len(sd.DroppedEntities), len(sd.DroppedCollections))
 	}
 	if sd.Name != "old-shop" || sd.WrittenName() != "new-shop" {
@@ -499,18 +529,18 @@ func testDeclarationIsWrittenBackByItsNames(t *testing.T) {
 	if !reflect.DeepEqual(sd.AllEntities(), again.AllEntities()) || !reflect.DeepEqual(sd.AllCollections(), again.AllCollections()) {
 		t.Errorf("the entities or the collections changed on the way:\n%s", data)
 	}
-	// The marshaled text leaves the actions out, so the copy that it writes shows them.
-	if want := []Action{{"command", "old-pay", "new-pay"}, {"query", "old-find", "new-find"}, {"worker", "old-sweep", "new-sweep"}, {"controller", "old-loop", "new-loop"}}; !slices.Equal(sd.Actions(), want) {
-		t.Errorf("the actions are %v, want %v", sd.Actions(), want)
-	}
+	// The marshaled text leaves some parts out, so the copy that it writes shows them.
 	written := sd.asWritten()
-	for i, name := range []string{"new-pay", "new-find", "new-sweep", "new-loop"} {
-		if got := written.Actions()[i]; got.ID != name || got.Name != name {
-			t.Errorf("the action %d is written as %v, want the name %s", i, got, name)
+	for i, p := range sd.Parts() {
+		if got := written.Parts()[i]; got.ID != p.Name || got.Name != p.Name || got.Kind != p.Kind {
+			t.Errorf("the part %v is written as %v", p, got)
 		}
 	}
-	if got := written.Observations[0].EmittedBy; !slices.Equal(got, []string{"new-pay", "new-find", "new-sweep"}) || written.Workers[0].ID != "old-sweep" {
-		t.Errorf("the emitters are written as %v and the worker with the id %s", got, written.Workers[0].ID)
+	if got := written.Observations[0].EmittedBy; !slices.Equal(got, []string{"new-pay", "new-find", "new-sweep", "new-orders.after_create"}) || written.Workers[0].ID != "old-sweep" || written.Workers[1].DestinationID != "old-letters" {
+		t.Errorf("the emitters are written as %v and the workers as %+v", got, written.Workers)
+	}
+	if item := settingDestinations(written.Overrides["https-destination"])[0]; item["name"] != "new-partner" || item["id"] != "old-partner" {
+		t.Errorf("the destination of the component is written as %v", item)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.Contains(strings.ToLower(line), "old") && !slices.Contains([]string{"old_names:", "old_patchable:"}, strings.TrimSpace(line)) && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
@@ -537,7 +567,7 @@ func testDeclarationWithNoIDStaysAsWritten(t *testing.T) {
 	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "paper", "body", "order", "above", "kind"} {
 		text = strings.ReplaceAll(text, ", id: old_"+name, "")
 	}
-	text = strings.NewReplacer(", id: old-find", "", ", id: old-loop", "").Replace(text)
+	text = regexp.MustCompile(`, (destination_)?id: old[-_][a-z]+`).ReplaceAllString(text, "")
 	sd := readRenamed(t, strings.ReplaceAll(text, "OldNote", "NewNote"))
 	if len(sd.IdentityFaults) != 0 || len(sd.Renamed()) != 0 {
 		t.Fatalf("a declaration with no id has the faults %v and the renamed things %v", sd.IdentityFaults, sd.Renamed())
@@ -547,7 +577,76 @@ func testDeclarationWithNoIDStaysAsWritten(t *testing.T) {
 	}
 }
 
+// Each part has its ID after reading, and its name beside it.
+func testPartsHoldTheirIDs(t *testing.T) {
+	sd := readRenamed(t, renamedDeclaration)
+	if len(sd.IdentityFaults) != 0 {
+		t.Fatalf("reading gives the faults %v", sd.IdentityFaults)
+	}
+	var got []string
+	for _, p := range sd.Parts() {
+		got = append(got, fmt.Sprintf("%s %s=%s in %q: %s", p.Kind, p.Name, p.ID, p.In, p.Where))
+	}
+	want := []string{
+		"command new-pay=old-pay in \"\": ", "query new-find=old-find in \"\": ",
+		"worker new-sweep=old-sweep in \"\": ", "worker new-write=old-write in \"\": ", "worker new-take=old-take in \"\": ",
+		"controller new-loop=old-loop in \"\": ",
+		"collection new-orders=old-orders in \"\": ", "collection new-notes=old-notes in \"\": ",
+		"invariant new_open=old_open in \"\": ", "invariant new_clash=old_clash in \"\": ", "invariant new_within=old_within in \"\": ", "invariant new_by=old_by in \"\": ",
+		"subscription new-feed=old-feed in \"\": ",
+		"destination new-letters=old-letters in \"\": ", "destination new-partner=old-partner in \"\": ",
+		"effect new-greet=old-greet in \"old-letters\": the destination new-letters", "effect new-ship=old-ship in \"old-partner\": the destination new-partner",
+		"account new_member=old_member in \"OldWallet\": the ledger NewWallet", "transfer code new_topup=old_topup in \"OldWallet\": the ledger NewWallet",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the parts are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if sd.Workers[1].Trigger != "consumes old-letters" || sd.Workers[2].Trigger != "consumes old-feed" {
+		t.Errorf("the triggers are %q and %q", sd.Workers[1].Trigger, sd.Workers[2].Trigger)
+	}
+	// The setting of a component has the ID alone, as the messages in the queue have.
+	if item := settingDestinations(sd.Overrides["https-destination"])[0]; item["name"] != "old-partner" || item["id"] != nil || item["must_land"] != true {
+		t.Errorf("the component gets the destination %v", item)
+	}
+	// The mark of the schema is a digest of the JSON, which shows a code as a text.
+	if data, err := json.Marshal(sd.AllEntities()[4].Ledger); err != nil || !strings.Contains(string(data), `"TransferCodes":["old_topup"]`) || strings.Contains(string(data), "new") {
+		t.Errorf("the ledger is %s in JSON (%v)", data, err)
+	}
+}
+
+// A component never sees an id, also one that is the name.
+func testComponentSeesNoID(t *testing.T) {
+	sd := readRenamed(t, "kind: service\nname: shop\noverrides:\n  https-destination: {destinations: [{name: partner, id: partner}]}\n")
+	if item := settingDestinations(sd.Overrides["https-destination"])[0]; len(item) != 1 || item["name"] != "partner" || len(sd.IdentityFaults) != 0 {
+		t.Errorf("the component gets the destination %v, with the faults %v", item, sd.IdentityFaults)
+	}
+}
+
+// One text never stands for two parts of one scope.
+func testPartIDsStandForOneThing(t *testing.T) {
+	for _, c := range []struct{ name, old, new, path, says string }{
+		{"two lines of one effect with two ids", "writes: [NewOrder], effects: [{name: new-ship, id: old-ship,", "writes: [NewOrder], effects: [{name: new-ship,", "workers[1].effects[0].id", "it is one effect, so write the same id on each of its lines"},
+		{"a destination with the id of a subscription", "destination_id: old-letters", "destination_id: old-feed", "workers[1].destination_id", "has the id old-feed, and so has the subscription new-feed"},
+		{"a destination_id for a subscription", "trigger: consumes new-feed,", "trigger: consumes new-feed, destination_id: old-feed,", "workers[2].destination_id", "write the id on the line of the subscription"},
+		{"a destination_id with a schedule", "trigger: every 1m\n", "trigger: every 1m\n    destination_id: old-tick\n", "workers[0].destination_id", "consumes no destination"},
+		{"an effect that names its destination by the id", "id: old-greet, destination: new-letters", "id: old-greet, destination: old-letters", "commands[0].effects[0].destination", "so write new-letters"},
+		{"a slot that names its collection by the id", "collection: new-orders,", "collection: old-orders,", "slots[0].collection", "so write new-orders"},
+		{"an id that is no name", "{name: new_member, id: old_member,", "{name: new_member, id: Old-Member,", "entities[4].ledger.accounts[0].id", "does not match"},
+	} {
+		if strings.Count(renamedDeclaration, c.old) != 1 {
+			t.Fatalf("%s: the declaration holds %q %d times", c.name, c.old, strings.Count(renamedDeclaration, c.old))
+		}
+		sd := readRenamed(t, strings.Replace(renamedDeclaration, c.old, c.new, 1))
+		if !slices.ContainsFunc(sd.IdentityFaults, func(f IdentityFault) bool { return f.Path == c.path && strings.Contains(f.Message, c.says) }) {
+			t.Errorf("%s: want a fault at %s that says %q, got %+v", c.name, c.path, c.says, sd.IdentityFaults)
+		}
+	}
+}
+
 func TestPermanentIDs(t *testing.T) {
+	t.Run("ST-DECL-INV125-T Each part has its ID after reading, and its name beside it", testPartsHoldTheirIDs)
+	t.Run("ST-DECL-INV125-T A component never sees an id, also one that is the name", testComponentSeesNoID)
+	t.Run("ST-DECL-INV126-T One text never stands for two parts of one scope", testPartIDsStandForOneThing)
 	t.Run("ST-DECL-INV125-T Reading puts the ID in each reference by name, and every key of the declaration is marked", testEachReferenceOfTheDeclarationIsResolved)
 	t.Run("ST-DECL-INV125-T A declaration is written back with its names, its ids and its references as the author wrote them", testDeclarationIsWrittenBackByItsNames)
 	t.Run("ST-DECL-INV125-T A declaration with no id reads as before ids", testDeclarationWithNoIDStaysAsWritten)

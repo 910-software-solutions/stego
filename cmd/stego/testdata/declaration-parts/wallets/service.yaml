@@ -136,13 +136,15 @@ queries:
     route: GET /daily-totals
 
 subscriptions:
-  - name: order-changes
+  - name: order-feed
+    id: order-changes
     source: orders
     events: [orders.order.created]
 
 workers:
-  - name: record-orders
-    trigger: consumes order-changes
+  - name: note-orders
+    id: record-orders
+    trigger: consumes order-feed
     writes: [Campaign]
     resource_type: campaign
     permission: record_order
