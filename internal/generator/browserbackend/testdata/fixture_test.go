@@ -175,6 +175,8 @@ type fakeOIDC struct {
 	codes                         map[string]authorization
 	mode                          string
 	exchanges, refreshes, revokes int
+	// documents counts the reads of the discovery document.
+	documents int
 	// asked is the query of the last authorization request.
 	asked            url.Values
 	entered, release chan struct{}
@@ -222,6 +224,7 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
 		f.mu.Lock()
+		f.documents++
 		mode := f.mode
 		f.mu.Unlock()
 		authorizationEndpoint := f.server.URL + "/authorize"

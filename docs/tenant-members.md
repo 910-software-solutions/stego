@@ -547,8 +547,13 @@ no session.
 - **To sign in with the added sign-in,** go to
   `/auth/login?provider=<name>&return_to=/`. With no `provider`, the login goes to
   the provider of `STEGO_BROWSER_ISSUER`, as before.
+- **A service worker of your app must leave `/auth/` alone:** in its `fetch`
+  handler, return with no `respondWith` for each address under `/auth/`. A request
+  that the worker sends itself is no navigation of the window, so
+  `/auth/attach/start` answers it with 403 and nobody can add a sign-in.
 - A provider that is away gives 503, and stops nobody else. The browser service
-  writes the line `browser.sign_in_provider.away`.
+  writes the line `browser.sign_in_provider.away`. It asks that provider again
+  after 1 second, and then after a wait that grows to 30 seconds.
 - The sign-in goes to the API of `api_prefix`. When another API has the accounts,
   name it in `service.yaml`: `accounts_api: <a name of apis>`.
 

@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -402,8 +403,42 @@ func TestAttachProviderAway(t *testing.T) {
 		w := send(f.backend, "POST", "/auth/attach?provider=other", "", []*http.Cookie{active}, mutationHeaders(csrf))
 		require(t, w.Code == 503 && w.Header().Get("Retry-After") == "1" && len(w.Result().Cookies()) == 0 && f.works(active), "a provider that cannot be used gave "+strconv.Itoa(w.Code))
 		f.other.setMode("")
+		f.backend.providers[0].again = time.Time{} // the pause is over
 		pending, address := f.begin(t, active, csrf)
 		ended(t, f.back(visit(t, f.other, address), pending), "attached")
+	})
+
+	t.Run("ST-SUP-RC02-OC70-T11 A provider that failed is asked again after a pause that grows, and no other provider has it", func(t *testing.T) {
+		f := setupAttach(t)
+		f.other.setMode("cookie-host")
+		reads := func() int { f.other.mu.Lock(); defer f.other.mu.Unlock(); return f.other.documents }
+		start := func(ctx context.Context) int {
+			r := httptest.NewRequest("GET", origin+"/auth/login?provider=other", nil).WithContext(ctx)
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+			w := httptest.NewRecorder()
+			f.backend.ServeHTTP(w, r)
+			return w.Code
+		}
+		p := f.backend.providers[0]
+		for _, want := range []time.Duration{1, 2, 4, 8, 16, 30, 30} {
+			before := reads()
+			p.again = time.Time{}
+			require(t, start(t.Context()) == 503 && reads() == before+1 && p.pause == want*time.Second && time.Until(p.again) > p.pause-time.Second, "the pause is "+p.pause.String())
+			require(t, start(t.Context()) == 503 && reads() == before+1, "a provider was asked in its pause")
+		}
+		// The main provider, and another one of the list, have no pause.
+		login(t, f.fixture)
+		third := &signInProvider{entry: p.entry, scope: p.scope, opening: make(chan struct{}, 1)}
+		f.other.setMode("")
+		_, err := third.open(t.Context(), f.backend.origin)
+		require(t, err == nil, "another provider waits for the one that failed")
+		third.close()
+		// A person who goes away is no failure: the read ends well, and the next person signs in.
+		gone, leave := context.WithCancel(t.Context())
+		leave()
+		p.again = time.Time{}
+		start(gone)
+		require(t, p.opened.Load() != nil && start(t.Context()) == 302, "a person who went away made the others wait")
 	})
 
 	t.Run("ST-SUP-RC02-OC70-T09 A list that is wrong stops the start with the setting and no value, and no list turns the routes off", func(t *testing.T) {

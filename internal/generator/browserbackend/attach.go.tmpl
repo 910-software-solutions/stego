@@ -35,7 +35,14 @@ const attachStartPath="/auth/attach/start"
 
 // signInProvider is a provider whose sign-in a person can add to their account. The backend reads its document at the
 // first use, so a provider that is away stops neither the start nor the other providers.
-type signInProvider struct{entry authn.ProviderEntry;scope string;opening chan struct{};opened atomic.Pointer[oauthProvider];told time.Time;away providerAway}
+type signInProvider struct{entry authn.ProviderEntry;scope string;opening chan struct{};opened atomic.Pointer[oauthProvider];told time.Time;away providerAway
+ // pause is the wait after the last failure to read the document, and again is its end. The turn of opening guards both.
+ pause time.Duration;again time.Time
+}
+// firstOpenPause and maxOpenPause are the shortest and the longest wait before the document of a provider that failed is
+// asked for again. Each failure doubles the wait.
+const firstOpenPause=time.Second
+const maxOpenPause=30*time.Second
 func signInProviders(file string,origin *url.URL)([]*signInProvider,error){
  if file==""{return nil,nil}
  refuse:=func(text string)error{return settingFaultOf(providersSetting,providersSetting+" "+text,providersRemedy)}
@@ -52,14 +59,18 @@ func signInProviders(file string,origin *url.URL)([]*signInProvider,error){
  return providers,nil
 }
 // open gives the provider, and reads its document when nobody did yet. One request at a time does that; the others get
-// errBusy, as when the provider is away.
+// errBusy, as when the provider is away. After a failure nobody asks until the pause of this provider is over, so that a
+// provider that is silent holds one request each time and not each of them. The read does not end with the request: a
+// person who goes away is no failure of the provider, and must not make the others wait.
 func(p *signInProvider)open(ctx context.Context,origin *url.URL)(*oauthProvider,error){
  if found:=p.opened.Load();found!=nil{return found,nil}
  select{case p.opening<-struct{}{}:defer func(){<-p.opening}();default:return nil,errBusy}
  if found:=p.opened.Load();found!=nil{return found,nil}
- found,err:=discover(ctx,options{Issuer:p.entry.Issuer,IssuerCA:p.entry.CAFile,ClientID:p.entry.Browser.ClientID,SecretFile:p.entry.Browser.ClientSecretFile,RolesClaim:p.entry.RoleClaim,IDToken:p.entry.AcceptIDToken})
+ if time.Now().Before(p.again){return nil,errBusy}
+ found,err:=discover(context.WithoutCancel(ctx),options{Issuer:p.entry.Issuer,IssuerCA:p.entry.CAFile,ClientID:p.entry.Browser.ClientID,SecretFile:p.entry.Browser.ClientSecretFile,RolesClaim:p.entry.RoleClaim,IDToken:p.entry.AcceptIDToken})
  if err==nil{if target,_:=httpsURL(found.metadata.Authorization);cookieHost(target)==cookieHost(origin){found.close();err=errors.New("browser authorization requires a separate HTTPS cookie host")}}
  if err!=nil{
+  p.pause=min(max(2*p.pause,firstOpenPause),maxOpenPause);p.again=time.Now().Add(p.pause)
   if now:=time.Now();now.Sub(p.told)>time.Minute{p.told=now;slog.WarnContext(ctx,"browser: a sign-in provider of the list cannot be used, so nobody can sign in there","event","browser.sign_in_provider.away","provider",p.entry.Name,"error",err.Error())}
   return nil,errBusy
  }

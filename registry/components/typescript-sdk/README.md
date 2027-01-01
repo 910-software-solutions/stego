@@ -123,6 +123,7 @@ it. Each comes back to the page that is open:
 - `client.addSignIn(name)` adds a sign-in of that provider to the account of the
   signed-in person. The page comes back with `sign_in=<code>`. For the codes, see
   [Add a sign-in in the browser](../../../docs/tenant-members.md#add-a-sign-in-in-the-browser).
+  A service worker of the app must leave `/auth/` alone, or this fails.
 
 See the contract and test record (a retired record, in git history) for limits
 and open work. Browser telemetry and the full Hypershell UI migration remain
