@@ -401,7 +401,7 @@ func senders() []outbox.Declared {
 	}
 {{- end}}
 	for _, name := range svcoutbox.Destinations {
-		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}{{with .RuntimeSends}}, Runtime: {{.}}{{end}}})
+		declared = append(declared, outbox.Declared{Destination: name{{if .Effects}}, Senders: effects[name]{{end}}, Runtime: name == "audit-sink"{{if .ChangeEvents}} || name == "kafka"{{end}}})
 	}
 	return declared
 }

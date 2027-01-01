@@ -75,3 +75,39 @@ releases:
         second:internal/api/openapi.json: sha256:d4d7826511904e2a864c04463728f6ff4970fa4c3355c7bf18d24df01eae0fc0
         second:internal/api/router.go: sha256:043822fe1ebb81b53cd5d20bae436e28f0616c73aea5d7dce05e4ed76d9e6661
         second:internal/api/runtime.go: sha256:2477911e664c84bafc7b4ada35f8e884d576dae0d492d28bc015ae1fe6620e0f
+    - version: 4.56.0
+      emitted:
+        first:internal/api/data/entities.go: sha256:62bbb8c84c6fae051b53ac45edfaf96750c3ff6c4bb68ff59a14654bf2e4b968
+        first:internal/api/data/views.go: sha256:db13d4f1ae92083310bd81241e5bcfb5bc8f89f6add2f75889450c7b060e5ef3
+        first:internal/api/discovery.go: sha256:44152097cf08a3c8094b26c4295c28c3b6230b57030f8b87699ea1a34bd436fe
+        first:internal/api/errors.go: sha256:2454cb094ce7848dd566245879534200d270e2d4d86aaeabc162bb1a691fec06
+        first:internal/api/openapi.json: sha256:3f50982e770a528b256217ac74bf513090b8f08251b966d500bbb12d40a3d59a
+        first:internal/api/orders_handler.go: sha256:4c401cc95bff1a52ffe1eb8e67f460f7c76e561b39e5f46d0f70e46e88b6b09f
+        first:internal/api/router.go: sha256:c5245e4645a14242939c3fe469fb27730a74a143a80e7d78497a1cb747de2cd9
+        first:internal/api/runtime.go: sha256:0b5eeb86b77e270fdc767a7dfcd781aa68eb7683225f64099f012c531491d98f
+        second:internal/api/data/entities.go: sha256:2829d12a07d49a2e88a0072b4010d24ea334382a74f2c7821485f2f3f1b98a3a
+        second:internal/api/data/views.go: sha256:5b9d7e172174385fd011c4e154f2a76a7e01d102686ffd63553016a4e0b70b27
+        second:internal/api/discovery.go: sha256:71d15c8016bc844ca043c3fe511430a3a708150ede7ed033c0fffca7347e6649
+        second:internal/api/errors.go: sha256:78a33e457bab8a1c1511db1d35635d04a37d26f6bb1a2a7d74a63dec53546481
+        second:internal/api/open_tickets_handler.go: sha256:3f9e27482ca335e4ccbf4f18acc8f7e598f66f7cf75262975d6451a9cb83baac
+        second:internal/api/openapi.json: sha256:8461d3d3a9c58edc36365fc18b92eb098be5903d9b51f05a61d58ea7781c39c4
+        second:internal/api/router.go: sha256:043822fe1ebb81b53cd5d20bae436e28f0616c73aea5d7dce05e4ed76d9e6661
+        second:internal/api/runtime.go: sha256:2477911e664c84bafc7b4ada35f8e884d576dae0d492d28bc015ae1fe6620e0f
+    - version: 4.57.0
+      emitted:
+        first:internal/api/data/entities.go: sha256:62bbb8c84c6fae051b53ac45edfaf96750c3ff6c4bb68ff59a14654bf2e4b968
+        first:internal/api/data/views.go: sha256:db13d4f1ae92083310bd81241e5bcfb5bc8f89f6add2f75889450c7b060e5ef3
+        first:internal/api/discovery.go: sha256:44152097cf08a3c8094b26c4295c28c3b6230b57030f8b87699ea1a34bd436fe
+        first:internal/api/errors.go: sha256:2454cb094ce7848dd566245879534200d270e2d4d86aaeabc162bb1a691fec06
+        first:internal/api/openapi.json: sha256:d56707900e6f1a6db681d38226842cf76ea1f110b137a5a54f057688a85e24a3
+        first:internal/api/orders_handler.go: sha256:4c401cc95bff1a52ffe1eb8e67f460f7c76e561b39e5f46d0f70e46e88b6b09f
+        first:internal/api/router.go: sha256:c5245e4645a14242939c3fe469fb27730a74a143a80e7d78497a1cb747de2cd9
+        first:internal/api/runtime.go: sha256:8d4c6948380b91c70ed3ab5ff7b8a6398d869c0fd74cc7f50158e417ad06d94d
+        second:internal/api/data/entities.go: sha256:2829d12a07d49a2e88a0072b4010d24ea334382a74f2c7821485f2f3f1b98a3a
+        second:internal/api/data/views.go: sha256:5b9d7e172174385fd011c4e154f2a76a7e01d102686ffd63553016a4e0b70b27
+        second:internal/api/discovery.go: sha256:71d15c8016bc844ca043c3fe511430a3a708150ede7ed033c0fffca7347e6649
+        second:internal/api/errors.go: sha256:78a33e457bab8a1c1511db1d35635d04a37d26f6bb1a2a7d74a63dec53546481
+        second:internal/api/open_tickets_handler.go: sha256:3f9e27482ca335e4ccbf4f18acc8f7e598f66f7cf75262975d6451a9cb83baac
+        second:internal/api/openapi.json: sha256:961fb2eb7c581fe6bd1bf38097e04b9d51b1165c7cdc9cb2cfa921303e429829
+        second:internal/api/router.go: sha256:043822fe1ebb81b53cd5d20bae436e28f0616c73aea5d7dce05e4ed76d9e6661
+        second:internal/api/runtime.go: sha256:bbe7ceb9d3cf5b1dcac3b33deb14ed6fe62f161b41fa6ed4ca374ea06d367a81

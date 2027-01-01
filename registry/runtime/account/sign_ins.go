@@ -14,6 +14,10 @@ import (
 // MaxPerAccount is the most sign-ins that one account may have.
 const MaxPerAccount = 10
 
+// MaxPerDay is the most sign-ins that one account may add in 24 hours, so nobody fills the database with changes. The end
+// of a sign-in has no limit, so a person can always take a stolen one off.
+const MaxPerDay = 20
+
 var (
 	// ErrNone is the error of a change by a sign-in that opens no account, or that opens this one no more.
 	ErrNone = errors.New("account: the sign-in opens no account")
@@ -21,6 +25,8 @@ var (
 	ErrTaken = errors.New("account: the sign-in opens another account")
 	// ErrFull is the error of Attach for an account that has MaxPerAccount sign-ins.
 	ErrFull = errors.New("account: the account has as many sign-ins as an account may")
+	// ErrOften is the error of Attach for an account that added MaxPerDay sign-ins in 24 hours.
+	ErrOften = errors.New("account: the account added too many sign-ins in a day")
 	// ErrUnknown is the error of Detach for a sign-in that is not one of the account.
 	ErrUnknown = errors.New("account: the account has no such sign-in")
 	// ErrPermissions is the error of Attach when the permissions of another account could not be read.
@@ -68,8 +74,8 @@ func (a *Accounts) SignIns(ctx context.Context, by authn.Identity) ([]Held, erro
 // address, name or other claim of the two. The caller of Attach checks how old the two sign-ins are.
 //
 // A sign-in that opens another account is refused with ErrTaken, and accounts are never merged. The one exception is an
-// account that nothing hangs on: it is in no tenant, and free, which Attach asks for its permissions, says that it holds
-// none. Its sign-in then moves, and the empty account stays with no way in. subjectType is the subject type of a person.
+// account that nothing hangs on: it is in no tenant, which is checked under the lock, and free, which Attach asks for its
+// permissions before the lock, says that it holds none. Its sign-in then moves, and the empty account stays with no way in. subjectType is the subject type of a person.
 func (a *Accounts) Attach(ctx context.Context, by, added authn.Identity, subjectType string, free func(ctx context.Context, account string) (bool, error)) (id string, fresh bool, err error) {
 	account, ok := by.Account()
 	via, _ := by.SignIn()
@@ -110,6 +116,8 @@ func (a *Accounts) Attach(ctx context.Context, by, added authn.Identity, subject
 		return "", false, ErrNone
 	case "full":
 		return "", false, ErrFull
+	case "often":
+		return "", false, ErrOften
 	}
 	return "", false, ErrTaken
 }
