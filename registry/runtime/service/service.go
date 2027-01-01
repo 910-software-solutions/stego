@@ -893,7 +893,7 @@ func (e *migrationError) FaultRemedy() string {
 	if errors.Is(e.err, ErrMigrationLedger) {
 		return "a later release applied a migration that this release cannot accept, such as the contract step of a schema change: deploy that release or a later one; the log line service.start.migration_refused names the migrations"
 	}
-	return "run the migration Job of this release (the service binary with the argument migrate); this process waits, not ready, until it completes. When it completed, look at the line service.start.migration_refused, the database name and the rights of the runtime role"
+	return "run the migration Job of this release (the service binary with the argument migrate); this process waits, not ready, until it completes. After that, look at the line service.start.migration_refused, the database name and the rights of the runtime role"
 }
 
 // CauseClass gives the class of the cause, a fixed name.
