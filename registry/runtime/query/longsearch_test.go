@@ -375,4 +375,23 @@ func TestLongSearches(t *testing.T) {
 			t.Errorf("a list gives %d rows and %v after the right ended during its search, want none", n, err)
 		}
 	})
+	t.Run("ST-SUP-RP11-LC32-T10 A list that is still there when its handle closes gets no new connection, so the place of the tenant comes back", func(t *testing.T) {
+		// The state after a close that came between the two locks of alone: closed, and the call has only its read lock.
+		c := &core{life: life{closed: true}, reconnect: func(context.Context) error {
+			t.Error("the closed handle gets a new connection")
+			return nil
+		}}
+		c.connection.give = func() { t.Error("the call ends the connection of the closed handle") }
+		c.life.mu.RLock()
+		if err := c.pause(context.Background(), func() error { t.Error("the call waits for a place"); return nil }); !errors.Is(err, ErrSearchBusy) {
+			t.Errorf("the pause on a closed handle gives %v", err)
+		}
+		if c.life.mu.TryLock() {
+			t.Fatal("the call lost its read lock")
+		}
+		c.life.leave()
+		if !c.life.mu.TryLock() {
+			t.Error("the call left a lock behind")
+		}
+	})
 }
