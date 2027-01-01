@@ -16,6 +16,7 @@ tenancy:
     recent_sign_in: {within: 15m}   # the default, to share a row and to end a share
     invitation_life: 168h    # the default; 1h to 168h
     open_invitations: 100    # in one tenant, the default; 1 to 1,000
+    new_tenants: allowed     # the default; or not_allowed, so each new tenant starts with no guests
 entities:
   - name: Engagement
     resource_type: engagement
@@ -60,6 +61,8 @@ These routes come with `guests`, also in a service with no `members`. Each one b
 | `POST /shares/end` | `{"entity", "id", "as", "account"}` ends the share of a person. | `given_by` on the row, or the permission of the guests | yes |
 | `POST /shares/leave` | `{"entity", "id", "as"}` ends a share of the caller. | Who has the share | no |
 | `GET /my-shares` | Lists the shares of the caller in each tenant, by IDs only. | Each person | no |
+| `GET /guest-sharing` | Tells whether the tenant allows guests, and an administrator how many it has. | Each member | no |
+| `POST /guest-sharing` | `{"allowed": false}` stops the sharing with guests in the whole tenant, and `true` allows it again. | An administrator | yes |
 
 `entity` is the permanent ID of the entity: its first name, which stays when you give the entity a new one.
 
@@ -67,6 +70,7 @@ These routes come with `guests`, also in a service with no `members`. Each one b
 |---|---|
 | 404 `denied` | The caller may not do this, the row is not there, or the person has no such share. They look the same. |
 | 404 `invitation.not_valid` | The secret gives the caller nothing. The answer does not tell why. |
+| 409 `share.guests_not_allowed` | The tenant allows no guests. Only a caller who may share the row gets this answer. |
 | 409 `share.exists` | The caller has the share already. The invitation stays open for another person. |
 | 409 `share.limit`, `invitation.limit` | The row, the tenant or the person has as many as it may. |
 | 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. |
@@ -91,7 +95,50 @@ A person can have at most 100 shares in one tenant, and shares in at most 1,000 
 `STEGO_GUEST_SHARES_PER_TENANT` (1 to 1,000) and `STEGO_GUEST_TENANTS` (1 to 5,000) of the deployment change this.
 
 Each change writes one audit row on the row that is shared, in the tenant of the row: `share-row`, `withdraw-share`,
-`accept-share`, `end-share` and `leave-share`.
+`accept-share`, `end-share` and `leave-share`. A change of `guest-sharing` writes `set-guest-sharing` on the tenant.
+
+## Let a company forbid guests
+
+An administrator of a tenant says whether its people may share rows with guests. An administrator is who has the
+permission `admin_given_by` of the [members](tenant-members.md), or the admin relation of the provisioning in a service
+with no `members`. The permission of the guests is not enough: a person who looks after the guests cannot undo the
+choice of the company.
+
+1. Read the choice, to show the administrator how many people it is about:
+
+   ```sh
+   curl "$API/stego/guest-sharing" -H "Authorization: Bearer $ADMIN" -H "Stego-Tenant: $TENANT"
+   ```
+
+   ```json
+   {"allowed": true, "guests": 12, "shares": 40, "open_invitations": 3, "changed_at": "2027-01-04T09:30:00Z"}
+   ```
+
+   `guests` counts the people who hold a share and are not members, and `shares` counts their shares. Another member gets
+   `allowed` only, so your app can leave out its button to share.
+2. Send `{"allowed": false}` to `POST /guest-sharing`, with an `Idempotency-Key` and a recent sign-in. The answer has the
+   same numbers.
+
+From that moment:
+
+- Each guest is out. A request of a guest gets the answer of a tenant that is not theirs, 403 `tenant.not_provisioned`.
+  In the first 5 seconds it can be 404 in place of 403. A list that STEGO sends to a guest at that moment sends no row more.
+- Nobody makes an invitation to a row, and nobody accepts an older one.
+- `GET /my-shares` of a guest leaves out the shares in this tenant.
+- A member who holds a share keeps it.
+- The administrator can still list and end shares, and withdraw invitations.
+
+STEGO keeps the shares and the open invitations. `{"allowed": true}` gives back each one that nobody ended and, for an
+invitation, whose time did not end. To take the access away for good, end the shares.
+
+> **A message that a guest left for a worker does not come back.** When the worker takes it while the tenant allows no
+> guests, the worker refuses it and parks it. To allow guests again does not send it again. An operator can: see
+> [See and resolve the parked messages](commands-queries-workers.md#see-and-resolve-the-parked-messages).
+
+`new_tenants: not_allowed` makes each new tenant start with no guests. STEGO stores the choice when a tenant opens, so a
+later change of `new_tenants` changes only the tenants that open after it. The migration job gives a choice to each tenant
+from before: `allowed` when the tenant has a share or an open invitation, and else the value of `new_tenants`.
+
 
 ## An example from start to end
 
