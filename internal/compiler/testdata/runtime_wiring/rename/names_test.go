@@ -289,6 +289,7 @@ func TestNames(t *testing.T) {
 		}
 		// The delete of an order has a limit of its own, 3 at one time. The two addresses count as one route, so neither goes
 		// round the limit of the other.
+		match = `"1"`
 		for i, want := range []int{http.StatusNotFound, http.StatusNotFound, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests} {
 			at := []string{"/purchases/", "/orders/"}[i%2]
 			if status, _, text := send(http.MethodDelete, at+uuid.NewString(), ""); status != want {
