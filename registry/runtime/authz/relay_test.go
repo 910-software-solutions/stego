@@ -292,6 +292,10 @@ func TestRelay(t *testing.T) {
 		if bound := env.relay(t, &fakeRelationships{}).Destination().NotUnderstoodBound; bound != time.Hour {
 			t.Fatalf("the not-understood bound of authz is %s, want 1h", bound)
 		}
+		// A tuple waits at most two seconds between two attempts, so a revocation lands soon after SpiceDB is back.
+		if longest := env.relay(t, &fakeRelationships{}).Destination().RetryMax; longest != 2*time.Second {
+			t.Fatalf("the longest wait of authz is %s, want 2s", longest)
+		}
 		if relay := env.relay(t, &fakeRelationships{}); relay.Destination().StateHook == nil {
 			t.Fatal("the relay registers no state hook")
 		}

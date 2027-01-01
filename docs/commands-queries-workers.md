@@ -1887,6 +1887,20 @@ runtime writes each log record at the level warn or higher in this way, at most
 10 lines of one event name in each minute, and then one line with the event
 name and the number of lines that it dropped.
 
+### How long a message waits between two attempts
+
+An attempt can fail because the destination is down or gives no clear answer.
+The runtime then sends the message again, with the same key. After an attempt
+with no clear answer, the second attempt comes at once. Each later attempt
+waits: about 1 second, then twice as long each time, up to 5 minutes. A random
+part is taken off, so the messages do not all come back at the same moment. An
+attempt that the destination refused waits from the first time on.
+
+After 25 attempts the runtime parks the message, which takes at least 35
+minutes. Thus a short outage parks no message. A message that must land, such
+as one for SpiceDB, is not parked for its attempts. A message for SpiceDB waits
+at most 2 seconds, so a revocation lands soon after SpiceDB is back.
+
 ### See and resolve the parked messages
 
 In the api mode, the service serves two routes for an operator, behind the

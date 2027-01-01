@@ -325,6 +325,17 @@ func (w *Worker) exhausted(d Delivery, reg Destination) bool {
 	return !reg.MustLand && d.Attempts >= w.config.MaxAttempts
 }
 
+// resendDelay is the wait of d in outcome unknown before it is sent again (ST-SUP-RP01-LC42). The first attempt that
+// ends so is repeated at once, because one lost answer says nothing about the destination. From the second attempt on
+// the wait grows, so a destination that is down gets no flood of attempts and its message does not use up the attempts
+// limit in a moment. A message that is not sent again waits for nothing: its next step is a park or a status lookup.
+func (w *Worker) resendDelay(d Delivery, reg Destination) time.Duration {
+	if !reg.Idempotent || d.Attempts < 2 || w.exhausted(d, reg) {
+		return 0
+	}
+	return w.retryDelay(reg, d.Attempts-1)
+}
+
 // dispatch sends a dispatching message to its handler in a transaction of the message's tenant, and moves it to the
 // state the attempt ends in. A success moves it to done in the handler's transaction and commits both together; any
 // other end rolls the handler's transaction back and moves the message in a new one (ST-SUP-RP01-LC19).
@@ -351,7 +362,7 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 		switch {
 		case err != nil:
 			w.databaseFailures.Add(1)
-			w.finish(ctx, d, reg, Pending, change{attempts: -1, delay: w.retryDelay(d.Attempts), failureCode: "tenant-list-failed"})
+			w.finish(ctx, d, reg, Pending, change{attempts: -1, delay: w.retryDelay(reg, d.Attempts), failureCode: "tenant-list-failed"})
 			return
 		case !active:
 			w.park(ctx, d, reg, change{attempts: -1, failureCode: "tenant-not-active"})
@@ -374,7 +385,7 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 	if err != nil {
 		// No request is sent, but a failed begin is not one of the takebacks of ST-SUP-RP01-LC22.
 		w.databaseFailures.Add(1)
-		w.finish(ctx, d, reg, Pending, change{delay: w.retryDelay(d.Attempts), failureCode: "database-failed"})
+		w.finish(ctx, d, reg, Pending, change{delay: w.retryDelay(reg, d.Attempts), failureCode: "database-failed"})
 		return
 	}
 	deadline := min(w.config.AttemptTimeout, left-2*operationTimeout)
@@ -414,11 +425,11 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 			w.park(ctx, d, reg, change{failureCode: result.failureCode, cause: CauseAttemptsExhausted})
 			return
 		}
-		w.finish(ctx, d, reg, Pending, change{delay: w.retryDelay(d.Attempts), failureCode: result.failureCode})
+		w.finish(ctx, d, reg, Pending, change{delay: w.retryDelay(reg, d.Attempts), failureCode: result.failureCode})
 	case OutcomeUnknown:
 		w.deliveryFailures.Add(1)
 		w.unknownOutcomes.Add(1)
-		w.finish(ctx, d, reg, OutcomeUnknown, change{failureCode: result.failureCode})
+		w.finish(ctx, d, reg, OutcomeUnknown, change{delay: w.resendDelay(d, reg), failureCode: result.failureCode})
 	case Parked:
 		w.deliveryFailures.Add(1)
 		w.park(ctx, d, reg, change{failureCode: result.failureCode})
@@ -515,7 +526,7 @@ func (w *Worker) reconcile(ctx context.Context, d Delivery, reg Destination) {
 		if err != nil {
 			code = "lookup-failed"
 		}
-		w.finish(ctx, d, reg, Reconciling, change{lookup: true, delay: w.retryDelay(d.Lookups + 1), failureCode: code})
+		w.finish(ctx, d, reg, Reconciling, change{lookup: true, delay: w.retryDelay(reg, d.Lookups+1), failureCode: code})
 	}
 }
 
@@ -797,7 +808,7 @@ func callHook(ctx context.Context, hook StateHook, tx *sql.Tx, change StateChang
 func (w *Worker) hookFailed(ctx context.Context, d Delivery, reg Destination, from State) {
 	w.hookFailures.Add(1)
 	w.metrics.hookFailed(ctx, d.Destination)
-	delay := w.retryDelay(max(d.Attempts, 1))
+	delay := w.retryDelay(reg, max(d.Attempts, 1))
 	switch from {
 	case Dispatching:
 		w.apply(ctx, nil, d, reg, OutcomeUnknown, change{delay: delay, failureCode: "hook-failed"})
