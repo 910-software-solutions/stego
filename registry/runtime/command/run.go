@@ -590,10 +590,12 @@ func checkWrites(owner string, declared []Declared) (map[Declared]bool, error) {
 // checkResource refuses a permission without its resource, a resource without a permission, and a resource that
 // lacks a part. Its token statement must match, as a whole, the one form
 //
-//	SELECT <column>[, version] FROM <table> WHERE tenant_id = $1 AND <key> = $2[::<type>] FOR SHARE[;]
+//	SELECT <column>[, version] FROM <table> WHERE tenant_id = $1 AND <key> = $2[::<type>] FOR <lock>[;]
 //
-// with plain identifiers only, so it reads one row of the tenant by its key and locks it FOR SHARE, which makes the
-// revocation's UPDATE of the row's token wait until the command's transaction ends (ST-SUP-RP10-LC31). Quotes,
+// with plain identifiers only, so it reads one row of the tenant by its key and locks it, which makes the revocation's
+// UPDATE of the row's token wait until the command's transaction ends (ST-SUP-RP10-LC31). The lock is NO KEY UPDATE for a
+// command that changes the row, so two of them at one time take turns: with SHARE each would hold the lock that stops the
+// write of the other, until the database ends one. It is SHARE for a command that only decides on the row. Quotes,
 // dollar quotes, comments, parentheses, WITH, TABLE and VALUES are refused, and FOR KEY SHARE, which does not block
 // that UPDATE, does not match.
 func checkResource(owner, permission string, r *Resource) error {
@@ -615,7 +617,7 @@ func checkResource(owner, permission string, r *Resource) error {
 	}
 	form := tokenStatement.FindStringSubmatch(r.Token)
 	if form == nil {
-		return fmt.Errorf("command: the token statement of the resource of %s is not SELECT <column> FROM <table> WHERE tenant_id = $1 AND <key> = $2 FOR SHARE", owner)
+		return fmt.Errorf("command: the token statement of the resource of %s is not SELECT <column> FROM <table> WHERE tenant_id = $1 AND <key> = $2 FOR SHARE or FOR NO KEY UPDATE", owner)
 	}
 	if (form[1] != "") != (r.Entity != "") {
 		return fmt.Errorf("command: the token statement of the resource of %s reads the version of the row, and only then, when the resource names its entity", owner)
@@ -627,7 +629,7 @@ func checkResource(owner, permission string, r *Resource) error {
 // holds.
 var (
 	tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*(\s*,\s*version)?\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
-		`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+SHARE\s*;?\s*$`)
+		`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+(?:SHARE|NO\s+KEY\s+UPDATE)\s*;?\s*$`)
 	refusedWord = regexp.MustCompile(`(?i)\b(WITH|TABLE|VALUES)\b`)
 )
 
@@ -872,7 +874,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 
 	handler := func(ctx context.Context) (idempotency.Response, error) {
 		// The stored answer of a completed key comes before this check: the change was made once. The row is locked
-		// FOR SHARE since the decision, so no other transaction gives it another version before the commit.
+		// since the decision, so no other transaction gives it another version before the commit.
 		err := s.checkResourceVersion()
 		var request Req
 		if err == nil {
@@ -1018,8 +1020,8 @@ func answerRevocation(ctx context.Context, s *state, response idempotency.Respon
 }
 
 // decideCommand decides the command's declared permission on the resource id with the attempt's authorization
-// handle, before the idempotency wrapper (ST-SUP-RP10-LC31). It reads and share-locks the resource row through the
-// bound transaction FOR SHARE, after lock_timeout, so no revocation can change its token before the commit, and decides at
+// handle, before the idempotency wrapper (ST-SUP-RP10-LC31). It reads and locks the resource row through the
+// bound transaction, after lock_timeout, so no revocation can change its token before the commit, and decides at
 // the revocation floor with the same consistency whether or not the row exists, so a missing row and a denied one
 // cost the same calls, take the same time and give the same answer. An ID that is not a key of the resource is
 // denied without a statement. A command with no permission decides nothing.

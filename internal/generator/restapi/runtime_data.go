@@ -1699,7 +1699,8 @@ func (w *runtimeHandlerWriter) declarations() {
 			if p := c.permission(op); p != "" && op != types.OpCreate && op != types.OpUpsert {
 				// The table is named with its schema, so no relation of the same name earlier on the search path
 				// stands in for it.
-				token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", table)
+				// Each of these operations changes the row, so its decision takes the lock of the change (ST-SUP-RP10-LC31).
+				token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", table)
 				w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n", p, e.ResourceType, token)
 			}
 			w.f("}))\n\n")

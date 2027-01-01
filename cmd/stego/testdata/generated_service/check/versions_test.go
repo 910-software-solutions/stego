@@ -28,6 +28,14 @@ func (s *service) at(c caller, method, path, key, body string) reply {
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	if method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
+		// The change names the version that its caller reads. A row that the caller cannot read has the version 1 for it.
+		version := `"1"`
+		if read := s.at(c, http.MethodGet, path, "", ""); read.status == http.StatusOK {
+			version = read.header.Get("ETag")
+		}
+		request.Header.Set("If-Match", version)
+	}
 	response, err := (&http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(request)
 	must(s.t, err)
 	defer response.Body.Close()

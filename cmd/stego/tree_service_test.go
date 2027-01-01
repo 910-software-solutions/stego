@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // treeService is a service with a tree: Node, whose rows are in a Space (ST-DECL-INV118). Its limit of 4 levels lets a
 // check reach it. The name of a node has an index for a search by its start, so the order of a list has no regard to case.
@@ -52,6 +55,42 @@ overrides:
   postgres-adapter: {schema_generation: tables-v1}
 `
 
+// treeQueryService is treeClientsService with a declared query on the rows of the tree, which hold a file with kept
+// versions.
+var treeQueryService = strings.Replace(treeClientsService, "overrides:\n", `queries:
+  - name: node-note
+    reads: [Node]
+    resource_type: node
+    permission: view
+    resource_member: nodeId
+    fill: node-note
+    route: GET /nodes/{nodeId}/note
+overrides:
+`, 1)
+
+// treeQueryFill is the fill of the query node-note: the name of the node and the number of bytes of its file.
+const treeQueryFill = `package nodenote
+
+import (
+	"context"
+
+	"example.com/fills/out/queries"
+)
+
+func Fill(ctx context.Context, req queries.NodeNoteRequest, h *queries.NodeNoteHandle) (queries.NodeNoteResponse, error) {
+	nodes, err := queries.NodeNoteNodes(h)
+	if err != nil {
+		return nil, err
+	}
+	node, err := nodes.Get(ctx, req.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	value := node.Value()
+	return map[string]any{"name": value.Name, "bytes": value.Content.Bytes()}, nil
+}
+`
+
 // treeSchema is the schema of treeService: each permission on a node holds for each node below it.
 const treeSchema = `definition user {}
 
@@ -100,6 +139,7 @@ const (
 	treeGoFiles          = "ST-SUP-RC20-OC74-T11 The Go client of a built service uploads the next version of a file, gets the code of a refused one, and reads the list and an old version"
 	treeTypeScriptFiles  = "ST-SUP-RC20-OC74-T12 The TypeScript client of a built service uploads the next version of a file, gives the codes of the refused ones with no list of them, and reads the list and an old version"
 	treeTypeScriptClient = "ST-SUP-RC20-OC68-T21 The TypeScript client of a built service takes the answers of a tree, sends the parameters of each request, and gives the listed codes of its refusals"
+	treeQuery            = "ST-SUP-RC33-OC02-T06 A built service with a tree, kept versions of a file and a query serves the query on a row of the tree to who may read the row, and on no row below a deleted folder"
 	treeCLI              = "ST-SUP-RC20-OC68-T22 The CLI of a built service has a command for each request of a tree, and none of its writes takes the maker of a row"
 )
 
@@ -111,8 +151,10 @@ func TestTree(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	project := td02Project(t, treeClientsService)
+	project := td02Project(t, treeQueryService)
 	putFile(t, project, "authz/schema.zed", treeSchema)
+	putFile(t, project, "fills/node-note/fill.yaml", "kind: fill\nname: node-note\nimplements: query.query\n")
+	putFile(t, project, "fills/node-note/fill.go", treeQueryFill)
 	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
 		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
 	}
@@ -126,6 +168,7 @@ func TestTree(t *testing.T) {
 	t.Run(treeMaker, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeMaker) })
 	t.Run(treeFiles, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeFiles) })
 	t.Run(treeFileSizes, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeFileSizes) })
+	t.Run(treeQuery, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeQuery) })
 	t.Run(treeGoClient, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoClient) })
 	t.Run(treeCLI, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeCLI) })
 	t.Run(treeGoFiles, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoFiles) })

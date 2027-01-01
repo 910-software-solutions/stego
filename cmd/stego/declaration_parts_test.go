@@ -493,6 +493,7 @@ var partAnswers = []partAnswer{
 	{part: "entities.fields.unobserved", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, unobserved: none}\n", refusal: "[removed-setting]"},
 	{part: "entities.fields.deleting", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: extra, type: string, max_length: 10, deleting: gone}\n", refusal: "[removed-setting]"},
 	{part: "entities.fields.currency", project: "shop", from: "      - {name: state, type: enum, values: [open, shut]}\n", to: "      - {name: state, type: enum, values: [open, shut]}\n      - {name: price, type: money, currency: EUR}\n", refusal: "does not serve yet"},
+	{part: "collections.concurrency", project: "shop", from: "upsert_key: [shelf_id, label]}", to: "upsert_key: [shelf_id, label], concurrency: optimistic}", refusal: "[concurrency]"},
 	{part: "entities.versioned", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    versioned: true\n", refusal: "[removed-setting]"},
 	{part: "entities.generation_fields", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    generation_fields: [label]\n", refusal: "[removed-setting]"},
 	{part: "entities.observations", project: "shop", from: "  - name: Box\n", to: "  - name: Box\n    observations: {ready: [label]}\n", refusal: "[removed-setting]"},
