@@ -79,6 +79,13 @@ func Transient(err error) bool {
 	return transient
 }
 
+// CauseClass gives the fixed class of the cause of err, in the words of the failure record of a process, or empty for
+// a cause that has none. It holds no text of err.
+func CauseClass(err error) string {
+	class, _ := outage(err)
+	return class
+}
+
 // outage gives the fixed class of the cause of err, in the words of the failure record of the process, and whether
 // err is an outage that ends by itself. The class is empty for a cause that has none.
 func outage(err error) (string, bool) {
@@ -181,6 +188,7 @@ type waiter struct {
 	jitter func(limit time.Duration) time.Duration
 	limit  time.Duration
 	try    time.Duration
+	whole  bool // try is the limit of a whole try, and 0 is no limit
 	logged map[string]time.Time
 }
 
@@ -208,6 +216,16 @@ func Await[T any](ctx context.Context, stage func(error) string, release func(T)
 	return await(ctx, newWaiter(), stage, release, try)
 }
 
+// AwaitWhole is Await with limit as the time limit of a whole try, which Progress does not begin again; 0 is no
+// limit. It is for a try that runs code of the application: the limit is then the promise of the process and not of
+// that code. With a limit, the context of a try has it as its deadline and ends when the try returns, so a value must
+// not keep it.
+func AwaitWhole[T any](ctx context.Context, limit time.Duration, stage func(error) string, release func(T), try func(context.Context) (T, error)) (T, error) {
+	w := newWaiter()
+	w.try, w.whole = limit, true
+	return await(ctx, w, stage, release, try)
+}
+
 func await[T any](ctx context.Context, w *waiter, stage func(error) string, release func(T), try func(context.Context) (T, error)) (T, error) {
 	var none T
 	began, tries := w.now(), 0
@@ -216,7 +234,7 @@ func await[T any](ctx context.Context, w *waiter, stage func(error) string, rele
 			return none, ErrStopped
 		}
 		tries++
-		value, err := once(ctx, w.try, release, try)
+		value, err := once(ctx, w, release, try)
 		if err == nil {
 			if tries > 1 {
 				slog.InfoContext(ctx, "health: the start goes on, as the part that it waited for is back", otel.SlogEventKey, WaitEndEvent,
@@ -289,29 +307,46 @@ func (l *tryLimit) finish() bool {
 }
 
 // once runs one try under its time limit.
-func once[T any](ctx context.Context, limit time.Duration, release func(T), try func(context.Context) (T, error)) (T, error) {
+func once[T any](ctx context.Context, w *waiter, release func(T), try func(context.Context) (T, error)) (T, error) {
 	var none T
-	// The context outlives a try that passed, as its value can hold it; it ends with ctx.
-	tryCtx, cancel := context.WithCancel(ctx)
-	step := newTryLimit(limit, cancel)
-	value, err := try(context.WithValue(tryCtx, tryLimitKey{}, step))
-	if inTime := step.finish(); !inTime && ctx.Err() == nil {
-		if refused(err) {
-			cancel()
+	if w.whole && w.try == 0 {
+		value, err := try(ctx)
+		if err != nil {
 			return none, err
 		}
-		if err == nil {
-			release(value)
-			err = context.DeadlineExceeded
-		}
-		cancel()
-		return none, &errTryTimeout{err: err}
+		return value, nil
 	}
+	if w.whole {
+		tryCtx, cancel := context.WithTimeout(ctx, w.try)
+		defer cancel()
+		value, err := try(tryCtx)
+		return ended(tryCtx.Err() == nil || ctx.Err() != nil, value, err, release)
+	}
+	// The context outlives a try that passed, as its value can hold it; it ends with ctx.
+	tryCtx, cancel := context.WithCancel(ctx)
+	step := newTryLimit(w.try, cancel)
+	value, err := try(context.WithValue(tryCtx, tryLimitKey{}, step))
+	value, err = ended(step.finish() || ctx.Err() != nil, value, err, release)
 	if err != nil {
 		cancel()
-		return none, err
 	}
-	return value, nil
+	return value, err
+}
+
+// ended gives the result of a try that returned value and err, in its time or after its time limit: then an answer
+// that stays is the error, and everything else is an outage, whose late value release closes.
+func ended[T any](inTime bool, value T, err error, release func(T)) (T, error) {
+	var none T
+	switch {
+	case inTime && err == nil:
+		return value, nil
+	case inTime, refused(err):
+		return none, err
+	case err == nil:
+		release(value)
+		err = context.DeadlineExceeded
+	}
+	return none, &errTryTimeout{err: err}
 }
 
 // refused tells whether err, which came after the time limit of its try, is an answer that stays, such as a refused
