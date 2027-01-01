@@ -17,7 +17,7 @@ import (
 
 // shareOperationIDs are the operations of the shares, and whether each selects a tenant.
 var shareOperationIDs = map[string]bool{"shareRow": true, "withdrawShareInvitation": true, "acceptShare": false, "listShares": true, "endShare": true,
-	"leaveShare": true, "listMyShares": false}
+	"leaveShare": true, "listMyShares": false, "getGuestSharing": true, "setGuestSharing": true}
 
 func TestShareDocument(t *testing.T) {
 	var entity string
@@ -60,7 +60,7 @@ func TestShareDocument(t *testing.T) {
 					t.Errorf("%s %s: the tenant is required %t and the key %t", method, path, selects, keyed)
 				}
 				recent := strings.Contains(*op.Responses.Value("401").Value.Description, "auth.sign_in_not_recent")
-				if want := op.OperationID == "shareRow" || op.OperationID == "endShare"; recent != want {
+				if want := op.OperationID == "shareRow" || op.OperationID == "endShare" || op.OperationID == "setGuestSharing"; recent != want {
 					t.Errorf("%s states a recent sign-in %t, want %t", op.OperationID, recent, want)
 				}
 			}
@@ -87,7 +87,7 @@ func TestShareDocument(t *testing.T) {
 		if text := string(data); !strings.Contains(text, "share.list_too_large") || !strings.Contains(text, "rate.search_limited") {
 			t.Error("a list does not state the refusals of a guest")
 		}
-		if text := string(document(t, nil)); strings.Contains(text, "hareInvitation") || strings.Contains(text, "/stego/shares") || strings.Contains(text, "my-shares") || strings.Contains(text, "share.list_too_large") || strings.Contains(text, "rate.search_limited") {
+		if text := string(document(t, nil)); strings.Contains(text, "hareInvitation") || strings.Contains(text, "/stego/shares") || strings.Contains(text, "my-shares") || strings.Contains(text, "guest-sharing") || strings.Contains(text, "share.list_too_large") || strings.Contains(text, "rate.search_limited") {
 			t.Error("the document of a service with no guests names an operation of the shares or a refusal of a guest")
 		}
 		client := gen.Context{ModuleName: "example.com/todo", OutDirName: "out", OutputNamespace: "sdk", ServiceName: "todo", ServiceOpenAPI: data, ComponentConfig: map[string]any{}}
@@ -105,7 +105,7 @@ func TestShareDocument(t *testing.T) {
 				t.Errorf("%T makes no client of the shares", g)
 			}
 			if _, browser := g.(*typescriptsdk.Generator); browser {
-				for _, want := range []string{"share.exists", "share.limit", "share.list_too_large", `"shareRow"(input`, `"listMyShares"(input`} {
+				for _, want := range []string{"share.exists", "share.limit", "share.list_too_large", "share.guests_not_allowed", `"setGuestSharing"(input`, `"shareRow"(input`, `"listMyShares"(input`} {
 					if !strings.Contains(all.String(), want) {
 						t.Errorf("the TypeScript client has no %s", want)
 					}

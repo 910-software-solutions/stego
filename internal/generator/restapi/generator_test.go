@@ -3642,14 +3642,19 @@ func TestIsServerManaged(t *testing.T) {
 				expect: true,
 			},
 			{
-				name:   "created_by field",
-				field:  types.Field{Name: "created_by", Type: types.FieldTypeString},
+				name:   "field of the caller of the create",
+				field:  types.Field{Name: "made_by", Type: types.FieldTypeString, ValueFrom: types.ValueFromCallerID},
 				expect: true,
 			},
 			{
-				name:   "updated_by field",
-				field:  types.Field{Name: "updated_by", Type: types.FieldTypeString},
+				name:   "field of the caller of the latest write",
+				field:  types.Field{Name: "changed_by", Type: types.FieldTypeString, ValueFrom: types.ValueFromLastCallerID},
 				expect: true,
+			},
+			{
+				name:   "created_by field with no value_from",
+				field:  types.Field{Name: "created_by", Type: types.FieldTypeString},
+				expect: false,
 			},
 			{
 				name:   "generation field",
@@ -4353,8 +4358,8 @@ func TestAutomaticRESTRejectsUnsupportedObservationPolicy(t *testing.T) {
 // generation (default 1) on Todo and on Setting, and the before and after slots of todos bound with a gate each.
 func managedContext() gen.Context {
 	ctx := crudContext()
-	managed := []types.Field{{Name: "created_by", Type: types.FieldTypeString, Optional: true},
-		{Name: "updated_by", Type: types.FieldTypeString, Optional: true}, {Name: "generation", Type: types.FieldTypeInt64, Default: 1}}
+	managed := []types.Field{{Name: "created_by", Type: types.FieldTypeString, Optional: true, ValueFrom: types.ValueFromCallerID},
+		{Name: "updated_by", Type: types.FieldTypeString, Optional: true, ValueFrom: types.ValueFromLastCallerID}, {Name: "generation", Type: types.FieldTypeInt64, Default: 1}}
 	for i := range ctx.Entities {
 		if ctx.Entities[i].Name == "Todo" || ctx.Entities[i].Name == "Setting" {
 			ctx.Entities[i].Fields = append(append([]types.Field(nil), ctx.Entities[i].Fields...), managed...)
@@ -4833,30 +4838,32 @@ func TestRuntimeWrites(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC16-T01 The emitted patch handler records who changed the record and when", func(t *testing.T) {
-		inOrder(t, "todos Patch", handlerMethod(t, files, "todos", "Patch"), "todo.UpdatedBy = ptrOf(callerName(r.Context()))", "repo.Repository.Update(")
+		inOrder(t, "todos Patch", handlerMethod(t, files, "todos", "Patch"), "todo.UpdatedBy = ptrOf(b.Principal.Subject().ID)", "repo.Repository.Update(")
 		// The command runtime sets updated_time at each update of a row, a patch too.
 		if !strings.Contains(string(files["api/data/entities.go"]), `\"generation\" = $14, \"version\" = \"version\" + 1, \"updated_time\" = now()`) {
 			t.Error("the update of a todo does not set updated_time to the time of the change")
 		}
-		if !strings.Contains(string(files["api/runtime.go"]), "if identity.EmailVerified() {\n\t\treturn identity.Email()\n\t}\n\taccount, _ := identity.Account()") {
-			t.Error("callerName does not give the verified email, and else the account")
+		for path, source := range files {
+			if strings.Contains(string(source), ".Email()") || strings.Contains(string(source), "callerName") {
+				t.Errorf("the generated file %s reads the e-mail address of a caller", path)
+			}
 		}
 	})
 	t.Run("ST-SUP-RC20-OC17-T01 The emitted create handler discards client values for server-managed fields", func(t *testing.T) {
 		inOrder(t, "decodeTodos", handlerFunc(t, files, "todos", "decodeTodos"), "json.Unmarshal(bodyBytes, &todo)", `todo.ID = ""`,
 			"todo.CreatedBy = nil", "todo.UpdatedBy = nil", "todo.Generation = 0")
 		inOrder(t, "todos Create", handlerMethod(t, files, "todos", "Create"), "todo.ID = id.String()",
-			"todo.CreatedBy = ptrOf(callerName(r.Context()))", "todo.UpdatedBy = ptrOf(callerName(r.Context()))", "todo.Generation = 1", "repo.Create(")
+			"todo.CreatedBy = ptrOf(b.Principal.Subject().ID)", "todo.UpdatedBy = ptrOf(b.Principal.Subject().ID)", "todo.Generation = 1", "repo.Create(")
 	})
 	t.Run("ST-SUP-RC20-OC17-T03 The emitted upsert handler resets the server fields", func(t *testing.T) {
 		inOrder(t, "decodeFolderSettings", handlerFunc(t, files, "folder-settings", "decodeFolderSettings"), "setting.CreatedBy = nil", "setting.UpdatedBy = nil", "setting.Generation = 0")
 		inOrder(t, "folder-settings Upsert", handlerMethod(t, files, "folder-settings", "Upsert"),
-			"setting.CreatedBy = ptrOf(callerName(r.Context()))", "setting.Generation = 1", "repo.Create(",
-			"setting.CreatedBy = stored.CreatedBy", "setting.UpdatedBy = ptrOf(callerName(r.Context()))", "setting.Generation = stored.Generation + 1", "repo.Repository.Update(")
+			"setting.CreatedBy = ptrOf(b.Principal.Subject().ID)", "setting.Generation = 1", "repo.Create(",
+			"setting.CreatedBy = stored.CreatedBy", "setting.UpdatedBy = ptrOf(b.Principal.Subject().ID)", "setting.Generation = stored.Generation + 1", "repo.Repository.Update(")
 	})
 	t.Run("ST-SUP-RC20-OC18-T01 The emitted update handler keeps create-only values and raises the generation", func(t *testing.T) {
 		inOrder(t, "todos Update", handlerMethod(t, files, "todos", "Update"), "repo.GetForDelete(ctx, id)", "stored := todosFromData(from.Value())",
-			"todo.ID = id", "todo.CreatedBy = stored.CreatedBy", "todo.UpdatedBy = ptrOf(callerName(r.Context()))", "todo.Generation = stored.Generation + 1", "repo.Repository.Update(")
+			"todo.ID = id", "todo.CreatedBy = stored.CreatedBy", "todo.UpdatedBy = ptrOf(b.Principal.Subject().ID)", "todo.Generation = stored.Generation + 1", "repo.Repository.Update(")
 	})
 	kind := func(t *testing.T, collection, decode, op, entity string) {
 		t.Helper()

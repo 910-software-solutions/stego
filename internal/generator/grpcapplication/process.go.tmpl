@@ -7,10 +7,12 @@ package process
 
 import (
  "context"
+ "log/slog"
  "os"
  "time"
  auth {{printf "%q" .Auth}}
  jwtauth "github.com/910-software-solutions/stego/registry/runtime/jwtauth"
+ stegootel "github.com/910-software-solutions/stego/registry/runtime/otel"
  rpcprocess {{printf "%q" .Process}}
  transport {{printf "%q" .Transport}}
 )
@@ -22,15 +24,20 @@ func IdentityFromContext(ctx context.Context) Identity { return jwtauth.Identity
 // Application owns domain resources. Register runs once before the listener
 // opens. Close runs after RPC shutdown. Neither method may retain the registrar.
 type Application = rpcprocess.Application
-// Open uses a bounded initialization context. It must close partial resources
-// on error. A successful application transfers resource ownership to Main.
+// Open makes the application. Its context has a deadline of ten seconds and ends when Open returns. Open must close
+// partial resources on error: after an outage that ends by itself it runs again. To let the process wait, it returns
+// the error of the database or the network as it is, or wraps it with %w. A successful application transfers
+// resource ownership to Main.
 type Open = rpcprocess.Open
 
 // Main supplies the process boundary. Call it only from a generated main.
-// Startup has ten seconds. Shutdown has twenty seconds, including domain cleanup
+// Each try of Open has ten seconds, and after an outage that ends by itself the process
+// waits, alive and not ready, and tries again. Shutdown has twenty seconds, including domain cleanup
 // and telemetry flush. A callback that does not stop cannot keep the process alive.
 func Main(open Open){
  stegoRefuseEnvironment()
+ // The lines of a start that waits have the one form of the lines of the runtime.
+ slog.SetDefault(slog.New(stegootel.NewProcessHandler({{printf "%q" .Service}})))
  rpcprocess.Main(open,rpcprocess.Options{Service:{{printf "%q" .Service}},Authenticate:authenticate,IdentityInfo:identityInfo})
 }
 

@@ -162,7 +162,7 @@ func (v *apiVersions) field(path string, entity types.Entity, field types.Field)
 	if field.Name == "generation" {
 		v.fault(path+".last_version", name, "the field %s is the version of the row, which each version of the API shows", name)
 	}
-	server := field.Computed || field.Type == types.FieldTypeTimestamp && !field.ClientSetTime() || field.Name == "created_by" || field.Name == "updated_by"
+	server := field.Computed || field.Type == types.FieldTypeTimestamp && !field.ClientSetTime() || field.FromCaller()
 	if !field.Optional && field.Default == nil && !server {
 		v.fault(path, name, "the field %s is required and has a last_version, so a create of the current version gives no value for it; make it optional, or give it a default", name)
 	}

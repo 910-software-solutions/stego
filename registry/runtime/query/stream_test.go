@@ -115,3 +115,51 @@ func TestStream(t *testing.T) {
 		}
 	})
 }
+
+func TestStreamOfGuest(t *testing.T) {
+	t.Run("ST-SUP-RP06-LC31-T03 A stream of a guest that runs sends no row more once the tenant allows no guests, and the stream of a member goes on", func(t *testing.T) {
+		e := newEnv(t)
+		e.insert(t, "INSERT INTO app.orders (tenant_id, id, total, authz_token) VALUES ('t1', 'o-1', 1, 'r1'), ('t1', 'o-2', 2, 'r1')")
+		// The function that the migration job makes (tenant.SharesMigration), over one choice for all.
+		e.insert(t, "CREATE TABLE app.choice (allowed boolean NOT NULL)")
+		e.insert(t, "INSERT INTO app.choice VALUES (true)")
+		e.insert(t, "CREATE FUNCTION app.stego_guests_allowed(text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $$ SELECT allowed FROM app.choice $$")
+		rt := e.runtimeOf(t, &fakeDecision{decide: allowAll})
+		if err := rt.authz.GuestsIn("app"); err != nil {
+			t.Fatal(err)
+		}
+		orders := orderEntity(t, false)
+		q := mustQuery(t, "watch-orders", orders)
+		for subject, want := range map[string]string{"guest:u-7": "o-1", "user:u-7": "o-1 o-2"} {
+			e.insert(t, "UPDATE app.choice SET allowed = true")
+			var sent []string
+			dropped, err := RunStream(context.Background(), rt, q, bound(t, "t1", subject, "watch-orders"), struct{}{}, orders,
+				func(o Order) error { sent = append(sent, o.ID); return nil },
+				func(ctx context.Context, _ struct{}, s *Stream[Order, noProbe]) error {
+					repo, err := Repo(s.Handle(), orders)
+					if err != nil {
+						return err
+					}
+					var loaded []Loaded[Order]
+					for _, id := range []string{"o-1", "o-2"} {
+						order, err := repo.Get(ctx, id)
+						if err != nil {
+							return err
+						}
+						loaded = append(loaded, order)
+					}
+					if err := s.Send(ctx, loaded[0]); err != nil {
+						return err
+					}
+					e.insert(t, "UPDATE app.choice SET allowed = false")
+					return s.Send(ctx, loaded[1])
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(sent, " "); got != want || int(dropped) != 2-len(sent) {
+				t.Errorf("%s got %q with %d dropped, want %q", subject, got, dropped, want)
+			}
+		}
+	})
+}

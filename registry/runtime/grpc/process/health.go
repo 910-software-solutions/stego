@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/failure"
 )
 
 func monitorAddress(address string) error {
@@ -25,13 +27,13 @@ func monitorAddress(address string) error {
 	return nil
 }
 
-func processCommand(ctx context.Context, args []string, address string, open Open, options Options) int {
+func processCommand(ctx context.Context, args []string, address string, open Open, options Options) error {
 	if ctx == nil || monitorAddress(address) != nil {
-		return 2
+		return failure.At(stageMonitor, errUsage)
 	}
 	if len(args) != 0 {
 		if len(args) != 1 {
-			return 2
+			return failure.At(stageArguments, errUsage)
 		}
 		var path string
 		switch args[0] {
@@ -40,18 +42,18 @@ func processCommand(ctx context.Context, args []string, address string, open Ope
 		case "--stego-probe=ready":
 			path = "/readyz"
 		default:
-			return 2
+			return failure.At(stageArguments, errUsage)
 		}
-		if processProbe(ctx, address, path) != nil {
-			return 1
+		if err := processProbe(ctx, address, path); err != nil {
+			return failure.At(stageProbe, err)
 		}
-		return 0
+		return nil
 	}
 	if open == nil {
-		return 2
+		return failure.At(stageOpen, errUsage)
 	}
-	return superviseWork(ctx, 10*time.Second, 20*time.Second, func(ctx context.Context, ready, stopping chan struct{}) int {
-		return monitored(ctx, address, open, options, 10*time.Second, ready, stopping)
+	return superviseWork(ctx, 10*time.Second, 20*time.Second, func(ctx context.Context, limit *startLimit, ready, stopping chan struct{}) error {
+		return monitored(ctx, address, open, options, limit, ready, stopping)
 	})
 }
 
@@ -77,23 +79,23 @@ func processProbe(parent context.Context, address, path string) error {
 	return nil
 }
 
-func monitored(parent context.Context, address string, open Open, options Options, startup time.Duration, ready, stopping chan struct{}) (code int) {
+func monitored(parent context.Context, address string, open Open, options Options, limit *startLimit, ready, stopping chan struct{}) (result error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		return 1
+		return failure.At(stageMonitor, err)
 	}
 	server := &http.Server{Handler: processHealth(ctx, ready, stopping), ReadHeaderTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096}
 	served := make(chan error, 1)
 	go func() { err := server.Serve(netutil.LimitListener(listener, 8)); cancel(); served <- err }()
 	defer func() {
 		server.Close()
-		if !errors.Is(<-served, http.ErrServerClosed) {
-			code = 1
+		if err := <-served; !errors.Is(err, http.ErrServerClosed) && result == nil {
+			result = failure.At(stageMonitor, err)
 		}
 	}()
-	return run(ctx, open, options, startup, ready, stopping)
+	return run(ctx, open, options, limit, ready, stopping)
 }
 
 // Readiness means that registration is complete and the TLS listener is bound.

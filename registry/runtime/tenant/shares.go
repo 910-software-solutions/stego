@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +77,7 @@ $$;
 // other in a cycle, and the one that comes second sees what the first one did.
 //
 // The runtime role has no privilege on the two tables, and calls the functions only. The worker role calls none of them but
-// stego_end_shares_of, and that one only in a service where it deletes rows that can be shared (SharesRemoverGrants). Each function that writes for one
+// stego_guests_allowed and stego_end_shares_of, and that one only in a service where it deletes rows that can be shared (SharesWorkerGrants). Each function that writes for one
 // tenant takes the tenant of the transaction, and takes the locks of stego_lock_members first, but for
 // stego_end_shares_of: the delete of a row runs it, while it holds the lock of that row. An acceptance locks the row after
 // the members, and before it writes the share, so the two never wait on each other in a cycle, and no share is written for a
@@ -110,11 +112,11 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_share_invitations (
 REVOKE ALL ON {{schema}}.stego_shares, {{schema}}.stego_share_invitations FROM PUBLIC, {{runtime_role}};
 DELETE FROM {{schema}}.stego_shares AS s USING {{schema}}.stego_tenants AS t WHERE t.tenant_id = s.tenant_id AND t.retired_at IS NOT NULL;
 DELETE FROM {{schema}}.stego_share_invitations AS i USING {{schema}}.stego_tenants AS t WHERE t.tenant_id = i.tenant_id AND t.retired_at IS NOT NULL;
-
+` + guestChoicesText + `
 CREATE OR REPLACE FUNCTION {{schema}}.stego_guest_tenants_of(p_person text) RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	SELECT DISTINCT s.tenant_id COLLATE "C" FROM {{schema}}.stego_shares AS s JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = s.tenant_id
-		WHERE s.person = p_person AND NOT s.member AND t.retired_at IS NULL
+		WHERE s.person = p_person AND NOT s.member AND t.retired_at IS NULL AND ` + guestChoice("s.tenant_id") + `
 		AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.person = p_person AND m.tenant_id = s.tenant_id)
 		ORDER BY 1 LIMIT 5000
 $$;
@@ -168,6 +170,7 @@ BEGIN
 	END IF;
 	DELETE FROM {{schema}}.stego_share_invitations WHERE tenant_id = p_tenant;
 	DELETE FROM {{schema}}.stego_shares WHERE tenant_id = p_tenant;
+	DELETE FROM {{schema}}.stego_guest_choices WHERE tenant_id = p_tenant;
 END
 $$;
 
@@ -182,6 +185,10 @@ BEGIN
 	END IF;
 	IF NOT {{schema}}.stego_lock_members(p_tenant) OR NOT EXISTS (SELECT 1 FROM {{schema}}.stego_members WHERE tenant_id = p_tenant AND person = p_inviter) THEN
 		RETURN QUERY SELECT 'no_member'::text, NULL::timestamptz;
+		RETURN;
+	END IF;
+	IF NOT ` + guestChoice("p_tenant") + ` THEN
+		RETURN QUERY SELECT 'not_allowed'::text, NULL::timestamptz;
 		RETURN;
 	END IF;
 	-- An accepted one stays until its end time, so that the same person with the same secret gets the same answer.
@@ -219,7 +226,7 @@ RETURNS TABLE (o_tenant text, o_id uuid, o_entity text, o_row text, o_relation t
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	SELECT i.tenant_id, i.invitation_id, i.entity, i.row_id, i.relation, i.inviter FROM {{schema}}.stego_share_invitations AS i
 		JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = i.tenant_id
-		WHERE i.digest = p_digest AND t.retired_at IS NULL AND i.expires_at > pg_catalog.now() AND (i.accepted_by IS NULL OR i.accepted_by = p_person)
+		WHERE i.digest = p_digest AND t.retired_at IS NULL AND ` + guestChoice("i.tenant_id") + ` AND i.expires_at > pg_catalog.now() AND (i.accepted_by IS NULL OR i.accepted_by = p_person)
 $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_accept_to_row(p_tenant text, p_id uuid, p_person text, p_sign_in bytea, p_max_guests integer, p_max_row integer,
@@ -238,7 +245,7 @@ BEGIN
 	IF p_person IS NULL OR p_sign_in IS NULL OR p_max_guests IS NULL OR p_max_row IS NULL OR p_max_person IS NULL OR p_max_tenants IS NULL THEN
 		RAISE EXCEPTION 'stego_accept_to_row: no person, no sign-in or no limit';
 	END IF;
-	IF {{schema}}.stego_lock_members(p_tenant) THEN
+	IF {{schema}}.stego_lock_members(p_tenant) AND ` + guestChoice("p_tenant") + ` THEN
 		SELECT * INTO v FROM {{schema}}.stego_share_invitations AS i WHERE i.tenant_id = p_tenant AND i.invitation_id = p_id AND i.expires_at > pg_catalog.now();
 	END IF;
 	v_member := EXISTS (SELECT 1 FROM {{schema}}.stego_members WHERE tenant_id = p_tenant AND person = p_person);
@@ -298,7 +305,7 @@ CREATE OR REPLACE FUNCTION {{schema}}.stego_shares_of(p_person text, p_after tex
 RETURNS TABLE (o_tenant text, o_entity text, o_row text, o_relation text, o_shared_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	SELECT s.tenant_id, s.entity, s.row_id, s.relation, s.shared_at FROM {{schema}}.stego_shares AS s JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = s.tenant_id
-		WHERE s.person = p_person AND t.retired_at IS NULL
+		WHERE s.person = p_person AND t.retired_at IS NULL AND (s.member OR ` + guestChoice("s.tenant_id") + `)
 		AND s.member = EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.person = p_person AND m.tenant_id = s.tenant_id)
 		AND (p_after IS NULL OR (s.tenant_id COLLATE "C", s.entity COLLATE "C", s.row_id COLLATE "C", s.relation COLLATE "C") > (p_after[1], p_after[2], p_after[3], p_after[4]))
 		ORDER BY s.tenant_id COLLATE "C", s.entity COLLATE "C", s.row_id COLLATE "C", s.relation COLLATE "C" LIMIT p_limit
@@ -316,8 +323,9 @@ var shareFunctions = []string{"stego_lock_members(text)", "stego_guest_tenants_o
 
 // SharesMigration returns the SQL text that creates the shares and the invitations to rows in schema, for the migration
 // job to run as the owner role after the text of MembersMigration, and after that of MemberRolesMigration in a service
-// that has it (ST-SUP-RP04-LC23). The text runs again with no error on a database that it made.
-func SharesMigration(schema, runtimeRole string) (string, error) {
+// that has it (ST-SUP-RP04-LC23). inNewTenants tells whether the declaration allows guests in a new tenant
+// (ST-SUP-RP04-LC24). The text runs again with no error on a database that it made.
+func SharesMigration(schema, runtimeRole string, inNewTenants bool) (string, error) {
 	quotedSchema, err := quoteName("schema", schema)
 	if err != nil {
 		return "", err
@@ -327,18 +335,20 @@ func SharesMigration(schema, runtimeRole string) (string, error) {
 		return "", err
 	}
 	text := sharesText
-	for _, function := range shareFunctions {
+	for _, function := range slices.Concat(shareFunctions, guestChoiceFunctions) {
 		text += "REVOKE ALL ON FUNCTION {{schema}}." + function + " FROM PUBLIC;\nGRANT EXECUTE ON FUNCTION {{schema}}." + function + " TO {{runtime_role}};\n"
 	}
 	return strings.NewReplacer(schemaTextPlaceholder, catalogfirst.Text(quotedSchema), schemaPlaceholder, quotedSchema,
-		runtimeRolePlaceholder, quotedRole).Replace(text), nil
+		runtimeRolePlaceholder, quotedRole, newTenantsPlaceholder, strconv.FormatBool(inNewTenants)).Replace(text), nil
 }
 
-// SharesRemoverGrants gives the text that the migration job runs after SharesMigration for the worker role. When the
+// SharesWorkerGrants gives the text that the migration job runs after SharesMigration for the worker role. The role may ask
+// whether the tenant of its transaction allows guests, because the outbox worker decides again for a guest who left a
+// message (ST-SUP-RP06-LC31). When the
 // worker role removes rows that can be shared, as the removal of the rows that go with a deleted row does
 // (ST-SUP-RP10-LC67), it may call stego_end_shares_of, which each delete of such a row runs, and no other function of the
 // shares. Otherwise the text takes back what an earlier release gave.
-func SharesRemoverGrants(schema, workerRole string, removes bool) (string, error) {
+func SharesWorkerGrants(schema, workerRole string, removes bool) (string, error) {
 	quotedSchema, err := quoteName("schema", schema)
 	if err != nil {
 		return "", err
@@ -348,7 +358,7 @@ func SharesRemoverGrants(schema, workerRole string, removes bool) (string, error
 		return "", err
 	}
 	function := quotedSchema + ".stego_end_shares_of(text, text, text[])"
-	text := "REVOKE ALL ON FUNCTION " + function + " FROM " + quotedRole + ";\n"
+	text := "GRANT EXECUTE ON FUNCTION " + quotedSchema + "." + guestsAllowedFunction + " TO " + quotedRole + ";\nREVOKE ALL ON FUNCTION " + function + " FROM " + quotedRole + ";\n"
 	if removes {
 		text += "GRANT EXECUTE ON FUNCTION " + function + " TO " + quotedRole + ";\n"
 	}
@@ -357,7 +367,7 @@ func SharesRemoverGrants(schema, workerRole string, removes bool) (string, error
 
 // SharesReady is MembersReady for the shares and the invitations to rows.
 func SharesReady(ctx context.Context, db *sql.DB, schema string) (bool, error) {
-	return functionsReady(ctx, db, schema, shareFunctions)
+	return functionsReady(ctx, db, schema, slices.Concat(shareFunctions, guestChoiceFunctions))
 }
 
 // SharedRow is one relation on one row of a tenant: the permanent ID of the entity, the ID of the row and the relation.
@@ -491,6 +501,8 @@ func InviteToRow(ctx context.Context, q Querier, schema string, t Tenant, invita
 		return expires.Time, nil
 	case "no_member":
 		return time.Time{}, ErrNoMember
+	case "not_allowed":
+		return time.Time{}, ErrGuestsNotAllowed
 	case "full":
 		return time.Time{}, ErrInvitationLimit
 	}

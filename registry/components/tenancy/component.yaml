@@ -22,7 +22,9 @@ name: tenancy
 # states tenancy.members.join (ST-SUP-Q344). It needs runtime v0.270.0.
 # Version 2.4.0 gives the operations of the recovery of an account (ST-SUP-RC27-OC35), when the declaration states
 # tenancy.members. It needs runtime v0.271.0.
-version: 2.4.0
+# Version 2.5.0 gives the two operations with which a tenant allows and forbids guests (ST-SUP-RC27-OC43). It needs
+# runtime v0.272.0.
+version: 2.5.0
 stage: ga
 output_namespace: internal/tenancy
 

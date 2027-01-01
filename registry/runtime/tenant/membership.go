@@ -363,6 +363,17 @@ func (m *Members) readPlaces(ctx context.Context, person, guestsOf string) ([]pl
 	return places, nil
 }
 
+// ForgetAll is Forget for each person: a change of a tenant that says for all its guests whether they come in.
+func (m *Members) ForgetAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for person := range m.flights {
+		m.forget(person)
+	}
+	clear(m.people)
+	m.held = 0
+}
+
 // Forget drops the cached answer of each person of persons, the subjects type:id. A change of their memberships calls it
 // after its commit, so on the replica that served the change no later selection answers from before it. A read that runs
 // gives its answer to the request that started it, and the cache does not take it.

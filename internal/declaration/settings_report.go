@@ -146,7 +146,8 @@ func guestSettings(guests *types.TenantGuests) []Setting {
 	}
 	const path = "tenancy.guests."
 	settings := append(stated(path+"permission", guests.Permission), invitationSettings(path, guests.RecentSignIn, guests.InvitationLife, guests.OpenInvitations)...)
-	return append(settings, numberSetting(path+"max_guests", guests.MaxGuests, types.DefaultMaxGuests), numberSetting(path+"max_people", guests.MaxPeople, types.DefaultMaxPeople))
+	return append(settings, numberSetting(path+"max_guests", guests.MaxGuests, types.DefaultMaxGuests), numberSetting(path+"max_people", guests.MaxPeople, types.DefaultMaxPeople),
+		resolved(path+"new_tenants", guests.NewTenants, types.GuestsAllowed))
 }
 
 // invitationSettings resolves the sign-in and the limits of the invitations, which the members and the guests state

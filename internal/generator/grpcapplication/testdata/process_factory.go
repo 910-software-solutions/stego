@@ -3,6 +3,7 @@ package factory
 import (
 	"context"
 	"errors"
+	"fmt"
 	pb "example.com/grpc-test/out/grpcapi/pb/sample/v1"
 	process "example.com/grpc-test/out/grpcapi/process"
 	tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
@@ -11,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 	"os"
 	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +24,11 @@ func Open(ctx context.Context) (process.Application, error) {
 		return nil, errors.New("private-process missing deadline")
 	}
 	switch os.Getenv("PROCESS_TEST_MODE") {
+	case "outage":
+		// The part that Open needs is away for the first two tries.
+		if outage++; outage <= 2 {
+			return nil, fmt.Errorf("private-process open: %w", syscall.ECONNREFUSED)
+		}
 	case "open-error":
 		return nil, errors.New("private-process open")
 	case "open-panic":
@@ -31,6 +38,9 @@ func Open(ctx context.Context) (process.Application, error) {
 	}
 	return &application{}, nil
 }
+
+// outage counts the tries of Open in the mode outage, which run one after the other.
+var outage int
 
 type application struct{ pb.UnimplementedRecordsServer }
 

@@ -265,11 +265,20 @@ failure event before the runtime closes. Probe commands do not start telemetry.
 
 `Main(run)` supplies a controller process entry point. The callback has signature
 `func(context.Context, *Metrics) error`. It must stop its work and close its
-resources when the context ends. Main handles SIGINT and SIGTERM. A callback
-failure exits with code 1 and a fixed error record. A panic or
+resources when it returns. Main handles SIGINT and SIGTERM.
+
+Until a controller of the callback was ready once, Main waits for an outage that
+ends by itself, such as a database that restarts: it runs the callback again and
+stays alive and not ready. So give the error of the database or the network as it
+is, or wrap it with `%w`. Each other error, and each error after that, exits with
+code 1 and one error record with the stage and, when the error names them, the
+fault, the object, the remedy and the cause. See
+[A start that waits and a start that stops](../../../docs/delivery.md#a-start-that-waits-and-a-start-that-stops).
+
+A panic or
 `runtime.Goexit` in the Run callback returns `ErrRunAborted` after callback defers
 finish. The monitor closes its listener. Domain error text and panic values are
-not logged. A blocked error-log write has a 100 ms limit before process exit.
+not logged. A blocked error-log write has a limit of 1 s before process exit.
 
 The process listens on `STEGO_CONTROLLER_MONITOR_ADDR`, which defaults to
 `127.0.0.1:9081`. Only literal loopback IP addresses and explicit nonzero ports

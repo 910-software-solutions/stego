@@ -74,6 +74,9 @@ func TestProcessProbeRejectsRedirectsAndInvalidBodies(t *testing.T) {
 	}
 }
 
+// processRuns counts the runs of the callback in the child, which come one after the other.
+var processRuns int
+
 func TestProcessChild(t *testing.T) {
 	mode := os.Getenv("STEGO_TEST_PROCESS_CHILD")
 	if mode == "" {
@@ -96,17 +99,24 @@ func TestProcessChild(t *testing.T) {
 		if mode == "failure" {
 			return errors.New("private-domain-credential")
 		}
+		outage := fmt.Errorf("private-domain-credential: %w", syscall.ECONNREFUSED)
+		if processRuns++; mode == "outage" && processRuns <= 2 {
+			return outage
+		}
 		// A ready keyed queue on the collector until the context ends. The collector's attach is not exported
 		// since the controller runtime moved to registry/runtime/controller, so a keyed controller attaches it.
 		source := stegocontroller.KeyedSource[string]{
 			Observe: func(ctx context.Context, sink *stegocontroller.KeySink[string]) error {
 				sink.SetReady(true)
+				if mode == "outage-after-ready" {
+					return outage
+				}
 				<-ctx.Done()
 				return nil
 			},
 			Scan: func(context.Context, func(string) error) error { return nil },
 		}
-		options := stegocontroller.KeyedOptions{Metrics: m, Capacity: 1, ResyncInterval: time.Hour, Timeout: time.Second, RetryMin: time.Millisecond, RetryMax: time.Millisecond, Terminal: func(error) bool { return false }}
+		options := stegocontroller.KeyedOptions{Metrics: m, Capacity: 1, ResyncInterval: time.Hour, Timeout: time.Second, RetryMin: time.Millisecond, RetryMax: time.Millisecond, Terminal: func(error) bool { return mode == "outage-after-ready" }}
 		if err := stegocontroller.RunKeyed(ctx, source, func(context.Context, string) error { return nil }, options); err != nil {
 			return err
 		}
@@ -119,7 +129,7 @@ func TestProcessSignalAndErrorPrivacy(t *testing.T) {
 		t.Skip("SIGTERM process check")
 	}
 	proof := func(t *testing.T) {
-		for _, mode := range []string{"signal", "failure", "panic", "nil-panic", "legacy-nil-panic", "goexit", "defer-panic"} {
+		for _, mode := range []string{"signal", "outage", "failure", "outage-after-ready", "panic", "nil-panic", "legacy-nil-panic", "goexit", "defer-panic"} {
 			t.Run(mode, func(t *testing.T) {
 				listener, err := net.Listen("tcp", "127.0.0.1:0")
 				if err != nil {
@@ -135,10 +145,10 @@ func TestProcessSignalAndErrorPrivacy(t *testing.T) {
 				if mode == "legacy-nil-panic" {
 					command.Env = append(command.Env, "GODEBUG=panicnil=1")
 				}
-				if mode != "signal" {
+				if mode != "signal" && mode != "outage" {
 					output, err := command.CombinedOutput()
 					var exit *exec.ExitError
-					if !errors.As(err, &exit) || exit.ExitCode() != 1 || strings.Count(string(output), "controller.process.failed") != 1 || strings.Contains(string(output), "private-domain-credential") || strings.Contains(string(output), "goroutine ") {
+					if !errors.As(err, &exit) || exit.ExitCode() != 1 || strings.Count(string(output), "controller.process.failed") != 1 || !strings.Contains(string(output), `"stego.stage":"process.run"`) || strings.Contains(string(output), "private-domain-credential") || strings.Contains(string(output), "goroutine ") {
 						t.Fatal("process error contract failed", err)
 					}
 					if data, err := os.ReadFile(marker); err != nil || string(data) != "closed" {
@@ -146,6 +156,8 @@ func TestProcessSignalAndErrorPrivacy(t *testing.T) {
 					}
 					return
 				}
+				var logs strings.Builder
+				command.Stderr = &logs
 				if err := command.Start(); err != nil {
 					t.Fatal(err)
 				}
@@ -170,6 +182,9 @@ func TestProcessSignalAndErrorPrivacy(t *testing.T) {
 				if err != nil {
 					t.Fatal("signal shutdown failed", err)
 				}
+				if waited := strings.Contains(logs.String(), `"event.name":"service.start.waiting"`) && strings.Contains(logs.String(), `"stego.cause":"connection_refused"`); waited != (mode == "outage") || strings.Contains(logs.String(), "private-domain-credential") {
+					t.Fatal("wrong lines of the wait", logs.String())
+				}
 				if data, err := os.ReadFile(marker); err != nil || string(data) != "closed" {
 					t.Fatal("callback cleanup did not finish", err)
 				}
@@ -177,6 +192,7 @@ func TestProcessSignalAndErrorPrivacy(t *testing.T) {
 		}
 	}
 	t.Run("ST-SUP-RC05-OC13-T01 The emitted process keeps domain text and goroutine dumps out of its output", proof)
+	t.Run("ST-SUP-RC05-OC14-T04 The emitted process waits for an outage until it was ready once, and ends for one after it", proof)
 	t.Run("ST-SUP-RC05-OC14-T01 The emitted process exits with code 1 and one fixed failure record after its cleanup", proof)
 }
 

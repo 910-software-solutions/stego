@@ -73,6 +73,8 @@ type UserView struct {
 	Role        string          `json:"role"`
 	OrgID       string          `json:"org_id"`
 	Metadata    json.RawMessage `json:"metadata"`
+	CreatedBy   *string         `json:"created_by"`
+	UpdatedBy   *string         `json:"updated_by"`
 	CreatedTime time.Time       `json:"created_time"`
 	UpdatedTime time.Time       `json:"updated_time"`
 	Version     int64           `json:"version"`
@@ -103,6 +105,12 @@ func loadUserView(r query.Row) (UserView, error) {
 	if v.Metadata, err = r.JSON("metadata"); err != nil {
 		return UserView{}, err
 	}
+	if v.CreatedBy, err = optional(r, "created_by", r.Text); err != nil {
+		return UserView{}, err
+	}
+	if v.UpdatedBy, err = optional(r, "updated_by", r.Text); err != nil {
+		return UserView{}, err
+	}
 	if v.CreatedTime, err = r.Time("created_time"); err != nil {
 		return UserView{}, err
 	}
@@ -118,12 +126,12 @@ func loadUserView(r query.Row) (UserView, error) {
 // userViewEntity is the declaration of User for the query runtime: its table, its columns, its authorization and the
 // sensitivity of its fields.
 var userViewEntity = must(query.NewEntity(query.Spec{Name: "User", Schema: "public", Table: "users", Key: "id",
-	Columns:      []string{"id", "email", "display_name", "role", "org_id", "metadata", "created_time", "updated_time", "version"},
+	Columns:      []string{"id", "email", "display_name", "role", "org_id", "metadata", "created_by", "updated_by", "created_time", "updated_time", "version"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "member", ReadPermission: "view", ListPermission: "view",
 	CodePoint: true,
-	Collated:  []string{"email", "display_name", "role"},
-	Types:     map[string]query.ColumnType{"id": query.ColumnText, "email": query.ColumnText, "display_name": query.ColumnText, "role": query.ColumnText, "org_id": query.ColumnText, "metadata": query.ColumnJSON, "created_time": query.ColumnTime, "updated_time": query.ColumnTime, "version": query.ColumnInt},
+	Collated:  []string{"email", "display_name", "role", "created_by", "updated_by"},
+	Types:     map[string]query.ColumnType{"id": query.ColumnText, "email": query.ColumnText, "display_name": query.ColumnText, "role": query.ColumnText, "org_id": query.ColumnText, "metadata": query.ColumnJSON, "created_by": query.ColumnText, "updated_by": query.ColumnText, "created_time": query.ColumnTime, "updated_time": query.ColumnTime, "version": query.ColumnInt},
 }, loadUserView))
 
 // LoadUserView builds a UserView from a stored row, for the declarations of the handler package.

@@ -227,6 +227,21 @@ func TestFairScans(t *testing.T) {
 func TestFileScan(t *testing.T) {
 	clean, bad := pictureOf(files.SmallBytes+files.PieceBytes+5, "large"), pictureOf(files.SmallBytes+9, "bad")
 
+	t.Run("ST-SUP-RP10-LC70-T11 The answer of a scan is a write of its worker, so the field of the latest write names it, as the audit row does", func(t *testing.T) {
+		s := newScans(t)
+		if a := s.put("p1", "extra", "image/png", pictureOf(60, "small"), nil); a.status != http.StatusCreated {
+			t.Fatalf("the upload gave %d %v", a.status, a.body)
+		}
+		// The order of a picture is the field that holds its latest writer.
+		s.pictures.spec.Caller = []CallerField[picture]{{Field: "order_id", Last: true, Of: func(v *picture) *string { return &v.OrderID }}}
+		if why := s.check(); why != "" {
+			t.Fatalf("the job says %q", why)
+		}
+		if n := s.count(`SELECT count(*) FROM pictures AS p JOIN audit_event AS a ON a.resource_id = p.id AND a.actor_id = 'service_account:' || p.order_id WHERE p.id = 'p1' AND a.action = 'file-checks'`); n != 1 {
+			t.Errorf("%d rows name the worker of the scan, want 1", n)
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC06-T01 A file of a field with a scan is checking on each way in, and becomes ready or refused only by the answer, with an audit row and a change event", func(t *testing.T) {
 		s := newScans(t)
 		for id, a := range map[string]fileAnswer{"p1": s.put("p1", "extra", "image/png", pictureOf(60, "small"), nil), "p2": s.put("p2", "extra", "image/png", clean, nil),

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -79,6 +80,10 @@ func TestRPCDeploymentFiles(t *testing.T) {
 					if !strings.Contains(string(file.Content), value) {
 						t.Fatal("RPC manifest is incomplete", value)
 					}
+				}
+				startup := regexp.MustCompile(`"startupProbe":\s*\{[^}]*?--stego-probe=(live|ready)`).FindStringSubmatch(string(file.Content))
+				if len(startup) != 2 || startup[1] != "live" {
+					t.Fatal("the startup probe stops a process that waits for an outage", startup)
 				}
 			}
 		}

@@ -69,6 +69,7 @@ type Metrics struct {
 	cleanupPending                   int64
 	cleanupOldest, cleanupSampleAt   time.Time
 	cleanupReads                     [2]uint64
+	reached                          bool // a queue of the collector was ready at least once
 }
 
 // QueueMetrics counts admitted keys. Retrying is a subset of Queued and includes retries whose delay has elapsed.
@@ -106,6 +107,22 @@ func (m *Metrics) attach(queue func() QueueMetrics) error {
 	}
 	m.queue = queue
 	return nil
+}
+
+// noteReady keeps that a queue of the collector was ready, for WaitAtStart.
+func (m *Metrics) noteReady(ready bool) {
+	if m != nil && ready {
+		m.mu.Lock()
+		m.reached = true
+		m.mu.Unlock()
+	}
+}
+
+// wasReady tells whether a queue that ran and ended was ready at least once.
+func (m *Metrics) wasReady() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reached
 }
 
 func (m *Metrics) detach() {

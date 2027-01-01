@@ -25,7 +25,9 @@ name: grpc-application
 # Version 3.3.0 tells in the metadata of an answer that a method has an end, for a command or a query whose last
 # version is an earlier one (ST-SUP-RP34). It needs runtime v0.270.0.
 # Version 3.4.0 makes its handlers and opens no listener in the check of the start. It needs runtime v0.271.0.
-version: 3.4.0
+# Version 3.5.0 calls Open of a process again after an outage that ends by itself, and the process waits, alive and not
+# ready. It needs runtime v0.272.0.
+version: 3.5.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).

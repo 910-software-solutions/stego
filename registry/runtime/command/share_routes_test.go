@@ -49,7 +49,7 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 	order := shares.Entities["ent-order"]
 	order.GivenBy, order.LockRow = map[string]string{"viewer": "share_order"}, "SELECT 1 FROM orders WHERE tenant_id = $1 AND id = $2 FOR KEY SHARE"
 	shares.Entities["ent-order"] = order
-	spec := ShareRoutesSpec{ResourceType: "service", SubjectType: "user", Permission: "see_guests", Shares: shares,
+	spec := ShareRoutesSpec{ResourceType: "service", SubjectType: "user", Permission: "see_guests", Administrator: "manage_admins", Shares: shares,
 		Limits: tenant.ShareLimits{Guests: 2, RowPeople: 2, PersonShares: 2, Tenants: 5}, OpenInvitations: 4, Life: time.Hour,
 		Recent: f.spec.Recent, Accounts: f.accounts, Members: members, Cursors: cursors}
 	if change != nil {
@@ -57,6 +57,9 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 	}
 	routes, err := ServeShares(f.rt, spec)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rt.cfg.Authz.GuestsIn("public"); err != nil {
 		t.Fatal(err)
 	}
 	gated := func(next http.Handler) http.Handler {
@@ -78,7 +81,8 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 	}
 	mux := http.NewServeMux()
 	for route, h := range map[string]http.Handler{"POST /stego/share-invitations": routes.Invite, "POST /stego/share-invitations/{id}/withdraw": routes.Withdraw,
-		"GET /stego/shares": routes.List, "POST /stego/shares/end": routes.End, "POST /stego/shares/leave": routes.Leave} {
+		"GET /stego/shares": routes.List, "POST /stego/shares/end": routes.End, "POST /stego/shares/leave": routes.Leave,
+		"GET /stego/guest-sharing": routes.GuestSharing, "POST /stego/guest-sharing": routes.SetGuestSharing} {
 		mux.Handle(route, gated(h))
 	}
 	mux.Handle("POST /stego/share-invitations/accept", routes.Accept)
@@ -94,7 +98,7 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 	t.Cleanup(verifier.Stop)
 	others, served := f.handler, verifier.Middleware(mux)
 	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "share") {
+		if strings.Contains(r.URL.Path, "shar") {
 			served.ServeHTTP(w, r)
 			return
 		}

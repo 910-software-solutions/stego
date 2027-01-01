@@ -20,6 +20,14 @@ a protobuf message; it keeps the wire contract, owns its output and refuses an
 invalid value with no partial message (ST-SUP-RC07-OC12, ST-SUP-RC07-OC15).
 grpc-application 2.0.0 no longer takes response mappings.
 
+`Open` has ten seconds for each try. When it gives the error of an outage that ends
+by itself, such as a refused connection or a database that restarts, the process
+stays alive and not ready and calls `Open` again. So give the error of the database
+or the network as it is, or wrap it with `%w`, and close what `Open` opened. Each
+other error ends the process with code 1 and the line `rpc.process.failed`, which
+names the stage and the fault. See
+[A start that waits and a start that stops](../../../docs/delivery.md#a-start-that-waits-and-a-start-that-stops).
+
 The transport runtime provides checked required and optional timestamp
 conversion. Invalid values return no timestamp and a fixed error. A nil
 optional input stays absent; a present zero Go time stays present. See

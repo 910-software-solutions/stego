@@ -457,6 +457,10 @@ archetype does not have the change.
 | 3.366.0 | 1.366.0 | 1.366.0 | A service with `tenancy.members` has a way back for a person who lost their sign-in. An administrator of their tenant makes a recovery, and the person adds a new sign-in to their account with its secret. Each older sign-in of the account ends then. It works only for a person who is in that one tenant. `tenancy.members.recovery_wait` sets how long a recovery waits before it is good; the default is no wait. See [Give a person their account back](tenant-members.md#give-a-person-their-account-back). | Run `stego apply`, and let the migration Job finish: it adds the table `stego_recoveries`. No change of the declaration is needed. STEGO sends no message about a recovery, so show `open_recovery` and `recovery` of `GET <base path>/stego/my-account` in your app. |
 | 3.366.0 | 1.366.0 | 1.366.0 | A reference can declare `follows: true`: a delete of a project then takes its tasks and their comments with it, with no limit on their number. The rows are gone for each caller at the answer of the delete, and a worker deletes them in steps. With no `follows`, a delete is refused with 409 `reference.in_use` as before. A service that declares none keeps its tables and its answers. | None to upgrade. To use it on tables with rows, declare a `follows` step (see [Follows steps](schema-changes.md#follows-steps) and [Rows that go with another row](follows.md)). |
 | 3.366.0 | 1.366.0 | 1.366.0 | The schema change `unfollows` takes `follows: true` off a reference in two releases. The first one refuses the delete of a row with such rows, with 409 `reference.in_use`, and ends each delete that began before. The migration job of the second one refuses while a deleted row is left. An entity or a reference that an add step brought can now get a `follows` or a `tree` step in a later release; `stego validate` refused this before. | None to upgrade. To switch `follows` off, see [Unfollows steps](schema-changes.md#unfollows-steps). |
+| 3.367.0 | 1.367.0 | 1.367.0 | Runtime v0.272.0. It holds each change of 3.366.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.272.0 at h1:lUfPxVdL8k09bw5eI8RL6Uq5qE5nJQefSBe56Kos6h4=. The packages authz, command, controller, grpc/process, health, service and tenant of the runtime change. The components rest-api 6.0.0, command 1.43.0, controller 2.2.0, grpc-application 3.5.0, grpc-processes 1.13.0, idempotency 0.9.0, kubernetes-service 4.1.0, spicedb-authz 1.13.0, tenancy 2.5.0 and typescript-sdk 1.13.0 go with it. The rows of this version below tell what to do. | Do the action of each row below, then run `stego apply`. |
+| 3.367.0 | 1.367.0 | 1.367.0 | **Breaking.** A person is an ID, never an e-mail address (ST-SUP-Q354). `created_by` and `updated_by` get the permanent ID of the account, and only a field with `value_from` gets it: `caller_id` for who made the row, and the new `last_caller_id` for who wrote it last. Before, STEGO filled a field of one of these two names with the verified e-mail address of the caller. Checking refuses a field of one of these names that has neither `value_from` nor `writable: never`, and `stego compat` refuses `value_from` on a field that has rows. | For a service that declares `created_by` or `updated_by`: see [Name people by ID](#name-people-by-id). None for other services. |
+| 3.367.0 | 1.367.0 | 1.367.0 | A gRPC process and a controller wait at their start, alive and not ready, while an outage that ends by itself lasts, such as a database that restarts; before, they stopped and Kubernetes started them again. A process that stops writes one line with the stage and the fault. The startup probe of a gRPC process asks `/livez`, so a process that waits is not restarted. | No change of the declaration is needed. `Open` of a gRPC process and the callback of a controller can run more than once: close what they opened when they return an error, and return the error of the database or the network as it is, or wrap it with `%w`. An alert on restarts does not see such an outage now: watch the readiness too. See [A start that waits and a start that stops](delivery.md#a-start-that-waits-and-a-start-that-stops). |
+| 3.367.0 | 1.367.0 | 1.367.0 | An administrator of a tenant can stop and allow the sharing with guests, with two new routes, `GET` and `POST /stego/guest-sharing` (ST-SUP-RC27-OC43). `tenancy.guests.new_tenants` says how a new tenant starts. The migration job stores a choice for each tenant, and a tenant that has a share or an open invitation allows guests. The worker role gets the right to ask whether its tenant allows guests. A service that does not declare guests does not change. | None, when new tenants may have guests. Else write `new_tenants: not_allowed`. Show the choice to your administrators only when each replica and each worker runs the new release: until then a worker of before does not ask for it. See [Let a company forbid guests](guests.md#let-a-company-forbid-guests). |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -513,6 +517,87 @@ on the field of the dropped entity, with the text to write. Add it, also to a
 drop that the base already declares.
 
 See [Relax steps](schema-changes.md#drop-the-search-index-of-a-field).
+
+## Name people by ID
+
+Do this when `stego validate` says that the field `created_by` or `updated_by`
+has no `value_from`. The steps delete nothing, and the release before can run
+beside the new one.
+
+Why: an earlier STEGO filled these two fields with the e-mail address of the
+caller. A person can change an address, and it can go to another person. One
+column must not hold addresses and IDs, because nobody could tell them apart. So
+the IDs get two fields of their own, and the old values stay where they are.
+
+1. Keep each old field, so that no request and no release writes it again, and
+   add the two new ones:
+
+   ```yaml
+   fields:
+     - {name: created_by, type: string, default: "", writable: never}
+     - {name: updated_by, type: string, default: "", writable: never}
+     - {name: created_by_id, type: string, optional: true, value_from: caller_id}
+     - {name: updated_by_id, type: string, optional: true, value_from: last_caller_id}
+   schema_changes:
+     - {id: note-created-by-relax, kind: relax, entity: Note, field: created_by, definition: no default}
+     - {id: note-updated-by-relax, kind: relax, entity: Note, field: updated_by, definition: no default}
+   schema_history:
+     - {change: note-created-by-relax, phase: expand}
+     - {change: note-updated-by-relax, phase: expand}
+   ```
+
+   `stego apply` writes the two add steps of the new fields and their lines of the
+   history.
+2. Change the app: read `updated_by_id` first, and look the ID up in your own list
+   of people. **`updated_by` names the last person from before the upgrade, and no
+   longer changes.** For a row with no ID, show the old text.
+3. The entity changes, so the evidence of each fill that uses it is old: run
+   `stego test` and sign the fills again. Run `stego apply`, then
+   `stego compat --base <tag of the running release>`, and deploy.
+
+| A row | `created_by`, `updated_by` | `created_by_id` | `updated_by_id` |
+|---|---|---|---|
+| Made before, and not changed since | the old text | no value | no value |
+| Made before, and changed since | the old text | no value | who changed it last |
+| Made after | empty | who made it | who changed it last |
+| Made by a pod of the release before, during the rollout or after a roll back | what that release writes | no value | no value |
+| Changed by a pod of the release before | `updated_by` as that release writes it | as it was | as it was |
+
+The last line is a limit: after a change by a pod of the release before,
+`updated_by_id` names an earlier person until the next change. The audit has each
+change.
+
+STEGO does not find the ID for an old text. It keeps no address beside an account,
+and an address can have gone to another person. The audit has the actor of each
+older write for as long as it is kept.
+
+If an `events` list names an old field, add the new one and raise the version of
+the event.
+
+**Take the old fields out soon,** because they hold the addresses of people. Each
+field goes with a drop of two steps. The expand step hides the field from each
+answer and keeps its values in the database. The contract step, in a later
+release, deletes the values for good:
+
+```yaml
+schema_changes:
+  - {id: note-created-by-drop, kind: drop, entity: Note, field: created_by, definition: "string, after title"}
+  - {id: note-updated-by-drop, kind: drop, entity: Note, field: updated_by, definition: "string, after title"}
+schema_history:
+  - {change: note-created-by-drop, phase: expand}
+  - {change: note-updated-by-drop, phase: expand}
+api_breaks:
+  - {field: Note.created_by, reason: it held the e-mail address of a person}
+  - {field: Note.updated_by, reason: it held the e-mail address of a person}
+```
+
+See [Drop a field](schema-changes.md#drop-a-field). Name in the definition the
+field that stands before the old ones, and leave the two fields out of the entity.
+
+**An app with guests** takes the expand step of the drop in this same release, in
+place of step 1's two old fields and their relax, for each entity that a guest can
+read. Checking asks for it (ST-DECL-INV134). So no answer shows an address to a
+guest or to a member from that release on, and a roll back is still possible.
 
 ## Serve who changed and who viewed a row
 

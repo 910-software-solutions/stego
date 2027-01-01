@@ -18,7 +18,9 @@ name: idempotency
 # needs runtime v0.270.0.
 # Version 0.8.0 takes the operations trash, restore, archive and unarchive in required_on (ST-SUP-RC20-OC75). It needs
 # runtime v0.271.0.
-version: 0.8.0
+# Version 0.9.0 takes a field created_by or updated_by with no value_from as a field that the client sends. It needs
+# runtime v0.272.0.
+version: 0.9.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/idempotency

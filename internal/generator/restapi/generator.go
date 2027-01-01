@@ -2430,10 +2430,9 @@ func keptPatchDescription(f types.Field, typeDescription string) string {
 // A field is server-managed if any of:
 //  1. computed: true — filled by a slot, never client-written
 //  2. type: timestamp — server-assigned timestamps
-//  3. named "created_by" or "updated_by" — populated from authenticated identity
+//  3. value_from — the subject ID of the caller of the create or of the latest write (ST-DECL-INV119)
 //  4. named "generation" — server-managed version counter
 //  5. type: file — set by its upload route or by a command
-//  6. value_from — the subject ID of the caller of the create (ST-DECL-INV119)
 func isServerManaged(f types.Field) bool {
 	if f.Computed {
 		return true
@@ -2446,7 +2445,7 @@ func isServerManaged(f types.Field) bool {
 	if f.Type == types.FieldTypeTimestamp && !f.ClientSetTime() {
 		return true
 	}
-	if f.Name == "created_by" || f.Name == "updated_by" || f.FromCaller() {
+	if f.FromCaller() {
 		return true
 	}
 	if f.Name == "generation" {
@@ -2457,7 +2456,7 @@ func isServerManaged(f types.Field) bool {
 
 // emitClearServerManagedFields emits code that zeroes all server-managed fields
 // so that client-supplied values for these fields are discarded. This covers
-// computed fields, timestamps, created_by/updated_by, and generation.
+// computed fields, timestamps, the fields with value_from, and generation.
 func emitClearServerManagedFields(buf *bytes.Buffer, varName string, entity types.Entity) {
 	for _, f := range entity.Fields {
 		if !isServerManaged(f) {

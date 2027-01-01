@@ -48,7 +48,15 @@ func (svc *Service) wireAuthz() (err error) {
 	if svc.provider, err = authz.NewSpiceDB(svc.spice); err != nil {
 		return err
 	}
-	if svc.authz, err = p.NewAuthz(svc.pool, svc.provider, svc.queue); err != nil {
+	if svc.authz, err = p.NewAuthz(svc.pool, svc.provider, svc.queue); err == nil {
+		// A service with no guests serves none, also from what a release before it left.
+		guests := ""
+		if p.Guests != nil {
+			guests = p.Workers.TenantSchema
+		}
+		err = svc.authz.GuestsIn(guests)
+	}
+	if err != nil {
 		return fault.Declared("authorization", "runtime", "", err)
 	}
 	return nil

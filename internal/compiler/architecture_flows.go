@@ -398,7 +398,7 @@ func (d *deriver) access() error {
 				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.members")
 			}
 		}
-		for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
+		for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests, types.TenantAdministrator(p, svc.Tenancy.Members)) {
 			if o.Permission != "" {
 				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.guests")
 			}
