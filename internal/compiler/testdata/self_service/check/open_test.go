@@ -106,7 +106,7 @@ type fixture struct {
 }
 
 // start makes a database with the roles of the tenancy component, runs the migration job of the binary and starts two
-// replicas in every mode, until both answer /livez.
+// replicas in every mode, until both answer /readyz.
 func start(t *testing.T) *fixture {
 	dsn, endpoint, spiceKey, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY"), os.Getenv("STEGO_OPEN_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
@@ -194,7 +194,7 @@ func replica(t *testing.T, binary string, env []string) string {
 	})
 	base := "http://127.0.0.1:" + port
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if response, err := http.Get(base + "/livez"); err == nil {
+		if response, err := http.Get(base + "/readyz"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return base
@@ -202,11 +202,11 @@ func replica(t *testing.T, binary string, env []string) string {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the service does not answer /livez")
+			t.Fatal("the service does not answer /readyz")
 		}
 	}
 }

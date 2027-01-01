@@ -17,6 +17,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -267,6 +268,56 @@ func TestAwait(t *testing.T) {
 		time.Sleep(2 * w.try)
 		if kept.Err() != nil {
 			t.Error("the time limit of a try ended the context of its value")
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC26-T11 The time limit is that of one step, so a slow start of many steps ends, and a refusal that comes after the limit stops the start", func(t *testing.T) {
+		quick := func() *waiter {
+			w := newWaiter()
+			w.try, w.jitter = 200*time.Millisecond, func(time.Duration) time.Duration { return 0 }
+			return w
+		}
+		tries := 0
+		value, err := await(context.Background(), quick(), nil, none, func(ctx context.Context) (int, error) {
+			tries++
+			// The steps together take twice the limit, and some of them end at the same time.
+			for range 8 {
+				select {
+				case <-time.After(50 * time.Millisecond):
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
+				var steps sync.WaitGroup
+				for range 4 {
+					steps.Go(func() { Progress(ctx) })
+				}
+				steps.Wait()
+			}
+			return 5, nil
+		})
+		if err != nil || value != 5 || tries != 1 {
+			t.Errorf("a start of eight steps gave %d, %v after %d tries, want 5 after 1", value, err, tries)
+		}
+		for _, stays := range []error{&fault{class: "database.authentication", object: "database", err: state("28P01")}, x509.UnknownAuthorityError{}} {
+			tries = 0
+			if _, err := await(context.Background(), quick(), nil, none, func(ctx context.Context) (int, error) {
+				if tries++; tries > 3 {
+					return 0, errors.New("the start tried again")
+				}
+				<-ctx.Done()
+				return 0, stays
+			}); err != stays || tries != 1 {
+				t.Errorf("a refusal after the time limit gave %v after %d tries, want the refusal after 1", err, tries)
+			}
+		}
+		// A context of no try, and a try that ended, take the call and do nothing.
+		Progress(context.Background())
+		var ended context.Context
+		_, _ = await(context.Background(), quick(), nil, none, func(ctx context.Context) (int, error) { ended = ctx; return 1, nil })
+		Progress(ended)
+		time.Sleep(300 * time.Millisecond)
+		if ended.Err() != nil {
+			t.Error("a step that is told after the end of its try ended the context of the value")
 		}
 	})
 
