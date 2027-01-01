@@ -100,6 +100,8 @@ type service struct {
 	env      []string
 	binary   string
 	log      *strings.Builder
+	// stop ends the running process, when it still runs.
+	stop func()
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job, and starts the
@@ -177,30 +179,42 @@ func start(t *testing.T) *service {
 	if os.Getenv("STEGO_OIDC_FORM") == deploymentForm {
 		s.env = append(s.env, "STEGO_AUTHN_ISSUER="+s.issuer, "STEGO_AUTHN_AUDIENCE="+audience)
 	}
+	s.serve()
+	t.Cleanup(func() {
+		s.stop()
+		if t.Failed() {
+			t.Logf("service log:\n%s", s.log)
+		}
+	})
+	return s
+}
+
+// serve starts the service in the api mode with more settings, until it answers /livez, and stop ends it.
+func (s *service) serve(settings ...string) {
+	t := s.t
+	t.Helper()
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
-	process := exec.Command(binary)
-	process.Env = append(append(os.Environ(), s.env...), "PORT="+port)
+	process := exec.Command(s.binary)
+	process.Env = append(append(append(os.Environ(), s.env...), settings...), "PORT="+port)
 	process.Stdout, process.Stderr = s.log, s.log
 	must(t, process.Start())
 	exited := make(chan struct{})
 	go func() { _ = process.Wait(); close(exited) }()
-	t.Cleanup(func() {
+	s.stop = func() {
 		_ = process.Process.Signal(os.Interrupt)
 		select {
 		case <-exited:
 		case <-time.After(10 * time.Second):
 			_ = process.Process.Kill()
+			<-exited
 		}
-		if t.Failed() {
-			t.Logf("service log:\n%s", s.log)
-		}
-	})
+	}
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		if response, err := http.Get(s.base + "/livez"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				return s
+				return
 			}
 		}
 		select {
@@ -209,6 +223,7 @@ func start(t *testing.T) *service {
 		default:
 		}
 		if time.Now().After(deadline) {
+			s.stop()
 			t.Fatalf("the service does not answer /livez:\n%s", s.log)
 		}
 	}

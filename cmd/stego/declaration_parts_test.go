@@ -575,8 +575,6 @@ var partRules = map[string]string{
 	"queries.resource_member":                      "[generator-input]",
 	"queries.refusals.status":                      "[operation-refusal]",
 	"workers.name":                                 "[worker-name]",
-	"commands.id":                                  "[generator-input]",
-	"workers.id":                                   "[generator-input]",
 	"workers.resource_type":                        "[worker-authorization]",
 	"workers.effects.destination":                  "[worker-effect]",
 	"workers.lists.entity":                         "[worker-list]",
