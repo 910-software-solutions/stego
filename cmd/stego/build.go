@@ -84,6 +84,7 @@ func runBuild(args []string) error {
 	flags.StringVar(&options.Work, "work", "", "new private build directory")
 	flags.StringVar(&options.Output, "output", "", "new result directory")
 	flags.StringVar(&options.ModuleCache, "module-cache", "", "module cache that stego build download recorded; required, since a build runs offline")
+	unconfined := flags.Bool(unconfinedFlag, false, unconfinedHelp)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -95,7 +96,10 @@ func runBuild(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	options.CheckSource, options.CheckStart = checkBuildFills, checkBuiltStart
+	options.CheckSource = checkBuildFills
+	options.CheckStart = func(ctx context.Context, target, binary string) error {
+		return checkBuiltStart(ctx, target, binary, *unconfined)
+	}
 	if _, err := appbuild.Build(ctx, options); err != nil {
 		return err
 	}
@@ -111,18 +115,18 @@ func runBuild(args []string) error {
 // checkBuiltStart runs the check of the start of the built executable binary, whose main package is the folder target:
 // a service that would stop at its start gives no build result. A binary of another platform and a program that is no
 // generated service are not run, and a line on the error output says so.
-func checkBuiltStart(ctx context.Context, target, binary string) error {
+func checkBuiltStart(ctx context.Context, target, binary string, unconfined bool) error {
 	answer := startcheck.Answer{Skipped: "its main package is not one that this version of stego generates"}
 	if startcheck.Holds(target) {
 		var err error
-		if answer, err = startcheck.Binary(ctx, binary, startcheck.Limit); err != nil {
+		if answer, err = startcheck.Binary(ctx, binary, startcheck.Limit, unconfined); err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
 	}
 	if answer.Skipped != "" {
-		fmt.Fprintf(os.Stderr, "NOTE: the check of the start of the built executable did not run: %s. Run the executable with the argument check on its platform.\n", answer.Skipped)
+		fmt.Fprintf(os.Stderr, "NOTE: the check of the start of the built executable did not run: %s. The build of the Containerfile runs it. --%s runs it here, where the platform is the one of the executable, with all rights of your user.\n", answer.Skipped, unconfinedFlag)
 	}
-	noteOpenCheck(os.Stderr, answer)
+	noteUnconfinedCheck(os.Stderr, answer)
 	return nil
 }
 

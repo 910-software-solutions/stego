@@ -17,27 +17,34 @@ import (
 // the check of its start: a declaration that stops the service at its start fails here, not in the cluster. The generated
 // code stays written, since the correction is a new apply. Where the service cannot be built, one line on out says that
 // the check did not run. outDir is the output folder as the plan has it, in the folder project.
-func checkAppliedStart(project, outDir string, out io.Writer) error {
+func checkAppliedStart(project, outDir string, unconfined bool, out io.Writer) error {
 	target, err := filepath.Rel(project, outDir)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	answer, err := startcheck.Project(ctx, project, target, fill.GoCommand)
+	answer, err := startcheck.Project(ctx, project, target, fill.GoCommand, unconfined)
 	if err != nil {
 		return fmt.Errorf("the generated code is written, but %w", err)
 	}
 	if answer.Skipped != "" {
-		fmt.Fprintf(out, "NOTE: the check of the start of the service did not run: %s. stego build and the CI of the service run it.\n", answer.Skipped)
+		fmt.Fprintf(out, "NOTE: the check of the start of the service did not run: %s. The build of the Containerfile runs it. --%s runs it here with all rights of your user.\n", answer.Skipped, unconfinedFlag)
 	}
-	noteOpenCheck(out, answer)
+	noteUnconfinedCheck(out, answer)
 	return nil
 }
 
-// noteOpenCheck writes one line on out when the check of the start ran the service with the network of the host.
-func noteOpenCheck(out io.Writer, answer startcheck.Answer) {
-	if answer.Open != "" {
-		fmt.Fprintf(out, "NOTE: the check of the start ran the service with the network of this host, because the host cannot take it away: %s.\n", answer.Open)
+// unconfinedFlag is the argument of stego apply and stego build that lets the check of the start run on a host that cannot
+// shut the program of the service in, and unconfinedHelp its help.
+const (
+	unconfinedFlag = "check-start-unconfined"
+	unconfinedHelp = "where this host cannot shut the program of the service in, run the check of its start all the same: the fills and each Go module of the service then run with all rights of your user, so they can read, change and delete your files, use your keys, your agents and the network, and read the environment of stego; the check is skipped there without this argument"
+)
+
+// noteUnconfinedCheck writes one line on out when the program of the service ran with all rights of the user.
+func noteUnconfinedCheck(out io.Writer, answer startcheck.Answer) {
+	if answer.Unconfined {
+		fmt.Fprintf(out, "NOTE: the check of the start ran with all rights of your user, as --%s allows: the code of the service and of each of its modules could read and change your files, use the network and read the environment of stego.\n", unconfinedFlag)
 	}
 }

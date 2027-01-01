@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
@@ -55,23 +56,24 @@ func (r *Refused) Error() string {
 }
 
 // Answer is what a caller tells its user of a check that gave no error. Skipped is the reason of a check that did not run,
-// else empty. Open is the reason of a check that ran with the network of the host, else empty.
-type Answer struct{ Skipped, Open string }
-
-// Binary runs the check of the binary name in a new empty folder, with an empty environment and the time limit limit. The
-// binary holds code that stego does not know, such as a fill and its modules, so on Linux it runs with no network, and its
-// process group ends with the check. Skipped of the answer tells that the binary cannot run on this host, and Open that the
-// host cannot take the network away. The error tells that the service would stop at its start.
-func Binary(ctx context.Context, name string, limit time.Duration) (Answer, error) {
-	return check(ctx, name, limit, apart)
+// else empty. Unconfined tells that the program ran with all rights of the user, as the caller allowed it.
+type Answer struct {
+	Skipped    string
+	Unconfined bool
 }
 
-// check is Binary with the function that takes the network away from a command, which a test gives.
-func check(ctx context.Context, name string, limit time.Duration, apart func(*exec.Cmd) bool) (answer Answer, err error) {
-	name, err = filepath.Abs(name)
-	if err != nil {
-		return answer, err
-	}
+// Binary runs the check of the binary name with an empty environment and the time limit limit. The binary holds code that
+// stego does not know, such as a fill and each module of the service, so it runs shut in (confine): its root folder is a
+// new one that holds the program alone, and it has no network, no terminal and no process or open file of the host. Where
+// the host cannot do that, the check does not run, and Skipped of the answer gives the reason; with unconfined, which only
+// the user can choose, it runs there with all rights of the user. Skipped also tells that the binary is for another
+// platform. The error tells that the service would stop at its start. No process of the check outlives it on Linux.
+func Binary(ctx context.Context, name string, limit time.Duration, unconfined bool) (Answer, error) {
+	return check(ctx, name, limit, unconfined, confine)
+}
+
+// check is Binary with the function that shuts the program in, which a test gives.
+func check(ctx context.Context, name string, limit time.Duration, unconfined bool, confine func(*exec.Cmd, string) error) (answer Answer, err error) {
 	info, err := buildinfo.ReadFile(name)
 	if err != nil {
 		return answer, fmt.Errorf("the check of the start cannot read the build record of the binary: %w", err)
@@ -84,46 +86,56 @@ func check(ctx context.Context, name string, limit time.Duration, apart func(*ex
 		answer.Skipped = fmt.Sprintf("the binary is built for %s/%s and this host is %s/%s", platform["GOOS"], platform["GOARCH"], runtime.GOOS, runtime.GOARCH)
 		return answer, nil
 	}
-	dir, err := os.MkdirTemp("", "stego-start-check-")
+	root, err := os.MkdirTemp("", "stego-start-check-")
 	if err != nil {
 		return answer, err
 	}
-	defer os.RemoveAll(dir)
+	defer os.RemoveAll(root)
+	// The binary of a service is a static one, so a copy of it is all that its root folder needs. The program can change
+	// the copy and never the binary itself.
+	if err := copyProgram(filepath.Join(root, "service"), name); err != nil {
+		return answer, err
+	}
+	if err := os.Mkdir(filepath.Join(root, "empty"), 0o700); err != nil {
+		return answer, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var output *bounded
-	// start runs the check, with no network when closed is true, and waits for its end.
-	start := func(closed bool) (started bool, err error) {
+	// start runs the check, shut in or not, and waits for its end.
+	start := func(shut bool) (started bool, err error) {
 		output = &bounded{left: outputLimit}
-		cmd := exec.CommandContext(ctx, name, "check")
+		program, folder := filepath.Join(root, "service"), filepath.Join(root, "empty")
+		if shut {
+			program, folder = "/service", "/empty"
+		}
+		cmd := exec.CommandContext(ctx, program, "check")
 		// An empty environment, not a nil one, which would be the environment of this process with its secrets.
-		cmd.Dir, cmd.Env = dir, []string{}
+		cmd.Dir, cmd.Env = folder, []string{}
 		cmd.Stdout, cmd.Stderr = io.Discard, output
 		cmd.WaitDelay = 2 * time.Second
-		end := grouped(cmd)
-		cmd.Cancel = end
-		if closed && !apart(cmd) {
-			return false, errors.New("only Linux can start it with no network")
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+		cmd.Cancel = func() error { return killGroup(cmd) }
+		if shut {
+			if err := confine(cmd, root); err != nil {
+				return false, err
+			}
 		}
-		if err := cmd.Start(); err != nil {
-			return false, err
-		}
-		err = cmd.Wait()
-		// A process that the check started and left behind ends with it.
-		_ = end()
+		started, err = run(cmd)
 		if errors.Is(err, exec.ErrWaitDelay) {
 			// The check passed, and only a process that it left behind held its output open.
 			err = nil
 		}
-		return true, err
+		return started, err
 	}
 	started, err := start(true)
-	if !started && ctx.Err() == nil {
-		// A host can refuse the namespaces, as many containers do. A binary that cannot start at all fails again here.
-		answer.Open = printable(err.Error())
-		if started, err = start(false); !started && ctx.Err() == nil {
-			return Answer{}, fmt.Errorf("the check of the start cannot run the binary: %w", err)
+	if !started && refusedByHost(err) && ctx.Err() == nil {
+		if !unconfined {
+			answer.Skipped = "this host cannot shut the program of the service in, and the program holds the code of each module of the service: " + printable(err.Error())
+			return answer, nil
 		}
+		answer.Unconfined = true
+		started, err = start(false)
 	}
 	var exit *exec.ExitError
 	switch {
@@ -131,12 +143,27 @@ func check(ctx context.Context, name string, limit time.Duration, apart func(*ex
 		return Answer{}, fmt.Errorf("the check of the start did not end in %s: a package initialisation or a constructor of a fill waits; it must not wait, open a connection or read a file", limit)
 	case ctx.Err() != nil:
 		return Answer{}, ctx.Err()
+	case !started, err != nil && !errors.As(err, &exit):
+		return Answer{}, fmt.Errorf("the check of the start cannot run the binary: %w", err)
 	case err == nil:
 		return answer, nil
-	case !errors.As(err, &exit):
-		return Answer{}, fmt.Errorf("the check of the start cannot run the binary: %w", err)
 	}
 	return Answer{}, refusal(output.kept.Bytes(), exit)
+}
+
+// copyProgram copies the program from into the new file to.
+func copyProgram(to, from string) error {
+	source, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	file, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o500)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, source)
+	return errors.Join(err, file.Close())
 }
 
 // refusal gives the error of a check that ended with exit: the last failure record of its output, or, when it wrote none,
@@ -174,8 +201,8 @@ func refusal(output []byte, exit *exec.ExitError) error {
 // uses goCommand, or the go command of PATH when it is empty, and the module cache of the host, offline. It writes nothing
 // in the project. The build goes to the build cache of the user, as each go command does, so the next check compiles only
 // what changed. Skipped of the answer tells why the check cannot run: the generated main.go holds no check, or the
-// service cannot be built here, such as before stego deps has loaded its modules.
-func Project(ctx context.Context, module, target, goCommand string) (answer Answer, err error) {
+// service cannot be built here, such as before stego deps has loaded its modules. unconfined is that of Binary.
+func Project(ctx context.Context, module, target, goCommand string, unconfined bool) (answer Answer, err error) {
 	if !Holds(filepath.Join(module, target)) {
 		return Answer{Skipped: "the generated main.go holds no check of the start"}, nil
 	}
@@ -208,7 +235,7 @@ func Project(ctx context.Context, module, target, goCommand string) (answer Answ
 		}
 		return Answer{Skipped: reason + ": " + fault}, nil
 	}
-	return Binary(ctx, binary, Limit)
+	return Binary(ctx, binary, Limit, unconfined)
 }
 
 // goEnvironment gives the environment of the go command of the check. The build is offline, for this host, and changes no

@@ -609,6 +609,7 @@ func runApply(args []string) error {
 	replaceHandEdits := fs.Bool("replace-hand-edits", false, "let this apply replace generated files that were edited by hand")
 	savedPlan := fs.Bool("saved-plan", false, "carry out the plan that stego plan saved, or refuse it when it is stale")
 	baseRef := fs.String("base", "", "the commit or branch of the version that runs now; the default branch when left out")
+	unconfined := fs.Bool(unconfinedFlag, false, unconfinedHelp)
 	fs.BoolVar(&strictSecretSources, "strict", false, strictUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -638,7 +639,7 @@ func runApply(args []string) error {
 			return fmt.Errorf("the declaration that apply wrote does not pass the base check, so apply wrote the old one back: %w", err)
 		}
 		printSchemaSteps(os.Stdout, "Wrote the", gate.steps)
-		if started, err := applyPlanned(gate, *replaceHandEdits, *savedPlan); err != nil {
+		if started, err := applyPlanned(gate, *replaceHandEdits, *savedPlan, *unconfined); err != nil {
 			// Once Apply starts, its journal names the new declaration, and stego recover completes it.
 			if !started {
 				restore()
@@ -648,7 +649,7 @@ func runApply(args []string) error {
 		}
 		return nil
 	}
-	_, err = applyPlanned(gate, *replaceHandEdits, *savedPlan)
+	_, err = applyPlanned(gate, *replaceHandEdits, *savedPlan, *unconfined)
 	return err
 }
 
@@ -720,7 +721,7 @@ func replaceDeclaration(data []byte, mode os.FileMode) error {
 // applyPlanned plans from the files on disk, refuses a changed body of a migration that the base of gate lists
 // (ST-GEN-INV38), and carries the plan out. started tells whether Apply ran, after which
 // its journal, not the old declaration, is what stego recover completes.
-func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool, err error) {
+func applyPlanned(gate baseGate, replaceHandEdits, savedPlan, unconfined bool) (started bool, err error) {
 	input, err := buildReconcilerInput()
 	if err != nil {
 		return false, err
@@ -754,7 +755,7 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 	} else if !plan.HasChanges() {
 		fmt.Println("No changes. Infrastructure is up-to-date.")
 		// A service that the last apply reported as one that stops at its start is reported again.
-		return false, checkAppliedStart(input.ProjectDir, input.OutDir, os.Stdout)
+		return false, checkAppliedStart(input.ProjectDir, input.OutDir, unconfined, os.Stdout)
 	}
 
 	plan.ReplaceHandEdits = replaceHandEdits
@@ -773,7 +774,7 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 	if err := codelessFills(input); err != nil {
 		return true, err
 	}
-	if err := checkAppliedStart(input.ProjectDir, input.OutDir, os.Stdout); err != nil {
+	if err := checkAppliedStart(input.ProjectDir, input.OutDir, unconfined, os.Stdout); err != nil {
 		return true, err
 	}
 	fmt.Println("\nApply complete!")
