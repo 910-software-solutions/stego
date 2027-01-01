@@ -75,7 +75,7 @@ func (twoTenants) Open(string) (driver.Conn, error)             { return twoTena
 func (twoTenants) Prepare(string) (driver.Stmt, error)          { return nil, errors.ErrUnsupported }
 func (twoTenants) Close() error                                 { return nil }
 func (twoTenants) Begin() (driver.Tx, error)                    { return nil, errors.ErrUnsupported }
-func (twoTenants) Columns() []string                            { return []string{"tenant_id"} }
+func (twoTenants) Columns() []string                            { return []string{"tenant_id", "sign_ins", "guest"} }
 
 func (twoTenants) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
 	if len(args) == 1 && args[0].Value == "user:"+accounttest.ID("https://issuer.example", "eve") {
@@ -88,7 +88,7 @@ func (r *twoTenants) Next(dest []driver.Value) error {
 	if r.next++; r.next > 2 {
 		return io.EOF
 	}
-	dest[0] = "t" + strconv.Itoa(r.next)
+	dest[0], dest[1], dest[2] = "t"+strconv.Itoa(r.next), "", false
 	return nil
 }
 
