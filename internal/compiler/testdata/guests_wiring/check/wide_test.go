@@ -69,8 +69,10 @@ func qualified(tenant, id string) string {
 
 func TestWideGuests(t *testing.T) {
 	w := &wide{fixture: start(t)}
-	w.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
-	w.eventually("the grant to open a tenant", func() bool { return w.open(w.b, "zoe").status == http.StatusCreated })
+	w.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
+	if a := w.open(w.b, "zoe"); a.status != http.StatusCreated {
+		t.Fatalf("the opening of zoe answered %d %s", a.status, a.text)
+	}
 	opened := w.open(w.a, "ann", "Prefer: wait=20")
 	if opened.status != http.StatusCreated {
 		t.Fatalf("the opening answered %d %s", opened.status, opened.text)
@@ -233,8 +235,7 @@ func TestWideGuests(t *testing.T) {
 					Resource: &v1.ObjectReference{ObjectType: "document", ObjectId: qualified("another-firm", fmt.Sprintf("row-%d-%d", n, i))}, Relation: "reader",
 					Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "guest", ObjectId: w.subject("gus")}}}})
 			}
-			_, err := w.spice.WriteRelationships(w.ctx, &v1.WriteRelationshipsRequest{Updates: updates})
-			must(t, err)
+			w.relate(updates...)
 		}
 		for i, after := range read() {
 			if after != before[i] {

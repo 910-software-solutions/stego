@@ -18,8 +18,8 @@ import (
 // TestManyRows runs many lists of persons who hold many documents in another tenant, while ann reads one document.
 func TestManyRows(t *testing.T) {
 	f := start(t)
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
 	heavy := []string{"hal", "ida", "jon", "kim", "lea"}
 	t.Run("ST-SUP-RP11-LC32-T06 The reads of a person stay fast and none fails, while persons with many rows in another tenant run many lists at one time", func(t *testing.T) {
 		shop := ""
@@ -48,7 +48,6 @@ func TestManyRows(t *testing.T) {
 		for _, person := range heavy {
 			f.grow("user", "owner", person, 5_000)
 		}
-		time.Sleep(staleness)
 		list := func(person string) answer { return in(person, http.MethodGet, "/documents", "") }
 		f.eventually("the list of hal", func() bool { return list("hal").status == http.StatusOK })
 
@@ -108,7 +107,6 @@ func TestGuestManyRows(t *testing.T) {
 			t.Fatalf("the acceptance answered %d %s", a.status, a.text)
 		}
 		f.grow("guest", "reader", "hal", 19_000)
-		time.Sleep(staleness)
 		list := func() answer { return in("hal", http.MethodGet, "/documents", "") }
 		if a := list(); a.status != http.StatusOK || len(a.body.Items) != 1 {
 			t.Fatalf("one list of the guest answers %d %s", a.status, a.text)
@@ -129,13 +127,9 @@ func (f *fixture) grow(subjectType, relation, person string, documents int) {
 				Resource: &v1.ObjectReference{ObjectType: "document", ObjectId: part([]byte("another")) + "/" + part([]byte(person+strconv.Itoa(first+i)))}, Relation: relation,
 				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: account}}}})
 		}
-		_, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: updates})
-		must(f.t, err)
+		f.relate(updates...)
 	}
 }
-
-// staleness is longer than the time for which SpiceDB may answer from a state before the last write.
-const staleness = 7 * time.Second
 
 // besides runs each of the lists so many times at one time, again and again, and meanwhile 40 reads one after another. Each
 // read must pass, and half of them within 250 ms, and so must 10 short lists, half of them within 500 ms. A list must give its rows or the answer that names its long wait.
