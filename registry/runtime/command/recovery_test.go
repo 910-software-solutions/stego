@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/account"
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -40,7 +43,6 @@ func newRecoveryFixture(t *testing.T, held map[string]bool) *rolesFixture {
 type recoveryAnswer struct {
 	RecoveryID  string    `json:"recovery_id"`
 	Account     string    `json:"account"`
-	EndOthers   bool      `json:"end_others"`
 	Secret      string    `json:"secret"`
 	SecretShown bool      `json:"secret_shown"`
 	ReadyAt     time.Time `json:"ready_at"`
@@ -71,9 +73,47 @@ func (f *rolesFixture) wantUse(t *testing.T, status int, text, by, secret string
 	}
 }
 
-func (f *rolesFixture) signIns(t *testing.T, subject string) int {
+// identity gives the verified sign-in of sub, with the account that it opens now.
+func (f *rolesFixture) identity(t *testing.T, sub string) authn.Identity {
+	t.Helper()
+	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Stop()
+	id, err := accounttest.Verified(t, v, authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "orders", sub, time.Now()), f.signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// signIns counts the sign-ins of the first account of a subject, also when that subject opens it no more.
+func (f *rolesFixture) signIns(t *testing.T, _, subject string) int {
 	t.Helper()
 	return f.count(`SELECT count(*) FROM public.stego_sign_ins WHERE account_id = '` + accountID(subject) + `'`)
+}
+
+// opens gives the tenants that the sign-in of sub opens, as the tenant check of the service finds them.
+func (f *rolesFixture) opens(t *testing.T, sub string) string {
+	t.Helper()
+	var tenants string
+	if err := f.admin.QueryRow(`SELECT coalesce(string_agg(m.tenant_id, ',' ORDER BY m.tenant_id), '') FROM public.stego_sign_ins AS s
+		JOIN public.stego_members AS m ON m.person = 'user:' || s.account_id WHERE s.issuer = $1 AND s.subject = $2`, memberIssuer, sub).Scan(&tenants); err != nil {
+		t.Fatal(err)
+	}
+	return tenants
+}
+
+func (f *rolesFixture) wantNone(t *testing.T, sub string) {
+	t.Helper()
+	if got := f.opens(t, sub); got != "" {
+		t.Errorf("the sign-in %s opens %q, want nothing", sub, got)
+	}
 }
 
 func TestRecovery(t *testing.T) {
@@ -87,17 +127,12 @@ func TestRecovery(t *testing.T) {
 		for range 2 { // The second one is the same person whose first answer did not come.
 			f.wantUse(t, http.StatusOK, `"account":"`+accountID("bob")+`"`, "bob-new", made.Secret)
 		}
-		for _, subject := range []string{"bob", "bob-new"} {
-			f.must(t, http.StatusOK, `"account":"`+accountID("bob")+`","roles":[{"role":"editor","label":"Contributor"}],`, subject, "GET /stego/members", "", "")
-		}
-		if n := f.signIns(t, "bob"); n != 2 {
-			t.Errorf("the account has %d sign-ins, want 2", n)
-		}
+		f.must(t, http.StatusOK, `"account":"`+accountID("bob")+`","roles":[{"role":"editor","label":"Contributor"}],`, "bob-new", "GET /stego/members", "", "")
 		if n := f.count(`SELECT count(*) FROM audit_event WHERE action = 'recover-member' AND outcome = 'ok' AND actor_id = '` + memberSubject("ann") + `' AND resource_id = '` + memberSubject("bob") + `'`); n != 1 {
 			t.Errorf("%d audit rows of the making, want 1", n)
 		}
-		if n := f.count(`SELECT count(*) FROM audit_event AS e WHERE action = 'recover-account' AND outcome = 'ok' AND resource_id = '` + memberSubject("bob") + `' AND e::text LIKE '%` + made.RecoveryID + `%' AND e::text LIKE '%` + memberSubject("ann") + `%'`); n != 1 {
-			t.Errorf("%d audit rows of the use that name the recovery and its maker, want 1", n)
+		if n := f.count(`SELECT count(*) FROM audit_event AS e WHERE action = 'recover-account' AND outcome = 'ok' AND resource_id = '` + memberSubject("bob") + `' AND e::text LIKE '%` + made.RecoveryID + `%' AND e::text LIKE '%` + memberSubject("ann") + `%' AND e::text LIKE '%` + memberIssuer + `%'`); n != 1 {
+			t.Errorf("%d audit rows of the use that name the recovery, its maker and the provider, want 1", n)
 		}
 		if n := f.count(`SELECT (SELECT count(*) FROM audit_event AS e WHERE e::text LIKE '%` + RecoveryPrefix + `%') + (SELECT count(*) FROM public.stego_recoveries AS r WHERE r::text LIKE '%` + RecoveryPrefix + `%')`); n != 0 {
 			t.Error("a row holds the secret")
@@ -116,9 +151,8 @@ func TestRecovery(t *testing.T) {
 		for _, secret := range []string{third.Secret, "", "x", RecoveryPrefix, strings.ToUpper(third.Secret), RecoveryPrefix + strings.Repeat("A", 43), third.Secret + "A"} {
 			f.wantUse(t, http.StatusNotFound, ErrorCodeRecovery, "eve", secret)
 		}
-		if n := f.signIns(t, "bob"); n != 2 {
-			t.Errorf("the account has %d sign-ins, want 2", n)
-		}
+		f.must(t, http.StatusOK, "", "bob-new", "GET /stego/members", "", "")
+		f.wantNone(t, "eve")
 	})
 
 	t.Run("ST-SUP-RC27-OC35-T03 Only an administrator makes a recovery, with a recent sign-in, for another member of the tenant", func(t *testing.T) {
@@ -139,9 +173,18 @@ func TestRecovery(t *testing.T) {
 		made := f.recovery(t, "ann", "bob", "r-6", "")
 		f.signedIn.Store(-1)
 		f.wantUse(t, http.StatusUnauthorized, "auth.sign_in_not_recent", "bob-new", made.Secret)
-		if n := f.signIns(t, "bob"); n != 1 {
-			t.Errorf("the account has %d sign-ins, want 1", n)
+		f.signedIn.Store(0)
+		f.wantNone(t, "bob-new")
+		// Each administrator may take a recovery back, and nobody else.
+		withdraw := func(status int, text, by, key string) {
+			t.Helper()
+			f.must(t, status, text, by, "POST /stego/members/recovery/withdraw", key, `{"account":"`+accountID("bob")+`"}`)
 		}
+		withdraw(http.StatusNotFound, "", "cid", "w-1")
+		withdraw(http.StatusNotFound, "", "bob", "w-2")
+		withdraw(http.StatusOK, made.RecoveryID, "ann", "w-3")
+		withdraw(http.StatusNotFound, ErrorCodeRecovery, "ann", "w-4")
+		f.wantUse(t, http.StatusNotFound, ErrorCodeRecovery, "bob-new", made.Secret)
 	})
 
 	t.Run("ST-SUP-RC27-OC35-T05 With a wait the secret is good after it, and until then the person sees the recovery and refuses it", func(t *testing.T) {
@@ -209,37 +252,76 @@ func TestRecovery(t *testing.T) {
 		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "a-2", `{"account":"`+accountID("cid")+`","roles":["editor"]}`)
 		f.provider.land(t)
 		f.wantUse(t, http.StatusNotFound, ErrorCodeRecovery, "bob-new", made.Secret)
+		// The role comes back, and the recovery does not.
+		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "a-4", `{"account":"`+accountID("cid")+`","roles":["admin"]}`)
+		f.provider.land(t)
+		f.wantUse(t, http.StatusNotFound, ErrorCodeRecovery, "bob-new", made.Secret)
 		made = f.recovery(t, "ann", "bob", "r-2", "")
 		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/remove", "a-3", `{"account":"`+accountID("bob")+`"}`)
 		f.provider.land(t)
 		f.wantUse(t, http.StatusNotFound, ErrorCodeRecovery, "bob-new", made.Secret)
-		if n := f.signIns(t, "bob"); n != 1 {
-			t.Errorf("the account has %d sign-ins, want 1", n)
-		}
+		f.wantNone(t, "bob-new")
 	})
 
-	t.Run("ST-SUP-RP33-LC08-T03 A recovery that ends the others takes each older sign-in off, also of a full account", func(t *testing.T) {
+	t.Run("ST-SUP-RP33-LC08-T03 The older sign-ins and the new one never open the account together, so nobody waits in it for the next tenant of the person", func(t *testing.T) {
+		// The administrator uses the secret themselves, with a second sign-in. The member is out at once, and is told why.
 		f := newRecoveryFixture(t, nil)
 		for range account.MaxPerAccount - 1 {
 			f.exec(`INSERT INTO public.stego_sign_ins (issuer, subject, account_id) VALUES ('` + memberIssuer + `', gen_random_uuid()::text, '` + accountID("bob") + `')`)
 		}
-		full := f.recovery(t, "ann", "bob", "r-1", "")
-		f.wantUse(t, http.StatusConflict, ErrorCodeSignInLimit, "bob-new", full.Secret)
 		f.must(t, http.StatusOK, "", "bob", "GET /stego/members", "", "") // The cache knows the old sign-in.
-		ends := f.recovery(t, "ann", "bob", "r-2", `,"end_others":true`)
-		if !ends.EndOthers {
-			t.Error("the answer does not tell that the others end")
+		made := f.recovery(t, "ann", "bob", "r-1", "")
+		f.wantUse(t, http.StatusOK, accountID("bob"), "ann-private", made.Secret)
+		if w := f.do(t, "bob", "GET /stego/members", "", ""); w.Code != http.StatusForbidden {
+			t.Errorf("the old sign-in gets %d, want 403 at once", w.Code)
 		}
-		f.wantUse(t, http.StatusOK, "", "bob-new", ends.Secret)
-		if n := f.signIns(t, "bob"); n != 1 {
+		f.wantNone(t, "bob")
+		if n := f.signIns(t, memberIssuer, "bob"); n != 1 {
 			t.Errorf("the account has %d sign-ins, want the new one only", n)
 		}
-		if w := f.do(t, "bob", "GET /stego/members", "", ""); w.Code != http.StatusForbidden {
-			t.Errorf("the old sign-in gets %d, want 403", w.Code)
-		}
-		f.must(t, http.StatusOK, "", "bob-new", "GET /stego/members", "", "")
-		if n := f.count(`SELECT count(*) FROM public.stego_sign_in_changes WHERE change = 'detached'`); n != account.MaxPerAccount {
+		if n := f.count(`SELECT count(*) FROM public.stego_sign_in_changes WHERE change = 'ended' AND account_id = '` + accountID("bob") + `'`); n != account.MaxPerAccount {
 			t.Errorf("%d rows of the ended sign-ins, want %d", n, account.MaxPerAccount)
+		}
+		told := func(sub, added string) {
+			t.Helper()
+			last, found, err := f.accounts.LastRecovery(t.Context(), f.identity(t, sub))
+			if err != nil || !found || time.Since(last.At) > time.Minute || (last.SignIn != "") != (added != "") {
+				t.Errorf("%s reads the last recovery %+v, %t, %v", sub, last, found, err)
+			}
+		}
+		told("bob", "")
+		told("ann-private", "added")
+		if _, found, err := f.accounts.LastRecovery(t.Context(), f.identity(t, "ann")); found || err != nil {
+			t.Errorf("ann reads a recovery: %t, %v", found, err)
+		}
+		// bob opens a company with his sign-in. It is the one of a new account, which the other sign-in does not open.
+		f.exec(`WITH a AS (INSERT INTO public.stego_accounts DEFAULT VALUES RETURNING account_id)
+			INSERT INTO public.stego_sign_ins (issuer, subject, account_id) SELECT '`+memberIssuer+`', 'bob', account_id FROM a`, `INSERT INTO public.stego_tenants (tenant_id) VALUES ('other')`,
+			`INSERT INTO public.stego_members (person, tenant_id) SELECT 'user:' || account_id, 'other' FROM public.stego_sign_ins WHERE subject = 'bob'`)
+		if old, added := f.opens(t, "bob"), f.opens(t, "ann-private"); old != "other" || added != team {
+			t.Errorf("bob opens %q and the sign-in of the administrator %q, want other and %s", old, added, team)
+		}
+
+		// The other way round: an account of the administrator goes to a stranger, and the administrator is out of it.
+		f = newRecoveryFixture(t, nil)
+		made = f.recovery(t, "ann", "bob", "r-1", "")
+		f.wantUse(t, http.StatusOK, "", "stranger", made.Secret)
+		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('other')`, `INSERT INTO public.stego_members (person, tenant_id) VALUES ('`+memberSubject("bob")+`', 'other')`)
+		if old, added := f.opens(t, "bob"), f.opens(t, "stranger"); old != "" || added != "other,"+team {
+			t.Errorf("the old sign-in opens %q and the one of the stranger %q", old, added)
+		}
+	})
+
+	t.Run("ST-SUP-RP33-LC08-T05 The place of a member whom the domain or the directory brought in comes back by the company only", func(t *testing.T) {
+		f := newRecoveryFixture(t, nil)
+		made := f.recovery(t, "ann", "bob", "r-1", "")
+		for i, way := range []string{"domain", "directory"} {
+			f.exec(`UPDATE public.stego_joins SET way = '` + way + `' WHERE person = '` + memberSubject("bob") + `'`)
+			f.must(t, http.StatusConflict, ErrorCodeCompanySignIn, "ann", "POST /stego/members/recovery", "r-2"+way, `{"account":"`+accountID("bob")+`"}`)
+			f.wantUse(t, http.StatusConflict, ErrorCodeCompanySignIn, "bob-new", made.Secret)
+			if n := f.count(`SELECT count(*) FROM audit_event WHERE action = 'recover-account' AND outcome <> 'ok' AND error_code = '` + ErrorCodeCompanySignIn + `' AND resource_id = '` + memberSubject("bob") + `'`); n != i+1 {
+				t.Errorf("%d audit rows of the refused uses, want %d", n, i+1)
+			}
 		}
 	})
 
@@ -250,6 +332,10 @@ func TestRecovery(t *testing.T) {
 		f.provider.land(t)
 		made := f.recovery(t, "ann", "bob", "r-1", "")
 		f.wantUse(t, http.StatusConflict, ErrorCodeSignInTaken, "cid", made.Secret)
+		// The tenant learns who tried, and of a try by a sign-in with no account too.
+		if n := f.count(`SELECT count(*) FROM audit_event WHERE action = 'recover-account' AND error_code = '` + ErrorCodeSignInTaken + `' AND actor_id = '` + memberSubject("cid") + `' AND resource_id = '` + memberSubject("bob") + `'`); n != 1 {
+			t.Errorf("%d audit rows of the refused use, want 1", n)
+		}
 		f.exec(`SELECT public.stego_ensure_account('` + memberIssuer + `', 'dan')`)
 		held["dan"] = false
 		f.wantUse(t, http.StatusConflict, ErrorCodeSignInTaken, "dan", made.Secret)
@@ -282,8 +368,8 @@ func TestRecovery(t *testing.T) {
 				t.Errorf("a racer got %d", code)
 			}
 		}
-		if n := f.signIns(t, "bob"); won != 1 || n != 2 {
-			t.Errorf("%d won and the account has %d sign-ins, want 1 and 2", won, n)
+		if n := f.signIns(t, memberIssuer, "bob"); won != 1 || n != 1 {
+			t.Errorf("%d won and the account has %d sign-ins, want 1 and 1", won, n)
 		}
 	})
 }

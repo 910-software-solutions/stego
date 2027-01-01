@@ -188,7 +188,7 @@ func TestRoles(t *testing.T) {
 		gus := f.subject("gus")
 		recover := func(base, by, account string) answer {
 			t.Helper()
-			return in(base, by, http.MethodPost, "/stego/members/recovery", fmt.Sprintf(`{"account":%q,"end_others":true}`, account))
+			return in(base, by, http.MethodPost, "/stego/members/recovery", fmt.Sprintf(`{"account":%q}`, account))
 		}
 		use := func(base, sub, secret string) answer {
 			t.Helper()
@@ -208,7 +208,7 @@ func TestRoles(t *testing.T) {
 		})
 		// gus sees the recovery in their account, and refuses it. The administrator makes another one.
 		mine := func() string { return f.send(f.b, "gus", http.MethodGet, "/stego/my-account", "").text }
-		if got := mine(); !strings.Contains(got, `"recovery":{"tenant_id":"`+crew+`","ready_at":"`) {
+		if got := mine(); !strings.Contains(got, `"open_recovery":{"tenant_id":"`+crew+`","ready_at":"`) {
 			t.Errorf("gus reads %s, want the open recovery", got)
 		}
 		if a := f.send(f.b, "gus", http.MethodPost, "/stego/my-account/recovery/refuse", ""); a.status != http.StatusOK {
@@ -239,6 +239,28 @@ func TestRoles(t *testing.T) {
 		for _, base := range []string{f.a, f.b} {
 			f.eventually("the work of the new sign-in", func() bool { return create(base, "gus-new") == http.StatusCreated })
 			f.eventually("the end of the old one", func() bool { return create(base, "gus") == http.StatusForbidden })
+		}
+		// An administrator who uses the secret themselves is alone in the account: gus is out, learns why, and the company
+		// that gus opens then is not theirs.
+		a = recover(f.a, "ann", gus)
+		must(t, json.Unmarshal([]byte(a.text), &made2))
+		if a := use(f.b, "ann-private", made2.Secret); a.status != http.StatusOK {
+			t.Fatalf("the recovery by the administrator answered %d %s", a.status, a.text)
+		}
+		f.eventually("the end of the sign-in of gus", func() bool {
+			return create(f.a, "gus-new") == http.StatusForbidden && create(f.b, "gus-new") == http.StatusForbidden
+		})
+		if got := f.send(f.a, "gus-new", http.MethodGet, "/stego/my-account", "").text; !strings.Contains(got, `"account":null`) || !strings.Contains(got, `"recovery":{"at":"`) {
+			t.Errorf("gus reads %s, want no account and the recovery that ended the sign-in", got)
+		}
+		own := f.open(f.a, "gus-new", "Prefer: wait=20")
+		if own.status != http.StatusCreated {
+			t.Fatalf("gus opens a company: %d %s", own.status, own.text)
+		}
+		for _, base := range []string{f.a, f.b} {
+			if a := f.send(base, "ann-private", http.MethodGet, "/documents", "", tenantOf(own.body.TenantID)); a.status != http.StatusForbidden {
+				t.Errorf("the sign-in of the administrator in the company of gus: %d %s", a.status, a.text)
+			}
 		}
 		var secrets int
 		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgr%') + (SELECT count(*) FROM idempotency_keys WHERE idempotency_keys::text LIKE '%stgr%') + (SELECT count(*) FROM stego_recoveries WHERE stego_recoveries::text LIKE '%stgr%')").Scan(&secrets))

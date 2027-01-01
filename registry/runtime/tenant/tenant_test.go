@@ -512,9 +512,9 @@ func TestTenantIdentity(t *testing.T) {
 				_, _, err := MakeRecovery(ctx, db, "public", zero, NewRecovery{ID: "x", Person: "user:a", Maker: "user:b", Life: time.Hour})
 				return err
 			},
-			"RefuseRecovery": func() error { _, err := RefuseRecovery(ctx, db, "public", zero, "user:a"); return err },
+			"WithdrawRecovery": func() error { _, err := WithdrawRecovery(ctx, db, "public", zero, "user:a"); return err },
 			"Recover": func() error {
-				_, err := Recover(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Recovering{Issuer: "i", Subject: "s", MaxSignIns: 1})
+				_, err := Recover(ctx, db, "public", zero, [InvitationDigestSize]byte{}, Recovering{Issuer: "i", Subject: "s"})
 				return err
 			},
 			"Admit": func() error { _, err := Admit(ctx, db, "public", zero, Admission{}); return err },

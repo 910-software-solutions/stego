@@ -301,9 +301,10 @@ Each route but the acceptance and the two of `my-account` takes `Stego-Tenant`. 
 | `POST <base path>/stego/members/roles` | `{"account": "...", "roles": ["manager"]}` gives a member exactly these roles. | yes |
 | `POST <base path>/stego/members/remove` | `{"account": "..."}` takes a member out. | yes |
 | `POST <base path>/stego/members/leave` | Takes the caller out. | no |
-| `POST <base path>/stego/members/recovery` | `{"account": "...", "end_others": false}` makes a [recovery](#give-a-person-their-account-back) for a member. Only an administrator may. | yes |
-| `POST <base path>/stego/my-account/recover` | `{"secret": "stgr_..."}` adds the sign-in of the caller to the account of the recovery. | yes |
-| `POST <base path>/stego/my-account/recovery/refuse` | Ends the open recovery of the account of the caller. | yes |
+| `POST <base path>/stego/members/recovery` | `{"account": "..."}` makes a [recovery](#give-a-person-their-account-back) for a member. Only an administrator may. | yes |
+| `POST <base path>/stego/members/recovery/withdraw` | `{"account": "..."}` ends the recovery of a member that is not used. Only an administrator may. | no |
+| `POST <base path>/stego/my-account/recover` | `{"secret": "stgr_..."}` makes the sign-in of the caller the one sign-in of the account of the recovery. | yes |
+| `POST <base path>/stego/my-account/recovery/refuse` | Ends the recovery of the account of the caller that is not used. | yes |
 
 | Answer | Meaning |
 |---|---|
@@ -510,22 +511,27 @@ Rules:
 - The secret is good for 24 hours and for one sign-in. With `recovery_wait: 72h`
   these 24 hours start after 72 hours, at `ready_at`, so the person has time to
   refuse. Without it the secret is good at once.
-- **The person can refuse it.** `GET <base path>/stego/my-account` shows an open
-  `recovery` to a person who still has a sign-in of the account. Show it in your
-  app, and offer `POST <base path>/stego/my-account/recovery/refuse`. Somebody who
-  stole that sign-in can refuse too; the audit log shows it as `refuse-recovery`.
-- A new recovery for the same
-  person ends the one before, so that is how to take a wrong link back.
+- **The person can refuse it.** `GET <base path>/stego/my-account` shows an
+  `open_recovery` to a person who still has a sign-in of the account. Show it in
+  your app, and offer `POST <base path>/stego/my-account/recovery/refuse`. Somebody
+  who stole that sign-in can refuse too; the audit log shows `refuse-recovery`.
+- To take a wrong link back,
+  withdraw it. A new recovery for the same person ends the one before too.
+- **Each older sign-in of the account ends when the secret is used.** So nobody can
+  be in the account beside the person. A person who finds their own sign-in closed
+  sees why in `GET <base path>/stego/my-account`: `recovery` has the time of it.
+  Show that in your app. A person with more than one provider adds the others again.
 - **Only for a person who is in this tenant alone.** With the secret, an
   administrator could open what that person sees in another company. Such a person,
   also a guest of one row there, and one who holds a permission of the whole service, gets 409
   `account.not_recoverable`.
-- `"end_others": true` takes each older sign-in off when the recovery is used. Use
-  it when somebody else has the old sign-in.
+- A member whom the domain or the directory of the company brought in gets 409
+  `member.company_sign_in`: the company gives that sign-in back at its provider.
 - The recovery ends when the person leaves the tenant, and when the one who made
-  it is no longer an administrator.
-- The audit log of the tenant shows who made it (`recover-member`) and the use of
-  it (`recover-account`), with the ID of the sign-in.
+  it loses the admin role.
+- The audit log of the tenant shows who made it (`recover-member`), a
+  withdrawal (`withdraw-recovery`), and each use of it (`recover-account`), also a
+  refused one, with the ID of the sign-in and its provider.
 
 | Answer | Meaning |
 |---|---|
@@ -533,7 +539,7 @@ Rules:
 | 409 `recovery.waits` | The secret is good from `ready_at` on. |
 | 409 `account.not_recoverable` | The person is in another tenant too, also as a guest, or holds a permission of the whole service. |
 | 409 `account.sign_in_taken` | The new sign-in opens another account that is in use. Accounts are never merged. |
-| 409 `account.sign_in_limit` | The account has 10 sign-ins. Make a recovery with `end_others`. |
+| 409 `member.company_sign_in` | The domain or the directory of the company brought the person in. |
 | 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. |
 
 ## What the service keeps

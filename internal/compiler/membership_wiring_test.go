@@ -245,7 +245,7 @@ func TestMemberRolesWiring(t *testing.T) {
 	}
 	t.Parallel()
 	p, binary := membershipProject(t, membersSchema, membersService)
-	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eleven routes", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the twelve routes", func(t *testing.T) {
 		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
 		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
 			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `[]string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
@@ -255,7 +255,7 @@ func TestMemberRolesWiring(t *testing.T) {
 		}
 		architecture := p.read("architecture/architecture.json")
 		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant",
-			"command:recover-member", "command:recover-account", "command:refuse-recovery"} {
+			"command:recover-member", "command:recover-account", "command:withdraw-recovery", "command:refuse-recovery"} {
 			if !strings.Contains(architecture, `"id": "`+want+`"`) {
 				t.Errorf("the architecture holds no %s", want)
 			}

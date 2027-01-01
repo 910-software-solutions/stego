@@ -47,10 +47,11 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
-	// The two paths of the recovery of an account (ST-SUP-RC27-OC35).
-	MakeRecoveryPath   = MembersPath + "/recovery"
-	RecoverAccountPath = MyAccountPath + "/recover"
-	RefuseRecoveryPath = MyAccountPath + "/recovery/refuse"
+	// The paths of the recovery of an account (ST-SUP-RC27-OC35).
+	MakeRecoveryPath     = MembersPath + "/recovery"
+	WithdrawRecoveryPath = MakeRecoveryPath + "/withdraw"
+	RecoverAccountPath   = MyAccountPath + "/recover"
+	RefuseRecoveryPath   = MyAccountPath + "/recovery/refuse"
 )
 
 // memberRoute gives the POST route of the members at path, under the base path of the provisioning.
@@ -121,6 +122,8 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 		return people.Leave
 	case command.MakeRecoveryCommand:
 		return people.MakeRecovery
+	case command.WithdrawRecoveryCommand:
+		return people.WithdrawRecovery
 	case command.RecoverAccountCommand:
 		return people.RecoverAccount
 	case command.RefuseRecoveryCommand:

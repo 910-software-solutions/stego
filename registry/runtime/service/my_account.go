@@ -36,7 +36,7 @@ const (
 	// ErrorCodeSignInTaken refuses a sign-in that opens another account, which is in use.
 	ErrorCodeSignInTaken = command.ErrorCodeSignInTaken
 	// ErrorCodeSignInLimit refuses one more sign-in than account.MaxPerAccount.
-	ErrorCodeSignInLimit = command.ErrorCodeSignInLimit
+	ErrorCodeSignInLimit = "account.sign_in_limit"
 	// ErrorCodeSignInOften refuses more than account.MaxPerDay additions in a day.
 	ErrorCodeSignInOften = "account.sign_in_changes_limit"
 	// ErrorCodeLastSignIn refuses to take off the last sign-in that works.
@@ -144,6 +144,13 @@ type ownSignIn struct {
 	ThisOne    bool      `json:"this_one"`
 }
 
+// ownRecovery tells of a recovery by an administrator: its time, and the sign-in that it added, or none for a sign-in
+// that it ended. The audit log of the tenant tells who made it.
+type ownRecovery struct {
+	At     time.Time `json:"at"`
+	SignIn string    `json:"sign_in,omitempty"`
+}
+
 // openRecovery is an open recovery in the answer. It holds no secret, and not who made it, which the audit log of the
 // tenant tells.
 type openRecovery struct {
@@ -166,8 +173,10 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 	body := struct {
 		Account *string     `json:"account"`
 		SignIns []ownSignIn `json:"sign_ins"`
-		// Recovery is the open recovery that an administrator made for the account, which the person can refuse.
-		Recovery *openRecovery `json:"recovery,omitempty"`
+		// Recovery is the last recovery of the account, or the one that ended the sign-in of the caller.
+		Recovery *ownRecovery `json:"recovery,omitempty"`
+		// Open is the recovery of the account that is not used, which the person can refuse.
+		Open *openRecovery `json:"open_recovery,omitempty"`
 	}{SignIns: []ownSignIn{}}
 	if own, ok := id.Account(); ok {
 		held, err := m.accounts.SignIns(r.Context(), id)
@@ -184,7 +193,7 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 			}
 			switch open, err := m.recovery(r.Context(), person); {
 			case err == nil:
-				body.Recovery = &openRecovery{TenantID: open.Tenant.ID(), ReadyAt: open.ReadyAt.UTC(), ExpiresAt: open.EndsAt.UTC()}
+				body.Open = &openRecovery{TenantID: open.Tenant.ID(), ReadyAt: open.ReadyAt.UTC(), ExpiresAt: open.EndsAt.UTC()}
 			case !errors.Is(err, tenant.ErrNoRecovery):
 				m.fail(w, r, err)
 				return
@@ -195,6 +204,13 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 			body.SignIns = append(body.SignIns, ownSignIn{ID: h.ID, Issuer: h.Issuer, Name: m.names[h.Issuer],
 				AttachedAt: h.AttachedAt.UTC(), Works: h.Works, ThisOne: h.ID == used})
 		}
+	}
+	switch last, found, err := m.accounts.LastRecovery(r.Context(), id); {
+	case err != nil:
+		m.fail(w, r, err)
+		return
+	case found:
+		body.Recovery = &ownRecovery{At: last.At.UTC(), SignIn: last.SignIn}
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

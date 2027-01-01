@@ -71,7 +71,8 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	for route, h := range map[string]func() http.Handler{"POST /stego/invitations": func() http.Handler { return f.routes.Invite }, "GET /stego/invitations": func() http.Handler { return f.routes.Invitations },
 		"POST /stego/invitations/{id}/withdraw": func() http.Handler { return f.routes.Withdraw }, "GET /stego/members": func() http.Handler { return f.routes.List },
 		"POST /stego/members/roles": func() http.Handler { return f.routes.SetRoles }, "POST /stego/members/remove": func() http.Handler { return f.routes.Remove },
-		"POST /stego/members/leave": func() http.Handler { return f.routes.Leave }, "POST /stego/members/recovery": func() http.Handler { return f.routes.MakeRecovery }} {
+		"POST /stego/members/leave": func() http.Handler { return f.routes.Leave }, "POST /stego/members/recovery": func() http.Handler { return f.routes.MakeRecovery },
+		"POST /stego/members/recovery/withdraw": func() http.Handler { return f.routes.WithdrawRecovery }} {
 		mux.Handle(route, f.gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h().ServeHTTP(w, r) })))
 	}
 	mux.Handle("POST /stego/invitations/accept", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.Accept.ServeHTTP(w, r) }))
