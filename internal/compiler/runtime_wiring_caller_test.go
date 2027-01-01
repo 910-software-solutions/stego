@@ -21,8 +21,9 @@ func changed(t *testing.T, text string, pairs ...[2]string) string {
 	return text
 }
 
-// callerCheck runs the check name of testdata/runtime_wiring/caller on the two releases first and second of p.
-func callerCheck(t *testing.T, p *wiringProject, postgres, endpoint, key, name, first, second string, env ...string) {
+// callerCheck runs the check name of testdata/runtime_wiring/caller on the two releases first and second of p. hidden is
+// not empty when the second one hides the old fields.
+func callerCheck(t *testing.T, p *wiringProject, postgres, endpoint, key, name, first, second, hidden string) {
 	t.Helper()
 	for _, file := range []string{"check/wiring_test.go", "check/secret_test.go", "caller/caller_test.go"} {
 		check, err := os.ReadFile(filepath.Join(wiringFixture, file))
@@ -32,8 +33,8 @@ func callerCheck(t *testing.T, p *wiringProject, postgres, endpoint, key, name, 
 		p.write("out/wiringcheck/"+filepath.Base(file), string(check))
 	}
 	p.goCommand("mod", "tidy")
-	output, err := runTLSCheck(t, p.dir, "./out/wiringcheck", localtest.GoEnv(append([]string{wiringPath(), postgres, "STEGO_TEST_SPICEDB=" + endpoint, "STEGO_TEST_SPICEDB_KEY=" + key,
-		"STEGO_WIRING_BINARY=" + first, "STEGO_WIRING_NEXT_BINARY=" + second}, env...)...), "-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^"+name+"$")
+	output, err := runTLSCheck(t, p.dir, "./out/wiringcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
+		"STEGO_WIRING_BINARY="+first, "STEGO_WIRING_NEXT_BINARY="+second, "STEGO_WIRING_HIDDEN="+hidden), "-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^"+name+"$")
 	if err != nil || !strings.Contains(string(output), "--- PASS: "+name) {
 		t.Errorf("the check %s: %v\n%.9000s", name, err, output)
 	}
@@ -70,7 +71,7 @@ func TestRuntimeWiringCaller(t *testing.T) {
 		}
 	})
 	endpoint, key := startWiringSpiceDB(t)
-	callerCheck(t, p, postgres, endpoint, key, "TestCaller", binary, binary)
+	callerCheck(t, p, postgres, endpoint, key, "TestCaller", binary, binary, "")
 }
 
 // The release before of TestRuntimeWiringCallerMove fills created_by and updated_by at each write, as a version of STEGO
@@ -94,13 +95,13 @@ func TestRuntimeWiringCallerMove(t *testing.T) {
 	if err := p.release(first); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ name, fields, changes, history, env string }{
+	for _, c := range []struct{ name, fields, changes, history, hidden string }{
 		{"kept", `      - {name: created_by, type: string, default: "", writable: never}` + "\n" + `      - {name: updated_by, type: string, default: "", writable: never}` + "\n",
 			"  - {id: order-created-by-relax, kind: relax, entity: Order, field: created_by, definition: no default}\n  - {id: order-updated-by-relax, kind: relax, entity: Order, field: updated_by, definition: no default}\n",
 			"  - {change: order-created-by-relax, phase: expand}\n  - {change: order-updated-by-relax, phase: expand}\n", ""},
 		{"hidden", "",
 			"  - {id: order-created-by-drop, kind: drop, entity: Order, field: created_by, definition: \"string, after qty\"}\n  - {id: order-updated-by-drop, kind: drop, entity: Order, field: updated_by, definition: \"string, after qty\"}\n",
-			"  - {change: order-created-by-drop, phase: expand}\n  - {change: order-updated-by-drop, phase: expand}\n", "STEGO_WIRING_HIDDEN=1"},
+			"  - {change: order-created-by-drop, phase: expand}\n  - {change: order-updated-by-drop, phase: expand}\n", "1"},
 	} {
 		t.Run("ST-DECL-INV119-T The release before runs beside the release with the fields of the IDs, and after a step back: old fields "+c.name, func(t *testing.T) {
 			t.Parallel()
@@ -114,12 +115,8 @@ func TestRuntimeWiringCallerMove(t *testing.T) {
 			if err := next.release(second); err != nil {
 				t.Fatal(err)
 			}
-			var env []string
-			if c.env != "" {
-				env = append(env, c.env)
-			}
 			endpoint, key := startWiringSpiceDB(t)
-			callerCheck(t, next, tlsPostgres(t), endpoint, key, "TestCallerMove", first, second, env...)
+			callerCheck(t, next, tlsPostgres(t), endpoint, key, "TestCallerMove", first, second, c.hidden)
 		})
 	}
 }
