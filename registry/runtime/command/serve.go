@@ -371,10 +371,6 @@ func (o Outcome) RPCStatus() error {
 		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
 		st.Code = int32(codes.Aborted)
 	}
-	if o.Code == rowversion.CodeChanged {
-		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
-		st.Code = int32(codes.Aborted)
-	}
 	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}

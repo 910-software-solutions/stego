@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -34,6 +35,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 
 	"example.com/crud/out/api"
 	"example.com/crud/out/slots"
@@ -191,11 +193,11 @@ func start(t *testing.T) *env {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CRUD", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CRUD", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 
 	for _, name := range []string{"editor", "reader", "nobody"} {
-		id, err := verifier.Verify(e.ctx, e.token(name))
+		id, err := accounttest.Verified(t, verifier, e.token(name))
 		must(t, err)
 		person, err := authz.Person("user", id)
 		must(t, err)
@@ -233,7 +235,7 @@ func start(t *testing.T) *env {
 	route("POST /all-nodes/{id}/trash", all.Trash)
 	route("POST /all-nodes/{id}/restore", all.Restore)
 	route("GET /all-nodes/trash", all.ListTrash)
-	e.server = httptest.NewServer(verifier.Middleware(mux))
+	e.server = httptest.NewServer(verifier.Middleware(tenanttest.Handler(t, "user", tenantID, mux)))
 	t.Cleanup(e.server.Close)
 	return e
 }
@@ -248,7 +250,7 @@ type reply struct {
 
 func (e *env) token(subject string) string {
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"], claims["exp"] = tenantID, time.Now().Add(time.Hour).Unix()
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	return authntest.Mint(e.t, authntest.Header("k1"), claims, e.key)
 }
 

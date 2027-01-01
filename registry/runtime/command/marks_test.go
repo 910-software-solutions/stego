@@ -448,8 +448,13 @@ func (e *markEnv) refused(what string, err, want error, httpStatus int, code, st
 		e.t.Fatalf("%s gave %v (%+v), want %v answered %d %s", what, err, o, want, httpStatus, code)
 	}
 	grpcCode := codes.FailedPrecondition
-	if httpStatus == http.StatusNotFound {
+	switch httpStatus {
+	case http.StatusNotFound:
 		grpcCode = codes.NotFound
+	case http.StatusPreconditionRequired:
+		grpcCode = codes.InvalidArgument
+	case http.StatusPreconditionFailed:
+		grpcCode = codes.Aborted
 	}
 	if got := status.Convert(o.RPCStatus()); got.Code() != grpcCode || got.Message() != code {
 		e.t.Fatalf("%s is over gRPC %v, want %v %s", what, got, grpcCode, code)

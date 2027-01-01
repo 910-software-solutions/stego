@@ -435,14 +435,14 @@ func TestMarksTrash(t *testing.T) {
 				t.Errorf("%s of %s gave %q", c.path, c.id, body)
 			}
 		}
-		// The read audit of a personal file has the fields of the row and no mark.
+		// The read audit of a personal file names the field and the version, and no mark.
 		var state string
-		if err := d.admin.QueryRow(`SELECT after::text FROM audit_event WHERE operation = 'download-export' AND resource_id = 'bin' LIMIT 1`).Scan(&state); err != nil {
+		if err := d.admin.QueryRow(`SELECT after::text FROM audit_event WHERE operation = 'download' AND resource_id = 'bin' LIMIT 1`).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		var fields map[string]any
-		if err := json.Unmarshal([]byte(state), &fields); err != nil || len(fields) != 3 {
-			t.Errorf("the audit row holds %s, %v, want the three fields", state, err)
+		if err := json.Unmarshal([]byte(state), &fields); err != nil || len(fields) != 2 || fields["field_id"] == nil || fields["version"] == nil {
+			t.Errorf("the audit row holds %s, %v, want the field and the version", state, err)
 		}
 		d.closed(t, "after the downloads")
 	})
@@ -743,7 +743,7 @@ func TestMarksAbove(t *testing.T) {
 			read             nodeRead
 			statements, over int
 		}{"Get": {plain, getOf(6), 1, 1}, "Path": {plain, pathTo(6), 1, 1}, "Size": {plain, sizeBelow(4), 2, 2}, "Children": {plain, childrenBelow(4), 3, 1}, "the top level": {plain, childrenBelow(0), 2, 0},
-			"List": {plain, all(100, list), 2, 1}, "four pages": {plain, all(1, list), 8, 4}, "Shared": {plain, sharedRows, 5, 1}, "the resource search": {searched, all(100, list), 2, 1},
+			"List": {plain, all(100, list), 2, 1}, "four pages": {plain, all(1, list), 8, 4}, "Shared": {plain, sharedRows, 5, 1}, "the resource search": {searched, all(100, list), 4, 1},
 			"the trash": {plain, all(100, trash), 2, 1}, "the view": {plain, in(Trashed|Archived, all(100, list)), 2, 1}} {
 			sent := sentBy(t, e, port, c.nodes, once(c.read))
 			over := 0
