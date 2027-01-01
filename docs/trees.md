@@ -59,7 +59,9 @@ parent in the same space, after a move too. A collection with a scope and one of
 `children`, `path` and `size` must have it.
 
 **Who made the row.** A field with `value_from: caller_id` gets the subject ID of
-the caller at a create. No request can set or change it.
+the caller at a create. One with `value_from: last_caller_id` gets that of each
+later write too. No request can set or change them. See
+[Who made and who changed a row](fills.md#who-made-and-who-changed-a-row).
 
 ### The permissions of a tree
 

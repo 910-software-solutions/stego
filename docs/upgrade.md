@@ -446,6 +446,7 @@ archetype does not have the change.
 | 3.365.0 | 1.365.0 | 1.365.0 | The two probes of a `browser-service` in the generated Kubernetes base use HTTPS. Before, they used plain HTTP, which the service does not serve, so Kubernetes restarted its pods again and again. | For a browser-service: run `stego apply` and deploy the base. An overlay that patches `scheme: HTTPS` into the probes keeps working, and you can take the patch out. See [Probes and modes](delivery.md#probes-and-modes). |
 | 3.365.0 | 1.365.0 | 1.365.0 | Each caller may send at most 10 secrets of an invitation in a minute to `POST <base path>/stego/invitations/accept`. More answer 429 `rate.caller_limited`, also with `rate_limits: {mode: none}`. | None for an app where people accept one invitation at a time. A test that accepts many as one person must wait or use more people. |
 | 3.365.0 | 1.365.0 | 1.365.0 | A collection, a role, a ledger account, a transfer code, a destination and each other part with a name can get a new name, as an entity and a field can: write the first name as its `id` (ST-DECL-INV125). `stego compat`, `plan` and `apply` refuse an ID of the base that the head does not have. | None for a service that renames nothing. See [stego compat](compat.md). |
+| the next stego release | the next stego release | the next stego release | **Breaking.** A person is an ID, never an e-mail address (ST-SUP-Q354). `created_by` and `updated_by` get the permanent ID of the account, and only a field with `value_from` gets it: `caller_id` for who made the row, and the new `last_caller_id` for who wrote it last. Before, STEGO filled a field of one of these two names with the verified e-mail address of the caller. Checking refuses a field of one of these names that has neither `value_from` nor `writable: never`, and `stego compat` refuses `value_from` on a field that has rows. | For a service that declares `created_by` or `updated_by`: see [Name people by ID](#name-people-by-id). None for other services. |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -502,6 +503,85 @@ on the field of the dropped entity, with the text to write. Add it, also to a
 drop that the base already declares.
 
 See [Relax steps](schema-changes.md#drop-the-search-index-of-a-field).
+
+## Name people by ID
+
+Do this when `stego validate` says that the field `created_by` or `updated_by`
+has no `value_from`. The steps delete nothing, and the release before can run
+beside the new one.
+
+Why: an earlier STEGO filled these two fields with the e-mail address of the
+caller. A person can change an address, and it can go to another person. One
+column must not hold addresses and IDs, because nobody could tell them apart. So
+the IDs get two fields of their own, and the old values stay where they are.
+
+1. Keep each old field, so that no request and no release writes it again, and
+   add the two new ones:
+
+   ```yaml
+   fields:
+     - {name: created_by, type: string, default: "", writable: never}
+     - {name: updated_by, type: string, default: "", writable: never}
+     - {name: created_by_id, type: string, optional: true, value_from: caller_id}
+     - {name: updated_by_id, type: string, optional: true, value_from: last_caller_id}
+   schema_changes:
+     - {id: note-created-by-relax, kind: relax, entity: Note, field: created_by, definition: no default}
+     - {id: note-updated-by-relax, kind: relax, entity: Note, field: updated_by, definition: no default}
+   schema_history:
+     - {change: note-created-by-relax, phase: expand}
+     - {change: note-updated-by-relax, phase: expand}
+   ```
+
+   `stego apply` writes the two add steps of the new fields and their lines of the
+   history.
+2. Change the app: read `updated_by_id` first, and look the ID up in your own list
+   of people. **`updated_by` names the last person from before the upgrade, and no
+   longer changes.** For a row with no ID, show the old text.
+3. Run `stego compat --base <tag of the running release>`, and deploy.
+
+| A row | `created_by`, `updated_by` | `created_by_id` | `updated_by_id` |
+|---|---|---|---|
+| Made before, and not changed since | the old text | no value | no value |
+| Made before, and changed since | the old text | no value | who changed it last |
+| Made after | empty | who made it | who changed it last |
+| Made by a pod of the release before, during the rollout or after a roll back | what that release writes | no value | no value |
+| Changed by a pod of the release before | `updated_by` as that release writes it | as it was | as it was |
+
+The last line is a limit: after a change by a pod of the release before,
+`updated_by_id` names an earlier person until the next change. The audit has each
+change.
+
+STEGO does not find the ID for an old text. It keeps no address beside an account,
+and an address can have gone to another person. The audit has the actor of each
+older write for as long as it is kept.
+
+If an `events` list names an old field, add the new one and raise the version of
+the event.
+
+**Take the old fields out soon,** because they hold the addresses of people. Each
+field goes with a drop of two steps. The expand step hides the field from each
+answer and keeps its values in the database. The contract step, in a later
+release, deletes the values for good:
+
+```yaml
+schema_changes:
+  - {id: note-created-by-drop, kind: drop, entity: Note, field: created_by, definition: "string, after title"}
+  - {id: note-updated-by-drop, kind: drop, entity: Note, field: updated_by, definition: "string, after title"}
+schema_history:
+  - {change: note-created-by-drop, phase: expand}
+  - {change: note-updated-by-drop, phase: expand}
+api_breaks:
+  - {field: Note.created_by, reason: it held the e-mail address of a person}
+  - {field: Note.updated_by, reason: it held the e-mail address of a person}
+```
+
+See [Drop a field](schema-changes.md#drop-a-field). Name in the definition the
+field that stands before the old ones, and leave the two fields out of the entity.
+
+**An app with guests** takes the expand step of the drop in this same release, in
+place of step 1's two old fields and their relax, for each entity that a guest can
+read. Checking asks for it (ST-DECL-INV134). So no answer shows an address to a
+guest or to a member from that release on, and a roll back is still possible.
 
 ## Serve who changed and who viewed a row
 
