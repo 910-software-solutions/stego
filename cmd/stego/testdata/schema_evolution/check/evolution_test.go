@@ -1545,18 +1545,18 @@ func TestContract(t *testing.T) {
 		// v1 reports itself once the expand migration made the table of the reports; the contract waits for it to
 		// stop (decision on finding F8 of the schema-change research, owner, 2026-11-13).
 		until(t, 30*time.Second, "v1 reports itself", func() bool {
-			return d.count(`SELECT count(*) FROM stego_schema.releases WHERE version = 'v1'`) == 1
+			return d.count(`SELECT count(*) FROM stego_schema.releases WHERE `+ofV1) == 1
 		})
 		before := d.snapshot()
 		out := d.refused("while v1 runs")
-		if !strings.Contains(out, change) || !strings.Contains(out, "v1 (1 processes)") || strings.Contains(out, "v2 (") {
+		if !strings.Contains(out, change) || !strings.Contains(out, "the releases v1 serves:activity,viewers (1 processes) run") {
 			t.Errorf("the refusal while v1 runs does not name the change and v1 alone:\n%s", out)
 		}
 		if after := d.snapshot(); after != before || d.contractRows() != 0 {
 			t.Errorf("the job refused while v1 runs changed the schema or the ledger")
 		}
 		v1api.stop()
-		if n := d.count(`SELECT count(*) FROM stego_schema.releases WHERE version = 'v1'`); n != 0 {
+		if n := d.count(`SELECT count(*) FROM stego_schema.releases WHERE ` + ofV1); n != 0 {
 			t.Fatalf("v1 stopped and its report is still there (%d)", n)
 		}
 		if j := d.migrate("v3"); j.wait(5*time.Minute) != nil {
@@ -1609,6 +1609,10 @@ func TestContract(t *testing.T) {
 		}
 	})
 }
+
+// ofV1 selects the release reports of v1: its version label, also with the features that the process serves after it
+// (lease.ServingLabel).
+const ofV1 = `(version = 'v1' OR version LIKE 'v1 serves:%')`
 
 // ownSchemas selects the schemas of the database that are not of PostgreSQL itself: those of the service, of its
 // components and of the runtime.
@@ -1782,7 +1786,7 @@ func TestRelate(t *testing.T) {
 		controller.stop()
 		_, err = d.admin.Exec(`UPDATE stego_schema.seals SET created_at = created_at - interval '10 minutes' WHERE change_id = 'organization-tenant-relate'`)
 		must(t, err)
-		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE version = 'v1'`)
+		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE ` + ofV1)
 		must(t, err)
 		controller = d.start("v1r", "controller")
 		for !passLine(controller.log, "completed") {
@@ -1922,7 +1926,7 @@ func TestRelateField(t *testing.T) {
 		controller.stop()
 		_, err := d.admin.Exec(`UPDATE stego_schema.seals SET created_at = created_at - interval '10 minutes' WHERE change_id = 'organization-approver-relate'`)
 		must(t, err)
-		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE version = 'v1'`)
+		_, err = d.admin.Exec(`UPDATE stego_schema.releases SET seen_at = seen_at - interval '1 minute' WHERE ` + ofV1)
 		must(t, err)
 		controller = d.start("v1r", "controller")
 		for !relatePass(controller.log, "organization-approver-relate", "completed") {

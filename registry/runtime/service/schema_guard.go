@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strings"
 
 	"google.golang.org/grpc"
 
@@ -143,16 +144,17 @@ func (g schemaGuard) takenOver(ctx context.Context, whose string) {
 // names no service. A database of a release from before that table has the ledger alone, which is then enough. It writes
 // nothing. Migrate calls it before its first write, so that the rows of the job itself never count.
 func holdsRelease(ctx context.Context, conn *sql.Conn, tenants string) (bool, error) {
-	has := func(table string) (there, holds bool, err error) {
-		if err = conn.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", table).Scan(&there); err != nil || !there {
+	has := func(quotedSchema, table string) (there, holds bool, err error) {
+		if err = conn.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", quotedSchema+"."+table).Scan(&there); err != nil || !there {
 			return there, false, err
 		}
-		err = conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+table+")").Scan(&holds)
+		err = conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+quotedSchema+"."+table+")").Scan(&holds)
 		return there, holds, err
 	}
-	if _, applied, err := has(LedgerTable); err != nil || !applied {
+	schema, ledger, _ := strings.Cut(LedgerTable, ".")
+	if _, applied, err := has(quote(schema), ledger); err != nil || !applied {
 		return false, err
 	}
-	there, ended, err := has(quote(tenants) + "." + tenant.IdentityTable)
+	there, ended, err := has(quote(tenants), tenant.IdentityTable)
 	return !there || ended, err
 }

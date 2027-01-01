@@ -260,7 +260,7 @@ func formatBaseCheck(check compiler.BaseCheck) string {
 	return out.String()
 }
 
-// formatRenamed gives one line for each entity and field whose name is not its ID (ST-GEN-INV44): when two new names
+// formatRenamed gives one line for each thing whose name is not its ID (ST-GEN-INV44): when two new names
 // have each other's ID, no check can see it, and only the author who reads these lines can.
 func formatRenamed(check compiler.BaseCheck) string {
 	var out strings.Builder
@@ -403,7 +403,8 @@ func readBlob(blob string, limit int64) ([]byte, error) {
 // service.yaml that the base holds with no record, the base can be from before the release, or its record can be one
 // that git shows as a link. A repository can hold more than one service, so a record of a release at another path is no
 // sign of a move by itself: movedService tells whether the service is new. A new service that has a record already gets
-// a warning, because a release from another branch than the default one leaves no sign that the check can read.
+// a warning, because a release from another branch than the default one leaves no sign that the check can read, and so
+// does one that holds each entity of a release (warnSameEntities).
 //
 // When no release is in sight, the first release of a service, the check refuses only what it finds: a clone with a
 // cut history or with no default branch passes, as in an ordinary CI checkout.
@@ -423,7 +424,7 @@ func refuseMovedService(base compiler.BaseSource) error {
 	if err != nil {
 		return fmt.Errorf("read the records of the base ref %s (commit %s): %w", base.Ref, base.Commit, err)
 	}
-	reason, err := movedService(base, state, released)
+	reason, seen, err := movedService(base, state, released)
 	if err != nil {
 		return err
 	}
@@ -433,6 +434,9 @@ func refuseMovedService(base compiler.BaseSource) error {
 	}
 	if reason != "" {
 		return fmt.Errorf("the base ref %s (commit %s) %s, and %s", base.Ref, base.Commit, holds, reason)
+	}
+	if err := warnSameEntities(seen); err != nil {
+		return err
 	}
 	if state.LastApplied != nil && !declared {
 		fmt.Fprintf(os.Stderr, "WARNING: the base ref %s (commit %s) holds no release of the service %q, so this is taken as its first release. If a release of it runs already, name the commit of that release with --base.\n", base.Ref, base.Commit, state.LastApplied.ServiceName)
@@ -454,20 +458,22 @@ func refuseMovedService(base compiler.BaseSource) error {
 // With a history that is cut, with no common commit, or with no default branch, it is not new when a release is in
 // sight: when the base tree holds one, or the folder has a record and the base holds no service.yaml for it. With no
 // release in sight those three only leave out the part that they make impossible.
-func movedService(base compiler.BaseSource, state *compiler.State, released []releasedService) (string, error) {
+//
+// For a new service, seen holds each release that the check read.
+func movedService(base compiler.BaseSource, state *compiler.State, released []releasedService) (reason string, seen []releasedService, err error) {
 	baseCommit := base.Commit
 	inSight := len(released) > 0 || (state.LastApplied != nil && base.Declaration == nil)
 	data, err := parser.ReadDocument("service.yaml")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	declared, err := parser.ParseServiceDeclarationFromBytes(data, "service.yaml")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	prefix, err := compatGit("rev-parse", "--show-prefix")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	folder := strings.TrimSuffix(strings.TrimSuffix(string(prefix), "\n"), "/")
 	names := []string{"", declared.Name}
@@ -486,81 +492,91 @@ func movedService(base compiler.BaseSource, state *compiler.State, released []re
 	}
 	const moved = "if the service folder moved, run the check from the folder at the path that the base holds"
 	if service, ok := own(released); ok {
-		return fmt.Sprintf("it holds %s: %s; if this is another service, give it a name of its own", service, moved), nil
+		return fmt.Sprintf("it holds %s: %s; if this is another service, give it a name of its own", service, moved), nil, nil
 	}
 	if base.Declaration == nil && state.LastApplied != nil && state.LastApplied.ServiceName != declared.Name {
-		return fmt.Sprintf("the record of the service folder names the service %q and service.yaml names %q: if the folder is a copy of another service, remove .stego/state.yaml from it", state.LastApplied.ServiceName, declared.Name), nil
+		return fmt.Sprintf("the record of the service folder names the service %q and service.yaml names %q: if the folder is a copy of another service, remove .stego/state.yaml from it", state.LastApplied.ServiceName, declared.Name), nil, nil
 	}
 	// In a cut history git can find no common commit, or an older one than the right one, in which a service that the
 	// change moved is not released yet, so that the base seems to have gained it later. An ordinary check, of a service
 	// that has a release in the base, does not come here and needs no history.
 	shallow, err := compatGit("rev-parse", "--is-shallow-repository")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	whole := strings.TrimSpace(string(shallow)) == "false"
 	if !whole && inSight {
-		return "the history of this clone is cut, so the check cannot tell a new service from one that moved: fetch the whole history with git fetch --unshallow, or in a GitHub workflow with fetch-depth: 0 of actions/checkout, and run the check again", nil
+		return "the history of this clone is cut, so the check cannot tell a new service from one that moved: fetch the whole history with git fetch --unshallow, or in a GitHub workflow with fetch-depth: 0 of actions/checkout, and run the check again", nil, nil
 	}
+	seen = append(seen, released...)
 	if whole {
 		common, err := compatGit("merge-base", "--all", baseCommit, "HEAD")
 		if err != nil && inSight {
-			return "the base and HEAD have no common commit, so the check cannot tell a new service from one that moved: name a base that holds this folder, or one that HEAD began from", nil
+			return "the base and HEAD have no common commit, so the check cannot tell a new service from one that moved: name a base that holds this folder, or one that HEAD began from", nil, nil
 		}
 		for _, commit := range strings.Fields(string(common)) {
 			before, err := releasedServices(commit)
 			if err != nil {
-				return "", fmt.Errorf("read the records of the common commit %s of the base and HEAD: %w", commit, err)
+				return "", nil, fmt.Errorf("read the records of the common commit %s of the base and HEAD: %w", commit, err)
 			}
 			if service, ok := own(before); ok {
-				return fmt.Sprintf("the common commit %s of the base and HEAD holds %s, so a release of this service can run: name a base that holds this folder", commit, service), nil
+				return fmt.Sprintf("the common commit %s of the base and HEAD holds %s, so a release of this service can run: name a base that holds this folder", commit, service), nil, nil
 			}
 			service, away, err := movedAway(commit, before, released)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			if away {
-				return fmt.Sprintf("it, or the common commit %s of the base and HEAD, holds %s, and that folder no longer holds this service with its record: %s; if that service was removed or got another name, merge that change first", commit, service, moved), nil
+				return fmt.Sprintf("it, or the common commit %s of the base and HEAD, holds %s, and that folder no longer holds this service with its record: %s; if that service was removed or got another name, merge that change first", commit, service, moved), nil, nil
 			}
+		}
+		service, away, err := movedOnBranch(baseCommit, released)
+		if err != nil {
+			return "", nil, err
+		}
+		if away {
+			return fmt.Sprintf("it holds %s, and this branch held that folder and no longer holds this service there with its record: %s; if that service was removed or got another name, merge that change first", service, moved), nil, nil
 		}
 	}
 	refs, unnamed, err := defaultBranches()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if unnamed && inSight {
-		return "origin has branches here, and none of them is known as its default branch, so the check cannot tell whether a release of this service has run: run git remote set-head origin --auto, or name a base that holds this folder", nil
+		return "origin has branches here, and none of them is known as its default branch, so the check cannot tell whether a release of this service has run: run git remote set-head origin --auto, or name a base that holds this folder", nil, nil
 	}
 	if len(refs) == 0 && inSight {
-		return "the repository has no default branch that tells whether a release of this service has run: fetch the default branch of origin, or name a base that holds this folder", nil
+		return "the repository has no default branch that tells whether a release of this service has run: fetch the default branch of origin, or name a base that holds this folder", nil, nil
 	}
 	for _, ref := range refs {
 		services, err := releasedServices(ref)
 		if err != nil {
-			return "", fmt.Errorf("read the records of %s: %w", ref, err)
+			return "", nil, fmt.Errorf("read the records of %s: %w", ref, err)
 		}
 		same, err := sameRelease(base, ref, folder, data)
 		if err != nil {
-			return "", fmt.Errorf("read the files of this service at %s: %w", ref, err)
+			return "", nil, fmt.Errorf("read the files of this service at %s: %w", ref, err)
 		}
 		if same {
 			services = slices.DeleteFunc(services, func(s releasedService) bool { return s.folder == folder })
 		}
+		seen = append(seen, services...)
 		if service, ok := own(services); ok {
-			return fmt.Sprintf("%s holds %s, so a release of this service can run: name a base that holds the release", ref, service), nil
+			return fmt.Sprintf("%s holds %s, so a release of this service can run: name a base that holds the release", ref, service), nil, nil
 		}
 	}
 	if !whole {
-		return "", nil
+		return "", seen, nil
 	}
 	removed, err := removedServices(append([]string{baseCommit}, refs...))
 	if err != nil {
-		return "", fmt.Errorf("read the records of releases that the history of the base and of the default branch removed: %w", err)
+		return "", nil, fmt.Errorf("read the records of releases that the history of the base and of the default branch removed: %w", err)
 	}
 	if service, ok := own(removed); ok {
-		return fmt.Sprintf("its history, or that of the default branch, removed %s in the commit %s, so a release of this service can run on: name the last commit that held the service with --base; if this is another service, give it a name and a folder of its own", service, service.removedBy), nil
+		return fmt.Sprintf("its history, or that of the default branch, removed %s in the commit %s, so a release of this service can run on: name the last commit that held the service with --base; if this is another service, give it a name and a folder of its own", service, service.removedBy), nil, nil
 	}
-	return "", nil
+	seen = append(seen, removed...)
+	return "", seen, nil
 }
 
 // sameRelease tells whether the default branch ref holds the working folder itself, its service.yaml and its record byte
@@ -662,9 +678,92 @@ func removedServices(commits []string) ([]releasedService, error) {
 				return nil, err
 			}
 		}
-		services = append(services, releasedService{folder: folder, name: service, removedBy: commit})
+		services = append(services, releasedService{folder: folder, name: service, removedBy: commit, at: parents})
 	}
 	return services, nil
+}
+
+// movedOnBranch gives a service with a release in the base whose folder this branch held with a release, in HEAD or in a
+// commit since the base, and that the working tree no longer holds. The common commit does not show such a move when the
+// branch goes on after its squash merge: the folder came to the base with the merge, and to the branch before it.
+func movedOnBranch(baseCommit string, released []releasedService) (releasedService, bool, error) {
+	if len(released) == 0 {
+		return releasedService{}, false, nil
+	}
+	held, err := releasedServices("HEAD")
+	if err != nil {
+		return releasedService{}, false, fmt.Errorf("read the records of HEAD: %w", err)
+	}
+	removed, err := removedServices([]string{"HEAD", "^" + baseCommit})
+	if err != nil {
+		return releasedService{}, false, fmt.Errorf("read the records of releases that this branch removed: %w", err)
+	}
+	folders := map[string]bool{}
+	for _, service := range append(held, removed...) {
+		folders[service.folder] = true
+	}
+	released = slices.DeleteFunc(slices.Clone(released), func(s releasedService) bool { return !folders[s.folder] })
+	return movedAway(baseCommit, released, nil)
+}
+
+// warnSameEntities writes a warning for a service that is taken as new and declares each entity of a release that the
+// check read. Git shows the same for a released service that moved and got another name, with a copy left behind or
+// with a base from after its folder went, and for a new service that began as a copy of another one. So the check
+// cannot refuse it: a new service would have no way out. The line id tells the two apart (ST-DECL-INV125).
+func warnSameEntities(seen []releasedService) error {
+	data, err := parser.ReadDocument("service.yaml")
+	if err != nil {
+		return err
+	}
+	entities, warned := declaredEntities(data), map[string]bool{"": true}
+	for _, service := range seen {
+		for _, commit := range service.at {
+			older, found, err := readBaseFile(commit, path.Join(service.folder, "service.yaml"))
+			if err != nil {
+				return err
+			}
+			names := declaredEntities(older)
+			if !found || warned[service.name] || len(names) == 0 || slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(entities, name) }) {
+				continue
+			}
+			held := "is in the commit " + commit
+			if service.removedBy != "" {
+				held = "was removed in the commit " + service.removedBy
+			}
+			fmt.Fprintf(os.Stderr, "WARNING: this service is taken as new, and it declares each entity of the service %q, whose release in %s %s. If it is that service with a new name, its database holds rows, and nothing here was checked against them: write id: %s in service.yaml, and run the check again. If it is another service, it needs a database of its own.\n", service.name, service.place(), held, service.name)
+			warned[service.name] = true
+		}
+	}
+	return nil
+}
+
+// declaredEntities gives the permanent ID of each entity in the bytes of a service.yaml, as declaredName reads a name.
+func declaredEntities(data []byte) []string {
+	var declared struct {
+		Entities []declaredThing `yaml:"entities"`
+	}
+	if err := yaml.Unmarshal(data, &declared); err != nil {
+		return nil
+	}
+	var ids []string
+	for _, entity := range declared.Entities {
+		ids = append(ids, entity.permanentID())
+	}
+	return ids
+}
+
+// declaredThing is a service or an entity as a declaration names it.
+type declaredThing struct {
+	Name string `yaml:"name"`
+	ID   string `yaml:"id"`
+}
+
+// permanentID is the id, or the name of a thing with none (ST-DECL-INV125).
+func (d declaredThing) permanentID() string {
+	if d.ID != "" {
+		return d.ID
+	}
+	return d.Name
 }
 
 // movedAway gives a released service whose folder the change moved or removed: one with a release in the common
@@ -707,16 +806,15 @@ func serviceNameAt(commit, folder string) (string, bool, error) {
 	return declaredName(data), true, nil
 }
 
-// declaredName gives the name of the service in the bytes of a service.yaml, or an empty name when they give none. It
+// declaredName gives the permanent ID of the service in the bytes of a service.yaml, which is its name when it has no
+// id, as the record names the service, or an empty name when they give none. It
 // reads only the name, because another service can need another version of STEGO.
 func declaredName(data []byte) string {
-	var declared struct {
-		Name string `yaml:"name"`
-	}
+	var declared declaredThing
 	if err := yaml.Unmarshal(data, &declared); err != nil {
 		return ""
 	}
-	return declared.Name
+	return declared.permanentID()
 }
 
 // holdsService tells whether a folder of the working tree holds a service.yaml with one of the names, and, when it
@@ -762,15 +860,24 @@ func defaultBranches() (refs []string, unnamed bool, err error) {
 
 // releasedService is one release that the tree of a commit records: the folder from the root of the repository, which
 // is empty for the root, and the name of the service. The name is empty when the record cannot be read or holds none.
-// removedBy is the commit that removed the record, for a release of removedServices.
-type releasedService struct{ folder, name, removedBy string }
+// removedBy is the commit that removed the record, for a release of removedServices. at are the commits that hold it:
+// the one of the tree, or the parents of removedBy.
+type releasedService struct {
+	folder, name, removedBy string
+	at                      []string
+}
+
+// place gives the folder as a part of a message.
+func (s releasedService) place() string {
+	if s.folder == "" {
+		return "the root"
+	}
+	return s.folder
+}
 
 // String gives the release as a part of a message.
 func (s releasedService) String() string {
-	folder := s.folder
-	if folder == "" {
-		folder = "the root"
-	}
+	folder := s.place()
 	if s.name == "" {
 		return fmt.Sprintf("the record of a release in %s, which cannot be read or names no service", folder)
 	}
@@ -818,7 +925,7 @@ func releasedServices(commit string) ([]releasedService, error) {
 				return nil, err
 			}
 		}
-		services = append(services, releasedService{folder: folder, name: service})
+		services = append(services, releasedService{folder: folder, name: service, at: []string{commit}})
 	}
 	return services, nil
 }

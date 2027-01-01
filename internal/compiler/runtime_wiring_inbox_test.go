@@ -13,7 +13,7 @@ func TestRuntimeWiringInbox(t *testing.T) {
 	t.Run("ST-SUP-RC38-OC01-T03 The runtime wiring of a service with a subscription gives the worker mode its inbox and the migration job its table", func(t *testing.T) {
 		data := runtimeWiringData{Audit: "m/out/internal/auditlog", Authz: "m/out/internal/authz", Outbox: "m/out/internal/outbox",
 			Storage: "m/out/internal/storage", Tenancy: "m/out/internal/tenancy", Workers: "m/out/workers/runners", Consumers: true,
-			Inbox: "m/out/internal/subscriptions", Service: "fulfilment", ProblemCode: "fulfilment", RuntimeSends: "false", Modes: []string{"api", "worker", "controller"}}
+			Inbox: "m/out/internal/subscriptions", Service: "fulfilment", ProblemCode: "fulfilment", Modes: []string{"api", "worker", "controller"}}
 		source, err := renderRuntimeWiring(data)
 		if err != nil {
 			t.Fatal(err)
