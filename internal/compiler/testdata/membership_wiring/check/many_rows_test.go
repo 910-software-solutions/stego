@@ -66,12 +66,12 @@ func TestManyRows(t *testing.T) {
 		for _, load := range []struct {
 			persons []string
 			each    int
-		}{{heavy[:1], 60}, {heavy, 20}} {
+		}{{heavy[:1], 60}, {heavy, 60}} {
 			lists := map[string]func() answer{}
 			for _, person := range load.persons {
 				lists[person] = func() answer { return list(person) }
 			}
-			f.besides(t, read, lists, load.each)
+			f.besides(t, read, func() int { return list("ann").status }, lists, load.each)
 		}
 	})
 }
@@ -113,7 +113,8 @@ func TestGuestManyRows(t *testing.T) {
 		if a := list(); a.status != http.StatusOK || len(a.body.Items) != 1 {
 			t.Fatalf("one list of the guest answers %d %s", a.status, a.text)
 		}
-		f.besides(t, func() int { return in("ann", http.MethodGet, "/documents/"+document, "").status }, map[string]func() answer{"hal": list}, 20)
+		f.besides(t, func() int { return in("ann", http.MethodGet, "/documents/"+document, "").status },
+			func() int { return in("ann", http.MethodGet, "/documents", "").status }, map[string]func() answer{"hal": list}, 20)
 	})
 }
 
@@ -137,8 +138,8 @@ func (f *fixture) grow(subjectType, relation, person string, documents int) {
 const staleness = 7 * time.Second
 
 // besides runs each of the lists so many times at one time, again and again, and meanwhile 40 reads one after another. Each
-// read must pass, and half of them within 250 ms. A list must give its rows or the answer that names its long wait.
-func (f *fixture) besides(t *testing.T, read func() int, lists map[string]func() answer, each int) {
+// read must pass, and half of them within 250 ms, and so must 10 short lists, half of them within 500 ms. A list must give its rows or the answer that names its long wait.
+func (f *fixture) besides(t *testing.T, read, short func() int, lists map[string]func() answer, each int) {
 	t.Helper()
 	stop := make(chan struct{})
 	var running sync.WaitGroup
@@ -159,21 +160,28 @@ func (f *fixture) besides(t *testing.T, read func() int, lists map[string]func()
 			})
 		}
 	}
-	time.Sleep(time.Second)
-	var times []time.Duration
-	for range 40 {
+	timed := func(what string, call func() int) time.Duration {
 		began := time.Now()
-		if status := read(); status != http.StatusOK {
-			t.Errorf("a read beside the lists answers %d", status)
+		if status := call(); status != http.StatusOK {
+			t.Errorf("a %s beside the lists answers %d", what, status)
 		}
-		times = append(times, time.Since(began))
+		return time.Since(began)
+	}
+	var times, shorts []time.Duration
+	for i := range 40 {
+		times = append(times, timed("read", read))
+		if i%4 == 3 {
+			shorts = append(shorts, timed("short list", short))
+		}
 	}
 	close(stop)
 	running.Wait()
 	slices.Sort(times)
-	result := fmt.Sprintf("with %d lists of each of %d persons, half of the reads end within %v, and the slowest one in %v", each, len(lists), times[20], times[39])
+	slices.Sort(shorts)
+	result := fmt.Sprintf("with %d lists of each of %d persons, half of the reads end within %v and the slowest one in %v, half of the short lists within %v and the slowest one in %v",
+		each, len(lists), times[20], times[39], shorts[5], shorts[9])
 	t.Log(result)
-	if times[20] > 250*time.Millisecond {
+	if times[20] > 250*time.Millisecond || shorts[5] > 500*time.Millisecond {
 		t.Error(result)
 	}
 }
