@@ -450,9 +450,10 @@ func TestTrashGuestsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestTrashGuests", trashGuestsChecks)
 }
 
-// callerGuestsService is the service of trashGuestsService whose documents also have an archive, and whose documents and
-// notes say who made them and who wrote them last.
+// callerGuestsService is the service of trashGuestsService whose new tenants allow guests, whose documents also have an
+// archive, and whose documents and notes say who made them and who wrote them last.
 var callerGuestsService = strings.NewReplacer(
+	", new_tenants: not_allowed}", "}",
 	"    trash: {keep_for: 30d}\n", "    trash: {keep_for: 30d}\n    archive: true\n",
 	"trash: remove, restore: remove}", "trash: remove, restore: remove, archive: remove, unarchive: remove}",
 	"delete, list, trash, restore]", "delete, list, trash, restore, archive, unarchive]",
