@@ -4,8 +4,9 @@ name: Release
 # D3, 2026-12-18). On each push to main:
 #
 # - the evidence job waits, within a bound, for the proof run and the signed compiler artifact at the commit, which
-#   start from the same push, and requires the proof run's suites job and the compiler-artifact run to succeed. It
-#   reads Conveyor's commit status sdlc/signed-pass on the commit: only a status whose creator is 910conveyor[bot]
+#   start from the same push, and requires the proof run's suites job and the compiler-artifact run to succeed. The
+#   compiler-artifact run builds the program with the version of this release, after each older run of this workflow
+#   has ended (ST-DIS-UC11-R07). The job reads Conveyor's commit status sdlc/signed-pass on the commit: only a status whose creator is 910conveyor[bot]
 #   counts, the newest such, and only when its state is success. Until the repository variable
 #   RELEASE_REQUIRE_SIGNED_PASS is true, a commit with no such status still counts when the push came from
 #   910conveyor[bot] and .github/queue.yml lands only on the hub's signed batch pass (evidence C). The release gate's
@@ -14,7 +15,8 @@ name: Release
 #   scripts/runtime-apidiff.sh at the commit, which compute the versions and write the release notes, and keeps them
 #   as an artifact. A known vulnerability stops the release. The compiler-artifact run that the evidence job requires
 #   is the reproducibility proof of the compiler: two isolated builds that must agree (ST-DIS-INV09);
-# - the publish job, the only job that can write, runs no code of the repository (ST-DIS-UC11-R05). It verifies the
+# - the publish job, the only job that can write, runs no code of the repository (ST-DIS-UC11-R05). It refuses a program
+#   whose signed build record names another version than the planned tag (ST-DIS-UC11-R07). It verifies the
 #   four compiler assets of the signed compiler-artifact run as proof-run.yml's publish-release job did before it, creates the
 #   immutable release vX.Y.Z at the full commit, made latest, and the runtime release registry/runtime/vX.Y.Z, never
 #   latest, each with its notes. It never replaces a tag or a release (ST-DIS-INV10).
@@ -338,6 +340,15 @@ jobs:
               and .version.build.revision == $commit and .version.build.vcs == "git"
               and .version.build.source_state == "clean"' build.json > /dev/null; then
             echo "::error::The signed build record does not describe this executable at $COMMIT. Nothing is published."
+            exit 1
+          fi
+          # The program must report the release that the plan names (ST-DIS-UC11-R07). The build job ran the program and
+          # kept its answer in the signed record, so this job runs no code. compiler-artifact.yml computed the version
+          # after each older release run had ended; the two differ only when a tag was made between the two moments, by
+          # hand or by an older run that somebody started again.
+          tag="$(jq -r '.releases[] | select(.artifact == "compiler") | .tag' "$RUNNER_TEMP/plan/plan.json")"
+          if ! jq -e --arg tag "$tag" '.version.version == $tag' build.json > /dev/null; then
+            echo "::error::The program of run $run reports the version $(jq -c '.version.version' build.json), and the plan releases $tag: a release tag was made after the program was built. Nothing is published. If main has moved on, do nothing: the next release holds these changes. If $COMMIT is still the head of main, start the workflow Compiler artifact check on main, and when it has ended run all jobs of this Release run again."
             exit 1
           fi
           echo "$run $attempt" > "$work/run"

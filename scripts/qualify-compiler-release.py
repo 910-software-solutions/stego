@@ -51,6 +51,9 @@ ARTIFACT_JOB_NAMES = ["linux-amd64", "provenance"]
 CHECKS_BRANCHES = ["main"]
 RUN_PAGE = 100
 RELEASE_NOTES_LIMIT = 65536
+# The signed build record of each compiler release names the release (ST-DIS-UC11-R07). The releases up to this one were
+# built before that, and their records say dev.
+LAST_UNNAMED_RELEASE = (0, 6, 0)
 # The retention-days of the three artifacts in compiler-artifact.yml.
 ARTIFACT_RETENTION = timedelta(days=7)
 RUN_INVOCATION = re.compile(r"https://github\.com/" + re.escape(REPOSITORY)
@@ -448,6 +451,20 @@ def verify_against_record(gh, revision, stage, recorded, release_tag=None):
                          + str(recorded["release"]["signing_run"]["id"]) + " of the qualification record")
 
 
+def require_named_release(build_record, tag):
+    """Require that the signed build record holds the release as the version that the program reports. The build job ran
+    the program for that record; qualification reads the record and never runs the downloaded program."""
+    record = json.loads(build_record, object_pairs_hook=verification.unique_object)
+    identity = record.get("version") if isinstance(record, dict) else None
+    reported = identity.get("version") if isinstance(identity, dict) else None
+    semver = installer.SEMVER_TAG.fullmatch(tag)
+    unnamed = semver is None or tuple(int(part) for part in semver.groups()) <= LAST_UNNAMED_RELEASE
+    if reported != tag and not (unnamed and reported == control.NO_RELEASE):
+        raise CheckError("The signed build record says that the program reports the version " + json.dumps(reported)
+                         + ", and the release is " + tag)
+    return reported
+
+
 def verify_published_release(gh, revision, stage, tag=None):
     refs = tag_ref(gh, revision, stage, tag)
     if len(refs) != 1:
@@ -468,6 +485,7 @@ def verify_published_release(gh, revision, stage, tag=None):
         raise CheckError("The release compiler digest differs from the verified bytes")
     if assets["build.json"]["digest"] != build_digest:
         raise CheckError("The release build record digest differs from the verified bytes")
+    reported = require_named_release((package / "build.json").read_bytes(), installer.release_tag(revision, tag))
     # Run artifacts expire. The signatures name the run and the attempt that
     # signed these bytes. The release bundle is what a consumer verifies, and
     # it must name one signing run for both files.
@@ -494,7 +512,7 @@ def verify_published_release(gh, revision, stage, tag=None):
         raise CheckError("The release notes do not retain the compiler digest")
     return {
         "id": record["id"], "tag_name": record["tag_name"],
-        "immutable": record["immutable"],
+        "immutable": record["immutable"], "reported_version": reported,
         "assets": {name: assets[name]["digest"] for name in assets},
         "notes_retain_signed_artifact_run": True,
         "notes_retain_compiler_sha256": True,

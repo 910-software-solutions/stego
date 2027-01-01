@@ -1453,15 +1453,22 @@ func nonNil(parents []Ref) []Ref {
 
 // matchParents finds, for each of refs, the loaded value of this handle among parents that is the referenced row,
 // the same entity and the same ID. It refuses, as an internal error, a reference with no loaded value and a loaded
-// value of another handle; used marks each parent that a reference takes.
+// value of another handle; used marks each parent that a reference takes. Two references can name one row, for which
+// a caller may give one loaded value or load the row for each reference: a reference takes a value of its row that no
+// reference took yet, or else the first one, and each reference is decided for itself (decideReference).
 func (s *state) matchParents(verb, entity string, refs []reference, parents []Ref, used []bool) ([]rowRef, error) {
 	out := make([]rowRef, len(refs))
 	for i, ref := range refs {
 		found := -1
 		for j, p := range parents {
 			if pr := refOf(p); pr.st == s && pr.entity == ref.entity && pr.id == ref.id && pr.resourceType == ref.resourceType {
-				found = j
-				break
+				if !used[j] {
+					found = j
+					break
+				}
+				if found < 0 {
+					found = j
+				}
 			}
 		}
 		if found < 0 {
@@ -1509,9 +1516,10 @@ func (s *state) decideReference(ctx context.Context, ref reference, p rowRef) er
 }
 
 // checkParents refuses, before a locked read of a child reads its row, parents that fit no row at all: none, one of
-// another transaction, one of an entity that no reference names, and one given twice. The refusal is an internal error
-// and depends only on what the fill gave, so it is the same whether the row exists or not. Each row of a child refers
-// to at least one parent (ST-DECL-INV85), so a call with none fits no row.
+// another transaction, one of an entity that no reference names, and one given more often than the references that
+// name its entity, since two references can name one row. The refusal is an internal error and depends only on what the
+// fill gave, so it is the same whether the row exists or not. Each row of a child refers to at least one parent
+// (ST-DECL-INV85), so a call with none fits no row.
 func (r *Repository[T]) checkParents(parents []Ref) error {
 	s, e := r.st, r.entity
 	parents = nonNil(parents)
@@ -1523,11 +1531,22 @@ func (r *Repository[T]) checkParents(parents []Ref) error {
 		if pr.st != s {
 			return s.breakWith(internalf("a parent of the locked read of %s is a loaded value of another transaction", e.spec.Name))
 		}
-		if !slices.ContainsFunc(e.spec.Parent, func(ref Reference[T]) bool { return ref.Entity == pr.entity && ref.ResourceType == pr.resourceType }) {
+		references, given := 0, 0
+		for _, ref := range e.spec.Parent {
+			if ref.Entity == pr.entity && ref.ResourceType == pr.resourceType {
+				references++
+			}
+		}
+		if references == 0 {
 			return s.breakWith(internalf("the locked read of %s takes a parent of %s, which no reference of it names", e.spec.Name, pr.entity))
 		}
-		if slices.ContainsFunc(parents[:i], func(q Ref) bool { o := refOf(q); return o.entity == pr.entity && o.id == pr.id }) {
-			return s.breakWith(internalf("the locked read of %s takes the same parent twice", e.spec.Name))
+		for _, q := range parents[:i+1] {
+			if o := refOf(q); o.entity == pr.entity && o.id == pr.id {
+				given++
+			}
+		}
+		if given > references {
+			return s.breakWith(internalf("the locked read of %s takes the same parent more often than its references name one", e.spec.Name))
 		}
 	}
 	return nil
@@ -1550,7 +1569,12 @@ func (r *Repository[T]) decideGiven(ctx context.Context, parents []Ref) (map[par
 		var denied error
 		for _, ref := range r.entity.spec.Parent {
 			key := parentDecision{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}
-			if _, done := decided[key]; done || ref.Entity != pr.entity || ref.ResourceType != pr.resourceType {
+			if ref.Entity != pr.entity || ref.ResourceType != pr.resourceType {
+				continue
+			}
+			// A second loaded value of a row takes the answers of the first one.
+			if given, done := decided[key]; done {
+				allowed = allowed || given
 				continue
 			}
 			err := r.st.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}, pr)

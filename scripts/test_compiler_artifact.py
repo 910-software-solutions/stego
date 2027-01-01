@@ -198,18 +198,20 @@ class OnlyTheMainBranchSigningJobSigns(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def guard(self, binary, record):
+    RECORD = b'{"format": 1, "version": {"version": "v1.2.3"}}\n'
+
+    def guard(self, binary, record, version="v1.2.3"):
         """Run the step that requires the exact bytes the build job checked, with the digests it gave."""
         steps = self.jobs["provenance"]["steps"]
         step = next(step for step in steps if step.get("name") == "Require the exact bytes checked by the build job")
         artifact = self.root / "compiler-artifact"
         artifact.mkdir(exist_ok=True)
         (artifact / "stego-linux-amd64").write_bytes(b"fixture compiler; do not execute\n")
-        (artifact / "build.json").write_bytes(b'{"format": 1}\n')
+        (artifact / "build.json").write_bytes(self.RECORD)
         script = self.root / "step.sh"
         script.write_text(step["run"])
         environment = {"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(self.root), "BINARY_SHA256": binary,
-                       "RECORD_SHA256": record}
+                       "RECORD_SHA256": record, "VERSION": version}
         done = subprocess.run([shutil.which("bash"), "-e", str(script)], cwd=self.root, env=environment,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         return done.returncode, done.stdout.decode(), artifact
@@ -242,7 +244,7 @@ class OnlyTheMainBranchSigningJobSigns(unittest.TestCase):
                     self.assertNotIn("attestations", job.get("permissions", {}), name)
             # It signs only after a successful build, the artifact it fetched by its immutable ID, at the paths it
             # checked, and after the step that requires the build job's digests.
-            self.assertEqual(provenance["needs"], "linux-amd64")
+            self.assertEqual(provenance["needs"], ["version", "linux-amd64"])
             steps = provenance["steps"]
             names = [step.get("name") for step in steps]
             fetch = steps[names.index("Retrieve the checked artifact from this run")]
@@ -255,14 +257,15 @@ class OnlyTheMainBranchSigningJobSigns(unittest.TestCase):
             self.assertNotIn("if", steps[sign])
             self.assertEqual(steps[guard]["env"], {
                 "BINARY_SHA256": "${{ needs.linux-amd64.outputs.binary-sha256 }}",
-                "RECORD_SHA256": "${{ needs.linux-amd64.outputs.record-sha256 }}"})
+                "RECORD_SHA256": "${{ needs.linux-amd64.outputs.record-sha256 }}",
+                "VERSION": "${{ needs.version.outputs.version }}"})
             self.assertEqual(steps[sign]["with"]["subject-path"].splitlines(),
                              ["${{ runner.temp }}/compiler-artifact/stego-linux-amd64",
                               "${{ runner.temp }}/compiler-artifact/build.json"])
             # The guard passes when the fetched bytes are the ones the build job checked, and fails otherwise, so a
             # job whose fetched digests differ never reaches the signing step.
             binary = hashlib.sha256(b"fixture compiler; do not execute\n").hexdigest()
-            record = hashlib.sha256(b'{"format": 1}\n').hexdigest()
+            record = hashlib.sha256(self.RECORD).hexdigest()
             status, log, _ = self.guard(binary, record)
             self.assertEqual(status, 0, log)
             for changed in [("0" * 64, record), (binary, "0" * 64), ("not-a-digest", record)]:
@@ -270,6 +273,15 @@ class OnlyTheMainBranchSigningJobSigns(unittest.TestCase):
                 self.assertNotEqual(status, 0, changed)
             status, log, _ = self.guard("0" * 64, record)
             self.assertIn("The downloaded bytes differ from the checked build", log)
+            # It also signs only a record that names the version the version job chose, in the one form a version has.
+            for version, message in [("v1.2.4", "The build record does not name the selected version"),
+                                     ("dev", "The build record does not name the selected version"),
+                                     ("", "The version job did not supply a valid version"),
+                                     ("v1.2.3\n", "The version job did not supply a valid version"),
+                                     ("v1.2.3 -extld=x", "The version job did not supply a valid version")]:
+                status, log, _ = self.guard(binary, record, version)
+                self.assertNotEqual(status, 0, version)
+                self.assertIn(message, log)
 
 
 def pinned_go():
@@ -279,8 +291,9 @@ def pinned_go():
     return go.resolve() if go.is_file() else None
 
 
-class UntaggedArtifact(unittest.TestCase):
-    """A compiler artifact is refused when its Go build record names build tags (ST-STD-LOCAL-R03-T35)."""
+class BuildFlags(unittest.TestCase):
+    """What the flags of the build do to a small program: a build with build tags is refused (ST-STD-LOCAL-R03-T35),
+    and the program reports the version that it is built with (ST-DIS-UC11-R07-T04)."""
 
     def setUp(self):
         self.go = pinned_go()
@@ -320,7 +333,33 @@ class UntaggedArtifact(unittest.TestCase):
                     artifact.require_untagged(self.go, tagged, self.source, self.settings)
             # build() runs the check on each isolated build, right after go build.
             build_source = Path(artifact.__file__).read_text()
-            self.assertRegex(build_source, r'command\(\[str\(go\), \*BUILD_FLAGS, "-o", str\(binary\), "\./cmd/stego"\], checkout, settings, timeout=420\)\n\s+require_untagged\(go, binary, checkout, settings\)')
+            self.assertRegex(build_source, r'command\(\[str\(go\), \*build_flags, "-o", str\(binary\), "\./cmd/stego"\], checkout, settings, timeout=420\)\n\s+require_untagged\(go, binary, checkout, settings\)')
+
+
+    def test_the_program_reports_the_version_it_is_built_with(self):
+        with self.subTest("ST-DIS-UC11-R07-T04 The same source and version give the same bytes, the program reports that version, and no text but vMAJOR.MINOR.PATCH or dev reaches the linker"):
+            (self.source / "main.go").write_text(
+                'package main\n\nvar version = "dev"\n\nfunc main() { println(version) }\n')
+
+            def program(version):
+                binary = self.build(*artifact.version_flags(version))
+                reported = artifact.command([str(binary)], self.source, self.settings, timeout=30).decode().strip()
+                return binary.read_bytes(), reported
+            first, reported = program("v1.2.3")
+            self.assertEqual(reported, "v1.2.3")
+            self.assertEqual(program("v1.2.3"), (first, "v1.2.3"))
+            other, reported = program("v1.2.4")
+            self.assertEqual(reported, "v1.2.4")
+            self.assertNotEqual(other, first)
+            self.assertEqual(artifact.version_flags("dev"), [])
+            self.assertEqual(program("dev")[1], "dev")
+            for refused in ["", "1.2.3", "v1.2", "v01.2.3", "v1.2.3-rc.1", "v1.2.3\n", "v1.2.3 -X main.other=x",
+                            "v1.2.3' -extld=x", "latest", None]:
+                with self.assertRaisesRegex(artifact.CheckError, "vMAJOR.MINOR.PATCH or dev", msg=refused):
+                    artifact.version_flags(refused)
+            # The flag sets the version of cmd/stego, and the build fails when the program reports another one.
+            commands = Path(artifact.__file__).resolve().parents[1] / "cmd" / "stego" / "main.go"
+            self.assertRegex(commands.read_text(), r'(?m)^var version = "dev"$')
 
 
 class IsolatedBuilds(unittest.TestCase):
@@ -374,7 +413,7 @@ class IsolatedBuilds(unittest.TestCase):
                 with self.assertRaises(artifact.CheckError, msg=refused):
                     artifact.module_source(refused)
             output = self.root / "artifact"
-            artifact.build(self.source, self.revision, self.root / "work", output, self.go, self.proxy)
+            artifact.build(self.source, self.revision, self.root / "work", output, self.go, self.proxy, "v1.2.3")
             self.assertEqual(sorted(p.name for p in output.iterdir()), ["SHA256SUMS", "build.json", "stego-linux-amd64"])
             report = json.loads((output / "build.json").read_text())
             self.assertEqual(report["isolated_source_trees_and_caches"], 2)
@@ -382,6 +421,9 @@ class IsolatedBuilds(unittest.TestCase):
             self.assertEqual(report["artifact"]["sha256"], hashlib.sha256(
                 (output / "stego-linux-amd64").read_bytes()).hexdigest())
             self.assertEqual(report["version"]["build"]["revision"], self.revision)
+            # The program and its record name the release, and the record holds the flag that a rebuild needs.
+            self.assertEqual(report["version"]["version"], "v1.2.3")
+            self.assertIn("-ldflags=-X main.version=v1.2.3", report["build_flags"])
             built = (output / "stego-linux-amd64").read_bytes()
 
             # A planted difference: the second tree's build gives other bytes. Each go build gives the bytes just
@@ -400,7 +442,7 @@ class IsolatedBuilds(unittest.TestCase):
             with patch.object(artifact, "command", planted):
                 with self.assertRaisesRegex(artifact.CheckError, "The isolated compiler builds do not match"):
                     artifact.build(self.source, self.revision, self.root / "planted-work", output, self.go,
-                                   self.proxy)
+                                   self.proxy, "v1.2.3")
             self.assertFalse(output.exists())
 
 

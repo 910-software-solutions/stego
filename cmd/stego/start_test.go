@@ -514,16 +514,19 @@ func scaffoldsPassChecking(t *testing.T) {
 	}
 }
 
-// checkedProxy gives the GOPROXY entry of localtest.GoEnv: the checked module cache as the only module proxy.
-func checkedProxy(t *testing.T) string {
+// stegoDeps runs stego deps in the project folder of a scaffold, with the environment of localtest.GoEnv and no
+// GOPROXY=off: go mod tidy finds the module of a test package that no go.mod names, such as github.com/kr/text below
+// gopkg.in/yaml.v3, only in a proxy. So it has the checked module cache as its only proxy, as each go command of a
+// generated module has (ST-STD-LOCAL-R03), and reaches no host.
+func stegoDeps(t *testing.T, folder, archetype string) {
 	t.Helper()
-	for _, entry := range localtest.GoEnv() {
-		if strings.HasPrefix(entry, "GOPROXY=file://") && strings.HasSuffix(entry, ",off") {
-			return entry
-		}
+	home := t.TempDir()
+	command := exec.Command(stegoBinary(t), "deps")
+	command.Dir = folder
+	command.Env = localtest.GoEnv("STEGO_REGISTRY=", "STEGO_MODULE=example.com/"+archetype, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"))
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%s: stego deps: %v: %s", archetype, err, output)
 	}
-	t.Fatal("the environment of localtest names no folder as its module proxy")
-	return ""
 }
 
 func TestArchetypeScaffolds(t *testing.T) {
@@ -537,12 +540,9 @@ func TestArchetypeScaffolds(t *testing.T) {
 			environment := moduleOf(archetype)
 			signExampleFill(t, project, archetype, environment, "plan", "apply", "validate")
 			for _, command := range [][]string{{"validate"}, {"apply"}, {"deps"}, {"apply"}, {"drift"}} {
-				environment := environment
 				if command[0] == "deps" {
-					// go mod tidy finds the module of a test package that no go.mod names, such as github.com/kr/text
-					// below gopkg.in/yaml.v3, only in a proxy. It gets the checked module cache as its proxy, as each
-					// go command of a generated module does (ST-STD-LOCAL-R03).
-					environment = append(slices.Clone(environment), checkedProxy(t))
+					stegoDeps(t, project, archetype)
+					continue
 				}
 				if run := stegoIn(t, project, environment, command...); run.code != 0 {
 					t.Fatalf("%s: stego %v: exit %d: %s%s", archetype, command, run.code, run.stdout, run.stderr)

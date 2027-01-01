@@ -624,10 +624,11 @@ func checkWrites(owner string, declared []Declared) (map[Declared]bool, error) {
 // with plain identifiers only, so it reads one row of the tenant by its key and locks it, which makes the revocation's
 // UPDATE of the row's token wait until the command's transaction ends (ST-SUP-RP10-LC31). The lock is NO KEY UPDATE for a
 // command that changes the row, so two of them at one time take turns: with SHARE each would hold the lock that stops the
-// write of the other, until the database ends one. It is SHARE for a command that only decides on the row. Quotes,
-// dollar quotes, comments and parentheses are refused, the form leaves no place for WITH, TABLE or VALUES but as the
-// name of a table, such as public.values of an entity Value, and FOR KEY SHARE, which does not block
-// that UPDATE, does not match.
+// write of the other, until the database ends one. It is SHARE for a command that only decides on the row. The lock comes
+// before the decision, so a caller who may not change the row takes a turn on it too; SHARE stopped the writers before as
+// well, and the rate limits of the caller bound it. Quotes, dollar quotes, comments and parentheses are refused, the form
+// leaves no place for WITH, TABLE or VALUES but as the name of a table, such as public.values of an entity Value, and FOR
+// KEY SHARE, which does not block that UPDATE, does not match.
 func checkResource(owner, permission string, r *Resource) error {
 	switch {
 	case permission == "" && r == nil:

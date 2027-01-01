@@ -156,6 +156,16 @@ This produces a `stego` binary in the repo root.
 not a folder, and the Go toolchain (1.26) then records no version control data, so `vcs` and `revision` are
 `unknown`. The CI and the release builds run in a clone with `-buildvcs=true`, and they record the commit.
 
+### Check which release a program is
+
+`stego version` prints the release, for example v0.7.0. `stego version --json` also gives the commit in
+`build.revision`. Compare the version with the tag of the release and the revision with the commit of that tag. The
+`build.json` of the release is signed and holds the same answer under `version`. A program that you build yourself
+reports `dev`, and so do the releases up to v0.6.0.
+
+To build a release again with the same bytes, use the commit of its tag, the Go version and the `build_flags` of its
+`build.json`. The flag `-ldflags=-X main.version=<tag>` gives the program its version.
+
 ### Run the tests that need PostgreSQL
 
 Some tests of `go test ./...` need a PostgreSQL server. Set `STEGO_TEST_POSTGRES_DSN`
