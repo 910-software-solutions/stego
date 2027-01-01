@@ -136,7 +136,7 @@ type MemberCursors interface {
 type MemberRoutes struct {
 	Invite, Invitations, Withdraw, Accept, List, SetRoles, Remove, Leave http.Handler
 	// MakeRecovery and RecoverAccount give a member who lost their sign-in their account back (ST-SUP-RC27-OC35).
-	MakeRecovery, RecoverAccount http.Handler
+	MakeRecovery, WithdrawRecovery, RecoverAccount http.Handler
 }
 
 // members is a checked MembersSpec with its runtime.
@@ -194,7 +194,7 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	return &MemberRoutes{Invite: m.changes(m.invite), Invitations: m.reads(ListInvitationsCommand, InvitationResourceType, spec.Permission, m.listInvitations),
 		Withdraw: m.changes(m.withdraw), Accept: http.HandlerFunc(m.accept), List: m.reads(ListMembersCommand, MemberResourceType, spec.View, m.listMembers),
 		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave),
-		MakeRecovery: m.changes(m.makeRecovery), RecoverAccount: http.HandlerFunc(m.recoverAccount)}, nil
+		MakeRecovery: m.changes(m.makeRecovery), WithdrawRecovery: m.changes(m.withdrawRecovery), RecoverAccount: http.HandlerFunc(m.recoverAccount)}, nil
 }
 
 var (
@@ -459,7 +459,7 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 func (m *members) changeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
 		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned,
-		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrSignInTaken, tenant.ErrSignInsFull} {
+		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrSignInTaken, tenant.ErrCompanySignIn} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -493,8 +493,8 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeNotRecoverable)
 	case errors.Is(err, tenant.ErrSignInTaken):
 		return conflict(ErrorCodeSignInTaken)
-	case errors.Is(err, tenant.ErrSignInsFull):
-		return conflict(ErrorCodeSignInLimit)
+	case errors.Is(err, tenant.ErrCompanySignIn):
+		return conflict(ErrorCodeCompanySignIn)
 	case errors.Is(err, tenant.ErrNoRecovery):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeRecovery, Audit: audit.OutcomeDenied}
 	case errors.Is(err, tenant.ErrNoInvitation):
@@ -540,7 +540,7 @@ func (m *members) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.
 	}
 	if before != nil || after != nil {
 		if err := e.SetStates(cfg.AuditSettings, audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain,
-			"recovery_id": audit.Plain, "end_others": audit.Plain, "made_by": audit.Plain, "sign_in_id": audit.Plain}, before, after); err != nil {
+			"recovery_id": audit.Plain, "issuer": audit.Plain, "made_by": audit.Plain, "sign_in_id": audit.Plain}, before, after); err != nil {
 			return err
 		}
 	}

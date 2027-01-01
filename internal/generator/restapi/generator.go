@@ -1989,7 +1989,9 @@ func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[
 	}}
 	account := jsonContent(openAPISchema{Type: "object", Required: []string{"account", "sign_ins"}, Properties: map[string]openAPISchema{
 		"account":  {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
-		"sign_ins": {Type: "array", Items: &signIn}}})
+		"sign_ins": {Type: "array", Items: &signIn},
+		"recovery": {Type: "object", Required: []string{"at"}, Description: "The last recovery of the account by an administrator, when there was one. Show it: it ended each older sign-in",
+			Properties: map[string]openAPISchema{"at": {Type: "string", Format: "date-time"}, "sign_in": {Type: "string", Format: "uuid", Description: "The sign-in that it added; absent when it ended the sign-in of the request, which then opens no account"}}}}})
 	const recent = "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
 	unavailable := openAPIResponse{Description: "Service unavailable: send the request again after Retry-After",
 		Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}

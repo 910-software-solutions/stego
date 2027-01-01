@@ -36,7 +36,7 @@ const (
 	// ErrorCodeSignInTaken refuses a sign-in that opens another account, which is in use.
 	ErrorCodeSignInTaken = command.ErrorCodeSignInTaken
 	// ErrorCodeSignInLimit refuses one more sign-in than account.MaxPerAccount.
-	ErrorCodeSignInLimit = command.ErrorCodeSignInLimit
+	ErrorCodeSignInLimit = "account.sign_in_limit"
 	// ErrorCodeSignInOften refuses more than account.MaxPerDay additions in a day.
 	ErrorCodeSignInOften = "account.sign_in_changes_limit"
 	// ErrorCodeLastSignIn refuses to take off the last sign-in that works.
@@ -137,6 +137,13 @@ type ownSignIn struct {
 	ThisOne    bool      `json:"this_one"`
 }
 
+// ownRecovery tells of a recovery by an administrator: its time, and the sign-in that it added, or none for a sign-in
+// that it ended. The audit log of the tenant tells who made it.
+type ownRecovery struct {
+	At     time.Time `json:"at"`
+	SignIn string    `json:"sign_in,omitempty"`
+}
+
 func (m *myAccount) read(w http.ResponseWriter, r *http.Request) {
 	id, ok := authn.FromContext(r.Context())
 	if !ok {
@@ -151,6 +158,8 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 	body := struct {
 		Account *string     `json:"account"`
 		SignIns []ownSignIn `json:"sign_ins"`
+		// Recovery is the last recovery of the account, or the one that ended the sign-in of the caller.
+		Recovery *ownRecovery `json:"recovery,omitempty"`
 	}{SignIns: []ownSignIn{}}
 	if own, ok := id.Account(); ok {
 		held, err := m.accounts.SignIns(r.Context(), id)
@@ -164,6 +173,13 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 			body.SignIns = append(body.SignIns, ownSignIn{ID: h.ID, Issuer: h.Issuer, Name: m.names[h.Issuer],
 				AttachedAt: h.AttachedAt.UTC(), Works: h.Works, ThisOne: h.ID == used})
 		}
+	}
+	switch last, found, err := m.accounts.LastRecovery(r.Context(), id); {
+	case err != nil:
+		m.fail(w, r, err)
+		return
+	case found:
+		body.Recovery = &ownRecovery{At: last.At.UTC(), SignIn: last.SignIn}
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

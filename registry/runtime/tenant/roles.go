@@ -120,6 +120,7 @@ CREATE OR REPLACE FUNCTION {{schema}}.stego_end_invitations(p_tenant text, p_per
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	UPDATE {{schema}}.stego_invitations SET withdrawn_at = pg_catalog.now()
 		WHERE tenant_id = p_tenant AND inviter = p_person AND accepted_by IS NULL AND withdrawn_at IS NULL;
+	DELETE FROM {{schema}}.stego_recoveries WHERE tenant_id = p_tenant AND maker = p_person AND used_by IS NULL;
 $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_drop_member(p_tenant text, p_person text) RETURNS void
@@ -330,7 +331,7 @@ var roleFunctions = []string{"stego_lock_members(text)", "stego_roles_of(text, t
 	"stego_set_roles(text, text, text[])", "stego_invite(text, uuid, text, bytea, text[], double precision, integer)", "stego_invitations_open(text)",
 	"stego_invitation(text, uuid)", "stego_withdraw(text, uuid)", "stego_invitation_of(bytea, text)", "stego_accept(text, bytea, text, uuid, bytea, text[], integer)",
 	"stego_admit(text, text, uuid, bytea, text, uuid, text[], integer)", "stego_block_join(text, text)",
-	"stego_make_recovery(text, uuid, text, text, bytea, boolean, double precision)", "stego_recovery_of(bytea)", "stego_recover_account(text, bytea, text, text, uuid, integer)"}
+	"stego_make_recovery(text, uuid, text, text, bytea, double precision)", "stego_withdraw_recovery(text, text)", "stego_recovery_of(bytea)", "stego_recover_account(text, bytea, text, text, uuid)"}
 
 // MemberRolesMigration returns the SQL text that creates the roles of the members and the invitations in schema, for the
 // migration job to run as the owner role in the transaction of the text of MembersMigration and after it

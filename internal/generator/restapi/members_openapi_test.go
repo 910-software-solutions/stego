@@ -17,7 +17,7 @@ import (
 
 // memberOperationIDs are the operations of the members of a tenant, and whether each selects a tenant.
 var memberOperationIDs = map[string]bool{"listTenantInvitations": true, "inviteTenantMember": true, "withdrawTenantInvitation": true, "acceptTenantInvitation": false,
-	"listTenantMembers": true, "setTenantMemberRoles": true, "removeTenantMember": true, "leaveTenant": true, "recoverTenantMember": true, "recoverMyAccount": false}
+	"listTenantMembers": true, "setTenantMemberRoles": true, "removeTenantMember": true, "leaveTenant": true, "recoverTenantMember": true, "withdrawTenantMemberRecovery": true, "recoverMyAccount": false}
 
 // secretOperationIDs are the two that take a secret in place of a tenant and of a key.
 var secretOperationIDs = []string{"acceptTenantInvitation", "recoverMyAccount"}

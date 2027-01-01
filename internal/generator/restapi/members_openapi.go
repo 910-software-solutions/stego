@@ -87,10 +87,9 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	changed := object([]string{"account", "roles"}, map[string]openAPISchema{"account": account, "roles": roles})
 	state := object([]string{"invitation_id", "state"}, map[string]openAPISchema{"invitation_id": invitation, "state": {Type: "string", Enum: []string{"accepted", "expired", "withdrawn"}}})
 	one := object([]string{"tenant_id"}, map[string]openAPISchema{"tenant_id": {Type: "string"}})
-	endOthers := openAPISchema{Type: "boolean", Description: "True takes each other sign-in of the account off when the recovery is used, for a sign-in that somebody else has"}
-	recoverAsked := object([]string{"account"}, map[string]openAPISchema{"account": account, "end_others": endOthers})
-	recovery := object([]string{"recovery_id", "account", "end_others", "expires_at", "secret_shown"}, map[string]openAPISchema{
-		"recovery_id": text("The ID of the recovery, which opens nothing"), "account": account, "end_others": endOthers, "expires_at": at("The end of the recovery, 24 hours after it was made"),
+	recoverAsked := object([]string{"account"}, map[string]openAPISchema{"account": account})
+	recovery := object([]string{"recovery_id", "account", "expires_at", "secret_shown"}, map[string]openAPISchema{
+		"recovery_id": text("The ID of the recovery, which opens nothing"), "account": account, "expires_at": at("The end of the recovery, 24 hours after it was made"),
 		"secret":       {Type: "string", Format: "password", Sensitive: true, Description: "The secret of the recovery, in this first answer only. Who has it can become this person, so give it to that person alone, by a way that you trust"},
 		"secret_shown": {Type: "boolean", Description: "False for a replay, whose answer has no secret: make a new recovery, which ends this one"}})
 	const lastAdmin = "Conflict: problem code member.last_admin, the tenant would have no administrator"
@@ -116,11 +115,13 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 		base + tenancy.LeaveTenantPath: {"post": change(operation("Leave the tenant", "leaveTenant", false, "200", one, map[string]string{"409": lastAdmin}), nil)},
 		base + tenancy.MakeRecoveryPath: {"post": change(operation("Make a recovery for a member who lost their sign-in", "recoverTenantMember", true, "201", recovery, map[string]string{
 			"404": "only an administrator of the tenant may, and the person must be a member",
-			"409": "Conflict: problem code account.not_recoverable, the account belongs to another tenant too or holds a permission of the whole service, so only the operator can help"}), &recoverAsked)},
+			"409": "Conflict: problem code account.not_recoverable, the account belongs to another tenant too or holds a permission of the whole service, so only the operator can help; or member.company_sign_in, the domain or the directory of the tenant brought the member in, so the company gives the sign-in back"}), &recoverAsked)},
+		base + tenancy.WithdrawRecoveryPath: {"post": change(operation("End the recovery for a member that is not used", "withdrawTenantMemberRecovery", false, "200", object([]string{"account", "recovery_id"},
+			map[string]openAPISchema{"account": account, "recovery_id": text("The ID of the recovery that ended")}), map[string]string{"404": "only an administrator of the tenant may; or problem code recovery.not_valid, the member has no open recovery"}), &recoverAsked)},
 	}
-	restore := operation("Add the sign-in of the caller to the account of a recovery", "recoverMyAccount", true, "200", object([]string{"tenant_id", "account"},
+	restore := operation("Make the sign-in of the caller the one sign-in of the account of a recovery", "recoverMyAccount", true, "200", object([]string{"tenant_id", "account"},
 		map[string]openAPISchema{"tenant_id": {Type: "string"}, "account": {Type: "string", Format: "uuid", Description: "The account that the sign-in opens now"}}), map[string]string{
-		"409": "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use, account.sign_in_limit, the account has as many sign-ins as it may, or account.not_recoverable",
+		"409": "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use, account.not_recoverable or member.company_sign_in",
 		"429": acceptLimitText})
 	restore.Responses["404"] = openAPIResponse{Description: "Not found: problem code recovery.not_valid, the one answer to each secret that gives back no account"}
 	restore.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{

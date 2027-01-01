@@ -30,6 +30,8 @@ import (
 const (
 	MakeRecoveryCommand   = "recover-member"
 	RecoverAccountCommand = "recover-account"
+	// WithdrawRecoveryCommand ends a recovery that is not used.
+	WithdrawRecoveryCommand = "withdraw-recovery"
 )
 
 const (
@@ -38,10 +40,11 @@ const (
 	ErrorCodeNotRecoverable = "account.not_recoverable"
 	// ErrorCodeRecovery is the one answer to a secret that gives back no account, whatever the cause: 404.
 	ErrorCodeRecovery = "recovery.not_valid"
-	// ErrorCodeSignInTaken is a sign-in that opens another account, which is in use, and ErrorCodeSignInLimit an account
-	// with as many sign-ins as it may have: 409.
+	// ErrorCodeCompanySignIn is a recovery for a member whom the domain or the directory of the tenant brought in: only
+	// the sign-in of the company opens that place, and the company gives it back: 409.
+	ErrorCodeCompanySignIn = "member.company_sign_in"
+	// ErrorCodeSignInTaken is a sign-in that opens another account, which is in use: 409.
 	ErrorCodeSignInTaken = "account.sign_in_taken"
-	ErrorCodeSignInLimit = "account.sign_in_limit"
 )
 
 const (
@@ -80,12 +83,51 @@ func (m *members) unbound(ctx context.Context, account string) error {
 	return nil
 }
 
+// byAdmin is a change of the recovery for person that only an administrator of the tenant may make.
+func (m *members) byAdmin(command, person string) *memberChange {
+	admin := []string{m.AdminRelation}
+	change := &memberChange{command: command, resourceType: MemberResourceType, resource: person, gives: admin}
+	change.read = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) ([]string, error) {
+		own, err := tenant.RolesOf(ctx, q, m.Schema, t, caller)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(own, m.AdminRelation) {
+			return nil, tenant.ErrNoInvitation // A deny, for each other member.
+		}
+		return m.givenBy(admin), nil
+	}
+	return change
+}
+
+// withdrawRecovery ends the recovery for a member that is not used, as each administrator of the tenant may.
+func (m *members) withdrawRecovery(_ *http.Request, body []byte, _ string) (*memberChange, string, error) {
+	var asked struct {
+		Account string `json:"account"`
+	}
+	if err := decodeMembers(body, &asked); err != nil {
+		return nil, "", err
+	}
+	person, known := m.personOf(asked.Account)
+	if !known {
+		return nil, AccountField, nil
+	}
+	change := m.byAdmin(WithdrawRecoveryCommand, person)
+	change.write = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, _ string) (memberWrite, error) {
+		id, err := tenant.WithdrawRecovery(ctx, q, m.Schema, t, person)
+		if err != nil {
+			return memberWrite{}, err
+		}
+		return memberWrite{before: map[string]any{"recovery_id": id}, status: http.StatusOK, answer: map[string]string{AccountField: asked.Account, "recovery_id": id}}, nil
+	}
+	return change, "", nil
+}
+
 // makeRecovery makes a recovery for a member of the tenant. Only an administrator of the tenant may, whatever the role of
 // the member. The secret is in the first answer only, as the one of an invitation is.
 func (m *members) makeRecovery(_ *http.Request, body []byte, caller string) (*memberChange, string, error) {
 	var asked struct {
-		Account   string `json:"account"`
-		EndOthers bool   `json:"end_others"`
+		Account string `json:"account"`
 	}
 	if err := decodeMembers(body, &asked); err != nil {
 		return nil, "", err
@@ -105,33 +147,22 @@ func (m *members) makeRecovery(_ *http.Request, body []byte, caller string) (*me
 	type answer struct {
 		RecoveryID  string    `json:"recovery_id"`
 		Account     string    `json:"account"`
-		EndOthers   bool      `json:"end_others"`
 		ExpiresAt   time.Time `json:"expires_at"`
 		Secret      string    `json:"secret,omitempty"`
 		SecretShown bool      `json:"secret_shown"`
 	}
-	admin := []string{m.AdminRelation}
-	change := &memberChange{command: MakeRecoveryCommand, resourceType: MemberResourceType, resource: person, recent: true, gives: admin}
-	change.read = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) ([]string, error) {
-		own, err := tenant.RolesOf(ctx, q, m.Schema, t, caller)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(own, m.AdminRelation) {
-			return nil, tenant.ErrNoInvitation // A deny, for each other member.
-		}
-		return m.givenBy(admin), nil
-	}
+	change := m.byAdmin(MakeRecoveryCommand, person)
+	change.recent = true
 	change.check = func(ctx context.Context) error { return m.unbound(ctx, asked.Account) }
 	change.write = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) (memberWrite, error) {
 		ends, err := tenant.MakeRecovery(ctx, q, m.Schema, t, tenant.NewRecovery{ID: id.String(), Digest: sha256.Sum256([]byte(secret)),
-			Person: person, Maker: caller, EndOthers: asked.EndOthers, Life: RecoveryLife})
+			Person: person, Maker: caller, Life: RecoveryLife})
 		if err != nil {
 			return memberWrite{}, err
 		}
-		return memberWrite{after: map[string]any{"recovery_id": id.String(), "end_others": asked.EndOthers, "expires_at": ends.UTC().Format(time.RFC3339)},
+		return memberWrite{after: map[string]any{"recovery_id": id.String(), "expires_at": ends.UTC().Format(time.RFC3339)},
 			status: http.StatusCreated,
-			answer: answer{RecoveryID: id.String(), Account: asked.Account, EndOthers: asked.EndOthers, ExpiresAt: ends.UTC()}}, nil
+			answer: answer{RecoveryID: id.String(), Account: asked.Account, ExpiresAt: ends.UTC()}}, nil
 	}
 	change.finish = func(stored []byte) ([]byte, error) {
 		var first answer
@@ -174,16 +205,38 @@ func (m *members) recoverAccount(w http.ResponseWriter, r *http.Request) {
 	result, err := m.restore(r.Context(), req, identity, asked.Secret)
 	if err != nil {
 		o := memberOutcome(err)
-		m.rt.unlistedOutcome(r.Context(), RecoverAccountCommand, o, Bound{})
 		m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
 	m.rt.answerChange(w, r, result, tenantRevocation{})
 }
 
+// refusedUse writes the audit row of a refused use of a good secret in its tenant, and only the counted log line when no
+// tenant is known or the service could not serve. The actor is the account of the
+// caller, or the service itself for a sign-in that has no account, which no row can name.
+func (m *members) refusedUse(ctx context.Context, req Request, caller authn.Identity, err error) {
+	if err == nil {
+		return
+	}
+	o := memberOutcome(err)
+	if req.Tenant.IsZero() || o.Status != http.StatusNotFound && o.Status != http.StatusConflict {
+		m.rt.unlistedOutcome(ctx, RecoverAccountCommand, o, Bound{})
+		return
+	}
+	actor, known := authz.Person(m.SubjectType, caller)
+	if known != nil {
+		if actor, known = authz.System(m.rt.cfg.Service); known != nil {
+			return
+		}
+	}
+	req.Principal = actor
+	_ = m.rt.RecordFailure(ctx, req, RecoverAccountCommand, MemberResourceType, o)
+}
+
 // restore adds the sign-in of caller to the account of secret, with one audit row in the tenant that the secret comes
 // from. The row names the account as its actor, because the sign-in opens that account now, and who made the recovery.
-func (m *members) restore(ctx context.Context, req Request, caller authn.Identity, secret string) (Result, error) {
+func (m *members) restore(ctx context.Context, req Request, caller authn.Identity, secret string) (result Result, err error) {
+	defer func() { m.refusedUse(ctx, req, caller, err) }()
 	if !secretOf(RecoveryPrefix, secret) {
 		return Result{}, tenant.ErrNoRecovery
 	}
@@ -195,6 +248,8 @@ func (m *members) restore(ctx context.Context, req Request, caller authn.Identit
 	case err != nil:
 		return Result{}, m.failed(err, "the recovery was not read")
 	}
+	// From here the secret is a good one, so the tenant learns of a use that is refused.
+	req.Tenant, req.Resource = target, person
 	of := m.accountOf(person)
 	if err := m.unbound(ctx, of); err != nil {
 		return Result{}, err
@@ -208,14 +263,13 @@ func (m *members) restore(ctx context.Context, req Request, caller authn.Identit
 			return Result{}, tenant.ErrSignInTaken
 		}
 	}
-	var result Result
 	hooked := false
 	err = tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, target, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
 		tx, ok := txhold.Of(q)
 		if !ok {
 			return errors.New("command: the recovery of an account has no transaction of the tenant runtime")
 		}
-		done, err := tenant.Recover(ctx, q, m.Schema, t, digest, tenant.Recovering{Issuer: caller.Issuer(), Subject: caller.UserID(), Checked: other, MaxSignIns: account.MaxPerAccount})
+		done, err := tenant.Recover(ctx, q, m.Schema, t, digest, tenant.Recovering{Issuer: caller.Issuer(), Subject: caller.UserID(), Checked: other})
 		if err != nil {
 			return err
 		}
@@ -229,7 +283,7 @@ func (m *members) restore(ctx context.Context, req Request, caller authn.Identit
 				return err
 			}
 			if err := m.record(ctx, tx, req, t, RecoverAccountCommand, MemberResourceType, person, nil, map[string]any{"recovery_id": done.ID,
-				"made_by": done.Maker, "sign_in_id": done.SignIn, "end_others": done.EndOthers}); err != nil {
+				"made_by": done.Maker, "sign_in_id": done.SignIn, "issuer": caller.Issuer()}); err != nil {
 				return err
 			}
 		}
