@@ -164,6 +164,23 @@ with the release, and nobody shared that with them. If you do not want this, use
 For a change of a row, ask for the permission to contribute on the row above, as `edit` does here. Then a person whose
 share becomes smaller, from `partner` to `reader`, can no longer change their old notes.
 
+## What the end of a share does not do
+
+- **It does not withdraw the other open invitations to the row.** A person who has the secret of a second one comes back
+  with it. `GET /shares?entity=...&id=...` lists them: withdraw each one that you do not want any more.
+- **A request that runs at that moment goes on.** It was allowed when it began. The person can get its answer again with
+  the same request and the same `Idempotency-Key`, until the key ends. Nobody else gets it. Each answer from before the end
+  is closed: the key gives 410.
+- **A socket of your own code stays open.** STEGO decides again for each message of a stream of a query, and for each part
+  of a file. It does not know a WebSocket or another connection that your fill or your server opened: decide there again
+  before each message, or close it after a short time.
+- **A message that a command of the guest left for a worker** is decided again when the worker takes it. So it changes
+  nothing when the guest may not do it any more.
+
+When a guest becomes a member, they keep the shares and hold them as a member. The rows that they made as a guest keep the
+guest as the author, so `author` gives them no right as a member. Write a command that gives the row a new author when they
+must change old rows, or let a role of the members do it.
+
 ## Take a share away
 
 Do this in two releases, so nobody keeps a share that no person can see or end:
