@@ -287,8 +287,9 @@ the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 
 ### The routes of the members
 
-Each route but the acceptance takes `Stego-Tenant`. Each `POST` but the
-acceptance takes an `Idempotency-Key`. No route is of the operator.
+Each route but the acceptance and `my-account/recover` takes `Stego-Tenant`. Each
+`POST` but these two takes an `Idempotency-Key`. One caller can give at most 10
+secrets in a minute to these two. No route is of the operator.
 
 | Route | What it does | Recent sign-in |
 |---|---|---|
@@ -300,6 +301,8 @@ acceptance takes an `Idempotency-Key`. No route is of the operator.
 | `POST <base path>/stego/members/roles` | `{"account": "...", "roles": ["manager"]}` gives a member exactly these roles. | yes |
 | `POST <base path>/stego/members/remove` | `{"account": "..."}` takes a member out. | yes |
 | `POST <base path>/stego/members/leave` | Takes the caller out. | no |
+| `POST <base path>/stego/members/recovery` | `{"account": "...", "end_others": false}` makes a [recovery](#give-a-person-their-account-back) for a member. Only an administrator may. | yes |
+| `POST <base path>/stego/my-account/recover` | `{"secret": "stgr_..."}` adds the sign-in of the caller to the account of the recovery. | yes |
 
 | Answer | Meaning |
 |---|---|
@@ -453,7 +456,7 @@ Each answer gives the account as it is then:
   on until its limit, `STEGO_GRPC_STREAM_TIMEOUT` (5 minutes when it is not set,
   30 minutes at most).
 - An account adds at most 20 sign-ins in 24 hours. Taking one off has no limit.
-- **To give an account back,** the operator finds the change in
+- **To see what happened to an account,** the operator finds the change in
   `stego_sign_in_changes` as the owner role: the row names the account, the
   sign-in that did it and the time.
 - **An operator whom the deployment names** by a subject and an issuer must
@@ -475,15 +478,62 @@ Each answer gives the account as it is then:
 | 429 `account.sign_in_changes_limit` | The account added 20 sign-ins in 24 hours. |
 | 409 `account.last_sign_in` | No other sign-in of the account works. |
 
+### Give a person their account back
+
+A person who can no longer sign in, because the company left a provider or they
+lost it, asks an administrator of their tenant. The person keeps the account, the
+roles and the work.
+
+1. **The administrator makes a recovery** for the `account` from the list of
+   members:
+
+   ```sh
+   curl -X POST https://<host>/api/notes/v1/stego/members/recovery \
+     -H "Authorization: Bearer $TOKEN" -H "Stego-Tenant: $TENANT" \
+     -H 'Idempotency-Key: "'$(uuidgen)'"' -H 'Content-Type: application/json' \
+     -d '{"account": "'$ACCOUNT'"}'
+   ```
+
+   The answer has the `secret` this one time. Put it after `#` in a link of your
+   app, as for an invitation. STEGO sends no mail.
+2. **The administrator gives the link to that person alone,** by a way where they
+   know who it is, such as in person or by a call to a known number. **Who has the
+   secret becomes this person in the tenant.**
+3. **The person signs in with the new sign-in,** and your app posts the secret to
+   `POST <base path>/stego/my-account/recover`. The answer has the `account` and
+   the `tenant_id`.
+
+Rules:
+
+- The secret is good for 24 hours and for one sign-in. A new recovery for the same
+  person ends the one before, so that is how to take a wrong link back.
+- **Only for a person who is in this tenant alone.** With the secret, an
+  administrator could open what that person sees in another company. Such a person,
+  and one who holds a permission of the whole service, gets 409
+  `account.not_recoverable`.
+- `"end_others": true` takes each older sign-in off when the recovery is used. Use
+  it when somebody else has the old sign-in.
+- The recovery ends when the person leaves the tenant, and when the one who made
+  it is no longer an administrator.
+- The audit log of the tenant shows who made it (`recover-member`) and the use of
+  it (`recover-account`), with the ID of the sign-in.
+
+| Answer | Meaning |
+|---|---|
+| 404 `recovery.not_valid` | The secret gives back no account. The answer does not tell why. |
+| 409 `account.not_recoverable` | The person is in another tenant too, or holds a permission of the whole service. |
+| 409 `account.sign_in_taken` | The new sign-in opens another account that is in use. Accounts are never merged. |
+| 409 `account.sign_in_limit` | The account has 10 sign-ins. Make a recovery with `end_others`. |
+
 ## What the service keeps
 
 Five tables, `stego_accounts`, `stego_sign_ins`, `stego_sign_in_changes`,
 `stego_members` and `stego_openings`, hold the accounts, their sign-ins and the
 changes of these, who belongs to which tenant and who opened it. They hold no name
-and no email address. With `members`, four
-more tables, `stego_member_roles`, `stego_invitations`, `stego_joins` and
-`stego_join_blocks`, hold the roles of each member, the invitations, how each
-person came in and who was removed. An invitation has the digest of its secret,
+and no email address. With `members`, five
+more tables, `stego_member_roles`, `stego_invitations`, `stego_joins`,
+`stego_join_blocks` and `stego_recoveries`, hold the roles of each member, the
+invitations, how each person came in, who was removed and the recoveries. An invitation has the digest of its secret,
 its roles, its times, and the accounts of who made it and who accepted it. The
 runtime role cannot read these tables: it calls functions that each answer for
 one person or one tenant. A service does not start on a database without them, and
