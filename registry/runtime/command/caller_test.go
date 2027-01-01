@@ -155,7 +155,7 @@ func TestCallerField(t *testing.T) {
 		}}}
 		s := &state{mode: modeCommand, principal: u7(t)}
 		person, mallory := u7(t).Subject().ID, "mallory"
-		if got := e.keepCaller(s, note{}, note{By: &mallory, Last: &mallory}); got.By != nil || got.Last == nil || *got.Last != person {
+		if got := e.lastCaller(s, e.keepCaller(note{}, note{By: &mallory, Last: &mallory})); got.By != nil || got.Last == nil || *got.Last != person {
 			t.Errorf("the update of an old row gave %v and %v, want none and the caller", got.By, got.Last)
 		}
 		if got := (&Repository[note]{st: s, entity: e}).byCaller(note{By: &mallory}); got.By == nil || *got.By != person || got.Last == nil || *got.Last != person {

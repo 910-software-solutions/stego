@@ -3374,7 +3374,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err := s.changesResource(e.spec.Name, from2.meta.ID); err != nil {
 		return nil, err
 	}
-	value = e.keepCaller(s, from2.value, value)
+	value = e.keepCaller(from2.value, value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}
@@ -3420,6 +3420,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	step := "update " + e.spec.Name
 	st := e.statements()
+	value = e.lastCaller(s, value)
 	args := st.values(value)
 	if err := r.checkAuditSize(args, &from2, value); err != nil {
 		return nil, err

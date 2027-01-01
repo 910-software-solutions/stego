@@ -62,14 +62,19 @@ func (r *Repository[T]) byCaller(value T) T {
 	return value
 }
 
-// keepCaller gives the value of an update by s with each caller field set: the one of the create from the stored row,
-// which no write changes, and the one of the latest write from the principal of this write.
-func (e *Entity[T]) keepCaller(s *state, stored, value T) T {
+// keepCaller gives value with each caller field of the stored row, so no fill changes one.
+func (e *Entity[T]) keepCaller(stored, value T) T {
+	for _, f := range e.spec.Caller {
+		f.set(&value, f.get(&stored))
+	}
+	return value
+}
+
+// lastCaller gives the value that s writes on a stored row: each field of the latest write names the principal of s.
+func (e *Entity[T]) lastCaller(s *state, value T) T {
 	for _, f := range e.spec.Caller {
 		if f.Last {
 			f.set(&value, s.principal.Subject().ID)
-		} else {
-			f.set(&value, f.get(&stored))
 		}
 	}
 	return value

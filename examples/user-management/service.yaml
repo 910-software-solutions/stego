@@ -39,9 +39,6 @@ entities:
       - { name: role, type: enum, values: [admin, member, viewer] }
       - { name: org_id, type: ref, to: Organization }
       - { name: metadata, type: jsonb, optional: true }
-      # Who made and who changed the user, as the ID of an account. A user from before these fields has no value.
-      - { name: created_by, type: string, optional: true, value_from: caller_id }
-      - { name: updated_by, type: string, optional: true, value_from: last_caller_id }
 
   - name: OrgSetting
     resource_type: org_setting
@@ -148,9 +145,5 @@ api_breaks:
 # size of an index entry (decision ST-DECL-Q50); the release before built one, which this relax drops.
 schema_changes:
   - {id: organization-description-relax, kind: relax, entity: Organization, field: description, definition: searchable}
-  - {id: add-user-created-by, kind: add, entity: User, field: created_by}
-  - {id: add-user-updated-by, kind: add, entity: User, field: updated_by}
 schema_history:
   - {change: organization-description-relax, phase: expand}
-  - {change: add-user-created-by, phase: expand}
-  - {change: add-user-updated-by, phase: expand}
