@@ -96,6 +96,7 @@ name: todo-svc
 archetype: rest-crud
 language: go
 base_path: /api/todo/v1
+rate_limits: {mode: enforce}
 entities:
   - name: Todo
     fields:
@@ -105,7 +106,6 @@ collections:
   todos:
     entity: Todo
     operations: [create, read, update, delete, list]
-rate_limits: {mode: enforce}
 `
 
 // td02 is td02Plain with the settings of the runtime data path, the only data path (ST-SUP-RC20-OC39). Nothing in it
