@@ -248,11 +248,11 @@ func (d *runtimeWiringData) children(svc *types.ServiceDeclaration, sources []en
 	place = func(e types.Entity) {
 		inTrash, inTree := false, false
 		for _, f := range e.Fields {
-			if to := byName[f.To]; f.Type == types.FieldTypeRef && to.Trash != nil {
-				inTrash, inTree = true, inTree || to.Tree != nil
+			if to := byName[f.To]; f.Type == types.FieldTypeRef && to.Trash != nil && svc.LeavesWithTrash(e, types.Entity{}) {
+				inTrash, inTree = true, inTree || to.Tree != nil && svc.LeavesWithTrash(e, to)
 			}
 		}
-		if placed[e.Name] || e.ResourceType != "" || !inTrash {
+		if placed[e.Name] || !inTrash {
 			return
 		}
 		placed[e.Name] = true

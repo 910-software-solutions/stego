@@ -315,6 +315,32 @@ func TreeMarkWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []
 	return warnings
 }
 
+// KeepForWarnings gives the notice of each trash with a keep_for whose permission does not hold that of a delete
+// (ST-DECL-INV128): at the end of the time the row is deleted for good, so a person who may only take it to the trash has it
+// deleted.
+func KeepForWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
+	if service == nil || schema == nil {
+		return nil
+	}
+	var warnings []ValidationError
+	for ei, e := range service.Entities {
+		if e.Trash == nil || e.Trash.KeepFor == "" || e.ResourceType == "" || unprotected(e, types.OpTrash) {
+			continue
+		}
+		trash, remove := e.Permissions[types.OpTrash], e.Permissions[types.OpDelete]
+		if remove == types.PermissionPublic || schema.HoldsTerm(e.ResourceType, trash, remove) {
+			continue
+		}
+		why := fmt.Sprintf("the schema does not prove that who has it also has %s, the permission of delete", remove)
+		if remove == "" {
+			why = "the entity names no permission for delete"
+		}
+		warnings = append(warnings, ValidationError{Category: "authorization", Rule: ruleEntityMarks, Path: entityPath(ei) + ".trash.keep_for", Found: e.Trash.KeepFor,
+			Message: fmt.Sprintf("entity %q deletes a row for good %s after it went to the trash, %s decides who takes it there, and %s: such a person deletes a row by waiting. Give trash the permission of delete, leave keep_for out, or keep both when this is meant (ST-DECL-INV128)", e.Name, e.Trash.KeepFor, trash, why)})
+	}
+	return warnings
+}
+
 // MarkProved tells whether the schema proves that the permission that decides the operation op on a row of the entity
 // holds for each row below it, so that a mark of the row may hold for these rows with no decision on each
 // (ST-SUP-RP10-LC74). An entity that is no tree has no row below another. The reason of a no names what to change. The

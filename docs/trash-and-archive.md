@@ -36,16 +36,36 @@ collections:
 
 The entity needs a resource type and belongs to a tenant.
 
+**Who may take a row to the trash can delete it.** With a `keep_for`, the service
+deletes the row for good after the time, also when that person has no permission for
+`delete`. Checking warns when the schema does not prove that who has the permission of
+`trash` also has the one of `delete`. The example keeps the two apart on purpose: an
+editor can take a row away, and only who has `erase` can delete it at once.
+
 **A child entity** is an entity with no resource type that refers to the row, such as
 the lines of an order. Its rows follow the row into the trash, back, and out of it for
 good. A row in the trash writes nothing in them, so a unique rule of a child entity of
 an entity with a trash must hold the reference to the row, as in `unique_composite:
 [order_id, position]`. Checking refuses a rule that is wider.
 
-In a tree this holds for a child entity to which no other row refers. When another
-reference names the rows of the child entity, a folder that holds such rows, or that
-has rows below it, stays in the trash until they are gone. Checking warns about it when
-you set `keep_for`.
+**A child row with two parents** names a second row of an entity with a resource type,
+such as the line of an order that names an item of a catalog. Two references to the same
+entity count as two parents, and an optional one counts. Such a row is a part of both:
+
+| One of the two parents | The child row |
+|---|---|
+| Goes to the trash | It is hidden with it, and it comes back with it |
+| Goes to the archive | It is read-only until that parent leaves the archive |
+| Is deleted, or its time in the trash ends | The parent is not deleted while the child row is there: a `DELETE` gets 409 `reference.in_use`, and the job leaves the parent in the trash |
+
+So no line of an order is lost with an item. To delete the item, delete its lines first:
+after a restore of the item, or in a command with [the view of the
+trash](#in-a-command-a-query-or-a-worker). Checking warns about it when you set `keep_for`.
+
+In a tree, the rows of a child entity go with the row when no other row refers to them.
+When another reference names them, a folder that holds such rows, or that has rows below
+it, stays in the trash until they are gone. Checking warns about it when you set
+`keep_for`.
 
 **An entity that has rows** gets a setting through a schema change, and loses it
 through one. See [Trash and archive steps](schema-changes.md#trash-and-archive-steps).
@@ -166,7 +186,8 @@ in the same transaction, use a command.
 
 A mark holds for each row below the marked one, and for the rows of a child entity (one
 with no resource type). Only the marked row is in the list of the trash or of the
-archive. To restore or to unarchive a row below it, take the marked row first. A
+archive. To restore, to delete or to unarchive a row below it, take the marked row first:
+a row below one in the trash gets 404. A
 mark that a row has itself stays when the one above it goes.
 
 The trash of a row writes one row only, with one exception: when a unique rule or a
@@ -252,7 +273,7 @@ actor, and the person who put the row in the trash. You can change `keep_for` in
 release, and the new time holds for the rows that are in the trash already.
 
 **A row that stays.** The job cannot delete a row to which a row of an entity with a
-resource type of its own still refers. The row stays in the trash, hidden, and the job
+resource type of its own, or a child row with [two parents](#declare-them), still refers. The row stays in the trash, hidden, and the job
 tries again every 15 minutes. After 24 hours the job is degraded and names the entity.
 Delete the rows that refer to it, or change them. No worker of the service can have the name `trash-purge`.
 

@@ -3109,6 +3109,9 @@ func (w *runtimeHandlerWriter) lockRow(op types.Operation) {
 	w.f("\t\tfrom, err := %s.GetForDelete(ctx, id)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", rows)
 	w.f("\t\tstored := %s\n\t\t_ = stored\n", w.fromData("from.Value()"))
 	w.notInCollection()
+	if w.inTrash(op) && e.Tree != nil {
+		w.f("\t\t// A row below one in the trash is not there. The one above it is the row to take.\n\t\tif !from.Marks().TrashedAbove.IsZero() {\n\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t}\n")
+	}
 	w.checkVersion()
 }
 

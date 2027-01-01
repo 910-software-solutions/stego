@@ -194,9 +194,10 @@ func TestTreeWiring(t *testing.T) {
 			{Name: "Part", Fields: []types.Field{ref("project_id", "Project"), ref("line_id", "Line")}},
 			{Name: "Tag", Fields: []types.Field{ref("node_id", "Node")}},
 			{Name: "Bit", Fields: []types.Field{ref("plain_id", "Plain")}},
+			{Name: "Shared", Fields: []types.Field{ref("project_id", "Project"), ref("plain_id", "Plain")}},
 			{Name: "Unused", Fields: []types.Field{ref("node_id", "Node")}},
 			{Name: "Task", Fields: []types.Field{ref("node_id", "Node")}, EntityAuthorization: types.EntityAuthorization{ResourceType: "task"}}},
-			Commands: []types.Command{{Name: "write", Writes: []string{"Node", "Line", "Part", "Tag", "Bit", "Task"}, Reads: []string{"Unused"}}}}
+			Commands: []types.Command{{Name: "write", Writes: []string{"Node", "Line", "Part", "Tag", "Bit", "Shared", "Task"}, Reads: []string{"Unused"}}}}
 		text := render(t, svc, "")
 		for _, want := range []string{`ChildTables: []string{"tags"},`,
 			"Children: []command.Child{\n\t\t\t{Entity: commandentities.PartEntity, Deleted: \"work.part.deleted\"},\n\t\t\t{Entity: commandentities.LineEntity, Deleted: \"work.line.deleted\"},\n\t\t\t{Entity: commandentities.TagEntity, Deleted: \"work.tag.deleted\"},\n\t\t},"} {

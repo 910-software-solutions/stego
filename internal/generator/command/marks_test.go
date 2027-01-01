@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,16 +105,26 @@ func TestMarkedLists(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-SUP-RP10-LC76-T31 A reference of a child entity reads the rows in a row with a trash, and a reference to a child entity reads the marks of the row that it is in", func(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC76-T31 A reference of a child entity reads the rows in a row with a trash when that row is their one parent, and a reference to a child entity reads the marks of the row that it is in", func(t *testing.T) {
 		byName := map[string]types.Entity{}
 		for _, e := range ctx.Entities {
 			byName[e.Name] = e
 		}
-		if got, want := rowsIn(*note, note.Fields[0], byName["Node"], "tenant_id"), `SELECT "id"::text FROM public."notes" WHERE "tenant_id" = $1 AND "node_id" = $2::uuid ORDER BY "id" LIMIT $3`; got != want {
+		if got, want := relations.rowsIn(*note, note.Fields[0], byName["Node"], "tenant_id"), `SELECT "id"::text FROM public."notes" WHERE "tenant_id" = $1 AND "node_id" = $2::uuid ORDER BY "id" LIMIT $3`; got != want {
 			t.Errorf("the rows of a node are read by\n%s\nwant\n%s", got, want)
 		}
-		if got := rowsIn(byName["Node"], byName["Node"].Fields[0], byName["Space"], "tenant_id"); got != "" {
+		if got := relations.rowsIn(byName["Node"], byName["Node"].Fields[0], byName["Space"], "tenant_id"); got != "" {
 			t.Errorf("an entity with a resource type is read as a child: %s", got)
+		}
+		// A row in two rows goes with neither, also when both are of one entity.
+		for _, to := range []string{"Space", "Node", "Dropped"} {
+			two := *note
+			two.Fields = append(slices.Clone(note.Fields), types.Field{Name: "other_id", Type: types.FieldTypeRef, To: to, Optional: true})
+			for _, f := range []types.Field{two.Fields[0], two.Fields[len(two.Fields)-1]} {
+				if got := relations.rowsIn(two, f, byName["Node"], "tenant_id"); got != "" {
+					t.Errorf("a row of a node that also names a %s is read by %s to go with the node: %s", to, f.Name, got)
+				}
+			}
 		}
 		of := relations.marksOf(*note, byName, "tenant_id")
 		for _, want := range []string{`n."id" = ANY(ARRAY(SELECT c."node_id" FROM public."notes" AS c WHERE c."tenant_id" = $1 AND c."id" = ANY($2::text[]::uuid[])))`,

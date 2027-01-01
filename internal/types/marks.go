@@ -141,13 +141,28 @@ func uniqueKeyOf(f Field) []string {
 
 // LeavesWithTrash tells whether the rows of e go with the row of the entity of that they name when that one leaves the
 // trash for good (ST-SUP-RP10-LC76): e is a child entity, with no resource type, that a collection, a command or a worker
-// writes, so the runtime has its declaration. The rows of any other entity hold the row that they name. In a tree no row
-// of any entity may name a row of e: a row that is not below the folder could, and would stop its removal halfway.
+// writes, so the runtime has its declaration, and of is its one parent (OneParent). The rows of any other entity hold the
+// row that they name. In a tree no row of any entity may name a row of e: a row that is not below the folder could, and
+// would stop its removal halfway.
 func (sd *ServiceDeclaration) LeavesWithTrash(e, of Entity) bool {
 	written := slices.ContainsFunc(sd.Collections, func(c Collection) bool { return c.Entity == e.Name }) ||
 		slices.ContainsFunc(sd.Commands, func(c Command) bool { return slices.Contains(c.Writes, e.Name) }) ||
 		slices.ContainsFunc(sd.Workers, func(w Worker) bool { return slices.Contains(w.Writes, e.Name) })
-	return e.ResourceType == "" && e.DroppedBy == "" && written && (of.Tree == nil || !slices.ContainsFunc(sd.AllEntities(), func(other Entity) bool {
+	return e.OneParent(sd.Entities) && e.DroppedBy == "" && written && (of.Tree == nil || !slices.ContainsFunc(sd.AllEntities(), func(other Entity) bool {
 		return slices.ContainsFunc(other.Fields, func(f Field) bool { return f.Type == FieldTypeRef && f.To == e.Name })
 	}))
+}
+
+// OneParent tells whether e is a child entity, with no resource type, whose rows are in one row alone: it has one reference
+// to an entity with a resource type. With two, also to the same entity, a row is a part of both, such as a line of an order
+// that names an item of a catalog, so it never goes with one of them (ST-SUP-RP10-LC76). A reference to an entity that is
+// not in entities, such as a dropped one, counts.
+func (e Entity) OneParent(entities []Entity) bool {
+	parents := 0
+	for _, f := range e.Fields {
+		if f.Type == FieldTypeRef && !slices.ContainsFunc(entities, func(to Entity) bool { return to.Name == f.To && to.ResourceType == "" }) {
+			parents++
+		}
+	}
+	return e.ResourceType == "" && parents == 1
 }

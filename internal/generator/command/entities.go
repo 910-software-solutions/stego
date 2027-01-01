@@ -495,7 +495,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
 			relation: relation, permission: declared.Permission, within: declared.WithinField(), atMost: declared.Most(), required: !f.decl.Optional, read: read,
-			readPublic: public, of: relations.marksOf(to, byName, tenantKey), rows: rowsIn(e, f.decl, to, tenantKey)})
+			readPublic: public, of: relations.marksOf(to, byName, tenantKey), rows: relations.rowsIn(e, f.decl, to, tenantKey)})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		other := byName[name]

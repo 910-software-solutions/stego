@@ -302,10 +302,10 @@ func (r Relations) marksOf(to types.Entity, byName map[string]types.Entity, tena
 	return of + fmt.Sprintf(` UNION ALL SELECT c."id"::text, %s::text, false, NULL::timestamptz, NULL::timestamptz %s`, column, rows)
 }
 
-// rowsIn gives the statement that reads the rows of the child entity e that name one row of to, which has a trash, by the
-// field f (command.Reference.Rows), or empty.
-func rowsIn(e types.Entity, f types.Field, to types.Entity, tenantKey string) string {
-	if e.ResourceType != "" || to.Trash == nil {
+// rowsIn gives the statement that reads the rows of the child entity e that are in one row of to, which has a trash, by the
+// field f (command.Reference.Rows), or empty: also for an entity whose rows are in a row of another entity too.
+func (r Relations) rowsIn(e types.Entity, f types.Field, to types.Entity, tenantKey string) string {
+	if to.ResourceType == "" || to.Trash == nil || !e.OneParent(r.entities) {
 		return ""
 	}
 	return fmt.Sprintf(`SELECT "id"::text FROM public.%s WHERE %s = $1 AND %s = $2::uuid ORDER BY "id" LIMIT $3`, quote(TableName(e.Name)), quote(tenantKey), quote(f.ColumnName()))

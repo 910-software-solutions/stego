@@ -118,6 +118,12 @@ func TestTrash(t *testing.T) {
 			t.Errorf("the row in the trash is %s, want a purge_time 30 days after its trash_time", put.body)
 		}
 		n.gone("in the trash")
+		// Only the folder can be taken: a row in it is not there, whatever version the request names.
+		for _, version := range []string{`"1"`, `"2"`, `"99"`} {
+			for what, r := range map[string]reply{"a delete": n.transfer(http.MethodDelete, n.c, "", nil, "If-Match", version), "a restore": n.mark(n.b, "restore", version, "{}")} {
+				n.wants(what+" of a row in a folder in the trash, version "+version, r, http.StatusNotFound, "")
+			}
+		}
 		if got := n.page("/trash"); names(got) != "a" || at(got.Items[0], "trash_time").IsZero() {
 			t.Errorf("the trash holds %s, want a alone", text(got))
 		}
@@ -245,5 +251,49 @@ func TestTrashEnd(t *testing.T) {
 			t.Errorf("the row with time left is there %d times, and the trash holds %q", got, names(n.page("/trash")))
 		}
 		n.wants("a restore after the end", n.mark(n.a, "restore", `"2"`, "{}"), http.StatusNotFound, "")
+	})
+}
+
+// TestTrashShared runs a service whose lines name two rows: the order that they are in and an item of another person.
+func TestTrashShared(t *testing.T) {
+	serveModes = []string{"--mode", "api", "--mode", "worker"}
+	defer func() { serveModes = nil }()
+	s := start(t)
+	seller, keeper := s.as("seller", "tenant-trash-shared"), s.as("keeper", "tenant-trash-shared")
+
+	t.Run("ST-SUP-RC20-OC75-T60 A row of a child entity that names two rows keeps each of them in the trash of a built service, for a delete and at the end of the time, and no such row is lost", func(t *testing.T) {
+		orders := tree{service: s, who: seller, after: new(string)}.newSpace(t, "orders")
+		items := tree{service: s, who: keeper, after: new(string)}.newSpace(t, "items")
+		order, item, free := orders.add("", "leaf", "order"), items.add("", "leaf", "item"), items.add("", "leaf", "free")
+		items.share(seller, item, "viewer")
+		line := text(map[string]any{"text": "3 chairs", "item_id": item})
+		for end := time.Now().Add(20 * time.Second); orders.send(seller, http.MethodPost, "/nodes/"+order+"/lines", uuid.NewString(), line).status != http.StatusCreated; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the order gets no line")
+			}
+		}
+		count := func(query string, args ...any) (rows int) {
+			t.Helper()
+			must(t, s.admin.QueryRow(query, args...).Scan(&rows))
+			return rows
+		}
+		items.wants("a delete of the live item", items.transfer(http.MethodDelete, item, "", nil, "If-Match", items.version(item)), http.StatusConflict, "reference.in_use")
+		for _, id := range []string{item, free} {
+			items.object("the trash", items.mark(id, "trash", items.version(id), "{}"))
+		}
+		items.wants("a delete of the item in the trash", items.transfer(http.MethodDelete, item, "", nil, "If-Match", `"2"`), http.StatusConflict, "reference.in_use")
+		_, err := s.admin.Exec(`UPDATE nodes SET trashed_at = trashed_at - interval '31 days' WHERE id IN ($1, $2)`, item, free)
+		must(t, err)
+		s.run("--mode", "controller")
+		// The job takes the rows in the order of their marks, so the item had its turn when the free one is gone.
+		for end := time.Now().Add(time.Minute); count(`SELECT count(*) FROM nodes WHERE id = $1`, free) != 0; time.Sleep(200 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the row that nothing names is there a minute after the start of the controller")
+			}
+		}
+		if item, lines := count(`SELECT count(*) FROM nodes WHERE id = $1`, item), count(`SELECT count(*) FROM lines WHERE node_id = $1`, order); item != 1 || lines != 1 {
+			t.Errorf("after the end of the time the item is there %d times and the order has %d lines, want one of each", item, lines)
+		}
+		items.object("the restore of the item", items.mark(item, "restore", `"2"`, "{}"))
 	})
 }

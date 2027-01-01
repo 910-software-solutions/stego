@@ -217,6 +217,11 @@ func TestMarkWarnings(t *testing.T) {
 		line := types.Entity{Name: "Line", Fields: ref}
 		own, part := line, types.Entity{Name: "Part", Fields: []types.Field{{Name: "line_id", Type: types.FieldTypeRef, To: "Line"}}}
 		own.Fields = append(slices.Clone(ref), types.Field{Name: "after_id", Type: types.FieldTypeRef, To: "Line", Optional: true})
+		shared := func(to string) types.Entity {
+			e := line
+			e.Fields = append(slices.Clone(ref), types.Field{Name: "item_id", Type: types.FieldTypeRef, To: to, Optional: true})
+			return e
+		}
 		typed := line
 		typed.ResourceType = "line"
 		writes := []types.Command{{Name: "write", Writes: []string{"Line"}}}
@@ -229,6 +234,8 @@ func TestMarkWarnings(t *testing.T) {
 			{"no other entity", nil, nil, true, true},
 			{"a written child entity", []types.Entity{line}, writes, false, true},
 			{"a child entity that only a command reads", []types.Entity{line}, []types.Command{{Name: "read", Reads: []string{"Line"}}}, false, false},
+			{"a child entity with a reference to another entity", []types.Entity{shared("Space")}, writes, false, false},
+			{"a child entity with two references to the entity", []types.Entity{shared("Node")}, writes, false, false},
 			{"an entity with a resource type", []types.Entity{typed}, writes, false, false},
 			// A row that is not below the folder can name one of these lines.
 			{"a child entity with a reference to itself", []types.Entity{own}, writes, false, false},
@@ -244,6 +251,28 @@ func TestMarkWarnings(t *testing.T) {
 			}
 			if warned := len(MarkWarnings(&service)) != 0; warned == c.leaving {
 				t.Errorf("%s: keep_for is warned about: %t", c.name, warned)
+			}
+		}
+	})
+	t.Run("ST-DECL-INV128-T T: a keep_for is warned about when who may take a row to the trash is not who may delete it", func(t *testing.T) {
+		both := marksOf(t, treeService)
+		schema := compileTD03(t, treeSchema)
+		for _, c := range []struct{ name, service, says string }{
+			{"another permission", both, "edit decides who takes it there, and the schema does not prove that who has it also has remove"},
+			{"no delete", change(t, change(t, both, "delete: remove, trash: edit", "trash: edit"), "update, delete,", "update,"), "the entity names no permission for delete"},
+			{"the same permission", change(t, both, "trash: edit", "trash: remove"), ""},
+			{"one that holds a delete", change(t, both, "delete: remove, trash: edit", "delete: edit, trash: remove"), ""},
+			{"no keep_for", change(t, both, "{keep_for: 30d}", "{}"), ""},
+		} {
+			warnings := KeepForWarnings(readTD03(t, c.service), schema)
+			if c.says == "" {
+				if len(warnings) != 0 {
+					t.Errorf("%s: warned about: %+v", c.name, warnings)
+				}
+				continue
+			}
+			if len(warnings) != 1 || warnings[0].Path != "entities[1].trash.keep_for" || !strings.Contains(warnings[0].Message, c.says) || !strings.Contains(warnings[0].Message, "for good 30d after") {
+				t.Errorf("%s: want one warning that says %q, got %+v", c.name, c.says, warnings)
 			}
 		}
 	})

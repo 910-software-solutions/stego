@@ -82,11 +82,27 @@ func New() commands.AddLineFill {
 }
 `
 
+// sharedLineService is trashService whose line names a second node, such as the item of a catalog beside the order that the
+// line is in.
+var (
+	sharedLineService = strings.NewReplacer("      node_id: {permission: edit}\n", "      node_id: {permission: edit}\n      item_id: {permission: view}\n",
+		"      - {name: node_id, type: ref, to: Node}\n", "      - {name: node_id, type: ref, to: Node}\n      - {name: item_id, type: ref, to: Node, optional: true}\n").Replace(trashService)
+	sharedLineProto = strings.Replace(lineProto, "  string text = 2;\n", "  string text = 2;\n  string item_id = 3;\n", 1)
+	sharedLineFill  = strings.Replace(addLineFill, "		line, err := lines.Create(ctx, commands.Line{NodeID: node.ID(), Text: request.Text}, node)\n", `		item, err := nodes.Get(ctx, request.ItemId)
+		if err != nil {
+			return nil, err
+		}
+		id := item.ID()
+		line, err := lines.Create(ctx, commands.Line{NodeID: node.ID(), ItemID: &id, Text: request.Text}, node, item)
+`, 1)
+)
+
 // The checks of testdata/generated_service/check, of trash_test.go and then of trash_clients_test.go.
 const (
 	trashFolder           = "ST-SUP-RC20-OC75-T53 A built service takes a folder to the trash with its rows, files and shares, gives its unique values to others, and brings all of it back with a new value for a taken one"
 	trashArchive          = "ST-SUP-RC20-OC75-T54 A built service gives an archived folder and its rows to who may read them, leaves them out of the lists, and refuses each change of them, and a row of a child entity in them, until the folder is unarchived"
 	trashEnd              = "ST-SUP-RC20-OC75-T55 The controller of a built service deletes a folder whose time in the trash has ended, with its rows, their files and the rows of a child entity in them, and keeps one whose time has not"
+	trashShared           = "ST-SUP-RC20-OC75-T60 A row of a child entity that names two rows keeps each of them in the trash of a built service, for a delete and at the end of the time, and no such row is lost"
 	trashGoClient         = "ST-SUP-RC20-OC75-T56 The Go client of a built service takes a row to the trash and to the archive, lists both, brings the row back with new values, and gets the codes of the refusals"
 	trashTypeScriptClient = "ST-SUP-RC20-OC75-T57 The TypeScript client of a built service takes the row that was read to the trash and to the archive and back, and gives the listed codes of the refusals"
 	trashCLI              = "ST-SUP-RC20-OC75-T58 The CLI of a built service has a command for each request of the trash and the archive, and each change of them names the version"
@@ -113,4 +129,15 @@ func TestTrash(t *testing.T) {
 		skipWithoutNode(t)
 		checkPassed(t, output, runErr, "TestTrashClients", trashTypeScriptClient)
 	})
+}
+
+// TestTrashShared is TestTrash for the service of sharedLineService.
+func TestTrashShared(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := filledProject(t, sharedLineService, treeSchema, sharedLineProto, map[string]string{"add-line": sharedLineFill})
+	output, runErr := runServiceCheck(t, project, "TestTrashShared", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_files_test.go", "trash_test.go")
+	t.Run(trashShared, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashShared", trashShared) })
 }
