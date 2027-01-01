@@ -198,6 +198,7 @@ func firstFault(output string, err error) string {
 		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "go: downloading ") {
 			// The command that go names on the next line is not part of the reason.
 			line, _, _ = strings.Cut(line, "; to add it")
+			line, _, _ = strings.Cut(line, "; to update it")
 			return printable(line)
 		}
 	}
