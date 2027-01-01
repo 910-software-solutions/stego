@@ -157,6 +157,7 @@ with the release, and nobody shared that with them. If you do not want this, use
 | `given_by` with a permission that does not hold all that the share gives | A person could give more than they have | A permission whose holders have each permission of the share |
 | A command or a query of a guest that reads an entity with no read permission | Its fill could show any row of the tenant | A read permission on that entity |
 | A field, a command or a slot by which a guest puts a person in a relation | A guest could let another person in | An operation that no share opens |
+| A command or a slot of a guest with `relationships_written` of a relation that an arrow uses | A guest could open their row to the people of a row that is not shared with them | A reference, which only the create sets, or a command that no share opens |
 | A field that is unique in the whole tenant and that a guest writes | A conflict tells the guest that another row has the value | The reference to the shared row in the key |
 | `created_by` or `updated_by` on an entity that a guest reads | They hold the e-mail address of a member | Leave the field out; the audit holds who made the row |
 

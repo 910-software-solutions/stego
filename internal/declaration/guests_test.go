@@ -197,6 +197,8 @@ func TestGuests(t *testing.T) {
 		{"a query that reads an entity with no decision", ruleGuestReach, "queries[0].reads[2]", "could show the guest each row", []string{"reads: [Engagement, Note]", "reads: [Engagement, Note, Setting]"}},
 		{"a query that reads an entity whose read is decided on the row above", ruleGuestReach, "queries[0].reads[2]", "could show the guest each row", []string{"reads: [Engagement, Note]", "reads: [Engagement, Note, Setting]", "      - {name: value, type: string}\n", "      - {name: value, type: string}\n      - {name: note_id, type: ref, to: Note}\n"}},
 		{"a command of a guest that names a person", ruleGuestReach, "commands[0].relationships_written[0]", "give a person a right", []string{"writes: [Engagement], resource_type: engagement, permission: manage, resource_member: id, fill: close", "writes: [Note], resource_type: engagement, permission: contribute, resource_member: id, fill: close, relationships_written: ['note#watcher']", noteView, "\trelation watcher: user\n" + noteView}},
+		{"a command of a guest that links a note to another engagement", ruleGuestReach, "commands[0].relationships_written[0]", "open the row to the people of another row", []string{"writes: [Engagement], resource_type: engagement, permission: manage, resource_member: id, fill: close", "writes: [Note], resource_type: engagement, permission: contribute, resource_member: id, fill: close, relationships_written: ['note#also']", noteView, "\trelation also: engagement\n\tpermission view = engagement->view + also->view\n"}},
+		{"a slot of a guest that links a note to another engagement, in the change of it alone", ruleGuestReach, "slots[0].relationships_written[0]", "open the row to the people of another row", []string{"commands:\n", "slots:\n  - {collection: notes, slot: before_create, gate: [link], relationships_written: ['note#also']}\ncommands:\n", noteView, "\trelation also: engagement\n" + noteView, noteEdit, "permission edit = (author + (engagement->manage & also->view)) & engagement->contribute"}},
 		{"a field of a guest that names a person", ruleGuestReach, "entities[1].relationships[1]", "a guest can set the field text", []string{updateNote, updateNote + "      - {relation: watcher, subject_source: field, subject_field: text, subject_type: user}\n", noteView, "\trelation watcher: user\n" + noteView}},
 		{"a unique field that a guest writes", ruleGuestReach, "entities[1].fields[1].unique", "unique over the whole tenant", []string{"- {name: text, type: string}", "- {name: text, type: string, unique: true}"}},
 		{"a unique key that a guest writes", ruleGuestReach, "entities[1].fields[2].unique_composite", "unique over the whole tenant", []string{"[engagement_id, label]", "[text, label]"}},
@@ -243,6 +245,12 @@ func TestGuests(t *testing.T) {
 		}
 		if got := GuestReachChanges(more, less); len(got) != 0 {
 			t.Errorf("less: %q", got)
+		}
+	})
+	t.Run("ST-DECL-INV134-T A command of a guest may link a note to a row that gives nobody a right", func(t *testing.T) {
+		if faults := guestsFaults(t, "writes: [Engagement], resource_type: engagement, permission: manage, resource_member: id, fill: close", "writes: [Note], resource_type: engagement, permission: contribute, resource_member: id, fill: close, relationships_written: ['note#also']",
+			noteView, "\trelation also: engagement\n"+noteView); len(faults) != 0 {
+			t.Errorf("want no fault, got %+v", faults)
 		}
 	})
 	t.Run("ST-DECL-INV133-T A share that nobody gives any more is accepted", func(t *testing.T) {

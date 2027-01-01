@@ -233,8 +233,24 @@ func decidesOwnRead(e types.Entity) bool {
 	return e.ResourceType != "" && e.Permissions[types.OpRead] != "" && e.Permissions[types.OpRead] != types.PermissionPublic
 }
 
+// givesRights tells whether a permission of the type has an arrow through the relation, which written names as
+// type#relation: a row in the relation then gives its own people rights on the row.
+func (m *guestModel) givesRights(written string) bool {
+	typeName, relation, _ := strings.Cut(written, "#")
+	found := false
+	for _, rewrite := range m.schema.definitions[typeName].rewrites {
+		eachChild(rewrite, func(child *core.SetOperation_Child) {
+			tupleset, _, _, arrow := arrowOf(child)
+			found = found || arrow && tupleset == relation
+		})
+	}
+	return found
+}
+
 // checkGivenRelations refuses an operation that a guest reaches and that puts a person of the guest's choice in a
-// relation: the guest could let a friend in, or hold the relation after the share.
+// relation: the guest could let a friend in, or hold the relation after the share. It refuses a command and a slot too
+// that puts a row in a relation through which rights come: the runtime decides the row that gets the relation, and not the
+// one in it, so the guest could open the row to the people of a row that is not shared with them.
 func (m *guestModel) checkGivenRelations(operations []guestOperation) []ValidationError {
 	person := subjectTypeOf(m.service)
 	namesPerson := func(written string) bool {
@@ -250,6 +266,8 @@ func (m *guestModel) checkGivenRelations(operations []guestOperation) []Validati
 			for i, written := range m.service.Commands[o.command].RelationshipsWritten {
 				if namesPerson(written) {
 					faults = append(faults, m.fault(fmt.Sprintf("%s.relationships_written[%d]", commandPath(o.command), i), written, "%s is open to a guest and writes %s, which holds people, so a guest could give a person a right on the row; decide the command on a permission that no share opens, or take the relation out of it", o.text, written))
+				} else if m.givesRights(written) {
+					faults = append(faults, m.fault(fmt.Sprintf("%s.relationships_written[%d]", commandPath(o.command), i), written, "%s is open to a guest and writes %s, through which rights come to the row, so a guest could open the row to the people of another row; decide the command on a permission that no share opens, or take the relation out of it", o.text, written))
 				}
 			}
 			continue
@@ -267,6 +285,9 @@ func (m *guestModel) checkGivenRelations(operations []guestOperation) []Validati
 				if path := fmt.Sprintf("slots[%d].relationships_written[%d]", i, j); namesPerson(written) && !seen[path] {
 					seen[path] = true
 					faults = append(faults, m.fault(path, written, "the binding of %s at %s writes %s, which holds people, and the %s is open to a guest, so a guest could give a person a right on the row; write the relation in a command that no share opens", slot.Collection, slot.Slot, written, o.text))
+				} else if m.givesRights(written) && !seen[path] {
+					seen[path] = true
+					faults = append(faults, m.fault(path, written, "the binding of %s at %s writes %s, through which rights come to the row, and the %s is open to a guest, so a guest could open the row to the people of another row; write the relation in a command that no share opens", slot.Collection, slot.Slot, written, o.text))
 				}
 			}
 		}
