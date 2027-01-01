@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
@@ -247,6 +248,23 @@ func (p *process) ask(path string) (int, http.Header, string) {
 	return response.StatusCode, response.Header, string(body)
 }
 
+// kubelet gets a path as the kubelet sends a probe: to the address of the pod, with its own user agent and no check of the
+// certificate. It gives the status; 0 when the service does not answer.
+func (p *process) kubelet(scheme, path string) int {
+	r, err := http.NewRequest("GET", scheme+"://"+strings.TrimPrefix(p.base, "https://")+path, nil)
+	if err != nil {
+		return 0
+	}
+	r.Header.Set("User-Agent", "kube-probe/1.33")
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	response, err := client.Do(r)
+	if err != nil {
+		return 0
+	}
+	defer response.Body.Close()
+	return response.StatusCode
+}
+
 // waitsFor waits for the line number n of the wait and checks what it names.
 func (p *process) waitsFor(t *testing.T, n int, stage, fault, object string) {
 	t.Helper()
@@ -308,6 +326,12 @@ func (p *process) ready(t *testing.T) {
 	}
 	if log := p.log.String(); strings.Contains(log, "private-") || strings.Contains(log, secret) || strings.Contains(log, "service.failed") {
 		t.Error("the log shows a private text or a failure")
+	}
+	// The probes of the Kubernetes base use HTTPS (ST-DLV-UC07-R03-T14), since the server refuses plain HTTP.
+	for _, path := range []string{"/livez", "/readyz"} {
+		if secure, plain := p.kubelet("https", path), p.kubelet("http", path); secure != 200 || plain != 400 {
+			t.Errorf("the probe %s of the kubelet got %d over HTTPS and %d over HTTP, want 200 and 400", path, secure, plain)
+		}
 	}
 }
 
