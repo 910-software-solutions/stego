@@ -140,10 +140,10 @@ func TestWideGuests(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP04-LC23-T13 An upsert and a command of a guest write under the shared row only, and a message that they left does nothing after the share ended", func(t *testing.T) {
-		put := func(under, text string) answer {
-			return w.in(w.b, "gus", http.MethodPut, "/documents/"+under+"/notes", fmt.Sprintf(`{"text":%q,"label":"again"}`, text))
+		put := func(under, text string, headers ...string) answer {
+			return w.in(w.b, "gus", http.MethodPut, "/documents/"+under+"/notes", fmt.Sprintf(`{"text":%q,"label":"again"}`, text), headers...)
 		}
-		made := put(w.shown, "first")
+		made := put(w.shown, "first", "If-None-Match: *")
 		if made.status != http.StatusCreated {
 			t.Fatalf("the upsert answered %d %s", made.status, made.text)
 		}

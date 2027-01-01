@@ -257,6 +257,9 @@ func (f *fixture) send(base, sub, method, path, body string, headers ...string) 
 		name, value, _ := strings.Cut(h, ": ")
 		request.Header.Set(name, value)
 	}
+	if request.Header.Get("If-None-Match") != "" {
+		request.Header.Del("If-Match") // The first save of an upsert names no version.
+	}
 	response, err := http.DefaultClient.Do(request)
 	must(f.t, err)
 	defer response.Body.Close()
