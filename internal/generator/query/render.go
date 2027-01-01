@@ -146,7 +146,7 @@ func renderContract(m *model) []byte {
 	if m.sensitive() {
 		w.p("%q", auditImport)
 	}
-	if used[capability.ReadFile] {
+	if used[capability.ReadFile] || used[capability.ReadScannedFile] {
 		w.p("%q", filesImport)
 	}
 	w.p("%q\n)\n", queryImport)
@@ -311,6 +311,8 @@ func columnType(f capability.Field) string {
 		return "ColumnJSON"
 	case capability.ReadFile:
 		return "ColumnFile"
+	case capability.ReadScannedFile:
+		return "ColumnScannedFile"
 	}
 	// A read with no column type gives a type that NewEntity refuses, so the service does not start (fail closed).
 	return "ColumnType(" + strconv.Quote(f.Read) + ")"
@@ -343,9 +345,14 @@ func readExpr(f capability.Field) string {
 		return "r.Bytes(" + c + ")"
 	case capability.ReadFile:
 		if f.Kept {
-			return "r.KeptFile(" + c + ")"
+			return "r.KeptFile(" + c + ", false)"
 		}
 		return "r.File(" + c + ")"
+	case capability.ReadScannedFile:
+		if f.Kept {
+			return "r.KeptFile(" + c + ", true)"
+		}
+		return "r.ScannedFile(" + c + ")"
 	}
 	return "r.JSON(" + c + ")"
 }
@@ -808,7 +815,7 @@ func pointerFields(v *capability.Value) {
 		optional[f.ColumnName()] = f.Optional
 	}
 	for i, f := range v.Fields {
-		if !optional[f.Column] || f.Read == capability.ReadJSON || f.Read == capability.ReadBytes || f.Read == capability.ReadFile {
+		if !optional[f.Column] || f.Read == capability.ReadJSON || f.Read == capability.ReadBytes || f.Read == capability.ReadFile || f.Read == capability.ReadScannedFile {
 			continue
 		}
 		v.Fields[i].Pointer = true
@@ -866,7 +873,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 	if m.sensitive() {
 		w.p("%q", auditImport)
 	}
-	if used[capability.ReadFile] {
+	if used[capability.ReadFile] || used[capability.ReadScannedFile] {
 		w.p("%q", filesImport)
 	}
 	w.p("%q\n)\n", queryImport)
@@ -924,12 +931,12 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		t, err := tenant.New(tenant.Claim(id))
+		p, err := authz.Person(h.cfg.SubjectType, id)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, err := authz.Person(h.cfg.SubjectType, id)
+		t, err := tenant.OfRequest(r.Context(), p)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return

@@ -1385,7 +1385,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 			fault("index %s does not have the columns (%s) of the manifest", want.Name, strings.Join(want.Columns, ", "))
 		case got.predicate != want.Predicate:
 			fault("index %s does not have the predicate of the manifest", want.Name)
-		case !got.valid || !got.ready:
+		case (!got.valid || !got.ready) && n < len(t.Indexes):
 			fault("index %s is not valid", want.Name)
 		case !got.immediate:
 			fault("index %s is deferrable", want.Name)
@@ -1577,11 +1577,10 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		accepted := map[string]uint32{}
 		matches := map[string]syncMatch{}
 		if t.Entity && plainTable {
-			var keys []stepKey
-			for n, i := range indexes {
+			var keys [][]string
+			for _, i := range indexes {
 				if i.unique || i.primary {
-					keys = append(keys, stepKey{name: n, columns: i.columns, primary: i.primary,
-						exact: i.valid && i.ready && i.immediate && i.distinct && !i.expressions && i.predicate == "" && i.plainKeys})
+					keys = append(keys, i.columns)
 				}
 			}
 			for _, n := range extra {

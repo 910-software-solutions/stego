@@ -23,11 +23,14 @@ definition project {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	relation creator: user
 	permission provision = operator
 	permission retire = operator
 	permission create = creator
 }
+
+definition stego_service/sdocuments {}
 
 definition stego_floor {
 	relation marker: stego_floor

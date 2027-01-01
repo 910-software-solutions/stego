@@ -81,6 +81,44 @@ func validateReferences(entities []types.Entity, schema *AuthzSchema) []Validati
 	return faults
 }
 
+// validateRelationWriters checks that at most one part of each entity writes a relation of its rows (ST-DECL-INV85): a
+// relationship, a reference, or the relation tenant when the schema gives it the subject type tenant. The runtime
+// deletes the tuple of a reference that a row leaves, which would take away the tuple that the other part still needs,
+// so it refuses such an entity when the service starts (command.NewEntity).
+func validateRelationWriters(entities []types.Entity, schema *AuthzSchema) []ValidationError {
+	var faults []ValidationError
+	for ei, e := range entities {
+		if e.ResourceType == "" {
+			continue
+		}
+		writers := map[string]string{}
+		if schema != nil && schema.relationAdmits(e.ResourceType, TenantRelation, TenantResourceType) {
+			writers[TenantRelation] = "the relation of each row to its tenant"
+		}
+		write := func(path, relation, writer, other string) {
+			if relation == "" {
+				return
+			}
+			first, taken := writers[relation]
+			if !taken {
+				writers[relation] = writer
+				return
+			}
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "relation-writer", Path: fmt.Sprintf("entities[%d].%s.relation", ei, path), Found: relation,
+				Message: fmt.Sprintf("entity %q writes the relation %s#%s in two parts, %s and %s; a change of one would take away the relationship of the other, so the service does not start; %s", e.Name, e.ResourceType, relation, first, writer, other)})
+		}
+		for ri, r := range e.Relationships {
+			write(fmt.Sprintf("relationships[%d]", ri), r.Relation, fmt.Sprintf("the relationship %d", ri+1), "keep one of them, or give this relationship a relation of its own in the schema")
+		}
+		for _, f := range e.Fields {
+			if ref, ok := e.References[f.Name]; ok {
+				write("references."+f.Name, ref.Relation, "the reference "+f.Name, "give the reference "+f.Name+" a relation of its own in the schema, and name both relations in the permissions that need them")
+			}
+		}
+	}
+	return faults
+}
+
 // relationAdmits tells whether the definition resourceType declares relation with the subject type subjectType.
 func (s *AuthzSchema) relationAdmits(resourceType, relation, subjectType string) bool {
 	definition, ok := s.definitions[resourceType]
@@ -107,6 +145,9 @@ func (s *AuthzSchema) permissionsOf(resourceType string) []string {
 // authorization is refused when:
 //   - a child states permissions, relationships or context fields, or belongs to no tenant: none of them would be
 //     decided on;
+//   - a command writes a child and names a required parent of it in neither its writes nor its reads: the runtime
+//     decides each write and each locked read on the loaded row of the parent, which such a command cannot load, so
+//     each of them would fail when the service runs (ST-DECL-INV38);
 //   - a worker writes or reads a child, or an entity whose references reach an entity with a resource type only
 //     through a child: a worker reads such a row with no lock and creates it with no decision;
 //   - a query reads a child: the query runtime decides only an entity with a resource type;
@@ -139,6 +180,22 @@ func validateChildEntities(service *types.ServiceDeclaration) []ValidationError 
 		}
 		if e.Tenant == types.TenantSystem {
 			fault(path+".tenant", e.Tenant, fmt.Sprintf("entity %q has the tenant system and refers to an entity with a resource type, whose rows a tenant owns; remove the tenant, or the reference", e.Name))
+		}
+	}
+	for ci, command := range service.Commands {
+		for i, name := range command.Writes {
+			child := byName[name]
+			if ok, _ := childEntity(child, byName); !ok {
+				continue
+			}
+			missing := map[string]bool{}
+			for _, f := range child.Fields {
+				if f.Type != types.FieldTypeRef || f.Optional || byName[f.To].ResourceType == "" || missing[f.To] || slices.Contains(command.Writes, f.To) || slices.Contains(command.Reads, f.To) {
+					continue
+				}
+				missing[f.To] = true
+				fault(fmt.Sprintf("%s.writes[%d]", commandPath(ci), i), name, fmt.Sprintf("command %q writes %s, a child entity with no resource type of its own, but names its parent %s (field %q) in neither writes nor reads: each write and each locked read of %s is decided on the loaded row of its parent, which the command cannot load; add %s to reads, or to writes when the command changes it", command.Name, name, f.To, f.Name, name, f.To))
+			}
 		}
 	}
 	for wi, worker := range service.Workers {
@@ -308,6 +365,53 @@ func WithinWarnings(service *types.ServiceDeclaration) []ValidationError {
 					Message: fmt.Sprintf("entity %q reference %q refers to %s, and both %s and %s refer to %s; a row may refer to a row under another %s. Add within: %s to the reference to hold both rows under the same %s, or within: none when the reference crosses it on purpose", e.Name, name, to.Name, e.Name, to.Name, f.To, f.To, f.Name, f.To)})
 				break
 			}
+		}
+	}
+	return warnings
+}
+
+// validateAtMost checks the at_most of each reference (ST-DECL-INV127): a whole number from 1 to types.MaxAtMost, on a
+// field that refers to an entity.
+func validateAtMost(entities []types.Entity) []ValidationError {
+	var faults []ValidationError
+	for ei, e := range entities {
+		for _, name := range sortedKeys(e.References) {
+			most := e.References[name].AtMost
+			if most == nil {
+				continue
+			}
+			fault := func(message string) {
+				faults = append(faults, ValidationError{Category: "entity", Rule: "reference-at-most",
+					Path: fmt.Sprintf("entities[%d].references.%s.at_most", ei, name), Found: fmt.Sprint(*most),
+					Message: fmt.Sprintf("entity %q reference %q states at_most, the most rows of %s that name one row through it, but %s", e.Name, name, e.Name, message)})
+			}
+			if f, ok := findField(e, name); !ok || f.Type != types.FieldTypeRef {
+				fault("the field is no reference to an entity")
+			} else if *most < 1 || *most > types.MaxAtMost {
+				fault(fmt.Sprintf("it is not a whole number from 1 to %d", types.MaxAtMost))
+			}
+		}
+	}
+	return faults
+}
+
+// AtMostWarnings gives one warning for each at_most of a reference with no index that begins with it: each create then
+// reads the rows of the tenant one by one to count. A list of a collection that is scoped by the reference brings the
+// index, and so does a unique key that begins with it.
+func AtMostWarnings(service *types.ServiceDeclaration) []ValidationError {
+	var warnings []ValidationError
+	for ei, e := range service.Entities {
+		for _, name := range sortedKeys(e.References) {
+			if e.References[name].AtMost == nil || slices.ContainsFunc(e.Fields, func(f types.Field) bool {
+				return f.Name == name && f.Unique || len(f.UniqueComposite) > 0 && f.UniqueComposite[0] == name
+			}) || slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
+				_, scoped := c.Scope[name]
+				return c.Entity == e.Name && scoped && slices.Contains(c.Operations, types.OpList)
+			}) {
+				continue
+			}
+			warnings = append(warnings, ValidationError{Category: "entity", Rule: "reference-at-most", Path: fmt.Sprintf("entities[%d].references.%s.at_most", ei, name), Found: name,
+				Message: fmt.Sprintf("entity %q counts its rows of one %s for each new row, and no index finds them; add a collection over %s with the scope %s and the operation list, whose index serves the count too", e.Name, name, e.Name, name)})
 		}
 	}
 	return warnings

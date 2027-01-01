@@ -80,6 +80,23 @@ func TestFactoryConditionalPatch(t *testing.T) {
 	})
 }
 
+func TestFactoryTenant(t *testing.T) {
+	t.Run("ST-SUP-RC04-OC41-T03 A command and an apply resource state a tenant only when their operation takes Stego-Tenant, and no member then takes the flag", func(t *testing.T) {
+		ctx := gen.Context{Entities: noteEntities(types.Field{Name: "name", Type: "string", Unique: true})}
+		if app := factoryApp(t, ctx, serviceDocument); strings.Contains(app, "Tenant") {
+			t.Errorf("a document with no Stego-Tenant states a tenant:\n%s", app)
+		}
+		const header = `{"name": "Stego-Tenant", "in": "header", "required": true, "schema": {"type": "string"}}`
+		document := strings.Replace(serviceDocument, `{"operationId": "createNotes", `, `{"operationId": "createNotes", "parameters": [`+header+`], `, 1)
+		document = strings.Replace(document, `"parameters": [{"name": "note_id"`, `"parameters": [`+header+`, {"name": "note_id"`, 1)
+		document = strings.Replace(document, `{"reason": {"type": "string"}`, `{"tenant": {"type": "string"}, "reason": {"type": "string"}`, 1)
+		app := factoryApp(t, ctx, document)
+		if strings.Count(app, "Tenant: true") != 3 || strings.Contains(app, `Flag: "tenant"`) {
+			t.Errorf("want a tenant on create-notes, on archive-note and on the resource Note, and no flag of a member:\n%s", app)
+		}
+	})
+}
+
 // serviceDocument is an OpenAPI document as the rest-api component emits it: a collection of notes with a create, a
 // list, a read and a patch, and a command with a path parameter.
 const serviceDocument = `{"openapi": "3.0.3", "info": {"title": "Generated API", "version": "1.0.0"},
@@ -365,5 +382,38 @@ func TestFactoryOpaqueSensitive(t *testing.T) {
 		if list := line("list-keys"); strings.Contains(list, "Sensitive") {
 			t.Errorf("the command whose answer has no mark is Sensitive: %s", list)
 		}
+	})
+}
+
+const renamedDocument = `{"openapi": "3.0.3", "info": {"title": "contacts", "version": "1"}, "paths": {
+ "/api/v1/contacts": {"post": {"operationId": "createContact",
+   "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["mobile"], "properties": {
+     "mobile": {"type": "string"}, "phone": {"type": "string", "deprecated": true, "x-stego-old-name-of": "mobile"},
+     "code": {"type": "string", "writeOnly": true}, "pin": {"type": "string", "writeOnly": true, "deprecated": true, "x-stego-old-name-of": "code"}}}}}},
+   "responses": {"201": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}}`
+
+func TestFactoryOldNames(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73 The CLI has one field for a member with an old name, which holds the old flag, and shows no field of its own for the old name", func(t *testing.T) {
+		ctx := gen.Context{ModuleName: "example.com/contacts-cli", OutDirName: "out", OutputNamespace: "cli", ServiceName: "contacts", ComponentConfig: map[string]any{}, ServiceOpenAPI: []byte(renamedDocument)}
+		files, _, err := new(cliapplication.Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if file.Path != "cli/app/commands.go" {
+				continue
+			}
+			text := string(file.Bytes())
+			for _, want := range []string{
+				`{Flag: "mobile", Key: "mobile", Type: "string", Required: true, Old: []command.OldField{{Flag: "phone", Key: "phone"}}}`,
+				`{Flag: "", Key: "code", Type: "string", Required: false, Old: []command.OldField{{Flag: "", Key: "pin"}}}`,
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the commands hold no %s:\n%s", want, text)
+				}
+			}
+			return
+		}
+		t.Error("there is no commands.go")
 	})
 }

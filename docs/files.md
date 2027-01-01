@@ -7,6 +7,10 @@ with its row. This guide is for the author of a service and for its operator.
 The example that the tests run is in
 `internal/compiler/testdata/files/project`.
 
+For many or large files, a bucket of object storage can hold them, and a scanner
+can check them (see [Files in object storage, and a malware
+scan](object-storage.md)).
+
 A service that declares no file field gets no table, route, job, setting or
 permission of files.
 
@@ -36,8 +40,8 @@ collections:
 
 | Setting | Value |
 |---|---|
-| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB. With no value, 10 MiB |
-| `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
+| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 5 GiB with [object storage](object-storage.md). With no value, 10 MiB |
+| `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `video/mp4`, `video/quicktime`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
 | `versions` | `keep`: an upload to a row that has a file adds a version, and each earlier one stays readable. With no value, a row takes one file, one time. See [Keep the versions of a file](#keep-the-versions-of-a-file) |
 | `counts_as_view` | `false` for a preview, such as a small picture that a list shows: its download is no view of the row (see [Download](#download)). With no value, `true` |
@@ -64,7 +68,7 @@ With `any`, the service takes each file. It keeps the type that the first bytes
 show when STEGO knows it, and `application/octet-stream` for each other file. It
 never keeps the type that the client states. So a person can store a harmful
 file, and another person can download it. `stego validate` gives a warning for
-such a field. No browser opens a download as a page (see
+such a field that declares no [scan](object-storage.md). No browser opens a download as a page (see
 [Download](#download)).
 
 ## Upload and download
@@ -76,7 +80,7 @@ document describes them.
 
 ```sh
 curl -X PUT --data-binary @plan.pdf -H 'Content-Type: application/pdf' \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $TOKEN" -H "Stego-Tenant: $TENANT" \
   https://shop.example.com/api/files/v1/documents/<id>/content
 ```
 
@@ -94,6 +98,7 @@ curl -X PUT --data-binary @plan.pdf -H 'Content-Type: application/pdf' \
 | 409 `file.exists` | The row has another file, and the field does not keep versions: create a new row for a new file |
 | 411, 413, 415 | No length; larger than `max_bytes`, or no space for the tenant (`file.space`); a type that the field does not take |
 | 404 | The caller has no permission, or the row is not there |
+| 429 with `Retry-After` | The caller or the tenant is over a [rate limit](commands-queries-workers.md#limit-requests). An upload and a download count one request each |
 | 503 with `Retry-After` | Each place for a transfer is in use |
 
 An upload writes one audit row and the change event of an update. It calls no
@@ -106,7 +111,8 @@ Then the service refuses bytes with another hash.
 read on each request, also for one that ends in 304. The answer always has
 `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and
 `Content-Security-Policy: sandbox`, so a browser saves a file and does not open
-it as a page of the service. No route gives a link that works with no token.
+it as a page of the service. No route gives a link that works with no token
+and no `Stego-Tenant`, so a page fetches a file with the client.
 
 Before the first byte, the service writes one audit row for each download, also
 of a file that is no personal data. So an audit can tell who downloaded a file
@@ -114,6 +120,10 @@ from who only saw its row. The row has the action `read` and the operation
 `download`, and its state holds the permanent `field_id` and the `version` of
 the file (with `audit.level: metadata` an audit row holds no state). With no
 audit row, the service sends no byte.
+
+When a collection of the entity serves `viewers`, a download also shows the
+person among [who viewed the row](activity.md#what-counts-as-a-view), with the
+time in `last_downloaded`.
 
 A download is a read of personal data when the field is `pii`, or when the field
 of `name_from` is `pii`. Then the answer has `Cache-Control: no-store`, and a
@@ -159,6 +169,14 @@ curl -X PUT --data-binary @plan-2.pdf -H 'Content-Type: application/pdf' \
 | 428 `file.version_required` | The row has a file, and the request has no `If-Match` |
 
 The first upload of a row needs no `If-Match`.
+
+An [upload in parts](object-storage.md) names the version two times: at its start,
+and in the request with `Upload-Complete: ?1`. After a 428 at the end, the bytes are
+still there, so the client sends only the end again. After a 412 the upload is gone.
+The TypeScript client sends both from `ifMatch`.
+
+With a [malware scan](object-storage.md), each version has an answer of its own. A
+version that the scan refused gives 404, and the other ones stay readable.
 
 | Request | Answer |
 |---|---|
@@ -262,6 +280,7 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 | `STEGO_FILES_TENANT_BYTES` | The most bytes that the files of one tenant take. It wins over `files: {tenant_bytes: 5GiB}` of the declaration. With neither, 1 GiB |
 | `STEGO_FILES_TRANSFERS` | The most uploads and downloads of a pod at one time: 1 to 256, and 16 with no value |
 | `STEGO_FILES_TRANSFERS_PER_PRINCIPAL` | The most of them for one principal: 4 with no value |
+| `STEGO_FILES_ROW_GONE_WAIT` | How long a file stays whose row is gone while no delete named it: `0s` to `720h`, and `24h` with no value. A delete of a row never waits |
 
 - **Places:** each upload and download takes one place of the pod, and a command
   takes one for each 4 MiB of its request. The service decides the permission
@@ -291,8 +310,12 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 - **Space of a tenant:** the service counts the bytes of each tenant. An upload
   over the limit gets 413 `file.space`. To give one tenant another limit, set
   `limit_bytes` of its row in `stego_files.usage`.
-- **Cleaning:** the controller removes an upload that did not end after 1 hour, and
-  a file whose row is gone. It runs each 10 minutes.
+- **Cleaning:** the controller removes an upload that did not end after 1 hour. It
+  runs each 10 minutes. It also removes a file whose row is gone while no delete
+  named the file, but only 24 hours after it first saw this. So a policy that was
+  dropped or rows that were deleted by hand cost no file when you put them back in
+  this time. The log then has `files.row.gone` with the number of files. Set
+  another time with `STEGO_FILES_ROW_GONE_WAIT`.
 - **Keys:** each file has a key of its own, sealed with the first key of the key
   ring. A rotation of the ring seals the keys of the files again, and does not
   write the bytes again.
@@ -309,11 +332,13 @@ Two things go later than the row:
 
 - **An upload that is open when its row goes:** its sealed pieces stay until the
   upload ends, 7 minutes at most for 25 MiB, or until the cleaning when its pod
-  stops, about 70 minutes at most. No request can read them.
+  stops, about 70 minutes at most. An upload in parts, with [object
+  storage](object-storage.md), waits for its client: its sealed bytes stay for up to
+  24 hours. No request can read them.
 - **A delete by a pod of the release before the file field:** that pod deletes the
   row and does not know the file. This can occur during the rollout that adds the
   first file field of an entity. The cleaning of the new release removes the file
-  within about 10 minutes. After a rollback no cleaning runs, so the file stays
+  after `STEGO_FILES_ROW_GONE_WAIT`, 24 hours with no value. After a rollback no cleaning runs, so the file stays
   until the release with the field runs again.
 
 ## Change a file field
@@ -324,7 +349,8 @@ Two things go later than the row:
   contract, with the SQLSTATE 23001 at the stage `migrate.tables`. Delete the rows
   with the release before, and run the Job again. The contract step removes the
   uploads that did not end and the files of deleted rows, and gives their space
-  back.
+  back. The last file field of a service with object storage has [one more
+  condition](object-storage.md#change-the-storage).
 - **Keep versions from now on:** add `versions: keep` to a field with files. The
   files that are there are the version 1, and no schema change is needed. Do it in
   a release after the one that brings the STEGO release with versions: a pod of an
@@ -332,6 +358,6 @@ Two things go later than the row:
   the next upload.
 - **Keep no versions any more:** take `versions` away. The earlier versions stay
   until their row is deleted, count in the space, and no request reads them.
-- **Rename, retype and seal:** a file field takes none of these schema changes. Each
-  of them makes a new column, and the value of a file field only points to bytes that
+- **Retype and seal:** a file field takes none of these schema changes. Each of them
+  makes a new column, and the value of a file field only points to bytes that
   are sealed already. Add another field and drop the old one.

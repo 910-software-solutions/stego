@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,8 +21,15 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// ErrorCodeFileBusy is the fixed code of a download that found no free place among the transfers of the pod.
-const ErrorCodeFileBusy = "file.busy"
+// The fixed codes of a download: no free place among the transfers of the pod, a range that is not in the file, a file
+// whose bytes the store outside the database does not have any more, such as after a restore of the database, and a
+// store that does not answer or that this release does not know.
+const (
+	ErrorCodeFileBusy        = "file.busy"
+	ErrorCodeFileRange       = "file.range"
+	ErrorCodeFileGone        = "file.gone"
+	ErrorCodeFileUnavailable = "file.unavailable"
+)
 
 // The operations of the read audit rows of a download route (ST-SUP-RC20-OC64). OperationDownload is of a request that
 // sends the file, and OperationDownloadCheck of one that asks for a personal file and gets no byte of it, such as a HEAD
@@ -42,9 +50,15 @@ type DownloadSpec[T any] struct {
 	// Personal is true for a file that is personal data: a request that gets no byte of it writes a read audit row too, and
 	// no cache keeps the file.
 	Personal bool
+	// Ranges is true for a service that declares object storage: a request can then ask for one part of the file
+	// (ST-SUP-RC20-OC67).
+	Ranges bool
 	// Preview is true for a field that states counts_as_view: false. A download of it is no view of the row, and only one
 	// of a personal file writes an audit row.
 	Preview bool
+	// Viewed is true for an entity whose viewers a collection of the service serves: a download that sends a file that is
+	// no preview counts as a view of the row by the person, and is kept in the viewers as a download (ST-SUP-RP11-LC28).
+	Viewed bool
 	// Probes binds the probe call, and SubjectType is the subject type that a verified identity maps to.
 	Probes      Probes
 	SubjectType string
@@ -67,9 +81,10 @@ type DownloadSpec[T any] struct {
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
 // decided as a read of the row at the floor, also one that ends in 304. One that sends the file writes its read audit
 // row before the first byte, which names the field and the version; no row, no byte. Only a preview that is no personal
-// data writes none. A deny, a missing row, a row with no file, and a file that is checked or refused give the same 404. The answer is never a page that a browser runs. Each piece is read in a short transaction of its
-// own and opened before it is sent, so a slow client holds no transaction and no pooled connection. A piece that does
-// not open ends the connection, so that no client takes a part for the whole file.
+// data writes none. A deny, a missing row, a row with no file, and a file that is checked or refused give the same 404.
+// The answer is never a page that a browser runs. Each piece is read in a short transaction of its own and opened
+// before it is sent, so a slow client holds no transaction and no pooled connection. A piece that does not open ends the
+// connection, so that no client takes a part for the whole file.
 func ServeDownload[T any](rt *Runtime, s DownloadSpec[T]) (http.Handler, error) {
 	switch {
 	case rt == nil || rt.files == nil || rt.transfers == nil:
@@ -101,7 +116,7 @@ type found struct {
 }
 
 func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request) {
-	b, at, refuse, ok := readRowOf(rt, s, w, r, "GET, HEAD", true, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
+	look := lookAt(s, r, true, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
 		at := found{file: s.File(row.Value()), id: row.ID(), entity: s.Entity.info()}
 		if s.Number != nil {
 			of := s.Of
@@ -121,6 +136,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		}
 		return at, nil
 	})
+	b, at, refuse, ok := readRowOf(rt, s, w, r, "GET, HEAD", look)
 	if !ok {
 		return
 	}
@@ -158,44 +174,131 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	part := span{0, at.file.Bytes()}
+	partial := false
+	if s.Ranges {
+		header.Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodGet && holdsRange(r.Header, tag) {
+			var fits bool
+			if part, partial, fits = rangeOf(r.Header.Values("Range"), at.file.Bytes()); !fits {
+				if !checked() {
+					return
+				}
+				header.Set("Content-Range", "bytes */"+strconv.FormatInt(at.file.Bytes(), 10))
+				otel.SetErrorCode(r.Context(), ErrorCodeFileRange)
+				rt.writeCodedProblem(w, http.StatusRequestedRangeNotSatisfiable, ErrorCodeFileRange)
+				return
+			}
+		}
+	}
 	// The place comes after the decision, so a caller with no permission takes none from the others.
-	release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
-	if release == nil {
+	busy := func() {
 		if !checked() {
 			return
 		}
 		header.Del("Etag")
+		header.Del("Accept-Ranges")
 		header.Set("Cache-Control", "no-store")
 		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
 		rt.writeCodedProblem(w, http.StatusServiceUnavailable, ErrorCodeFileBusy)
+	}
+	// A large file takes one place of its own kind, and its time counts for each 8 MiB, so that a client that stands still
+	// keeps no place for hours.
+	large := at.file.Bytes() > largeBytes
+	tenantID, principal := b.Tenant.ID(), b.Principal.Subject().String()
+	var release func()
+	if large {
+		release = rt.transfers.TakeLarge(r.Context(), tenantID, principal)
+	} else {
+		release = rt.transfers.Take(r.Context(), tenantID, principal, files.PieceBytes)
+	}
+	if release == nil {
+		busy()
 		return
 	}
+	// The view waits until the client has the file, or went away with a part of it, and until the place is free again.
+	sent := false
+	defer func() {
+		if sent && s.Viewed && !s.Preview {
+			rt.countView(r.Context(), b.Tenant, b.Principal, at.entity, at.id, true)
+		}
+	}()
 	defer release()
-	ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, at.file.Bytes()))
-	defer cancel()
-	var reader *files.Reader
-	var first []byte
-	err := rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) (err error) {
-		if reader, err = rt.files.Open(ctx, tx, b.Tenant.ID(), at.file.ID()); err != nil || r.Method == http.MethodHead {
+	ctx := r.Context()
+	if large {
+		files.Extend(w, files.GroupBytes)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, part.end-part.start))
+		defer cancel()
+	}
+	ctx, stop := files.Watch(ctx, func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }, decideEvery, func(ctx context.Context) error {
+		again, err := BindContext(ctx, s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
+		if err != nil {
 			return err
 		}
-		first, err = reader.Piece(ctx, tx, 0)
+		now, err := Run(ctx, rt, s.Query, again, s.ID(r), look)
+		// In a field that keeps its versions the file stays readable when the row gets the next one.
+		if err == nil && s.Of.FieldID == "" && now.file.ID() != at.file.ID() {
+			err = ErrNotFound
+		}
+		return err
+	})
+	defer stop()
+	in := func(ctx context.Context, read func(ctx context.Context, tx files.Tx) error) error {
+		return rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) error { return read(ctx, tx) })
+	}
+	number := int(part.start / files.PieceBytes)
+	var reader *files.Reader
+	var first []byte
+	err := in(ctx, func(ctx context.Context, tx files.Tx) (err error) {
+		if reader, err = rt.files.Open(ctx, tx, b.Tenant.ID(), at.file.ID()); err != nil || r.Method == http.MethodHead || !reader.InDatabase() {
+			return err
+		}
+		first, err = reader.Piece(ctx, tx, number)
 		return err
 	})
 	if reader != nil {
 		defer reader.Close()
+	}
+	if err == nil && r.Method == http.MethodGet && !reader.InDatabase() {
+		if !large {
+			// The store outside can take long, or give no answer: such reads have places of their own, so that they leave
+			// places for the uploads and the files in the database.
+			release := rt.transfers.TakeOutside(tenantID, principal)
+			if release == nil {
+				busy()
+				return
+			}
+			defer release()
+		}
+		first, err = reader.Read(ctx, in, number)
 	}
 	if err != nil {
 		if !checked() {
 			return
 		}
 		header.Del("Etag")
+		header.Del("Accept-Ranges")
 		header.Set("Cache-Control", "no-store")
 		if errors.Is(err, files.ErrNotFound) {
 			// The row and its file went after the read of the row.
-			err = ErrNotFound
-		} else {
-			logFile(ctx, s.Query.name, err)
+			refuse(ErrNotFound)
+			return
+		}
+		logFile(ctx, s.Query.name, err)
+		status, code := 0, ""
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, files.ErrLost):
+			status, code = http.StatusGone, ErrorCodeFileGone
+		case errors.Is(err, files.ErrOtherStore), errors.Is(err, files.ErrUnreachable):
+			status, code = http.StatusServiceUnavailable, ErrorCodeFileUnavailable
+		}
+		if status != 0 {
+			otel.SetErrorCode(r.Context(), code)
+			rt.writeCodedProblem(w, status, code)
+			return
 		}
 		refuse(timedOutNow(ctx, err))
 		return
@@ -208,25 +311,37 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		return
 	}
 	header.Set("Content-Type", at.file.MediaType())
-	header.Set("Content-Length", strconv.FormatInt(at.file.Bytes(), 10))
-	header.Set("Content-Disposition", files.Disposition(at.name))
+	header.Set("Content-Length", strconv.FormatInt(part.end-part.start, 10))
+	header.Set("Content-Disposition", files.Disposition(files.DownloadName(at.file, at.name)))
 	header.Set("Content-Security-Policy", "sandbox")
-	w.WriteHeader(http.StatusOK)
+	status := http.StatusOK
+	if partial {
+		status = http.StatusPartialContent
+		header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", part.start, part.end-1, at.file.Bytes()))
+	}
+	w.WriteHeader(status)
 	if r.Method == http.MethodHead {
 		return
 	}
-	for number, piece := 0, first; ; {
-		if _, err := w.Write(piece); err != nil {
+	sent = true
+	for piece := first; ; {
+		begin := int64(number) * files.PieceBytes
+		if large && begin%files.GroupBytes == 0 {
+			files.Extend(w, files.GroupBytes)
+		}
+		if _, err := w.Write(piece[max(0, part.start-begin):min(int64(len(piece)), part.end-begin)]); err != nil {
 			// The client went away, or took longer than a transfer of this size may take.
 			return
 		}
-		if number++; number == reader.Pieces() {
+		if number++; int64(number)*files.PieceBytes >= part.end {
+			if s.Viewed {
+				_ = http.NewResponseController(w).Flush()
+			}
 			return
 		}
-		err := rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) (err error) {
-			piece, err = reader.Piece(ctx, tx, number)
-			return err
-		})
+		if err = ctx.Err(); err == nil {
+			piece, err = reader.Read(ctx, in, number)
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				logFile(ctx, s.Query.name, err)
@@ -236,12 +351,37 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	}
 }
 
+// lookAt gives the fill of a request on the file of a row: it reads the row, which it decides at the floor and checks
+// against the path, and read gives the result from the decided row in the same transaction. bytes tells that the call
+// gives the bytes of the file; a call that gives none is a read of the row in the audit.
+func lookAt[T, R any](s DownloadSpec[T], r *http.Request, bytes bool, read func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (R, error)) func(context.Context, string, *Handle[struct{}]) (R, error) {
+	return func(ctx context.Context, id string, h *Handle[struct{}]) (R, error) {
+		var none R
+		repo, err := Repo(h, s.Entity)
+		if err != nil {
+			return none, err
+		}
+		if bytes {
+			repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
+		}
+		row, err := repo.With(s.View).Get(ctx, id)
+		if err != nil {
+			return none, err
+		}
+		if s.Check != nil {
+			if err := s.Check(ctx, r, h, row.Value()); err != nil {
+				return none, err
+			}
+		}
+		return read(ctx, repo.core.tx, repo.core.tenant.ID(), row)
+	}
+}
+
 // readRowOf answers the parts of a request on the file of a row that come before its answer: the methods in methods, the
-// identity, the wait for the caller's own writes, and the read of the row, which it decides at the floor and checks
-// against the path. bytes tells that the call gives the bytes of the file; a call that gives none is a read of the row in the audit. read then gives the result from the
-// decided row in the same transaction. ok is false when the request has its answer, and refuse answers a later error.
-func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string, bytes bool,
-	read func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (R, error)) (b Bound[struct{}], result R, refuse func(error), ok bool) {
+// identity, the wait for the caller's own writes, and the read of the row with look (lookAt). ok is false when the
+// request has its answer, and refuse answers a later error.
+func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string,
+	look func(context.Context, string, *Handle[struct{}]) (R, error)) (b Bound[struct{}], result R, refuse func(error), ok bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && (r.Method != http.MethodHead || !strings.Contains(methods, http.MethodHead)) {
 		w.Header().Set("Allow", methods)
@@ -276,26 +416,7 @@ func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, 
 	if b.RequestID == "" {
 		b.RequestID = NewRequestID()
 	}
-	result, err = Run(r.Context(), rt, s.Query, b, s.ID(r), func(ctx context.Context, id string, h *Handle[struct{}]) (R, error) {
-		var none R
-		repo, err := Repo(h, s.Entity)
-		if err != nil {
-			return none, err
-		}
-		if bytes {
-			repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
-		}
-		row, err := repo.With(s.View).Get(ctx, id)
-		if err != nil {
-			return none, err
-		}
-		if s.Check != nil {
-			if err := s.Check(ctx, r, h, row.Value()); err != nil {
-				return none, err
-			}
-		}
-		return read(ctx, repo.core.tx, b.Tenant.ID(), row)
-	})
+	result, err = Run(r.Context(), rt, s.Query, b, s.ID(r), look)
 	if err != nil {
 		refuse(err)
 		return b, result, nil, false
@@ -350,7 +471,7 @@ func ServeVersions[T any](rt *Runtime, s DownloadSpec[T], kind string) (http.Han
 			rt.writeProblem(w, http.StatusBadRequest)
 			return
 		}
-		_, page, _, ok := readRowOf(rt, s, w, r, http.MethodGet, false, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) ([]files.Kept, error) {
+		_, page, _, ok := readRowOf(rt, s, w, r, http.MethodGet, lookAt(s, r, false, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) ([]files.Kept, error) {
 			of := s.Of
 			of.Row, of.Version = row.ID(), before
 			// One more version than the page tells whether there is a next one.
@@ -359,7 +480,7 @@ func ServeVersions[T any](rt *Runtime, s DownloadSpec[T], kind string) (http.Han
 				return nil, fmt.Errorf("query: read the versions of a file: %w", err)
 			}
 			return all, nil
-		})
+		}))
 		if !ok {
 			return
 		}
@@ -385,6 +506,62 @@ func ServeVersions[T any](rt *Runtime, s DownloadSpec[T], kind string) (http.Han
 	}), nil
 }
 
+// largeBytes is files.LargeBytes, and decideEvery files.DecideEvery; a test sets other ones.
+var (
+	largeBytes  int64 = files.LargeBytes
+	decideEvery       = files.DecideEvery
+)
+
+// span is a part of a file, from start to before end.
+type span struct{ start, end int64 }
+
+// holdsRange tells whether the request asks for a part of the file with the entity tag: If-Range, when it is there,
+// must be that tag. A date names no file here (RFC 9110, section 13.1.5).
+func holdsRange(header http.Header, tag string) bool {
+	condition := header.Values("If-Range")
+	return len(condition) == 0 || len(condition) == 1 && strings.TrimSpace(condition[0]) == tag
+}
+
+// rangeOf reads Range for a file of size bytes. A request with no range, with more than one, or with a value that is no
+// range of bytes gets the whole file, as RFC 9110, section 14.2, allows; fits is false for a range that is not in the
+// file.
+func rangeOf(values []string, size int64) (part span, partial, fits bool) {
+	whole := span{0, size}
+	if len(values) != 1 {
+		return whole, false, true
+	}
+	unit, text, _ := strings.Cut(values[0], "=")
+	from, to, dash := strings.Cut(strings.TrimSpace(text), "-")
+	if !strings.EqualFold(strings.TrimSpace(unit), "bytes") || !dash {
+		return whole, false, true
+	}
+	first, hasFirst := bytePlace(from)
+	last, hasLast := bytePlace(to)
+	switch {
+	case from != "" && !hasFirst, to != "" && !hasLast, !hasFirst && !hasLast, hasFirst && hasLast && last < first:
+		return whole, false, true
+	case !hasFirst:
+		part = span{max(0, size-last), size}
+	case !hasLast:
+		part = span{first, size}
+	default:
+		part = span{first, min(last, size-1) + 1}
+	}
+	return part, true, part.start < part.end && part.start < size
+}
+
+// bytePlace reads one position of a range: digits only. One that is larger than each file is the largest number.
+func bytePlace(text string) (int64, bool) {
+	if text == "" || strings.Trim(text, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		n = math.MaxInt64 - 1
+	}
+	return n, true
+}
+
 // logFile logs that a file could not be read, with a fixed cause and no value of a row.
 func logFile(ctx context.Context, name string, err error) {
 	cause := "database"
@@ -395,6 +572,10 @@ func logFile(ctx context.Context, name string, err error) {
 		cause = "the file is in a store that this release does not know"
 	case errors.Is(err, files.ErrNotFound):
 		cause = "a piece is not there"
+	case errors.Is(err, files.ErrLost):
+		cause = "the object of the file is not in its store"
+	case errors.Is(err, files.ErrUnreachable):
+		cause = "the store outside the database does not answer"
 	}
 	slog.ErrorContext(ctx, "a file was not read", otel.SlogEventKey, "query.file.failed", "query", name, "cause", cause)
 }

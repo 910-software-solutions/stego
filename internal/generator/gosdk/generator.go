@@ -229,7 +229,7 @@ func publicAPI(source string, expected int, pkg, wireImport string, withFiles ma
 		return "", structureError
 	}
 	reserved := map[string]bool{"Client": true, "ClientOption": true, "ClientInterface": true, "ClientWithResponses": true, "ClientWithResponsesInterface": true, "HttpRequestDoer": true, "RequestEditorFn": true}
-	own := map[string]bool{"Client": true, "Options": true, "NewClient": true, "IfMatch": true, "VersionChanged": true, "RevocationPending": true, "RevocationPendingCode": true, "RateLimited": true}
+	own := map[string]bool{"Client": true, "Options": true, "NewClient": true, "IfMatch": true, "VersionChanged": true, "RevocationPending": true, "RevocationPendingCode": true, "ReferenceInUse": true, "ReferenceInUseCode": true, "RateLimited": true}
 	if len(withFiles) > 0 {
 		own["FileUpload"], own["CommandFile"], own["DownloadName"] = true, true, true
 	}

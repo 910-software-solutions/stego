@@ -949,7 +949,7 @@ func (b *Backfill) watch(ctx context.Context, held *Held) {
 	}
 }
 
-// Copy is the batch of a rename at expand (ST-SUP-RC01-OC36): in the table public.Table it copies the old column
+// Copy is the batch of a retype at expand (ST-SUP-RC01-OC36): in the table public.Table it converts the old column
 // From into the new column To for each row after the checkpoint key whose new value is unset and whose old value is
 // set, in the order of the key. The key is (TenantColumn, id) for an owned table, a composite key of a text and a
 // uuid, and id for a shared one, a uuid key. Tenants is the qualified tenant list, such as public.stego_tenants: the
@@ -966,12 +966,12 @@ func (b *Backfill) watch(ctx context.Context, held *Held) {
 // ONLY the table, so a table that inherits from it, which the trigger check of the batch does not read, has no row
 // that the batch changes and no trigger that it fires (review of PR #311, info).
 //
-// Convert, for a retype, is the conversion of the old value to the type of the new column, with {K} for the old
-// column, as the sync trigger of the step converts it: a conversion that can fail is guarded and gives the fill value
-// of the change, or NULL (ST-SUP-RC01-OC33); empty copies the value as it is. Guard, for a conversion that can fail
-// and a change with no fill value, is the condition, with {K} for the old column, under which it converts: a row
-// whose old value fails it keeps its new value unset and counts as failed (ST-SUP-RC01-OC36). FillDigest is the
-// digest of the change's fill value, or empty, which starts a repair pass when it changes (ST-SUP-RP09-LC11).
+// Convert is the conversion of the old value to the type of the new column, with {K} for the old column, as the sync
+// trigger of the step converts it: a conversion that can fail is guarded and gives the fill value of the change, or
+// NULL (ST-SUP-RC01-OC33). Guard, for a conversion that can fail and a change with no fill value, is the condition,
+// with {K} for the old column, under which it converts: a row whose old value fails it keeps its new value unset and
+// counts as failed (ST-SUP-RC01-OC36). FillDigest is the digest of the change's fill value, or empty, which starts a
+// repair pass when it changes (ST-SUP-RP09-LC11).
 type Copy struct {
 	Change, Table, TenantColumn, From, To, Tenants, Check string
 	Convert, Guard, FillDigest                            string
@@ -993,11 +993,11 @@ func (c Copy) Settings() (KeyType, []KeyType) {
 	return KeyComposite, []KeyType{KeyText, KeyUUID}
 }
 
-// Step gives the step of c, or an error for a name that is empty or not a plain lower-case SQL name.
+// Step gives the step of c, or an error for a name or a conversion that is empty.
 func (c Copy) Step() (Step, error) {
-	for _, n := range []string{c.Change, c.Table, c.From, c.To, c.Check} {
+	for _, n := range []string{c.Change, c.Table, c.From, c.To, c.Check, c.Convert} {
 		if n == "" {
-			return nil, errors.New("backfill: a copy needs its change, table, columns and completeness CHECK")
+			return nil, errors.New("backfill: a copy needs its change, table, columns, conversion and completeness CHECK")
 		}
 	}
 	if c.TenantColumn != "" && c.Tenants == "" {
@@ -1005,10 +1005,7 @@ func (c Copy) Step() (Step, error) {
 	}
 	table := "public." + quoteName(c.Table)
 	from, to := quoteName(c.From), quoteName(c.To)
-	value, moves, fails := "t."+from, "", "false"
-	if c.Convert != "" {
-		value = strings.ReplaceAll(c.Convert, "{K}", "t."+from)
-	}
+	value, moves, fails := strings.ReplaceAll(c.Convert, "{K}", "t."+from), "", "false"
 	if c.Guard != "" {
 		guard := "(" + strings.ReplaceAll(c.Guard, "{K}", "t."+from) + ")"
 		moves, fails = " AND "+guard, "NOT "+guard

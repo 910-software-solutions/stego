@@ -194,6 +194,9 @@ var ReasonTooLarge = fmt.Sprintf("the audit record of the change holds the new v
 // ErrorCodeUnavailable is the fixed code of a command that ErrUnavailable ended: the database could not serve now.
 const ErrorCodeUnavailable = "unavailable"
 
+// ErrorCodeInUse is the fixed code of a command that deletes a row that other rows refer to (ErrInUse).
+const ErrorCodeInUse = "reference.in_use"
+
 // ErrorCodeNotFound is the fixed code of a command whose fill returned ErrNotFound, the error of its handle for a row
 // that is not there or that the caller may not read (ST-SUP-RP10-LC51).
 const ErrorCodeNotFound = "not_found"
@@ -253,11 +256,12 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
-// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty), and so is one for the marks of a row
-// (ErrArchived, ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); a change that
-// names no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
-// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a change that names
+// no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
+// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a refusal of a tree is
+// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty), and so is one for the marks of a row (ErrArchived,
+// ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); ErrInUse, a delete of a row that other rows
+// refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -287,6 +291,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 	var refusedFile *FileError
 	if errors.As(err, &refusedFile) {
 		return refusedFile.outcome()
+	}
+	var full *FullError
+	if errors.As(err, &full) {
+		return full.outcome()
 	}
 	var large *tooLargeError
 	if errors.As(err, &large) {
@@ -318,6 +326,9 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		}
 		return o
 	}
+	if code == ErrorCodeInUse {
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
+	}
 	if code == ErrorCodeInternal && (errors.Is(err, ErrUndecided) || authz.Transient(err)) {
 		// A decision that the provider could not make now, such as for some seconds after a schema write, is 503
 		// with Retry-After, never a bare 500 (walkthrough 3, G4; ST-SUP-Q140).
@@ -345,14 +356,19 @@ func unavailableNow(err error) bool {
 
 // RPCStatus is the gRPC status of the outcome: the code of its HTTP status, and its fixed code as the message. An
 // invalid value also names its declared field and fixed reason in a google.rpc.BadRequest detail, as the field of
-// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request.
+// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request. A row that is in use is
+// FailedPrecondition and not Aborted, since the same call gives the same answer until the other rows are gone
+// (ST-SUP-RP10-LC69).
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
 	switch o.Code {
-	case ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeTreeTooLarge, ErrorCodeArchived, ErrorCodeNotArchived,
-		ErrorCodeNotInTrash, ErrorCodeTaken:
+	case ErrorCodeInUse, ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeTreeTooLarge,
+		ErrorCodeArchived, ErrorCodeNotArchived, ErrorCodeNotInTrash, ErrorCodeTaken:
 		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
 		st.Code = int32(codes.FailedPrecondition)
+	case rowversion.CodeChanged:
+		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
+		st.Code = int32(codes.Aborted)
 	}
 	if o.Code == rowversion.CodeChanged {
 		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
@@ -405,25 +421,47 @@ func (o Outcome) AnswerCode() string {
 type Bound struct {
 	Tenant    tenant.Tenant
 	Principal authz.Principal
+	// NoAccount is true for a caller whose sign-in has no account (BindCaller): the principal is then of nobody
+	// (authz.Newcomer), and only the opening of a first tenant may allow it.
+	NoAccount bool
 }
 
-// BindIdentity takes the tenant from the verified claim of ctx and maps the verified identity to its principal of
-// subjectType (ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A context with no verified identity, or one with no tenant
-// claim, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
+// BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
+// check of the service proved as a membership of that principal (tenant.OfRequest; ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A
+// context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
 func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return Bound{}, errors.New("command: no verified identity")
 	}
-	t, err := tenant.New(tenant.Claim(identity))
-	if err != nil {
-		return Bound{}, err
-	}
 	p, err := authz.Person(subjectType, identity)
 	if err != nil {
 		return Bound{}, err
 	}
+	t, err := tenant.OfRequest(ctx, p)
+	if err != nil {
+		return Bound{}, err
+	}
 	return Bound{Tenant: t, Principal: p}, nil
+}
+
+// BindCaller maps the verified identity of ctx to its principal of subjectType, and gives no tenant: for a route that
+// the tenant check lets through, whose caller may belong to no tenant, such as an operator, or a person who opens their first one (ST-SUP-RC27-OC11). A header that names a tenant changes
+// nothing there. A caller whose sign-in has no account yet is bound as nobody, with NoAccount. A context with no verified identity is not bound.
+func BindCaller(ctx context.Context, subjectType string) (Bound, error) {
+	identity, ok := authn.FromContext(ctx)
+	if !ok {
+		return Bound{}, errors.New("command: no verified identity")
+	}
+	p, err := authz.Person(subjectType, identity)
+	if errors.Is(err, authz.ErrNoAccount) {
+		p, err = authz.Newcomer(subjectType)
+		return Bound{Principal: p, NoAccount: true}, err
+	}
+	if err != nil {
+		return Bound{}, err
+	}
+	return Bound{Principal: p}, nil
 }
 
 // RecordFailure writes the outcome audit row of a request whose Run ended in an error, with the action, the resource
@@ -616,6 +654,11 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			most := s.Files.most()
 			if r.ContentLength >= 0 {
 				most = r.ContentLength
+			}
+			if err := rt.filesWait(r.Context()); err != nil {
+				refuseUnread(w)
+				rt.writeOutcome(w, OutcomeOf(err))
+				return
 			}
 			release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), most)
 			if release == nil {
@@ -813,7 +856,8 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 // RPCCode is the gRPC status code of an HTTP status of a command answer.
 func RPCCode(httpStatus int) codes.Code {
 	switch httpStatus {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge, http.StatusPreconditionRequired:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge,
+		http.StatusPreconditionRequired:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -923,7 +967,7 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 // (ST-SUP-RC20-OC65).
 func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
 	detail := ""
-	if strings.HasPrefix(o.Code, "file.") {
+	if strings.HasPrefix(o.Code, "file.") || o.Code == CodeReferenceFull {
 		detail = o.Reason
 	}
 	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail, o.Taken)
@@ -937,6 +981,8 @@ func (rt *Runtime) writeProblemDetail(w http.ResponseWriter, httpStatus int, pro
 		// The revocation that the command waits for was still pending: the client sends it again after a second
 		// (decision ST-SUP-Q238 (b)).
 		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeOpenBusy:
+		// The handler states when the hour has room again (ST-SUP-RC27-OC19).
 	case httpStatus == http.StatusServiceUnavailable:
 		// A 503 is a decision that the provider could not make now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", authz.RetryAfter())

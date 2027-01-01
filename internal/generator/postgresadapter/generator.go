@@ -65,12 +65,6 @@ func validateContext(ctx gen.Context) error {
 			return err
 		}
 	}
-	if errs := types.ValidateVersioned(ctx.Entities, ctx.Collections); len(errs) > 0 {
-		return errs[0]
-	}
-	if errs := types.ValidateLiveUnique(ctx.Entities, ctx.Collections); len(errs) > 0 {
-		return errs[0]
-	}
 	migrations := "startup"
 	if value, present := ctx.ComponentConfig["migrations"]; present {
 		var ok bool
@@ -375,7 +369,7 @@ type Migration struct {
 	Count *ContractStep
 }
 
-// ContractStep is what the contract step of a rename checks before it
+// ContractStep is what the contract step of a retype checks before it
 // changes the schema, and its statements in order: the change, the schema
 // and the name of the table with no quotes, the completeness CHECK, its
 // definition as pg_get_constraintdef gives it and the sync trigger of its
@@ -2525,7 +2519,7 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 	// Each schema step comes after the component's own migrations, in the order of the schema history, with the
 	// empty compatible_with set of a step at expand (ST-SUP-RC01-OC22, ST-SUP-RC01-OC27).
 	// A step on a table with rows is its migration, with its constraints NOT VALID, then one migration for each
-	// index that it builds CONCURRENTLY, then, for a rename, the migration of its sync trigger, then the migration
+	// index that it builds CONCURRENTLY, then, for a retype, the migration of its sync trigger, then the migration
 	// that validates its constraints (ST-SUP-RC01-OC22, ST-SUP-RC01-OC38).
 	for _, step := range steps {
 		switch {

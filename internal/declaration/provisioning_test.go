@@ -15,22 +15,46 @@ import (
 
 func TestTenantProvisioning(t *testing.T) {
 	const inv78 = "ST-DECL-INV78-T A pooled service without its tenant provisioning, or with a public or unknown permission, is refused"
-	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire}\n"
+	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n"
 	service, schema := td03Files(t)
 	t.Run(inv78+": TD03 with the tenant provisioning on service with provision and retire is accepted", func(t *testing.T) {
 		expectAccepted(t, checkTD03(t, service, schema))
+	})
+	t.Run(inv78+": TD03 that states no tenant provisioning has the default one, through which a person opens a tenant", func(t *testing.T) {
+		unstated := change(t, service, line, "")
+		expectAccepted(t, checkTD03(t, unstated, withDefaultProvisioning(t, schema)))
+		decl := readTD03(t, unstated)
+		p := decl.Tenancy.Provisioning
+		if p == nil || p.ResourceType != "service" || p.Provision != "provision" || p.Retire != "retire" || p.Admin != "admin" || p.Opener != "opener" || p.Operator != "operator" ||
+			p.SelfService == nil || p.SelfService.Permission != "open_tenant" {
+			t.Fatalf("want the default tenant provisioning, got %+v", p)
+		}
+		got := map[string]Setting{}
+		for _, setting := range ResolvedSettings(decl) {
+			got[setting.Path] = setting
+		}
+		for path, value := range map[string]string{"resource_type": "service", "provision": "provision", "retire": "retire", "admin": "admin", "operator": "operator", "opener": "opener", "self_service.permission": "open_tenant"} {
+			if setting := got["tenancy.provisioning."+path]; setting.Value != value || !setting.Default {
+				t.Errorf("want tenancy.provisioning.%s %s marked as a default, got %+v", path, value, setting)
+			}
+		}
+	})
+	t.Run(inv78+": a schema that lacks every name of the default provisioning gets one fault that names each of them", func(t *testing.T) {
+		bare := change(t, change(t, schema, "\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n", ""), "\trelation operator: user\n", "")
+		expectOneFault(t, checkTD03(t, change(t, service, line, ""), bare), "tenant-provisioning",
+			"the relation admin", "the relation operator", "the relation opener", "the permission provision", "the permission retire", "the permission open_tenant", "authz/schema.zed")
 	})
 	for _, c := range []struct {
 		name, provisioning, path string
 		texts                    []string
 	}{
-		{"no tenant provisioning", "", "tenancy.provisioning", []string{"tenant provisioning", "add tenancy.provisioning"}},
-		{"no Retire permission", "  provisioning: {resource_type: service, provision: provision}\n", "tenancy.provisioning.retire", []string{"tenant provisioning", "Retire permission"}},
-		{"the Provision permission approve, which the schema lacks", "  provisioning: {resource_type: service, provision: approve, retire: retire}\n", "tenancy.provisioning.provision", []string{"tenant provisioning", "approve", "lacks"}},
-		{"the Provision permission declared public", "  provisioning: {resource_type: service, provision: public, retire: retire}\n", "tenancy.provisioning.provision", []string{"tenant provisioning", "public"}},
-		{"a resource type that the schema lacks", "  provisioning: {resource_type: tenant_admin, provision: provision, retire: retire}\n", "tenancy.provisioning.resource_type", []string{"tenant provisioning", "tenant_admin", "lacks"}},
-		{"the resource type document of the entity Todo", "  provisioning: {resource_type: document, provision: edit, retire: edit}\n", "tenancy.provisioning.resource_type", []string{"tenant provisioning", "document", "of its own"}},
-		{"the subject type user", "  provisioning: {resource_type: user, provision: provision, retire: retire}\n", "tenancy.provisioning.resource_type", []string{"tenant provisioning", "user", "subject type"}},
+		{"no tenant provisioning, and a schema that lacks names of the default one", "", "tenancy.provisioning", []string{"states no tenant provisioning", "the relation opener", "the permission open_tenant", "relation admin: user", "or state tenancy.provisioning"}},
+		{"no Retire permission", "  provisioning: {resource_type: service, provision: provision, admin: admin}\n", "tenancy.provisioning.retire", []string{"tenant provisioning", "Retire permission"}},
+		{"the Provision permission approve, which the schema lacks", "  provisioning: {resource_type: service, provision: approve, retire: retire, admin: admin}\n", "tenancy.provisioning.provision", []string{"tenant provisioning", "approve", "lacks"}},
+		{"the Provision permission declared public", "  provisioning: {resource_type: service, provision: public, retire: retire, admin: admin}\n", "tenancy.provisioning.provision", []string{"tenant provisioning", "public"}},
+		{"a resource type that the schema lacks", "  provisioning: {resource_type: tenant_admin, provision: provision, retire: retire, admin: admin}\n", "tenancy.provisioning.resource_type", []string{"tenant provisioning", "tenant_admin", "lacks"}},
+		{"the resource type document of the entity Todo", "  provisioning: {resource_type: document, provision: edit, retire: edit, admin: owner}\n", "tenancy.provisioning.resource_type", []string{"tenant provisioning", "document", "of its own"}},
+		{"the subject type user", "  provisioning: {resource_type: user, provision: provision, retire: retire, admin: admin}\n", "tenancy.provisioning.resource_type", []string{"tenant provisioning", "user", "subject type"}},
 	} {
 		t.Run(inv78+": "+c.name, func(t *testing.T) {
 			faults := checkTD03(t, change(t, service, line, c.provisioning), schema)
@@ -59,7 +83,7 @@ func TestTenantProvisioning(t *testing.T) {
 		"an arrow to a parent that admits user:*": "definition org {\n\trelation admin: user:*\n\tpermission manage = admin\n}\n\ndefinition service {\n\trelation parent: org\n\tpermission provision = parent->manage\n\tpermission retire = parent->manage\n}\n",
 	} {
 		t.Run(inv78+": a permission that reaches a wildcard, "+name, func(t *testing.T) {
-			widened := strings.Replace(schema, "definition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n", definition, 1)
+			widened := strings.Replace(schema, "definition service {\n\trelation operator: user\n\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n", definition, 1)
 			if widened == schema {
 				t.Fatal("the schema of TD03 holds no definition service")
 			}
@@ -75,8 +99,8 @@ func TestTenantProvisioning(t *testing.T) {
 		})
 	}
 	t.Run("ST-SUP-RC27-OC16-T03 A list_tenants that reaches a wildcard is refused, and one of the operator is accepted", func(t *testing.T) {
-		own := "definition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
-		listed := strings.Replace(schema, own, "definition service {\n\trelation operator: user\n\trelation anyone: user:*\n\tpermission provision = operator\n\tpermission retire = operator\n\tpermission list_tenants = operator\n}\n", 1)
+		own := "definition service {\n\trelation operator: user\n\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
+		listed := strings.Replace(schema, own, "definition service {\n\trelation operator: user\n\trelation admin: user\n\trelation anyone: user:*\n\tpermission provision = operator\n\tpermission retire = operator\n\tpermission list_tenants = operator\n}\n", 1)
 		if listed == schema {
 			t.Fatal("the schema of TD03 holds no definition service")
 		}
@@ -88,14 +112,15 @@ func TestTenantProvisioning(t *testing.T) {
 		}
 	})
 	t.Run(inv78+": a wildcard that an exclusion takes away, or that only one side of an intersection reaches, is not public", func(t *testing.T) {
-		definition := "definition service {\n\trelation operator: user\n\trelation anyone: user:*\n\trelation banned: user:*\n\tpermission provision = operator & anyone\n\tpermission retire = operator - banned\n}\n"
-		widened := strings.Replace(schema, "definition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n", definition, 1)
+		definition := "definition service {\n\trelation operator: user\n\trelation admin: user\n\trelation anyone: user:*\n\trelation banned: user:*\n\tpermission provision = operator & anyone\n\tpermission retire = operator - banned\n}\n"
+		widened := strings.Replace(schema, "definition service {\n\trelation operator: user\n\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n", definition, 1)
 		expectAccepted(t, checkTD03(t, service, widened))
 	})
-	t.Run(inv78+": a pooled service with a provisioning and no authorization is refused, and a single tenancy declares none", func(t *testing.T) {
+	t.Run(inv78+": a stated pooled tenancy with no authorization is refused, and a single tenancy declares none", func(t *testing.T) {
 		unbound := withoutAuthorizationParts(t, service)
 		expectOneFault(t, Validate(readTD03(t, unbound)).All(), "tenant-provisioning", "needs authorization")
-		single := change(t, service, "tenancy:\n  kind: pooled\n  key: tenant_id\n  claim: tenant\n", "tenancy:\n  kind: single\n  reason: one customer per deployment\n")
+		expectOneFault(t, Validate(readTD03(t, change(t, unbound, line, ""))).All(), "tenant-provisioning", "needs authorization")
+		single := change(t, service, "tenancy:\n  kind: pooled\n  key: tenant_id\n", "tenancy:\n  kind: single\n  reason: one customer per deployment\n")
 		expectOneFault(t, Validate(readTD03(t, single)).All(), "tenant-provisioning", "single", "remove tenancy.provisioning")
 	})
 
@@ -412,9 +437,9 @@ func randomReachSchema(r *rand.Rand) string {
 
 func TestAdminRelation(t *testing.T) {
 	const inv95 = "ST-DECL-INV95-T Checking refuses an admin relation of the provisioning that the schema lacks, that does not admit the person, or that the runtime writes"
-	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire}\n"
+	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n"
 	service, schema := td03Files(t)
-	const plain = "definition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
+	const plain = "definition service {\n\trelation operator: user\n\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
 	if !strings.Contains(schema, plain) {
 		t.Fatal("the schema of TD03 holds no definition service")
 	}
@@ -422,9 +447,17 @@ func TestAdminRelation(t *testing.T) {
 	declared := func(admin string) string {
 		return change(t, service, line, "  provisioning: {resource_type: service, provision: provision, retire: retire, admin: "+admin+"}\n")
 	}
-	t.Run(inv95+": the relation admin of user is accepted, and no admin relation is accepted as before", func(t *testing.T) {
+	t.Run(inv95+": the relation admin of user is accepted", func(t *testing.T) {
 		expectAccepted(t, checkTD03(t, declared("admin"), withAdmin))
-		expectAccepted(t, checkTD03(t, service, withAdmin))
+	})
+	t.Run(inv95+": no admin relation is refused, because the first person of a tenant would hold no grant in it", func(t *testing.T) {
+		for _, provisioning := range []string{"retire: retire}", "retire: retire, self_service: {permission: open_tenant}}"} {
+			none := change(t, service, "retire: retire, admin: admin}", provisioning)
+			fault := expectOneFault(t, checkTD03(t, none, withDefaultProvisioning(t, schema)), "tenant-provisioning", "names no admin relation", "add tenancy.provisioning.admin")
+			if fault.Path != "tenancy.provisioning.admin" {
+				t.Errorf("want the fault at tenancy.provisioning.admin, got %+v", fault)
+			}
+		}
 	})
 	for _, c := range []struct {
 		name, admin string
@@ -488,18 +521,20 @@ func reachWorkBound(text string) int { return len(text) }
 
 func TestTenantServiceRelation(t *testing.T) {
 	const inv103 = "ST-DECL-INV103-T Checking refuses a relation service of the type tenant with no provisioning or with another subject type"
-	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire}\n"
+	const line = "  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n"
 	service, schema := td03Files(t)
 	tenantOf := func(relation string) string { return schema + "\ndefinition tenant {\n\t" + relation + "\n}\n" }
 	t.Run(inv103+": the relation service of the provisioning resource type is accepted, and no relation is accepted as before", func(t *testing.T) {
 		expectAccepted(t, checkTD03(t, service, tenantOf("relation service: service")))
 		expectAccepted(t, checkTD03(t, service, tenantOf("relation auditor: user")))
+		// The default provisioning is on the type service too.
+		expectAccepted(t, checkTD03(t, change(t, service, line, ""), withDefaultProvisioning(t, tenantOf("relation service: service"))))
 	})
 	for _, c := range []struct {
 		name, service, schema, path string
 		texts                       []string
 	}{
-		{"no tenant provisioning", change(t, service, line, "  provisioning: \n"), tenantOf("relation service: service"), "tenancy.provisioning", []string{"tenant provisioning", "service"}},
+		{"a tenant provisioning with no resource type", change(t, service, line, "  provisioning: {provision: provision, retire: retire, admin: admin}\n"), tenantOf("relation service: service"), "tenancy.provisioning", []string{"tenant provisioning", "service"}},
 		{"another subject type", service, tenantOf("relation service: user"), "tenancy.provisioning.resource_type", []string{"admits user", "relation service: service"}},
 		{"a second subject type", service, tenantOf("relation service: service | user"), "tenancy.provisioning.resource_type", []string{"service | user", "no other subject type"}},
 		{"a wildcard subject", service, tenantOf("relation service: service:*"), "tenancy.provisioning.resource_type", []string{"admits service:*", "no wildcard"}},

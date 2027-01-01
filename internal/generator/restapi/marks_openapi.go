@@ -40,7 +40,7 @@ func restoreSchemaName(c types.Collection) string {
 
 // restoreSchema gives the schema of the body of a restore: a new value for each field of a unique rule, and for the
 // rows below the row, or nil when the entity has no such field.
-func restoreSchema(e types.Entity, relations command.Relations) *openAPISchema {
+func restoreSchema(e types.Entity, relations command.Relations, kind string, version int) *openAPISchema {
 	fields, below := relations.Renamable(e.Name)
 	if len(fields) == 0 {
 		return nil
@@ -56,12 +56,18 @@ func restoreSchema(e types.Entity, relations command.Relations) *openAPISchema {
 		}
 		return out
 	}
+	named := func(schema openAPISchema) openAPISchema {
+		nameMembers(&schema, e, version, true)
+		return schema
+	}
 	body := openAPISchema{Type: "object", Description: "New values for the fields of a unique rule, when another row has the old value now; a field that the body leaves out keeps its value", Properties: values(), Closed: true}
+	body = named(body)
 	if _, field := body.Properties["kind"]; !field {
-		body.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{e.Name}, Description: "The name of the entity; a body may leave it out."}
+		body.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{kind}, Description: "The name of the entity; a body may leave it out."}
 	}
 	if below {
-		row := openAPISchema{Type: "object", Properties: values(), Required: []string{"id"}, Closed: true}
+		row := named(openAPISchema{Type: "object", Properties: values(), Closed: true})
+		row.Required = append([]string{"id"}, row.Required...)
 		row.Properties["id"] = openAPISchema{Type: "string", Description: "The ID of a row below the restored one"}
 		body.Properties["rows"] = openAPISchema{Type: "array", Items: &row, Description: fmt.Sprintf("New values for rows below the row, at most %d", maxRestoredRows)}
 	}
@@ -75,7 +81,7 @@ const maxRestoredRows = 1000
 // method: parents are the parameters of the path, and list those of a list of the collection.
 func markOperations(c types.Collection, e types.Entity, base, response string, parents, list []openAPIParam, restore *openAPISchema, keys *idempotencyHeader, entities []types.Entity, errorTypeBase string) map[string]map[string]openAPIOperation {
 	out := map[string]map[string]openAPIOperation{}
-	name, ref := collectionToPascalCase(c.Name), "#/components/schemas/"+e.Name
+	name, ref := collectionToPascalCase(c.Name), "#/components/schemas/"+e.WrittenName()
 	row := rowSchema(ref)
 	if response == "envelope" {
 		row = envelopeResourceSchema(ref)
@@ -109,7 +115,7 @@ func markOperations(c types.Collection, e types.Entity, base, response string, p
 		if response == "envelope" {
 			answer = openAPISchema{Type: "object", Properties: map[string]openAPISchema{"kind": {Type: "string"}, "size": {Type: "integer"}, "items": {Type: "array", Items: &row}, "next": {Type: "string"}}}
 		}
-		operation := openAPIOperation{Summary: "List the " + e.Name + " rows in the " + mark + " via " + c.Name, OperationID: verb + name, Tags: []string{c.Name},
+		operation := openAPIOperation{Summary: "List the " + e.WrittenName() + " rows in the " + mark + " via " + c.Name, OperationID: verb + name, Tags: []string{c.Name},
 			Parameters: append(slices.Clone(parents), params...),
 			Responses:  map[string]openAPIResponse{"200": {Description: "One page of the rows that the caller may " + decided + ", the last one in the " + mark + " first", Content: jsonContent(answer)}}}
 		if len(parents) > 0 {
@@ -124,13 +130,13 @@ func markOperations(c types.Collection, e types.Entity, base, response string, p
 			if e.Tree != nil {
 				large = ", tree.too_large when it has more rows below it than can go at once"
 			}
-			change(op, "trash", "Put a "+e.Name+" in the trash via "+c.Name, "The row, now in the trash: no other request finds it, or a row below it, until it is restored", "row.archived when a row above it is archived"+tree+large)
+			change(op, "trash", "Put a "+e.WrittenName()+" in the trash via "+c.Name, "The row, now in the trash: no other request finds it, or a row below it, until it is restored", "row.archived when a row above it is archived"+tree+large)
 		case types.OpRestore:
-			change(op, "restore", "Take a "+e.Name+" out of the trash via "+c.Name, "The row, as it was before the trash", "row.not_in_trash when it is not in the trash, row.archived when a row above it is archived, row.taken when rows below it have values that other rows have now, which the member rows of the problem names; or another row has a unique value of the row now, which the detail names")
+			change(op, "restore", "Take a "+e.WrittenName()+" out of the trash via "+c.Name, "The row, as it was before the trash", "row.not_in_trash when it is not in the trash, row.archived when a row above it is archived, row.taken when rows below it have values that other rows have now, which the member rows of the problem names; or another row has a unique value of the row now, which the detail names")
 		case types.OpArchive:
-			change(op, "archive", "Put a "+e.Name+" in the archive via "+c.Name, "The row, now read-only and in no list that does not name it", "row.archived when it"+above+" is archived already"+tree)
+			change(op, "archive", "Put a "+e.WrittenName()+" in the archive via "+c.Name, "The row, now read-only and in no list that does not name it", "row.archived when it"+above+" is archived already"+tree)
 		case types.OpUnarchive:
-			change(op, "unarchive", "Take a "+e.Name+" out of the archive via "+c.Name, "The row, which can be changed again", "row.not_archived when it is not archived, row.archived when a row above it is")
+			change(op, "unarchive", "Take a "+e.WrittenName()+" out of the archive via "+c.Name, "The row, which can be changed again", "row.not_archived when it is not archived, row.archived when a row above it is")
 		case types.OpListTrash:
 			page(op, "listTrash", "trash", "restore")
 		case types.OpListArchive:

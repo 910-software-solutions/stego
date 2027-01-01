@@ -25,8 +25,7 @@ error_type_base: https://errors.example.com/spaces/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -76,6 +75,7 @@ const treeWiringSchema = `definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }

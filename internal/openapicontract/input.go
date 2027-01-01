@@ -4,10 +4,12 @@ package openapicontract
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +64,16 @@ const serviceDocument = "openapi.json"
 // MaxDocument is the most bytes of an OpenAPI input.
 const MaxDocument = 1 << 20
 
+// withoutIndent gives the JSON document of the service with no white space between its members, so the indent that makes
+// it easy to read does not count for MaxDocument. A document that is no JSON stays as it is, and its check tells so.
+func withoutIndent(document []byte) []byte {
+	var short bytes.Buffer
+	if err := json.Compact(&short, document); err != nil {
+		return document
+	}
+	return short.Bytes()
+}
+
 // Check syntax before the OpenAPI loader. YAML aliases and duplicate keys must
 // not change the meaning of a captured contract.
 func checkDocument(data []byte) error {
@@ -100,9 +112,12 @@ func checkDocument(data []byte) error {
 					// operation of a command (ST-SUP-RC20-OC53), x-kept a patch member that a write cannot change
 					// (ST-SUP-RC20-OC46), x-stego-opaque a command answer with an opaque protobuf member
 					// (ST-SUP-RC20-OC54), x-output-only a request member that the server sets (ST-SUP-RC20-OC55), and
-					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63). RowVersionMark marks a
-					// parameter.
-					if !documentMarks[key.Value] || value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
+					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63).
+					// RowVersionMark marks a parameter. x-stego-old-name-of names the member that a deprecated member is an old name of (ST-SUP-RC20-OC73).
+					// x-stego-old-name-of names the member that a deprecated member is an old name of, and x-stego-default gives the
+					// default of a member with two names (ST-SUP-RC20-OC73).
+					oldName := key.Value == "x-stego-old-name-of" && value.Tag == "!!str" && len(value.Value) <= 63
+					if value.Kind != yaml.ScalarNode || !oldName && key.Value != "x-stego-default" && (!documentMarks[key.Value] || value.Tag != "!!bool") {
 						return fmt.Errorf("unsupported OpenAPI extension")
 					}
 					// All body fields are excluded from diagnostics, including sensitive fields.
@@ -126,34 +141,120 @@ func checkDocument(data []byte) error {
 }
 
 // documentMarks are the extensions that an OpenAPI input may hold, each with a boolean value.
-var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true,
-	"x-stego-upload": true, RowVersionMark: true}
+var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-old-address": true, "x-stego-upload": true,
+	RowVersionMark: true}
 
 // RowVersionMark marks the If-Match parameter of a change of a stored row, which takes the version of the row
 // (ST-SUP-RC20-OC76), so a client can read it in the row that it changes. The tag of another thing, such as of the
 // bytes of a file, has no mark.
 const RowVersionMark = "x-stego-row-version"
 
+// AtAddress stands in an operation ID between the first ID and the address, in the document of a collection that is
+// served at more than one address.
+const AtAddress = "At"
+
+// WithoutOldAddresses takes the operations at the old addresses of a collection, and the schemas that only they use, out
+// of a document, and gives the operations at the present address the first operation IDs. A client that is made now uses
+// the present address, which gives the same rows, and its methods keep their names (ST-SUP-RC20-OC77).
+func WithoutOldAddresses(doc *openapi3.T) {
+	const mark = "x-stego-old-address"
+	var old []string
+	for p, item := range doc.Paths.Map() {
+		for method, operation := range item.Operations() {
+			if operation.Extensions[mark] == true {
+				old = append(old, operation.OperationID)
+				item.SetOperation(method, nil)
+			}
+		}
+		if len(item.Operations()) == 0 {
+			doc.Paths.Delete(p)
+		}
+	}
+	for _, item := range doc.Paths.Map() {
+		for _, operation := range item.Operations() {
+			for _, id := range old {
+				address, found := strings.CutPrefix(operation.OperationID, id+AtAddress)
+				if found && address != "" && address[0] >= 'A' && address[0] <= 'Z' {
+					operation.OperationID = id
+					break
+				}
+			}
+		}
+	}
+	if doc.Components == nil {
+		return
+	}
+	for name, schema := range doc.Components.Schemas {
+		if schema != nil && schema.Value != nil && schema.Value.Extensions[mark] == true {
+			delete(doc.Components.Schemas, name)
+		}
+	}
+}
+
+// RequirePresentNames makes each schema require the present name of a field where the document asks for one of its
+// names: a client that is made now gives the present one (ST-SUP-RC20-OC73).
+func RequirePresentNames(doc *openapi3.T) {
+	if doc.Components == nil {
+		return
+	}
+	for _, ref := range doc.Components.Schemas {
+		if ref == nil || ref.Value == nil {
+			continue
+		}
+		schema := ref.Value
+		schema.AllOf = slices.DeleteFunc(schema.AllOf, func(part *openapi3.SchemaRef) bool {
+			if part == nil || part.Ref != "" || part.Value == nil || part.Value.Type != nil || len(part.Value.Properties)+len(part.Value.Required)+len(part.Value.AllOf) != 0 || len(part.Value.AnyOf) < 2 {
+				return false
+			}
+			present := ""
+			for _, choice := range part.Value.AnyOf {
+				if choice.Value == nil || len(choice.Value.Required) != 1 {
+					return false
+				}
+				name := choice.Value.Required[0]
+				property := schema.Properties[name]
+				if property == nil || property.Value == nil {
+					return false
+				}
+				if property.Value.Extensions["x-stego-old-name-of"] == nil {
+					present = name
+				}
+			}
+			if present != "" {
+				schema.Required = append(schema.Required, present)
+			}
+			return present != ""
+		})
+	}
+}
+
+// Load reads and checks the document. What an upload that can continue adds to it is not in the result.
 func Load(ctx gen.Context) (*openapi3.T, error) {
+	doc, _, err := LoadUploads(ctx)
+	return doc, err
+}
+
+// LoadUploads is Load, and gives the path of each file whose upload can continue, with the path of its uploads.
+func LoadUploads(ctx gen.Context) (*openapi3.T, map[string]string, error) {
 	inputs := ctx.Inputs
 	root, names, err := "", []string(nil), error(nil)
 	if _, set := ctx.ComponentConfig["document"]; !set {
 		// The service's own document, which the rest-api component emits in the same generation (ST-SUP-RC06-OC09).
 		if ctx.ServiceOpenAPI == nil {
-			return nil, fmt.Errorf("SDK requires the setting document, or the rest-api component or a command or query route of the service, whose OpenAPI document the client is then made from")
+			return nil, nil, fmt.Errorf("SDK requires the setting document, or the rest-api component or a command or query route of the service, whose OpenAPI document the client is then made from")
 		}
-		root, names, inputs = serviceDocument, []string{serviceDocument}, map[string][]byte{serviceDocument: ctx.ServiceOpenAPI}
+		root, names, inputs = serviceDocument, []string{serviceDocument}, map[string][]byte{serviceDocument: withoutIndent(ctx.ServiceOpenAPI)}
 	} else if root, names, err = sourceNames(ctx.ComponentConfig); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sources := map[string][]byte{}
 	for _, name := range names {
 		data, present := inputs[name]
 		if !present {
-			return nil, fmt.Errorf("missing captured OpenAPI source %q", name)
+			return nil, nil, fmt.Errorf("missing captured OpenAPI source %q", name)
 		}
 		if err := checkDocument(data); err != nil {
-			return nil, fmt.Errorf("OpenAPI source %q: %w", name, err)
+			return nil, nil, fmt.Errorf("OpenAPI source %q: %w", name, err)
 		}
 		sources["/"+name] = data
 	}
@@ -173,20 +274,23 @@ func Load(ctx gen.Context) (*openapi3.T, error) {
 	}
 	doc, err := loader.LoadFromDataWithPath(sources["/"+root], &url.URL{Scheme: "stego", Path: "/" + root})
 	if err != nil {
-		return nil, fmt.Errorf("cannot resolve captured OpenAPI contract: %w", err)
+		return nil, nil, fmt.Errorf("cannot resolve captured OpenAPI contract: %w", err)
 	}
+	WithoutOldAddresses(doc)
+	RequirePresentNames(doc)
 	if err := checkSchemaGraph(doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !strings.HasPrefix(doc.OpenAPI, "3.0.") {
-		return nil, fmt.Errorf("SDK supports OpenAPI 3.0")
+		return nil, nil, fmt.Errorf("SDK supports OpenAPI 3.0")
 	}
 	if err := doc.Validate(deadline); err != nil {
-		return nil, fmt.Errorf("invalid OpenAPI contract: %w", err)
+		return nil, nil, fmt.Errorf("invalid OpenAPI contract: %w", err)
 	}
 	if doc.Paths.Len() == 0 || doc.Paths.Len() > 256 {
-		return nil, fmt.Errorf("SDK requires 1 through 256 paths")
+		return nil, nil, fmt.Errorf("SDK requires 1 through 256 paths")
 	}
+	uploads := takeUploads(doc)
 	operations := 0
 	for _, item := range doc.Paths.Map() {
 		for method, op := range item.Operations() {
@@ -194,13 +298,13 @@ func Load(ctx gen.Context) (*openapi3.T, error) {
 			switch method {
 			case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD":
 			default:
-				return nil, fmt.Errorf("unsupported SDK HTTP method")
+				return nil, nil, fmt.Errorf("unsupported SDK HTTP method")
 			}
 			if op.OperationID == "" || len(op.OperationID) > 128 {
-				return nil, fmt.Errorf("SDK operations require bounded operation IDs")
+				return nil, nil, fmt.Errorf("SDK operations require bounded operation IDs")
 			}
 			if len(op.Callbacks) > 0 {
-				return nil, fmt.Errorf("SDK callbacks are unsupported")
+				return nil, nil, fmt.Errorf("SDK callbacks are unsupported")
 			}
 			if op.RequestBody != nil {
 				content := op.RequestBody.Value.Content
@@ -209,36 +313,36 @@ func Load(ctx gen.Context) (*openapi3.T, error) {
 					// A command that takes files has its JSON in the part request, or beside the form, and an upload has
 					// the bytes of one file (ST-SUP-RC24-OC18, ST-SUP-RC06-OC13).
 					if name != "application/json" && (name != "multipart/form-data" || method != "POST" || body == nil) && (method != "PUT" || !Binary(content)) {
-						return nil, fmt.Errorf("SDK requests require application/json, or in a PUT the bytes of a file, or in a POST multipart/form-data with the JSON in its part request or beside it")
+						return nil, nil, fmt.Errorf("SDK requests require application/json, or in a PUT the bytes of a file, or in a POST multipart/form-data with the JSON in its part request or beside it")
 					}
 				}
 			}
 			for code, response := range op.Responses.Map() {
 				for name := range response.Value.Content {
 					if name != "application/json" && (method != "GET" || code != "200" || !Binary(response.Value.Content)) {
-						return nil, fmt.Errorf("SDK responses require application/json, or for a 200 of a GET the bytes of a file")
+						return nil, nil, fmt.Errorf("SDK responses require application/json, or for a 200 of a GET the bytes of a file")
 					}
 				}
 			}
 		}
 	}
 	if operations > 512 {
-		return nil, fmt.Errorf("SDK operation limit exceeded")
+		return nil, nil, fmt.Errorf("SDK operation limit exceeded")
 	}
 	if doc.Components != nil {
 		if len(doc.Components.Callbacks) > 0 {
-			return nil, fmt.Errorf("SDK callbacks are unsupported")
+			return nil, nil, fmt.Errorf("SDK callbacks are unsupported")
 		}
 		for _, scheme := range doc.Components.SecuritySchemes {
 			if scheme.Value.Type != "http" || scheme.Value.Scheme != "bearer" {
-				return nil, fmt.Errorf("SDK authentication supports HTTP bearer tokens")
+				return nil, nil, fmt.Errorf("SDK authentication supports HTTP bearer tokens")
 			}
 		}
 	}
 	if err := internalize(doc, deadline, root); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return doc, nil
+	return doc, uploads, nil
 }
 
 // Bound schema expansion before the backend handles allOf and nested objects.

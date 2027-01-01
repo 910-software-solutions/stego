@@ -113,7 +113,8 @@ func validateResets(service *types.ServiceDeclaration) []ValidationError {
 	return faults
 }
 
-// sharedPermission names an operation other than the command at index self that checks permission on resourceType:
+// sharedPermission names an operation other than the command at index self, or any for a self below 0, that checks
+// permission on resourceType:
 // an operation of an entity of that resource type, a command, a query or a worker, or a command of another resource
 // type that writes an entity of the resets of the command at index self (resetWriters); or empty for none.
 func sharedPermission(service *types.ServiceDeclaration, self int, resourceType, permission string) string {
@@ -366,6 +367,9 @@ func checkingPermissions(service *types.ServiceDeclaration, self int, resourceTy
 // service-level resource is no reset guard: the runtime records no row on which it decided its permission, also for
 // an effect or a write, so it cannot check the field (security review of PR #491, L1).
 func resetWriters(service *types.ServiceDeclaration, self int) []types.Command {
+	if self < 0 {
+		return nil
+	}
 	reset := service.Commands[self]
 	entities := map[string]bool{}
 	for _, r := range reset.ResetsAttempts {

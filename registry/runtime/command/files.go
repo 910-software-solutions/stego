@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 )
 
 // The files of a row (ST-SUP-RP31, ST-SUP-Q320). The Go value of a file field is a files.File, which holds no byte.
@@ -34,6 +37,12 @@ type FileField[T any] struct {
 	// Keep is true for a field that keeps its versions: a new file with other bytes becomes the next version, and each
 	// version before it stays as it is until the row goes (ST-SUP-RC20-OC74).
 	Keep bool
+	// Scan is true for a field that declares a scan: each new file of it waits for the answer before anyone reads it
+	// (ST-SUP-RP31-LC06).
+	Scan bool
+	// LargeVideo is true for a field with a scan that declares too_large: accept_video_not_scanned. A file of more than
+	// files.ScanBytes is then taken when it is a video in its form, and carries the mark files.ScanTooLarge.
+	LargeVideo bool
 	// Get and Set read and write the field of a value.
 	Get func(value T) files.File
 	Set func(value *T, file files.File)
@@ -67,6 +76,11 @@ const (
 	// than the one that If-Match names, and If-Match names none.
 	CodeFileChanged = "file.version_changed"
 	CodeFileUnnamed = "file.version_required"
+	CodeFileWaiting = "file.waiting"
+	// CodeFileNotScannable refuses a file that is larger than the scanner takes and no video that the field permits, and
+	// CodeFileStore answers while the object storage does not take a large file.
+	CodeFileNotScannable = "file.not_scannable"
+	CodeFileStore        = "file.unavailable"
 )
 
 func fileExists(field string) *FileError {
@@ -87,6 +101,14 @@ func fileUnnamed(field string) *FileError {
 func fileTooLarge(field string, most int64) *FileError {
 	return &FileError{Status: http.StatusRequestEntityTooLarge, Code: CodeFileTooLarge, Field: field,
 		Reason: fmt.Sprintf("the file holds more than %d bytes", most)}
+}
+
+func fileNotScannable(field string, videos []string) *FileError {
+	reason := fmt.Sprintf("the scanner takes files of at most %d bytes", int64(files.ScanBytes))
+	if len(videos) > 0 {
+		reason += ", and only a video can be larger: " + strings.Join(videos, " or ")
+	}
+	return &FileError{Status: http.StatusRequestEntityTooLarge, Code: CodeFileNotScannable, Field: field, Reason: reason}
 }
 
 func fileType(field string) *FileError {
@@ -136,11 +158,71 @@ func (h *Handle[P]) File(name string) (files.File, error) {
 	return f, nil
 }
 
+// ErrFileNotReady is the error of a read of a file whose scan did not end, or that the scan refused. A fill sees the
+// state of a file before it reads it.
+var ErrFileNotReady = errors.New("command: the file is not ready to be read")
+
+// ReadFile writes the bytes of the file f, of a row that the fill of a worker read, to to, piece by piece, from the
+// store that holds them now (ST-SUP-RP31-LC04, ST-SUP-RP31-LC06). It keeps one piece in memory, so a fill that needs
+// no whole file gives a writer that keeps none. The transaction of the run stays open while it reads, so only a worker
+// reads a file: a client gets it from the download route, which holds no transaction. A store that does not answer is a
+// failure that passes, and the run, or its message, is tried again.
+func (h *Handle[P]) ReadFile(ctx context.Context, f files.File, to io.Writer) error {
+	s := h.st
+	if err := s.enter(); err != nil {
+		return err
+	}
+	defer s.leave()
+	const step = "read a file"
+	switch {
+	case s.permission == "":
+		return s.breakWith(internalf("%s is no worker, and only a worker reads the bytes of a file", s.action))
+	case s.rt.files == nil || f.IsZero() || f.IsNew() || to == nil:
+		return s.breakWith(internalf("%s reads a file that no row holds", s.action))
+	case f.State() != files.Ready:
+		return ErrFileNotReady
+	}
+	in := func(ctx context.Context, read func(ctx context.Context, tx files.Tx) error) error {
+		return read(ctx, filesTx{rowsTx{s}})
+	}
+	var reader *files.Reader
+	err := in(ctx, func(ctx context.Context, tx files.Tx) (err error) {
+		reader, err = s.rt.files.Open(ctx, tx, s.tenant.ID(), f.ID())
+		return err
+	})
+	if err != nil {
+		return s.fileFailed(ctx, step, err)
+	}
+	defer reader.Close()
+	for n := range reader.Pieces() {
+		piece, err := reader.Read(ctx, in, n)
+		if err != nil {
+			return s.fileFailed(ctx, step, err)
+		}
+		if _, err := to.Write(piece); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fileFailed gives the error of a read of a file.
+func (s *state) fileFailed(ctx context.Context, step string, err error) error {
+	switch {
+	case errors.Is(err, files.ErrUnreachable), errors.Is(err, files.ErrOtherStore):
+		return s.breakWith(unavailablef("a file was not read: its store does not answer, or this release does not know it"))
+	case errors.Is(err, files.ErrNotFound), errors.Is(err, files.ErrLost), errors.Is(err, files.ErrOpen):
+		return s.breakWith(internalf("a file was not read: %v", err))
+	}
+	return s.fail(ctx, step, err)
+}
+
 // checkFileFields refuses a file field that lacks a part or gives no limits.
 func checkFileFields[T any](entity string, fields []FileField[T]) error {
 	for i, f := range fields {
-		if f.EntityID == "" || f.ID == "" || f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxFileBytes {
-			return fmt.Errorf("command: a file field of %s needs the IDs of its entity and of itself, its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxFileBytes)
+		if f.EntityID == "" || f.ID == "" || f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxLargeBytes ||
+			f.LargeVideo != (f.Scan && f.MaxBytes > files.ScanBytes) {
+			return fmt.Errorf("command: a file field of %s needs the IDs of its entity and of itself, its name, its reader and writer, its media types and its most bytes, from 1 to %d, with LargeVideo for one that takes more than its scanner", entity, int64(files.MaxLargeBytes))
 		}
 		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name || o.ID == f.ID }) {
 			return fmt.Errorf("command: %s has the file field %s two times", entity, f.Name)
@@ -195,6 +277,10 @@ func (r *Repository[T]) newFiles(ctx context.Context, from *T, row string, value
 				}
 			}
 			after = after.OfVersion(of.Version)
+			field.Set(&value, after)
+		}
+		if field.Scan {
+			after = after.ToCheck()
 			field.Set(&value, after)
 		}
 		out = append(out, files.New{Owner: of, File: after})
@@ -262,10 +348,15 @@ func (r *Repository[T]) deleteFiles(ctx context.Context, rows ...view[T]) error 
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}
-	if len(gone.Outside) > 0 {
+	if len(gone.Outside) > 0 && !s.rt.files.Outsides() {
 		// A release that knows no store outside the database cannot remove the bytes there, such as after a rollback.
 		return s.breakWith(internalf("a deleted file of %s is in a store that this release does not know", r.entity.spec.Name))
 	}
+	left, err := filesoutbox.Messages(gone.Outside)
+	if err != nil {
+		return s.fail(ctx, step, err)
+	}
+	s.staged = append(s.staged, left...)
 	s.fileBytes -= gone.Bytes
 	return nil
 }
@@ -306,6 +397,29 @@ func spaceRefusal(err error) error {
 	}
 	return &FileError{Status: http.StatusRequestEntityTooLarge, Code: CodeFileSpace,
 		Reason: fmt.Sprintf("the files of the tenant use %d of %d bytes, and the new file does not fit", full.Used, full.Limit)}
+}
+
+// filesWait refuses a request with new files while too many bytes wait in the database for the store outside it
+// (ST-SUP-RP31-LC04). It holds no connection when it returns.
+func (rt *Runtime) filesWait(ctx context.Context) error {
+	if !rt.cfg.FilesLeave {
+		return nil
+	}
+	limit := rt.cfg.FilesWaiting
+	if limit == 0 {
+		limit = files.WaitingBytes
+	}
+	err := files.Full(ctx, rt.cfg.DB, limit)
+	switch {
+	case errors.Is(err, files.ErrWaiting):
+		return &FileError{Status: http.StatusServiceUnavailable, Code: CodeFileWaiting,
+			Reason: "too many files wait for the store outside the database; try again after Retry-After"}
+	case err != nil && statementUnavailable(ctx, err):
+		return unavailablef("the waiting files were not counted")
+	case err != nil:
+		return internalf("the waiting files were not counted")
+	}
+	return nil
 }
 
 // fileSpace is the most bytes of the files of a tenant that has no limit of its own.

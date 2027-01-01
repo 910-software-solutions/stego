@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/types"
@@ -116,7 +117,6 @@ func TestFileFields(t *testing.T) {
 			"a unique invariant":          {"invariants[0].by", []string{"commands:\n", "invariants:\n  - {name: one, kind: unique, on: Photo, by: [content]}\ncommands:\n"}},
 			"an upsert key":               {"collections.photos.upsert_key", []string{"operations: [read]", "operations: [read, upsert]\n    upsert_key: [content]"}},
 			"a patchable file":            {"collections.photos.patchable", []string{"operations: [read]", "operations: [read, patch]\n    patchable: [content]"}},
-			"a rename":                    {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: rename, entity: Photo, field: content, from: old}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
 			"a retype to a file":          {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: retype, entity: Photo, field: content, from: string}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
 			"a retype from a file":        {"schema_changes[0].from", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: retype, entity: Photo, field: count, from: file}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
 			"a seal":                      {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: seal, entity: Photo, field: content}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
@@ -161,6 +161,75 @@ func TestFileFields(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DECL-INV116-T With object storage a file has up to 5 GiB, and a scan names a provider that STEGO has and a time of at most 30 days", func(t *testing.T) {
+		const files, outside, large = "files: {tenant_bytes: 2GiB}", "files: {tenant_bytes: 2GiB, object_storage: true}", "- { name: content, type: file, max_bytes: 100MiB, media_types: any, scan: {provider: clamav, keep_refused: 72h} }"
+		service := photoWith(t, files, outside, field, large)
+		f := service.Entities[0].Fields[2]
+		keep, err := f.Scan.Keep()
+		if faults := fileFaults(service); len(faults) != 0 || !f.Outside || f.FileBytes() != 100<<20 || f.LargeVideo() || types.LargeFiles(service.Entities) || keep != 72*time.Hour || err != nil || len(FileWarnings(service)) != 0 {
+			t.Fatalf("a field with object storage and a scan: %v, %+v, %v", faults, f, FileWarnings(service))
+		}
+		for name, c := range map[string]struct {
+			replace []string
+			path    string
+		}{
+			"no object storage":       {[]string{field, large}, "entities[0].fields[2].max_bytes"},
+			"more than 5 GiB":         {[]string{files, outside, field, "- { name: content, type: file, max_bytes: 5121MiB, media_types: [video/mp4] }"}, "entities[0].fields[2].max_bytes"},
+			"a provider that is none": {[]string{files, outside, field, strings.Replace(large, "clamav", "virus-total", 1)}, "entities[0].fields[2].scan.provider"},
+			"31 days":                 {[]string{files, outside, field, strings.Replace(large, "72h", "744h", 1)}, "entities[0].fields[2].scan.keep_refused"},
+			"no time":                 {[]string{files, outside, field, strings.Replace(large, "72h", "0s", 1)}, "entities[0].fields[2].scan.keep_refused"},
+			"no duration":             {[]string{files, outside, field, strings.Replace(large, "72h", "3 days", 1)}, "entities[0].fields[2].scan.keep_refused"},
+			"a scan of a number":      {[]string{"- { name: count, type: int32 }", "- { name: count, type: int32, scan: {provider: clamav} }"}, "entities[0].fields[1].scan"},
+		} {
+			if faults := fileFaults(photoWith(t, c.replace...)); len(faults) != 1 || faults[0].Path != c.path {
+				t.Errorf("%s gives %v, want one fault at %s", name, faults, c.path)
+			}
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A field with a scan takes a file that is larger than the provider checks only as a video that the declaration accepts with no scan", func(t *testing.T) {
+		with := func(size, kinds, scan string) *types.ServiceDeclaration {
+			return photoWith(t, "files: {tenant_bytes: 2GiB}", "files: {tenant_bytes: 20GiB, object_storage: true}", field,
+				"- { name: content, type: file, max_bytes: "+size+", media_types: "+kinds+scan+" }")
+		}
+		const refuse, omitted, accept = ", scan: {provider: clamav, too_large: refuse}", ", scan: {provider: clamav}", ", scan: {provider: clamav, too_large: accept_video_not_scanned}"
+		for name, c := range map[string]struct {
+			size, kinds, scan, path string
+			words                   []string
+		}{
+			"all that the provider checks":       {"2000MiB", "any", refuse, "", nil},
+			"a video of 5 GiB, accepted":         {"5GiB", "any", accept, "", nil},
+			"a list with one video":              {"2001MiB", "[image/png, video/quicktime]", accept, "", nil},
+			"videos with no scan":                {"5GiB", "[video/mp4, video/quicktime]", "", "", nil},
+			"over the provider, refused":         {"2001MiB", "any", refuse, ".max_bytes", []string{"at most 2000MiB", "accept_video_not_scanned"}},
+			"over the provider, nothing stated":  {"5GiB", "[video/mp4]", omitted, ".max_bytes", []string{"at most 2000MiB", "accept_video_not_scanned"}},
+			"accepted with no video":             {"5GiB", "[image/png]", accept, ".scan.too_large", []string{"video/mp4"}},
+			"accepted with nothing too large":    {"2000MiB", "any", accept, ".scan.too_large", []string{"max_bytes"}},
+			"a value that is not known":          {"100MiB", "any", ", scan: {provider: clamav, too_large: accept}", ".scan.too_large", []string{"not known"}},
+			"no scan and any type":               {"2001MiB", "any", "", ".max_bytes", []string{"no scan"}},
+			"no scan and one type of no video":   {"2001MiB", "[video/mp4, image/png]", "", ".max_bytes", []string{"no scan"}},
+			"no scan, at the most of the others": {"2000MiB", "any", "", "", nil},
+		} {
+			service := with(c.size, c.kinds, c.scan)
+			faults := fileFaults(service)
+			if c.path == "" {
+				if f := service.Entities[0].Fields[2]; len(faults) != 0 || f.LargeVideo() != (c.scan == accept) || !types.LargeFiles(service.Entities) {
+					t.Errorf("%s gives %v, and the field %+v", name, faults, f)
+				}
+				continue
+			}
+			if len(faults) != 1 || faults[0].Path != "entities[0].fields[2]"+c.path {
+				t.Errorf("%s gives %v, want one fault at %s", name, faults, c.path)
+				continue
+			}
+			for _, word := range append(c.words, `"content"`) {
+				if !strings.Contains(faults[0].Message, word) {
+					t.Errorf("%s gives %q, which does not say %s", name, faults[0].Message, word)
+				}
+			}
+		}
+	})
+
 	t.Run("ST-DECL-INV116-T A file field counts as a view until it states counts_as_view: false, and a service with no file field may name a query download", func(t *testing.T) {
 		if f := photoWith(t).Entities[0].Fields[2]; f.Preview() {
 			t.Error("a field that states nothing is a preview")
@@ -178,10 +247,10 @@ func TestFileFields(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-DECL-INV116-T A rename of the field that gives a file its name is accepted", func(t *testing.T) {
-		service := photoWith(t, "commands:\n", "schema_changes:\n  - {id: s, kind: rename, entity: Photo, field: name, from: title}\nschema_history:\n  - {change: s, phase: expand}\ncommands:\n")
+	t.Run("ST-DECL-INV116-T A new name with its id for the file and for the field that gives it its name is accepted", func(t *testing.T) {
+		service := photoWith(t, "{ name: name,", "{ name: title, id: name,", "{ name: content,", "{ name: picture, id: content,", "name_from: name", "name_from: title")
 		if faults := fileFaults(service); len(faults) != 0 {
-			t.Errorf("a rename is refused: %v", faults)
+			t.Errorf("a new name is refused: %v", faults)
 		}
 	})
 

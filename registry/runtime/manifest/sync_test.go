@@ -75,17 +75,17 @@ func stepCase(t *testing.T, name, setup string, m Manifest, refused bool) {
 
 const (
 	stepSchema = "CREATE SCHEMA stego_steps; REVOKE ALL ON SCHEMA stego_steps FROM PUBLIC;\n"
-	noteV2     = "ALTER TABLE public.books ADD COLUMN note_v2 text;\n"
+	noteV2     = "ALTER TABLE public.books ADD COLUMN note_v2 integer;\n"
 	noteSync   = "CREATE TRIGGER books_note_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_note_sync();\n"
 )
 
 func TestSyncTrigger(t *testing.T) {
 	note := func(t *testing.T) string {
-		return stepSchema + noteV2 + syncSQL(t, "books_note_sync", "note", "note_v2", "identity")
+		return stepSchema + noteV2 + syncSQL(t, "books_note_sync", "note", "note_v2", "text-int4")
 	}
 
 	t.Run("ST-SUP-RP15-LC02-T01 Check accepts the sync trigger of a later step in its strict template form", func(t *testing.T) {
-		stepCase(t, "identity of note to note_v2", note(t)+noteSync, stepManifest(), false)
+		stepCase(t, "text note to integer note_v2", note(t)+noteSync, stepManifest(), false)
 		stepCase(t, "the same with the column list {note, note_v2} and enabled always",
 			note(t)+"CREATE TRIGGER books_note_sync BEFORE INSERT OR UPDATE OF note, note_v2 ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_note_sync();\nALTER TABLE public.books ENABLE ALWAYS TRIGGER books_note_sync;\n",
 			stepManifest(), false)
@@ -102,7 +102,7 @@ func TestSyncTrigger(t *testing.T) {
 			admin, _ := database(t)
 			hostile := map[string]string{"text": "'abc'", "bigint": "9999999999", "integer": "7", "numeric": "1.5", "boolean": "true",
 				"uuid": "'00000000-0000-0000-0000-000000000009'"}
-			for i, c := range SyncConversions[1:] {
+			for i, c := range SyncConversions {
 				table := fmt.Sprintf("conv_%d", i)
 				statement, err := SyncFunction("public", table+"_sync", 1, Sync{Change: "conv", Owner: testOwner, K: "k", U: "u", Conversion: c})
 				if err != nil {
@@ -153,27 +153,31 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 		plain.Tables[1].Entity = false
 		noSteps := stepManifest()
 		noSteps.Schemas = nil
-		edited := strings.Replace(base, "NEW.note := NEW.note_v2;", "NEW.note_v2 := NEW.note;", 1)
+		const back = "NEW.note := CAST(NEW.note_v2 AS pg_catalog.text);"
+		edited := strings.Replace(base, back, "NEW.note_v2 := CAST(NEW.note AS pg_catalog.int4);", 1)
+		if edited == base {
+			t.Fatalf("the sync function does not hold %s", back)
+		}
 		for _, c := range []struct{ name, setup string }{
 			// Rule 2: the pair.
-			{"K is the key id", stepSchema + "ALTER TABLE public.books ADD COLUMN id_v2 uuid;\n" + syncSQL(t, "books_id_sync", "id", "id_v2", "identity") +
+			{"K is the key id", stepSchema + "ALTER TABLE public.books ADD COLUMN id_v2 text;\n" + syncSQL(t, "books_id_sync", "id", "id_v2", "uuid-text") +
 				"CREATE TRIGGER books_id_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_id_sync();\n"},
-			{"K is the tenant column", stepSchema + "ALTER TABLE public.books ADD COLUMN tenant_v2 text;\n" + syncSQL(t, "books_tenant_sync", "tenant_id", "tenant_v2", "identity") +
+			{"K is the tenant column", stepSchema + "ALTER TABLE public.books ADD COLUMN tenant_v2 integer;\n" + syncSQL(t, "books_tenant_sync", "tenant_id", "tenant_v2", "text-int4") +
 				"CREATE TRIGGER books_tenant_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_tenant_sync();\n"},
-			{"K is in a unique key", stepSchema + "ALTER TABLE public.books ADD COLUMN folder_v2 uuid;\n" + syncSQL(t, "books_folder_sync", "folder_id", "folder_v2", "identity") +
+			{"K is in a unique key", stepSchema + "ALTER TABLE public.books ADD COLUMN folder_v2 text;\n" + syncSQL(t, "books_folder_sync", "folder_id", "folder_v2", "uuid-text") +
 				"CREATE TRIGGER books_folder_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_folder_sync();\n"},
-			{"K is not in the manifest", stepSchema + "ALTER TABLE public.books ADD COLUMN extra text, ADD COLUMN extra_v2 text;\n" + syncSQL(t, "books_extra_sync", "extra", "extra_v2", "identity") +
+			{"K is not in the manifest", stepSchema + "ALTER TABLE public.books ADD COLUMN extra text, ADD COLUMN extra_v2 integer;\n" + syncSQL(t, "books_extra_sync", "extra", "extra_v2", "text-int4") +
 				"CREATE TRIGGER books_extra_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_extra_sync();\n"},
-			{"U has a default", strings.Replace(base, "ADD COLUMN note_v2 text", "ADD COLUMN note_v2 text DEFAULT 'x'", 1) + noteSync},
-			{"U is generated", strings.Replace(base, "ADD COLUMN note_v2 text", "ADD COLUMN note_v2 text GENERATED ALWAYS AS (upper(note)) STORED", 1) + noteSync},
-			{"the conversion does not fit the types", stepSchema + "ALTER TABLE public.books ADD COLUMN note_v2 integer;\n" + syncSQL(t, "books_note_sync", "note", "note_v2", "identity") + noteSync},
+			{"U has a default", strings.Replace(base, "ADD COLUMN note_v2 integer", "ADD COLUMN note_v2 integer DEFAULT 1", 1) + noteSync},
+			{"U is generated", strings.Replace(base, "ADD COLUMN note_v2 integer", "ADD COLUMN note_v2 integer GENERATED ALWAYS AS (length(note)) STORED", 1) + noteSync},
+			{"the conversion does not fit the types", stepSchema + "ALTER TABLE public.books ADD COLUMN note_v2 bigint;\n" + syncSQL(t, "books_note_sync", "note", "note_v2", "text-int4") + noteSync},
 			{"two sync triggers", base + noteSync + "ALTER TABLE public.books ADD COLUMN pages_text text;\n" + syncSQL(t, "books_pages_sync", "pages", "pages_text", "int4-text") +
 				"CREATE TRIGGER books_pages_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_pages_sync();\n"},
 			// Rules 3, 4 and 6: the function.
 			{"the body moves the other way", edited + noteSync},
 			{"the body has one more space", strings.Replace(base, "RETURN NEW;", "RETURN NEW; ", 1) + noteSync},
 			{"a conversion that is not in the list", strings.Replace(base, "$stego_sync$\nBEGIN", "$stego_sync$\nBEGIN", 1) + noteSync + "CREATE OR REPLACE FUNCTION stego_steps.books_note_sync() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $f$" +
-				strings.ReplaceAll(mustSource(t, "note", "note_v2"), "NEW.note;", "pg_catalog.lower(NEW.note);") + "$f$;\n"},
+				strings.ReplaceAll(mustSource(t, "note", "note_v2"), back, "NEW.note := pg_catalog.lower(CAST(NEW.note_v2 AS pg_catalog.text));") + "$f$;\n"},
 			{"SECURITY DEFINER", base + noteSync + "ALTER FUNCTION stego_steps.books_note_sync() SECURITY DEFINER;\n"},
 			{"another setting", base + noteSync + "ALTER FUNCTION stego_steps.books_note_sync() SET work_mem = '64kB';\n"},
 			{"no search path", base + noteSync + "ALTER FUNCTION stego_steps.books_note_sync() RESET search_path;\n"},
@@ -206,16 +210,16 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 		// SyncSource renders no constant with a backslash or a control character, and no fill value for a conversion
 		// that cannot fail.
 		for name, c := range map[string]Sync{
-			"a fill value with a backslash":      {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[len(SyncConversions)-1], Fill: `a\`, HasFill: true},
-			"a backfill role with a backslash":   {Change: "c", Owner: `o\`, K: "k", U: "u", Conversion: SyncConversions[0]},
-			"a fill value with a line break":     {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[len(SyncConversions)-1], Fill: "a\n", HasFill: true},
-			"a fill value on the identity":       {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[0], Fill: "a", HasFill: true},
-			"a change ID that is not kebab case": {Change: "C_1", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[0]},
-			"no backfill role":                   {Change: "c", K: "k", U: "u", Conversion: SyncConversions[0]},
-			"a fill value with a dollar sign":    {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[len(SyncConversions)-1], Fill: "a$b", HasFill: true},
-			"a backfill role with a dollar sign": {Change: "c", Owner: "o$", K: "k", U: "u", Conversion: SyncConversions[0]},
-			"a K with a dollar sign":             {Change: "c", Owner: "o", K: "k$", U: "u", Conversion: SyncConversions[0]},
-			"a U with a dollar sign":             {Change: "c", Owner: "o", K: "k", U: "u$", Conversion: SyncConversions[0]},
+			"a fill value with a backslash":        {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[len(SyncConversions)-1], Fill: `a\`, HasFill: true},
+			"a backfill role with a backslash":     {Change: "c", Owner: `o\`, K: "k", U: "u", Conversion: SyncConversions[0]},
+			"a fill value with a line break":       {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[len(SyncConversions)-1], Fill: "a\n", HasFill: true},
+			"a fill value on a cast that is total": {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[0], Fill: "a", HasFill: true},
+			"a change ID that is not kebab case":   {Change: "C_1", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[0]},
+			"no backfill role":                     {Change: "c", K: "k", U: "u", Conversion: SyncConversions[0]},
+			"a fill value with a dollar sign":      {Change: "c", Owner: "o", K: "k", U: "u", Conversion: SyncConversions[len(SyncConversions)-1], Fill: "a$b", HasFill: true},
+			"a backfill role with a dollar sign":   {Change: "c", Owner: "o$", K: "k", U: "u", Conversion: SyncConversions[0]},
+			"a K with a dollar sign":               {Change: "c", Owner: "o", K: "k$", U: "u", Conversion: SyncConversions[0]},
+			"a U with a dollar sign":               {Change: "c", Owner: "o", K: "k", U: "u$", Conversion: SyncConversions[0]},
 		} {
 			if _, err := SyncSource(1, c); err == nil {
 				t.Errorf("SyncSource renders %s", name)
@@ -252,8 +256,9 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 		}
 	})
 
-	t.Run("ST-SUP-RP15-LC02-T04 Check accepts K in one single-field unique key only when U has the same unique key", func(t *testing.T) {
-		// The manifest of the release before names the unique key of note; the step gives note_v2 the same key.
+	t.Run("ST-SUP-RP15-LC02-T04 Check refuses the sync trigger of a K that is in a unique key, also when U has the same unique key", func(t *testing.T) {
+		// Two texts that differ can convert to one integer, so no form of a unique key of note_v2 makes the move of a
+		// unique note safe. The manifest of the release before names the unique key of note.
 		unique := stepManifest()
 		unique.Tables[1].Indexes = append(unique.Tables[1].Indexes, Index{Name: "books_note_key", Columns: []string{"tenant_id", "note"}})
 		const (
@@ -261,7 +266,7 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 			uKey = "CREATE UNIQUE INDEX books_note_v2_key ON public.books (tenant_id, note_v2);\n"
 		)
 		base := kKey + note(t)
-		stepCase(t, "K and U each in the same single-field unique key", base+uKey+noteSync, unique, false)
+		stepCase(t, "K and U each in the same single-field unique key", base+uKey+noteSync, unique, true)
 		pagesKey := stepManifest()
 		pagesKey.Tables[1].Indexes = append(pagesKey.Tables[1].Indexes, Index{Name: "books_note_pages_key", Columns: []string{"tenant_id", "note", "pages"}})
 		bare := stepManifest()
@@ -294,7 +299,7 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 	t.Run("ST-SUP-RP15-LC02-T03 An optional trigger may be missing, and is exact when present, never by a prefix", func(t *testing.T) {
 		source := mustSource(t, "note", "note_v2")
 		optional := stepManifest()
-		optional.Tables[1].Columns = append(optional.Tables[1].Columns, Column{Name: "note_v2", Type: "text"})
+		optional.Tables[1].Columns = append(optional.Tables[1].Columns, Column{Name: "note_v2", Type: "integer"})
 		optional.Tables[1].OptionalTriggers = []Trigger{{Name: "books_note_sync", Timing: "BEFORE", Row: true, Events: []string{"INSERT", "UPDATE"},
 			Function: Function{Name: "stego_steps.books_note_sync", Language: "plpgsql", Source: source, Config: []string{SyncConfig}}}}
 		base := note(t)
@@ -302,8 +307,8 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 		stepCase(t, "missing, after the contract step", stepSchema+noteV2, optional, false)
 		stepCase(t, "present with another body", strings.Replace(base, "RETURN NEW;", "RETURN NEW; ", 1)+noteSync, optional, true)
 		stepCase(t, "present and disabled", base+noteSync+"ALTER TABLE public.books DISABLE TRIGGER books_note_sync;\n", optional, true)
-		stepCase(t, "another sync trigger on a column of the optional one", base+noteSync+"ALTER TABLE public.books ADD COLUMN note_v3 text;\n"+
-			syncSQL(t, "books_note3_sync", "note", "note_v3", "identity")+
+		stepCase(t, "another sync trigger on a column of the optional one", base+noteSync+"ALTER TABLE public.books ADD COLUMN note_v3 integer;\n"+
+			syncSQL(t, "books_note3_sync", "note", "note_v3", "text-int4")+
 			"CREATE TRIGGER books_note3_sync BEFORE INSERT OR UPDATE ON public.books FOR EACH ROW EXECUTE FUNCTION stego_steps.books_note3_sync();\n", optional, true)
 		stepCase(t, "a trigger whose name has the optional name as a prefix", stepSchema+noteV2+
 			"CREATE FUNCTION public.books_other() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;\n"+
@@ -311,14 +316,16 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 	})
 }
 
-// mustSource gives the source of version 1 of the sync template for k and u with the identity, of the change
+// mustSource gives the source of version 1 of the sync template for the text column k and the integer column u,
+// of the change
 // books-note-sync with testOwner as the backfill role.
 func mustSource(t *testing.T, k, u string) string {
 	t.Helper()
 	if testOwner == "" {
 		database(t)
 	}
-	source, err := SyncSource(1, Sync{Change: "books-note-sync", Owner: testOwner, K: k, U: u, Conversion: SyncConversions[0]})
+	c, _ := SyncConversion("text-int4")
+	source, err := SyncSource(1, Sync{Change: "books-note-sync", Owner: testOwner, K: k, U: u, Conversion: c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,11 +333,11 @@ func mustSource(t *testing.T, k, u string) string {
 }
 
 // syncWrites runs the writes of rule 3 on a new test database made by setup, which holds the sync trigger of the change
-// books-note-sync from note to note_v2 with the identity, and checks both columns after each one.
+// books-note-sync from the text note to the integer note_v2, and checks both columns after each one.
 func syncWrites(t *testing.T, setup string) {
 	t.Helper()
 	admin, _ := database(t)
-	mustExec(t, admin, setup+`DROP TRIGGER books_reject_row ON public.books; ALTER TABLE public.books ALTER COLUMN note SET DEFAULT 'dflt';
+	mustExec(t, admin, setup+`DROP TRIGGER books_reject_row ON public.books; ALTER TABLE public.books ALTER COLUMN note SET DEFAULT '10';
 SET app.tenant = 't'; INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');`)
 	const before, step = "", "SET LOCAL stego.schema_step = 'other-change,books-note-sync'; "
 	id := func(n string) string { return "'00000000-0000-0000-0000-00000000000" + n + "'" }
@@ -360,7 +367,7 @@ SET app.tenant = 't'; INSERT INTO public.folders VALUES ('t', '00000000-0000-000
 		if err == nil || !strings.Contains(err.Error(), "23514") && !strings.Contains(err.Error(), "values that differ") {
 			t.Errorf("%s gives %v, want the refusal of the sync trigger", what, err)
 		}
-		if err != nil && (strings.Contains(err.Error(), "'x'") || strings.Contains(err.Error(), "'y'")) {
+		if err != nil && (strings.Contains(err.Error(), "777") || strings.Contains(err.Error(), "888")) {
 			t.Errorf("the refusal holds a row value: %v", err)
 		}
 	}
@@ -371,43 +378,43 @@ SET app.tenant = 't'; INSERT INTO public.folders VALUES ('t', '00000000-0000-000
 		}
 	}
 	// The release before: an INSERT of K sets U; with no value, K takes its default and U the same.
-	accepted("an INSERT of the release before", insert(before, "2", ", note", ", 'old'"))
-	want("an INSERT of the release before", "2", text("old"), text("old"))
+	accepted("an INSERT of the release before", insert(before, "2", ", note", ", '11'"))
+	want("an INSERT of the release before", "2", text("11"), text("11"))
 	accepted("an INSERT of the release before with no note", insert(before, "5", "", ""))
-	want("an INSERT of the release before with no note", "5", text("dflt"), text("dflt"))
-	refused("an INSERT of the release before that sets U to another value", insert(before, "6", ", note, note_v2", ", 'x', 'y'"))
-	accepted("an INSERT of the release before that sets U to the same value", insert(before, "6", ", note, note_v2", ", 'same', 'same'"))
+	want("an INSERT of the release before with no note", "5", text("10"), text("10"))
+	refused("an INSERT of the release before that sets U to another value", insert(before, "6", ", note, note_v2", ", '777', '888'"))
+	accepted("an INSERT of the release before that sets U to the same value", insert(before, "6", ", note, note_v2", ", '13', '13'"))
 	// The release of the step: an INSERT of U sets K, over the default of K, and an explicit NULL stays NULL.
-	accepted("an INSERT of the release of the step", insert(step, "3", ", note_v2", ", 'new'"))
-	want("an INSERT of the release of the step", "3", text("new"), text("new"))
+	accepted("an INSERT of the release of the step", insert(step, "3", ", note_v2", ", '12'"))
+	want("an INSERT of the release of the step", "3", text("12"), text("12"))
 	accepted("an INSERT of the release of the step with a NULL", insert(step, "4", ", note_v2", ", NULL"))
 	want("an INSERT of the release of the step with a NULL", "4", null, null)
 	// The marker names the change only as a whole item of its list.
-	accepted("an INSERT under a marker of another change", insert("SET LOCAL stego.schema_step = 'books-note-sync-2,books-note'; ", "7", ", note", ", 'k'"))
-	want("an INSERT under a marker of another change", "7", text("k"), text("k"))
+	accepted("an INSERT under a marker of another change", insert("SET LOCAL stego.schema_step = 'books-note-sync-2,books-note'; ", "7", ", note", ", '14'"))
+	want("an INSERT under a marker of another change", "7", text("14"), text("14"))
 	// UPDATE: the column that changed is copied into the other, by either release.
-	accepted("an UPDATE of U by the release of the step", update(step, "2", "note_v2 = 'new'"))
-	want("an UPDATE of U by the release of the step", "2", text("new"), text("new"))
-	accepted("an UPDATE of K by the release before", update(before, "2", "note = 'k'"))
-	want("an UPDATE of K by the release before", "2", text("k"), text("k"))
-	accepted("an UPDATE of U with no marker", update(before, "2", "note_v2 = 'u'"))
-	want("an UPDATE of U with no marker, which takes U from K", "2", text("k"), text("k"))
+	accepted("an UPDATE of U by the release of the step", update(step, "2", "note_v2 = '12'"))
+	want("an UPDATE of U by the release of the step", "2", text("12"), text("12"))
+	accepted("an UPDATE of K by the release before", update(before, "2", "note = '14'"))
+	want("an UPDATE of K by the release before", "2", text("14"), text("14"))
+	accepted("an UPDATE of U with no marker", update(before, "2", "note_v2 = '15'"))
+	want("an UPDATE of U with no marker, which takes U from K", "2", text("14"), text("14"))
 	accepted("an UPDATE of a third column", update(step, "2", "pages = 3"))
-	want("an UPDATE of a third column", "2", text("k"), text("k"))
-	refused("an UPDATE of both with values that differ by the release before", update(before, "2", "note = 'x', note_v2 = 'y'"))
-	refused("an UPDATE of both with values that differ by the release of the step", update(step, "2", "note = 'x', note_v2 = 'y'"))
-	want("the refused UPDATEs", "2", text("k"), text("k"))
-	accepted("an UPDATE of both with one value", update(step, "2", "note = 'z', note_v2 = 'z'"))
-	want("an UPDATE of both with one value", "2", text("z"), text("z"))
+	want("an UPDATE of a third column", "2", text("14"), text("14"))
+	refused("an UPDATE of both with values that differ by the release before", update(before, "2", "note = '777', note_v2 = '888'"))
+	refused("an UPDATE of both with values that differ by the release of the step", update(step, "2", "note = '777', note_v2 = '888'"))
+	want("the refused UPDATEs", "2", text("14"), text("14"))
+	accepted("an UPDATE of both with one value", update(step, "2", "note = '16', note_v2 = '16'"))
+	want("an UPDATE of both with one value", "2", text("16"), text("16"))
 	// The backfill bypass: only the backfill role, the owner of the manifest, passes the trigger of its own change.
-	accepted("an UPDATE of the backfill", update("SET LOCAL stego.backfill_change = 'books-note-sync'; ", "2", "note_v2 = 'b'"))
-	want("an UPDATE of the backfill", "2", text("z"), text("b"))
-	accepted("an UPDATE of the backfill of another change", update("SET LOCAL stego.backfill_change = 'other'; ", "3", "note_v2 = 'b'"))
-	want("an UPDATE of the backfill of another change", "3", text("new"), text("new"))
+	accepted("an UPDATE of the backfill", update("SET LOCAL stego.backfill_change = 'books-note-sync'; ", "2", "note_v2 = '17'"))
+	want("an UPDATE of the backfill", "2", text("16"), text("17"))
+	accepted("an UPDATE of the backfill of another change", update("SET LOCAL stego.backfill_change = 'other'; ", "3", "note_v2 = '17'"))
+	want("an UPDATE of the backfill of another change", "3", text("12"), text("12"))
 	mustExec(t, admin, `DO $$ BEGIN CREATE ROLE sync_other_writer; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 GRANT USAGE ON SCHEMA stego_steps TO sync_other_writer; GRANT SELECT, UPDATE ON public.books TO sync_other_writer;`)
-	accepted("an UPDATE of the backfill setting by another role", update("SET LOCAL ROLE sync_other_writer; SET LOCAL stego.backfill_change = 'books-note-sync'; ", "3", "note_v2 = 'c'"))
-	want("an UPDATE of the backfill setting by another role", "3", text("new"), text("new"))
+	accepted("an UPDATE of the backfill setting by another role", update("SET LOCAL ROLE sync_other_writer; SET LOCAL stego.backfill_change = 'books-note-sync'; ", "3", "note_v2 = '18'"))
+	want("an UPDATE of the backfill setting by another role", "3", text("12"), text("12"))
 }
 
 func mustExec(t *testing.T, db *sql.DB, statement string) {
@@ -430,10 +437,10 @@ func completeSQL(t *testing.T, k, u, conversion string, hasFill bool) string {
 
 func TestStepComplete(t *testing.T) {
 	noteV2Sync := func(t *testing.T, version int) string {
-		return stepSchema + noteV2 + syncVersionSQL(t, version, "books_note_sync", "note", "note_v2", "identity", "", false)
+		return stepSchema + noteV2 + syncVersionSQL(t, version, "books_note_sync", "note", "note_v2", "text-int4", "", false)
 	}
 	t.Run("ST-SUP-RP15-LC02-T07 The release before accepts the completeness CHECK of a sync trigger of version 2 only in its exact form, NOT VALID or validated", func(t *testing.T) {
-		check := func(t *testing.T) string { return completeSQL(t, "note", "note_v2", "identity", false) }
+		check := func(t *testing.T) string { return completeSQL(t, "note", "note_v2", "text-int4", false) }
 		validate := "ALTER TABLE public.books VALIDATE CONSTRAINT books_note_v2_complete;\n"
 		stepCase(t, "NOT VALID, as the step adds it", noteV2Sync(t, 2)+check(t)+noteSync, stepManifest(), false)
 		stepCase(t, "validated, as the backfill leaves it", noteV2Sync(t, 2)+check(t)+noteSync+validate, stepManifest(), false)
@@ -461,7 +468,7 @@ func TestStepComplete(t *testing.T) {
 				admin, _ := database(t)
 				mustExec(t, admin, `DROP TRIGGER books_reject_row ON public.books;
 SET app.tenant = 't'; INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
-INSERT INTO public.books (tenant_id, id, folder_id, title, note, pages) VALUES ('t', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'a', 'kept', 1);
+INSERT INTO public.books (tenant_id, id, folder_id, title, note, pages) VALUES ('t', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'a', '41', 1);
 `+noteV2Sync(t, version)+check(t)+noteSync)
 				_, err := admin.Exec("UPDATE public.books SET pages = 2 WHERE id = '00000000-0000-0000-0000-000000000002'")
 				if version == 1 {
@@ -474,12 +481,12 @@ INSERT INTO public.books (tenant_id, id, folder_id, title, note, pages) VALUES (
 					t.Fatalf("an UPDATE of pages on an unmoved row fails: %v", err)
 				}
 				var got sql.NullString
-				if err := admin.QueryRow("SELECT note_v2 FROM public.books WHERE id = '00000000-0000-0000-0000-000000000002'").Scan(&got); err != nil || got.String != "kept" {
-					t.Errorf("note_v2 after the UPDATE of pages is %v (%v), want kept", got, err)
+				if err := admin.QueryRow("SELECT note_v2 FROM public.books WHERE id = '00000000-0000-0000-0000-000000000002'").Scan(&got); err != nil || got.String != "41" {
+					t.Errorf("note_v2 after the UPDATE of pages is %v (%v), want 41", got, err)
 				}
 				// A write of the release of the step, which names the change in the writer marker, to another column of
 				// an unmoved row meets the CHECK too, and keeps the old value.
-				mustExec(t, admin, `INSERT INTO public.books (tenant_id, id, folder_id, title, note, pages) VALUES ('t', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000001', 'b', 'also', 1);
+				mustExec(t, admin, `INSERT INTO public.books (tenant_id, id, folder_id, title, note, pages) VALUES ('t', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000001', 'b', '42', 1);
 ALTER TABLE public.books DISABLE TRIGGER books_note_sync; ALTER TABLE public.books DROP CONSTRAINT books_note_v2_complete;
 UPDATE public.books SET note_v2 = NULL WHERE id = '00000000-0000-0000-0000-000000000003';
 ALTER TABLE public.books ENABLE TRIGGER books_note_sync;
@@ -496,8 +503,8 @@ ALTER TABLE public.books ENABLE TRIGGER books_note_sync;
 					t.Fatalf("an UPDATE of pages on an unmoved row by the release of the step fails: %v", err)
 				}
 				var note, noteV2 sql.NullString
-				if err := tx.QueryRow("SELECT note, note_v2 FROM public.books WHERE id = '00000000-0000-0000-0000-000000000003'").Scan(&note, &noteV2); err != nil || note.String != "also" || noteV2.String != "also" {
-					t.Errorf("after the UPDATE of pages by the release of the step the pair is %v, %v (%v), want also in both", note, noteV2, err)
+				if err := tx.QueryRow("SELECT note, note_v2 FROM public.books WHERE id = '00000000-0000-0000-0000-000000000003'").Scan(&note, &noteV2); err != nil || note.String != "42" || noteV2.String != "42" {
+					t.Errorf("after the UPDATE of pages by the release of the step the pair is %v, %v (%v), want 42 in both", note, noteV2, err)
 				}
 			})
 		}
@@ -505,12 +512,8 @@ ALTER TABLE public.books ENABLE TRIGGER books_note_sync;
 			admin, _ := database(t)
 			for i, c := range SyncConversions {
 				for _, hasFill := range []bool{false, true} {
-					from, to := c.From, c.To
-					if from == "" {
-						from, to = "text", "text"
-					}
 					table := fmt.Sprintf("complete_%d_%t", i, hasFill)
-					mustExec(t, admin, fmt.Sprintf("CREATE TABLE public.%s (k %s, u %s); ALTER TABLE public.%s ADD CONSTRAINT c CHECK (%s) NOT VALID;", table, from, to, table, CompleteExpression("k", "u", c, hasFill)))
+					mustExec(t, admin, fmt.Sprintf("CREATE TABLE public.%s (k %s, u %s); ALTER TABLE public.%s ADD CONSTRAINT c CHECK (%s) NOT VALID;", table, c.From, c.To, table, CompleteExpression("k", "u", c, hasFill)))
 					tx, err := admin.Begin()
 					if err != nil {
 						t.Fatal(err)
@@ -533,10 +536,10 @@ ALTER TABLE public.books ENABLE TRIGGER books_note_sync;
 	})
 	t.Run("ST-SUP-RP15-LC01-T16 An optional constraint may be missing, and is the manifest's and validated when present", func(t *testing.T) {
 		optional := stepManifest()
-		optional.Tables[1].Columns = append(optional.Tables[1].Columns, Column{Name: "note_v2", Type: "text"})
-		c, _ := SyncConversion("identity")
+		optional.Tables[1].Columns = append(optional.Tables[1].Columns, Column{Name: "note_v2", Type: "integer"})
+		c, _ := SyncConversion("text-int4")
 		optional.Tables[1].OptionalConstraints = []Constraint{{Name: "books_note_v2_complete", Kind: KindCheck, Definition: CompleteDefinition("note", "note_v2", c, false)}}
-		check := completeSQL(t, "note", "note_v2", "identity", false)
+		check := completeSQL(t, "note", "note_v2", "text-int4", false)
 		validate := "ALTER TABLE public.books VALIDATE CONSTRAINT books_note_v2_complete;\n"
 		stepCase(t, "present and validated", stepSchema+noteV2+check+validate, optional, false)
 		stepCase(t, "missing, after the contract step", stepSchema+noteV2, optional, false)

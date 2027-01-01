@@ -17,7 +17,7 @@ type ApplicationMonitor struct {
 }
 func NewApplicationMonitor(parent context.Context, db *sql.DB)(*ApplicationMonitor,error){
  if db==nil{return nil,errors.New("application health requires the session database")}
- application:=client.NewLocalApplication()
+ application:=client.NewLocalApplication(client.MaxConcurrentRequests)
  monitor,err:=stegohealth.NewMonitor(parent,db.PingContext,func(ctx context.Context)error{
   result,err:=application.Do(ctx,http.MethodGet,{{printf "%q" .HealthPath}},nil,nil)
   if err!=nil||result.StatusCode!=http.StatusOK{return errors.New("local application is not ready")}

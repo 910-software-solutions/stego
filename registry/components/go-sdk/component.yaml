@@ -23,7 +23,11 @@ name: go-sdk
 # Version 3.2.0: the bounded HTTPS transport of the SDK is the runtime library's package registry/runtime/httpclient
 # (ST-SUP-RP20, ST-STD-RUNTIME-R05), which client.go opens with the policy of the SDK; the component emits no
 # internal/transport. The public API of the SDK does not change.
-version: 3.2.0
+# Version 3.3.0: ReferenceInUse and ReferenceInUseCode tell the answer 409 reference.in_use of a delete of a row that
+# other rows refer to (ST-SUP-RC06-OC14).
+# Version 3.4.0 uploads and downloads files, gives the tenant of a request as a parameter, and gives the answer 429 as
+# RateLimited. It needs runtime v0.269.0.
+version: 3.4.0
 stage: ga
 output_namespace: sdk
 config:

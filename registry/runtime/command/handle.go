@@ -21,6 +21,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -47,6 +48,11 @@ var (
 	// hold (ST-SUP-RP10-LC05, ST-SUP-Q118). Once a handle meets one, every later method returns it, Run commits
 	// nothing and runs the fill no more, and OutcomeOf answers it with 400 and the code invalid, naming the field.
 	ErrInvalid = errors.New("command: invalid value")
+	// ErrInUse is the error of a delete of a row that other rows refer to, which a foreign key of the database refuses
+	// (ST-SUP-RP10-LC69). Once a handle meets it, every later method returns it, Run commits nothing and runs the fill
+	// no more, and OutcomeOf answers it with 409 and the code ErrorCodeInUse. It names no row and no entity that
+	// refers to the row, since the caller may not see them.
+	ErrInUse = errors.New("command: other rows refer to the row")
 	// ErrNoParent is the error of a worker's create of a row whose value sets a reference to an entity with a
 	// resource type while the call gives no loaded parent to decide on (ST-SUP-RP10-LC17): the run log names its
 	// cause create_without_parent and the entity. A create that sets no such reference is decided on the tenant
@@ -400,6 +406,12 @@ type Reference[T any] struct {
 	// within; both entities read it through their EntitySpec.Within. Key is the name of the composite foreign key
 	// that holds the same rule in the database (ST-SUP-RP10-LC37, ST-SUP-RC01-OC46).
 	Field, Within, Key string
+	// AtMost is the most rows of the entity that name one referenced row through this reference, from 1 to MaxAtMost,
+	// or 0 for no limit, and Count its statement, which counts them up to a bound: $1 is the tenant, $2 the ID of the
+	// referenced row and $3 the bound. A create, and an update that moves the reference, over it is a *FullError
+	// (ST-DECL-EN02). Rows that are there stay.
+	AtMost int
+	Count  string
 	// Check is the name of the CHECK that holds the within field set while the reference is set, for a within field
 	// that may be NULL (ST-SUP-RC01-OC46), or empty. A write that it refuses (SQLSTATE 23514) is ErrInvalid naming the
 	// reference, as a write that Key refuses is.
@@ -435,6 +447,9 @@ type reference struct {
 	field, within, key string
 	// marks is the Marks of the declared reference.
 	marks string
+	// atMost and count are the AtMost and Count of the declared reference.
+	atMost int
+	count  string
 }
 
 // references gives the set references of value, in the order of the declaration.
@@ -443,7 +458,7 @@ func (e *Entity[T]) references(value T) []reference {
 	for _, r := range e.spec.Parent {
 		if id := r.ID(value); id != "" {
 			refs = append(refs, reference{entity: r.Entity, resourceType: r.ResourceType, id: id, permission: r.Permission,
-				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key, marks: r.Marks})
+				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key, marks: r.Marks, atMost: r.AtMost, count: r.Count})
 		}
 	}
 	return refs
@@ -727,6 +742,16 @@ func (e *Entity[T]) sealedEntity() bool {
 	return e.spec.Sealed || (len(e.spec.Files) > 0 && !e.spec.ReadOnly)
 }
 
+// largestFile gives the most bytes of a file that the entity writes.
+func (e *Entity[T]) largestFile() (most int64) {
+	for _, f := range e.spec.Files {
+		if !e.spec.ReadOnly {
+			most = max(most, f.MaxBytes)
+		}
+	}
+	return most
+}
+
 // NewEntity checks the declaration of one entity and makes its repository declaration. It refuses a missing name,
 // statement or function, a statement that does not take the tenant as $1, a locked read without its lock clause,
 // and a negative LockAtMost.
@@ -790,6 +815,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	for i, r := range spec.Parent {
 		if r.Entity == "" || r.ID == nil {
 			return nil, fmt.Errorf("command: a reference of %s needs the referenced entity and the reader of its ID", spec.Name)
+		}
+		if err := checkAtMost(spec.Name, r); err != nil {
+			return nil, err
 		}
 		// A reference held within a field names itself and its key, and the entity reads the field (ST-SUP-RP10-LC37).
 		if r.Within != "" && (r.Field == "" || r.Key == "" || spec.Within[r.Within] == nil) {
@@ -887,13 +915,27 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	return &Entity[T]{spec: spec}, nil
 }
 
-// eventData gives the declared event fields of a value and their version, or nil for an entity that declares none
-// (ST-SUP-RP10-LC55).
+// eventData gives the declared event fields of a value and their version (ST-SUP-RP10-LC55), and the mark of the scan of
+// each file of a field that declares one (ST-SUP-RP31-LC06), or nil for an entity with none of them.
 func (e *Entity[T]) eventData(value T) *eventData {
-	if e.spec.EventData == nil {
-		return nil
+	var data *eventData
+	if e.spec.EventData != nil {
+		data = &eventData{declared: true, fields: e.spec.EventData(value), version: e.spec.EventVersion}
 	}
-	return &eventData{fields: e.spec.EventData(value), version: e.spec.EventVersion}
+	for _, f := range e.spec.Files {
+		file := f.Get(value)
+		if !f.Scan || file.IsZero() {
+			continue
+		}
+		if data == nil {
+			data = &eventData{}
+		}
+		if data.scans == nil {
+			data.scans = map[string]string{}
+		}
+		data.scans[f.Name] = file.Scan()
+	}
+	return data
 }
 
 // deletedData is eventData for a delete of the row value: each declared field that is pii is null, so that an erasure
@@ -904,6 +946,7 @@ func (e *Entity[T]) deletedData(value T) *eventData {
 	if data == nil {
 		return nil
 	}
+	data.scans = nil
 	for name := range data.fields {
 		if slices.Contains(e.spec.EventPII, name) || e.spec.Fields[name] == audit.PII {
 			data.fields[name] = nil
@@ -1355,7 +1398,90 @@ func (s *state) decideReference(ctx context.Context, ref reference, p rowRef) er
 	return s.decideWrite(ctx, p.resourceType, p.entity, p.id, p.token)
 }
 
-// decideParents decides, for a locked read, a list, an update or a delete of a child, on each row that each of
+// checkParents refuses, before a locked read of a child reads its row, parents that fit no row at all: none, one of
+// another transaction, one of an entity that no reference names, and one given twice. The refusal is an internal error
+// and depends only on what the fill gave, so it is the same whether the row exists or not. Each row of a child refers
+// to at least one parent (ST-DECL-INV85), so a call with none fits no row.
+func (r *Repository[T]) checkParents(parents []Ref) error {
+	s, e := r.st, r.entity
+	parents = nonNil(parents)
+	if len(parents) == 0 {
+		return s.breakWith(internalf("the locked read of %s needs the loaded value of each row that the row refers to", e.spec.Name))
+	}
+	for i, p := range parents {
+		pr := refOf(p)
+		if pr.st != s {
+			return s.breakWith(internalf("a parent of the locked read of %s is a loaded value of another transaction", e.spec.Name))
+		}
+		if !slices.ContainsFunc(e.spec.Parent, func(ref Reference[T]) bool { return ref.Entity == pr.entity && ref.ResourceType == pr.resourceType }) {
+			return s.breakWith(internalf("the locked read of %s takes a parent of %s, which no reference of it names", e.spec.Name, pr.entity))
+		}
+		if slices.ContainsFunc(parents[:i], func(q Ref) bool { o := refOf(q); return o.entity == pr.entity && o.id == pr.id }) {
+			return s.breakWith(internalf("the locked read of %s takes the same parent twice", e.spec.Name))
+		}
+	}
+	return nil
+}
+
+// parentDecision names one decision on a parent of a locked read: the referenced row and the permission of the
+// reference.
+type parentDecision struct{ entity, resourceType, id, permission string }
+
+// decideGiven decides, before a locked read of a child reads its row, each of parents with the permission of each
+// reference that names its entity, once for each permission (decideReference), and gives the answers. It reads nothing
+// of the row, so a row under these parents, a row under another parent and a missing row take the same decisions, and
+// a deny or a provider that fails gives the same error for each (ST-SUP-RP10-LC05). A parent on which every decision
+// is a deny ends the read, because it fits no row that the caller may act on.
+func (r *Repository[T]) decideGiven(ctx context.Context, parents []Ref) (map[parentDecision]bool, error) {
+	decided := map[parentDecision]bool{}
+	for _, p := range nonNil(parents) {
+		pr := refOf(p)
+		allowed := false
+		var denied error
+		for _, ref := range r.entity.spec.Parent {
+			key := parentDecision{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}
+			if _, done := decided[key]; done || ref.Entity != pr.entity || ref.ResourceType != pr.resourceType {
+				continue
+			}
+			err := r.st.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id, permission: ref.Permission}, pr)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+			decided[key] = err == nil
+			if err == nil {
+				allowed = true
+			} else {
+				denied = err
+			}
+		}
+		if !allowed {
+			return nil, denied
+		}
+	}
+	return decided, nil
+}
+
+// under tells whether parents are exactly the rows that value, a row of a child, refers to, each allowed in decided
+// with the permission of its reference.
+func (r *Repository[T]) under(value T, parents []Ref, decided map[parentDecision]bool) bool {
+	refs := r.entity.references(value)
+	for _, ref := range refs {
+		if !decided[parentDecision{entity: ref.entity, resourceType: ref.resourceType, id: ref.id, permission: ref.permission}] {
+			return false
+		}
+	}
+	for _, p := range nonNil(parents) {
+		pr := refOf(p)
+		if !slices.ContainsFunc(refs, func(ref reference) bool {
+			return pr.entity == ref.entity && pr.id == ref.id && pr.resourceType == ref.resourceType
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// decideParents decides, for a locked list, an update or a delete of a child, on each row that each of
 // values refers to, as a create does (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17): parents must hold the loaded value of each
 // such row, and nothing else. Each row and permission is decided once. An entity that is not a child takes no
 // parent. A deny is not found.
@@ -1595,6 +1721,16 @@ func (r *Repository[T]) checkWithin(value T, ref reference, p rowRef) error {
 		return s.breakWith(&invalidError{field: ref.field, reason: reasonWithin(ref.within)})
 	}
 	return nil
+}
+
+// failDelete is fail for the statement that deletes rows of the entity: a foreign key of another row, or of a row of the
+// same table, that holds one of them (foreign_key_violation, or restrict_violation for a key with ON DELETE RESTRICT) is
+// ErrInUse, also one that another transaction wrote while the delete waited for its lock (ST-SUP-RP10-LC69).
+func (r *Repository[T]) failDelete(ctx context.Context, step string, err error) error {
+	if state := sqlState(err); state == "23503" || state == "23001" {
+		return r.st.breakWith(fmt.Errorf("%w: %s", ErrInUse, r.entity.spec.Name))
+	}
+	return r.st.fail(ctx, step, err)
 }
 
 // failWrite is fail for the row statement of a create or an update of the entity: a foreign key violation (SQLSTATE
@@ -2033,6 +2169,9 @@ type state struct {
 	// set for its steps of a tenant that is not active, whose rows below a row no message deletes.
 	purging string
 	inline  bool
+	// rooms counts, for each reference with AtMost that the attempt added a row to, the rows of the referenced row, whose
+	// lock the transaction holds (makeRoom).
+	rooms map[string]int
 
 	deadline    time.Time
 	lockTimeout time.Duration
@@ -2227,6 +2366,13 @@ func (s *state) exec(ctx context.Context, query string, args ...any) (sql.Result
 	return s.tx.ExecContext(ctx, query, args...)
 }
 
+// stepExec runs a statement of another package of the runtime in the transaction of the attempt.
+type stepExec struct{ s *state }
+
+func (e stepExec) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return e.s.exec(ctx, query, args...)
+}
+
 func (s *state) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
 	s.rt.record(query, args)
 	return s.tx.QueryRowContext(ctx, query, args...)
@@ -2380,6 +2526,16 @@ func (r *Repository[T]) GetForDelete(ctx context.Context, id string, parent ...R
 
 func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, parents []Ref) (Loaded[T], error) {
 	s, e := r.st, r.entity
+	var decided map[parentDecision]bool
+	if lock != lockNone && r.isChild() {
+		if err := r.checkParents(parents); err != nil {
+			return nil, err
+		}
+		var err error
+		if decided, err = r.decideGiven(ctx, parents); err != nil {
+			return nil, err
+		}
+	}
 	var value T
 	var meta Meta
 	err := sql.ErrNoRows
@@ -2413,7 +2569,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		return nil, err
 	}
 	if lock == lockNone {
-		// A locked read of a child decides on its loaded parents (decideParents below).
+		// A locked read of a child decided on its loaded parents (decideGiven above).
 		if err := r.decideChildRead(ctx, &value, id); err != nil {
 			return nil, err
 		}
@@ -2426,19 +2582,25 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		if err := s.checkCommandOn(ctx, e.spec.ResourceType, e.spec.Name, meta.ID, meta.Token); err != nil {
 			return nil, err
 		}
-		if err := r.decideParents(ctx, "locked read", parents, value); err != nil {
-			return nil, err
+		// A child row under another parent than the fill gave is a row that no decision covers. Any other answer than
+		// that of a missing row would tell a caller of the given parent that the ID exists (ST-SUP-RP10-LC05,
+		// ST-SUP-RP10-LC23).
+		if r.isChild() && !r.under(value, parents, decided) {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, e.spec.Name)
+		}
+		if !r.isChild() && len(nonNil(parents)) > 0 {
+			return nil, s.breakWith(internalf("the locked read of %s takes no parent: it is not a child entity", e.spec.Name))
 		}
 		statement := e.statements().forUpdate
 		if lock == lockDelete {
 			statement = e.statements().forDelete
 		}
-		decided := value
+		before := value
 		value, meta, err = lockOne(ctx, r, statement, id, meta)
 		if err != nil {
 			return nil, err
 		}
-		if e.spec.Marks != nil && e.treeParent(decided) != e.treeParent(value) {
+		if e.spec.Marks != nil && e.treeParent(before) != e.treeParent(value) {
 			// Another transaction moved the row before its lock, so other rows are above it now.
 			if place, err = r.readPlace(ctx, value, meta); err != nil {
 				return nil, err
@@ -2447,7 +2609,7 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		// A child has no authorization token that tells of a change, and its decision is on the rows that it referred to
 		// before the lock. A row that another transaction moved in between has a parent that no one decided on, so
 		// the fill gets no row but a conflict (ST-SUP-RP10-LC05); a run again reads the row as it is now.
-		if r.isChild() && !slices.Equal(e.references(decided), e.references(value)) {
+		if r.isChild() && !slices.Equal(e.references(before), e.references(value)) {
 			if s.conflict == nil {
 				s.conflict = &conflictError{text: "a row of " + e.spec.Name + " moved to another parent before its lock"}
 			}
@@ -3107,6 +3269,9 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	if err != nil {
 		return nil, nil, s.breakWith(err)
 	}
+	if err := r.makeRoom(ctx, refs); err != nil {
+		return nil, nil, err
+	}
 	row, err := s.lockedRow(ctx, "create "+e.spec.Name, st.insert, append([]any{s.tenant.ID()}, values...)...)
 	if err != nil {
 		return nil, nil, err
@@ -3159,10 +3324,10 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err != nil {
 		return nil, err
 	}
+	value = e.keepCaller(from2.value, value)
 	if err := s.changesResource(e.spec.Name, from2.meta.ID); err != nil {
 		return nil, err
 	}
-	value = e.keepCaller(from2.value, value)
 	if marks := from2.meta.Marks; s.remarked || marks.InTrash() || marks.InArchive() {
 		if err := r.allow(ctx, "update", from2, parents, r.updateAct(from2.value, value), from2.value, value); err != nil {
 			return nil, err
@@ -3210,6 +3375,14 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 		if rel.Field != nil && rel.Field(from2.value) != rel.Field(value) {
 			return nil, s.breakWith(&invalidError{field: rel.FieldName, reason: reasonCreateOnly})
 		}
+	}
+	// A row that moves to another referenced row is a new row there.
+	added := e.references(value)
+	for _, was := range e.references(from2.value) {
+		added = slices.DeleteFunc(added, func(ref reference) bool { return ref.field == was.field && strings.EqualFold(ref.id, was.id) })
+	}
+	if err := r.makeRoom(ctx, added); err != nil {
+		return nil, err
 	}
 	stored, meta, err := r.writeRow(ctx, from2, value)
 	if err != nil {
@@ -3352,7 +3525,7 @@ func (r *Repository[T]) changeOne(ctx context.Context, step, statement string, m
 		return errReferred
 	}
 	if err != nil {
-		return s.fail(ctx, step, err)
+		return r.failDelete(ctx, step, err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
@@ -3374,6 +3547,13 @@ func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta) error {
 			return s.fail(ctx, "delete the attempts of "+e.spec.Name, err)
 		}
 		s.markPurged(e.spec.Name, meta.ID)
+	}
+	// Who viewed the row goes with the row, in its transaction: this one holds the row, so no view is written now, and
+	// a view that committed before is in the snapshot of this statement (ST-SUP-RP11-LC28).
+	if s.rt.cfg.Viewers && e.spec.ResourceType != "" {
+		if err := query.ForgetViews(ctx, stepExec{s}, s.tenant, e.spec.ResourceType, meta.ID); err != nil {
+			return s.fail(ctx, "delete the viewers of "+e.spec.Name, err)
+		}
 	}
 	if err := r.unrelateAll(ctx, meta.ID); err != nil {
 		return err

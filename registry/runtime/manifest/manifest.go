@@ -74,6 +74,12 @@ type Table struct {
 	// Indexes are the unique indexes that the table has: the primary key and each unique and upsert key; and each
 	// lookup index with an expression or a predicate that the table has.
 	Indexes []Index
+	// OptionalIndexes are indexes that the table may lack, such as the index of an operation that this release does
+	// not serve and that a running process of the release before still reads, or the unique index that a schema change at
+	// expand leaves until its contract step drops it (ST-SUP-RC01-OC60): when the table has an index of that
+	// exact name, it must be the index of the manifest, as one of Indexes must; when it lacks it, or when a build left
+	// it invalid, that is no fault (ST-SUP-RC28-OC10).
+	OptionalIndexes []Index
 	// RowSecurity tells that row-level security is enabled and forced on the table. Then, as with CheckGrants, the
 	// table holds no object that runs code as the role that writes or reads a row and that the manifest does not
 	// name: each trigger, foreign key, check and exclusion constraint and policy (permissive or restrictive) is the
@@ -106,10 +112,6 @@ type Table struct {
 	// constraint of the manifest, of its kind and definition and validated, as one of Constraints must; when it lacks
 	// it, that is no fault (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).
 	OptionalConstraints []Constraint
-	// OptionalIndexes are indexes that the table may lack, such as the unique index that a schema change at expand
-	// leaves until its contract step drops it (ST-SUP-RC01-OC60): when the table has an index of that exact name, it
-	// must be the index of the manifest, as one of Indexes must; when it lacks it, that is no fault.
-	OptionalIndexes []Index
 	// Entity tells that the table is the table of a declared entity, which later schema steps change: on it, and only
 	// on it, Check accepts a sync trigger, a foreign key, a CHECK, a unique index and a column default that the
 	// manifest does not name, each only in the exact form that a later step gives (ST-SUP-RP15-LC02, ST-SUP-RP15-LC03,
@@ -627,7 +629,7 @@ type Job struct {
 	// orchestrator under the owner's delegation, 2026-11-14). Empty checks no role.
 	RuntimeRole string
 	// BeforeBackfill is set for the check before the backfills: an optional constraint of a table, such as the
-	// completeness CHECK of an open rename of this release, may then be NOT VALID in its exact form when Open names
+	// completeness CHECK of an open retype of this release, may then be NOT VALID in its exact form when Open names
 	// it. Else, as at the end of the job and at the start of a pod, it must be validated (review of PR #305, M1,
 	// orchestrator under the owner's delegation, 2026-11-14).
 	BeforeBackfill bool
@@ -1728,7 +1730,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 			fault("index %s does not have the columns (%s) of the manifest", want.Name, strings.Join(want.Columns, ", "))
 		case got.predicate != want.Predicate:
 			fault("index %s does not have the predicate of the manifest", want.Name)
-		case !got.valid || !got.ready:
+		case (!got.valid || !got.ready) && n < len(t.Indexes):
 			fault("index %s is not valid", want.Name)
 		case !got.immediate:
 			fault("index %s is deferrable", want.Name)
@@ -1897,11 +1899,10 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		accepted := map[string]uint32{}
 		matches := map[string]syncMatch{}
 		if t.Entity && plainTable {
-			var keys []stepKey
-			for n, i := range indexes {
+			var keys [][]string
+			for _, i := range indexes {
 				if i.unique || i.primary {
-					keys = append(keys, stepKey{name: n, columns: i.columns, primary: i.primary,
-						exact: i.valid && i.ready && i.immediate && i.distinct && !i.expressions && i.predicate == "" && i.plainKeys})
+					keys = append(keys, i.columns)
 				}
 			}
 			for _, n := range extra {

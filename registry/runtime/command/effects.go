@@ -191,15 +191,19 @@ func JSONValue(value []byte) any {
 	return json.RawMessage(value)
 }
 
-// eventData is the declared event fields of a row and their version (ST-SUP-RP10-LC55).
+// eventData is the declared event fields of a row and their version (ST-SUP-RP10-LC55), and the marks of the scans of its
+// files by the names of their fields (ST-SUP-RP31-LC06).
 type eventData struct {
-	fields  map[string]any
-	version int
+	declared bool
+	fields   map[string]any
+	version  int
+	scans    map[string]string
 }
 
 // changeEventPayload is the payload of a change event: the entity name, the action and the row ID, and, for an entity
 // that declares event fields, those fields of the row as data and their version as data_version; an entity with none
 // gives no field value, so no pii or secret field leaves the service in its event (ST-SUP-RC20-OC40, ST-SUP-RP10-LC55).
+// scan holds the mark of the scan of each file of the row, for a field that declares a scan.
 // A field that does not encode is an error that names no value.
 func changeEventPayload(entity, action, id string, data *eventData) (json.RawMessage, error) {
 	payload := struct {
@@ -208,8 +212,13 @@ func changeEventPayload(entity, action, id string, data *eventData) (json.RawMes
 		ID          string         `json:"id"`
 		Data        map[string]any `json:"data,omitempty"`
 		DataVersion int            `json:"data_version,omitempty"`
+
+		Scan map[string]string `json:"scan,omitempty"`
 	}{Entity: entity, Action: action, ID: id}
 	if data != nil {
+		payload.Scan = data.scans
+	}
+	if data != nil && data.declared {
 		payload.Data, payload.DataVersion = data.fields, data.version
 		if payload.Data == nil {
 			payload.Data = map[string]any{}

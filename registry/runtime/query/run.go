@@ -61,9 +61,16 @@ type Config struct {
 	// ProblemBase is the declared problem base of the service, error_type_base: the type of each problem response is
 	// the type of its code under it (ST-SUP-RC33-OC12). Empty gives about:blank.
 	ProblemBase string
+	// ActivityMonths is the retention of the audit in months, for a service that serves the activity of a row, and
+	// ViewersKept how long the entry of a viewer is kept, for one that serves the viewers of a row
+	// (ST-SUP-RC20-OC70). Zero: the service does not serve it.
+	ActivityMonths int
+	ViewersKept    time.Duration
 	// Meter, when it is not nil, records the metric query.list.over_bound: the count of ordered lists of an entity of
 	// small expected cardinality whose resource search gave more than MaxSearchKeys keys, by entity
-	// (ST-SUP-RP11-LC20). Nil records no metric.
+	// (ST-SUP-RP11-LC20); query.list.search_abandoned, the count of such lists that paged the table, because their
+	// search gave MaxForeignResults results of other tenants, by entity; and query.view.failed, the count of the views
+	// that were not written, by entity (ST-SUP-RP11-LC28). Nil records no metric.
 	Meter metric.MeterProvider
 	// Files is the store of the file fields of the service, and Transfers holds the places for the transfers of the
 	// pod, which the command runtime shares (ST-SUP-RC20-OC65). ServeDownload needs both.
@@ -88,8 +95,12 @@ type Runtime struct {
 	dropped              atomic.Uint64
 	// overBound counts the lists over MaxSearchKeys by entity; nil without a Meter.
 	overBound metric.Int64Counter
-	files     *files.Store
-	transfers *files.Transfers
+	// viewsFailed counts the views that were not written, by entity; nil without a Meter (ST-SUP-RP11-LC28).
+	viewsFailed metric.Int64Counter
+	files       *files.Store
+	transfers   *files.Transfers
+	// searchAbandoned counts the lists over MaxForeignResults by entity; nil without a Meter.
+	searchAbandoned metric.Int64Counter
 
 	cursorAEAD cipher.AEAD
 	// share is Config.Share.
@@ -98,6 +109,10 @@ type Runtime struct {
 	problemBase string
 	// openAEADs are the AEADs that open a cursor: of CursorKey first, then of each extra key (ST-SUP-RP11-LC23).
 	openAEADs []cipher.AEAD
+
+	// activityMonths and viewersKept are those of the Config.
+	activityMonths int
+	viewersKept    time.Duration
 
 	// afterFill, when a test sets it, runs after the fill returned and the handle closed, before Run ends the
 	// transaction.
@@ -147,14 +162,24 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	rt := &Runtime{db: cfg.DB, auditDB: cfg.AuditDB, audit: cfg.Audit, settings: cfg.AuditSettings, authz: cfg.Authz,
 		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase,
+		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept,
 		files: cfg.Files, transfers: cfg.Transfers, share: cfg.Share}
 	if cfg.Meter != nil {
 		counter, err := cfg.Meter.Meter(instrumentation).Int64Counter("query.list.over_bound",
-			metric.WithDescription("The ordered lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))
+			metric.WithDescription("The lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))
 		if err != nil {
 			return nil, err
 		}
 		rt.overBound = counter
+		if rt.viewsFailed, err = cfg.Meter.Meter(instrumentation).Int64Counter("query.view.failed",
+			metric.WithDescription("The views of a row that were not written, so the viewers of the row do not show them, by entity.")); err != nil {
+			return nil, err
+		}
+		rt.searchAbandoned, err = cfg.Meter.Meter(instrumentation).Int64Counter("query.list.search_abandoned",
+			metric.WithDescription("The lists of an entity of small expected cardinality that paged the table, because their resource search mostly gave results of other tenants, by entity."))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(cfg.CursorKey) > 0 {
 		aead, err := newCursorAEAD(cfg.CursorKey)

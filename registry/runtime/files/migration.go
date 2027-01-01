@@ -39,6 +39,9 @@ func Migration(roles ...string) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(migration)
+	for _, c := range added {
+		b.WriteString(catalogfirst.Unless(catalogfirst.Column(catalogfirst.Text(Table), c.Name), "ALTER TABLE "+Table+" ADD COLUMN IF NOT EXISTS "+c.Name+" "+c.Type+";"))
+	}
 	for _, name := range tables {
 		relation := catalogfirst.Text(Schema + "." + name)
 		b.WriteString(catalogfirst.Unless(catalogfirst.RowSecurity(relation),
@@ -57,6 +60,11 @@ func Migration(roles ...string) (string, error) {
 	}
 	return b.String(), nil
 }
+
+// added are the columns that a release after the first one gave the records. row_gone_at is when the cleaning first saw
+// that the row of the file is gone. parts are the names of the objects of a large file, in their order, and next_parts those
+// that a move of it wrote; form_state holds the numbers of the check of its form between two requests.
+var added = []manifest.Column{{Name: "row_gone_at", Type: "timestamp with time zone"}, {Name: "parts", Type: "text[]"}, {Name: "next_parts", Type: "text[]"}, {Name: "form_state", Type: "bytea"}}
 
 // grants are the rights of each role on each table.
 var grants = map[string][]string{
@@ -162,6 +170,7 @@ func Manifest(roles ...string) (manifest.Manifest, error) {
 		manifest.Column{Name: "file_key", Type: "bytea", NotNull: true}, manifest.Column{Name: "piece_bytes", Type: "integer", NotNull: true},
 		manifest.Column{Name: "created_at", Type: now, NotNull: true, Default: "clock_timestamp()"},
 		manifest.Column{Name: "touched_at", Type: now, NotNull: true, Default: "clock_timestamp()"})
+	files = append(files, added...)
 	return manifest.Manifest{
 		Schemas: []manifest.Schema{{Name: Schema, Usage: roles}},
 		Tables: []manifest.Table{

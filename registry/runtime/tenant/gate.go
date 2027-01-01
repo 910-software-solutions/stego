@@ -13,11 +13,11 @@ import (
 const MaxGateAge = 5 * time.Second
 
 // MaxGateEntries is the most tenants that the cache of a Gate holds. When it is full, the next lookup that misses
-// clears it, so the claims of many tenants cannot grow the memory of a service without a bound.
+// clears it, so the messages of many tenants cannot grow the memory of a service without a bound.
 const MaxGateEntries = 10000
 
-// ErrNotProvisionedCode is the fixed code of a request whose verified claim names a tenant that the tenant list does
-// not hold, or holds as retired (ST-SUP-RC27-OC11).
+// ErrNotProvisionedCode is the fixed code of a request that names a tenant that the verified person does not belong to,
+// or that the tenant list does not hold, or holds as retired (ST-SUP-RC27-OC11).
 const ErrNotProvisionedCode = "tenant.not_provisioned"
 
 // gateEntry is one cached answer of the tenant list, or only the generation of a tenant whose answer Forget dropped
@@ -33,12 +33,15 @@ type gateEntry struct {
 // Gate tells whether a tenant is an active tenant of the tenant list stego_tenants of a schema: a tenant that the
 // list holds with no retire time (ST-SUP-RC27-OC11, ST-SUP-RP04-LC07). It reads the list as the role of its pool, the
 // runtime role in a service, and keeps each answer for at most its age, so a Provision or a Retire on another
-// replica takes effect within that age. It caches no error.
+// replica takes effect within that age. It caches no error. A consumer of messages asks it, which has a tenant and no
+// person (ST-SUP-RC27-OC12); a request is admitted by Members.
 type Gate struct {
 	db     *sql.DB
 	query  string
 	maxAge time.Duration
 	now    func() time.Time
+	// absentFresh is true for a gate that keeps no answer of an absent tenant (KeepNoAbsent).
+	absentFresh bool
 	// read, when set by a test, runs after each read of the list and before its answer is stored.
 	read func(id string)
 
@@ -66,6 +69,12 @@ func NewGate(db *sql.DB, schema string, maxAge time.Duration) (*Gate, error) {
 		query: "SELECT retired_at IS NULL FROM " + quotedSchema + ".stego_tenants WHERE tenant_id = $1"}, nil
 }
 
+// KeepNoAbsent makes the gate read the tenant list again for each message of a tenant that the list does not hold, in
+// place of the kept answer: a replica that refused a tenant before its opening else refuses its messages for up to the
+// age of its answers after it. The answer of an active and of a retired tenant is kept as before. A service calls it
+// before it takes the first message.
+func (g *Gate) KeepNoAbsent() { g.absentFresh = true }
+
 // Active reports whether t is an active tenant of the tenant list: one that the list holds with no retire time. It
 // refuses the zero tenant. A failed read is an error, which the caller refuses, so the gate fails closed.
 func (g *Gate) Active(ctx context.Context, t Tenant) (bool, error) {
@@ -80,16 +89,19 @@ func (g *Gate) Active(ctx context.Context, t Tenant) (bool, error) {
 	if ok && entry.cached && now.Sub(entry.at) >= 0 && now.Sub(entry.at) < g.maxAge {
 		return entry.active, nil
 	}
-	var active bool
+	var active, absent bool
 	err := g.db.QueryRowContext(ctx, g.query, t.id).Scan(&active)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		active = false
+		active, absent = false, true
 	case err != nil:
 		return false, fmt.Errorf("tenant: read the tenant list for %s: %w", t.id, err)
 	}
 	if g.read != nil {
 		g.read(t.id)
+	}
+	if absent && g.absentFresh {
+		return false, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()

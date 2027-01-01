@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // tree calls the collection nodes of one space as one caller.
@@ -42,6 +44,7 @@ func (n tree) request(method, path, body string) reply {
 	request, err := http.NewRequest(method, n.base+base+path, reader)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+n.who.token)
+	request.Header.Set(tenant.Header, n.who.tenant.ID())
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}

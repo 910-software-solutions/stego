@@ -72,11 +72,15 @@ keeps code out of what runs at the start.
 - **Fields of `service.Parts` and `service.WorkerParts` that the job does not read** (`partsNotRead`,
   `workerPartsNotRead` in `internal/migrationidentity/migration_identity.go`), when their value has no call. The lists hold
   for the runtime library versions in `partsClassifiedFor` (version and `go.sum` hash); for any other runtime library
-  no field is left out. A test fails when the runtime library adds a field that is in neither list (ST-DLV-DS03-T06),
+  no field is left out. When the declaration names an operator or an opener relation, the job reads `Service`,
+  `SubjectType` and `Provisioning` too (`partsReadForGrants`), so they are in the identity of such a service. A test
+  fails when the runtime library adds a field that is in neither list (ST-DLV-DS03-T06),
   and when the generator pins a runtime library that the lists were not checked against (ST-DLV-DS03-T09).
 - **`STEGO_SERVICE_VERSION` and every other setting of the environment**: the identity is of the release, not of the
   environment. A new database, a restored database, another SpiceDB or a change of the migration settings needs a run
-  of the job whatever the identity.
+  of the job whatever the identity. The lists of the operators and the openers
+  ([STEGO_PROVISIONING_OPERATORS and STEGO_PROVISIONING_OPENERS](operations.md#name-the-operators-of-a-service-in-its-deployment))
+  are such settings: a person whom you take out of a list keeps the grant until the job runs.
 - **Other modules of `go.mod`** that the runtime library does not require directly, and `vendor/` and `go.work`,
   which the generated Containerfile does not use (`GOWORK=off`, `-mod=readonly`). This holds only for a runtime
   library in `partsClassifiedFor`; for any other each module of `go.mod` is a part, and a project that replaces one
@@ -98,6 +102,8 @@ happens until the next run:
 - **The SpiceDB schema** is not written again, waited for or read back. A SpiceDB whose datastore was reset or
   restored, or whose schema another writer changed, keeps the wrong schema; the read-back check that refuses a schema
   that another writer wrote does not run.
+- **The operators and the openers** that the deployment names are not written again: a grant that somebody wrote or
+  deleted by hand stays so, and a changed list has no effect.
 - **The idempotent texts are not run again**: roles, `REVOKE`/`GRANT` of the runtime, worker, relay and purge roles,
   row-level security, the controller lease rows. Grants or objects dropped or changed by hand stay so.
 - **The outbox identity-sequence check** does not run.

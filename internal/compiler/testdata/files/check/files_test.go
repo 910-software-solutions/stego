@@ -32,9 +32,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/shop/out/internal/stegoruntime"
 	"example.com/shop/out/internal/tenancy"
@@ -95,8 +97,8 @@ type service struct {
 	operator caller
 }
 
-// caller is one person with a token.
-type caller struct{ token, subject string }
+// caller is one person with a token, who uses one tenant.
+type caller struct{ token, subject, tenant string }
 
 type bearer string
 
@@ -112,7 +114,8 @@ func ringKey(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(key)
 }
 
-func start(t *testing.T) *service {
+// start migrates a database of its own and starts the service with the settings of the check and the ones given.
+func start(t *testing.T, extra ...string) *service {
 	dsn, endpoint, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_FILES_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
 		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB and STEGO_FILES_BINARY: a missing result is not a pass")
@@ -174,7 +177,8 @@ func start(t *testing.T) *service {
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_FILE="+file("keys.json", string(authntest.Document(s.key.JWK()))),
 		"STEGO_QUERY_CURSOR_KEY_FILE="+file("cursor.key", string(cursor)), "STEGO_SECRET_KEY_RING_FILE="+s.ring,
-		"STEGO_FILES_TENANT_BYTES="+fmt.Sprint(space))
+		"STEGO_FILES_TENANT_BYTES="+fmt.Sprint(space), "STEGO_FILES_ROW_GONE_WAIT=0s")
+	serving = append(serving, extra...)
 	runBinary := func(binary string, env []string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -257,32 +261,43 @@ func start(t *testing.T) *service {
 	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(bearer(spiceKey)))
 	must(t, err)
 	t.Cleanup(func() { conn.Close() })
-	s.operator = s.as(t, "operator", "ops")
+	s.operator = s.as(t, "operator", "")
 	_, err = v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
-		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: "files-example"}, Relation: "operator",
+		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: strings.ReplaceAll(strings.TrimSuffix(stegoruntime.RuntimeRole, "_runtime"), "_", "-")}, Relation: "operator",
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: s.operator.subject}}}}}})
 	must(t, err)
 	return s
 }
 
-// as gives a person of a tenant with a token.
+// as gives a person with a token and an account, who uses a tenant.
 func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	t.Helper()
 	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"] = tenantID
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
-	return caller{token: token, subject: principal.Subject().ID}
+	return caller{token: token, subject: principal.Subject().ID, tenant: tenantID}
+}
+
+// provisioned provisions the tenant of the people as the operator and makes them members of it. The check proves no
+// contract of the members, so it writes their rows as the administrator.
+func (s *service) provisioned(t *testing.T, id string, people ...caller) {
+	t.Helper()
+	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`).want(t, "the provisioning of "+id, http.StatusCreated)
+	for _, c := range people {
+		_, err := s.admin.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", "user:"+c.subject, id)
+		must(t, err)
+	}
 }
 
 // reply is one answer of the service.
@@ -321,8 +336,16 @@ func (s *service) send(t *testing.T, c caller, method, path string, body io.Read
 	request, err := http.NewRequest(method, s.base+path, body)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set(tenant.Header, c.tenant)
 	for i := 0; i < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
+	}
+	// A patch and a delete of a row name its version, as a client that read it does. The part of an upload names none.
+	if row := request.Header; (method == http.MethodDelete || method == http.MethodPatch && row.Get("Upload-Offset") == "") && row.Get("If-Match") == "" {
+		row.Set("If-Match", `"1"`)
+		if tag := s.get(t, c, path).header.Get("ETag"); tag != "" {
+			row.Set("If-Match", tag)
+		}
 	}
 	if request.Header.Get("Content-Length") == "none" {
 		request.Header.Del("Content-Length")
@@ -441,9 +464,8 @@ func (s *service) add(t *testing.T, c caller, album, key string, parts ...part) 
 func TestFiles(t *testing.T) {
 	s := start(t)
 	owner, stranger, foreign := s.as(t, "anna", "t1"), s.as(t, "ben", "t1"), s.as(t, "cleo", "t2")
-	for _, id := range []string{"t1", "t2"} {
-		s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`"}`).want(t, "the provisioning of "+id, http.StatusCreated)
-	}
+	s.provisioned(t, "t1", owner, stranger)
+	s.provisioned(t, "t2", foreign)
 	// create makes a row and waits until its relations are in SpiceDB, which the relay writes after the commit.
 	create := func(t *testing.T, path, body string) string {
 		t.Helper()
@@ -607,6 +629,35 @@ func TestFiles(t *testing.T) {
 		s.send(t, owner, http.MethodDelete, "/albums/"+shown, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of the album with the preview", http.StatusNoContent)
 	})
 
+	t.Run("ST-SUP-RC20-OC70-T22 A download of a file shows the person among the viewers of its row with the time of the download, and one of a preview does not", func(t *testing.T) {
+		shown := album(t, "An album with viewers")
+		s.put(t, owner, "/albums/"+shown+"/preview", "image/png", append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)).want(t, "the upload of the preview", http.StatusCreated)
+		id := s.post(t, owner, "/albums/"+shown+"/documents:cover-sheet", `{}`).want(t, "add-cover-sheet", http.StatusOK).text(t, "documentId")
+		eventually(t, "the owner cannot see the cover sheet", func() bool {
+			return s.send(t, owner, http.MethodHead, "/documents/"+id+"/content", nil).status == http.StatusOK
+		})
+		viewers := func(path string) []any {
+			return s.get(t, owner, path+"/viewers").want(t, "the viewers of "+path, http.StatusOK).json(t)["items"].([]any)
+		}
+		if got := viewers("/documents/" + id); len(got) != 0 {
+			t.Errorf("before the download the viewers are %v, want none", got)
+		}
+		// The preview comes first, so its request is over when the download after it shows.
+		s.get(t, owner, "/albums/"+shown+"/preview").want(t, "the download of the preview", http.StatusOK)
+		s.get(t, owner, "/documents/"+id+"/content").want(t, "the download of the cover sheet", http.StatusOK)
+		eventually(t, "the download does not show among the viewers", func() bool { return len(viewers("/documents/"+id)) == 1 })
+		if entry := viewers("/documents/" + id)[0].(map[string]any); entry["last_downloaded"] == nil || entry["last_downloaded"] != entry["last_viewed"] {
+			t.Errorf("the entry of the download is %v, want the time of the download as the last view", entry)
+		}
+		// The owner read the album when it was made, and downloaded only its preview.
+		if got := viewers("/albums/" + shown); len(got) != 1 || got[0].(map[string]any)["last_downloaded"] != nil {
+			t.Errorf("the viewers of the album are %v, want one with no download", got)
+		}
+		for _, path := range []string{"/documents/" + id, "/albums/" + shown} {
+			s.send(t, owner, http.MethodDelete, path, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of "+path, http.StatusNoContent)
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays", func(t *testing.T) {
 		s.send(t, owner, http.MethodDelete, "/albums/"+big, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`)
 		s.get(t, owner, "/albums/"+big).want(t, "the read of the album after a delete that its clips refuse", http.StatusOK)
@@ -686,6 +737,7 @@ func TestFiles(t *testing.T) {
 			{"STEGO_FILES_TENANT_BYTES=0", "service.start.setting.command.STEGO_FILES_TENANT_BYTES"},
 			{"STEGO_FILES_TRANSFERS=300", "service.start.setting.command.STEGO_FILES_TRANSFERS"},
 			{"STEGO_FILES_TRANSFERS_PER_PRINCIPAL=many", "service.start.setting.command.STEGO_FILES_TRANSFERS_PER_PRINCIPAL"},
+			{"STEGO_FILES_ROW_GONE_WAIT=721h", "service.start.setting.command.STEGO_FILES_ROW_GONE_WAIT"},
 			{"STEGO_SECRET_KEY_RING_FILE=", "service.start.setting.command.STEGO_SECRET_KEY_RING_FILE"},
 		} {
 			if output := s.refused(t, c.setting); !strings.Contains(output, c.stage) {

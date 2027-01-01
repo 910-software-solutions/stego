@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -20,10 +21,11 @@ import (
 )
 
 // The limits of the store in the database of the service (ST-SUP-RC20-OC65): MaxFileBytes is the most bytes of one
-// file, SmallBytes the most of a file that is stored with its row in one step, and DefaultFileBytes and
+// file, MaxOutsideBytes the most of a service whose files go to a store outside the database, SmallBytes the most of a file that is stored with its row in one step, and DefaultFileBytes and
 // DefaultTenantBytes the limits of a declaration that states none.
 const (
 	MaxFileBytes       = 25 << 20
+	MaxOutsideBytes    = 100 << 20
 	SmallBytes         = 1 << 20
 	DefaultFileBytes   = 10 << 20
 	DefaultTenantBytes = 1 << 30
@@ -59,6 +61,9 @@ type Tx interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// Outsides tells whether the store reads files outside the database.
+func (s *Store) Outsides() bool { return len(s.outside) > 0 }
+
 // Owner is the row and the field that a file belongs to, and the number of its version, from 1. EntityID and FieldID are
 // the permanent IDs of the entity and of the field in the declaration, never a name that can change.
 type Owner struct {
@@ -66,9 +71,11 @@ type Owner struct {
 	Version                int
 }
 
-// Store keeps files in the database of the service (ST-SUP-RP31-LC02). It holds the key ring and no connection.
+// Store keeps files in the database of the service (ST-SUP-RP31-LC02), and reads those that a move took to a store
+// outside it (WithOutside). It holds the key ring and no connection of the database.
 type Store struct {
 	ring    *sealed.Ring
+	outside []*place
 	readers atomic.Int64
 }
 
@@ -88,6 +95,11 @@ type content struct {
 	staged         bool
 	key            []byte
 	pieces         [][]byte
+	// continued is the upload in more than one request that the file comes from, and last its last piece.
+	continued *Continued
+	last      []byte
+	// formed tells of a large file that is a video in its form, and that no provider checks.
+	formed bool
 }
 
 // ErrLarge is the error of a file in memory of more than SmallBytes.
@@ -402,18 +414,8 @@ func (u *Upload) Done() (File, error) {
 
 // Abandon removes the upload that no row took, with its pieces, and gives its space back. A file that a row took in the
 // meantime stays: the caller calls it also after a commit whose outcome it does not know.
-func (u *Upload) Abandon(ctx context.Context, tx Tx) error {
-	var bytes int64
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'staged' RETURNING id, bytes),
-pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id IN (SELECT id FROM gone))
-SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return Release(ctx, tx, u.tenant, bytes)
+func (u *Upload) Abandon(ctx context.Context, tx Tx, leave LeaveTx) error {
+	return abandon(ctx, tx, leave, `id = $2::uuid AND state = 'staged'`, u.tenant, u.id)
 }
 
 // finish gives the staged file the state of its File, ready or checking, in the transaction that sets it on its row. It fails with ErrGone when the
@@ -421,9 +423,15 @@ SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
 // the version is the one that the row gives it now.
 func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 	f := n.File
+	if c := f.content.continued; c != nil {
+		if err := c.end(ctx, tx, f.content.last); err != nil {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, version = $8, touched_at = pg_catalog.clock_timestamp()
 WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_id = $5 AND f.row_id = $6 AND f.field_id = $7
-	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state)
+	AND CASE WHEN f.parts IS NULL THEN $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)
+		ELSE $10 = pg_catalog.cardinality(f.parts) AND f.next_object IS NULL END`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state, groups(f.bytes))
 	if err != nil {
 		return err
 	}
@@ -433,38 +441,73 @@ WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_i
 	return nil
 }
 
-// Reader reads the pieces of one ready file. It holds the key of the file and no connection.
+// Reader reads the pieces of one ready file. It holds the key of the file, and the open answer of a store outside the
+// database, which Close ends; it holds no connection of the database.
 type Reader struct {
-	file File
-	of   Owner
-	key  *fileKey
-	size int
-	from *Store
+	file  File
+	of    Owner
+	key   *fileKey
+	store *Store
+	// where and object are the ID of the store of the file and the name of its object there, and outside that store once a
+	// piece was read from it.
+	where, object string
+	outside       Outside
+	// parts are the names of the objects of a large file, in the place of object.
+	parts []string
+	// body is the open answer of the store outside, and next the piece that it gives next.
+	body io.ReadCloser
+	next int
 	done sync.Once
 }
 
 // Open reads the record of the ready file id of the tenant. Its caller decided the read of the row before.
 func (s *Store) Open(ctx context.Context, tx Tx, tenant, id string) (*Reader, error) {
-	r := &Reader{file: File{id: id, state: Ready}}
-	var stored []byte
-	var where string
-	err := tx.QueryRowContext(ctx, `SELECT store, bytes, media_type, sha256, file_key, piece_bytes, entity_id, row_id, field_id, version FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'ready'`, tenant, id).
-		Scan(&where, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &r.size, &r.of.EntityID, &r.of.Row, &r.of.FieldID, &r.of.Version)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
+	return s.openIn(ctx, tx, tenant, id, Ready)
+}
+
+// openIn reads the record of the file id while it is in the state.
+func (s *Store) openIn(ctx context.Context, tx Tx, tenant, id, state string) (*Reader, error) {
+	r := &Reader{file: File{id: id, state: state}, key: &fileKey{tenant: tenant, id: id}, store: s}
+	if err := r.locate(ctx, tx); err != nil {
 		return nil, err
 	}
-	if where != InDatabase || r.size != PieceBytes {
-		return nil, ErrOtherStore
-	}
-	if r.key, err = openKey(s.ring, tenant, id, stored); err != nil {
-		return nil, err
-	}
-	r.from = s
 	s.readers.Add(1)
 	return r, nil
+}
+
+// locate reads the record of the file: its store, and at the first time its key and what the row holds of it.
+func (r *Reader) locate(ctx context.Context, tx Tx) error {
+	_ = r.drop()
+	var stored []byte
+	var where string
+	var object sql.NullString
+	var parts []byte
+	var size int
+	err := tx.QueryRowContext(ctx, `SELECT store, object, pg_catalog.to_jsonb(parts), bytes, media_type, sha256, file_key, piece_bytes, entity_id, row_id, field_id, version FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = $3`, r.key.tenant, r.key.id, r.file.state).
+		Scan(&where, &object, &parts, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size, &r.of.EntityID, &r.of.Row, &r.of.FieldID, &r.of.Version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	r.parts = nil
+	if parts != nil {
+		if err := json.Unmarshal(parts, &r.parts); err != nil {
+			return err
+		}
+	}
+	if where != InDatabase && (!r.store.Outsides() || !object.Valid && len(r.parts) != groups(r.file.bytes)) || size != PieceBytes {
+		return ErrOtherStore
+	}
+	// The store outside is found when a piece of it is read, because it can tell its ID only over the network.
+	r.where, r.object, r.outside = where, object.String, nil
+	if r.key.aead == nil {
+		if r.key, err = openKey(r.store.ring, r.key.tenant, r.key.id, stored); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // File gives the file that the reader reads.
@@ -476,8 +519,18 @@ func (r *Reader) Of() Owner { return r.of }
 // Close ends the reading. The caller defers it from Open on, so that a store that holds a connection for a reader gets
 // it back on each way out. The store in the database holds nothing open.
 func (r *Reader) Close() error {
-	r.done.Do(func() { r.from.readers.Add(-1) })
-	return nil
+	r.done.Do(func() { r.store.readers.Add(-1) })
+	return r.drop()
+}
+
+// drop ends the open answer of a store outside the database.
+func (r *Reader) drop() error {
+	if r.body == nil {
+		return nil
+	}
+	body := r.body
+	r.body = nil
+	return body.Close()
 }
 
 // Readers gives the number of readers that are open now.
@@ -486,7 +539,7 @@ func (s *Store) Readers() int64 { return s.readers.Load() }
 // Pieces gives the number of pieces of the file.
 func (r *Reader) Pieces() int { return pieces(r.file.bytes) }
 
-// Piece reads and opens the piece number, from 0. It gives ErrNotFound when the file went in the meantime, and ErrOpen
+// Piece reads and opens the piece number, from 0, of a file in the database; Read does so for a file in each store. It gives ErrNotFound when the file went in the meantime, and ErrOpen
 // for a piece that does not open: the caller then ends the connection, so no client takes a part for the whole file
 // (ST-SUP-RP31-LC01).
 func (r *Reader) Piece(ctx context.Context, tx Tx, number int) ([]byte, error) {
@@ -501,6 +554,11 @@ func (r *Reader) Piece(ctx context.Context, tx Tx, number int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return r.open(stored, number)
+}
+
+// open opens the sealed piece number and checks its size.
+func (r *Reader) open(stored []byte, number int) ([]byte, error) {
 	last := number == r.Pieces()-1
 	piece, err := r.key.open(stored, number, last)
 	if err != nil {
@@ -542,14 +600,20 @@ func DeleteOf(ctx context.Context, tx Tx, tenant, entityID string, rows []string
 	return remove(ctx, tx, `entity_id = $3 AND row_id = ANY($2::text[]) AND state <> 'staged'`, tenant, rows, entityID)
 }
 
+// goneObjects is the SQL expression of the objects that the records of the relation gone of the statement name, those of
+// a move or an upload that did not end too, as a JSON list of Object, or NULL.
+const goneObjects = `(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', o.object)) FROM (
+		SELECT store, object FROM gone UNION SELECT next_store, next_object FROM gone
+		UNION SELECT store, pg_catalog.unnest(parts) FROM gone UNION SELECT next_store, pg_catalog.unnest(next_parts) FROM gone) AS o
+	WHERE o.store <> 'database' AND o.object IS NOT NULL)`
+
 func remove(ctx context.Context, tx Tx, which string, args ...any) (Removed, error) {
 	var out Removed
 	var outside []byte
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object),
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object, parts, next_parts),
 pieces AS (DELETE FROM stego_files.chunks AS c USING gone WHERE c.tenant_id = $1 AND c.file_id = gone.id)
 SELECT (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint FROM gone),
-	(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', coalesce(o.object, ''))) FROM (
-		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, args...).Scan(&out.Bytes, &outside)
+	`+goneObjects, args...).Scan(&out.Bytes, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &out.Outside)
 	}

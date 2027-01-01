@@ -69,7 +69,7 @@ func TestTreeClients(t *testing.T) {
 		ctx, mine := context.Background(), client(owner)
 		byName, one := "name", 1
 
-		first, err := mine.ListTopNodesWithResponse(ctx, n.space, &sdk.ListTopNodesParams{OrderBy: &byName, PageSize: &one, AuthzRevocationAfter: n.after})
+		first, err := mine.ListTopNodesWithResponse(ctx, n.space, &sdk.ListTopNodesParams{StegoTenant: owner.tenant.ID(), OrderBy: &byName, PageSize: &one, AuthzRevocationAfter: n.after})
 		must(t, err)
 		if first.JSON200 == nil || first.JSON200.Items == nil || len(*first.JSON200.Items) != 1 || first.JSON200.Next == nil {
 			t.Fatalf("the first page of the top level is %d %s", first.StatusCode(), first.Body)
@@ -84,43 +84,43 @@ func TestTreeClients(t *testing.T) {
 		if c := item.Children; c == nil || c.Count != 2 || c.More || c.By == nil || c.By.Folder == nil || *c.By.Folder != 1 || c.By.Leaf == nil || *c.By.Leaf != 1 {
 			t.Errorf("the count of the children of a is %s", first.Body)
 		}
-		second, err := mine.ListTopNodesWithResponse(ctx, n.space, &sdk.ListTopNodesParams{OrderBy: &byName, PageSize: &one, Cursor: first.JSON200.Next})
+		second, err := mine.ListTopNodesWithResponse(ctx, n.space, &sdk.ListTopNodesParams{StegoTenant: owner.tenant.ID(), OrderBy: &byName, PageSize: &one, Cursor: first.JSON200.Next})
 		must(t, err)
 		if second.JSON200 == nil || len(*second.JSON200.Items) != 1 || (*second.JSON200.Items)[0].Name != "z" {
 			t.Errorf("the second page of the top level is %d %s", second.StatusCode(), second.Body)
 		}
 		leaves := "variant = 'leaf'"
-		below, err := mine.ListChildrenNodesWithResponse(ctx, n.space, n.a, &sdk.ListChildrenNodesParams{Search: &leaves})
+		below, err := mine.ListChildrenNodesWithResponse(ctx, n.space, n.a, &sdk.ListChildrenNodesParams{StegoTenant: owner.tenant.ID(), Search: &leaves})
 		must(t, err)
 		if below.JSON200 == nil || len(*below.JSON200.Items) != 1 || (*below.JSON200.Items)[0].Name != "c" || (*below.JSON200.Items)[0].Children.Count != 0 {
 			t.Errorf("the leaves below a are %d %s", below.StatusCode(), below.Body)
 		}
-		path, err := mine.ReadPathNodesWithResponse(ctx, n.space, n.c, nil)
+		path, err := mine.ReadPathNodesWithResponse(ctx, n.space, n.c, &sdk.ReadPathNodesParams{StegoTenant: owner.tenant.ID()})
 		must(t, err)
 		if path.JSON200 == nil || len(*path.JSON200.Items) != 2 || (*path.JSON200.Items)[0].Name != "a" || (*path.JSON200.Items)[1].Name != "c" {
 			t.Errorf("the path of c is %d %s", path.StatusCode(), path.Body)
 		}
-		size, err := mine.ReadSizeNodesWithResponse(ctx, n.space, n.a, nil)
+		size, err := mine.ReadSizeNodesWithResponse(ctx, n.space, n.a, &sdk.ReadSizeNodesParams{StegoTenant: owner.tenant.ID()})
 		must(t, err)
 		if size.JSON200 == nil || size.JSON200.Count != 2 || size.JSON200.More {
 			t.Errorf("the size of a is %d %s", size.StatusCode(), size.Body)
 		}
-		shared, err := client(friend).ListSharedNodesWithResponse(ctx, n.space, nil)
+		shared, err := client(friend).ListSharedNodesWithResponse(ctx, n.space, &sdk.ListSharedNodesParams{StegoTenant: owner.tenant.ID()})
 		must(t, err)
 		if shared.JSON200 == nil || len(*shared.JSON200.Items) != 1 || (*shared.JSON200.Items)[0].Name != "a" || (*shared.JSON200.Items)[0].Can.Edit {
 			t.Errorf("the shared rows of the friend are %d %s", shared.StatusCode(), shared.Body)
 		}
-		if hidden, err := client(friend).ListTopNodesWithResponse(ctx, n.space, nil); err != nil || hidden.StatusCode() != http.StatusNotFound {
+		if hidden, err := client(friend).ListTopNodesWithResponse(ctx, n.space, &sdk.ListTopNodesParams{StegoTenant: owner.tenant.ID()}); err != nil || hidden.StatusCode() != http.StatusNotFound {
 			t.Errorf("the top level for the friend is %v (%v), want 404", hidden, err)
 		}
 
 		// A write gives no maker, and the service stores its caller.
-		made, err := mine.CreateNodesWithResponse(ctx, n.space, nil, sdk.NodeCreateRequest{Name: "new", Variant: "leaf", ParentId: &n.b})
+		made, err := mine.CreateNodesWithResponse(ctx, n.space, &sdk.CreateNodesParams{StegoTenant: owner.tenant.ID()}, sdk.NodeCreateRequest{Name: "new", Variant: "leaf", ParentId: &n.b})
 		must(t, err)
 		if made.JSON201 == nil || made.JSON201.MadeBy != owner.subject {
 			t.Errorf("the create is %d %s", made.StatusCode(), made.Body)
 		}
-		circle, err := mine.UpdateNodesWithResponse(ctx, n.space, n.a, nil, sdk.NodeCreateRequest{Name: "a", Variant: "folder", ParentId: &n.b})
+		circle, err := mine.UpdateNodesWithResponse(ctx, n.space, n.a, &sdk.UpdateNodesParams{StegoTenant: owner.tenant.ID()}, sdk.NodeCreateRequest{Name: "a", Variant: "folder", ParentId: &n.b})
 		must(t, err)
 		var problem struct{ Code string }
 		if err := json.Unmarshal(circle.Body, &problem); err != nil || circle.StatusCode() != http.StatusConflict || problem.Code != "tree.circle" {
@@ -137,7 +137,7 @@ func TestTreeClients(t *testing.T) {
 		ctx := context.Background()
 		put := func(text string, match *string) *sdk.UploadNodesContentResponse {
 			t.Helper()
-			r, err := mine.UploadNodesContentWithResponse(ctx, n.space, n.c, &sdk.UploadNodesContentParams{IfMatch: match, AuthzRevocationAfter: n.after},
+			r, err := mine.UploadNodesContentWithResponse(ctx, n.space, n.c, &sdk.UploadNodesContentParams{StegoTenant: owner.tenant.ID(), IfMatch: match, AuthzRevocationAfter: n.after},
 				sdk.FileUpload{Body: strings.NewReader(text), Bytes: int64(len(text)), MediaType: "text/plain"})
 			must(t, err)
 			return r
@@ -160,13 +160,13 @@ func TestTreeClients(t *testing.T) {
 				t.Errorf("an upload is %d %s, want %d %s", r.StatusCode(), r.Body, c.status, c.code)
 			}
 		}
-		list, err := mine.ListNodesContentVersionsWithResponse(ctx, n.space, n.c, nil)
+		list, err := mine.ListNodesContentVersionsWithResponse(ctx, n.space, n.c, &sdk.ListNodesContentVersionsParams{StegoTenant: owner.tenant.ID()})
 		must(t, err)
 		if list.JSON200 == nil || len(*list.JSON200.Items) != 2 || (*list.JSON200.Items)[0].Version != 2 || (*list.JSON200.Items)[1].CreatedTime.IsZero() {
 			t.Errorf("the versions are %d %s", list.StatusCode(), list.Body)
 		}
 		var old bytes.Buffer
-		got, err := mine.DownloadNodesContentVersionWithResponse(ctx, n.space, n.c, 1, nil, &old)
+		got, err := mine.DownloadNodesContentVersionWithResponse(ctx, n.space, n.c, 1, &sdk.DownloadNodesContentVersionParams{StegoTenant: owner.tenant.ID()}, &old)
 		must(t, err)
 		if name, _ := sdk.DownloadName(got.HTTPResponse.Header); got.StatusCode() != http.StatusOK || old.String() != "one" || name != "c" {
 			t.Errorf("the version 1 is %d %q with the name %q", got.StatusCode(), old.String(), name)
@@ -182,7 +182,7 @@ func TestTreeClients(t *testing.T) {
 			t.Skip("Node.js is unavailable")
 		}
 		n := newBranch(t, trees, friend)
-		input, err := json.Marshal(map[string]string{"base": s.base, "owner": owner.token, "friend": friend.token, "maker": owner.subject,
+		input, err := json.Marshal(map[string]string{"base": s.base, "tenant": owner.tenant.ID(), "owner": owner.token, "friend": friend.token, "maker": owner.subject,
 			"after": *n.after, "space": n.space, "a": n.a, "b": n.b, "c": n.c})
 		must(t, err)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -203,7 +203,7 @@ func TestTreeClients(t *testing.T) {
 			t.Skip("Node.js is unavailable")
 		}
 		n := newBranch(t, trees, friend)
-		input, err := json.Marshal(map[string]string{"base": s.base, "owner": owner.token, "after": *n.after, "space": n.space, "c": n.c})
+		input, err := json.Marshal(map[string]string{"base": s.base, "tenant": owner.tenant.ID(), "owner": owner.token, "after": *n.after, "space": n.space, "c": n.c})
 		must(t, err)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -218,7 +218,7 @@ func TestTreeClients(t *testing.T) {
 		n := newBranch(t, trees, friend)
 		base, ca := s.secured(t)
 		as := func(who caller) {
-			config, err := json.Marshal(map[string]string{"url": base, "ca_file": ca, "token_file": writeFile(t, "token", []byte(who.token))})
+			config, err := json.Marshal(map[string]string{"url": base, "tenant": who.tenant.ID(), "ca_file": ca, "token_file": writeFile(t, "token", []byte(who.token))})
 			must(t, err)
 			t.Setenv("APPLY_CONFIG", writeFile(t, "config.json", config))
 		}

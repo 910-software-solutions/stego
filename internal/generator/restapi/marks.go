@@ -235,7 +235,7 @@ func (w *runtimeHandlerWriter) restoreDecoder() {
 	c, e := *w.c, w.c.entity
 	c.pascal, c.decl.Patchable = c.restoreType(), fields
 	c.entity.Fields = slices.DeleteFunc(slices.Clone(e.Fields), func(f types.Field) bool { return !slices.Contains(fields, f.Name) })
-	part := &runtimeHandlerWriter{c: &c, ctx: w.ctx, envelope: w.envelope, values: "restore"}
+	part := &runtimeHandlerWriter{c: &c, ctx: w.ctx, envelope: w.envelope, relations: w.relations, values: w.restoreMessage()}
 	part.patchDecoder()
 	w.Write(part.Bytes())
 	name := w.c.camel + "RestoreRequest"
@@ -243,7 +243,13 @@ func (w *runtimeHandlerWriter) restoreDecoder() {
 	w.f("type %sRow struct {\n\tid string\n\tvalues %sPatchRequest\n}\n\n", name, c.pascal)
 	w.f("func decode%s(body []byte) (%s, error) {\n\tvar request %s\n\tbody, rows, err := restoreBody(body, %t)\n\tif err != nil {\n\t\treturn request, err\n\t}\n", c.pascal, name, name, below)
 	w.f("\tif request.values, err = decode%sPatch(body); err != nil {\n\t\treturn request, err\n\t}\n", c.pascal)
-	w.f("\tfor _, row := range rows {\n\t\tvalues, err := decode%sPatch(row.body)\n\t\tif err != nil {\n\t\t\treturn request, err\n\t\t}\n\t\trequest.rows = append(request.rows, %sRow{row.id, values})\n\t}\n\treturn request, nil\n}\n\n", c.pascal, name)
+	w.f("\tfor _, row := range rows {\n")
+	if w.renamed() {
+		// Each entry names its fields as the row itself does, and no stored value settles two values of one field.
+		w.f("\t\tnames := %sNames.Read(row.body)\n\t\tif names.Unknown != \"\" {\n\t\t\treturn request, &invalidRequest{problem: Validation([]ValidationError{{Field: names.Unknown, Message: %q}}), named: true}\n\t\t}\n", w.c.camel, w.restoreMessage())
+		w.f("\t\tif refused := names.Disputed(); len(refused) > 0 {\n\t\t\treturn request, &invalidRequest{problem: twoValues(refused), named: true}\n\t\t}\n\t\trow.body = names.JSON\n")
+	}
+	w.f("\t\tvalues, err := decode%sPatch(row.body)\n\t\tif err != nil {\n\t\t\treturn request, err\n\t\t}\n\t\trequest.rows = append(request.rows, %sRow{row.id, values})\n\t}\n\treturn request, nil\n}\n\n", c.pascal, name)
 	w.f("// %sRestored gives the stored value v with the new values of a restore. It sets no other field (ST-SUP-RP10-LC72).\nfunc %sRestored(v data.%s, patch %sPatchRequest) data.%s {\n", w.c.camel, w.c.camel, e.Name, c.pascal, e.Name)
 	for _, f := range c.patchFields() {
 		field := toPascalCase(f.Name)
@@ -256,6 +262,12 @@ func (w *runtimeHandlerWriter) restoreDecoder() {
 	w.f("\treturn v\n}\n\n")
 }
 
+// restoreMessage is the refusal of a member that a restore does not take.
+func (w *runtimeHandlerWriter) restoreMessage() string {
+	fields, _ := w.relations.Renamable(w.c.entity.Name)
+	return "the member is not a field of a unique rule of " + w.c.decl.Name + "; a restore takes new values only for " + strings.Join(w.labels(fields), ", ")
+}
+
 // changeMark writes the handler of trash, restore, archive or unarchive (ST-SUP-RC20-OC75).
 func (w *runtimeHandlerWriter) changeMark(op types.Operation) {
 	c, e := w.c, w.c.entity
@@ -263,6 +275,9 @@ func (w *runtimeHandlerWriter) changeMark(op types.Operation) {
 	w.f("// %s %s of %s through Run, for the version that the request names, and answers the row (ST-SUP-RC20-OC75).\n", verb, markPast[op], c.decl.Name)
 	w.f("func (h *%sHandler) %s(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal, verb)
 	w.keyedStart(op)
+	if op == types.OpRestore {
+		w.checkNames(op)
+	}
 	input, decode := "struct{}", "func(body []byte) (struct{}, error) { return struct{}{}, noBody(body) }"
 	check := "\tif err := noBody(body); err != nil {\n"
 	var fields []string
@@ -272,8 +287,8 @@ func (w *runtimeHandlerWriter) changeMark(op types.Operation) {
 			check = "\tif _, err := " + decode + "(body); err != nil {\n"
 		}
 	}
-	w.f("%s\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", check, string(op), e.ResourceType, e.Name)
-	w.f("\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n")
+	w.f("%s\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", check, string(op), e.ResourceType, e.WrittenName())
+	w.f("\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, id)\n")
 	w.match(op)
 	w.awaitRevocation()
@@ -339,9 +354,9 @@ func (w *runtimeHandlerWriter) markedList(op types.Operation) {
 	w.f("\t\tpage := markedPage{items: make([]any, 0, len(result.Items)), next: result.Next, more: result.More}\n\t\tfor _, row := range result.Items {\n\t\t\tview := row.Value()\n\t\t\tpage.items = append(page.items, %s)\n\t\t}\n\t\treturn page, nil\n\t})\n",
 		w.presented(c.camel+"FromView(view)", "view.Version", "row.Marks()", "fields"))
 	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n\tif errors.Is(err, query.ErrBadRequest) {\n\t\thandleError(w, r, BadRequest(\"the list request is not valid\"))\n\t\treturn\n\t}\n")
-	parent, scope := strconv.Quote(e.Name), `""`
+	parent, scope := strconv.Quote(e.WrittenName()), `""`
 	if c.scope != "" {
-		parent, scope = strconv.Quote(c.decl.ParentEntity()), "scope"
+		parent, scope = strconv.Quote(w.entityLabel(c.decl.ParentEntity())), "scope"
 	}
 	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %s, %s, err)\n\t\treturn\n\t}\n", parent, scope)
 	w.respondPage(op)

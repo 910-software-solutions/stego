@@ -38,7 +38,8 @@ const (
 
 // oldCopyWarnings gives a warning for each field that the base declares public and the head declares pii or secret
 // (ST-GEN-UC14-R06). A release protects only the values that it writes itself: each copy that a release before it
-// wrote stays until the retention of its store ends. A field that a rename moves is the field of its name before.
+// wrote stays until the retention of its store ends. A field with a new name is the field of the base with
+// its ID.
 func oldCopyWarnings(base, head *types.ServiceDeclaration) []BaseWarning {
 	var warnings []BaseWarning
 	for _, entity := range head.Entities {
@@ -51,19 +52,11 @@ func oldCopyWarnings(base, head *types.ServiceDeclaration) []BaseWarning {
 			if field.Public() {
 				continue
 			}
-			name := field.Name
-			if !slices.ContainsFunc(before.Fields, func(f types.Field) bool { return f.Name == name }) {
-				for _, change := range head.SchemaChanges {
-					if change.Kind == "rename" && change.Entity == entity.Name && change.Field == field.Name {
-						name = change.From
-					}
-				}
-			}
-			old := slices.IndexFunc(before.Fields, func(f types.Field) bool { return f.Name == name })
+			old := slices.IndexFunc(before.Fields, func(f types.Field) bool { return f.Name == field.Name })
 			if old < 0 || !before.Fields[old].Public() {
 				continue
 			}
-			events := before.Events != nil && slices.Contains(before.Events.Fields, name)
+			events := before.Events != nil && slices.Contains(before.Events.Fields, field.Name)
 			stores := oldCopies(base, head, events)
 			lines := make([]string, len(stores))
 			for i, s := range stores {

@@ -34,6 +34,8 @@ type ApplyResource struct {
 	ImmutableIdentity                  []string
 	CreateFields, PatchFields          []Field
 	IdempotentWrites, ConditionalPatch bool
+	// Tenant states that the operations of the resource take the required header Stego-Tenant, as for a Command.
+	Tenant bool
 }
 type applyPlan struct {
 	resource                        ApplyResource
@@ -382,6 +384,17 @@ func prepareApply(app Application, documents []map[string]json.RawMessage) ([]ap
 			}
 			body[key] = value
 		}
+		seenOld := map[string]bool{}
+		for _, set := range [][]Field{r.CreateFields, r.PatchFields} {
+			for _, f := range set {
+				if !seenOld[f.Key] {
+					seenOld[f.Key] = true
+					if err := presentNames([]Field{f}, body); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 		// Check the union now. After lookup, check the selected operation before any write.
 		for key, value := range body {
 			valid := false
@@ -501,6 +514,40 @@ func applyOptions(args []string) (filename, format, outputFile string, dry bool,
 	}
 	return
 }
+
+// applyTenant takes --tenant ID out of the arguments of apply, for an application whose requests take a tenant.
+func applyTenant(app Application, args []string) (string, []string, error) {
+	if !takesTenant(app) {
+		return "", args, nil
+	}
+	id, given, rest := "", false, []string{}
+	for i := 0; i < len(args); i++ {
+		key, value, has := strings.Cut(args[i], "=")
+		if key != "--"+tenantFlag {
+			rest = append(rest, args[i])
+			// The value of an option, such as a file with the name --tenant, stays with its option.
+			switch key {
+			case "-f", "--filename", "-o", "--output", "--output-file", "--set-secret":
+				if !has && i+1 < len(args) {
+					i++
+					rest = append(rest, args[i])
+				}
+			}
+			continue
+		}
+		if !has {
+			if i++; i >= len(args) {
+				return "", nil, errTenant
+			}
+			value = args[i]
+		}
+		if given || !validTenant(value) {
+			return "", nil, errTenant
+		}
+		id, given = value, true
+	}
+	return id, rest, nil
+}
 func writeApply(destination *reservedOutput, format string, results []ApplyResult) error {
 	var data []byte
 	if format == "json" {
@@ -530,7 +577,15 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 		return errors.New("apply is not configured")
 	}
 	if len(args) == 1 && args[0] == "--help" {
-		_, err := fmt.Fprintln(output, "apply -f FILE|DIRECTORY|- [--dry-run] [--set-secret FIELD]... [-o json] [--output-file FILE]\n"+applyNameWarning+"\n"+applySecretNote)
+		tenant := ""
+		if takesTenant(app) {
+			tenant = " [--tenant ID]"
+		}
+		_, err := fmt.Fprintln(output, "apply -f FILE|DIRECTORY|- [--dry-run] [--set-secret FIELD]... [-o json] [--output-file FILE]"+tenant+"\n"+applyNameWarning+"\n"+applySecretNote)
+		return err
+	}
+	tenantID, args, err := applyTenant(app, args)
+	if err != nil {
 		return err
 	}
 	filename, format, outputFile, dry, setSecret, err := applyOptions(args)
@@ -579,6 +634,11 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 	}
 	defer transport.Close()
 	headers := http.Header{"Authorization": {"Bearer " + token}, "Accept": {"application/json"}}
+	if takesTenant(app) {
+		if err := selectTenant(headers, tenantID, cfg); err != nil {
+			return err
+		}
+	}
 	// Each lookup waits for the revocation of the last write of this configuration, so the list shows a row that the
 	// write made (ST-SUP-RC04-OC37).
 	revocation := newLookupRevocation(app, cfg)

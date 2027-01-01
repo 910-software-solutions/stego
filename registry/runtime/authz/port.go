@@ -113,8 +113,8 @@ var ErrQualifiedService = errors.New("authz: the service-level resource has a te
 // such as service:todo-svc, on which Provision and Retire are decided (ST-SUP-RC27-OC09). It is the one resource
 // that an evaluation names with an ID that is not tenant-qualified (ST-SUP-RP06-LC22): no handle, relay, fill or
 // generated code can write a tuple on it, because the handle and the relay refuse each tuple whose resource ID is
-// not tenant-qualified, so only an operator who writes to the provider directly grants the provision and retire
-// permissions on it. It refuses an ID that holds a /, so it never has the shape of a tenant-qualified ID.
+// not tenant-qualified, so only an operator grants the provision and retire permissions on it, through the migration
+// job (service.ProvisioningGrants, ST-SUP-RP14-LC15) or with a direct write to the provider. It refuses an ID that holds a /, so it never has the shape of a tenant-qualified ID.
 func ServiceResource(resourceType, service string) (Resource, error) {
 	resource := Resource{Type: resourceType, ID: service}
 	if err := resource.service(); err != nil {
@@ -378,7 +378,9 @@ func (p PageToken) Provider() string {
 	return p.provider
 }
 
-// Page is the page of a resource search: the token of the page and the most resources to return.
+// Page is the page of a resource search: the token of the page and the most resources to return. Limit can be another
+// value at each page of one search, and a provider must take each: zero leaves the size of the page to the provider,
+// and a page can hold fewer resources than Limit before the end, which only a zero Next tells.
 type Page struct {
 	Token PageToken
 	Limit int
@@ -398,10 +400,12 @@ type SearchRequest struct {
 // SearchResult is one page of a resource search: the allowed resources, the token of the next page, which is zero
 // at the end, and the token the provider searched at. A page of Handle.Search also holds in Keys the row key of each
 // resource, in the same order, and holds only the resources of the handle's tenant (ST-SUP-RP06-LC22); Port and a
-// provider leave Keys empty.
+// provider leave Keys empty. Dropped is the count of results that Handle.Search dropped for this page, those of
+// other tenants; a provider leaves it zero.
 type SearchResult struct {
 	Resources []Resource
 	Keys      []string
+	Dropped   int
 	Next      PageToken
 	Token     Token
 }

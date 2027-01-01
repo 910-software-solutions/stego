@@ -19,7 +19,7 @@ type File struct {
 }
 
 // maxFileBytes is the most bytes of a file that a client sends or takes.
-const maxFileBytes = 1 << 30
+const maxFileBytes = 5 << 30
 
 // AnyMediaType is the one range that a file may have in place of its media types.
 const AnyMediaType = "*/*"
@@ -78,12 +78,15 @@ type FileRoute struct {
 	// Types and Bytes are the media types and the most bytes of the body of a PUT, or of the answer of a GET.
 	Types []string
 	Bytes int64
+	// Uploads is, for a file whose upload can continue, the end of the address of an upload behind the path of the file;
+	// the route of the PATCH of such an address has it empty.
+	Uploads string `json:",omitempty"`
 }
 
 // FileRoutes gives the routes with files of the OpenAPI document data, which name names in a fault, by their path and
 // their method.
 func FileRoutes(name string, data []byte) ([]FileRoute, error) {
-	doc, err := Load(gen.Context{ComponentConfig: map[string]any{"document": name}, Inputs: map[string][]byte{name: data}})
+	doc, uploads, err := LoadUploads(gen.Context{ComponentConfig: map[string]any{"document": name}, Inputs: map[string][]byte{name: data}})
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +102,10 @@ func FileRoutes(name string, data []byte) ([]FileRoute, error) {
 					return nil, err
 				}
 				if file != nil {
-					out = append(out, FileRoute{Method: method, Path: path, Types: file.Types, Bytes: file.Bytes})
+					out = append(out, FileRoute{Method: method, Path: path, Types: file.Types, Bytes: file.Bytes, Uploads: strings.TrimPrefix(uploads[path], path)})
+					if address := uploads[path]; address != "" {
+						out = append(out, FileRoute{Method: "PATCH", Path: address, Types: []string{PartialUpload}, Bytes: file.Bytes})
+					}
 				}
 			}
 			if ok := op.Responses.Value("200"); method == "GET" && ok != nil {
@@ -108,7 +114,7 @@ func FileRoutes(name string, data []byte) ([]FileRoute, error) {
 					return nil, err
 				}
 				if file != nil {
-					out = append(out, FileRoute{Method: method, Path: path, Types: file.Types, Bytes: file.Bytes})
+					out = append(out, FileRoute{Method: method, Path: path, Types: file.Types, Bytes: file.Bytes, Uploads: strings.TrimPrefix(uploads[path], path)})
 				}
 			}
 		}

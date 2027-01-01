@@ -46,7 +46,8 @@ const mixinEventPublisher = "event-publisher"
 
 // Warnings gives the notices that checking gives about the accepted parts of the declaration (decision on
 // ST-DECL-Q15): the mixin event-publisher is a deprecated alias of durable-events and kafka-events (ST-DECL-INV28),
-// a reference with no within between two entities that refer to the same entity (WithinWarnings, ST-DECL-INV93), a
+// a reference with no within between two entities that refer to the same entity (WithinWarnings, ST-DECL-INV93), a limit
+// of a reference that counts with no index (AtMostWarnings, ST-DECL-INV127), and a
 // short secret with a short window of the decay of its wrong checks (AttemptsWarnings, ST-DECL-INV104), and what the
 // trash and the archive of an entity mean for its personal data and its rules (MarkWarnings, ST-DECL-INV128).
 // The warnings that need the schema, such as RootCreateWarnings, come from the compiler, which reads the schema.
@@ -66,6 +67,7 @@ func Warnings(service *types.ServiceDeclaration) []ValidationError {
 	warnings = append(warnings, RelateWarnings(service)...)
 	warnings = append(warnings, FileWarnings(service)...)
 	warnings = append(warnings, MarkWarnings(service)...)
+	warnings = append(warnings, AtMostWarnings(service)...)
 	return append(warnings, WithinWarnings(service)...)
 }
 

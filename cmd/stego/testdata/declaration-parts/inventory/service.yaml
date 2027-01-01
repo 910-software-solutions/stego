@@ -1,0 +1,216 @@
+kind: service
+name: inventory
+archetype: rest-crud
+language: go
+base_path: /api/inventory/v1
+error_type_base: https://errors.example.test/inventory/
+
+tenancy:
+  kind: pooled
+  key: tenant_id
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+audit:
+  level: change
+
+entities:
+  - name: Warehouse
+    resource_type: warehouse
+    permissions: {create: public, read: view, list: view, update: manage, delete: manage}
+    public_reasons: {create: a new warehouse has no resource to decide on before it exists}
+    relationships:
+      - {relation: manager, subject_source: caller, subject_type: user}
+    fields:
+      - { name: code, type: string, unique: true, min_length: 2, max_length: 16 }
+  - name: StockItem
+    lock_at_most: 50
+    expected_cardinality: small
+    resource_type: stock_item
+    permissions: {create: public, read: view, list: view, update: edit, delete: manage}
+    public_reasons: {create: a new stock item is decided on edit of its warehouse through the reference warehouse_id}
+    references:
+      warehouse_id: {relation: warehouse, permission: edit}
+    fields:
+      - { name: warehouse_id, type: ref, to: Warehouse }
+      - { name: sku, type: string, min_length: 3, max_length: 40 }
+      - { name: quantity, type: int32, min: 0, max: 1000000 }
+      - { name: reserved, type: int32, min: 0, max: 1000000, default: 0 }
+  - name: Order
+    resource_type: order
+    permissions: {create: public, read: view, list: view, update: edit, delete: manage}
+    public_reasons: {create: a new order is decided on edit of its warehouse through the reference warehouse_id}
+    references:
+      warehouse_id: {relation: warehouse, permission: edit}
+    fields:
+      - { name: warehouse_id, type: ref, to: Warehouse }
+      - { name: status, type: enum, values: [draft, placed, fulfilled, shipped], default: draft }
+      - { name: due, type: timestamp, client_set: true, optional: true }
+      - { name: total_units, type: int32, min: 0, max: 1000000, default: 0 }
+  - name: OrderLine
+    references:
+      order_id: {permission: edit}
+    fields:
+      - { name: order_id, type: ref, to: Order }
+      - { name: sku, type: string, min_length: 3, max_length: 40 }
+      - { name: quantity, type: int32, min: 1, max: 1000000 }
+  - name: Shipment
+    resource_type: shipment
+    permissions: {create: ship, read: view, list: view, update: manage, delete: manage}
+    references:
+      order_id: {relation: order, permission: ship}
+    fields:
+      - { name: order_id, type: ref, to: Order, unique: true }
+      - { name: units, type: int32, min: 0, max: 1000000 }
+
+collections:
+  warehouses:
+    entity: Warehouse
+    operations: [create, read, list]
+  warehouse-stock:
+    entity: StockItem
+    scope: { warehouse_id: Warehouse }
+    operations: [create, read, update, list]
+  warehouse-orders:
+    entity: Order
+    scope: { warehouse_id: Warehouse }
+    operations: [create, read, list]
+
+commands:
+  - name: submit-order
+    id: place-order
+    writes: [Order, StockItem]
+    reads: [Warehouse]
+    resource_type: order
+    permission: edit
+    resource_member: order_id
+    fill: place-order
+    route: POST /orders/{order_id}/place
+    effects:
+      - {name: fulfill, destination: fulfillment}
+    refusals:
+      - {name: short_stock, code: stock.short, status: 409}
+      - {name: not_draft, code: order.not_draft, status: 409}
+    lists:
+      - name: stock-of-warehouse
+        entity: StockItem
+        filter:
+          - {field: warehouse_id, op: equals, param: warehouse_id}
+        lock: true
+      - name: late-orders
+        entity: Order
+        filter:
+          - {field: due, op: less_than, now: true}
+    waits_for_own_writes: true
+    retry_on_conflict: 2
+    lock_timeout: 500ms
+  - name: add-order-line
+    writes: [OrderLine]
+    reads: [Order]
+    resource_type: order
+    permission: edit
+    resource_member: order_id
+    fill: add-order-line
+    route: POST /orders/{order_id}/lines
+    lists:
+      - name: lines-of-order
+        entity: OrderLine
+        filter:
+          - {field: order_id, op: equals, parent: true}
+  - name: grant-clerk
+    writes: [Warehouse]
+    resource_type: warehouse
+    permission: manage
+    resource_member: warehouse_id
+    fill: grant-clerk
+    route: POST /warehouses/{warehouse_id}/clerks
+    relationships_written: [warehouse#clerk]
+
+queries:
+  - name: waiting-orders
+    id: open-orders
+    reads: [Order]
+    resource_type: order
+    permission: view
+    fill: open-orders
+    route: GET /open-orders
+    refusals:
+      - {name: closed, code: orders.closed, status: 409}
+  - name: order-summary
+    reads: [Order]
+    resource_type: order
+    permission: view
+    resource_member: orderId
+    fill: order-summary
+    route: GET /orders/{orderId}/summary
+
+workers:
+  - name: pack-orders
+    id: fulfill-orders
+    trigger: consumes fulfillment
+    writes: [Order, StockItem]
+    resource_type: order
+    permission: fulfill
+    fill: fulfill-orders
+  - name: low-stock-scan
+    trigger: every 1m
+    writes: [StockItem]
+    resource_type: stock_item
+    permission: scan
+    fill: low-stock-scan
+    lists:
+      - name: low-items
+        entity: StockItem
+        filter:
+          - {field: quantity, op: less_than, value: 10}
+        lock: true
+    single: true
+    lease_ttl: 30s
+  - name: ship-orders
+    trigger: every 1m
+    writes: [Order, Shipment]
+    resource_type: order
+    permission: ship
+    fill: ship-orders
+    effects:
+      - {name: fulfill, destination: fulfillment}
+    lists:
+      - name: fulfilled-orders
+        entity: Order
+        filter:
+          - {field: status, op: equals, value: fulfilled}
+          - {field: due, op: less_than, now: true}
+      - name: shipments-of-order
+        entity: Shipment
+        filter:
+          - {field: order_id, op: equals, param: order_id}
+
+modes: [api, worker, controller]
+observations:
+  - name: placed
+    kind: counter
+    severity: info
+    emitted_by: [submit-order]
+    counts: committed
+    outcome_measured: orders-placed
+  - name: wait
+    kind: histogram
+    severity: info
+    value: "wait: ms"
+    emitted_by: [submit-order]
+  - name: low_stock
+    kind: event
+    severity: warn
+    fields:
+      - {name: level, type: "enum(low | empty)"}
+      - {name: free, type: "measure(1, 0..1000000)"}
+    emitted_by: [low-stock-scan]
+
+experimental_acceptances:
+  - {component: worker, accepted_until: 2027-03-31, reason: the fulfillment worker reacts to placed orders}
+
+overrides:
+  postgres-adapter: { schema_generation: tables-v1 }
+  command: { proto_files: [{path: proto/inventory.proto, import_path: inventory.proto}] }

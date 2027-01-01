@@ -36,7 +36,8 @@ component writes (`<out>/commands/openapi.json`), in the package
   `x-sensitive`, such as a PIN: a flag puts its value in the shell history and
   the process list. Give it in `--body FILE`, a file that only you can read:
   the CLI refuses a body file that holds a secret member when the group or
-  other users have access to the file.
+  other users have access to the file. `--body -` reads the body from standard
+  input, such as from a pipe, so the secret needs no file.
   A secret field of an entity is `writeOnly` in the document of its
   collection. A member of a command message is a secret only when its proto
   file marks it `[debug_redact = true]`: mark each secret member of a command
@@ -134,6 +135,14 @@ explicit trust pool; omission selects system roots. The shared HTTP client does
 not follow redirects or use environment proxy settings. CLI requests have a
 15-second deadline.
 
+The service needs the tenant of each request.
+Give it with `--tenant ID`, on a command and on `apply`, or keep one with
+`login --tenant ID`. The flag wins over the kept one. With neither, the CLI
+sends nothing and says so: it never picks a tenant, also when you have only
+one. `list-my-tenants` gives your tenants. In a factory, set `Tenant` on each
+`command.Command` and `command.ApplyResource` whose operation takes the header
+`Stego-Tenant`; `command.IdempotentWritesFrom` sets it from the document too.
+
 Each POST and PATCH request has a new `Idempotency-Key` header: a structured
 string that holds a random UUID. A service that does not use the key ignores
 it. The client refuses the header on a GET, PUT, DELETE, or HEAD request.
@@ -196,8 +205,8 @@ answer and no exit code. A proxy in front of the service must not add
 `Idempotency-Kept`: the CLI trusts the header to send a write again.
 
 Request fields support string, string-list, integer, and boolean values. A
-string-list flag takes a JSON array. `--body FILE` accepts a JSON object and
-cannot be combined with field flags. Unknown fields, duplicate keys, invalid
+string-list flag takes a JSON array. `--body FILE` accepts a JSON object, from
+standard input with `-`, and cannot be combined with field flags. Unknown fields, duplicate keys, invalid
 Unicode, invalid types, and unknown or repeated flags are rejected. Input
 limits are 256 arguments, 4,096 bytes per argument or string field, 65,536 total
 argument bytes, and a 65,536-byte body file. Responses have the shared 4 MiB

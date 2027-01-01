@@ -320,7 +320,7 @@ func TestMarkOperations(t *testing.T) {
 				t.Errorf("%s: decided by %s, names another row %t, writes %t, method %s", op, op.DecidedBy(), writesRows(op), writeOperations[op], operationMethods[op])
 			}
 			// A scoped collection decides a change of a mark on the row alone, and a list on its parent too (ST-SUP-Q156).
-			if slices.Contains(scopedOperations, op) != op.ChangesMark() {
+			if slices.Contains(rowOperations, op) != op.ChangesMark() {
 				t.Errorf("%s: a scoped collection decides it on the row alone: %t", op, !op.ChangesMark())
 			}
 		}

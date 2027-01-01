@@ -22,7 +22,7 @@
 {"id":"ST-DECL-TM05","title":"Slot binding","domain_id":"ST-DECL","meaning":"A place where a service binds its own rules, as fills, to a slot a component declares."}
 {"id":"ST-DECL-TM07","title":"Fault","domain_id":"ST-DECL","meaning":"One way a declaration breaks a rule, given as structured data an agent can act on."}
 {"id":"ST-DECL-TM08","title":"Experimental acceptance","domain_id":"ST-DECL","meaning":"A statement in a declaration that it accepts a component that is not ga, until a date."}
-{"id":"ST-DECL-TM09","title":"Tenant","domain_id":"ST-DECL","meaning":"One organisation the service serves. Its identifier comes from a verified identity claim. Every request path runs with one tenant set.","group_name":"Tenancy"}
+{"id":"ST-DECL-TM09","title":"Tenant","domain_id":"ST-DECL","meaning":"One organisation the service serves. Its identifier comes from a verified identity claim or from a membership of the verified person. Every request path runs with one tenant set.","group_name":"Tenancy"}
 {"id":"ST-DECL-TM10","title":"Tenant kind","domain_id":"ST-DECL","meaning":"What an entity states about tenants: owned, shared or system. owned instances belong to one tenant; shared instances are read by all and written by system; system instances have no tenant and are never exposed through a tenant request.","group_name":"Tenancy"}
 {"id":"ST-DECL-TM11","title":"Sensitivity","domain_id":"ST-DECL","meaning":"What a field states about its content: public, pii or secret. pii is redacted before the audit hash; secret is never stored.","group_name":"Audit"}
 {"id":"ST-DECL-TM12","title":"Audit level","domain_id":"ST-DECL","meaning":"How much an audit entry holds: metadata, or change with the before and after state. change is the default.","group_name":"Audit"}

@@ -36,6 +36,13 @@ that your schema needs. The example declares:
 - The worker `ship-orders`, which runs every minute, creates one shipment for
   each fulfilled order and marks the order `shipped`.
 
+The entity `Warehouse` declares the relationship `manager` with
+`subject_source: caller`: the runtime makes the caller of the create the
+manager of the new warehouse. Declare such a relationship in the first release
+of an entity when you may at a later time limit its rows to their creator. No
+later step can give it to the rows that are there (see [Who writes the
+relations of a new row](fills.md#who-writes-the-relations-of-a-new-row)).
+
 A test of the STEGO repository runs `stego validate` on this declaration,
 with the schema and the proto file below (ST-STD-DOCS-R02). Each smaller
 part of a declaration on this page is a part of this declaration.
@@ -51,8 +58,7 @@ error_type_base: https://errors.example.test/inventory/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
-  provisioning: {resource_type: service, provision: provision, retire: retire}
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed
@@ -243,6 +249,7 @@ definition user {}
 
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }
@@ -516,10 +523,11 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision and Retire are decided on `service:<service name>`.
+Provision, Retire, the tenant list and the opening of a tenant
+are decided on `service:<service name>`.
 
-SpiceDB knows a person by the user ID
-`<base64url of the issuer>|<base64url of the sub claim>`.
+SpiceDB knows a person by their account, a random UUID that the service makes
+(see [Accounts](tenant-members.md#accounts)).
 
 The first grant in a new tenant comes from Provision. Declare the relation
 with `admin` in `tenancy.provisioning`, such as
@@ -542,6 +550,9 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
+| `POST <base path>/stego/my-tenants` | Opens a new tenant, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let several people share one tenant](tenant-members.md)). | the permission of `self_service`, such as `open_tenant` |
+| `POST <base path>/stego/tenants/{tenantId}/admins` | Sets the administrators of the tenant. See [Let several people share one tenant](tenant-members.md). | `provision` |
+| `GET <base path>/stego/my-tenants` | Lists the tenants that the caller belongs to. | none: each signed-in person reads their own list |
 
 For example, to retire the tenant `acme`:
 
@@ -727,6 +738,7 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A declared refusal of status 403 | 403 | `PermissionDenied` | the code of the refusal |
 | A declared refusal of status 404 | 404 | `NotFound` | the code of the refusal |
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
+| A delete of a row that other rows refer to | 409 | `FailedPrecondition` | `reference.in_use` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
 | A request that names no version of the row that the command changes | 428 | `InvalidArgument` | `row.version_required` |
 | A request that names another version of the row than it has now | 412 | `Aborted` | `row.version_changed` |
@@ -901,7 +913,7 @@ stock, err := items.List(ctx, commands.PlaceOrderStockOfWarehouseWith(order.Valu
 ```
 
 The generator builds the statements of the list from the entity of the
-release. When a schema change adds or renames a field, the next release
+release. When a schema change adds or retypes a field, the next release
 writes the list again with the new columns. The handle binds each parameter as
 a SQL parameter, never as text. A parameter of a reference field is a key: a
 value that the key check of the entity refuses gives an empty list. A command
@@ -988,6 +1000,9 @@ The rules of the declaration, which `stego validate` checks:
   would have no parent to decide on.
 - A child entity has no `resource_type`, `permissions`, `relationships` or
   `context_fields`.
+- A command that writes a child entity names the entity of each required
+  reference to a parent in its `writes` or its `reads`, because the fill gives
+  the loaded parent to each write and each locked read.
 - Only a command writes or reads a child entity. A collection, a query and a
   worker that names one is refused, because none of them decides each row on
   its parent. A collection with a create, an update, a patch or an upsert is
@@ -1317,8 +1332,12 @@ Each generated client knows the answer:
 
 ### What the limits count
 
-- A caller is the issuer and the subject of a verified token, never an
-  address. A program that calls with a token of its own is a caller too.
+- A caller is a person, by their account: two sign-ins of one person have one
+  limit. A sign-in with no account, such as a program with a token of its own,
+  is a caller too, by the issuer and the subject of its token. An address never
+  counts.
+- The service counts the sign-in first, before it reads the account, so a
+  refused caller costs no query.
 - Each request after the sign-in check counts one: a request to a path that
   no route has, and a stream or a request with `Prefer: wait`, however long
   it lasts. The health routes and the API document do not count, and neither
@@ -1410,6 +1429,7 @@ workers:
 | Key | What it is |
 |---|---|
 | `name` | The name, in lower case with hyphens. |
+| `id` | The first name, when you give the worker a new name. Its waiting messages, its lease and its permissions go by it. See [Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name). Optional. |
 | `trigger` | `every <interval>`, in whole seconds, minutes or hours (`s`, `m`, `h`) from `10s` to `24h`, or `consumes <destination>`. |
 | `writes` | The entities that the fill can read and write. |
 | `resource_type` | A SpiceDB type of the rows that the worker reads and writes. |
@@ -2018,6 +2038,21 @@ When the field that the reference is held within is optional, the database
 also holds a CHECK: a row that sets the reference and leaves that field empty
 gives 400 `invalid` with the field of the reference.
 
+### A limit on the rows of one parent
+
+`at_most` on a reference states the most rows that can name one row through it
+(ST-DECL-INV127), from 1 to 10,000. For at most 20 photos of one album, the
+reference is `album_id: {relation: album, permission: edit, at_most: 20}`.
+
+A create, and an update that changes the reference, counts the rows under a lock
+of that parent, so requests at the same time cannot pass the limit together
+(ST-SUP-RP10-LC65). The refusal is 409 with the code `reference.full`, the field
+and the limit. Requests for one parent wait for each other; those for another
+parent do not. The count needs an index that starts with the reference, and
+checking warns when there is none. Rows that are there when a release brings or
+lowers the limit stay. A lock is of one database, so SQL that a person writes by
+hand does not follow the limit.
+
 ### A failed statement
 
 When a statement of a command, a worker or a consumer fails and the failure is
@@ -2097,6 +2132,23 @@ such as `{ name: name, type: string, unique_composite: [team_id, name] }`. Then
 the conflict tells only of the rows under the parent of the write. A get query of a key that is not a UUID is a missing
 row: 404, or `NotFound` over gRPC, with no statement.
 
+### A delete of a row in use
+
+A row that another row refers to cannot be deleted. The foreign key of the
+table refuses the delete, also when another request adds the other row at the
+same moment. The answer is 409 with the problem code `reference.in_use`, from
+a collection and from a command, or `FailedPrecondition` over gRPC. Nothing
+changes, and the fill does not run again. The same request works when the
+other rows are gone.
+
+The answer does not say which rows refer to the row, because the caller may not
+be allowed to see them. It does tell a caller who may delete the row that
+something refers to it.
+
+The browser client gives the error `apiCode: "reference.in_use"`. The Go SDK
+gives `ReferenceInUse(status, body)`. The CLI prints the last part of the
+problem type, `reference-in-use`, when the service sets `error_type_base`.
+
 ### A declared invariant
 
 A rule across rows that the store keeps is a declared invariant under
@@ -2141,7 +2193,9 @@ new index or trigger on a table of the base. For a `unique` invariant that
 step is the unique change of the invariant, from postgres-adapter 6.42.0
 (see [The unique change of a declared invariant](schema-changes.md#the-unique-change-of-a-declared-invariant)):
 the changes of its entity before that change's first step are then no
-refusal.
+refusal. A release of rest-crud 3.306.0 to 3.362.0 left a declared invariant
+out of the database with no message: see [An invariant that an earlier release
+left out](schema-changes.md#an-invariant-that-an-earlier-release-left-out).
 
 ### Outage answers
 
@@ -2181,6 +2235,7 @@ want a shorter wait:
 ```bash
 curl -X POST https://<host>/api/projects/v1/projects/$PROJECT/tasks \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Stego-Tenant: $TENANT" \
   -H "Idempotency-Key: \"$KEY\"" \
   -H "Authz-Revocation-After: $LOCATION" \
   -d '{"title":"first task"}'
@@ -2274,6 +2329,7 @@ the tuples, in walkthrough 22 for 0.2 to 0.4 s):
 ```bash
 curl -X POST https://<host>/api/erp/v1/jobs/$JOB/convert \
   -H "Authorization: Bearer $SECOND_USER_TOKEN" \
+  -H "Stego-Tenant: $TENANT" \
   -H "Idempotency-Key: \"$KEY\"" \
   -H "Authz-Revocation-After: $LOCATION" \
   -H "Prefer: wait=5" \
@@ -2438,7 +2494,7 @@ limits of the runtime (`authz.Config`):
 |---|---|---|
 | Waits in all | `Waiters` | 100 |
 | Waits of one tenant | `TenantWaiters` | 10 |
-| Waits of one caller (principal) of a tenant | `PrincipalWaiters` | 4 |
+| Waits of one caller (principal), over all its tenants | `PrincipalWaiters` | 4 |
 | Longest wait | `WaitCap` | 10 seconds |
 | Requests of one caller that share one wait | none (`authz.SharedWaitCallers`) | 16 |
 

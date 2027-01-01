@@ -22,11 +22,13 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -52,7 +54,12 @@ const (
 	ResealJobName    = "reseal"
 	SealJobName      = "seal"
 	RelateJobName    = "relate"
+	ViewersJobName   = "viewers"
 )
+
+// ViewersInterval is the interval of the job of the controller mode that removes the entries of the viewers of the
+// rows whose time ended (ST-SUP-RP11-LC28). An entry past its time is not shown before the job removes it.
+const ViewersInterval = time.Hour
 
 // ResealInterval is the interval of the re-seal job of the secret fields in the controller mode (ST-SUP-RP14-LC12).
 const ResealInterval = 10 * time.Minute
@@ -423,10 +430,12 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		config.Auditor = &resolveAuditor{writer: svc.writer, settings: svc.parts.AuditSettings, service: svc.parts.Service,
 			version: svc.version, declaration: svc.parts.DeclarationVersion}
 	}
-	if svc.tenants != nil {
-		// A destination registered with ActiveTenants, such as the after slots, gets no message of a tenant that is
-		// not active (ST-SUP-RC27-OC12).
-		config.Tenants = svc.tenants.gate
+	// A destination registered with ActiveTenants, such as the after slots, gets no message of a tenant that is not
+	// active (ST-SUP-RC27-OC12).
+	config.Tenants = svc.tenants.gate
+	if schema := p.TenantSchema; schema != "" {
+		// The messages of a retired tenant stay, and count apart from those that a job still works off.
+		config.Retired = func(ctx context.Context) ([]string, error) { return tenant.Retired(ctx, svc.pool, schema) }
 	}
 	cfg, err := svc.parts.TenantConfig(c.Workers.WorkerDatabaseURL)
 	if err != nil {
@@ -452,10 +461,25 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	if w.worker, err = p.NewWorker(queue, config, sink); err != nil {
 		return nil, err
 	}
+	if svc.parts.Files != nil && svc.parts.Files.ObjectStorage {
+		removals, err := filesoutbox.Destination(svc.files)
+		if err != nil {
+			return nil, err
+		}
+		if err := w.worker.Register(removals); err != nil {
+			return nil, err
+		}
+	}
 	if p.Consumers != nil {
 		if svc.workers == nil {
 			return nil, errors.New("service: the consuming workers need the command runtime of the workers")
 		}
+		// A message that waits can be of a sender that this release does not have any more.
+		former, err := queue.Senders(ctx)
+		if err != nil {
+			return nil, err
+		}
+		svc.workers.AddFormerStagers(former)
 		if err := p.Consumers(svc.workers, w.worker, func(name string) command.WorkerObserver { return svc.probes.Worker(name) }); err != nil {
 			return nil, err
 		}
@@ -686,6 +710,7 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
+	kept := svc.parts.ViewersKept
 	clean, err := svc.fileCleanJob()
 	if err != nil {
 		return nil, err
@@ -694,11 +719,22 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && purge == nil {
+	move, err := svc.fileMoveJob()
+	if err != nil {
+		return nil, err
+	}
+	checks, err := svc.fileChecksJob()
+	if err != nil {
+		return nil, err
+	}
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && move == nil && checks == nil && purge == nil && kept == 0 {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
 		return nil, errors.New("service: the audit jobs need the anchor period and the schema of the tenant list")
+	}
+	if kept > 0 && p.TenantSchema == "" {
+		return nil, errors.New("service: the clean-up of the viewers needs the schema of the tenant list")
 	}
 	client, err := lease.New(svc.pool, ControllerLease, holder, c.LeaseSettings)
 	if err != nil {
@@ -768,8 +804,17 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			return err
 		}})
 	}
-	if clean != nil {
-		jobs = append(jobs, *clean)
+	if kept > 0 {
+		// Each tenant is cleaned, a retired one too, as its rows stay in the database (ST-SUP-RP11-LC28).
+		jobs = append(jobs, lease.Job{Name: ViewersJobName, Interval: ViewersInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			_, err := query.CleanViewers(ctx, svc.pool, p.TenantSchema, kept)
+			return err
+		}})
+	}
+	for _, job := range []*lease.Job{clean, move, checks} {
+		if job != nil {
+			jobs = append(jobs, *job)
+		}
 	}
 	if purge != nil {
 		jobs = append(jobs, *purge)

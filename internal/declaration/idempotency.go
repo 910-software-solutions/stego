@@ -25,6 +25,8 @@ var operationMethods = map[types.Operation]string{
 	types.OpPath:     "GET",
 	types.OpSize:     "GET",
 	types.OpShared:   "GET",
+	types.OpActivity: "GET",
+	types.OpViewers:  "GET",
 
 	// Each change of a mark is a POST on the row, which takes the key as a create does (ST-DECL-INV128).
 	types.OpTrash:       "POST",

@@ -66,7 +66,9 @@ func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 func (*Generator) ConsumedSlots() []string { return []string{} }
 
 type plan struct {
-	Package     string
+	Package string
+	// SubjectType is the type of a person in the authorization schema, as whom the endpoints read the tenant of a request.
+	SubjectType string
 	Ledgers     []ledgerPlan
 	Routes      []routePlan
 	Constraints string
@@ -105,7 +107,10 @@ func read(ctx gen.Context) (plan, error) {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
 		return plan{}, err
 	}
-	p := plan{Package: path.Base(ctx.OutputNamespace)}
+	p := plan{Package: path.Base(ctx.OutputNamespace), SubjectType: "user"}
+	if ctx.Authorization != nil && ctx.Authorization.SubjectFromIdentity != "" {
+		p.SubjectType = ctx.Authorization.SubjectFromIdentity
+	}
 	// A money field is integer minor units with its currency; a float or a decimal one loses minor units
 	// (ST-SUP-RC31-OC02, ST-DECL-SP09).
 	for _, e := range ctx.Entities {

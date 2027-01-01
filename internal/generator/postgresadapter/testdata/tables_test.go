@@ -18,10 +18,10 @@ import (
 
 	"example.com/tables-check/boards"
 	"example.com/tables-check/boardsbase"
+	"example.com/tables-check/boardscode"
+	"example.com/tables-check/boardscodebase"
+	"example.com/tables-check/boardscodec"
 	"example.com/tables-check/boardsnote"
-	"example.com/tables-check/boardsrn"
-	"example.com/tables-check/boardsrnbase"
-	"example.com/tables-check/boardsrnc"
 	"example.com/tables-check/boardsrt"
 	"example.com/tables-check/boardsrtbase"
 	"example.com/tables-check/boardsrtc"
@@ -575,34 +575,34 @@ WHERE k.contype = 'f' AND k.confrelid = 'public.stego_tenants'::regclass ORDER B
 		}
 	})
 
-	// renamed migrates the release before the rename, writes the board first with the title "first" as that
-	// release, and migrates the rename at expand; it gives the database and the ID of the board.
-	renamed := func(t *testing.T) (*pgx.ConnConfig, *sql.DB, string) {
+	// codeRetyped migrates the release before the retype, writes a first board with the code 1 as that
+	// release, and migrates the retype at expand; it gives the database and the ID of the board.
+	codeRetyped := func(t *testing.T) (*pgx.ConnConfig, *sql.DB, string) {
 		t.Helper()
 		upCfg, up := database(t, cfg, admin)
-		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardsrnbase.Migrate(ctx, conn) }, "boardsrnbase_access.json")
+		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardscodebase.Migrate(ctx, conn) }, "boardscodebase_access.json")
 		first := uuid.Must(uuid.NewV7()).String()
-		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "title") VALUES ($1, 'first')`, first); code != "" {
+		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "code") VALUES ($1, '1')`, first); code != "" {
 			t.Fatalf("the release before writes no board: %s", code)
 		}
-		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardsrn.Migrate(ctx, conn) }, "boardsrn_access.json")
+		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardscode.Migrate(ctx, conn) }, "boardscode_access.json")
 		return upCfg, up, first
 	}
 	// pair reads the old and the new column of the board id.
 	pair := func(t *testing.T, db *sql.DB, id string) (sql.NullString, sql.NullString) {
 		t.Helper()
-		var title, heading sql.NullString
-		if err := db.QueryRow(`SELECT "title", "heading" FROM public."boards" WHERE "id" = $1`, id).Scan(&title, &heading); err != nil {
+		var code, text sql.NullString
+		if err := db.QueryRow(`SELECT "code", "code_string" FROM public."boards" WHERE "id" = $1`, id).Scan(&code, &text); err != nil {
 			t.Fatal(err)
 		}
-		return title, heading
+		return code, text
 	}
 	// backfill moves the rows of tenant-a whose new column is unset as the backfill batch does, as the owner role with
 	// the backfill setting of the change, and gives the SQLSTATE of the validation of the completeness CHECK of the
 	// generated copy that follows it, or empty when it passes.
 	backfill := func(t *testing.T, db *sql.DB, move bool) string {
 		t.Helper()
-		copy := boardsrn.BackfillCopies[0]
+		copy := boardscode.BackfillCopies[0]
 		if move {
 			tx, err := db.Begin()
 			if err != nil {
@@ -611,7 +611,7 @@ WHERE k.contype = 'f' AND k.confrelid = 'public.stego_tenants'::regclass ORDER B
 			defer tx.Rollback()
 			for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(),
 				"SELECT pg_catalog.set_config('stego.backfill_change', '" + copy.Change + "', true), pg_catalog.set_config('app.tenant', 'tenant-a', true)",
-				`UPDATE public."boards" SET "heading" = "title" WHERE "heading" IS NULL`} {
+				`UPDATE public."boards" SET "code_string" = "code"::text WHERE "code_string" IS NULL`} {
 				if _, err := tx.Exec(statement); err != nil {
 					t.Fatalf("%.60s: %v", statement, err)
 				}
@@ -629,22 +629,22 @@ WHERE k.contype = 'f' AND k.confrelid = 'public.stego_tenants'::regclass ORDER B
 		}
 		return ""
 	}
-	// next is a write of the release of the rename: its transactions set the writer marker to its open changes.
+	// next is a write of the release of the retype: its transactions set the writer marker to its open changes.
 	next := func(t *testing.T, db *sql.DB, statement string, args ...any) string {
 		t.Helper()
-		return writeMarked(t, db, "tenant-a", strings.Join(boardsrn.SchemaSteps, ","), statement, args...)
+		return writeMarked(t, db, "tenant-a", strings.Join(boardscode.SchemaSteps, ","), statement, args...)
 	}
 
-	t.Run("ST-GEN-UC12-R02-T02 The expand migration of a rename keeps the old column and adds the new one nullable, with its CHECK, its indexes and the sync trigger", func(t *testing.T) {
-		_, up, _ := renamed(t)
+	t.Run("ST-GEN-UC12-R02-T02 The expand migration of a retype keeps the old column and adds the new one nullable, with its CHECK, its indexes and the sync trigger", func(t *testing.T) {
+		_, up, _ := codeRetyped(t)
 		var notNull, newNotNull bool
 		var newDefault sql.NullString
-		if err := up.QueryRow(`SELECT a.attnotnull FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.boards'::regclass AND a.attname = 'title'`).Scan(&notNull); err != nil || !notNull {
-			t.Errorf("the old column title is not NOT NULL any more (%v)", err)
+		if err := up.QueryRow(`SELECT a.attnotnull FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.boards'::regclass AND a.attname = 'code'`).Scan(&notNull); err != nil || !notNull {
+			t.Errorf("the old column code is not NOT NULL any more (%v)", err)
 		}
 		if err := up.QueryRow(`SELECT a.attnotnull, pg_catalog.pg_get_expr(d.adbin, d.adrelid) FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-WHERE a.attrelid = 'public.boards'::regclass AND a.attname = 'heading'`).Scan(&newNotNull, &newDefault); err != nil || newNotNull || newDefault.Valid {
-			t.Errorf("the new column heading is NOT NULL %v with the default %v (error %v), want nullable with no default", newNotNull, newDefault, err)
+WHERE a.attrelid = 'public.boards'::regclass AND a.attname = 'code_string'`).Scan(&newNotNull, &newDefault); err != nil || newNotNull || newDefault.Valid {
+			t.Errorf("the new column code_string is NOT NULL %v with the default %v (error %v), want nullable with no default", newNotNull, newDefault, err)
 		}
 		var indexes []string
 		rows, err := up.Query(`SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'public' AND tablename = 'boards' ORDER BY 1`)
@@ -659,64 +659,58 @@ WHERE a.attrelid = 'public.boards'::regclass AND a.attname = 'heading'`).Scan(&n
 			indexes = append(indexes, name)
 		}
 		rows.Close()
-		for _, column := range []string{"title", "heading"} {
-			if !slices.ContainsFunc(indexes, func(n string) bool { return strings.Contains(n, column) }) {
-				t.Errorf("the table has the indexes %v, with no search index of %s", indexes, column)
+		for _, name := range []string{"boards_code_search", "boards_code_string_search"} {
+			if !slices.Contains(indexes, name) {
+				t.Errorf("the table has the indexes %v, with no search index %s", indexes, name)
 			}
 		}
-		// title is unique: both columns have their unique key, valid, while both releases run (decision on ST-GEN-Q18 (a)).
-		var keys int
-		if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-WHERE i.indrelid = 'public.boards'::regclass AND i.indisunique AND i.indisvalid AND c.relname IN ('boards_title_key', 'boards_heading_key')`).Scan(&keys); err != nil || keys != 2 {
-			t.Errorf("the table has %d valid unique keys of title and heading (error %v), want 2", keys, err)
-		}
 		var checks int
-		if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid = 'public.boards'::regclass AND contype = 'c' AND convalidated AND pg_catalog.pg_get_constraintdef(oid) LIKE '%heading%'`).Scan(&checks); err != nil || checks != 1 {
+		if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid = 'public.boards'::regclass AND contype = 'c' AND convalidated AND pg_catalog.pg_get_constraintdef(oid) LIKE '%code_string%'`).Scan(&checks); err != nil || checks != 1 {
 			t.Errorf("the new column has %d validated CHECK constraints (error %v), want 1", checks, err)
 		}
 		var triggers int
-		if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND NOT tgisinternal AND tgname = 'boards_heading_sync'`).Scan(&triggers); err != nil || triggers != 1 {
-			t.Errorf("the table has %d sync triggers boards_heading_sync (error %v), want 1", triggers, err)
+		if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND NOT tgisinternal AND tgname = 'boards_code_sync'`).Scan(&triggers); err != nil || triggers != 1 {
+			t.Errorf("the table has %d sync triggers boards_code_sync (error %v), want 1", triggers, err)
 		}
 	})
 
 	t.Run("ST-SUP-RC01-OC23-T01 The sync trigger copies from the column that changed and refuses only two changes that differ", func(t *testing.T) {
-		_, up, first := renamed(t)
-		if title, heading := pair(t, up, first); title.String != "first" || heading.Valid {
-			t.Fatalf("before the backfill the board of the release before is %v, %v; want first and no new value", title, heading)
+		_, up, first := codeRetyped(t)
+		if code, text := pair(t, up, first); code.String != "1" || text.Valid {
+			t.Fatalf("before the backfill the board of the release before is %v, %v; want 1 and no new value", code, text)
 		}
 		before, after := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 		// The release before writes only the old column; the trigger copies it into the new one.
-		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "title") VALUES ($1, 'old-only')`, before); code != "" {
+		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "code") VALUES ($1, '2')`, before); code != "" {
 			t.Fatalf("an insert of the release before: %s", code)
 		}
-		if title, heading := pair(t, up, before); title.String != "old-only" || heading.String != "old-only" {
-			t.Errorf("an insert of the release before gives %v, %v; want old-only in both", title, heading)
+		if code, text := pair(t, up, before); code.String != "2" || text.String != "2" {
+			t.Errorf("an insert of the release before gives %v, %v; want 2 in both", code, text)
 		}
-		// The release of the rename writes only the new column; the trigger copies it into the old one.
-		if code := next(t, up, `INSERT INTO public."boards" ("id", "heading") VALUES ($1, 'new-only')`, after); code != "" {
-			t.Fatalf("an insert of the release of the rename: %s", code)
+		// The release of the retype writes only the new column; the trigger copies it into the old one.
+		if code := next(t, up, `INSERT INTO public."boards" ("id", "code_string") VALUES ($1, '3')`, after); code != "" {
+			t.Fatalf("an insert of the release of the retype: %s", code)
 		}
-		if title, heading := pair(t, up, after); title.String != "new-only" || heading.String != "new-only" {
-			t.Errorf("an insert of the release of the rename gives %v, %v; want new-only in both", title, heading)
+		if code, text := pair(t, up, after); code.String != "3" || text.String != "3" {
+			t.Errorf("an insert of the release of the retype gives %v, %v; want 3 in both", code, text)
 		}
 		both := uuid.Must(uuid.NewV7()).String()
-		if code := next(t, up, `INSERT INTO public."boards" ("id", "title", "heading") VALUES ($1, 'same', 'same')`, both); code != "" {
+		if code := next(t, up, `INSERT INTO public."boards" ("id", "code", "code_string") VALUES ($1, '4', '4')`, both); code != "" {
 			t.Errorf("an insert with both columns equal: %s", code)
 		}
-		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "title" = 'old-changed' WHERE "id" = $1`, after); code != "" {
+		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "code" = '5' WHERE "id" = $1`, after); code != "" {
 			t.Fatalf("an update of the old column: %s", code)
 		}
-		if title, heading := pair(t, up, after); title.String != "old-changed" || heading.String != "old-changed" {
-			t.Errorf("an update of the old column gives %v, %v; want old-changed in both", title, heading)
+		if code, text := pair(t, up, after); code.String != "5" || text.String != "5" {
+			t.Errorf("an update of the old column gives %v, %v; want 5 in both", code, text)
 		}
-		if code := next(t, up, `UPDATE public."boards" SET "heading" = 'new-changed' WHERE "id" = $1`, before); code != "" {
+		if code := next(t, up, `UPDATE public."boards" SET "code_string" = '6' WHERE "id" = $1`, before); code != "" {
 			t.Fatalf("an update of the new column: %s", code)
 		}
-		if title, heading := pair(t, up, before); title.String != "new-changed" || heading.String != "new-changed" {
-			t.Errorf("an update of the new column gives %v, %v; want new-changed in both", title, heading)
+		if code, text := pair(t, up, before); code.String != "6" || text.String != "6" {
+			t.Errorf("an update of the new column gives %v, %v; want 6 in both", code, text)
 		}
-		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "title" = 'agree', "heading" = 'agree' WHERE "id" = $1`, before); code != "" {
+		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "code" = '7', "code_string" = '7' WHERE "id" = $1`, before); code != "" {
 			t.Errorf("an update of both columns to values that agree: %s", code)
 		}
 		for _, writer := range []func(*testing.T, *sql.DB, string, ...any) string{
@@ -724,29 +718,29 @@ WHERE i.indrelid = 'public.boards'::regclass AND i.indisunique AND i.indisvalid 
 				return write(t, db, "tenant-a", s, args...)
 			}, next,
 		} {
-			if code := writer(t, up, `UPDATE public."boards" SET "title" = 'one', "heading" = 'two' WHERE "id" = $1`, before); code != "23514" {
+			if code := writer(t, up, `UPDATE public."boards" SET "code" = '8', "code_string" = '9' WHERE "id" = $1`, before); code != "23514" {
 				t.Errorf("an update of both columns to values that differ gives %q, want 23514", code)
 			}
 		}
 		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "note" = 'a note' WHERE "id" = $1`, before); code != "" {
 			t.Fatalf("an update of a third column: %s", code)
 		}
-		if title, heading := pair(t, up, before); title.String != "agree" || heading.String != "agree" {
-			t.Errorf("an update of a third column changed the pair to %v, %v", title, heading)
+		if code, text := pair(t, up, before); code.String != "7" || text.String != "7" {
+			t.Errorf("an update of a third column changed the pair to %v, %v", code, text)
 		}
 	})
 
 	t.Run("ST-SUP-RC01-OC25-T01 The checkpoint row is the owner's and changes only by the fenced statement", func(t *testing.T) {
-		_, up, _ := renamed(t)
+		_, up, _ := codeRetyped(t)
 		var owner string
 		var moved, token int64
 		if err := up.QueryRow(`SELECT pg_catalog.pg_get_userbyid(c.relowner), b.rows_moved, b.token FROM stego_schema.backfills b, pg_catalog.pg_class c
-WHERE c.oid = 'stego_schema.backfills'::regclass AND b.change_id = 'board-title-rename'`).Scan(&owner, &moved, &token); err != nil || owner != tenancy.OwnerRole || moved != 0 || token != 0 {
+WHERE c.oid = 'stego_schema.backfills'::regclass AND b.change_id = 'board-code-retype'`).Scan(&owner, &moved, &token); err != nil || owner != tenancy.OwnerRole || moved != 0 || token != 0 {
 			t.Fatalf("the checkpoint row is owned by %q with %d moved and the token %d (error %v); want the owner role, 0 and 0", owner, moved, token, err)
 		}
 		for _, statement := range []string{
-			`UPDATE stego_schema.backfills SET rows_moved = 99 WHERE change_id = 'board-title-rename'`,
-			`DELETE FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`,
+			`UPDATE stego_schema.backfills SET rows_moved = 99 WHERE change_id = 'board-code-retype'`,
+			`DELETE FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`,
 			`INSERT INTO stego_schema.backfills (change_id) VALUES ('other')`,
 		} {
 			if code := write(t, up, "tenant-a", statement); code != "42501" {
@@ -771,10 +765,10 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 				t.Errorf("%s may run a checkpoint function: %v (error %v)", role, may, err)
 			}
 		}
-		leaseName := "stego.backfill.board-title-rename"
-		fenced := `SELECT stego_schema.backfill_checkpoint('board-title-rename', '\x01'::bytea, 5, 0, 0, '', false, $1, 'uuid', '` + leaseName + `', 'job-a')`
+		leaseName := "stego.backfill.board-code-retype"
+		fenced := `SELECT stego_schema.backfill_checkpoint('board-code-retype', '\x01'::bytea, 5, 0, 0, '', false, $1, 'uuid', '` + leaseName + `', 'job-a')`
 		for _, statement := range []string{
-			`SELECT count(*) FROM stego_schema.backfill_read('board-title-rename')`,
+			`SELECT count(*) FROM stego_schema.backfill_read('board-code-retype')`,
 			strings.Replace(fenced, "$1", "7", 1),
 		} {
 			if code := write(t, up, "tenant-a", statement); code != "42501" {
@@ -817,14 +811,14 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if got := asOwner(strings.Replace(fenced, "$1", "3", 1)); got != 0 {
 			t.Errorf("the fenced statement with the stale token 3 changed %d rows, want 0", got)
 		}
-		if err := up.QueryRow(`SELECT rows_moved, token FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &token); err != nil || moved != 5 || token != 7 {
+		if err := up.QueryRow(`SELECT rows_moved, token FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &token); err != nil || moved != 5 || token != 7 {
 			t.Errorf("after the fenced statements the row has %d moved and the token %d (error %v), want 5 and 7", moved, token, err)
 		}
 	})
 
-	t.Run("ST-SUP-RC01-OC23-T05 The completeness CHECK comes NOT VALID with the sync trigger, the release before restarts after each phase, and the release of the rename only after the validation", func(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC23-T05 The completeness CHECK comes NOT VALID with the sync trigger, the release before restarts after each phase, and the release of the retype only after the validation", func(t *testing.T) {
 		ctx := context.Background()
-		upCfg, up, first := renamed(t)
+		upCfg, up, first := codeRetyped(t)
 		if _, err := up.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'tables-check'"); err != nil {
 			t.Fatal(err)
 		}
@@ -832,7 +826,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		runtime.User, runtime.Password = tenancy.RuntimeRole, "tables-check"
 		reader := stdlib.OpenDB(*runtime)
 		defer reader.Close()
-		copy := boardsrn.BackfillCopies[0]
+		copy := boardscode.BackfillCopies[0]
 		var definition string
 		var validated bool
 		read := func() {
@@ -842,20 +836,20 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			}
 		}
 		read()
-		if want := "CHECK (((heading IS NOT NULL) OR (title IS NULL))) NOT VALID"; definition != want || validated {
+		if want := "CHECK (((code_string IS NOT NULL) OR (code IS NULL))) NOT VALID"; definition != want || validated {
 			t.Fatalf("after the expand migrations the CHECK is %q, validated %v; want %q", definition, validated, want)
 		}
-		accepts := func(phase string, wantRename bool) {
+		accepts := func(phase string, wantRetype bool) {
 			t.Helper()
-			if err := manifest.Check(ctx, reader, owned(boardsrnbase.SchemaManifest)); err != nil {
+			if err := manifest.Check(ctx, reader, owned(boardscodebase.SchemaManifest)); err != nil {
 				t.Errorf("%s: the schema manifest of the release before refuses the database: %v", phase, err)
 			}
-			err := manifest.Check(ctx, reader, owned(boardsrn.SchemaManifest))
-			if wantRename && err != nil {
-				t.Errorf("%s: the schema manifest of the release of the rename refuses the database: %v", phase, err)
+			err := manifest.Check(ctx, reader, owned(boardscode.SchemaManifest))
+			if wantRetype && err != nil {
+				t.Errorf("%s: the schema manifest of the release of the retype refuses the database: %v", phase, err)
 			}
-			if !wantRename && err == nil {
-				t.Errorf("%s: the schema manifest of the release of the rename accepts the completeness CHECK NOT VALID", phase)
+			if !wantRetype && err == nil {
+				t.Errorf("%s: the schema manifest of the release of the retype accepts the completeness CHECK NOT VALID", phase)
 			}
 		}
 		accepts("at expand", false)
@@ -874,15 +868,15 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "note" = 'a note' WHERE "id" = $1`, first); code != "" {
 			t.Fatalf("an update of a third column of an unmoved row by the release before: %s", code)
 		}
-		if title, heading := pair(t, up, first); heading.String != title.String {
-			t.Fatalf("after an update of a third column the pair is %v, %v; want the new column set from the old", title, heading)
+		if code, text := pair(t, up, first); text.String != code.String {
+			t.Fatalf("after an update of a third column the pair is %v, %v; want the new column set from the old", code, text)
 		}
-		// An insert of the release before and one of the release of the rename each meet the CHECK.
-		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "title") VALUES ($1, 'old-only')`, uuid.Must(uuid.NewV7()).String()); code != "" {
+		// An insert of the release before and one of the release of the retype each meet the CHECK.
+		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "code") VALUES ($1, '2')`, uuid.Must(uuid.NewV7()).String()); code != "" {
 			t.Fatalf("an insert of the release before: %s", code)
 		}
-		if code := next(t, up, `INSERT INTO public."boards" ("id", "heading") VALUES ($1, 'new-only')`, uuid.Must(uuid.NewV7()).String()); code != "" {
-			t.Fatalf("an insert of the release of the rename: %s", code)
+		if code := next(t, up, `INSERT INTO public."boards" ("id", "code_string") VALUES ($1, '3')`, uuid.Must(uuid.NewV7()).String()); code != "" {
+			t.Fatalf("an insert of the release of the retype: %s", code)
 		}
 		if code := backfill(t, up, true); code != "" {
 			t.Fatalf("the validation after the backfill gives %s", code)
@@ -894,9 +888,9 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		accepts("after the backfill", true)
 	})
 
-	t.Run("ST-GEN-UC12-R03-T02 Each release accepts the schema of a rename at expand by its own manifest, and the release before refuses a changed sync function", func(t *testing.T) {
+	t.Run("ST-GEN-UC12-R03-T02 Each release accepts the schema of a retype at expand by its own manifest, and the release before refuses a changed sync function", func(t *testing.T) {
 		ctx := context.Background()
-		upCfg, up, _ := renamed(t)
+		upCfg, up, _ := codeRetyped(t)
 		if _, err := up.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'tables-check'"); err != nil {
 			t.Fatal(err)
 		}
@@ -904,40 +898,40 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		runtime.User, runtime.Password = tenancy.RuntimeRole, "tables-check"
 		reader := stdlib.OpenDB(*runtime)
 		defer reader.Close()
-		if err := boardsrnbase.CheckLedger(ctx, up); err != nil {
-			t.Errorf("the ledger check of the release before refuses the rename: %v", err)
+		if err := boardscodebase.CheckLedger(ctx, up); err != nil {
+			t.Errorf("the ledger check of the release before refuses the retype: %v", err)
 		}
-		if err := manifest.Check(ctx, reader, owned(boardsrnbase.SchemaManifest)); err != nil {
-			t.Errorf("the schema manifest of the release before refuses the rename at expand: %v", err)
+		if err := manifest.Check(ctx, reader, owned(boardscodebase.SchemaManifest)); err != nil {
+			t.Errorf("the schema manifest of the release before refuses the retype at expand: %v", err)
 		}
-		// The release of the rename runs after its backfill, which validates the completeness CHECK (decision on
+		// The release of the retype runs after its backfill, which validates the completeness CHECK (decision on
 		// ST-SUP-Q120 (c)).
 		if code := backfill(t, up, true); code != "" {
 			t.Fatalf("the validation of the completeness CHECK after the backfill gives %s", code)
 		}
-		if err := manifest.Check(ctx, reader, owned(boardsrnbase.SchemaManifest)); err != nil {
-			t.Errorf("the schema manifest of the release before refuses the rename after its backfill: %v", err)
+		if err := manifest.Check(ctx, reader, owned(boardscodebase.SchemaManifest)); err != nil {
+			t.Errorf("the schema manifest of the release before refuses the retype after its backfill: %v", err)
 		}
-		if err := manifest.Check(ctx, reader, owned(boardsrn.SchemaManifest)); err != nil {
-			t.Errorf("the schema manifest of the release of the rename refuses its own expand step after its backfill: %v", err)
+		if err := manifest.Check(ctx, reader, owned(boardscode.SchemaManifest)); err != nil {
+			t.Errorf("the schema manifest of the release of the retype refuses its own expand step after its backfill: %v", err)
 		}
 		// A sync function that is not the template's text is refused by both.
-		if _, err := up.Exec(`CREATE OR REPLACE FUNCTION stego_steps.boards_heading_sync() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER VOLATILE SET search_path = pg_catalog, pg_temp AS $f$BEGIN RETURN NEW; END;$f$`); err != nil {
+		if _, err := up.Exec(`CREATE OR REPLACE FUNCTION stego_steps.boards_code_sync() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER VOLATILE SET search_path = pg_catalog, pg_temp AS $f$BEGIN RETURN NEW; END;$f$`); err != nil {
 			t.Fatal(err)
 		}
-		for name, m := range map[string]manifest.Manifest{"before": boardsrnbase.SchemaManifest, "rename": boardsrn.SchemaManifest} {
+		for name, m := range map[string]manifest.Manifest{"before": boardscodebase.SchemaManifest, "retype": boardscode.SchemaManifest} {
 			if err := manifest.Check(ctx, reader, owned(m)); err == nil {
 				t.Errorf("the schema manifest of the release %s accepts a sync function that is not the template's", name)
 			}
 		}
 	})
 
-	// contractBase migrates the release before the rename, makes the tenant list with tenant-a as the owner role, as
-	// the migration job does, writes 100 boards of tenant-a as that release, and migrates the rename at expand.
+	// contractBase migrates the release before the retype, makes the tenant list with tenant-a as the owner role, as
+	// the migration job does, writes 100 boards of tenant-a as that release, and migrates the retype at expand.
 	contractBase := func(t *testing.T) (*pgx.ConnConfig, *sql.DB) {
 		t.Helper()
 		upCfg, up := database(t, cfg, admin)
-		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardsrnbase.Migrate(ctx, conn) }, "boardsrnbase_access.json")
+		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardscodebase.Migrate(ctx, conn) }, "boardscodebase_access.json")
 		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
@@ -955,10 +949,10 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "title") SELECT gen_random_uuid(), 'b' || g FROM generate_series(1, 100) g`); code != "" {
+		if code := write(t, up, "tenant-a", `INSERT INTO public."boards" ("id", "code") SELECT gen_random_uuid(), g FROM generate_series(1, 100) g`); code != "" {
 			t.Fatalf("the release before writes no boards: %s", code)
 		}
-		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardsrn.Migrate(ctx, conn) }, "boardsrn_access.json")
+		migrate(t, upCfg, up, func(ctx context.Context, conn *sql.Conn) error { return boardscode.Migrate(ctx, conn) }, "boardscode_access.json")
 		return upCfg, up
 	}
 	// move moves n rows of tenant-a whose new column is unset, as the backfill batch does; n < 0 moves them all.
@@ -974,8 +968,8 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			limit = fmt.Sprintf(" LIMIT %d", n)
 		}
 		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(),
-			"SELECT pg_catalog.set_config('stego.backfill_change', 'board-title-rename', true), pg_catalog.set_config('app.tenant', 'tenant-a', true)",
-			`UPDATE public."boards" SET "heading" = "title" WHERE "id" IN (SELECT "id" FROM public."boards" WHERE "heading" IS NULL ORDER BY "id"` + limit + `)`} {
+			"SELECT pg_catalog.set_config('stego.backfill_change', 'board-code-retype', true), pg_catalog.set_config('app.tenant', 'tenant-a', true)",
+			`UPDATE public."boards" SET "code_string" = "code"::text WHERE "id" IN (SELECT "id" FROM public."boards" WHERE "code_string" IS NULL ORDER BY "id"` + limit + `)`} {
 			if _, err := tx.Exec(statement); err != nil {
 				t.Fatalf("%.60s: %v", statement, err)
 			}
@@ -989,14 +983,14 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 	finish := func(t *testing.T, db *sql.DB) {
 		t.Helper()
 		move(t, db, -1)
-		for _, statement := range []string{boardsrn.BackfillCopies[0].Validate(),
-			"UPDATE stego_schema.backfills SET completed_at = now() WHERE change_id = 'board-title-rename'"} {
+		for _, statement := range []string{boardscode.BackfillCopies[0].Validate(),
+			"UPDATE stego_schema.backfills SET completed_at = now() WHERE change_id = 'board-code-retype'"} {
 			if _, err := db.Exec(statement); err != nil {
 				t.Fatalf("%.60s: %v", statement, err)
 			}
 		}
 	}
-	// contract runs the migration job of the release after the rename as the owner role, as migrate does, and gives
+	// contract runs the migration job of the release after the retype as the owner role, as migrate does, and gives
 	// its error.
 	contract := func(t *testing.T, cfg *pgx.ConnConfig) error {
 		t.Helper()
@@ -1011,7 +1005,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if _, err := conn.ExecContext(ctx, "SET ROLE "+pgx.Identifier{tenancy.OwnerRole}.Sanitize()); err != nil {
 			t.Fatal(err)
 		}
-		return boardsrnc.Migrate(ctx, conn)
+		return boardscodec.Migrate(ctx, conn)
 	}
 	// refusal gives the text of a refused contract step, which the migration job logs, or fails the test.
 	refusal := func(t *testing.T, err error) string {
@@ -1023,21 +1017,21 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		return refused.Refusal()
 	}
 	// contracted checks that the contract step finished: no old column, no trigger, no function, no completeness
-	// or NOT NULL CHECK, heading NOT NULL, and the ledger row of the step last with the expand migration as its set.
+	// or NOT NULL CHECK, code_string NOT NULL, and the ledger row of the step last with the expand migration as its set.
 	contracted := func(t *testing.T, db *sql.DB) {
 		t.Helper()
 		for _, c := range columns(t, db, "boards") {
-			if c.Name == "title" {
-				t.Errorf("the old column title is still there")
+			if c.Name == "code" {
+				t.Errorf("the old column code is still there")
 			}
-			if c.Name == "heading" && !c.NotNull {
-				t.Errorf("the new column heading is nullable after the contract step")
+			if c.Name == "code_string" && !c.NotNull {
+				t.Errorf("the new column code_string is nullable after the contract step")
 			}
 		}
 		var objects int
 		if err := db.QueryRow(`SELECT (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND NOT tgisinternal)
   + (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'stego_steps')
-  + (SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid = 'public.boards'::regclass AND conname IN ('boards_heading_complete', 'boards_heading_not_null', 'boards_title_check'))`).Scan(&objects); err != nil {
+  + (SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid = 'public.boards'::regclass AND conname IN ('boards_code_string_complete', 'boards_code_string_not_null', 'boards_code_check'))`).Scan(&objects); err != nil {
 			t.Fatal(err)
 		}
 		if objects != 0 {
@@ -1047,7 +1041,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if err := db.QueryRow(`SELECT version, compatible_with::text FROM stego_schema.migrations ORDER BY version COLLATE "C" DESC LIMIT 1`).Scan(&last, &set); err != nil {
 			t.Fatal(err)
 		}
-		if last != "step_0002_board-title-rename_contract" || set != "{step_0001_board-title-rename_expand}" {
+		if last != "step_0002_board-code-retype_contract" || set != "{step_0001_board-code-retype_expand}" {
 			t.Errorf("the last ledger row is %s with the set %s, want the contract step with its expand migration", last, set)
 		}
 	}
@@ -1070,7 +1064,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		move(t, up, 40)
 		before := catalog(t, up)
 		text := refusal(t, contract(t, upCfg))
-		if !strings.Contains(text, "board-title-rename") || !strings.Contains(text, "not complete") || !strings.Contains(text, "new one empty: 60;") {
+		if !strings.Contains(text, "board-code-retype") || !strings.Contains(text, "not complete") || !strings.Contains(text, "new one empty: 60;") {
 			t.Errorf("the refusal with 60 rows left says: %s", text)
 		}
 		if after := catalog(t, up); !slices.Equal(before, after) {
@@ -1079,9 +1073,9 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		// The backfill completes, then a session that passes the trigger and the CHECK leaves one row with no new
 		// value, and adds the CHECK again NOT VALID: the step refuses on the CHECK and counts the one row.
 		finish(t, up)
-		for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_complete"`,
-			`UPDATE public."boards" SET "heading" = NULL WHERE "id" = (SELECT "id" FROM public."boards" ORDER BY "id" LIMIT 1)`,
-			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_complete" CHECK (("heading" IS NOT NULL) OR ("title" IS NULL)) NOT VALID`} {
+		for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_complete"`,
+			`UPDATE public."boards" SET "code_string" = NULL WHERE "id" = (SELECT "id" FROM public."boards" ORDER BY "id" LIMIT 1)`,
+			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_complete" CHECK (("code_string" IS NOT NULL) OR ("code" IS NULL)) NOT VALID`} {
 			tx, err := up.Begin()
 			if err != nil {
 				t.Fatal(err)
@@ -1098,7 +1092,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		}
 		before = catalog(t, up)
 		text = refusal(t, contract(t, upCfg))
-		if !strings.Contains(text, "board-title-rename") || !strings.Contains(text, "boards_heading_complete is not validated") || !strings.Contains(text, "new one empty: 1;") {
+		if !strings.Contains(text, "board-code-retype") || !strings.Contains(text, "boards_code_string_complete is not validated") || !strings.Contains(text, "new one empty: 1;") {
 			t.Errorf("the refusal with one row left after completion says: %s", text)
 		}
 		if after := catalog(t, up); !slices.Equal(before, after) {
@@ -1107,42 +1101,42 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		// With every row moved and the CHECK validated, a backfill row that is not complete, or that counts failed
 		// rows, still refuses the step.
 		move(t, up, -1)
-		if _, err := up.Exec(boardsrn.BackfillCopies[0].Validate()); err != nil {
+		if _, err := up.Exec(boardscode.BackfillCopies[0].Validate()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := up.Exec("UPDATE stego_schema.backfills SET completed_at = NULL WHERE change_id = 'board-title-rename'"); err != nil {
+		if _, err := up.Exec("UPDATE stego_schema.backfills SET completed_at = NULL WHERE change_id = 'board-code-retype'"); err != nil {
 			t.Fatal(err)
 		}
 		before = catalog(t, up)
 		if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the backfill is not complete") || !strings.Contains(text, "new one empty: 0;") {
 			t.Errorf("the refusal with the CHECK validated and the backfill not complete says: %s", text)
 		}
-		if _, err := up.Exec("UPDATE stego_schema.backfills SET completed_at = now(), failed_rows = 2 WHERE change_id = 'board-title-rename'"); err != nil {
+		if _, err := up.Exec("UPDATE stego_schema.backfills SET completed_at = now(), failed_rows = 2 WHERE change_id = 'board-code-retype'"); err != nil {
 			t.Fatal(err)
 		}
 		if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the backfill has 2 failed rows") {
 			t.Errorf("the refusal with failed rows says: %s", text)
 		}
-		if _, err := up.Exec("UPDATE stego_schema.backfills SET failed_rows = 0 WHERE change_id = 'board-title-rename'"); err != nil {
+		if _, err := up.Exec("UPDATE stego_schema.backfills SET failed_rows = 0 WHERE change_id = 'board-code-retype'"); err != nil {
 			t.Fatal(err)
 		}
 		if after := catalog(t, up); !slices.Equal(before, after) {
 			t.Errorf("a refused contract step changed the catalog or the ledger:\n%s", strings.Join(after, "\n"))
 		}
-		// Then the step drops the trigger and the old column, and writes the ledger row; the release of the rename
-		// and the release after it accept the schema, and the release before the rename no longer starts.
+		// Then the step drops the trigger and the old column, and writes the ledger row; the release of the retype
+		// and the release after it accept the schema, and the release before the retype no longer starts.
 		if err := contract(t, upCfg); err != nil {
 			t.Fatalf("the contract step after the backfill: %v", err)
 		}
 		contracted(t, up)
 		runtime := reader(t, upCfg, up)
-		for name, m := range map[string]manifest.Manifest{"of the rename": boardsrn.SchemaManifest, "after the rename": boardsrnc.SchemaManifest} {
+		for name, m := range map[string]manifest.Manifest{"of the retype": boardscode.SchemaManifest, "after the retype": boardscodec.SchemaManifest} {
 			if err := manifest.Check(ctx, runtime, owned(m)); err != nil {
 				t.Errorf("the schema manifest of the release %s refuses the database after the contract step: %v", name, err)
 			}
 		}
-		if err := boardsrnbase.CheckLedger(ctx, up); err == nil {
-			t.Error("the ledger check of the release before the rename accepts the database after the contract step")
+		if err := boardscodebase.CheckLedger(ctx, up); err == nil {
+			t.Error("the ledger check of the release before the retype accepts the database after the contract step")
 		}
 		// A run again changes nothing.
 		before = catalog(t, up)
@@ -1152,10 +1146,10 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if after := catalog(t, up); !slices.Equal(before, after) {
 			t.Errorf("a run of the job again changed the catalog:\n%s", strings.Join(after, "\n"))
 		}
-		// A new database that the migrations of the release after the rename make gets the same catalog, but the
+		// A new database that the migrations of the release after the retype make gets the same catalog, but the
 		// tenant list, which the migration job makes, and the board rows (ST-GEN-INV35).
 		freshCfg, fresh := database(t, cfg, admin)
-		migrate(t, freshCfg, fresh, func(ctx context.Context, conn *sql.Conn) error { return boardsrnc.Migrate(ctx, conn) }, "boardsrnc_access.json")
+		migrate(t, freshCfg, fresh, func(ctx context.Context, conn *sql.Conn) error { return boardscodec.Migrate(ctx, conn) }, "boardscodec_access.json")
 		without := func(lines []string) []string {
 			var out []string
 			for _, line := range lines {
@@ -1186,9 +1180,9 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		}
 		return run(ctx, conn)
 	}
-	base := func(ctx context.Context, conn *sql.Conn) error { return boardsrnbase.Migrate(ctx, conn) }
-	atExpand := func(ctx context.Context, conn *sql.Conn) error { return boardsrn.Migrate(ctx, conn) }
-	const expandStep, contractStep = "step_0001_board-title-rename_expand", "step_0002_board-title-rename_contract"
+	base := func(ctx context.Context, conn *sql.Conn) error { return boardscodebase.Migrate(ctx, conn) }
+	atExpand := func(ctx context.Context, conn *sql.Conn) error { return boardscode.Migrate(ctx, conn) }
+	const expandStep, contractStep = "step_0001_board-code-retype_expand", "step_0002_board-code-retype_contract"
 	// ledgerSets reads each ledger row with its compatible_with set, as text, or "none" for a row with no set.
 	ledgerSets := func(t *testing.T, db *sql.DB) map[string]string {
 		t.Helper()
@@ -1218,7 +1212,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			t.Fatalf("the contract step: %v", err)
 		}
 		sets := ledgerSets(t, up)
-		earlier := boardsrnbase.MigrationDigests()
+		earlier := boardscodebase.MigrationDigests()
 		if len(earlier) == 0 {
 			t.Fatal("the release before registers no migration")
 		}
@@ -1266,8 +1260,8 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			}
 			return err
 		}
-		baseCheck := func(ctx context.Context, db *sql.DB) error { return boardsrnbase.CheckLedger(ctx, db) }
-		expandCheck := func(ctx context.Context, db *sql.DB) error { return boardsrn.CheckLedger(ctx, db) }
+		baseCheck := func(ctx context.Context, db *sql.DB) error { return boardscodebase.CheckLedger(ctx, db) }
+		expandCheck := func(ctx context.Context, db *sql.DB) error { return boardscode.CheckLedger(ctx, db) }
 		upCfg, up := contractBase(t)
 		if err := opens(t, upCfg, up, "the code before the change", base, baseCheck); err != nil {
 			t.Errorf("the code before the change refuses the database at expand: %v", err)
@@ -1276,7 +1270,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if err := contract(t, upCfg); err != nil {
 			t.Fatalf("the contract step: %v", err)
 		}
-		if err := opens(t, upCfg, up, "the code before the change", base, baseCheck); !errors.Is(err, boardsrnbase.ErrMigrationLedger) {
+		if err := opens(t, upCfg, up, "the code before the change", base, baseCheck); !errors.Is(err, boardscodebase.ErrMigrationLedger) {
 			t.Errorf("the code before the change opens the database after contract with %v, want ErrMigrationLedger", err)
 		}
 		if err := opens(t, upCfg, up, "the code at expand", atExpand, expandCheck); err != nil {
@@ -1285,13 +1279,13 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		// On a second database at expand, the row ahead of the code before the change is the expand row alone.
 		otherCfg, other := contractBase(t)
 		for _, c := range []struct{ name, set string }{
-			{"a set that names a migration the code does not register", "'{step_0009_board-title-other_expand}'"},
+			{"a set that names a migration the code does not register", "'{step_0009_board-code-other_expand}'"},
 			{"no set", "NULL"},
 		} {
 			if _, err := other.Exec("UPDATE stego_schema.migrations SET compatible_with = " + c.set + " WHERE version = '" + expandStep + "'"); err != nil {
 				t.Fatal(err)
 			}
-			if err := opens(t, otherCfg, other, "the code before the change", base, baseCheck); !errors.Is(err, boardsrnbase.ErrMigrationLedger) {
+			if err := opens(t, otherCfg, other, "the code before the change", base, baseCheck); !errors.Is(err, boardscodebase.ErrMigrationLedger) {
 				t.Errorf("the code before the change opens the database whose row ahead has %s with %v, want ErrMigrationLedger", c.name, err)
 			}
 		}
@@ -1301,7 +1295,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		upCfg, up := contractBase(t)
 		finish(t, up)
 		runtime := reader(t, upCfg, up)
-		// The runtime role reports a process of the release before the rename and one of the release of the rename.
+		// The runtime role reports a process of the release before the retype and one of the release of the retype.
 		beat := func(holder, release, version string) {
 			t.Helper()
 			if _, err := runtime.Exec("SELECT stego_schema.release_beat($1, $2, $3, 10000)", holder, release, version); err != nil {
@@ -1310,11 +1304,11 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		}
 		old, current := strings.Repeat("a", 32), strings.Repeat("b", 32)
 		beat(old, "100_tenancy_row_security", "v1")
-		beat(current, "step_0001_board-title-rename_expand_validate", "v2")
+		beat(current, "step_0001_board-code-retype_expand_validate", "v2")
 		before := catalog(t, up)
 		text := refusal(t, contract(t, upCfg))
-		if !strings.Contains(text, "board-title-rename") || !strings.Contains(text, "v1 (1 processes)") || strings.Contains(text, "v2") ||
-			!strings.Contains(text, "step_0001_board-title-rename_expand") {
+		if !strings.Contains(text, "board-code-retype") || !strings.Contains(text, "v1 (1 processes)") || strings.Contains(text, "v2") ||
+			!strings.Contains(text, "step_0001_board-code-retype_expand") {
 			t.Errorf("the refusal while v1 reports says: %s", text)
 		}
 		if after := catalog(t, up); !slices.Equal(before, after) {
@@ -1364,17 +1358,17 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if !strings.Contains(text, "v1 (1 processes)") {
 			t.Errorf("the refusal of the guard says: %s", text)
 		}
-		var trigger, title int
-		if err := up.QueryRow(`SELECT (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND tgname = 'boards_heading_sync'),
-  (SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.boards'::regclass AND attname = 'title' AND NOT attisdropped)`).Scan(&trigger, &title); err != nil {
+		var trigger, code int
+		if err := up.QueryRow(`SELECT (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND tgname = 'boards_code_sync'),
+  (SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.boards'::regclass AND attname = 'code' AND NOT attisdropped)`).Scan(&trigger, &code); err != nil {
 			t.Fatal(err)
 		}
 		var rows int
 		if err := up.QueryRow(`SELECT count(*) FROM stego_schema.migrations WHERE version LIKE '%_contract'`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		if trigger != 1 || title != 1 || rows != 0 {
-			t.Errorf("after the refusal of the guard the trigger is there %d, the old column %d, and the ledger has %d contract rows; want 1, 1 and 0", trigger, title, rows)
+		if trigger != 1 || code != 1 || rows != 0 {
+			t.Errorf("after the refusal of the guard the trigger is there %d, the old column %d, and the ledger has %d contract rows; want 1, 1 and 0", trigger, code, rows)
 		}
 	})
 
@@ -1437,18 +1431,18 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			t.Errorf("under a lock for the whole run the step ends with %v after %v; want 10 waits of 1 s", err, elapsed)
 		}
 		_ = hold.Rollback()
-		var trigger, title, rows int
+		var trigger, code, rows int
 		state := func() {
 			t.Helper()
-			if err := up.QueryRow(`SELECT (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND tgname = 'boards_heading_sync'),
-  (SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.boards'::regclass AND attname = 'title' AND NOT attisdropped),
-  (SELECT count(*) FROM stego_schema.migrations WHERE version LIKE '%_contract')`).Scan(&trigger, &title, &rows); err != nil {
+			if err := up.QueryRow(`SELECT (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND tgname = 'boards_code_sync'),
+  (SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.boards'::regclass AND attname = 'code' AND NOT attisdropped),
+  (SELECT count(*) FROM stego_schema.migrations WHERE version LIKE '%_contract')`).Scan(&trigger, &code, &rows); err != nil {
 				t.Fatal(err)
 			}
 		}
 		state()
-		if trigger != 1 || title != 1 || rows != 0 {
-			t.Errorf("after the failed run the trigger is there %d, the old column %d, and the ledger has %d contract rows", trigger, title, rows)
+		if trigger != 1 || code != 1 || rows != 0 {
+			t.Errorf("after the failed run the trigger is there %d, the old column %d, and the ledger has %d contract rows", trigger, code, rows)
 		}
 		// A lock for about two waits: the step goes on after the lock ends and finishes.
 		hold, err = up.Begin()
@@ -1468,27 +1462,27 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		}
 		contracted(t, up)
 		// On a second database, a run before stopped after the drop of the trigger: the rerun finishes. The release
-		// of the rename accepts the schema between the statements.
+		// of the retype accepts the schema between the statements.
 		upCfg, up = contractBase(t)
 		finish(t, up)
 		runtime = reader(t, upCfg, up)
-		for _, statement := range []string{`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_not_null" CHECK ("heading" IS NOT NULL) NOT VALID`} {
+		for _, statement := range []string{`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_not_null" CHECK ("code_string" IS NOT NULL) NOT VALID`} {
 			if _, err := up.Exec(statement); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := manifest.Check(ctx, runtime, owned(boardsrn.SchemaManifest)); err != nil {
-			t.Errorf("the release of the rename refuses the NOT NULL CHECK NOT VALID of the step: %v", err)
+		if err := manifest.Check(ctx, runtime, owned(boardscode.SchemaManifest)); err != nil {
+			t.Errorf("the release of the retype refuses the NOT NULL CHECK NOT VALID of the step: %v", err)
 		}
-		for _, statement := range []string{`ALTER TABLE public."boards" VALIDATE CONSTRAINT "boards_heading_not_null"`,
-			`ALTER TABLE public."boards" ALTER COLUMN "heading" SET NOT NULL`, `ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_not_null"`,
-			`ALTER TABLE public."boards" ALTER COLUMN "title" DROP NOT NULL`, `DROP TRIGGER "boards_heading_sync" ON public."boards"`} {
+		for _, statement := range []string{`ALTER TABLE public."boards" VALIDATE CONSTRAINT "boards_code_string_not_null"`,
+			`ALTER TABLE public."boards" ALTER COLUMN "code_string" SET NOT NULL`, `ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_not_null"`,
+			`ALTER TABLE public."boards" ALTER COLUMN "code" DROP NOT NULL`, `DROP TRIGGER "boards_code_sync" ON public."boards"`} {
 			if _, err := up.Exec(statement); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := manifest.Check(ctx, runtime, owned(boardsrn.SchemaManifest)); err != nil {
-			t.Errorf("the release of the rename refuses the schema after the drop of the trigger: %v", err)
+		if err := manifest.Check(ctx, runtime, owned(boardscode.SchemaManifest)); err != nil {
+			t.Errorf("the release of the retype refuses the schema after the drop of the trigger: %v", err)
 		}
 		if err := contract(t, upCfg); err != nil {
 			t.Fatalf("the rerun after the drop of the trigger: %v", err)
@@ -1498,7 +1492,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		// validates it and finishes.
 		upCfg, up = contractBase(t)
 		finish(t, up)
-		if _, err := up.Exec(`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_not_null" CHECK ("heading" IS NOT NULL) NOT VALID`); err != nil {
+		if _, err := up.Exec(`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_not_null" CHECK ("code_string" IS NOT NULL) NOT VALID`); err != nil {
 			t.Fatal(err)
 		}
 		if err := contract(t, upCfg); err != nil {
@@ -1507,11 +1501,11 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		contracted(t, up)
 	})
 
-	// titleThere tells whether the old column title is still there.
-	titleThere := func(t *testing.T, db *sql.DB) bool {
+	// codeThere tells whether the old column code is still there.
+	codeThere := func(t *testing.T, db *sql.DB) bool {
 		t.Helper()
 		var n int
-		if err := db.QueryRow(`SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.boards'::regclass AND attname = 'title' AND NOT attisdropped`).Scan(&n); err != nil {
+		if err := db.QueryRow(`SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.boards'::regclass AND attname = 'code' AND NOT attisdropped`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n == 1
@@ -1533,10 +1527,10 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		// A run stopped after the drop of the trigger and its function, with the completeness CHECK and the old
 		// column left, as a hand change or a run of an earlier build of the step leaves them; then the release before
 		// starts again, reports and edits a board.
-		for _, statement := range []string{`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_not_null" CHECK ("heading" IS NOT NULL) NOT VALID`,
-			`ALTER TABLE public."boards" VALIDATE CONSTRAINT "boards_heading_not_null"`, `ALTER TABLE public."boards" ALTER COLUMN "heading" SET NOT NULL`,
-			`ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_not_null"`, `ALTER TABLE public."boards" ALTER COLUMN "title" DROP NOT NULL`,
-			`DROP TRIGGER "boards_heading_sync" ON public."boards"`, `DROP FUNCTION stego_steps."boards_heading_sync"()`} {
+		for _, statement := range []string{`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_not_null" CHECK ("code_string" IS NOT NULL) NOT VALID`,
+			`ALTER TABLE public."boards" VALIDATE CONSTRAINT "boards_code_string_not_null"`, `ALTER TABLE public."boards" ALTER COLUMN "code_string" SET NOT NULL`,
+			`ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_not_null"`, `ALTER TABLE public."boards" ALTER COLUMN "code" DROP NOT NULL`,
+			`DROP TRIGGER "boards_code_sync" ON public."boards"`, `DROP FUNCTION stego_steps."boards_code_sync"()`} {
 			if _, err := up.Exec(statement); err != nil {
 				t.Fatalf("%.60s: %v", statement, err)
 			}
@@ -1545,7 +1539,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if _, err := runtime.Exec("SELECT stego_schema.release_beat($1, '100_tenancy_row_security', 'v1', 10000)", v1); err != nil {
 			t.Fatal(err)
 		}
-		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "title" = 'edited by v1' WHERE "id" = (SELECT "id" FROM public."boards" ORDER BY "id" LIMIT 1)`); code != "" {
+		if code := write(t, up, "tenant-a", `UPDATE public."boards" SET "code" = 424242 WHERE "id" = (SELECT "id" FROM public."boards" ORDER BY "id" LIMIT 1)`); code != "" {
 			t.Fatalf("the release before cannot edit a board: %s", code)
 		}
 		before := catalog(t, up)
@@ -1553,24 +1547,24 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if !strings.Contains(text, "v1 (1 processes)") {
 			t.Errorf("the rerun while v1 reports says: %s", text)
 		}
-		if after := catalog(t, up); !slices.Equal(before, after) || !titleThere(t, up) || contractRows(t, up) != 0 {
+		if after := catalog(t, up); !slices.Equal(before, after) || !codeThere(t, up) || contractRows(t, up) != 0 {
 			t.Errorf("the refused rerun changed the catalog or the ledger, or dropped the old column:\n%s", strings.Join(after, "\n"))
 		}
 		// When the completeness CHECK is gone too, the rerun refuses on the CHECK, also with no release running.
 		if _, err := runtime.Exec("SELECT stego_schema.release_stop($1)", v1); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := up.Exec(`ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_complete"`); err != nil {
+		if _, err := up.Exec(`ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_complete"`); err != nil {
 			t.Fatal(err)
 		}
-		if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "boards_heading_complete is not there") {
+		if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "boards_code_string_complete is not there") {
 			t.Errorf("the rerun with no completeness CHECK says: %s", text)
 		}
-		if !titleThere(t, up) || contractRows(t, up) != 0 {
+		if !codeThere(t, up) || contractRows(t, up) != 0 {
 			t.Error("the rerun with no completeness CHECK dropped the old column or wrote the ledger row")
 		}
 		// With the CHECK there again and validated and no release running, the rerun finishes.
-		if _, err := up.Exec(`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_complete" CHECK (("heading" IS NOT NULL) OR ("title" IS NULL))`); err != nil {
+		if _, err := up.Exec(`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_complete" CHECK (("code_string" IS NOT NULL) OR ("code" IS NULL))`); err != nil {
 			t.Fatal(err)
 		}
 		if err := contract(t, upCfg); err != nil {
@@ -1582,24 +1576,24 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 	t.Run("ST-SUP-RC01-OC24-T04 The check refuses a constraint of the name of the completeness CHECK that is not its exact definition", func(t *testing.T) {
 		upCfg, up := contractBase(t)
 		finish(t, up)
-		for _, definition := range []string{`CHECK (("heading" IS NOT NULL) OR ("title" IS NULL) OR true)`, `CHECK (("heading" IS NOT NULL) OR ("title" IS NULL)) NO INHERIT`,
-			`CHECK (("heading" IS NOT NULL) OR ("title" IS NOT NULL))`} {
-			for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_complete"`,
-				`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_complete" ` + definition} {
+		for _, definition := range []string{`CHECK (("code_string" IS NOT NULL) OR ("code" IS NULL) OR true)`, `CHECK (("code_string" IS NOT NULL) OR ("code" IS NULL)) NO INHERIT`,
+			`CHECK (("code_string" IS NOT NULL) OR ("code" IS NOT NULL))`} {
+			for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_complete"`,
+				`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_complete" ` + definition} {
 				if _, err := up.Exec(statement); err != nil {
 					t.Fatalf("%.60s: %v", statement, err)
 				}
 			}
 			before := catalog(t, up)
-			if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the constraint boards_heading_complete is not the completeness CHECK of the change") {
+			if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the constraint boards_code_string_complete is not the completeness CHECK of the change") {
 				t.Errorf("the check with %s says: %s", definition, text)
 			}
 			if after := catalog(t, up); !slices.Equal(before, after) || contractRows(t, up) != 0 {
 				t.Errorf("the refused step with %s changed the catalog or the ledger", definition)
 			}
 		}
-		for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_complete"`,
-			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_complete" CHECK (("heading" IS NOT NULL) OR ("title" IS NULL))`} {
+		for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_complete"`,
+			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_complete" CHECK (("code_string" IS NOT NULL) OR ("code" IS NULL))`} {
 			if _, err := up.Exec(statement); err != nil {
 				t.Fatal(err)
 			}
@@ -1613,14 +1607,14 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 	t.Run("ST-SUP-RC01-OC24-T05 The check refuses a sync trigger that is disabled, fires only on a replica or runs another function", func(t *testing.T) {
 		upCfg, up := contractBase(t)
 		finish(t, up)
-		original := `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_heading_sync"()`
-		if _, err := up.Exec(`CREATE FUNCTION public."boards_heading_sync"() RETURNS trigger LANGUAGE plpgsql AS $f$BEGIN RETURN NEW; END;$f$`); err != nil {
+		original := `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_code_sync"()`
+		if _, err := up.Exec(`CREATE FUNCTION public."boards_code_sync"() RETURNS trigger LANGUAGE plpgsql AS $f$BEGIN RETURN NEW; END;$f$`); err != nil {
 			t.Fatal(err)
 		}
 		for name, statements := range map[string][]string{
-			"disabled":         {`ALTER TABLE public."boards" DISABLE TRIGGER "boards_heading_sync"`},
-			"replica only":     {`ALTER TABLE public."boards" ENABLE REPLICA TRIGGER "boards_heading_sync"`},
-			"another function": {`DROP TRIGGER "boards_heading_sync" ON public."boards"`, `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION public."boards_heading_sync"()`},
+			"disabled":         {`ALTER TABLE public."boards" DISABLE TRIGGER "boards_code_sync"`},
+			"replica only":     {`ALTER TABLE public."boards" ENABLE REPLICA TRIGGER "boards_code_sync"`},
+			"another function": {`DROP TRIGGER "boards_code_sync" ON public."boards"`, `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION public."boards_code_sync"()`},
 		} {
 			for _, statement := range statements {
 				if _, err := up.Exec(statement); err != nil {
@@ -1628,20 +1622,20 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 				}
 			}
 			before := catalog(t, up)
-			if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the sync trigger boards_heading_sync is disabled or does not run its sync function") {
+			if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the sync trigger boards_code_sync is disabled or does not run its sync function") {
 				t.Errorf("the check with a sync trigger that is %s says: %s", name, text)
 			}
 			if after := catalog(t, up); !slices.Equal(before, after) || contractRows(t, up) != 0 {
 				t.Errorf("the refused step with a sync trigger that is %s changed the catalog or the ledger", name)
 			}
-			for _, statement := range []string{`DROP TRIGGER "boards_heading_sync" ON public."boards"`, original} {
+			for _, statement := range []string{`DROP TRIGGER "boards_code_sync" ON public."boards"`, original} {
 				if _, err := up.Exec(statement); err != nil {
 					t.Fatal(err)
 				}
 			}
 		}
 		// A trigger that fires always runs its function on every write, so the step goes on.
-		if _, err := up.Exec(`ALTER TABLE public."boards" ENABLE ALWAYS TRIGGER "boards_heading_sync"`); err != nil {
+		if _, err := up.Exec(`ALTER TABLE public."boards" ENABLE ALWAYS TRIGGER "boards_code_sync"`); err != nil {
 			t.Fatal(err)
 		}
 		if err := contract(t, upCfg); err != nil {
@@ -1653,23 +1647,23 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 	t.Run("ST-SUP-RC01-OC24-T06 The check refuses a sync trigger of the name and function that is not the trigger that the step made", func(t *testing.T) {
 		upCfg, up := contractBase(t)
 		finish(t, up)
-		original := `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_heading_sync"()`
+		original := `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_code_sync"()`
 		// Each trigger has the name and the sync function of the step, is enabled, and does not copy each write of
 		// the release before into the new column (security review of PR #320, L1).
 		for _, variant := range []struct{ name, statement string }{
-			{"INSERT only", `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_heading_sync"()`},
-			{"WHEN (false)", `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW WHEN (false) EXECUTE FUNCTION stego_steps."boards_heading_sync"()`},
-			{"UPDATE OF another column", `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE OF "id" ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_heading_sync"()`},
-			{"FOR EACH STATEMENT", `CREATE TRIGGER "boards_heading_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH STATEMENT EXECUTE FUNCTION stego_steps."boards_heading_sync"()`},
-			{"AFTER ROW", `CREATE TRIGGER "boards_heading_sync" AFTER INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_heading_sync"()`},
+			{"INSERT only", `CREATE TRIGGER "boards_code_sync" BEFORE INSERT ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_code_sync"()`},
+			{"WHEN (false)", `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH ROW WHEN (false) EXECUTE FUNCTION stego_steps."boards_code_sync"()`},
+			{"UPDATE OF another column", `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE OF "id" ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_code_sync"()`},
+			{"FOR EACH STATEMENT", `CREATE TRIGGER "boards_code_sync" BEFORE INSERT OR UPDATE ON public."boards" FOR EACH STATEMENT EXECUTE FUNCTION stego_steps."boards_code_sync"()`},
+			{"AFTER ROW", `CREATE TRIGGER "boards_code_sync" AFTER INSERT OR UPDATE ON public."boards" FOR EACH ROW EXECUTE FUNCTION stego_steps."boards_code_sync"()`},
 		} {
-			for _, statement := range []string{`DROP TRIGGER "boards_heading_sync" ON public."boards"`, variant.statement} {
+			for _, statement := range []string{`DROP TRIGGER "boards_code_sync" ON public."boards"`, variant.statement} {
 				if _, err := up.Exec(statement); err != nil {
 					t.Fatalf("%s: %.60s: %v", variant.name, statement, err)
 				}
 			}
 			before := catalog(t, up)
-			if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the sync trigger boards_heading_sync is disabled or does not run its sync function before each write of a row") {
+			if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "the sync trigger boards_code_sync is disabled or does not run its sync function before each write of a row") {
 				t.Errorf("the check with a sync trigger %s says: %s", variant.name, text)
 			}
 			if after := catalog(t, up); !slices.Equal(before, after) || contractRows(t, up) != 0 {
@@ -1677,7 +1671,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			}
 		}
 		// The trigger as the step made it passes the check, and the step goes on.
-		for _, statement := range []string{`DROP TRIGGER "boards_heading_sync" ON public."boards"`, original} {
+		for _, statement := range []string{`DROP TRIGGER "boards_code_sync" ON public."boards"`, original} {
 			if _, err := up.Exec(statement); err != nil {
 				t.Fatal(err)
 			}
@@ -1693,10 +1687,10 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		finish(t, up)
 		// A row that the completeness CHECK let through with its new value empty: a superuser marks a CHECK of the
 		// exact definition validated over it, so that every other part of the check passes.
-		for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_heading_complete"`,
-			`UPDATE public."boards" SET "heading" = NULL WHERE "id" = (SELECT "id" FROM public."boards" ORDER BY "id" LIMIT 1)`,
-			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_heading_complete" CHECK (("heading" IS NOT NULL) OR ("title" IS NULL)) NOT VALID`,
-			`UPDATE pg_catalog.pg_constraint SET convalidated = true WHERE conrelid = 'public.boards'::regclass AND conname = 'boards_heading_complete'`} {
+		for _, statement := range []string{`ALTER TABLE public."boards" DROP CONSTRAINT "boards_code_string_complete"`,
+			`UPDATE public."boards" SET "code_string" = NULL WHERE "id" = (SELECT "id" FROM public."boards" ORDER BY "id" LIMIT 1)`,
+			`ALTER TABLE public."boards" ADD CONSTRAINT "boards_code_string_complete" CHECK (("code_string" IS NOT NULL) OR ("code" IS NULL)) NOT VALID`,
+			`UPDATE pg_catalog.pg_constraint SET convalidated = true WHERE conrelid = 'public.boards'::regclass AND conname = 'boards_code_string_complete'`} {
 			tx, err := up.Begin()
 			if err != nil {
 				t.Fatal(err)
@@ -1712,7 +1706,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			}
 		}
 		was := catalog(t, up)
-		if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "board-title-rename") || !strings.Contains(text, "new one empty: 1;") {
+		if text := refusal(t, contract(t, upCfg)); !strings.Contains(text, "board-code-retype") || !strings.Contains(text, "new one empty: 1;") {
 			t.Errorf("the refusal with one row left past a validated CHECK says: %s", text)
 		}
 		if now := catalog(t, up); !slices.Equal(was, now) {
@@ -1731,7 +1725,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		var definition string
 		check := stdlib.OpenDB(*onPath)
 		defer check.Close()
-		if err := check.QueryRow(`SELECT pg_catalog.pg_get_triggerdef(t.oid) FROM pg_catalog.pg_trigger t WHERE t.tgrelid = 'public.boards'::regclass AND t.tgname = 'boards_heading_sync'`).Scan(&definition); err != nil {
+		if err := check.QueryRow(`SELECT pg_catalog.pg_get_triggerdef(t.oid) FROM pg_catalog.pg_trigger t WHERE t.tgrelid = 'public.boards'::regclass AND t.tgname = 'boards_code_sync'`).Scan(&definition); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(definition, "stego_steps.") {
@@ -1785,7 +1779,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 			t.Fatal(err)
 		}
 		defer hold.Rollback()
-		if _, err := hold.Exec(`ALTER FUNCTION stego_steps."boards_heading_sync"() COST 101`); err != nil {
+		if _, err := hold.Exec(`ALTER FUNCTION stego_steps."boards_code_sync"() COST 101`); err != nil {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
@@ -1797,7 +1791,7 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 				t.Fatalf("the step does not drop the trigger: %v", <-done)
 			}
 			var n int
-			if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND tgname = 'boards_heading_sync'`).Scan(&n); err != nil {
+			if err := up.QueryRow(`SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.boards'::regclass AND tgname = 'boards_code_sync'`).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			gone = n == 0
@@ -1809,18 +1803,18 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		if err := up.QueryRow(`SELECT "id"::text FROM public."boards" ORDER BY "id" LIMIT 1`).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		code := write(t, up, "tenant-a", `UPDATE public."boards" SET "title" = 'edited by v1' WHERE "id" = $1::uuid`, id)
+		code := write(t, up, "tenant-a", `UPDATE public."boards" SET "code" = 424242 WHERE "id" = $1::uuid`, id)
 		_ = hold.Rollback()
 		if err := <-done; err != nil {
 			t.Fatalf("the step after the hold of the function: %v", err)
 		}
-		var heading string
-		if err := up.QueryRow(`SELECT "heading" FROM public."boards" WHERE "id" = $1::uuid`, id).Scan(&heading); err != nil {
+		var text string
+		if err := up.QueryRow(`SELECT "code_string" FROM public."boards" WHERE "id" = $1::uuid`, id).Scan(&text); err != nil {
 			t.Fatal(err)
 		}
 		// The old column went with the trigger, so the edit fails with undefined_column and changes nothing.
 		if code != "42703" {
-			t.Errorf("the edit of the release before after the drop of the trigger gives %q and the new column holds %q; want 42703 and no edit lost", code, heading)
+			t.Errorf("the edit of the release before after the drop of the trigger gives %q and the new column holds %q; want 42703 and no edit lost", code, text)
 		}
 		contracted(t, up)
 	})
@@ -2980,31 +2974,30 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 			return out
 		}
 
-		// The rename of Board.title to heading at expand over 12 boards of tenant-a: the first run moves each, a second
-		// run over the same key range moves none and writes no row.
-		renameCfg, rename := database(t, cfg, admin)
-		migrate(t, renameCfg, rename, func(ctx context.Context, conn *sql.Conn) error { return boardsrnbase.Migrate(ctx, conn) }, "boardsrnbase_access.json")
-		tenantList(t, rename)
-		if code := write(t, rename, "tenant-a", `INSERT INTO public."boards" ("id", "title") SELECT gen_random_uuid(), 'b' || g FROM generate_series(1, 12) g`); code != "" {
+		// The retype of Board.code from int64 to string at expand over 12 boards of tenant-a: the first run moves each,
+		// a second run over the same key range moves none and writes no row.
+		codeCfg, codeDB := database(t, cfg, admin)
+		migrate(t, codeCfg, codeDB, func(ctx context.Context, conn *sql.Conn) error { return boardscodebase.Migrate(ctx, conn) }, "boardscodebase_access.json")
+		tenantList(t, codeDB)
+		if code := write(t, codeDB, "tenant-a", `INSERT INTO public."boards" ("id", "code") SELECT gen_random_uuid(), g FROM generate_series(1, 12) g`); code != "" {
 			t.Fatalf("the release before writes no boards: %s", code)
 		}
-		migrate(t, renameCfg, rename, func(ctx context.Context, conn *sql.Conn) error { return boardsrn.Migrate(ctx, conn) }, "boardsrn_access.json")
-		renameCopy := boardsrn.BackfillCopies[0]
-		renameCopy.Tenants = "public.stego_tenants"
-		if moved, failed := batches(t, rename, renameCopy); moved != 12 || failed != 0 {
-			t.Errorf("the batch of the rename moves %d and counts %d failed, want 12 and 0", moved, failed)
+		migrate(t, codeCfg, codeDB, func(ctx context.Context, conn *sql.Conn) error { return boardscode.Migrate(ctx, conn) }, "boardscode_access.json")
+		codeCopy := boardscode.BackfillCopies[0]
+		codeCopy.Tenants = "public.stego_tenants"
+		if moved, failed := batches(t, codeDB, codeCopy); moved != 12 || failed != 0 {
+			t.Errorf("the batch of the retype moves %d and counts %d failed, want 12 and 0", moved, failed)
 		}
-		was := rowVersions(t, rename, "boards")
-		if moved, failed := batches(t, rename, renameCopy); moved != 0 || failed != 0 {
-			t.Errorf("a second batch of the rename over the same rows moves %d and counts %d failed, want 0 and 0", moved, failed)
+		was := rowVersions(t, codeDB, "boards")
+		if moved, failed := batches(t, codeDB, codeCopy); moved != 0 || failed != 0 {
+			t.Errorf("a second batch of the retype over the same rows moves %d and counts %d failed, want 0 and 0", moved, failed)
 		}
-		if now := rowVersions(t, rename, "boards"); !maps.Equal(was, now) {
-			t.Errorf("a second batch of the rename wrote rows:\nbefore %v\nafter  %v", was, now)
+		if now := rowVersions(t, codeDB, "boards"); !maps.Equal(was, now) {
+			t.Errorf("a second batch of the retype wrote rows:\nbefore %v\nafter  %v", was, now)
 		}
-		for title, values := range rowsOf(t, rename, "boards", "title", "heading") {
-			if values[0] != title || values[1] != title {
-				t.Errorf("the board %s holds the title and heading %v after the batches, want the title in both", title, values)
-			}
+		var boards, equal int
+		if err := codeDB.QueryRow(`SELECT count(*), count(*) FILTER (WHERE "code_string" = "code"::text) FROM public."boards"`).Scan(&boards, &equal); err != nil || boards != 12 || equal != 12 {
+			t.Errorf("after the batches %d of %d boards hold the code in both columns (error %v), want 12 of 12", equal, boards, err)
 		}
 
 		// The retype of Board.revision at expand over 20 boards, 3 of which do not convert: with no fill value the batch
