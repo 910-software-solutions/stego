@@ -96,6 +96,18 @@ environment:
     description: "The YAML file of the 1 to 10 sign-in providers that the service trusts, each with its own settings. With provider_list, the issuer, audience, key and CA settings have no value."
     secret: false
     example: "/etc/stego/authn/providers.yaml"
+  - name: STEGO_AUTHN_COMPANY_DOMAIN
+    type: string
+    required: false
+    description: "What proves the company domain of a sign-in, for a join by domain: claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>. Never name a claim that a user can write."
+    secret: false
+    example: "claim=hd"
+  - name: STEGO_AUTHN_COMPANY
+    type: string
+    required: false
+    description: "The claim that tells the companies of the sign-in provider apart, when it signs in the people of more than one. The directory of a company then holds for that company only."
+    secret: false
+    example: "tid"
   - name: STEGO_PUBLIC_URL
     type: url
     required: false

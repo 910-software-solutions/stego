@@ -360,6 +360,9 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		if err != nil {
 			return nil, ComponentWiring{}, err
 		}
+		if data.KafkaTopic && svc.Tenancy.Members.Joins() {
+			members.Events = strings.TrimSuffix(command.ChangeEventType(svc.Name, "Tenant", ""), ".")
+		}
 		data.Members = members
 	}
 	data.Modes = declaredModes(svc.Modes)
@@ -412,6 +415,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		},
 	}
 	base := strings.TrimSuffix(svc.BasePath, "/")
+	if data.Members != nil && len(data.Members.DirectoryRoles) > 0 {
+		// The address of the directories of the companies, which hold a secret of their own and no token for the verifier.
+		wiring.DiscoveryRoutes = append(wiring.DiscoveryRoutes, fmt.Sprintf("topMux.Handle(%q, service.Directory())", base+tenancy.SCIMPath+"/"))
+	}
 	var routes []string
 	for _, c := range svc.Commands {
 		routes = append(routes, c.Route)

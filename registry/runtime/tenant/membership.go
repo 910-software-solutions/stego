@@ -91,6 +91,8 @@ func OfRequest(ctx context.Context, principal seal.Principal) (Tenant, error) {
 type Members struct {
 	db        *sql.DB
 	tenantsOf string
+	// signInsOf is the read of a service whose tenants may ask for the sign-in of the company, or empty.
+	signInsOf string
 	maxAge    time.Duration
 	now       func() time.Time
 	// read, when set by a test, runs after each read of the list and before its answer is stored.
@@ -107,7 +109,7 @@ type Members struct {
 // personEntry is the cached answer of one person. again counts the reads since window that a request asked for because
 // the answer lacks its tenant.
 type personEntry struct {
-	tenants []Tenant
+	tenants []place
 	at      time.Time
 	number  uint64
 	window  time.Time
@@ -137,6 +139,31 @@ func NewMembers(db *sql.DB, schema string, maxAge time.Duration) (*Members, erro
 		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)"}, nil
 }
 
+// BySignIn makes m also check the sign-in of each request, for a service whose people come in by a company
+// (ST-SUP-RP04-LC20). The caller calls it before the first request.
+func (m *Members) BySignIn(schema string) error {
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return err
+	}
+	m.signInsOf = "SELECT o_tenant, coalesce(o_sign_ins, '') FROM " + quotedSchema + ".stego_places_of($1)"
+	return nil
+}
+
+// Places is Of with, for each tenant, whether signIn, the permanent ID of the sign-in of the request, opens it.
+func (m *Members) Places(ctx context.Context, principal seal.Principal, signIn string) ([]Place, error) {
+	person, ok := seal.SubjectOf(principal)
+	if !ok {
+		return nil, errors.New("tenant: the read of the members needs the principal of a person")
+	}
+	held, err := m.readTenants(ctx, person)
+	places := make([]Place, len(held))
+	for i, p := range held {
+		places[i] = Place{Tenant: p.tenant, Open: p.opens(signIn)}
+	}
+	return places, err
+}
+
 // Of reads the tenants that principal belongs to, active ones only and at most MaxMemberships, from the list and not
 // from the cache.
 func (m *Members) Of(ctx context.Context, principal seal.Principal) ([]Tenant, error) {
@@ -144,7 +171,15 @@ func (m *Members) Of(ctx context.Context, principal seal.Principal) ([]Tenant, e
 	if !ok {
 		return nil, errors.New("tenant: the read of the members needs the principal of a person")
 	}
-	return m.readTenants(ctx, person)
+	held, err := m.readTenants(ctx, person)
+	if err != nil {
+		return nil, err
+	}
+	var tenants []Tenant
+	for _, p := range held {
+		tenants = append(tenants, p.tenant)
+	}
+	return tenants, nil
 }
 
 // Select gives the membership of principal in the tenant that id names, or ErrNotMember when the person does not belong
@@ -152,7 +187,10 @@ func (m *Members) Of(ctx context.Context, principal seal.Principal) ([]Tenant, e
 // forged one is no more than a wrong one. When the cached answer lacks id, Select reads the list again, so a person who
 // was just added is let in at once, but at most MaxMemberReads times in MaxMembersAge for one person, so a flood of
 // forged IDs cannot load the database and touches no other person. A failed read is an error, which the caller refuses.
-func (m *Members) Select(ctx context.Context, principal seal.Principal, id string) (Membership, error) {
+//
+// signIn is the permanent ID of the sign-in of the request, or empty for one that has none. After BySignIn, a member whose
+// tenant opens with the sign-in of the company only gets ErrCompanySignIn for another one.
+func (m *Members) Select(ctx context.Context, principal seal.Principal, signIn, id string) (Membership, error) {
 	person, ok := seal.SubjectOf(principal)
 	if !ok {
 		return Membership{}, errors.New("tenant: the selection of a tenant needs the principal of a person")
@@ -164,10 +202,13 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 		entry := m.people[person]
 		fresh := entry != nil && now.Sub(entry.at) >= 0 && now.Sub(entry.at) < m.maxAge
 		if fresh {
-			for _, t := range entry.tenants {
-				if t.id == id {
+			for _, p := range entry.tenants {
+				if p.tenant.id == id {
 					m.mu.Unlock()
-					return Membership{tenant: t, person: person}, nil
+					if !p.opens(signIn) {
+						return Membership{}, ErrCompanySignIn
+					}
+					return Membership{tenant: p.tenant, person: person}, nil
 				}
 			}
 			// A read that started after this request came holds each change that this request could know of.
@@ -201,10 +242,13 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 			m.mu.Unlock()
 			return Membership{}, err
 		}
-		for _, t := range tenants {
-			if t.id == id {
+		for _, p := range tenants {
+			if p.tenant.id == id {
 				m.mu.Unlock()
-				return Membership{tenant: t, person: person}, nil
+				if !p.opens(signIn) {
+					return Membership{}, ErrCompanySignIn
+				}
+				return Membership{tenant: p.tenant, person: person}, nil
 			}
 		}
 		m.mu.Unlock()
@@ -214,7 +258,7 @@ func (m *Members) Select(ctx context.Context, principal seal.Principal, id strin
 
 // refresh reads the tenants of person and puts them in the cache. The caller holds m.mu, which refresh gives up while it
 // reads, and no other read of the person runs.
-func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]Tenant, error) {
+func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]place, error) {
 	flight := &personRead{done: make(chan struct{})}
 	m.flights[person] = flight
 	m.reads++
@@ -253,17 +297,34 @@ func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]
 	return tenants, nil
 }
 
-// readTenants reads the tenants of person from the list.
-func (m *Members) readTenants(ctx context.Context, person string) ([]Tenant, error) {
-	rows, err := m.db.QueryContext(ctx, m.tenantsOf, person)
+// readTenants reads the tenants of person from the list, with the sign-ins that open each one after BySignIn.
+func (m *Members) readTenants(ctx context.Context, person string) ([]place, error) {
+	statement := m.tenantsOf
+	if m.signInsOf != "" {
+		statement = m.signInsOf
+	}
+	rows, err := m.db.QueryContext(ctx, statement, person)
 	if err != nil {
 		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
 	}
-	tenants, err := scanTenants(rows)
-	if err != nil {
+	defer rows.Close()
+	var held []place
+	for rows.Next() {
+		var p place
+		if m.signInsOf != "" {
+			p.tenant, err = ScanRows(rows, &p.signIns)
+		} else {
+			p.tenant, err = ScanRows(rows)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
+		}
+		held = append(held, p)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)
 	}
-	return tenants, nil
+	return held, nil
 }
 
 // Forget drops the cached answer of each person of persons, the subjects type:id. A change of their memberships calls it
@@ -282,8 +343,8 @@ func (m *Members) ForgetTenant(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for person, entry := range m.people {
-		for _, t := range entry.tenants {
-			if t.id == id {
+		for _, p := range entry.tenants {
+			if p.tenant.id == id {
 				m.forget(person)
 				break
 			}

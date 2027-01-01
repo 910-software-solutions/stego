@@ -954,3 +954,4 @@
 {"source_id":"ST-SUP-UC12-R02-T02","target_id":"ST-SUP-TD03"}
 {"source_id":"ST-SUP-UC12-R02-T03","target_id":"ST-SUP-TD03"}
 {"source_id":"ST-VO61-C01-T","target_id":"ST-DECL-TD04"}
+{"source_id":"ST-DECL-INV131-T","target_id":"ST-DECL-TD03"}

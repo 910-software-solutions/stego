@@ -27,6 +27,8 @@ const twoProviders = `
   algorithms: [ES256]
   roles_claim: realm_access.roles
   ca_file: /etc/stego/ca.pem
+  company: tid
+  company_domain: {email: email, verified: xms_edov}
 - name: second
   issuer: https://second.example
   audience: "1234"
@@ -67,6 +69,9 @@ func TestProviderList(t *testing.T) {
 			p[1].SubjectClaim != "" || p[1].Algorithms != nil || p[1].RoleClaim != "" || !p[1].AcceptIDToken || trust.Header != "X-Token" || trust.Issuer != "" {
 			t.Errorf("the verifier gets %+v", trust)
 		}
+		if p := trust.Providers; p[0].Company != "tid" || p[0].CompanyDomain != (authn.CompanyDomain{Email: "email", Verified: "xms_edov"}) || p[1].Company != "" || p[1].CompanyDomain != (authn.CompanyDomain{}) {
+			t.Errorf("the companies of the verifier are %+v", p)
+		}
 		document, err := newSignInDocument(s.PublicURL, s.issuers(), s.Header)
 		if want := `{"resource":"https://todo.example","authorization_servers":["https://first.example/realms/a","https://second.example"]}`; err != nil || string(document.body) != want {
 			t.Errorf("the public document is %s, %v, want %s", document.body, err, want)
@@ -99,6 +104,9 @@ func TestProviderList(t *testing.T) {
 			"no audience":                    {"- name: one\n  issuer: https://one.example", "provider 1 of the list: the audience"},
 			"an email as the subject":        {entry("one", "https://one.example", "  subject_claim: email\n"), "provider 1 of the list: the subject claim"},
 			"an algorithm with a shared key": {entry("one", "https://one.example", "  algorithms: [HS256]\n"), "provider 1 of the list: an algorithm"},
+			"an address with no proof":       {entry("one", "https://one.example", "  company_domain: {email: email}\n"), "provider 1 of the list: the company domain"},
+			"two forms of a company":         {entry("one", "https://one.example", "  company_domain: {claim: hd, only: corp.com}\n"), "provider 1 of the list: the company domain"},
+			"an unknown part of a company":   {entry("one", "https://one.example", "  company_domain: {trusted: true}\n"), "at line"},
 			"two key sources":                {entry("one", "https://one.example", "  keys_url: https://a\n  keys_file: /a\n"), "both keys_url and keys_file"},
 			"a CA file for a key file":       {entry("one", "https://one.example", "  ca_file: /a\n  keys_file: /a\n"), "not for a keys_file"},
 		} {

@@ -28,14 +28,28 @@ func checkAccounts(ctx context.Context, db *sql.DB, service, schema string) erro
 }
 
 // checkMembers refuses a database that lacks the list of members that this release reads (ST-SUP-RP04-LC12).
-// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15).
-func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles bool) error {
-	ready, err := tenant.MembersReady(ctx, db, schema)
-	if err == nil && ready && roles {
-		ready, err = tenant.MemberRolesReady(ctx, db, schema)
-		return checkMigrated(ctx, ready, err, service, schema, "the roles and the invitations of the members", "stego_member_roles")
+// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15), and for each way to join that they have.
+func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles *MemberRoles) error {
+	for _, part := range []struct {
+		needed      bool
+		ready       func(ctx context.Context, db *sql.DB, schema string) (bool, error)
+		what, table string
+	}{
+		{true, tenant.MembersReady, "the list of members", "stego_members"},
+		{roles != nil, tenant.MemberRolesReady, "the roles and the invitations of the members", "stego_member_roles"},
+		{roles != nil && len(roles.DomainRoles) > 0, tenant.DomainsReady, "the domains by which people join a tenant", "stego_domains"},
+		{roles != nil && len(roles.DirectoryRoles) > 0, tenant.DirectoryReady, "the directories of the companies", "stego_directories"},
+		{roles.joins(), tenant.CompanyReady, "the sign-ins that open a tenant of a company", "stego_company_sign_in"},
+	} {
+		if !part.needed {
+			continue
+		}
+		ready, err := part.ready(ctx, db, schema)
+		if err := checkMigrated(ctx, ready, err, service, schema, part.what, part.table); err != nil {
+			return err
+		}
 	}
-	return checkMigrated(ctx, ready, err, service, schema, "the list of members", "stego_members")
+	return nil
 }
 
 // checkMigrated refuses a database that is not ready for what, the table table with its functions, as checkRelease
@@ -78,12 +92,13 @@ func (tp *tenantProvisioning) admitMember(ctx context.Context, selected []string
 		// A subject that no list can hold belongs to no tenant.
 		return nil, errNotProvisioned
 	}
-	membership, err := tp.members.Select(ctx, person, id)
+	signIn, _ := identity.SignIn()
+	membership, err := tp.members.Select(ctx, person, signIn, id)
 	switch {
 	case errors.Is(err, tenant.ErrNotMember):
 		return nil, errNotProvisioned
 	case err != nil:
-		return nil, err
+		return nil, err // tenant.ErrCompanySignIn among them.
 	}
 	return tenant.WithMembership(ctx, membership)
 }

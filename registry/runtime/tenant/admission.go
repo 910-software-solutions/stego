@@ -47,7 +47,8 @@ type Admission struct {
 	// Way is the way that admits the person, and Source the ID of the invitation, the domain or the directory record.
 	Way    Way
 	Source string
-	// Roles are the roles that the person gets, one to MaxRoles that the release declares, and never the admin role.
+	// Roles are the roles that the person gets, one to MaxRoles that the release declares. The admin role is one of them
+	// only for ByDirectory, in a tenant whose administrators let the directory give it.
 	Roles []string
 	// MaxMembers is the most members that the declaration allows a tenant, all ways together.
 	MaxMembers int
@@ -127,6 +128,7 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_join_blocks (
 	person text NOT NULL CHECK (octet_length(person) BETWEEN 1 AND 255),
 	sign_in bytea CHECK (octet_length(sign_in) = 32),
 	blocked_at timestamptz NOT NULL DEFAULT now(),
+	by_directory boolean NOT NULL DEFAULT false,
 	PRIMARY KEY (tenant_id, person)
 );
 REVOKE ALL ON {{schema}}.stego_joins, {{schema}}.stego_join_blocks FROM PUBLIC, {{runtime_role}};
@@ -135,7 +137,16 @@ DELETE FROM {{schema}}.stego_join_blocks AS b USING {{schema}}.stego_tenants AS 
 
 // admissionText creates stego_admit, which each way in calls, and stego_block_join. An invitation proves itself by its
 // row, which stego_accept read under the same locks, and one that was made after a block lifts it.
-const admissionText = `CREATE OR REPLACE FUNCTION {{schema}}.stego_admit(p_tenant text, p_person text, p_sign_in_id uuid, p_sign_in bytea, p_way text, p_source uuid, p_roles text[],
+const admissionText = `-- The answers of a tenant with no directory. directoryText, which runs after this text, gives both functions their real
+-- bodies.
+CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_gives_admin(p_tenant text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ SELECT false $$;
+CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_joined(p_tenant text, p_person text, p_sign_in bytea) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ SELECT $$;
+REVOKE ALL ON FUNCTION {{schema}}.stego_directory_gives_admin(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION {{schema}}.stego_directory_joined(text, text, bytea) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION {{schema}}.stego_admit(p_tenant text, p_person text, p_sign_in_id uuid, p_sign_in bytea, p_way text, p_source uuid, p_roles text[],
 	p_max_members integer) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -150,7 +161,8 @@ BEGIN
 		OR p_max_members IS NULL OR p_max_members < 1 THEN
 		RAISE EXCEPTION 'stego_admit: no person, no sign-in, no way or no limit';
 	END IF;
-	IF p_roles IS NULL OR pg_catalog.cardinality(p_roles) NOT BETWEEN 1 AND 8 OR pg_catalog.array_position(p_roles, NULL) IS NOT NULL OR {{admin_role}} = ANY (p_roles) THEN
+	IF p_roles IS NULL OR pg_catalog.cardinality(p_roles) NOT BETWEEN 1 AND 8 OR pg_catalog.array_position(p_roles, NULL) IS NOT NULL
+		OR {{admin_role}} = ANY (p_roles) AND NOT (p_way = 'directory' AND {{schema}}.stego_directory_gives_admin(p_tenant)) THEN
 		RAISE EXCEPTION 'stego_admit: no roles, or the admin role';
 	END IF;
 	IF NOT {{schema}}.stego_lock_members(p_tenant) THEN
@@ -173,9 +185,10 @@ BEGIN
 		RETURN 'member_limit';
 	END IF;
 	DELETE FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = ANY (v_persons) OR b.sign_in = p_sign_in);
-	INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
+	INSERT INTO {{schema}}.stego_members (person, tenant_id, added_at) VALUES (p_person, p_tenant, pg_catalog.clock_timestamp());
 	INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) SELECT p_tenant, p_person, r.role FROM (SELECT DISTINCT pg_catalog.unnest(p_roles) AS role) AS r;
 	INSERT INTO {{schema}}.stego_joins (tenant_id, person, way, source_id, sign_in_id, sign_in) VALUES (p_tenant, p_person, p_way, p_source, p_sign_in_id, p_sign_in);
+	PERFORM {{schema}}.stego_directory_joined(p_tenant, p_person, p_sign_in);
 	RETURN 'joined';
 END
 $$;
@@ -186,9 +199,10 @@ BEGIN
 	IF NOT {{schema}}.stego_lock_members(p_tenant) THEN
 		RAISE EXCEPTION 'stego_block_join: the tenant % is retired', p_tenant;
 	END IF;
-	INSERT INTO {{schema}}.stego_join_blocks (tenant_id, person, sign_in)
-		SELECT p_tenant, p_person, (SELECT j.sign_in FROM {{schema}}.stego_joins AS j WHERE j.tenant_id = p_tenant AND j.person = p_person)
-		ON CONFLICT (tenant_id, person) DO UPDATE SET sign_in = coalesce(excluded.sign_in, stego_join_blocks.sign_in), blocked_at = pg_catalog.now();
+	-- The time is that of now and not of the start of the transaction, which can be before a join that it waited for.
+	INSERT INTO {{schema}}.stego_join_blocks (tenant_id, person, blocked_at, sign_in)
+		SELECT p_tenant, p_person, pg_catalog.clock_timestamp(), (SELECT j.sign_in FROM {{schema}}.stego_joins AS j WHERE j.tenant_id = p_tenant AND j.person = p_person)
+		ON CONFLICT (tenant_id, person) DO UPDATE SET sign_in = coalesce(excluded.sign_in, stego_join_blocks.sign_in), blocked_at = excluded.blocked_at, by_directory = false;
 END
 $$;
 

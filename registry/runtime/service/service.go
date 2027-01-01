@@ -278,6 +278,10 @@ type Service struct {
 	version     string
 	beat        *lease.Beat
 	tenants     *tenantProvisioning
+	// domainTimes are the times of the records of the domains, and publicURL the URL of the service as others see it, which
+	// the deployment may set.
+	domainTimes tenant.DomainTimes
+	publicURL   string
 	// door counts each request against the rate limits (ST-SUP-RP14-LC19).
 	door *door
 	// single tells that the tenancy kind of the service is single, as Parts.SingleTenant.
@@ -299,7 +303,7 @@ func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings 
 		return trusted
 	}
 	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
-		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
+		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken, CompanyDomain: s.CompanyDomain, Company: s.Company,
 		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys[0]}
 }
 
@@ -381,7 +385,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := checkAccounts(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
 		return nil, err
 	}
-	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members != nil); err != nil {
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Members); err != nil {
 		return nil, err
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
@@ -473,6 +477,8 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
+	svc.issuers = s.issuers()
+	svc.domainTimes, svc.publicURL = s.DomainTimes, s.PublicURL
 	limits.log(ctx, declaredLimits)
 	svc.issuers, svc.single = s.issuers(), p.SingleTenant
 	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
@@ -481,6 +487,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType, svc.accounts)
+	if err := p.Members.fixLimits(svc.door, p.Provisioning); err != nil {
+		return nil, err
+	}
 	trust := verifierSettings(s, p, svc.keys.of)
 	trust.Accounts = svc.accounts
 	if svc.verifier, err = authn.New(trust); err != nil {
@@ -495,6 +504,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		Logger: svc.telemetry.LoggerProvider(),
 		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
 		Viewers: p.ViewersKept > 0}
+	if p.Members != nil && len(p.Members.DirectoryRoles) > 0 {
+		config.DirectorySchema = p.Workers.TenantSchema
+	}
 	// The requests of the tenants share the main pool, so that one tenant cannot hold each connection of it. Each
 	// command and query runtime of the requests takes from this one share (ST-SUP-RP10-LC68, ST-SUP-RP11-LC29).
 	var share limit.Places

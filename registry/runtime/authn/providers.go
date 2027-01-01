@@ -19,6 +19,8 @@ type Provider struct {
 	SubjectClaim  string
 	RoleClaim     string
 	AcceptIDToken bool
+	CompanyDomain CompanyDomain
+	Company       string
 	Keys          *KeySet
 }
 
@@ -37,6 +39,7 @@ type trust struct {
 	subject    string
 	rolePath   []string
 	idToken    bool
+	company    company
 	keys       *KeySet
 }
 
@@ -69,8 +72,12 @@ func (p Provider) trust() (trust, error) {
 	if err != nil {
 		return trust{}, err
 	}
+	company, err := newCompany(p.CompanyDomain, p.Company)
+	if err != nil {
+		return trust{}, err
+	}
 	return trust{issuer: p.Issuer, audience: p.Audience, algorithms: algorithms, subject: subject, rolePath: rolePath,
-		idToken: p.AcceptIDToken, keys: p.Keys}, nil
+		idToken: p.AcceptIDToken, company: company, keys: p.Keys}, nil
 }
 
 // trusts gives the checked providers of the settings: Providers, or the one provider that the fields of Settings state.
@@ -80,8 +87,8 @@ func (s Settings) trusts() ([]trust, error) {
 	switch {
 	case len(providers) == 0:
 		providers = []Provider{{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
-			RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken, Keys: s.Keys}}
-	case s.Issuer != "" || s.Audience != "" || len(s.Algorithms) > 0 || s.SubjectClaim != "" || s.RoleClaim != "" || s.AcceptIDToken || s.Keys != nil:
+			RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken, CompanyDomain: s.CompanyDomain, Company: s.Company, Keys: s.Keys}}
+	case s.Issuer != "" || s.Audience != "" || len(s.Algorithms) > 0 || s.SubjectClaim != "" || s.RoleClaim != "" || s.AcceptIDToken || s.CompanyDomain != CompanyDomain{} || s.Company != "" || s.Keys != nil:
 		return nil, setting("the settings state one provider beside the list of providers")
 	case len(providers) > MaxProviders:
 		return nil, setting("too many providers")

@@ -119,6 +119,7 @@
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/old_names.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
+{"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/join_openapi.go"}
 {"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/members_openapi.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/plain.mts"}
 {"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/usage.mts"}

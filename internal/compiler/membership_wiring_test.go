@@ -219,6 +219,9 @@ var (
       manager: {given_by: manage_admins}
       editor: {label: Can write}
     open_invitations: 3
+    join:
+      domain: {roles: [editor], admin_claim_wait: 72h}
+      directory: {roles: [editor, manager]}
 authorization:
 `, 1)
 	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
@@ -235,6 +238,8 @@ authorization:
 var rolesChecks = []string{
 	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
 	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
+	"ST-SUP-RC27-OC36-T05 The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC31-T02 A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
 }
 
 // The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.
@@ -244,20 +249,34 @@ func TestMemberRolesWiring(t *testing.T) {
 	}
 	t.Parallel()
 	p, binary := membershipProject(t, membersSchema, membersService)
+	checkRolesWiring(t, p)
+	checkMembership(t, p, binary, "TestRoles", rolesChecks)
+}
+
+// checkRolesWiring checks what the generated wiring, the server and the architecture of membersService state.
+func checkRolesWiring(t *testing.T, p *wiringProject) {
+	t.Helper()
 	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
-		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
-		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `[]string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
+		// The spaces that align the fields are not of the text.
+		wiring := strings.Join(strings.Fields(p.read("out/"+RuntimeWiringNamespace+"/runtime.go")), " ")
+		for _, want := range []string{`"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `DirectoryRoles: []string{"editor", "manager"}`, "AdminClaimWait: 259200000000000", `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}
 		}
+		if main := p.read("out/main.go"); !strings.Contains(main, `topMux.Handle("/api/notes/v1/stego/scim/v2/", service.Directory())`) {
+			t.Error("the service does not serve the address of the directories outside the verifier")
+		}
 		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant"} {
+		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant",
+			"query:list-domains", "command:add-domain", "command:check-domain", "command:set-domain", "command:end-domain", "query:joinable-tenants", "command:join-tenant",
+			"query:get-directory", "command:connect-directory", "command:set-directory", "command:end-directory", "command:make-directory-secret", "command:end-directory-secret", "query:list-directory-users",
+			"query:list-directory-groups", "command:map-directory-group", "query:get-backups", "command:name-backups", "query:get-company-sign-in", "command:set-company-sign-in", "command:ask-company-proof",
+			"command:use-company-proof", "command:refuse-admin-claim"} {
 			if !strings.Contains(architecture, `"id": "`+want+`"`) {
 				t.Errorf("the architecture holds no %s", want)
 			}
 		}
 	})
-	checkMembership(t, p, binary, "TestRoles", rolesChecks)
 }

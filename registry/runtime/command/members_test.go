@@ -40,6 +40,8 @@ type rolesFixture struct {
 	signedIn atomic.Int64
 	// decided, when set, runs after each decision on the members.
 	decided func(action string)
+	// address gives the claims of the address of a person, or is nil.
+	address func(sub string, claims map[string]any)
 }
 
 func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
@@ -65,6 +67,27 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	if change != nil {
 		change(&spec)
 	}
+	if spec.Domains != nil {
+		domains, err := tenant.DomainsMigration("public", f.roles[0], "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(domains)
+	}
+	if spec.Directory != nil {
+		directory, err := tenant.DirectoryMigration("public", f.roles[0], "admin", spec.Domains != nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(directory)
+	}
+	if spec.Domains != nil || spec.Directory != nil {
+		company, err := tenant.CompanyMigration("public", f.roles[0], "admin", spec.Directory != nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(company)
+	}
 	f.release(t, spec)
 	mux := http.NewServeMux()
 	for route, h := range map[string]func() http.Handler{"POST /stego/invitations": func() http.Handler { return f.routes.Invite }, "GET /stego/invitations": func() http.Handler { return f.routes.Invitations },
@@ -74,11 +97,45 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 		mux.Handle(route, f.gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h().ServeHTTP(w, r) })))
 	}
 	mux.Handle("POST /stego/invitations/accept", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.Accept.ServeHTTP(w, r) }))
+	if spec.Domains != nil {
+		for route, h := range map[string]http.Handler{"GET /stego/domains": f.routes.Domains, "POST /stego/domains": f.routes.AddDomain,
+			"POST /stego/domains/{id}/check": f.routes.CheckDomain, "POST /stego/domains/{id}/set": f.routes.SetDomain, "POST /stego/domains/{id}/end": f.routes.EndDomain} {
+			mux.Handle(route, f.gated(h))
+		}
+	}
+	company := ""
+	if spec.Directory != nil {
+		company = "tid"
+		for route, h := range map[string]http.Handler{"GET /stego/directory": f.routes.Directory, "POST /stego/directory": f.routes.ConnectDirectory,
+			"POST /stego/directory/set": f.routes.SetDirectory, "POST /stego/directory/end": f.routes.EndDirectory, "POST /stego/directory/secrets": f.routes.AddDirectorySecret,
+			"POST /stego/directory/secrets/{id}/end": f.routes.EndDirectorySecret, "GET /stego/directory/users": f.routes.DirectoryUsers,
+			"GET /stego/directory/groups": f.routes.DirectoryGroups, "POST /stego/directory/groups/roles": f.routes.MapGroup,
+			"GET /stego/members/backups": f.routes.Backups, "POST /stego/members/backups": f.routes.NameBackups} {
+			mux.Handle(route, f.gated(h))
+		}
+	}
+	if spec.Domains != nil || spec.Directory != nil {
+		mux.Handle("GET /stego/joinable-tenants", f.routes.Joinable)
+		mux.Handle("POST /stego/join", f.routes.Join)
+		mine, err := ServeMyTenants(f.rt, MyTenantsSpec{SubjectType: "user", Members: f.members})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle("GET /stego/my-tenants", mine)
+		mux.Handle("GET /stego/company-sign-in", f.gated(f.routes.CompanySignIn))
+		mux.Handle("POST /stego/company-sign-in", f.gated(f.routes.SetCompanySignIn))
+		if spec.Domains != nil {
+			mux.Handle("POST /stego/company-proof", f.routes.AskProof)
+			mux.Handle("POST /stego/company-proof/{id}/check", f.routes.CheckProof)
+			mux.Handle("POST /stego/members/claims/{id}/refuse", f.gated(f.routes.RefuseClaim))
+		}
+	}
 	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts})
+	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts,
+		CompanyDomain: authn.CompanyDomain{Email: "email", Verified: "email_verified"}, Company: company})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +143,11 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	provisioning := f.handler
 	members := verifier.Middleware(mux)
 	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/stego/members") || strings.HasPrefix(r.URL.Path, "/stego/invitations") {
+		if spec.Directory != nil && strings.HasPrefix(r.URL.Path, spec.Directory.Path+"/") {
+			f.routes.SCIM.ServeHTTP(w, r)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, "/stego/tenants") && (company != "" || !strings.HasPrefix(r.URL.Path, "/stego/my-tenants")) {
 			members.ServeHTTP(w, r)
 			return
 		}
@@ -126,7 +187,12 @@ func (f *rolesFixture) gated(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		membership, err := f.members.Select(r.Context(), person, team)
+		signIn, _ := identity.SignIn()
+		membership, err := f.members.Select(r.Context(), person, signIn, team)
+		if errors.Is(err, tenant.ErrCompanySignIn) {
+			http.Error(w, tenant.ErrCompanySignInCode, http.StatusForbidden)
+			return
+		}
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -161,6 +227,9 @@ func (f *rolesFixture) do(t *testing.T, sub, route, key, body string) *httptest.
 	claims := authntest.Claims(memberIssuer, "orders", sub, now)
 	if age := f.signedIn.Load(); age >= 0 {
 		claims["auth_time"] = now.Add(-time.Duration(age) * time.Second).Unix()
+	}
+	if f.address != nil {
+		f.address(sub, claims)
 	}
 	r.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, f.signing))
 	if key != "" {
@@ -455,7 +524,7 @@ func TestMembers(t *testing.T) {
 			t.Fatal(err)
 		}
 		bob := person(t, memberSubject("bob"))
-		if _, err := other.Select(f.ctx, bob, team); err != nil {
+		if _, err := other.Select(f.ctx, bob, "", team); err != nil {
 			t.Fatal(err)
 		}
 		f.must(t, http.StatusOK, `"roles":[]`, "ann", "POST /stego/members/remove", "r-1", personBody("bob", ""))
@@ -466,7 +535,7 @@ func TestMembers(t *testing.T) {
 			t.Error("the provider still holds the role of bob")
 		}
 		time.Sleep(250 * time.Millisecond)
-		if _, err := other.Select(f.ctx, bob, team); !errors.Is(err, tenant.ErrNotMember) {
+		if _, err := other.Select(f.ctx, bob, "", team); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the age of the cache the other replica gave %v", err)
 		}
 		// The replay gives the same answer, and the next call finds nobody.
@@ -663,7 +732,7 @@ func TestMemberRaces(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC24-T08 After a removal whose COMMIT has an outcome that nobody knows, the replica reads the list again", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.join(t, "eda", `"editor"`)
-		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); err != nil {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), "", team); err != nil {
 			t.Fatal(err)
 		}
 		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`,
@@ -671,7 +740,7 @@ func TestMemberRaces(t *testing.T) {
 		f.must(t, http.StatusInternalServerError, "", "ann", "POST /stego/members/remove", "k-9", personBody("eda", ""))
 		// The delete stands for a server that kept the change.
 		f.exec(`DROP TRIGGER fail_commit ON public.stego_members`, `DELETE FROM public.stego_members WHERE person = '`+memberSubject("eda")+`'`)
-		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); !errors.Is(err, tenant.ErrNotMember) {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), "", team); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v", err)
 		}
 	})

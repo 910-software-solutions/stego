@@ -172,9 +172,20 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	if svc.parts.Members != nil {
 		// Who accepts an invitation belongs to no tenant yet, and the secret names the tenant (ST-SUP-RC27-OC23). Each
 		// other route of the members is one of the tenant of the request, behind the check.
-		accept := p.memberRoute(AcceptInvitationPath)
-		tp.patterns[accept] = true
-		tp.exempt.Handle(accept, tp.marker)
+		exempt := []string{p.memberRoute(AcceptInvitationPath)}
+		if svc.parts.Members.joins() {
+			// Who joins by their company belongs to no tenant yet either.
+			exempt = append(exempt, "GET "+p.basePath()+JoinableTenantsPath, p.memberRoute(JoinPath))
+		}
+		if len(svc.parts.Members.DomainRoles) > 0 {
+			// Who proves the domain of the company may have a sign-in that does not open the tenant now. The body names the
+			// tenant, and only one of the tenants of the person.
+			exempt = append(exempt, p.memberRoute(CompanyProofPath), p.memberRoute(CheckCompanyProofPath))
+		}
+		for _, route := range exempt {
+			tp.patterns[route] = true
+			tp.exempt.Handle(route, tp.marker)
+		}
 	}
 	var err error
 	if tp.members, err = tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge); err != nil {
@@ -372,6 +383,9 @@ func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) ht
 			writeTenantProblemWith(w, http.StatusBadRequest, tp.problemType, tenant.ErrRequiredCode, tenantRequiredDetail)
 		case errors.Is(err, errNotProvisioned):
 			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrNotProvisionedCode)
+		case errors.Is(err, tenant.ErrCompanySignIn):
+			// Only a member gets this answer, so it tells nobody else that the tenant is there.
+			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrCompanySignInCode)
 		case tenant.Unavailable(err):
 			// A tenant list that the database cannot serve now is 503 with Retry-After, never a bare 500
 			// (walkthrough 10, B7; ST-SUP-RP10-LC43), with the warn line of its SQLSTATE class (walkthrough 29,
@@ -499,6 +513,8 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()
 	case errors.Is(err, errNotProvisioned):
 		return nil, notProvisionedRPC()
+	case errors.Is(err, tenant.ErrCompanySignIn):
+		return nil, status.Error(codes.PermissionDenied, tenant.ErrCompanySignInCode)
 	case tenant.Unavailable(err):
 		command.LogUnavailable(ctx, gateUnavailableLog, TenantGateAction, "grpc", err)
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)

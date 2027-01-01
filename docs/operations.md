@@ -723,6 +723,8 @@ The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
 | `name` | A label for the logs: 1 to 32 lower-case letters, digits and hyphens. You can change it. |
 | `issuer`, `audience` | What each token of the provider must name. The issuer is the identity of the provider: another issuer is another provider. |
 | `algorithms`, `subject_claim`, `roles_claim`, `accept_id_token`, `ca_file` | As the settings of oidc-auth with these names, for this provider only. An entry with no `roles_claim` gives nobody a role. |
+| `company_domain` | What proves that a person belongs to a company with a domain of its own, in one of three forms: `{claim: hd}`, the claim in which the provider states the domain; `{email: email, verified: email_verified}`, an address with the claim that must be `true` beside it; `{only: corp.com}`, for a provider that signs in the people of one company only. An address with no proof is no form, because at some providers a person can write any address. With no `company_domain`, nobody of this provider joins a tenant by a domain. |
+| `company` | The claim that tells the companies of the provider apart, such as `tid` or `hd`, when it signs in the people of more than one. A directory connection then holds for that company only. |
 | `keys_url` or `keys_file` | Only for a provider with no discovery document. |
 | `browser` | The client of the browser backend at this provider, with `client_id`, `client_secret_file` and `scopes`. The API does not use it, so one file serves both ([Add a sign-in in the browser](tenant-members.md#add-a-sign-in-in-the-browser)). |
 
@@ -1768,11 +1770,13 @@ delete in SQL by a person closes no copy.
 ### When a person asks you to erase their data
 
 The deletes above remove the rows that are about the person. Their ID also stays
-as the one who did something with the rows of others, in two places:
+as the one who did something with the rows of others, and a directory may have
+sent their name:
 
 | Where | What to do | Why |
 |---|---|---|
 | Who viewed the rows, for an entity with `viewers` | Let the command that erases the person call `ForgetViewer` (see [When a person is erased](activity.md#when-a-person-is-erased)). The person is then off each list at once. Their entries stay for the auditors alone, until `audit.viewers_kept` after the last view, 90 days by default. To remove them at once, use the statement below | The list is a help for the users, and it does not need a person who is gone. The auditors can need to know who saw a row, for a limited time |
+| The name and the addresses that the directory of a company sent, for a service with `join.directory` | Let the command that erases the person call `ForgetPerson`, which calls `ForgetViewer` too (see [What the service keeps](company-join.md#what-the-service-keeps)) | The runtime keeps them only while the directory manages the person |
 | The audit rows and the audit sink, and so who changed the rows | Nothing. They stay until `audit.retention` ends, 13 months by default | They are the record of who changed what, and of who read personal data. Each row holds the hash of the row before it, so nobody can take one out and keep the proof that no other row was changed |
 
 Do these steps when the person can no longer sign in. A read that they make later

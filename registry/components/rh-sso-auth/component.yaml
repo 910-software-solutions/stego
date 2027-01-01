@@ -123,6 +123,18 @@ environment:
     description: "The audience that each bearer token must name, which must be equal to the audience setting. When it has no value, the verifier uses the audience setting."
     secret: false
     example: "my-service"
+  - name: STEGO_AUTHN_COMPANY_DOMAIN
+    type: string
+    required: false
+    description: "What proves the company domain of a sign-in, for a join by domain: claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>. Never name a claim that a user can write."
+    secret: false
+    example: "claim=hd"
+  - name: STEGO_AUTHN_COMPANY
+    type: string
+    required: false
+    description: "The claim that tells the companies of the sign-in provider apart, when it signs in the people of more than one. The directory of a company then holds for that company only."
+    secret: false
+    example: "tid"
   - name: STEGO_PUBLIC_URL
     type: url
     required: false

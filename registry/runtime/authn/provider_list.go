@@ -28,6 +28,10 @@ type ProviderEntry struct {
 	SubjectClaim  string   `yaml:"subject_claim"`
 	RoleClaim     string   `yaml:"roles_claim"`
 	AcceptIDToken bool     `yaml:"accept_id_token"`
+	// CompanyDomain says which sign-ins of the provider prove the domain of a company, and Company names the claim that
+	// tells its companies apart when it serves more than one. An entry with neither proves no company.
+	CompanyDomain CompanyDomain `yaml:"company_domain"`
+	Company       string        `yaml:"company"`
 	// KeysURL and KeysFile name the key document of a provider with no discovery document, at most one of the two.
 	KeysURL  string `yaml:"keys_url"`
 	KeysFile string `yaml:"keys_file"`
@@ -131,7 +135,7 @@ func (p ProviderEntry) problem(earlier []ProviderEntry, at string) string {
 // Provider gives the settings of the verifier for the entry, with its key set.
 func (p ProviderEntry) Provider(keys *KeySet) Provider {
 	return Provider{Issuer: p.Issuer, Audience: p.Audience, Algorithms: p.Algorithms, SubjectClaim: p.SubjectClaim,
-		RoleClaim: p.RoleClaim, AcceptIDToken: p.AcceptIDToken, Keys: keys}
+		RoleClaim: p.RoleClaim, AcceptIDToken: p.AcceptIDToken, Company: p.Company, CompanyDomain: p.CompanyDomain, Keys: keys}
 }
 
 // KeySource gives the key source of the entry: its key document, or the discovery document of its issuer.

@@ -256,6 +256,21 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 			SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
 			Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+{{- if .Members.DomainRoles}}
+			// The people of a company join a tenant that proved the domain of the company, with one of these roles.
+			DomainRoles: []string{ {{- range $i, $r := .Members.DomainRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+{{- if .Members.ClaimWait}}
+			AdminClaimWait: {{.Members.ClaimWait.Nanoseconds}} /* {{.Members.ClaimWait}} */,
+{{- end}}
+{{- end}}
+{{- if .Members.Events}}
+			// The service sends change events, so it sends those of a tenant that lost administrators too.
+			Events: {{printf "%q" .Members.Events}},
+{{- end}}
+{{- if .Members.DirectoryRoles}}
+			// The directory of a company says who comes into its tenant, with which of these roles, and who goes.
+			DirectoryRoles: []string{ {{- range $i, $r := .Members.DirectoryRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+{{- end}}
 		},
 {{- end}}
 		Limits: limits,
@@ -786,6 +801,20 @@ func (rt *Runtime) Run(ctx context.Context) error {
 // SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
 // no public URL (ST-SUP-RP14-LC16).
 func (rt *Runtime) SignIn() http.Handler { return rt.svc.SignIn() }
+
+{{- if and .Members .Members.DirectoryRoles}}
+
+// Directory answers the directories of the companies at their one address, outside the verifier: a directory proves itself
+// by the secret of its connection and has no token of a person. A process that does not run the api mode answers 503.
+func (rt *Runtime) Directory() http.Handler {
+	if !rt.selection.Has(modes.API) {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "this process does not run the api mode", http.StatusServiceUnavailable)
+		})
+	}
+	return rt.svc.Directory()
+}
+{{- end}}
 
 // Readiness answers the readiness of the worker and controller modes that the process runs, and names each worker
 // that stopped and each job that is not healthy (ST-SUP-RP09-LC05); before Run started the workers they are not

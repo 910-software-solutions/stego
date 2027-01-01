@@ -717,6 +717,9 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 	if command == AcceptCommand {
 		record.SetBody(attribute.StringValue("a refused acceptance of an invitation wrote no audit row, because it names no tenant"))
 	}
+	if command == JoinTenantCommand {
+		record.SetBody(attribute.StringValue("a refused join of a tenant wrote no audit row, because the caller has no tenant"))
+	}
 	record.AddAttributes(
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
