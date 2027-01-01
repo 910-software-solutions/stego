@@ -1,13 +1,15 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -342,8 +344,8 @@ func checkMarks[T any](spec EntitySpec[T]) (*Marks, error) {
 		}
 	}
 	if spec.Marks == nil {
-		if spec.OnlyUnique != nil {
-			return nil, fmt.Errorf("command: the entity %s gives OnlyUnique and no trash", spec.Name)
+		if spec.WithUnique != nil {
+			return nil, fmt.Errorf("command: the entity %s gives WithUnique and no trash", spec.Name)
 		}
 		return nil, nil
 	}
@@ -396,7 +398,7 @@ func checkMarks[T any](spec EntitySpec[T]) (*Marks, error) {
 	}
 	t := m.Trash
 	if spec.ReadOnly {
-		if (t != nil && (t.KeepFor != 0 || t.Due != "" || t.Below != nil)) || spec.OnlyUnique != nil {
+		if (t != nil && (t.KeepFor != 0 || t.Due != "" || t.Below != nil)) || spec.WithUnique != nil {
 			return nil, fmt.Errorf("command: the marks of the read-only entity %s give more than their conditions", spec.Name)
 		}
 		return &m, nil
@@ -404,8 +406,8 @@ func checkMarks[T any](spec EntitySpec[T]) (*Marks, error) {
 	if err := params(spec.Name, "Of", m.Of, 2); err != nil {
 		return nil, err
 	}
-	if (t != nil) != (spec.OnlyUnique != nil) {
-		return nil, fmt.Errorf("command: the entity %s needs OnlyUnique with its trash, and only then", spec.Name)
+	if (t != nil) != (spec.WithUnique != nil) {
+		return nil, fmt.Errorf("command: the entity %s needs WithUnique with its trash, and only then", spec.Name)
 	}
 	if t == nil {
 		return &m, nil
@@ -605,8 +607,51 @@ func (m markAt) Scan(src any) error {
 	return nil
 }
 
-// Same tells whether two values of an entity are equal in each field, for a generated OnlyUnique.
-func Same[T any](before, after T) bool { return reflect.DeepEqual(before, after) }
+// sameState tells whether two values of a field in EntitySpec.State, as the audit row stores them, are the same.
+func sameState(a, b any) bool {
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	return err == nil && bytes.Equal(x, y)
+}
+
+// sameValues tells whether two lists of statement values, such as EntitySpec.Values gives, write the same.
+func sameValues(a, b []any) bool { return slices.EqualFunc(a, b, sameValue) }
+
+// sameValue tells whether two statement values write the same. Two that it cannot compare are different, and so are two
+// compare-only secrets of which one is a new text, because it gets a hash of its own.
+func sameValue(a, b any) bool {
+	switch x := a.(type) {
+	case sealArg:
+		y, ok := b.(sealArg)
+		return ok && x.at == y.at && x.value.IsSet() == y.value.IsSet() && x.value.Reveal() == y.value.Reveal()
+	case hashArg:
+		y, ok := b.(hashArg)
+		return ok && x == y
+	case countedHash:
+		y, ok := b.(countedHash)
+		return ok && x == y
+	}
+	x, err := driver.DefaultParameterConverter.ConvertValue(a)
+	if err != nil {
+		return false
+	}
+	y, err := driver.DefaultParameterConverter.ConvertValue(b)
+	if err != nil {
+		return false
+	}
+	switch x := x.(type) {
+	case []byte:
+		y, ok := y.([]byte)
+		return ok && (x == nil) == (y == nil) && bytes.Equal(x, y)
+	case time.Time:
+		y, ok := y.(time.Time)
+		return ok && x.Equal(y)
+	}
+	return x == y
+}
 
 // readMarks runs a statement in the form of Marks.Of for the rows ids.
 func (s *state) readMarks(ctx context.Context, entity, statement string, ids []string) (*markRows, error) {
@@ -794,7 +839,7 @@ func (r *Repository[T]) updateAct(before, after T) act {
 	from, to := e.spec.State(before), e.spec.State(after)
 	emptied := 0
 	for name, was := range from {
-		if reflect.DeepEqual(was, to[name]) {
+		if sameState(was, to[name]) {
 			continue
 		}
 		if e.spec.Fields[name] != audit.PII || !holdsNothing(to[name]) {
@@ -810,7 +855,7 @@ func (r *Repository[T]) updateAct(before, after T) act {
 	}
 	changed := 0
 	for i := range a {
-		if !reflect.DeepEqual(a[i], b[i]) {
+		if !sameValue(a[i], b[i]) {
 			changed++
 		}
 	}

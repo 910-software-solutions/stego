@@ -21,6 +21,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
+	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 )
 
 // The entities of the tests of the marks: a node of a tree, whose number is unique in the tenant, a note, which is a child
@@ -156,7 +157,7 @@ func markNodeSpec() EntitySpec[markNode] {
 	s.PII, s.Fields = true, audit.Fields{"contact": audit.PII}
 	s.Unique = map[string]string{"mark_nodes_number_key": "number"}
 	s.KeyChanged = func(a, b markNode) bool { return a.Number != b.Number }
-	s.OnlyUnique = func(a, b markNode) bool { a.Number = b.Number; return a == b }
+	s.WithUnique = func(a, b markNode) markNode { a.Number = b.Number; return a }
 	s.LockAtMost, s.DeleteRows = 1000, "DELETE FROM mark_nodes WHERE tenant_id = $1 AND id = ANY($2)"
 	return s
 }
@@ -259,7 +260,7 @@ func newMarkEnv(t *testing.T, change func(*EntitySpec[markNode])) *markEnv {
 		}), markStatements("mark_projects", false))
 	projectSpec.PII, projectSpec.Fields = true, audit.Fields{"contact": audit.PII}
 	projectSpec.Relations = []string{"viewer"}
-	projectSpec.OnlyUnique = func(a, b markProject) bool { a.Name = b.Name; return a == b }
+	projectSpec.WithUnique = func(a, b markProject) markProject { a.Name = b.Name; return a }
 	projectSpec.Unique = map[string]string{"mark_projects_name_key": "name"}
 	e.projects, err = NewEntity(projectSpec)
 	must(err)
@@ -653,7 +654,7 @@ func TestMarks(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC71-T04 A declaration of marks that is not complete is refused", func(t *testing.T) {
 		for name, change := range map[string]func(*EntitySpec[markNode]){
 			"no resource type": func(s *EntitySpec[markNode]) { s.ResourceType, s.Relations, s.Tree, s.Parent = "", nil, nil, nil },
-			"no mark":          func(s *EntitySpec[markNode]) { s.Marks.Trash, s.Marks.Archive, s.OnlyUnique = nil, nil, nil },
+			"no mark":          func(s *EntitySpec[markNode]) { s.Marks.Trash, s.Marks.Archive, s.WithUnique = nil, nil, nil },
 			"no Of":            func(s *EntitySpec[markNode]) { s.Marks.Of = "" },
 			"no Set":           func(s *EntitySpec[markNode]) { s.Marks.Trash.Set = "" },
 			"a Set with no subject": func(s *EntitySpec[markNode]) {
@@ -666,8 +667,8 @@ func TestMarks(t *testing.T) {
 			"a condition in the lock": func(s *EntitySpec[markNode]) {
 				s.SelectForDelete = strings.Replace(s.SelectForDelete, " FOR", notArchived+" FOR", 1)
 			},
-			"no OnlyUnique":                 func(s *EntitySpec[markNode]) { s.OnlyUnique = nil },
-			"OnlyUnique with no trash":      func(s *EntitySpec[markNode]) { s.Marks.Trash = nil },
+			"no WithUnique":                 func(s *EntitySpec[markNode]) { s.WithUnique = nil },
+			"WithUnique with no trash":      func(s *EntitySpec[markNode]) { s.Marks.Trash = nil },
 			"a time with no Due":            func(s *EntitySpec[markNode]) { s.Marks.Trash.Due = "" },
 			"a Due with no time":            func(s *EntitySpec[markNode]) { s.Marks.Trash.KeepFor = 0 },
 			"a negative time":               func(s *EntitySpec[markNode]) { s.Marks.Trash.KeepFor = -1 },
@@ -1792,5 +1793,37 @@ func TestMarkedView(t *testing.T) {
 			return err
 		})
 		e.wantState("")
+	})
+}
+
+func TestSameValue(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC75-T03 Two statement values are the same only when they write the same, and two that cannot be compared are not", func(t *testing.T) {
+		text := func(s string) *string { return &s }
+		at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+		hash := HashOf(sealed.ComparedOf("one"))
+		for _, c := range []struct {
+			name string
+			a, b any
+			same bool
+		}{
+			{"two pointers to one text", text("a"), text("a"), true},
+			{"two texts", text("a"), text("b"), false},
+			{"no text and an empty one", (*string)(nil), text(""), false},
+			{"two JSON texts", json.RawMessage(`{"a":1}`), json.RawMessage(`{"a":1}`), true},
+			{"no JSON and an empty one", json.RawMessage(nil), json.RawMessage{}, false},
+			{"a text and its bytes", "a", []byte("a"), false},
+			{"one time in two zones", at, at.In(time.FixedZone("east", 3600)), true},
+			{"two times", at, at.Add(time.Microsecond), false},
+			{"a number of two types", int32(1), int64(1), true},
+			{"one secret", SealAt("t", "c", "r", sealed.SecretOf("s")), SealAt("t", "c", "r", sealed.SecretOf("s")), true},
+			{"two secrets", SealAt("t", "c", "r", sealed.SecretOf("s")), SealAt("t", "c", "r", sealed.SecretOf("")), false},
+			{"a stored hash that stays", hash, hash, true},
+			{"a new text for a hash", hash, HashOf(sealed.ComparedOf("one")), false},
+			{"two values of no known type", map[string]any{}, map[string]any{}, false},
+		} {
+			if got := sameValue(c.a, c.b); got != c.same {
+				t.Errorf("%s: the same is %t", c.name, got)
+			}
+		}
 	})
 }

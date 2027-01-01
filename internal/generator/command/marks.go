@@ -226,7 +226,7 @@ func (m *marking) renamable(f types.Field) bool {
 	})
 }
 
-// renderMarks writes Marks and OnlyUnique of the declaration of an entity whose rows can go to the trash or the archive
+// renderMarks writes Marks and WithUnique of the declaration of an entity whose rows can go to the trash or the archive
 // (ST-SUP-RP10-LC71 to LC76), and nothing for any other entity.
 func renderMarks(w *writer, e *entity, tenantKey string) {
 	m := e.marks
@@ -265,13 +265,13 @@ func renderMarks(w *writer, e *entity, tenantKey string) {
 	if m.entity.Trash == nil || e.readOnly {
 		return
 	}
-	w.f("\tOnlyUnique: func(before, after %s) bool {\n", e.goName)
+	w.f("\tWithUnique: func(before, after %s) %s {\n", e.goName, e.goName)
 	for _, f := range e.fields {
 		if m.renamable(f.decl) {
 			w.f("\t\tbefore.%s = after.%s\n", f.goName, f.goName)
 		}
 	}
-	w.f("\t\treturn command.Same(before, after)\n\t},\n")
+	w.f("\t\treturn before\n\t},\n")
 }
 
 // MarksOf gives the statement that reads the marks of rows of the entity (command.Marks.Of), or empty for an entity with

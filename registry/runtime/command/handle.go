@@ -346,11 +346,11 @@ type EntitySpec[T any] struct {
 	Tree *Tree
 	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
-	// Marks declares that the rows can go to the trash or the archive (ST-SUP-RP10-LC71), or is nil. OnlyUnique reports
-	// whether an update from before to after changes no other field than one of a unique rule: a restore takes no other
-	// change. It is set exactly when Marks.Trash is, but for a read-only entity.
+	// Marks declares that the rows can go to the trash or the archive (ST-SUP-RP10-LC71), or is nil. WithUnique gives
+	// before with the fields of after that are in a unique rule: a restore takes a change of no other field. It is set
+	// exactly when Marks.Trash is, but for a read-only entity.
 	Marks      *Marks
-	OnlyUnique func(before, after T) bool
+	WithUnique func(before, after T) T
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject

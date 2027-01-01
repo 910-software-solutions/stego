@@ -31,7 +31,7 @@ func markedPicture(s *EntitySpec[picture]) {
 		m.ID, m.Marks.Trashed, m.Marks.Archived = v.ID, trashed.Time, archived.Time
 		return v, m, err
 	}
-	s.OnlyUnique = func(a, b picture) bool { return a == b }
+	s.WithUnique = func(a, _ picture) picture { return a }
 }
 
 // readerFunc is a reader that runs a function.

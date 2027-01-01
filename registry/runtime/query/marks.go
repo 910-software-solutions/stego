@@ -319,38 +319,41 @@ func (up climb) row() string {
 	return columns
 }
 
-// from gives the common table expression name of the way of one row: the row t that start reads and the rows above it,
+// from gives the common table expression of the way of one row: the row t that start reads and the rows above it,
 // at most $3 of them, so the walk ends also when old data holds a circle. A row whose tree is being deleted ends it,
 // since it is out of the tree above it; a row in the trash or in the archive has a place in the tree and does not.
-func (up climb) from(name, start string) string {
-	text := name + " (" + up.names("") + ", level) AS (SELECT " + up.row() + ", 1 FROM " + start
+func (up climb) from(start string) string {
+	text := way + " (" + up.names("") + ", level) AS (SELECT " + up.row() + ", 1" + start
 	if up.parent != "" {
-		text += " UNION ALL SELECT " + up.row() + ", a.level + 1 FROM " + name + " AS a JOIN " + up.table + " AS t ON t." + TenantColumn +
+		text += " UNION ALL SELECT " + up.row() + ", a.level + 1 FROM " + way + " AS a JOIN " + up.table + " AS t ON t." + TenantColumn +
 			" = $1 AND t." + up.key + " = a.parent WHERE a.level < $3 AND NOT a.marked"
 	}
 	return text + ")"
 }
 
-// fromAll gives the common table expression name of the ways of many rows: each row of the keys $n and each row above
+// fromAll gives the common table expression of the ways of many rows: each row of the keys $n and each row above
 // one of them once. UNION takes each row once, so the walk ends also when old data holds a circle. OFFSET 0 keeps the
 // read of one row a subquery of its own, so the planner always reads it by its key and never the whole table for each
 // level.
-func (up climb) fromAll(name string, n int) string {
+func (up climb) fromAll(n int) string {
 	columns := "SELECT " + up.row() + " FROM " + up.table + " AS t WHERE t." + TenantColumn + " = $1 AND t." + up.key
-	text := name + " (" + up.names("") + ") AS (" + columns + " = ANY($" + strconv.Itoa(n) + ")"
+	text := way + " (" + up.names("") + ") AS (" + columns + " = ANY($" + strconv.Itoa(n) + ")"
 	if up.parent != "" {
-		text += " UNION SELECT " + up.names("u.") + " FROM " + name + " AS a CROSS JOIN LATERAL (" +
+		text += " UNION SELECT " + up.names("u.") + " FROM " + way + " AS a CROSS JOIN LATERAL (" +
 			columns + " = a.parent OFFSET 0) AS u (" + up.names("") + ") WHERE NOT a.marked"
 	}
 	return text + ")"
 }
 
-// wayName is the name of the way i in a statement.
-func wayName(i int) string {
-	if i == 0 {
-		return "above"
+// way stands for the name of a way in a part of a statement, and named puts the name of the way i in its place.
+const way = `"stego way"`
+
+func named(i int, part string) string {
+	name := "above"
+	if i > 0 {
+		name += "_" + strconv.Itoa(i+1)
 	}
-	return "above_" + strconv.Itoa(i+1)
+	return strings.ReplaceAll(part, way, name)
 }
 
 // aboveSQL gives the start of a statement that knows the rows above the row $2: for a tree the row itself and the rows
@@ -358,12 +361,12 @@ func wayName(i int) string {
 func (e *entity) aboveSQL() string {
 	ways := make([]string, len(e.climbs))
 	for i, up := range e.climbs {
-		start := e.table + " AS t WHERE t." + TenantColumn + " = $1 AND t." + e.spec.Key + " = $2"
+		start := " FROM " + e.table + " AS t WHERE t." + TenantColumn + " = $1 AND t." + e.spec.Key + " = $2"
 		if e.spec.Tree == nil {
-			start = e.table + " AS r JOIN " + up.table + " AS t ON t." + TenantColumn + " = $1 AND t." + up.key + " = r." + up.column +
+			start = " FROM " + e.table + " AS r JOIN " + up.table + " AS t ON t." + TenantColumn + " = $1 AND t." + up.key + " = r." + up.column +
 				" WHERE r." + TenantColumn + " = $1 AND r." + e.spec.Key + " = $2"
 		}
-		ways[i] = up.from(wayName(i), start)
+		ways[i] = named(i, up.from(start))
 	}
 	return "WITH RECURSIVE " + strings.Join(ways, ", ") + " "
 }
@@ -373,12 +376,11 @@ func (e *entity) aboveSQL() string {
 func (e *entity) hidden(seen View) string {
 	conditions := make([]string, len(e.climbs))
 	for i, up := range e.climbs {
-		name := wayName(i)
-		conditions[i] = "NOT EXISTS (SELECT 1 FROM " + name + " WHERE " + name + ".marked"
+		condition := "NOT EXISTS (SELECT 1 FROM " + way + " WHERE " + way + ".marked"
 		if up.trashed != "" && seen&Trashed == 0 {
-			conditions[i] += " OR " + name + ".trashed IS NOT NULL"
+			condition += " OR " + way + ".trashed IS NOT NULL"
 		}
-		conditions[i] += ")"
+		conditions[i] = named(i, condition+")")
 	}
 	return strings.Join(conditions, " AND ")
 }
@@ -399,7 +401,7 @@ func (e *entity) marksAbove() string {
 			if e.spec.Tree != nil {
 				above += " AND a.level > 1"
 			}
-			times = append(times, "(SELECT a."+mark+" FROM "+wayName(i)+" AS a WHERE "+above+" ORDER BY a.level LIMIT 1)")
+			times = append(times, named(i, "(SELECT a."+mark+" FROM "+way+" AS a WHERE "+above+" ORDER BY a.level LIMIT 1)"))
 		}
 		if len(times) == 0 {
 			return ", NULL::pg_catalog.timestamptz"
@@ -454,11 +456,12 @@ func (c *core) there(ctx context.Context, e *entity, id string, seen View) (bool
 func (e *entity) aboveAllStatement() string {
 	ways, reads := make([]string, len(e.climbs)), make([]string, len(e.climbs))
 	for i, up := range e.climbs {
-		ways[i] = up.fromAll(wayName(i), i+2)
-		reads[i] = "SELECT " + up.names("") + " FROM " + wayName(i)
+		ways[i] = named(i, up.fromAll(i+2))
+		read := "SELECT " + up.names("") + " FROM " + way
 		if e.marked() {
-			reads[i] = "SELECT " + strconv.Itoa(i) + ", id::pg_catalog.text, parent::pg_catalog.text, marked, trashed, archived FROM " + wayName(i)
+			read = "SELECT " + strconv.Itoa(i) + ", id::pg_catalog.text, parent::pg_catalog.text, marked, trashed, archived FROM " + way
 		}
+		reads[i] = named(i, read)
 	}
 	return "WITH RECURSIVE " + strings.Join(ways, ", ") + " " + strings.Join(reads, " UNION ALL ")
 }

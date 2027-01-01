@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"time"
 )
@@ -265,7 +264,7 @@ func (r *Repository[T]) checkRestored(before, value T) (T, bool, error) {
 	s, e := r.st, r.entity
 	value = e.keepCaller(before, value)
 	values := e.statements().values
-	if reflect.DeepEqual(values(before), values(value)) {
+	if sameValues(values(before), values(value)) {
 		return value, false, nil
 	}
 	for _, ref := range e.spec.Parent {
@@ -278,7 +277,7 @@ func (r *Repository[T]) checkRestored(before, value T) (T, bool, error) {
 			return value, false, s.breakWith(&invalidError{field: rel.FieldName, reason: reasonCreateOnly})
 		}
 	}
-	if !e.spec.OnlyUnique(before, value) {
+	if !sameValues(values(e.spec.WithUnique(before, value)), values(value)) {
 		return value, false, s.breakWith(internalf("a restore of %s changes a field that is in no unique rule", e.spec.Name))
 	}
 	return value, true, r.checkFields(value)

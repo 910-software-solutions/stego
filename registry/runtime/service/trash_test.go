@@ -43,7 +43,7 @@ func ticketEntity(t *testing.T) *command.Entity[ticket] {
 		},
 		Values:     func(v ticket) []any { return []any{v.ID, v.Status} },
 		State:      func(v ticket) map[string]any { return map[string]any{"id": v.ID, "status": v.Status} },
-		KeyChanged: func(a, b ticket) bool { return false }, OnlyUnique: func(a, b ticket) bool { return a == b },
+		KeyChanged: func(a, b ticket) bool { return false }, WithUnique: func(a, _ ticket) ticket { return a },
 		Clone: func(v ticket) ticket { return v }, ValidID: func(id string) bool { return id != "" }, Relations: []string{"owner"},
 		Marks: &command.Marks{Of: "SELECT id, NULL::text, false, trashed_at, NULL::timestamptz FROM public.orders WHERE tenant_id = $1 AND id = ANY($2::text[])",
 			Trash: &command.Trash{KeepFor: 24 * time.Hour, Mark: command.Mark{Not: " AND trashed_at IS NULL", Proved: true,
