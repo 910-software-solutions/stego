@@ -15,6 +15,19 @@ message PlaceOrderResponse {
   int32 total_units = 3;
 }
 
+// SubmitOrderRequest has the form of PlaceOrderRequest, for the declaration in which the command has no id.
+message SubmitOrderRequest {
+  string order_id = 1;
+  string stock_item_id = 2;
+  int32 quantity = 3;
+}
+
+message SubmitOrderResponse {
+  string order_id = 1;
+  string status = 2;
+  int32 total_units = 3;
+}
+
 // AddOrderLineRequest adds a line to an order.
 message AddOrderLineRequest {
   string order_id = 1;
