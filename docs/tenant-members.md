@@ -254,6 +254,7 @@ tenancy:
 | `recent_sign_in.within` | The most time since the sign-in of a person who invites, changes roles or removes, 1 minute to 24 hours. The default is 15 minutes. |
 | `recent_sign_in.proof` | `auth_time`, the default, or `issued_at` with a `reason`. See [Let the provider tell when a person signed in](operations.md#let-the-provider-tell-when-a-person-signed-in). |
 | `invitation_life` | The life of an invitation, 1 hour to 168 hours. The default is 168 hours, 7 days. |
+| `recovery_wait` | How long a [recovery](#give-a-person-their-account-back) waits before it is good, `0s` to `720h`. The default is `0s`, no wait. |
 | `open_invitations` | The most open invitations of one tenant, 1 to 1000. The default is 100. |
 | `max_members` | The most members of one tenant, 1 to 10,000. The default is 1000. |
 
@@ -287,8 +288,8 @@ the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 
 ### The routes of the members
 
-Each route but the acceptance and `my-account/recover` takes `Stego-Tenant`. Each
-`POST` but these two takes an `Idempotency-Key`. No route is of the operator.
+Each route but the acceptance and the two of `my-account` takes `Stego-Tenant`. Each
+`POST` but these three takes an `Idempotency-Key`. No route is of the operator.
 
 | Route | What it does | Recent sign-in |
 |---|---|---|
@@ -302,6 +303,7 @@ Each route but the acceptance and `my-account/recover` takes `Stego-Tenant`. Eac
 | `POST <base path>/stego/members/leave` | Takes the caller out. | no |
 | `POST <base path>/stego/members/recovery` | `{"account": "...", "end_others": false}` makes a [recovery](#give-a-person-their-account-back) for a member. Only an administrator may. | yes |
 | `POST <base path>/stego/my-account/recover` | `{"secret": "stgr_..."}` adds the sign-in of the caller to the account of the recovery. | yes |
+| `POST <base path>/stego/my-account/recovery/refuse` | Ends the open recovery of the account of the caller. | yes |
 
 | Answer | Meaning |
 |---|---|
@@ -505,7 +507,14 @@ roles and the work.
 
 Rules:
 
-- The secret is good for 24 hours and for one sign-in. A new recovery for the same
+- The secret is good for 24 hours and for one sign-in. With `recovery_wait: 72h`
+  these 24 hours start after 72 hours, at `ready_at`, so the person has time to
+  refuse. Without it the secret is good at once.
+- **The person can refuse it.** `GET <base path>/stego/my-account` shows an open
+  `recovery` to a person who still has a sign-in of the account. Show it in your
+  app, and offer `POST <base path>/stego/my-account/recovery/refuse`. Somebody who
+  stole that sign-in can refuse too; the audit log shows it as `refuse-recovery`.
+- A new recovery for the same
   person ends the one before, so that is how to take a wrong link back.
 - **Only for a person who is in this tenant alone.** With the secret, an
   administrator could open what that person sees in another company. Such a person,
@@ -521,6 +530,7 @@ Rules:
 | Answer | Meaning |
 |---|---|
 | 404 `recovery.not_valid` | The secret gives back no account. The answer does not tell why. |
+| 409 `recovery.waits` | The secret is good from `ready_at` on. |
 | 409 `account.not_recoverable` | The person is in another tenant too, also as a guest, or holds a permission of the whole service. |
 | 409 `account.sign_in_taken` | The new sign-in opens another account that is in use. Accounts are never merged. |
 | 409 `account.sign_in_limit` | The account has 10 sign-ins. Make a recovery with `end_others`. |
