@@ -140,7 +140,7 @@ func TestLongSearches(t *testing.T) {
 		if after, _ := strconv.Atoi(answer.Header().Get("Retry-After")); answer.Code != 429 || code != "rate.search_limited" || after < 1 || after > 3 {
 			t.Errorf("the answer is %d %s with Retry-After %q", answer.Code, code, answer.Header().Get("Retry-After"))
 		}
-		if got := status.Convert(rpcError(context.Background(), err, nil)); got.Code() != codes.ResourceExhausted || got.Message() != "rate.search_limited" {
+		if got := status.Convert(rpcError(context.Background(), err, nil)); got.Code() != codes.ResourceExhausted || got.Message() != "rate.search_limited" || len(got.Details()) != 1 {
 			t.Errorf("the call answers %v %q", got.Code(), got.Message())
 		}
 		give()

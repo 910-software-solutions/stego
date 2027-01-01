@@ -3385,6 +3385,10 @@ func (w *runtimeHandlerWriter) list() {
 		w.f("\tif errors.Is(err, query.ErrNotFound) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.entityLabel(c.decl.ParentEntity()))
 	}
 	w.f("\tif errors.Is(err, query.ErrBadRequest) {\n\t\thandleError(w, r, BadRequest(\"the list request is not valid\"))\n\t\treturn\n\t}\n")
+	if searched(e) {
+		// A list whose long search got no place is 429, as the query runtime answers it (ST-SUP-RP11-LC32).
+		w.f("\tif errors.Is(err, query.ErrSearchBusy) {\n\t\tproblem := errorForStatus(http.StatusTooManyRequests, \"other long lists of the caller still run; try again after Retry-After\")\n\t\tproblem.Code = query.ErrorCodeSearchBusy\n\t\tw.Header().Set(\"Retry-After\", query.RetryAfter())\n\t\thandleError(w, r, problem)\n\t\treturn\n\t}\n")
+	}
 	w.f("\tif query.Transient(err) {\n\t\tanswerUndecided(w, r, unavailableDatabase(err))\n\t\treturn\n\t}\n")
 	// A list whose caller went away is 499, not 500 (ST-SUP-Q260).
 	w.f("\tif query.CallerGone(r.Context(), err) {\n\t\tanswerCallerGone(w, r)\n\t\treturn\n\t}\n")

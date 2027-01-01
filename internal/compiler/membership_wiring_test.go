@@ -185,7 +185,7 @@ func membershipProject(t *testing.T, schema, service string) (*wiringProject, st
 func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []string) {
 	t.Helper()
 	postgres := tlsPostgres(t)
-	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go"} {
+	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -206,6 +206,22 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	if runErr != nil && !t.Failed() {
 		t.Fatalf("the checks of the generated service: %v\n%s", runErr, output)
 	}
+}
+
+// manyRowsChecks are the checks of the generated service that TestManyRowsWiring runs.
+var manyRowsChecks = []string{
+	"ST-SUP-RP11-LC32-T06 The reads of a person stay fast and none fails, while persons with many rows in another tenant run many lists at one time",
+}
+
+// The proof of the places of the long searches through the stego binary: as TestMembershipWiring, with a document of
+// small expected cardinality.
+func TestManyRowsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	service := strings.Replace(membershipService, "    resource_type: document\n    permissions", "    resource_type: document\n    expected_cardinality: small\n    permissions", 1)
+	p, binary := membershipProject(t, membershipSchema, service)
+	checkMembership(t, p, binary, "TestManyRows", manyRowsChecks)
 }
 
 // membersService and membersSchema are the service of the membership test with the roles manager and editor, which its

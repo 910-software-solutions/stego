@@ -1626,6 +1626,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				if len(listOp.Parameters) == 0 {
 					listOp.Parameters = nil
 				}
+				if slices.ContainsFunc(entities, func(e types.Entity) bool { return e.Name == eb.Entity && searched(e) }) {
+					addSearchLimited(listOp.Responses)
+				}
 				collectionOps["get"] = listOp
 			case types.OpCreate:
 				responseSchema := openAPISchema{Ref: ref}

@@ -310,6 +310,7 @@ test('ST-SUP-RC24-OC17-T01 The error of a limited request names its code and its
   for (const [code, after, wantCode, wantAfter] of [
     ['rate.caller_limited', '3', 'rate.caller_limited', 3],
     ['rate.tenant_limited', '40', 'rate.tenant_limited', 40],
+    ['rate.search_limited', '2', 'rate.search_limited', 2],
     ['rate.other_limited', '3', undefined, 3],
   ]) {
     let calls = 0;
