@@ -274,8 +274,8 @@ var (
 
 // guestsChecks are the checks of the generated service that TestGuestsWiring runs.
 var guestsChecks = []string{
-	"A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB",
-	"A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret",
+	"ST-SUP-RC27-OC39-T04 A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC40-T02 A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret",
 }
 
 // The proof of the shares through the stego binary: as TestMembershipWiring, with tenancy.guests and no members.

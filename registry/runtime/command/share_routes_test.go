@@ -132,7 +132,7 @@ func (f *shareFixture) give(t *testing.T, key, row string) (made madeInvitation,
 func TestShareRoutes(t *testing.T) {
 	const accept, end, leave, invite = "POST /stego/share-invitations/accept", "POST /stego/shares/end", "POST /stego/shares/leave", "POST /stego/share-invitations"
 
-	t.Run("a member shares a row, a person outside accepts as a guest, and the end takes the access", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC39-T01 A member shares a row, a person outside accepts as a guest, and the end takes the access", func(t *testing.T) {
 		f := newShareFixture(t, nil)
 		made, secret := f.give(t, "i-1", orderOne)
 		if replay := f.must(t, http.StatusCreated, `"secret_shown":false`, "ann", invite, "i-1", shareBody(orderOne, "")); strings.Contains(replay, "stgs_") {
@@ -171,7 +171,7 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusOK, `{"items":[]}`, "bob", "GET /stego/my-shares", "", "")
 	})
 
-	t.Run("only who may give the share on the row invites, with a recent sign-in, and a row that is not there is the same 404", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC39-T02 Only who may give the share on the row invites, with a recent sign-in, and a row that is not there is the same 404", func(t *testing.T) {
 		f := newShareFixture(t, nil)
 		f.join(t, "bob", `"manager"`)
 		f.must(t, http.StatusNotFound, "", "bob", invite, "i-1", shareBody(orderOne, ""))
@@ -188,7 +188,7 @@ func TestShareRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("an acceptance needs that the giver may still give it, that the row is there, and that no limit is reached", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC39-T03 An acceptance needs that the giver may still give it, that the row is there, and that no limit is reached", func(t *testing.T) {
 		f := newShareFixture(t, nil)
 		_, one := f.give(t, "i-1", orderOne)
 		_, two := f.give(t, "i-2", orderTwo)
@@ -213,7 +213,7 @@ func TestShareRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("who sees the guests lists and ends each share of the tenant and withdraws each invitation", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC40-T01 Who sees the guests lists and ends each share of the tenant and withdraws each invitation", func(t *testing.T) {
 		f := newShareFixture(t, nil)
 		f.join(t, "cid", `"manager"`)
 		_, one := f.give(t, "i-1", orderOne)
@@ -257,6 +257,67 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusOK, "", "bob", leave, "l-1", shareBody(orderTwo, ""))
 		if n := f.count("SELECT count(*) FROM stego_shares"); n != 0 {
 			t.Errorf("%d shares stay", n)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC41-T01 A person lists their own shares of each tenant in pages, by IDs only, and nobody else's", func(t *testing.T) {
+		f := newShareFixture(t, nil)
+		_, one := f.give(t, "i-1", orderOne)
+		_, two := f.give(t, "i-2", orderTwo)
+		f.must(t, http.StatusOK, "", "bob", accept, "", one)
+		f.must(t, http.StatusOK, "", "bob", accept, "", two)
+		item := func(row string) string {
+			return `{"tenant_id":"team","share":{"entity":"ent-order","id":"` + row + `","as":"viewer"},"shared_at":"`
+		}
+		var page struct {
+			NextCursor string `json:"next_cursor"`
+		}
+		first := f.must(t, http.StatusOK, `{"items":[`+item(orderOne), "bob", "GET /stego/my-shares?limit=1", "", "")
+		if err := json.Unmarshal([]byte(first), &page); err != nil || page.NextCursor == "" {
+			t.Fatalf("the first page is %s (%v)", first, err)
+		}
+		f.must(t, http.StatusOK, `{"items":[`+item(orderTwo), "bob", "GET /stego/my-shares?limit=1&cursor="+page.NextCursor, "", "")
+		// A cursor names no person, so that of bob gives cid nothing of bob.
+		for _, sub := range []string{"cid", "ann"} {
+			f.must(t, http.StatusOK, `{"items":[]}`, sub, "GET /stego/my-shares", "", "")
+			f.must(t, http.StatusOK, `{"items":[]}`, sub, "GET /stego/my-shares?cursor="+page.NextCursor, "", "")
+		}
+		if w := f.do(t, "bob", "GET /stego/my-shares", "", ""); w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("the headers are %v", w.Header())
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC42-T01 Each change of a share writes one audit row on the row in the chain of its tenant, and a refusal changes nothing", func(t *testing.T) {
+		f := newShareFixture(t, nil)
+		_, one := f.give(t, "i-1", orderOne)
+		two, _ := f.give(t, "i-2", orderOne)
+		_, three := f.give(t, "i-3", orderTwo)
+		f.must(t, http.StatusOK, "", "bob", accept, "", one)
+		f.must(t, http.StatusOK, "", "bob", accept, "", one)
+		f.must(t, http.StatusOK, "", "bob", accept, "", three)
+		f.must(t, http.StatusOK, "", "ann", "POST /stego/share-invitations/"+two.ID+"/withdraw", "w-1", "")
+		f.must(t, http.StatusOK, "", "bob", leave, "l-1", shareBody(orderOne, ""))
+		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderTwo, ofPerson("bob")))
+		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderTwo, ofPerson("bob")))
+		rows, err := f.env.admin.QueryContext(f.ctx, `SELECT action || ' ' || split_part(actor_id, ':', 1) || ' ' || count(*) FROM audit_event
+			WHERE tenant_id = 'team' AND resource_type = 'order' AND resource_id = ANY($1) AND outcome = 'ok' GROUP BY action, split_part(actor_id, ':', 1) ORDER BY 1`, []string{orderOne, orderTwo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var got []string
+		for rows.Next() {
+			var text string
+			if err := rows.Scan(&text); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, text)
+		}
+		if want := []string{"accept-share guest 2", "end-share user 1", "leave-share guest 1", "share-row user 3", "withdraw-share user 1"}; !slices.Equal(got, want) {
+			t.Errorf("the audit rows are %q, want %q", got, want)
+		}
+		if n := f.count("SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgs%'"); n != 0 {
+			t.Errorf("%d audit rows hold a secret", n)
 		}
 	})
 }

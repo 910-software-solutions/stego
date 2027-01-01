@@ -58,7 +58,7 @@ func TestGuests(t *testing.T) {
 		return f.send(base, sub, http.MethodPost, "/stego/share-invitations/accept", fmt.Sprintf(`{"secret":%q}`, secret), "Prefer: wait=20")
 	}
 
-	t.Run("A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC39-T04 A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB", func(t *testing.T) {
 		secret, a := invite(f.a, "ann", shown)
 		if a.status != http.StatusCreated || !strings.HasPrefix(secret, "stgs_") {
 			t.Fatalf("the invitation answered %d %s", a.status, a.text)
@@ -114,7 +114,7 @@ func TestGuests(t *testing.T) {
 		}
 	})
 
-	t.Run("A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC40-T02 A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret", func(t *testing.T) {
 		secret, _ := invite(f.a, "ann", hidden)
 		open, _ := invite(f.a, "ann", hidden)
 		if a := accept(f.a, "cid", secret); a.status != http.StatusOK {
