@@ -2,11 +2,13 @@ package compiler
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 )
@@ -17,11 +19,15 @@ type startRecord struct {
 	Attributes map[string]string `json:"attributes"`
 }
 
-// runStart runs binary with args and with settings that would give it the database of a deployment, and gives its failure
-// records, its output and its error.
-func runStart(binary string, args ...string) ([]startRecord, string, error) {
+// hostSettings are settings of a machine that the start check must not read: a database that does not answer, variables
+// that a start refuses and a memory limit that is too small for the transfers of files.
+var hostSettings = []string{"DATABASE_URL=postgres://secret-of-the-host@192.0.2.1/x", "PGHOST=192.0.2.1", "PORT=none", "STEGO_MODE=none", "STEGO_LOG_LEVEL=none",
+	"OTEL_EXPORTER_OTLP_ENDPOINT=secret-of-the-host", "GOMEMLIMIT=30MiB"}
+
+// runStart runs binary with args and the variables environment, and gives its failure records, its output and its error.
+func runStart(binary string, environment []string, args ...string) ([]startRecord, string, error) {
 	cmd := exec.Command(binary, args...)
-	cmd.Env = []string{"DATABASE_URL=postgres://secret-of-the-host@192.0.2.1/x", "PGHOST=192.0.2.1", "PORT=1", "STEGO_MODE=worker"}
+	cmd.Env = environment
 	output, err := cmd.CombinedOutput()
 	var records []startRecord
 	for _, line := range strings.Split(string(output), "\n") {
@@ -33,56 +39,80 @@ func runStart(binary string, args ...string) ([]startRecord, string, error) {
 	return records, string(output), err
 }
 
-// checkGeneratedStart runs the start check of the built service of p, then builds the service again with one planted
-// fault at a time, which stego validate does not refuse, and reads the record of each.
-func checkGeneratedStart(t *testing.T, p *wiringProject, binary string) {
-	t.Helper()
-	if records, output, err := runStart(binary, "check"); err != nil || len(records) != 0 {
-		t.Fatalf("the start check of a sound service: %v\n%s", err, output)
+// TestStartCheckService runs the start check of the binary of the example user-management, as it is committed, on the
+// runtime library of this checkout. Then it builds the binary again with one planted fault at a time, which stego
+// validate does not refuse, and reads the record of each.
+func TestStartCheckService(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the example service")
 	}
-	for _, c := range []struct {
-		name, file, old, new string
-		stage, fault, object string
-	}{
-		{"a tenant claim that the verifier refuses", "out/internal/stegoruntime/runtime.go", "tenantClaim = \"tenant\"", "tenantClaim = \"tenant..id\"",
-			"component.stego-runtime.constructor[0]", "declaration.authentication", "tenancy.claim"},
-		{"a route pattern that two parts register", "out/main.go", "\tmux := http.NewServeMux()\n", "\tmux := http.NewServeMux()\n\tfor range 2 { mux.HandleFunc(\"GET /planted-secret\", nil2) }\n",
-			"http.handler", "panic", "process"},
-	} {
-		source := p.read(c.file)
-		if strings.Count(source, c.old) != 1 {
-			t.Fatalf("%s: %s does not hold %q once", c.name, c.file, c.old)
-		}
-		source = strings.Replace(source, c.old, c.new, 1)
-		source = strings.Replace(source, "nil2)", "func(http.ResponseWriter, *http.Request) {})", 1)
-		dir := t.TempDir()
-		planted, overlay, built := filepath.Join(dir, "planted.go"), filepath.Join(dir, "overlay.json"), filepath.Join(dir, "service")
-		if err := os.WriteFile(planted, []byte(source), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		replaced, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(p.dir, c.file): planted}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(overlay, replaced, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		p.goCommand("build", "-trimpath", "-ldflags=-w", "-overlay", overlay, "-o", built, "./out")
-		records, output, err := runStart(built, "check")
-		if err == nil || len(records) != 1 {
-			t.Errorf("%s: the start check gave %v and %d failure records, want one:\n%s", c.name, err, len(records), output)
-			continue
-		}
-		got := records[0].Attributes
-		if got["stego.stage"] != c.stage || got["stego.fault"] != c.fault || got["stego.object"] != c.object || got["stego.remedy"] == "" {
-			t.Errorf("%s: the record is %v, want the stage %s, the fault %s and the object %s", c.name, got, c.stage, c.fault, c.object)
-		}
-		for _, leaked := range []string{"goroutine", "planted-secret", "secret-of-the-host"} {
-			if strings.Contains(output, leaked) {
-				t.Errorf("%s: the output holds %q:\n%s", c.name, leaked, output)
+	t.Parallel()
+	p := &wiringProject{t: t, dir: t.TempDir()}
+	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join("..", "..", "examples", "user-management"))); err != nil {
+		t.Fatal(err)
+	}
+	p.useLocalRuntime()
+	p.goCommand("mod", "tidy")
+	binary := filepath.Join(p.dir, "bin", "service")
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	t.Run("ST-SUP-RP14-LC05-T25 The binary of a generated service passes its start check with an empty environment, and reads no setting of a machine that has one", func(t *testing.T) {
+		for name, environment := range map[string][]string{"an empty environment": {}, "the settings of a deployment": hostSettings} {
+			began := time.Now()
+			if records, output, err := runStart(binary, environment, "check"); err != nil || len(records) != 0 || strings.Contains(output, "secret-of-the-host") {
+				t.Errorf("the start check with %s: %v\n%s", name, err, output)
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("the start check with %s took %s", name, took)
 			}
 		}
-	}
+	})
+	t.Run("ST-GEN-INV16-T02 The start check of a binary with a fault that only the runtime finds ends with 1 and one failure record with the stage, the class, the object, the remedy and the reason, and no Go stack", func(t *testing.T) {
+		for _, c := range []struct {
+			name, file, old, new                 string
+			stage, fault, object, reason, remedy string
+		}{
+			{"a problem type base that the verifier refuses", "out/internal/stegoruntime/runtime.go", `problemType = "https://api.example.com/errors/"`, `problemType = "urn:problem:x/"`,
+				"component.stego-runtime.constructor[0]", "declaration.authentication", "error_type_base", "problem type base", "error_type_base"},
+			{"a query that the package initialisation refuses", "out/internal/api/organizations_handler.go", `query.NewQuery("read", data.EntityOrganizationView())`, `query.NewQuery("read", data.EntityOrganizationView(), data.EntityOrganizationView())`,
+				"process.init", "declaration.query", "read", "query", "stego apply"},
+			{"a route pattern that two parts register", "out/main.go", "\tmux := http.NewServeMux()\n", "\tmux := http.NewServeMux()\n\tfor range 2 {\n\t\tmux.HandleFunc(\"GET /planted\", func(http.ResponseWriter, *http.Request) {})\n\t}\n",
+				"http.handler", "panic", "process", "GET /planted", "fill"},
+		} {
+			source := p.read(c.file)
+			if strings.Count(source, c.old) != 1 {
+				t.Fatalf("%s: %s does not hold %q once", c.name, c.file, c.old)
+			}
+			dir := t.TempDir()
+			planted, overlay, built := filepath.Join(dir, "planted.go"), filepath.Join(dir, "overlay.json"), filepath.Join(dir, "service")
+			if err := os.WriteFile(planted, []byte(strings.Replace(source, c.old, c.new, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replaced, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(p.dir, c.file): planted}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(overlay, replaced, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p.goCommand("build", "-trimpath", "-ldflags=-w", "-overlay", overlay, "-o", built, "./out")
+			records, output, err := runStart(built, hostSettings, "check")
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(records) != 1 {
+				t.Errorf("%s: the start check gave %v and %d failure records, want the exit code 1 and one record:\n%s", c.name, err, len(records), output)
+				continue
+			}
+			got := records[0].Attributes
+			if got["stego.stage"] != c.stage || got["stego.fault"] != c.fault || got["stego.object"] != c.object ||
+				!strings.Contains(got["stego.reason"], c.reason) || !strings.Contains(got["stego.remedy"], c.remedy) {
+				t.Errorf("%s: the record is %v, want the stage %s, the fault %s, the object %s, a reason with %q and a remedy with %q", c.name, got, c.stage, c.fault, c.object, c.reason, c.remedy)
+			}
+			for _, leaked := range []string{"goroutine ", "panic: ", "secret-of-the-host"} {
+				if strings.Contains(output, leaked) {
+					t.Errorf("%s: the output holds %q:\n%s", c.name, leaked, output)
+				}
+			}
+		}
+	})
 }
 
 func TestStartCheckMain(t *testing.T) {
@@ -110,7 +140,7 @@ func TestStartCheckMain(t *testing.T) {
 		t.Fatal("no main.go")
 		return "", nil
 	}
-	t.Run("P2-MAIN-T01 main.go takes the argument check before it reads any setting, opens no database in the check and ends before it listens", func(t *testing.T) {
+	t.Run("ST-GEN-INV16-T03 main.go takes the argument check before it reads any setting, opens no database in the check and ends before it listens", func(t *testing.T) {
 		source, err := main(t, wired())
 		if err != nil {
 			t.Fatal(err)
@@ -128,7 +158,7 @@ func TestStartCheckMain(t *testing.T) {
 			t.Error("HoldsStartCheck does not take the generated main.go")
 		}
 	})
-	t.Run("P2-MAIN-T02 A service with no start check of its parts ends the argument check after its package initialisation, and a second or an invalid check is refused", func(t *testing.T) {
+	t.Run("ST-GEN-INV16-T04 A service with no start check of its parts ends the argument check after its package initialisation, and a second or an invalid check is refused", func(t *testing.T) {
 		plain := wired()
 		plain[0].Wiring.StartCheck = nil
 		source, err := main(t, plain)

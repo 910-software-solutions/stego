@@ -47,7 +47,7 @@ func binary(t *testing.T, source string, env ...string) string {
 
 func TestBinary(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://setting-of-the-host")
-	t.Run("P2-BUILD-T01 The check of a built binary gives the stage, the fault, the object, the reason and the remedy of its failure record, and the binary sees no setting of the caller", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T03 The check of a built binary gives the stage, the fault, the object, the reason and the remedy of its failure record, and the binary sees no setting of the caller", func(t *testing.T) {
 		name := binary(t, branch+`		if len(os.Environ()) != 0 || len(os.Args) != 2 {
 			os.Stderr.WriteString(os.Getenv("DATABASE_URL"))
 			os.Exit(3)
@@ -73,7 +73,7 @@ func TestBinary(t *testing.T) {
 			t.Errorf("the refusal reads %q, want %q", err, want)
 		}
 	})
-	t.Run("P2-BUILD-T02 A panic that no part of the start takes, an end with no record and a check that waits each give an error with no Go stack", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T04 A panic that no part of the start takes, an end with no record and a check that waits each give an error with no Go stack", func(t *testing.T) {
 		for _, c := range []struct{ name, source, want string }{
 			{"a panic of the package initialisation", branch + "\t\treturn\n\t}\n}\n\nvar _ = func() int { panic(\"the fill has no table\") }()\n", "panic: the fill has no table"},
 			{"no record", branch + "\t\tos.Stderr.WriteString(\"no record\")\n\t\tos.Exit(7)\n\t}\n}\n", "exit status 7 and wrote no failure record"},
@@ -98,7 +98,7 @@ func TestBinary(t *testing.T) {
 			t.Errorf("a stopped caller gave %v", err)
 		}
 	})
-	t.Run("P2-BUILD-T03 A sound service passes, and a binary of another platform is not run and gives the reason", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T05 A sound service passes, and a binary of another platform is not run and gives the reason", func(t *testing.T) {
 		if skipped, err := Binary(t.Context(), binary(t, branch+"\t\treturn\n\t}\n\tos.Exit(1)\n}\n"), Limit); skipped != "" || err != nil {
 			t.Errorf("a sound service gave %q, %v", skipped, err)
 		}
@@ -115,7 +115,7 @@ func TestBinary(t *testing.T) {
 
 func TestProject(t *testing.T) {
 	refusing := branch + "\t\tos.Exit(1)\n\t}\n}\n"
-	t.Run("P2-APPLY-T01 The check of a project builds its service offline, writes nothing in the project and refuses a service that stops", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T06 The check of a project builds its service offline, writes nothing in the project and refuses a service that stops", func(t *testing.T) {
 		root := module(t, map[string]string{"out/main.go": refusing})
 		before := names(t, root)
 		skipped, err := Project(t.Context(), root, "out", "")
@@ -126,7 +126,7 @@ func TestProject(t *testing.T) {
 			t.Errorf("the check changed the files of the project:\n%s\nwant\n%s", after, before)
 		}
 	})
-	t.Run("P2-APPLY-T04 The check of a project takes the compiled packages from the build cache of the user, and writes nothing in it or in the home folder", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T07 The check of a project keeps its compiled packages in the build cache of the user for the next check, and writes nothing in the home folder", func(t *testing.T) {
 		home, cache := t.TempDir(), t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CONFIG_HOME", "")
@@ -135,33 +135,19 @@ func TestProject(t *testing.T) {
 		t.Setenv("GOPATH", t.TempDir())
 		t.Setenv("GOCACHE", cache)
 		root := module(t, map[string]string{"out/main.go": branch + "\t\treturn\n\t}\n}\n"})
-		// The build of the user fills the cache.
-		build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out")
-		build.Dir, build.Env = root, append(os.Environ(), "CGO_ENABLED=0", "XDG_CONFIG_HOME="+t.TempDir())
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("%v\n%s", err, output)
-		}
-		before := names(t, cache)
-		view, err := cacheView(cache, filepath.Join(t.TempDir(), "view"))
-		if err != nil {
-			t.Fatal(err)
+		if skipped, err := Project(t.Context(), root, "out", ""); skipped != "" || err != nil {
+			t.Fatalf("a sound service gave %q, %v", skipped, err)
 		}
 		again := exec.Command("go", "build", "-x", "-trimpath", "-buildvcs=false", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out")
-		again.Dir, again.Env = root, append(build.Env, "GOCACHE="+view)
+		again.Dir, again.Env = root, goEnvironment(t.TempDir())
 		if output, err := again.CombinedOutput(); err != nil || strings.Contains(string(output), "/compile ") {
-			t.Errorf("a build on the view compiles a package that the cache holds: %v\n%s", err, output)
-		}
-		if skipped, err := Project(t.Context(), root, "out", ""); skipped != "" || err != nil {
-			t.Errorf("a sound service gave %q, %v", skipped, err)
-		}
-		if names(t, cache) != before {
-			t.Error("the check changed the build cache of the user")
+			t.Errorf("a second build compiles a package that the cache holds: %v\n%s", err, output)
 		}
 		if files := names(t, home); files != "" {
 			t.Errorf("the check wrote in the home folder:\n%s", files)
 		}
 	})
-	t.Run("P2-APPLY-T02 A project that cannot be built offline, or whose main package takes no argument check, is not checked and gives the reason", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T08 A project that cannot be built offline, or whose main package takes no argument check, is not checked and gives the reason", func(t *testing.T) {
 		for _, c := range []struct {
 			name  string
 			files map[string]string
@@ -169,7 +155,7 @@ func TestProject(t *testing.T) {
 			want  string
 		}{
 			{"a module that the cache does not hold", map[string]string{"go.mod": "\nrequire example.com/absent v1.0.0\n",
-				"out/main.go": strings.Replace(refusing, `import "os"`, "import (\n\t\"os\"\n\n\t_ \"example.com/absent\"\n)", 1)}, "", "cannot be built here offline: "},
+				"out/main.go": strings.Replace(refusing, `import "os"`, "import (\n\t\"os\"\n\n\t_ \"example.com/absent\"\n)", 1)}, "", "cannot be built here offline, because this machine does not hold each Go module of it (stego deps resolves them, and go mod download loads them): "},
 			{"code that does not compile", map[string]string{"out/main.go": refusing + "\nvar x int = \"\"\n"}, "", "cannot be built here offline: out/main.go:"},
 			{"no go command", map[string]string{"out/main.go": refusing}, "stego-has-no-such-go-command", "executable file not found"},
 			{"another program", map[string]string{"out/main.go": "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n"}, "", "holds no check of the start"},

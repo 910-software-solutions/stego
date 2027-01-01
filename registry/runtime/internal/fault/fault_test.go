@@ -47,7 +47,7 @@ func record(t *testing.T, output []byte) map[string]string {
 }
 
 func TestMust(t *testing.T) {
-	t.Run("P2-INIT-T01 A declaration that the runtime refuses in the package initialisation writes one failure record and no Go stack, and ends the process with 1", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T27 A declaration that the runtime refuses in the package initialisation writes one failure record and no Go stack, and ends the process with 1", func(t *testing.T) {
 		if planted != 7 {
 			t.Fatal("Must did not give the value of a sound declaration")
 		}
@@ -82,7 +82,7 @@ func TestMust(t *testing.T) {
 			}
 		}
 	})
-	t.Run("P2-INIT-T02 After the package initialisation Must panics and ends no process", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T28 After the package initialisation Must panics and ends no process", func(t *testing.T) {
 		defer func() {
 			if recover() == nil {
 				t.Fatal("Must did not panic on an error outside the package initialisation")
@@ -96,7 +96,7 @@ func TestMust(t *testing.T) {
 }
 
 func TestDeclared(t *testing.T) {
-	t.Run("P2-FAULT-T01 A fault of the declaration keeps the class of a cause that has one, and gives each name in the strict form", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T29 A fault of the declaration keeps the class of a cause that has one, and gives each name in the strict form", func(t *testing.T) {
 		if Declared("entity", "x", "", nil) != nil {
 			t.Error("no error became a fault")
 		}

@@ -78,7 +78,7 @@ class ApplicationStart(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def test_steps(self):
-        with self.subTest('P2-CI-T01 The check runs with an empty environment, and the migration job with the settings of the new servers only'):
+        with self.subTest('ST-DLV-UC03-R02-T05 The check runs with an empty environment, and the migration job with the settings of the new servers only'):
             status, output, errors = self.check()
             self.assertEqual((status, errors), (0, ''), output)
             run = json.loads((self.folder / 'run-check').read_text())
@@ -88,7 +88,7 @@ class ApplicationStart(unittest.TestCase):
                              'STEGO_SPICEDB_ENDPOINT', 'STEGO_SPICEDB_INSECURE_LOOPBACK', 'STEGO_SPICEDB_KEY_FILE'])
             self.assertRegex(migration['environment']['STEGO_MIGRATION_DATABASE_URL'], r'^postgres://shop_owner:[0-9a-f]{48}@127\.0\.0\.1:40123/service\?sslmode=disable$')
         calls = self.engine()
-        with self.subTest('P2-CI-T02 Each server listens on the loopback address only, has a password of the run that no argument holds, and is removed at the end'):
+        with self.subTest('ST-DLV-UC03-R02-T06 Each server listens on the loopback address only, has a password of the run that no argument holds, and is removed at the end'):
             runs = [call for call in calls if call['arguments'][0] == 'run']
             self.assertEqual(len(runs), 2)
             values = [migration['key'], migration['environment']['STEGO_MIGRATION_DATABASE_URL'].split(':')[2].split('@')[0]]
@@ -105,19 +105,19 @@ class ApplicationStart(unittest.TestCase):
             self.assertTrue(any(ROLES in call['text'] and 'ALTER ROLE "shop_owner" LOGIN PASSWORD' in call['text'] for call in calls))
 
     def test_refusals(self):
-        with self.subTest('P2-CI-T03 A refused start check ends the script with the failure record and starts no server'):
+        with self.subTest('ST-DLV-UC03-R02-T07 A refused start check ends the script with the failure record and starts no server'):
             (self.folder / 'fail').write_text('check')
             status, output, errors = self.check()
             self.assertEqual((status, output), (1, ''))
             self.assertEqual(errors, 'error: the service with the argument check ended with the status 1:\n' + FAILURE % 'check' + '\n')
             self.assertEqual(self.engine(), [])
-        with self.subTest('P2-CI-T04 A refused migration job ends the script with the failure record and removes the servers'):
+        with self.subTest('ST-DLV-UC03-R02-T08 A refused migration job ends the script with the failure record and removes the servers'):
             (self.folder / 'fail').write_text('migrate')
             status, output, errors = self.check()
             self.assertEqual((status, output), (1, 'The start check of the service passed.\n'))
             self.assertIn(FAILURE % 'migrate', errors)
             self.assertEqual(len([call for call in self.engine() if call['arguments'][0] == 'rm']), 2)
-        with self.subTest('P2-CI-T05 An image with no digest is refused'):
+        with self.subTest('ST-DLV-UC03-R02-T09 An image with no digest is refused'):
             for image in ['postgres:18', 'postgres@sha256:abc', '--privileged' + DIGEST, 'postgres' + DIGEST + ' x']:
                 with self.assertRaises(argparse.ArgumentTypeError):
                     start.pinned(image)

@@ -55,7 +55,7 @@ func checkedService(t *testing.T) CheckConfig {
 var remedyForm = regexp.MustCompile(`^[\x20-\x7e]{1,512}$`)
 
 func TestCheck(t *testing.T) {
-	t.Run("P2-CHECK-T01 The check makes every part of the start with no setting, no database and no SpiceDB", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T22 The check makes every part of the start with no setting, no database and no SpiceDB", func(t *testing.T) {
 		t.Setenv("DATABASE_URL", secretValue)
 		t.Setenv("STEGO_KAFKA_TOKEN_FILE", secretValue)
 		clearedEnvironment(t, "order-changes")
@@ -98,7 +98,7 @@ func TestCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("P2-CHECK-T02 Each refusal of the check has the stage, a fault class, an object, a remedy and a reason", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T23 Each refusal of the check has the stage, a fault class, an object, a remedy and a reason", func(t *testing.T) {
 		clearedEnvironment(t)
 		many := func(n int) func(*command.Runtime, *outbox.Worker, func(string) command.WorkerObserver) error {
 			return func(_ *command.Runtime, w *outbox.Worker, _ func(string) command.WorkerObserver) error {
@@ -172,7 +172,7 @@ func TestCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("P2-CHECK-T03 New and Migrate refuse the same declaration as the check, before they open anything", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T24 New and Migrate refuse the same declaration as the check, before they open anything", func(t *testing.T) {
 		fault := func(err error) string {
 			var f interface {
 				FaultClass() string

@@ -907,9 +907,6 @@ func TestRuntimeWiring(t *testing.T) {
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
-	t.Run("P2-CHECK-T04 The binary of a generated service passes its start check with no setting read, and names the stage, the fault and the object of a planted fault", func(t *testing.T) {
-		checkGeneratedStart(t, p, binary)
-	})
 	t.Run("ST-SUP-RC18-OC31-T03 The generated service links no test support of the runtime library", func(t *testing.T) {
 		cmd := exec.Command(wiringPinnedGo(), "list", "-deps", "./out")
 		cmd.Dir = p.dir

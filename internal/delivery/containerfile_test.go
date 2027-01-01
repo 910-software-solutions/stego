@@ -85,7 +85,7 @@ func TestLoadContainerfile(t *testing.T) {
 }
 
 func TestContainerfileStartCheck(t *testing.T) {
-	t.Run("P2-IMAGE-T01 The image build runs the start check of the executable with an empty environment, fails with it, and says when the build host cannot run it", func(t *testing.T) {
+	t.Run("ST-DLV-UC03-R04-T07 The image build runs the start check of the executable with an empty environment, fails with it, and says when the build host cannot run it", func(t *testing.T) {
 		dir := t.TempDir()
 		executable := filepath.Join(dir, "service")
 		script := func(name, text string) {

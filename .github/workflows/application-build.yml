@@ -9,6 +9,7 @@ on:
       - internal/appbuild/**
       - internal/startcheck/**
       - cmd/stego/build.go
+      - cmd/stego/start_check.go
       - cmd/stego/main.go
       - scripts/check-application-build.py
       - scripts/check-application-start.py
@@ -33,6 +34,7 @@ on:
       - internal/appbuild/**
       - internal/startcheck/**
       - cmd/stego/build.go
+      - cmd/stego/start_check.go
       - cmd/stego/main.go
       - scripts/check-application-build.py
       - scripts/check-application-start.py

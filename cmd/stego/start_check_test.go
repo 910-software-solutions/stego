@@ -7,7 +7,7 @@ import (
 )
 
 func TestCheckAppliedStart(t *testing.T) {
-	t.Run("P2-APPLY-T03 Apply gives the reason of a service that would stop at its start, and one line when the check of the start did not run", func(t *testing.T) {
+	t.Run("ST-BLD-UC03-R01-T09 Apply gives the reason of a service that would stop at its start, and one line when the check of the start did not run", func(t *testing.T) {
 		project := t.TempDir()
 		start := "package main\n\nimport \"os\"\n\nfunc main() {\n\tif len(os.Args) == 2 && os.Args[1] == \"check\" {\n"
 		for _, c := range []struct{ name, main, fault, line string }{

@@ -133,9 +133,10 @@ func refusal(output []byte, exit *exec.ExitError) error {
 }
 
 // Project builds the service whose main package is the folder target of the module folder module, and runs its check. It
-// uses goCommand, or the go command of PATH when it is empty, and the module cache of the host, offline, and writes
-// nothing in the project, in the home folder or in the build cache. It gives a reason in skipped when the check cannot run: the generated main.go holds no check, or
-// the service cannot be built here, such as before stego deps has loaded its modules.
+// uses goCommand, or the go command of PATH when it is empty, and the module cache of the host, offline. It writes nothing
+// in the project. The build goes to the build cache of the user, as each go command does, so the next check compiles only
+// what changed. It gives a reason in skipped when the check cannot run: the generated main.go holds no check, or the
+// service cannot be built here, such as before stego deps has loaded its modules.
 func Project(ctx context.Context, module, target, goCommand string) (skipped string, err error) {
 	if !Holds(filepath.Join(module, target)) {
 		return "the generated main.go holds no check of the start", nil
@@ -151,23 +152,9 @@ func Project(ctx context.Context, module, target, goCommand string) (skipped str
 	binary := filepath.Join(dir, "service")
 	building, cancel := context.WithTimeout(ctx, buildLimit)
 	defer cancel()
-	env := goEnvironment(dir)
-	query := exec.CommandContext(building, goCommand, "env", "GOCACHE")
-	query.Dir, query.Env = module, env
-	cache, err := query.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "the go command gives no build cache: " + printable(err.Error()), nil
-	}
-	view, err := cacheView(strings.TrimSpace(string(cache)), filepath.Join(dir, "cache"))
-	if err != nil {
-		return "", err
-	}
 	output := bounded{left: outputLimit}
 	cmd := exec.CommandContext(building, goCommand, "build", "-trimpath", "-buildvcs=false", "-ldflags=-w", "-o", binary, "./"+filepath.ToSlash(filepath.Clean(target)))
-	cmd.Dir, cmd.Env = module, append(env, "GOCACHE="+view)
+	cmd.Dir, cmd.Env = module, goEnvironment(dir)
 	cmd.Stdout, cmd.Stderr = io.Discard, &output
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
@@ -177,7 +164,11 @@ func Project(ctx context.Context, module, target, goCommand string) (skipped str
 		if building.Err() != nil {
 			return fmt.Sprintf("the service was not built in %s", buildLimit), nil
 		}
-		return "the service cannot be built here offline: " + firstFault(output.kept.String(), err), nil
+		reason, fault := "the service cannot be built here offline", firstFault(output.kept.String(), err)
+		if strings.Contains(fault, "GOPROXY=off") || strings.Contains(fault, "go.sum") || strings.Contains(fault, "updates to go.mod") {
+			reason += ", because this machine does not hold each Go module of it (stego deps resolves them, and go mod download loads them)"
+		}
+		return reason + ": " + fault, nil
 	}
 	return Binary(ctx, binary, Limit)
 }
@@ -192,43 +183,6 @@ func goEnvironment(dir string) []string {
 		env = append(env, "GOENV="+filepath.Join(config, "go", "env"))
 	}
 	return env
-}
-
-// cacheView makes the new folder view a view of the build cache cache of the user: it holds each entry, so a package that
-// the user has compiled is not compiled again, and it takes what the build adds, so the build changes nothing in cache. An
-// entry of an action, which a build can write again, is a copy, and an output, whose name is its content, is a link. An
-// entry that cannot be read is left out, and its package is compiled. The view of no cache is empty.
-func cacheView(cache, view string) (string, error) {
-	if err := os.Mkdir(view, 0o700); err != nil {
-		return "", err
-	}
-	folders, err := os.ReadDir(cache)
-	if err != nil {
-		return view, nil
-	}
-	for _, folder := range folders {
-		if !folder.IsDir() || len(folder.Name()) != 2 {
-			continue
-		}
-		if err := os.Mkdir(filepath.Join(view, folder.Name()), 0o700); err != nil {
-			return "", err
-		}
-		entries, err := os.ReadDir(filepath.Join(cache, folder.Name()))
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			from, to := filepath.Join(cache, folder.Name(), entry.Name()), filepath.Join(view, folder.Name(), entry.Name())
-			if strings.HasSuffix(entry.Name(), "-d") {
-				_ = os.Symlink(from, to)
-			} else if data, err := os.ReadFile(from); strings.HasSuffix(entry.Name(), "-a") && err == nil {
-				if err := os.WriteFile(to, data, 0o600); err != nil {
-					return "", err
-				}
-			}
-		}
-	}
-	return view, nil
 }
 
 // Holds tells whether the main package in the folder dir is a generated one whose binary takes the argument check. Any
