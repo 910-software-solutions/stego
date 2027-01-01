@@ -113,6 +113,8 @@ type service struct {
 	beside func(t *testing.T, binary string) (base string, stop func())
 	// email is the address that the provider says it verified, in each token that as mints, and empty for none.
 	email string
+	// client is the client ID of a program that signs in as itself, in each token that as mints, and empty for a person.
+	client string
 	// ring is the key ring file of the secret fields that each start gives the service, and ringDir the folder of
 	// the key ring files of the test, which lives as long as the whole check (ST-SUP-RP14-LC12). firstKey is the
 	// throwaway key of the first ring.
@@ -551,6 +553,9 @@ func (s *service) as(subject, tenantID string, aud ...string) caller {
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
 	if s.email != "" {
 		claims["email"], claims["email_verified"] = s.email, true
+	}
+	if s.client != "" {
+		claims["azp"], claims["client_id"] = s.client, s.client
 	}
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))

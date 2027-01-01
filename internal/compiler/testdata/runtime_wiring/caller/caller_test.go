@@ -157,6 +157,34 @@ func TestCaller(t *testing.T) {
 		_, row, _ := s.call(t, s.base, ana, http.MethodGet, "/orders/"+synced, "")
 		expect(t, "worker", row, ana.subject, "sync-partner-orders")
 	})
+	t.Run("ST-SUP-RP10-LC70-T21 A program that signs in with a token of its own is named by its account ID, for a row that it makes and for a change of the row of a person, and never by its client ID", func(t *testing.T) {
+		// The token of a program has the client ID as its subject, and no address (RFC 9068 section 2.2).
+		client := "reports-" + uuid.NewString()[:8]
+		s.client = client
+		program := s.as(client, ana.tenant.ID())
+		s.client = ""
+		s.join(&program)
+		if _, err := uuid.Parse(program.subject); err != nil || program.subject == ana.subject {
+			t.Fatalf("the account of the program is %q", program.subject)
+		}
+		made, row := s.newOrder(t, s.base, program, ana)
+		expect(t, "create of the program", row, program.subject, program.subject)
+		patch := func(step string, c caller, id, maker string) {
+			t.Helper()
+			if status, _, text := s.call(t, s.base, c, http.MethodPatch, "/orders/"+id, `{"qty":8}`); status != http.StatusOK {
+				t.Fatalf("%s: %d %s", step, status, text)
+			}
+			_, row, text := s.call(t, s.base, ana, http.MethodGet, "/orders/"+id, "")
+			expect(t, step, row, maker, c.subject)
+			if strings.Contains(text, client) {
+				t.Errorf("%s: the answer holds the client ID: %s", step, text)
+			}
+		}
+		patch("patch of a person", ana, made, program.subject)
+		s.own(program, id)
+		s.canEdit(t, program, id)
+		patch("patch of the program", program, id, ana.subject)
+	})
 }
 
 // TestCallerMove runs the release before, which fills created_by and updated_by by their name, and the release that
