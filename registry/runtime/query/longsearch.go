@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"maps"
+	"math"
 	"sync"
 	"time"
 
@@ -16,10 +17,11 @@ import (
 )
 
 // A long search is a resource search that is not at its end after its first page. Each later page of it costs the
-// provider much, and one person can start many at once, so they take places (ST-SUP-RP11-LC32): one for each person, and
-// a few for all persons of the process, which Share gives in turn. A search of one page, which is nearly each one, takes
-// none. The first page of a long search costs more than a whole short one, so a person whose last search of an entity was
-// long takes the place before the first page of the next one (longLists).
+// provider much, and one person can start many at once, so they take places (ST-SUP-RP11-LC32): the one of their person,
+// and one of a few for all persons of the process, which Share gives in turn. A search of one page, which is nearly each
+// one, takes none. The first page of a long search costs more than a whole short one, so a person whose last search of an
+// entity was long or did not end takes the place of their own before the first page of the next one (longLists), and never
+// waits there for another person.
 
 // maxLongSearches is the most long searches of a process at one time.
 const maxLongSearches = 8
@@ -42,6 +44,9 @@ func longSearches(open int) *limit.Share {
 	}
 	return limit.NewShare(places, 1)
 }
+
+// personPlaces gives one place to each person, for the long searches of a process.
+func personPlaces() *limit.Share { return limit.NewShare(math.MaxInt32, 1) }
 
 // longLists remembers the lists whose last search was long or did not end, each by its person and its entity, for
 // longListFor after that search, in memory only and at most maxLongLists of them. A nil one remembers nothing.
@@ -125,31 +130,54 @@ func (c connection) end() {
 	c.give()
 }
 
-// searchPlace takes the place of a long search of the principal and gives the function that gives it back. A search that
-// must wait holds no connection for that time (pause).
-func (c *core) searchPlace(ctx context.Context, e *entity) (func(), error) {
-	person := c.principal.Subject().String()
-	if give := c.searches.Try(person, 1); give != nil {
-		return give, nil
+// searchTurn is what one search holds of the places: first the one of its person, and then one of the few for all. Both
+// waits together end within limit.MaxWait.
+type searchTurn struct {
+	core   *core
+	entity *entity
+	until  time.Time
+	gives  []func()
+}
+
+// own takes the place of the person. A search that holds it delays only other searches of the same person.
+func (s *searchTurn) own(ctx context.Context) error { return s.take(ctx, s.core.persons) }
+
+// shared takes one of the places of all persons.
+func (s *searchTurn) shared(ctx context.Context) error { return s.take(ctx, s.core.searches) }
+
+// end gives back what the search holds.
+func (s *searchTurn) end() {
+	for _, give := range s.gives {
+		give()
 	}
-	var give func()
-	err := c.pause(ctx, func() (err error) {
-		give, err = c.searches.Take(ctx, person)
-		if errors.Is(err, limit.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
+}
+
+// take takes a place of share for the person. A search that must wait holds no connection for that time (pause).
+func (s *searchTurn) take(ctx context.Context, share *limit.Share) error {
+	c := s.core
+	person := c.principal.Subject().String()
+	if give := share.Try(person, 1); give != nil {
+		s.gives = append(s.gives, give)
+		return nil
+	}
+	if s.until.IsZero() {
+		s.until = time.Now().Add(limit.MaxWait)
+	}
+	err := c.pause(ctx, func() error {
+		wait, cancel := context.WithDeadline(ctx, s.until)
+		defer cancel()
+		give, err := share.Take(wait, person)
+		if err == nil {
+			s.gives = append(s.gives, give)
+		} else if errors.Is(err, limit.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
 			return ErrSearchBusy
 		}
 		return err
 	})
-	if err != nil {
-		if give != nil {
-			give()
-		}
-		if errors.Is(err, ErrSearchBusy) && c.searchBusy != nil {
-			c.searchBusy.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
-		}
-		return nil, err
+	if errors.Is(err, ErrSearchBusy) && c.searchBusy != nil {
+		c.searchBusy.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", s.entity.spec.Name)))
 	}
-	return give, nil
+	return err
 }
 
 // pause runs wait while the query holds no connection of the pool and no place of its tenant: it ends the transaction,

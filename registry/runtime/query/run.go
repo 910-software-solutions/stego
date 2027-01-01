@@ -102,8 +102,9 @@ type Runtime struct {
 	transfers   *files.Transfers
 	// searchAbandoned counts the lists over MaxForeignResults by entity; nil without a Meter.
 	searchAbandoned metric.Int64Counter
-	// searches are the places of the long searches, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
+	// searches are the places of the long searches, persons the one of each person, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
 	searches   *limit.Share
+	persons    *limit.Share
 	longLists  *longLists
 	searchBusy metric.Int64Counter
 
@@ -169,7 +170,7 @@ func New(cfg Config) (*Runtime, error) {
 		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase,
 		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept,
 		files: cfg.Files, transfers: cfg.Transfers, share: cfg.Share,
-		searches: longSearches(cfg.DB.Stats().MaxOpenConnections), longLists: &longLists{until: map[longList]time.Time{}}}
+		searches: longSearches(cfg.DB.Stats().MaxOpenConnections), persons: personPlaces(), longLists: &longLists{until: map[longList]time.Time{}}}
 	if cfg.Meter != nil {
 		counter, err := cfg.Meter.Meter(instrumentation).Int64Counter("query.list.over_bound",
 			metric.WithDescription("The lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))

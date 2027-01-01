@@ -80,7 +80,7 @@ func TestManyRows(t *testing.T) {
 		for _, load := range []struct {
 			persons []string
 			each    int
-		}{{heavy[:1], 60}, {heavy, 20}} {
+		}{{heavy[:1], 60}, {heavy, 60}} {
 			stop := make(chan struct{})
 			var lists sync.WaitGroup
 			for _, person := range load.persons {
@@ -101,20 +101,29 @@ func TestManyRows(t *testing.T) {
 				}
 			}
 			time.Sleep(time.Second)
-			var times []time.Duration
+			var times, short []time.Duration
 			for range 40 {
 				status, took := read()
 				if status != http.StatusOK {
 					t.Errorf("a read of ann answers %d beside the lists", status)
 				}
 				times = append(times, took)
+				if len(times)%4 == 0 {
+					began := time.Now()
+					if a := list("ann"); a.status != http.StatusOK {
+						t.Errorf("a short list of ann answers %d %s", a.status, a.text)
+					}
+					short = append(short, time.Since(began))
+				}
 			}
 			close(stop)
 			lists.Wait()
 			slices.Sort(times)
-			result := fmt.Sprintf("with %d lists of each of %d persons, half of the reads of ann end within %v, and the slowest one in %v", load.each, len(load.persons), times[20], times[39])
+			slices.Sort(short)
+			result := fmt.Sprintf("with %d lists of each of %d persons, half of the reads of ann end within %v and the slowest one in %v, half of the short lists of ann within %v and the slowest one in %v",
+				load.each, len(load.persons), times[20], times[39], short[5], short[9])
 			t.Log(result)
-			if times[20] > 250*time.Millisecond {
+			if times[20] > 250*time.Millisecond || short[5] > 500*time.Millisecond {
 				t.Error(result)
 			}
 		}

@@ -331,24 +331,27 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // search read MaxForeignResults of those and has not ended, searchKeys gives no keys (nil), and the list pages the
 // table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
 //
-// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends, and
-// so does the first page when the last search of the list was long. It tells whether the search had more than one page:
+// Each page after the first one needs the places of a long search (searchTurn), which the search holds until it ends, and
+// the first page needs the one of the person when the last search of the list was long. It tells whether the search had more than one page:
 // between its first page and its end a removal can land, so the list decides the rows of such a search again.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {
 	c := r.core
 	e := &r.entity.e
 	keys, seen, foreign := []string{}, map[string]bool{}, 0
 	var token authz.PageToken
-	place := func() {}
-	defer func() { place() }()
+	turn := &searchTurn{core: c, entity: e}
+	defer turn.end()
 	list := longList{person: c.principal.Subject().String(), entity: e.spec.Name}
 	for page, known := 1, c.longLists.known(list); ; page++ {
 		if page == 1 && known || page == 2 && !known {
-			give, err := c.searchPlace(ctx, e)
-			if err != nil {
+			if err := turn.own(ctx); err != nil {
 				return nil, false, err
 			}
-			place = give
+		}
+		if page == 2 {
+			if err := turn.shared(ctx); err != nil {
+				return nil, false, err
+			}
 		}
 		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
 		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit, Single: true})

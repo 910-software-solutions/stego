@@ -133,7 +133,7 @@ func TestLongSearches(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP11-LC32-T02 A list that waited too long is answered 429 with Retry-After and its code, and RESOURCE_EXHAUSTED over gRPC", func(t *testing.T) {
 		l := newLongLists(t, 3, 2)
-		give := l.rt.searches.Try("user:hal", 1)
+		give := l.rt.persons.Try("user:hal", 1)
 		began := time.Now()
 		err := l.list(context.Background(), "user:hal")
 		if waited := time.Since(began); !errors.Is(err, ErrSearchBusy) || waited < limit.MaxWait || waited > limit.MaxWait+2*time.Second {
@@ -205,7 +205,7 @@ func TestLongSearches(t *testing.T) {
 			t.Fatalf("the broken search gives %v", err)
 		}
 		l.later.Store(nil)
-		give := l.rt.searches.Try("user:hal", 1)
+		give := l.rt.persons.Try("user:hal", 1)
 		if give == nil {
 			t.Fatal("a search that stopped keeps its place")
 		}
@@ -243,7 +243,7 @@ func TestLongSearches(t *testing.T) {
 		l.first.Store(&count)
 		// waits tells whether a list of hal waits before its first page while the place of hal is taken.
 		waits := func() bool {
-			give := l.rt.searches.Try("user:hal", 1)
+			give := l.rt.persons.Try("user:hal", 1)
 			defer give()
 			before := firsts.Load()
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -312,7 +312,7 @@ func TestLongSearches(t *testing.T) {
 		firsts := make(chan struct{}, 1)
 		first := func() { firsts <- struct{}{} }
 		l.first.Store(&first)
-		give := l.rt.searches.Try("user:hal", 1)
+		give := l.rt.persons.Try("user:hal", 1)
 		type outcome struct {
 			rows int
 			err  error
@@ -351,6 +351,35 @@ func TestLongSearches(t *testing.T) {
 		c.life.leave()
 		if !c.life.mu.TryLock() {
 			t.Error("the call left a lock behind")
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T11 A short list after one that was broken off waits for no long list of another person", func(t *testing.T) {
+		l := newLongLists(t, 8, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		stop := func() { cancel() }
+		l.first.Store(&stop)
+		_ = l.list(ctx, "user:ann")
+		l.first.Store(nil)
+		if !l.rt.longLists.known(longList{person: "user:ann", entity: l.orders.e.spec.Name}) {
+			t.Fatal("the broken-off list is not remembered, so this test proves nothing")
+		}
+		// Long lists of other persons hold each shared place.
+		for i := 0; l.rt.searches.Try(fmt.Sprint("user:p-", i), 1) != nil; i++ {
+		}
+		began := time.Now()
+		if err := l.list(context.Background(), "user:ann"); err != nil || time.Since(began) > time.Second {
+			t.Errorf("the short list gives %v after %v", err, time.Since(began))
+		}
+		// A long list needs a shared place, and its two waits together end in time.
+		l.pages.Store(2)
+		give := l.rt.persons.Try("user:ann", 1)
+		began = time.Now()
+		time.AfterFunc(2*time.Second, give)
+		if err := l.list(context.Background(), "user:ann"); !errors.Is(err, ErrSearchBusy) || time.Since(began) > limit.MaxWait+2*time.Second {
+			t.Errorf("a long list with no shared place gives %v after %v", err, time.Since(began))
+		}
+		if l.rt.persons.Try("user:ann", 1) == nil {
+			t.Error("the list that got no shared place keeps the one of its person")
 		}
 	})
 }
