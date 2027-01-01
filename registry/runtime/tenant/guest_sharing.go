@@ -33,9 +33,10 @@ func guestChoice(tenant string) string {
 // of the declaration is for new tenants only.
 //
 // The change takes the locks of stego_lock_members, as an invitation, an acceptance and the end of the tenant do, so each
-// of them comes before the change or sees it.
+// of them comes before the change or sees it. The retirement deletes the choice. Each tenant has one, so it also goes with
+// the row of the tenant list when an operator deletes that row, and never holds it back.
 var guestChoicesText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_guest_choices (
-	tenant_id text PRIMARY KEY REFERENCES {{schema}}.stego_tenants (tenant_id),
+	tenant_id text PRIMARY KEY REFERENCES {{schema}}.stego_tenants (tenant_id) ON DELETE CASCADE,
 	allowed boolean NOT NULL,
 	changed_at timestamptz
 );

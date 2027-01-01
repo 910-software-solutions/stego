@@ -247,6 +247,52 @@ func TestGuestSharing(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP04-LC24-T06 No choice is left of a tenant that was retired or taken out of the tenant list, also after the next migration job", func(t *testing.T) {
+		env := newSharesPG(t)
+		left := func(id string) int {
+			return env.count(t, "SELECT count(*) FROM stego_guest_choices WHERE tenant_id = $1", id)
+		}
+		for _, id := range []string{"closed", "open", "other"} {
+			env.admins(t, id, "user:a")
+			env.share(t, id, "user:g", "r1")
+			if changed, err := env.allow(t, id, false); err != nil || !changed || left(id) != 1 {
+				t.Fatalf("%s: the change gave %t, %v with %d choices", id, changed, err, left(id))
+			}
+		}
+		for _, id := range []string{"closed", "open"} {
+			if err := env.retire(t, id); err != nil {
+				t.Fatal(err)
+			}
+			if n := left(id); n != 0 {
+				t.Errorf("%s: %d choices are left after the retirement", id, n)
+			}
+			// A change that comes late stores nothing.
+			if _, err := env.allow(t, id, true); !errors.Is(err, ErrNotProvisioned) || left(id) != 0 {
+				t.Errorf("%s: a change after the retirement gave %v with %d choices", id, err, left(id))
+			}
+		}
+		for _, inNewTenants := range []bool{true, false} {
+			text, err := SharesMigration("public", env.runtime, inNewTenants)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adminExec(t, env.ownerDB, text)
+			if n := left("closed") + left("open"); n != 0 {
+				t.Errorf("the migration job with %t gave %d choices to retired tenants", inNewTenants, n)
+			}
+		}
+		// An operator takes a tenant out of the list, a retired one and one that is open with nothing else stored.
+		env.admins(t, "bare", "user:a")
+		adminExec(t, env.ownerDB, "DELETE FROM stego_members WHERE tenant_id = 'bare'", "DELETE FROM stego_openings WHERE tenant_id = 'bare'",
+			"DELETE FROM stego_tenants WHERE tenant_id IN ('closed', 'bare')")
+		if n := left("closed") + left("bare"); n != 0 {
+			t.Errorf("%d choices are left of tenants that the list does not hold", n)
+		}
+		if g := env.sharing(t, "other"); g.Allowed || g.Guests != 1 || left("other") != 1 {
+			t.Errorf("the choice of another tenant is %+v", g)
+		}
+	})
+
 	t.Run("ST-SUP-RP04-LC24-T04 The choice of a tenant is told and changed in a transaction of that tenant only, and the worker role may ask for it and for nothing of the shares", func(t *testing.T) {
 		env := newSharesPG(t)
 		env.admins(t, "t1", "user:a")
