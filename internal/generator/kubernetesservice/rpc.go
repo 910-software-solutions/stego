@@ -141,7 +141,7 @@ func (g *Generator) rpcProcessFiles(ctx gen.Context) ([]gen.File, error) {
 		probe := func(mode string, period, threshold int) object {
 			return object{"exec": object{"command": []string{"/rpc", "--stego-probe=" + mode}}, "timeoutSeconds": 2, "periodSeconds": period, "failureThreshold": threshold}
 		}
-		container["startupProbe"], container["readinessProbe"], container["livenessProbe"] = probe("ready", 2, 15), probe("ready", 3, 2), probe("live", 10, 3)
+		container["startupProbe"], container["readinessProbe"], container["livenessProbe"] = probe("live", 2, 15), probe("ready", 3, 2), probe("live", 10, 3)
 		metadata := object{"name": p.Context.ServiceName, "namespace": "{{.Namespace}}"}
 		labels := object{"app.kubernetes.io/name": p.Context.ServiceName}
 		rules, _ := g.networkRulesForPorts(p.Context, map[int]bool{9090: true}, ctx)

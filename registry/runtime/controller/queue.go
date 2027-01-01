@@ -388,6 +388,8 @@ func (h *keyHeap[K]) Pop() any {
 type keyQueue[K ~string] struct {
 	mu    sync.Mutex
 	ready bool
+	// reached is true once ready was true.
+	reached bool
 	// draining lets workers take keys while the watch reconnects; the queue does not report ready meanwhile.
 	draining  bool
 	capacity  int
@@ -428,8 +430,16 @@ func (q *keyQueue[K]) setReady(ready bool) {
 	defer q.mu.Unlock()
 	if q.ready != ready {
 		q.ready = ready
+		q.reached = q.reached || ready
 		q.notify()
 	}
+}
+
+// wasReady tells whether the source permitted new actions at least once.
+func (q *keyQueue[K]) wasReady() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.reached
 }
 
 func validKey[K ~string](key K) bool {
@@ -726,7 +736,10 @@ func attachMetrics[K ~string](options KeyedOptions, q *keyQueue[K]) (func(), err
 		return nil, err
 	}
 	options.Metrics.enableCleanup(options.Cleanup != nil)
-	return options.Metrics.detach, nil
+	return func() {
+		options.Metrics.noteReady(q.wasReady())
+		options.Metrics.detach()
+	}, nil
 }
 
 // runKeyed runs one keyed session on a queue that a caller made, with the collector attached for the session.
