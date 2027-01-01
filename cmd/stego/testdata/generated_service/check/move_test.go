@@ -88,13 +88,18 @@ func TestMove(t *testing.T) {
 		clears bool
 		status int
 	}
-	put := func(path, body string) func(c caller, id, to string) reply {
+	// version gives the stored version of the row, which each change of it names.
+	version := func(table, id string) (v int64) {
+		must(t, s.admin.QueryRow(`SELECT version FROM `+table+` WHERE id = $1`, id).Scan(&v))
+		return v
+	}
+	put := func(table, path, body string) func(c caller, id, to string) reply {
 		return func(c caller, id, to string) reply {
 			reference := ""
 			if to != "" {
 				reference = body + `:"` + to + `",`
 			}
-			return s.send(c, http.MethodPut, path+"/"+id, "", `{`+reference+`"text":"t"}`)
+			return s.send(c, http.MethodPut, path+"/"+id, "", `{`+reference+`"text":"t"}`, version(table, id))
 		}
 	}
 	// check moves a row as the author, which must not work, and then as boss, who has the right on both Folders.
@@ -122,18 +127,18 @@ func TestMove(t *testing.T) {
 		}
 	}
 	update := func(c caller, id, to string) reply {
-		return s.send(c, http.MethodPut, "/documents/"+id, "", `{"folder_id":"`+to+`","shelf_id":"`+shelf+`","text":"t"}`)
+		return s.send(c, http.MethodPut, "/documents/"+id, "", `{"folder_id":"`+to+`","shelf_id":"`+shelf+`","text":"t"}`, version("documents", id))
 	}
 	t.Run("ST-SUP-RP10-LC05-T32 A collection of a built service moves a row only with the permission on the parent that it leaves", func(t *testing.T) {
 		for _, m := range []move{
 			{name: "an update", table: "documents", column: "folder_id", from: ours, row: document, send: update, status: http.StatusOK},
 			{name: "an update of a second reference in a scoped collection", table: "documents", column: "shelf_id", from: shelf, row: document,
-				send: put("/folders/"+ours+"/documents", `"shelf_id"`), status: http.StatusOK},
-			{name: "an update of an optional reference", table: "memos", column: "folder_id", from: ours, row: memo, send: put("/memos", `"folder_id"`), status: http.StatusOK},
-			{name: "an update that clears a reference", table: "memos", column: "folder_id", from: ours, row: memo, send: put("/memos", `"folder_id"`), clears: true, status: http.StatusOK},
+				send: put("documents", "/folders/"+ours+"/documents", `"shelf_id"`), status: http.StatusOK},
+			{name: "an update of an optional reference", table: "memos", column: "folder_id", from: ours, row: memo, send: put("memos", "/memos", `"folder_id"`), status: http.StatusOK},
+			{name: "an update that clears a reference", table: "memos", column: "folder_id", from: ours, row: memo, send: put("memos", "/memos", `"folder_id"`), clears: true, status: http.StatusOK},
 			{name: "an upsert", table: "cards", column: "folder_id", from: ours, row: card, status: http.StatusOK,
-				send: func(c caller, _, to string) reply {
-					return s.send(c, http.MethodPut, "/cards", "", `{"folder_id":"`+to+`","code":"c-1","text":"t"}`)
+				send: func(c caller, id, to string) reply {
+					return s.send(c, http.MethodPut, "/cards", "", `{"folder_id":"`+to+`","code":"c-1","text":"t"}`, version("cards", id))
 				}},
 		} {
 			check(t, m)
@@ -141,7 +146,7 @@ func TestMove(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC32-OC06-T03 A command of a built service moves a row only with the permission on the parent that it leaves", func(t *testing.T) {
 		command := func(c caller, id, to string) reply {
-			return s.send(c, http.MethodPost, "/documents/"+id+"/move", newKey(), `{"to":"`+to+`"}`)
+			return s.send(c, http.MethodPost, "/documents/"+id+"/move", newKey(), `{"to":"`+to+`"}`, version("documents", id))
 		}
 		check(t, move{name: "the command", table: "documents", column: "folder_id", from: ours, row: document, send: command, keep: update,
 			status: http.StatusCreated})
@@ -151,7 +156,7 @@ func TestMove(t *testing.T) {
 		if r := command(author, id, theirs); r.status != http.StatusNotFound {
 			t.Errorf("the move of the author gave %s, want 404", r)
 		}
-		if r := s.send(author, http.MethodDelete, "/documents/"+id, "", ""); r.status != http.StatusNotFound || s.parent(t, "documents", "folder_id", id) != ours {
+		if r := s.send(author, http.MethodDelete, "/documents/"+id, "", "", version("documents", id)); r.status != http.StatusNotFound || s.parent(t, "documents", "folder_id", id) != ours {
 			t.Errorf("the delete of the author gave %s, want 404 and the row still in ours", r)
 		}
 	})
