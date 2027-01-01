@@ -261,6 +261,12 @@ spec:
                   key: STEGO_DATABASE_MAX_OPEN_CONNECTIONS
                   name: user-management-config
                   optional: true
+            - name: STEGO_DATABASE_TENANT_CONNECTIONS
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_DATABASE_TENANT_CONNECTIONS
+                  name: user-management-config
+                  optional: true
             - name: STEGO_HTTP_REQUIRE_TLS
               valueFrom:
                 configMapKeyRef:
@@ -291,6 +297,12 @@ spec:
                   key: STEGO_OTEL_TOKEN_FILE
                   name: user-management-config
                   optional: true
+            - name: STEGO_PUBLIC_URL
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_PUBLIC_URL
+                  name: user-management-config
+                  optional: true
             - name: STEGO_QUERY_CURSOR_EXTRA_KEY_FILE
               valueFrom:
                 configMapKeyRef:
@@ -301,6 +313,12 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   key: STEGO_QUERY_CURSOR_KEY_FILE
+                  name: user-management-config
+                  optional: true
+            - name: STEGO_RATE_LIMITS
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_RATE_LIMITS
                   name: user-management-config
                   optional: true
             - name: STEGO_SERVICE_VERSION

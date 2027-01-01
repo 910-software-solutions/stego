@@ -123,13 +123,17 @@ func TestRuntimeWiringRename(t *testing.T) {
 			was, now := strings.Split(text, "\n"), strings.Split(after[name], "\n")
 			lines, differ := 0, ""
 			for i := range was {
+				// The limit of a route names the present address, to which the door of the old addresses passes each request.
+				if i < len(now) && was[i] != now[i] && strings.Contains(was[i], `{Name: "collections.orders.delete", Patterns: `) && strings.ReplaceAll(was[i], "/orders/", "/purchases/") == now[i] {
+					continue
+				}
 				if i >= len(now) || was[i] != now[i] {
 					lines++
 					differ += "\n" + was[i]
 				}
 			}
 			if lines != 1 || len(was) != len(now) {
-				t.Errorf("the new names change %d lines of %s, want the line of the digest only:%s", lines, name, differ)
+				t.Errorf("the new names change %d lines of %s, want the line of the digest and the address of the limit of the delete only:%s", lines, name, differ)
 			}
 		}
 		slices.Sort(changed)
