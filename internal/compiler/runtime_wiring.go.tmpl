@@ -22,7 +22,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Trees}}
+{{- if or .API .Commands .Trees .Trash}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -348,6 +348,14 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The files of the service: the declared most bytes of a tenant, or zero, and the entities with a file field, whose
 		// files the controller removes when their row is gone.
 		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Entities: []files.Entity{ {{- range $i, $e := .Files.Entities}}{{if $i}}, {{end}}{ID: {{printf "%q" $e.ID}}, Table: {{printf "%q" $e.Table}}}{{end -}} }},
+{{- end}}
+{{- if .Trash}}
+		// The entities whose rows the controller deletes when their time in the trash has ended (ST-SUP-RP10-LC76).
+		Trash: []command.TrashPurge{
+{{- range .Trash}}
+			{Entity: {{.Value}}{{if .Deleted}}, Deleted: {{printf "%q" .Deleted}}{{end}}},
+{{- end}}
+		},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).

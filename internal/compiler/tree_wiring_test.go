@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -160,6 +161,27 @@ func TestTreeWiring(t *testing.T) {
 		}
 		if got := render(t, svc, "example.com/spaces/out/rest-api"); got != string(before) || strings.Contains(strings.ToLower(got), "tree") {
 			t.Errorf("the wiring of a service with no tree is\n%s", got)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC76-T30 The controller gets each entity with a time in the trash that something writes, with its delete event where the service has change events", func(t *testing.T) {
+		keeps := func(name, keep string) types.Entity {
+			return types.Entity{Name: name, Trash: &types.Trash{KeepFor: keep}}
+		}
+		svc := &types.ServiceDeclaration{Name: "work", Entities: []types.Entity{keeps("Project", "30d"), keeps("Note", ""), keeps("Unused", "30d"), {Name: "Space"}},
+			Collections: []types.Collection{{Name: "notes", Entity: "Note"}}, Commands: []types.Command{{Name: "trash-project", Writes: []string{"Project"}}}}
+		text := render(t, svc, "example.com/spaces/out/rest-api")
+		if !strings.Contains(text, "Trash: []command.TrashPurge{\n\t\t\t{Entity: commandentities.ProjectEntity, Deleted: \"work.project.deleted\"},\n\t\t},") || strings.Contains(text, "collectionentities") || strings.Contains(text, "TreeTables") {
+			t.Errorf("the wiring is\n%s", text)
+		}
+		data := runtimeWiringData{}
+		data.trees(svc, func(component string, sub ...string) string {
+			if component == command.KafkaComponent {
+				return ""
+			}
+			return pkg(component, sub...)
+		})
+		if len(data.Trash) != 1 || data.Trash[0].Deleted != "" {
+			t.Errorf("a service with no change events purges %+v", data.Trash)
 		}
 	})
 	t.Run("ST-SUP-RP14-LC04-T08 A generated service with a tree and no declared worker builds with the removal of the rows below a deleted row", func(t *testing.T) {

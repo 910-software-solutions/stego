@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -31,9 +32,6 @@ func TestMarkedEntity(t *testing.T) {
 	names := []string{"Space", "Node", "Note"}
 	source := treeFile(t, markContext(), names, []string{"Node", "Note"})
 	t.Run("ST-SUP-RP10-LC71-T30 The runtime takes the generated declaration of an entity with a trash and an archive, of its child entity and of their views", func(t *testing.T) {
-		if os.Getenv("SHOW") != "" {
-			t.Log(source)
-		}
 		runtime, err := filepath.Abs("../../../registry/runtime")
 		if err != nil {
 			t.Fatal(err)
@@ -55,8 +53,28 @@ func TestMarkedEntity(t *testing.T) {
 		}
 		cmd := exec.Command(pinnedGo(), "run", "-trimpath", "./command/"+filepath.Base(dir))
 		cmd.Dir = runtime
+		cmd.Env = localtest.GoEnv()
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("the runtime refuses the declarations: %v\n%s", err, output)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC71-T31 A service with change events names an event for each change of a mark that the entity declares, and an entity with none keeps its three", func(t *testing.T) {
+		ctx := markContext()
+		ctx.ServiceName, ctx.PeerNamespaces = "work", map[string]string{KafkaComponent: "events", "outbox": "outbox"}
+		want := `	ChangeEvents: []command.ChangeEvents{{Entity: "Node", Created: "work.node.created", Updated: "work.node.updated", Deleted: "work.node.deleted", ` +
+			`Trashed: "work.node.trashed", Restored: "work.node.restored", Archived: "work.node.archived", Unarchived: "work.node.unarchived"}, ` +
+			`{Entity: "Space", Created: "work.space.created", Updated: "work.space.updated", Deleted: "work.space.deleted"}},` + "\n"
+		if got := ChangeEventsSpec(ctx, []string{"Node", "Space"}); got != want {
+			t.Errorf("the change events are\n%s\nwant\n%s", got, want)
+		}
+		// The longest event name decides whether Kafka takes the names of the entity.
+		ctx.ServiceName = strings.Repeat("o", 128-len(".node.unarchived"))
+		if err := CheckChangeEvents(ctx, "command", "ST-SUP-RC32-OC14", []string{"Node"}); err != nil {
+			t.Error(err)
+		}
+		ctx.ServiceName += "o"
+		if err := CheckChangeEvents(ctx, "command", "ST-SUP-RC32-OC14", []string{"Node"}); err == nil {
+			t.Error("an event name of 129 characters passes")
 		}
 	})
 }

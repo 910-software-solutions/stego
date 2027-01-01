@@ -174,6 +174,9 @@ type runtimeWiringData struct {
 	Trees                    []wiredTree
 	TreeImports              []wiredImport
 	TreeAttempts, TreeValues bool
+	// Trash are the entities with a keep_for that one of them writes, whose rows the controller deletes when their time in
+	// the trash has ended (ST-SUP-RP10-LC76).
+	Trash []wiredTrash
 	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
 	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
 	Limits       rateLimitData
@@ -187,12 +190,16 @@ type runtimeWiringData struct {
 // *command.Entity, and its table.
 type wiredTree struct{ Entity, Value, Table string }
 
+// wiredTrash is one entity of the job trash-purge in the runtime wiring: the Go expression of its generated declaration,
+// and the name of the change event of a delete, or empty for a service with no change events.
+type wiredTrash struct{ Value, Deleted string }
+
 // wiredImport is one package that the runtime wiring imports under a name of its own.
 type wiredImport struct{ Name, Path string }
 
-// trees sets the data of the tree entities of the declaration. The value of an entity comes from the first package that
+// trees sets the data of the tree entities of the declaration and of those with a time in the trash. The value of an entity comes from the first package that
 // declares it to be written: the data package of the collections, else the package of the commands, else that of the
-// workers. A tree that none of them writes has no value, and no row of it can be deleted.
+// workers. An entity that none of them writes has no value, and no row of it can be deleted.
 func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(component string, sub ...string) string) {
 	sources := []struct {
 		wiredImport
@@ -209,7 +216,8 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 		}},
 	}
 	for _, e := range svc.Entities {
-		if e.Tree == nil {
+		keeps := e.Trash != nil && e.Trash.KeepFor != ""
+		if e.Tree == nil && !keeps {
 			continue
 		}
 		for _, source := range sources {
@@ -218,6 +226,16 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 			}
 			if !slices.Contains(d.TreeImports, source.wiredImport) {
 				d.TreeImports = append(d.TreeImports, source.wiredImport)
+			}
+			if keeps {
+				purge := wiredTrash{Value: source.Name + "." + e.Name + "Entity"}
+				if pkg(command.KafkaComponent) != "" {
+					purge.Deleted = command.ChangeEventType(svc.Name, e.Name, command.EventDeleted)
+				}
+				d.Trash = append(d.Trash, purge)
+			}
+			if e.Tree == nil {
+				break
 			}
 			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
 			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })

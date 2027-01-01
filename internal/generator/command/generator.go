@@ -353,7 +353,7 @@ func (m *model) checkChangeEvents() error {
 	}
 	events := map[string]bool{}
 	for _, e := range m.ctx.Entities {
-		for _, action := range []string{EventCreated, EventUpdated, EventDeleted} {
+		for _, action := range EventActions(e) {
 			events[ChangeEventType(m.ctx.ServiceName, e.Name, action)] = true
 		}
 	}

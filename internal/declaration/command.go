@@ -72,6 +72,9 @@ func validateCommandFill(commands []types.Command, facts Facts) []ValidationErro
 const (
 	treeRemovalDestination = "command.tree-removals"
 	treeRemovalWorker      = "tree-removal"
+	// trashPurgeWorker is command.TrashPurgeWorker of the runtime: the job that deletes the rows whose time in the trash
+	// has ended.
+	trashPurgeWorker = "trash-purge"
 )
 
 // reservedDestinations are the outbox destinations that no effect may name: a relationship tuple goes only through
