@@ -22,13 +22,16 @@ func shareOperations(basePath string, g *types.TenantGuests, entities []types.En
 	}
 	base := strings.TrimSuffix(basePath, "/")
 	var shared []string
-	relations := map[string]bool{}
+	relations, given := map[string]bool{}, map[string]bool{}
 	for _, e := range entities {
 		if len(e.Shares) > 0 {
 			shared = append(shared, e.Name)
 		}
-		for relation := range e.Shares {
+		for relation, share := range e.Shares {
 			relations[relation] = true
+			if share.GivenBy != types.ShareGivenByNobody {
+				given[relation] = true
+			}
 		}
 	}
 	slices.Sort(shared)
@@ -46,6 +49,10 @@ func shareOperations(basePath string, g *types.TenantGuests, entities []types.En
 	members := map[string]openAPISchema{"entity": {Type: "string", Enum: shared, Description: "The entity of the row"}, "id": id("The ID of the row"),
 		"as": {Type: "string", Enum: slices.Sorted(maps.Keys(relations)), Description: "What the person gets on the row: one of the shares of the entity"}}
 	share := object([]string{"entity", "id", "as"}, members)
+	// A share that nobody gives any more can still be ended.
+	asked := maps.Clone(members)
+	asked["as"] = openAPISchema{Type: "string", Enum: slices.Sorted(maps.Keys(given)), Description: "What the person gets on the row: one of the shares of the entity"}
+	asking := object([]string{"entity", "id", "as"}, asked)
 	account := id("The account of the person, which the list of shares gives")
 	invitation := id("The ID of the invitation, which opens nothing")
 	next := text("The cursor of the next page, when there is one")
@@ -57,7 +64,7 @@ func shareOperations(basePath string, g *types.TenantGuests, entities []types.En
 	item := object([]string{"share", "account", "guest", "invitation_id", "shared_at"}, map[string]openAPISchema{"share": share, "account": account,
 		"guest": {Type: "boolean", Description: "True for a person who is no member of the tenant"}, "invitation_id": invitation, "shared_at": at("The time when the person accepted")})
 	page := object([]string{"items"}, map[string]openAPISchema{"items": list(item), "invitations": list(open), "next_cursor": next})
-	given := object([]string{"tenant_id", "share"}, map[string]openAPISchema{"tenant_id": text("The tenant of the row, a value of the header " + tenantHeader), "share": share})
+	answer := object([]string{"tenant_id", "share"}, map[string]openAPISchema{"tenant_id": text("The tenant of the row, a value of the header " + tenantHeader), "share": share})
 	mine := object([]string{"tenant_id", "share", "shared_at"}, map[string]openAPISchema{"tenant_id": text("The tenant of the row, a value of the header " + tenantHeader), "share": share, "shared_at": at("The time when the caller accepted")})
 	ended := maps.Clone(members)
 	ended["account"] = account
@@ -74,13 +81,13 @@ func shareOperations(basePath string, g *types.TenantGuests, entities []types.En
 		{Name: "id", In: "query", Description: "The ID of the row, with entity", Schema: openAPISchema{Type: "string", Format: "uuid"}}}, paged...)
 	tenant = map[string]map[string]openAPIOperation{
 		base + tenancy.ShareInvitationsPath: {"post": peopleChange(peopleOperation(shareTag, "Share one row with a person by an invitation", "shareRow", true, "201", invited,
-			map[string]string{"404": "the row is not there", "409": "Conflict: problem code invitation.limit, the tenant has as many open invitations as it may"}), &share)},
+			map[string]string{"404": "the row is not there", "409": "Conflict: problem code invitation.limit, the tenant has as many open invitations as it may"}), &asking)},
 		base + tenancy.WithdrawSharePath: {"post": withdraw},
 		base + tenancy.SharesPath:        {"get": shares},
-		base + tenancy.EndSharePath:      {"post": peopleChange(peopleOperation(shareTag, "End the share of a person on a row", "endShare", true, "200", given, maps.Clone(noShare)), &ending)},
-		base + tenancy.LeaveSharePath:    {"post": peopleChange(peopleOperation(shareTag, "End a share of the caller", "leaveShare", false, "200", given, maps.Clone(noShare)), &share)},
+		base + tenancy.EndSharePath:      {"post": peopleChange(peopleOperation(shareTag, "End the share of a person on a row", "endShare", true, "200", answer, maps.Clone(noShare)), &ending)},
+		base + tenancy.LeaveSharePath:    {"post": peopleChange(peopleOperation(shareTag, "End a share of the caller", "leaveShare", false, "200", answer, maps.Clone(noShare)), &share)},
 	}
-	accept := peopleOperation(shareTag, "Accept an invitation to one row", "acceptShare", false, "200", given, map[string]string{
+	accept := peopleOperation(shareTag, "Accept an invitation to one row", "acceptShare", false, "200", answer, map[string]string{
 		"409": "Conflict: problem code share.exists, the caller has the share already, or share.limit, the row, the tenant or the caller has as many shares as it may; the invitation stays open",
 		"429": "Too many requests: problem code rate.caller_limited, the caller tried more than 10 secrets in a minute"})
 	accept.Responses["404"] = openAPIResponse{Description: "Not found: problem code invitation.not_valid, the one answer to each secret that gives the caller nothing"}
