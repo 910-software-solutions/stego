@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -22,6 +23,12 @@ func (r *Repository[T]) CreateAll(ctx context.Context, values []T, parents ...Re
 	s, e := r.st, r.entity
 	if len(values) > MaxRows {
 		return nil, s.breakWith(internalf("a CreateAll of %s takes %d rows, and at most %d", e.spec.Name, len(values), MaxRows))
+	}
+	if len(e.spec.Caller) > 0 {
+		values = slices.Clone(values)
+		for i := range values {
+			values[i] = r.byCaller(values[i])
+		}
 	}
 	parents = nonNil(parents)
 	refs, rows, err := r.checkCreateAll(values, parents)
@@ -104,9 +111,32 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	if e.spec.DeleteRows == "" || e.spec.LockAtMost > MaxRows {
 		return 0, false, s.breakWith(internalf("a DeleteAll of %s needs an entity with the statement DeleteRows and a Lock at most of 1 to %d", e.spec.Name, MaxRows))
 	}
+	if e.spec.Tree != nil {
+		// The lock of the tree comes before the locks of its rows, as in Delete (ST-SUP-RP10-LC66).
+		if err := r.lockTree(ctx, false); err != nil {
+			return 0, false, err
+		}
+	}
 	rows, more, err := r.lockList(ctx, l, parent, listBound{whole: true, part: part}, args)
 	if err != nil || len(rows) == 0 {
 		return 0, false, err
+	}
+	all := len(rows)
+	if e.spec.Tree != nil {
+		// A row with rows below it goes with them, as in Delete, and the others in one statement (ST-SUP-RP10-LC67).
+		single := rows[:0:0]
+		for _, row := range rows {
+			done, err := r.deleteTree(ctx, view[T]{value: row.value, meta: row.meta})
+			if err != nil {
+				return 0, false, err
+			}
+			if !done {
+				single = append(single, row)
+			}
+		}
+		if rows = single; len(rows) == 0 {
+			return all, more, nil
+		}
 	}
 	values, ids := make([]view[T], len(rows)), make([]string, len(rows))
 	for i, row := range rows {
@@ -141,7 +171,7 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	if err := s.writeTuples(ctx); err != nil {
 		return 0, false, err
 	}
-	return len(rows), more, nil
+	return all, more, nil
 }
 
 // checkDeleteRows refuses a statement DeleteRows that does not take the tenant and the IDs alone.

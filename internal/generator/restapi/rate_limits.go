@@ -29,11 +29,13 @@ func rateLimited(ctx gen.Context, collections map[string]types.Collection) (func
 			if err != nil {
 				return nil, err
 			}
-			route, err := collectionHTTPRoute(op, ctx.BasePath+base)
+			routes, err := collectionHTTPRoutes(op, ctx.BasePath+base)
 			if err != nil {
 				return nil, err
 			}
-			unlimited[route.pattern()] = true
+			for _, route := range routes {
+				unlimited[route.pattern()] = true
+			}
 		}
 	}
 	declared := func(route string, l *types.RouteLimit) {

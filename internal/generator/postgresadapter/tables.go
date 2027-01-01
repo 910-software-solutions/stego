@@ -337,6 +337,9 @@ type tableModel struct {
 	// Secret, so the schema check of the release before takes no unique index of a later step on them
 	// (ST-SUP-RP15-LC01; security review of PR #484, L2).
 	secret []string
+	// tree is the column of the parent of the table of an entity with a tree, or empty for any other table. The table
+	// then has the column types.TreeRemovedColumn and the tree index (ST-SUP-RC01-OC59).
+	tree string
 	// invariants are the declared invariants on the entity of the table that the adapter emits after its indexes
 	// (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	invariants []invariantModel
@@ -373,6 +376,9 @@ func searchName(table, column string) string { return sqlName(table, column, "se
 
 // prefixName gives the name of the prefix index of a column of a table (ST-SUP-RC01-OC55).
 func prefixName(table, column string) string { return sqlName(table, column, "prefix") }
+
+// treeName gives the name of the tree index of a table whose rows name their parent in column (ST-SUP-RC01-OC59).
+func treeName(table, column string) string { return sqlName(table, column, "tree") }
 
 // lowerName gives the name of the lower-case copy of a column: <column>_lower, cut as sqlName cuts a name, as the
 // runtime's manifest.LowerColumn and query.LowerColumn give it (ST-SUP-RC01-OC55).
@@ -451,6 +457,12 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 		if entity.ResourceType != "" {
 			table.columns = append(table.columns, columnModel{name: tokenColumn, typ: "text", notNull: true, defaultClause: " DEFAULT ''", manifestDefault: "''::text"})
 		}
+		if table.tree, err = treeColumn(entity); err != nil {
+			return nil, tableFault(table, err)
+		}
+		if table.tree != "" {
+			table.columns = append(table.columns, columnModel{name: types.TreeRemovedColumn, typ: "timestamp with time zone"})
+		}
 		for _, field := range entity.Fields {
 			if field.Type != types.FieldTypeRef || field.To == "" {
 				continue
@@ -467,7 +479,12 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 				table.checks = append(table.checks, check)
 			}
 		}
-		table.search = searchColumns(entity, ctx.Collections)
+		searched := entity
+		if treeAdopted(ctx, entity.Name) {
+			// The table keeps the search index that its parent had before the step of the tree, which only adds.
+			searched.Tree = nil
+		}
+		table.search = searchColumns(searched, ctx.Collections)
 		table.prefix = prefixColumns(ctx, entity)
 		table.unique = uniqueKeys(entity, upsertKeys[entity.Name])
 		for _, columns := range within.to[entity.Name] {
@@ -542,6 +559,11 @@ func checkNamesApart(models []tableModel) error {
 				return tableFault(table, err)
 			}
 		}
+		if table.tree != "" {
+			if err := claim(relations, treeName(table.name, table.tree), "the tree index of "+table.name+" ("+table.tree+")"); err != nil {
+				return tableFault(table, err)
+			}
+		}
 		for _, invariant := range table.invariants {
 			if invariant.kind == invariantUnique {
 				if err := claim(relations, invariant.name, "the index of the declared invariant "+invariant.name); err != nil {
@@ -598,6 +620,33 @@ func checkNamesApart(models []tableModel) error {
 		}
 	}
 	return nil
+}
+
+// treeColumn gives the column of the parent of an entity with a tree, or empty for any other entity. It refuses a
+// parent that is not a reference of the entity to itself, and a field with the name of the column that the adapter adds.
+func treeColumn(entity types.Entity) (string, error) {
+	if entity.Tree == nil {
+		return "", nil
+	}
+	parent := ""
+	for _, field := range entity.Fields {
+		if field.ColumnName() == types.TreeRemovedColumn {
+			return "", fmt.Errorf("entity %s: the field %s takes the name of the column that a tree adds to its table; give it another name", entity.Name, field.Name)
+		}
+		if field.Name == entity.Tree.Parent && field.Type == types.FieldTypeRef && field.To == entity.Name && field.Optional {
+			parent = field.ColumnName()
+		}
+	}
+	if parent == "" {
+		return "", fmt.Errorf("entity %s: the parent %s of its tree is not an optional reference of the entity to itself", entity.Name, entity.Tree.Parent)
+	}
+	return parent, nil
+}
+
+// treeAdopted tells whether a schema change makes the entity a tree, so that its table was there before the tree
+// (ST-SUP-RC01-OC59).
+func treeAdopted(ctx gen.Context, entity string) bool {
+	return slices.ContainsFunc(ctx.SchemaChanges, func(c types.SchemaChange) bool { return c.Kind == "tree" && c.Entity == entity })
 }
 
 // withinKey is the composite key of one reference that declares within a field (ST-SUP-RC01-OC46): the referring
@@ -658,9 +707,9 @@ type withinKeySet struct {
 }
 
 // withinKeys gives the composite key of each reference that declares within a field (ST-DECL-INV93,
-// ST-SUP-RC01-OC46), in the order of the entities and of their fields. It refuses a within of a reference of an
-// entity to itself, whose key would refer to a unique key that its own CREATE TABLE does not hold yet, and of two
-// tables of which only one holds the tenant column, whose keys cannot match.
+// ST-SUP-RC01-OC46), in the order of the entities and of their fields. Of the references of an entity to itself it
+// takes only the parent of a tree, whose key keeps a row and its parent in one container (ST-DECL-INV118). It refuses
+// a within of two tables of which only one holds the tenant column, whose keys cannot match.
 func withinKeys(entities []types.Entity, owned map[string]bool) (withinKeySet, error) {
 	set := withinKeySet{from: map[string][]withinKey{}, to: map[string][][]string{}}
 	byName := map[string]types.Entity{}
@@ -696,8 +745,8 @@ func withinKeys(entities []types.Entity, owned map[string]bool) (withinKeySet, e
 			switch {
 			case !known || !ownOK || !theirsOK:
 				return withinKeySet{}, fmt.Errorf("entity %s: the reference %s is held within %s, which %s and %s do not both declare", e.Name, field.Name, within, e.Name, field.To)
-			case field.To == e.Name:
-				return withinKeySet{}, fmt.Errorf("entity %s: the reference %s refers to its own entity and is held within %s; the composite key of a reference to its own table is not built", e.Name, field.Name, within)
+			case field.To == e.Name && (e.Tree == nil || e.Tree.Parent != field.Name):
+				return withinKeySet{}, fmt.Errorf("entity %s: the reference %s refers to its own entity and is held within %s; the composite key of a reference to its own table is built only for the parent of a tree", e.Name, field.Name, within)
 			case owned[e.Name] != owned[field.To]:
 				return withinKeySet{}, fmt.Errorf("entity %s: the reference %s is held within %s, but only one of %s and %s holds the tenant column, so the composite key cannot match", e.Name, field.Name, within, e.Name, field.To)
 			}
@@ -887,6 +936,28 @@ func prefixIndexDefinition(table tableModel, column string) string {
 		" USING btree (" + deparsedList(append(append([]string{}, table.lead...), lowerName(column))) + ")"
 }
 
+// treeKeys gives the key columns of the tree index: the tenant column, the parent and the key. The index serves each
+// read of one level: the rows below a row in the order of their IDs, and with them the walks down and the counts, and
+// the check of the foreign key of the parent when a row is deleted. The walks up read the primary key.
+func treeKeys(table tableModel) []string {
+	return append(append([]string{}, table.lead...), table.tree, keyColumn)
+}
+
+// treeIndexSQL gives the statement of the tree index (ST-SUP-RC01-OC59). Its tenant column has no COLLATE, as in a
+// prefix index and unlike a search index: each statement of a tree and the tenant policy compare the tenant in the
+// default collation, and PostgreSQL uses an index only for a compare in the collation of the key.
+func treeIndexSQL(table tableModel) string {
+	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(treeName(table.name, table.tree)),
+		sqlIdentifier(table.name), strings.Join(quoted(treeKeys(table)), ", "))
+}
+
+// treeIndexDefinition gives the definition of the tree index as pg_get_indexdef writes it, which the migration of the
+// step that builds it checks (indexBuilt).
+func treeIndexDefinition(table tableModel) string {
+	return "CREATE INDEX " + deparsedName(treeName(table.name, table.tree)) + " ON public." + deparsedName(table.name) +
+		" USING btree (" + deparsedList(treeKeys(table)) + ")"
+}
+
 func uniqueIndexSQL(table tableModel, columns []string) string {
 	return fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s);\n", sqlIdentifier(uniqueName(table.name, columns)),
 		sqlIdentifier(table.name), uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), false))
@@ -965,6 +1036,9 @@ func tableSQL(table tableModel) string {
 		lines = append(lines, "CONSTRAINT "+sqlIdentifier(check.name)+" CHECK ("+check.expression+")")
 	}
 	for _, fk := range table.foreign {
+		if ownIndexKey(table, fk) {
+			continue // indexSQL adds it.
+		}
 		lines = append(lines, "CONSTRAINT "+sqlIdentifier(fk.name)+" "+foreignSQL(fk))
 	}
 	fmt.Fprintf(&out, "CREATE TABLE public.%s (\n  %s\n);\n", sqlIdentifier(table.name), strings.Join(lines, ",\n  "))
@@ -975,7 +1049,14 @@ func tableSQL(table tableModel) string {
 	return out.String()
 }
 
-// indexSQL gives the indexes of one table: its search indexes and its unique indexes.
+// ownIndexKey tells whether the foreign key refers to a unique index of its own table, as the within key of the parent
+// of a tree does (ST-SUP-RC01-OC59): CREATE TABLE cannot hold it, because the index comes after the table.
+func ownIndexKey(table tableModel, fk foreignModel) bool {
+	return fk.table == table.name && !slices.Equal(fk.to, append(append([]string{}, table.lead...), keyColumn))
+}
+
+// indexSQL gives the indexes of one table: its search indexes and its unique indexes, and the foreign key that refers
+// to one of them.
 func indexSQL(table tableModel) string {
 	var out strings.Builder
 	// A list filters a table on its scope field, its implicit fields and the fields of its search, each with the
@@ -987,8 +1068,17 @@ func indexSQL(table tableModel) string {
 	for _, column := range table.prefix {
 		out.WriteString(prefixIndexSQL(table, column))
 	}
+	// The rows below a row of a tree are read through its tree index (ST-SUP-RC01-OC59).
+	if table.tree != "" {
+		out.WriteString(treeIndexSQL(table))
+	}
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))
+	}
+	for _, fk := range table.foreign {
+		if ownIndexKey(table, fk) {
+			fmt.Fprintf(&out, "ALTER TABLE public.%s ADD CONSTRAINT %s %s;\n", sqlIdentifier(table.name), sqlIdentifier(fk.name), foreignSQL(fk))
+		}
 	}
 	// The declared invariants on the entity of the table (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	for _, invariant := range table.invariants {
@@ -998,14 +1088,15 @@ func indexSQL(table tableModel) string {
 }
 
 // searchColumns gives the columns of the entity that a list of a collection over it filters on, in the entity's
-// order: the scope field and the implicit fields of each collection with list, and the fields that its search takes,
+// order: the scope field and the implicit fields of each collection that gives pages of rows (types.Collection.Lists:
+// list, and children and shared of a tree), and the fields that its search takes,
 // which are the fields that are not pii or secret, of a text, enum, number or bool type, and not out of the search
-// (Searchable).
+// (Searchable). The parent of a tree has none, also with searchable: true: its tree index has the same two keys first.
 func searchColumns(entity types.Entity, collections []types.Collection) []string {
 	filtered := map[string]bool{}
 	listed := false
 	for _, c := range collections {
-		if c.Entity != entity.Name || !slices.Contains(c.Operations, types.OpList) {
+		if c.Entity != entity.Name || !c.Lists() {
 			continue
 		}
 		listed = true
@@ -1021,6 +1112,9 @@ func searchColumns(entity types.Entity, collections []types.Collection) []string
 	}
 	var columns []string
 	for _, f := range entity.Fields {
+		if entity.Tree != nil && f.Name == entity.Tree.Parent {
+			continue
+		}
 		if filtered[f.Name] || Searchable(f) {
 			columns = append(columns, f.ColumnName())
 		}
@@ -1034,7 +1128,7 @@ func searchColumns(entity types.Entity, collections []types.Collection) []string
 func prefixColumns(ctx gen.Context, entity types.Entity) []string {
 	collections := ctx.Collections
 	listed := slices.ContainsFunc(collections, func(c types.Collection) bool {
-		return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
+		return c.Entity == entity.Name && c.Lists()
 	})
 	if !listed {
 		return nil
@@ -1178,6 +1272,11 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		return nil, nil, err
 	} else if ok {
 		files = append(files, relate)
+	}
+	if tree, ok, err := generateTreeSteps(ctx.OutputNamespace, steps); err != nil {
+		return nil, nil, err
+	} else if ok {
+		files = append(files, tree)
 	}
 	if duplicates, ok, err := generateDuplicateCounts(ctx); err != nil {
 		return nil, nil, err

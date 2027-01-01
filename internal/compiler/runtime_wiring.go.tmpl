@@ -22,7 +22,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Members}}
+{{- if or .API .Commands .Members .Trees}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -64,6 +64,9 @@ import (
 {{- end}}
 {{- if .Inbox}}
 	subscriptions {{printf "%q" .Inbox}}
+{{- end}}
+{{- range .TreeImports}}
+	{{.Name}} {{printf "%q" .Path}}
 {{- end}}
 )
 
@@ -335,6 +338,22 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 			// (ST-SUP-RC38-OC01).
 			Inboxes: subscriptions.Inboxes,
 {{- end}}
+{{- if .Trees}}
+			// The entities with a tree, whose rows below a deleted row the outbox worker deletes, and their tables, on
+			// which the migration job grants the worker role SELECT and DELETE (ST-SUP-RP10-LC67).
+			Trees: map[string]command.TreeEntity{
+{{- range .Trees}}
+				{{printf "%q" .Entity}}: {{.Value}},
+{{- end}}
+			},
+			TreeTables: []string{ {{- range $i, $t := .Trees}}{{if $i}}, {{end}}{{printf "%q" $t.Table}}{{end -}} },
+{{- if .TreeAttempts}}
+			TreeAttempts: true,
+{{- end}}
+{{- if .TreeValues}}
+			TreeValues: true,
+{{- end}}
+{{- end}}
 		},
 {{- if .Workers}}
 		WorkerEntities: workerrunners.Entities(), WorkerNames: workerrunners.Names(),
@@ -408,7 +427,7 @@ func senders() []outbox.Declared {
 
 // destinations gives the declared rules of each destination that the outbox worker of the service registers: those
 // of the components{{if .API}} and of the after slots of the collections{{end}}{{if .Consumers}} and of the consumed destinations of the workers{{end}}.
-// The runtime adds those of authz itself.
+// The runtime adds those of authz{{if .Trees}} and of the removal of the rows below a deleted row of a tree{{end}} itself.
 func destinations() []outbox.Rules {
 	rules := svcoutbox.Rules()
 {{- if .API}}

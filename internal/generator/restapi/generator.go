@@ -16,6 +16,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/query"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -1336,7 +1337,7 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1535,6 +1536,8 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		itemOps := make(map[string]openAPIOperation)
 		// below are the operations of the paths below a row, by the end of the path.
 		below := map[string]map[string]openAPIOperation{}
+		// beside are those of the paths below the collection that name no row, such as the top level of a tree.
+		beside := map[string]map[string]openAPIOperation{}
 
 		shown := entityMap[eb.Entity].WrittenName()
 		collPascal := collectionToPascalCase(eb.Name)
@@ -1549,43 +1552,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 
 			switch op {
 			case types.OpList:
-				listParams := append([]openAPIParam{}, parentParams...)
-				// The list pages by pageSize and the sealed cursor of the query runtime, and orders by orderBy
-				// (ST-SUP-RC20-OC38).
-				listParams = append(listParams, openAPIParam{
-					Name:     "pageSize",
-					In:       "query",
-					Required: false,
-					Schema:   openAPISchema{Type: "integer", Default: 100},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "cursor",
-					In:          "query",
-					Required:    false,
-					Description: "The next value of the previous page",
-					Schema:      openAPISchema{Type: "string"},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "orderBy",
-					In:          "query",
-					Required:    false,
-					Description: "Comma-separated list of field_name or field_name asc|desc",
-					Schema:      openAPISchema{Type: "string"},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "fields",
-					In:          "query",
-					Required:    false,
-					Description: "Comma-separated field names for sparse fieldset selection",
-					Schema:      openAPISchema{Type: "string"},
-				})
-				listParams = append(listParams, openAPIParam{
-					Name:        "search",
-					In:          "query",
-					Required:    false,
-					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed, apiVersion(basePath)),
-					Schema:      openAPISchema{Type: "string"},
-				})
+				listParams := append(append([]openAPIParam{}, parentParams...), listQueryParams(entityMap[eb.Entity], eb.Implicit, prefixed, apiVersion(basePath))...)
 				// When scope is set without a parent, the scope value is passed
 				// as a query parameter — declare it in the OpenAPI spec.
 				if len(eb.Scope) > 0 && eb.ParentEntity() == "" {
@@ -1830,6 +1797,33 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if op, ok := itemOps["patch"]; ok {
 			itemOps["patch"] = erasable(keys.apply(op, types.OpPatch), entities, []string{eb.Entity}, errorTypeBase)
 		}
+		if e := entityMap[eb.Entity]; e.Tree != nil {
+			for method, operation := range map[string]types.Operation{"post": types.OpCreate, "put": types.OpUpsert} {
+				if op, ok := collectionOps[method]; ok {
+					collectionOps[method] = treeConflictResponse(e, operation, op)
+				}
+			}
+			for method, operation := range map[string]types.Operation{"patch": types.OpPatch, "put": types.OpUpdate, "delete": types.OpDelete} {
+				if op, ok := itemOps[method]; ok {
+					itemOps[method] = treeConflictResponse(e, operation, op)
+				}
+			}
+			operations, item := treeOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed, apiVersion(basePath)), trees[e.Name].Counts)
+			if name := treeItemSchema(eb); len(item.AllOf) > 0 {
+				if _, taken := spec.Components.Schemas[name]; taken {
+					return gen.File{}, fmt.Errorf("the schema %s of the items of the tree of the collection %s is also the schema of an entity or a request; give one of them another name", name, eb.Name)
+				}
+				spec.Components.Schemas[name] = item
+			}
+			for path, op := range operations {
+				served := map[string]openAPIOperation{"get": revocationHeaders("get", op)}
+				if end, ok := strings.CutPrefix(path, itemPath); ok {
+					below[end] = served
+				} else {
+					beside[strings.TrimPrefix(path, collectionPath)] = served
+				}
+			}
+		}
 		if len(collectionOps) > 0 {
 			spec.Paths[collectionPath] = openAPIPathItem{Operations: collectionOps}
 		}
@@ -1838,20 +1832,22 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		}
 		for _, f := range entityMap[eb.Entity].FileFields() {
 			if servesFiles(eb) {
-				below["/"+f.Name] = fileOperations(eb, entityMap[eb.Entity], f, parentParams)
-				if f.Outside {
-					below["/"+f.Name+uploadAddress] = resumeOperations(eb, entityMap[eb.Entity], f, parentParams)
+				for path, operations := range filePaths(eb, entityMap[eb.Entity], f, parentParams, apiVersion(basePath), responseFormat == "envelope") {
+					below[path] = operations
 				}
 			}
 		}
 		for end, operations := range below {
 			spec.Paths[itemPath+end] = openAPIPathItem{Operations: operations}
 		}
+		for end, operations := range beside {
+			spec.Paths[collectionPath+end] = openAPIPathItem{Operations: operations}
+		}
 		addresses, err := collectionAddresses(eb, collectionMap, entityMap, apiVersion(basePath))
 		if err != nil {
 			return gen.File{}, err
 		}
-		addOldAddresses(&spec, basePath, addresses, collectionOps, itemOps, below, shown, collPascal+"PatchRequest")
+		addOldAddresses(&spec, basePath, addresses, collectionOps, itemOps, beside, below, shown, collPascal+"PatchRequest", treeItemSchema(eb))
 	}
 
 	// The command and query routes of the service (ST-SUP-RC20-OC53).
@@ -1895,6 +1891,48 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		Path:    path.Join(ns, "openapi.json"),
 		Content: data,
 	}, nil
+}
+
+// listQueryParams gives the query parameters of a list of the entity of a collection with the implicit fields.
+func listQueryParams(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool, version int) []openAPIParam {
+	var listParams []openAPIParam
+	// The list pages by pageSize and the sealed cursor of the query runtime, and orders by orderBy
+	// (ST-SUP-RC20-OC38).
+	listParams = append(listParams, openAPIParam{
+		Name:     "pageSize",
+		In:       "query",
+		Required: false,
+		Schema:   openAPISchema{Type: "integer", Default: 100},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "cursor",
+		In:          "query",
+		Required:    false,
+		Description: "The next value of the previous page",
+		Schema:      openAPISchema{Type: "string"},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "orderBy",
+		In:          "query",
+		Required:    false,
+		Description: "Comma-separated list of field_name or field_name asc|desc",
+		Schema:      openAPISchema{Type: "string"},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "fields",
+		In:          "query",
+		Required:    false,
+		Description: "Comma-separated field names for sparse fieldset selection",
+		Schema:      openAPISchema{Type: "string"},
+	})
+	listParams = append(listParams, openAPIParam{
+		Name:        "search",
+		In:          "query",
+		Required:    false,
+		Description: searchDescription(e, implicit, prefixed, version),
+		Schema:      openAPISchema{Type: "string"},
+	})
+	return listParams
 }
 
 // tenantHeader is the header with which a request selects one of the tenants of its person (ST-SUP-RC27-OC11).
@@ -2279,6 +2317,7 @@ func keptPatchDescription(f types.Field, typeDescription string) string {
 //  3. named "created_by" or "updated_by" — populated from authenticated identity
 //  4. named "generation" — server-managed version counter
 //  5. type: file — set by its upload route or by a command
+//  6. value_from — the subject ID of the caller of the create (ST-DECL-INV119)
 func isServerManaged(f types.Field) bool {
 	if f.Computed {
 		return true
@@ -2291,7 +2330,7 @@ func isServerManaged(f types.Field) bool {
 	if f.Type == types.FieldTypeTimestamp && !f.ClientSetTime() {
 		return true
 	}
-	if f.Name == "created_by" || f.Name == "updated_by" {
+	if f.Name == "created_by" || f.Name == "updated_by" || f.FromCaller() {
 		return true
 	}
 	if f.Name == "generation" {
@@ -2662,7 +2701,10 @@ type openAPIOperation struct {
 	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
 	Upload bool `json:"x-stego-upload,omitempty"`
 	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC77).
-	OldAddress  bool   `json:"x-stego-old-address,omitempty"`
+	OldAddress bool `json:"x-stego-old-address,omitempty"`
+	// OldNameOf marks an operation of a file field at an old name of the field, and gives the present one
+	// (ST-SUP-RC20-OC73).
+	OldNameOf   string `json:"x-stego-old-name-of,omitempty"`
 	Deprecated  bool   `json:"deprecated,omitempty"`
 	Description string `json:"description,omitempty"`
 }

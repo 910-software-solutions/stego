@@ -73,6 +73,8 @@ type Field struct {
 	// views of the rest-api handlers set it, for an optional field, and no fill reads them (ST-SUP-Q128 (B)); the
 	// values that fills read keep the zero value for NULL.
 	Pointer bool
+	// Kept tells that the field holds a file whose versions stay, so the read always gives the number of the version.
+	Kept bool
 }
 
 // Value is the read-only value type of one entity on the runtime data path: its Go type, its table and the columns
@@ -115,7 +117,7 @@ func ValueOf(entity types.Entity) (Value, error) {
 		}
 		goNames[name] = true
 		v.Fields = append(v.Fields, Field{Column: f.ColumnName(), GoName: name, GoType: goType, Read: read, Type: f.Type,
-			Sensitivity: f.Sensitivity})
+			Sensitivity: f.Sensitivity, Kept: f.KeepsVersions()})
 	}
 	v.Fields = append(v.Fields,
 		Field{Column: "created_time", GoName: "CreatedTime", GoType: "time.Time", Read: ReadTime, Type: types.FieldTypeTimestamp},

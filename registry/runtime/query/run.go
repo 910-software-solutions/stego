@@ -306,8 +306,8 @@ var fillLog = authz.NewCauseLog(nil)
 // whose cause no other log line names (ST-SUP-RP11-LC10): the query name and the fixed cause class, and no error
 // text, no value and no ID of a row or of the request. A declared refusal, a missing row, a bad request and a
 // read that a retry may pass (statusOf) write no line; nor does a decision that the provider refused, which
-// query.authz.undecided names, or a resource search over its bound, which query.cardinality.exceeded names. A fill
-// whose caller went away (CallerGone of ctx, the context of the request) is no failure of the server: it writes the
+// query.authz.undecided names, or a resource search or a read of grants over its bound, which
+// query.cardinality.exceeded and query.shared.exceeded name. A fill whose caller went away (CallerGone of ctx, the context of the request) is no failure of the server: it writes the
 // debug line query.caller_gone and no error line, and is answered 499 (ST-SUP-Q260). A read that wrote no
 // query.authz.undecided line because its own context was cancelled, while ctx is still live, writes this line.
 func logFillFailure(ctx context.Context, query string, err error) {

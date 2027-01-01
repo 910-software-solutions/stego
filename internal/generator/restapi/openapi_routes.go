@@ -12,6 +12,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/query"
 	"github.com/910-software-solutions/stego/internal/types"
 	"github.com/getkin/kin-openapi/openapi3"
 	legacyrouter "github.com/getkin/kin-openapi/routers/legacy"
@@ -68,7 +69,7 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, limited, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -87,11 +88,15 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
+	trees, err := query.TreeReads(ctx)
+	if err != nil {
+		return gen.File{}, fmt.Errorf("rest-api: %w", err)
+	}
 	limited, err := rateLimited(ctx, collectionMap)
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, limited, routes)
+	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,

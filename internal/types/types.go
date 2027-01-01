@@ -61,6 +61,11 @@ const (
 	OpList   Operation = "list"
 	OpUpsert Operation = "upsert"
 	OpPatch  Operation = "patch"
+	// The reads of a collection over an entity that declares a tree (TreeOperations, ST-DECL-INV118).
+	OpChildren Operation = "children"
+	OpPath     Operation = "path"
+	OpSize     Operation = "size"
+	OpShared   Operation = "shared"
 	// OpActivity serves who created, changed and deleted a row, and OpViewers who viewed it and when they last did
 	// (ST-DECL-EN04, ST-SUP-RC20-OC70).
 	OpActivity Operation = "activity"
@@ -79,6 +84,11 @@ var ValidOperations = map[Operation]bool{
 	OpList:   true,
 	OpUpsert: true,
 	OpPatch:  true,
+
+	OpChildren: true,
+	OpPath:     true,
+	OpSize:     true,
+	OpShared:   true,
 
 	OpActivity: true,
 	OpViewers:  true,
@@ -133,6 +143,9 @@ type Field struct {
 	// (a)). create lets only a create set it; never lets no collection write set it, and a create stores its
 	// default. Omitted means always. A command or a worker may change the field in each case.
 	Writable string `yaml:"writable,omitempty" json:"Writable,omitempty"`
+	// ValueFrom is caller_id on a string field that a create fills with the subject ID of the caller: no client value
+	// sets it, and no later write changes it (ST-DECL-EN03, ST-DECL-INV119). Empty means no such source.
+	ValueFrom string `yaml:"value_from,omitempty" json:"ValueFrom,omitempty"`
 	// Attempts limits the wrong checks of a compare-only secret field: the runtime counts each check of the field
 	// before it verifies the value, and fails each check at the limit (ST-DECL-EN03, ST-DECL-INV104, decision
 	// ST-SUP-Q185 (a), security review of PR #451, H1). Nil is no limit.
@@ -152,6 +165,9 @@ type Field struct {
 	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
 	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
 	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// Versions is, for a file field only, VersionsKeep for a field that keeps each version of its file, or empty for one
+	// whose file is written once (ST-DECL-EN03).
+	Versions string `yaml:"versions,omitempty" json:"Versions,omitempty"`
 	// Scan is, for a file field only, the provider that checks each file before anyone reads it, or nil for none
 	// (ST-DECL-EN03, ST-SUP-RP31-LC06).
 	Scan *FileScan `yaml:"scan,omitempty" json:"Scan,omitempty"`
@@ -243,10 +259,22 @@ const (
 // WritableValues are the values of the writable setting of a field, in the order a fault lists them.
 var WritableValues = []string{WritableAlways, WritableCreate, WritableNever}
 
+// ValueFromCallerID is the value_from of a field that a create fills with the subject ID of the caller
+// (ST-DECL-INV119).
+const ValueFromCallerID = "caller_id"
+
+// ValueFromValues are the values of the value_from setting of a field.
+var ValueFromValues = []string{ValueFromCallerID}
+
+// FromCaller tells whether a create fills the field with the subject ID of the caller (ST-DECL-INV119).
+func (f Field) FromCaller() bool { return f.ValueFrom == ValueFromCallerID }
+
 // Kept tells whether a collection write keeps the stored value of the field: its writable setting is create or
-// never, so an update, an upsert of a stored row and a patch refuse another value (ST-SUP-RC20-OC44 to
-// ST-SUP-RC20-OC46).
-func (f Field) Kept() bool { return f.Writable == WritableCreate || f.Writable == WritableNever }
+// never, or its create takes the subject ID of the caller, so an update, an upsert of a stored row and a patch refuse
+// another value (ST-SUP-RC20-OC44 to ST-SUP-RC20-OC46, ST-DECL-INV119).
+func (f Field) Kept() bool {
+	return f.Writable == WritableCreate || f.Writable == WritableNever || f.FromCaller()
+}
 
 // Public tells whether the field is of the sensitivity public: written public, or with no sensitivity, which means the
 // same (ST-DECL-EN03, decision ST-DECL-Q46 (a)). A list searches and orders a public field, and its table has a search
@@ -358,6 +386,9 @@ type Entity struct {
 	// Events are the fields that each change event of the entity carries, or nil for an event with no field value
 	// (ST-DECL-EN02, ST-DECL-INV105, decision ST-SUP-Q184 (c)).
 	Events *EntityEvents `yaml:"events,omitempty" json:"Events,omitempty"`
+	// Tree makes the rows of the entity a tree by an optional reference of the entity to itself, or nil for an
+	// entity that is no tree (ST-DECL-EN02, ST-DECL-INV118).
+	Tree *Tree `yaml:"tree,omitempty" json:"Tree,omitempty"`
 	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
 	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
 	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`
@@ -478,6 +509,11 @@ type Collection struct {
 	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
 	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
 	Patchable   []string          `yaml:"patchable,omitempty"`
+	// Can are the permissions that each item of children and shared answers for the caller, and Shared the relations
+	// whose direct grants to the caller the operation shared reads (ST-DECL-INV118). Their JSON leaves them out when
+	// they are empty, so a digest of a collection with neither stays as it was.
+	Can    []string `yaml:"can,omitempty" json:"Can,omitempty"`
+	Shared []string `yaml:"shared,omitempty" json:"Shared,omitempty"`
 	// RateLimits are the limits of the operations of the collection by operation name, and default for each operation
 	// that it does not name (ST-DECL-EN04).
 	RateLimits map[string]*RouteLimit `yaml:"rate_limits,omitempty"`

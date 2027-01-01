@@ -937,6 +937,46 @@ has a new name.
 2. Run `stego test` and `stego fill sign <fill>` for each fill that you
    changed.
 
+## Check who may move a row out of its parent
+
+Do this before you apply the first release whose note names the warning
+`move-access`, for a service with authorization in which a reference of a row
+can change, such as the folder of a document.
+
+Why: an update, an upsert or a `Move` that changes or clears a reference of a
+row now also decides the permission of that reference on the row that it named
+before. Before, it decided only the row itself and the new parent. So a caller
+with rights on the row alone could take it out of a parent on which the caller
+had none, and could get rights on it from the new parent, such as its delete.
+Such a write now answers 404 and changes nothing. A child entity, which has no
+resource type of its own, had this rule before.
+
+No code changes and no schema step is needed. Some writes that worked are now
+refused, so check who makes them:
+
+1. Run `stego validate` with the new release, before `stego apply`. It gives
+   one warning `move-access` for each reference that a collection can change
+   with a permission on the row alone. The warning refuses nothing, and it
+   ends with `stego apply`. `stego apply` does not print it.
+2. For each warning, choose one:
+   - The callers who move such rows have the permission on both parents, or a
+     caller who has not must not move them. Change nothing.
+   - No write of a collection should move the row. Give the field
+     `writable: create`.
+   - A caller with no such right on the old parent must still move the row.
+     Name in `references` a permission of the parent that this caller holds.
+     A create decides the same permission, so do not name one that is too wide.
+3. Search your fills for `.Move(`. The declaration does not tell which command
+   moves a row, so no warning names them. For each one, make sure that its
+   callers, or its worker, have the permission of the reference on the old
+   parent too.
+4. A fill that creates a parent, and a row under it, and then moves that row
+   away in the same call, is refused: SpiceDB does not hold the relations of
+   the new parent before the commit. Create the row under its last parent.
+
+During a rolling release, the pods of the release before still decide the new
+parent alone. The rule holds when the last of them stops.
+
 ## Give no parent where the repository takes none
 
 Do this in the first release at rest-crud 3.206.0, rpc-service 1.206.0 or

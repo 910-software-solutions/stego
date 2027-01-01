@@ -119,6 +119,8 @@ type entity struct {
 	read, list   string
 	pii          bool
 	deep         bool // a field is a pointer or a slice, so Clone copies it
+	// readOnly is true for the plan of a view (view).
+	readOnly bool
 	// sealed is true when a field is a readable secret: the runtime needs the key ring (ST-SUP-RP10-LC44).
 	sealed bool
 	// references are the references of the entity to entities with a resource type, in field order, which the
@@ -140,6 +142,9 @@ type entity struct {
 	// tenant is true when the schema gives the entity's resource type the relation tenant of the subject type
 	// tenant, which the runtime writes on each create (ST-SUP-RP10-LC05, ST-SUP-Q132).
 	tenant bool
+	// removable is true for an entity with a tree whose schema proves that a delete of a row may delete the rows below
+	// it (ST-DECL-INV118).
+	removable bool
 	// witnessFields is true in a service that declares creates_with_children: each reference gives its field and
 	// whether it is required, which the runtime checks the witnesses of a bind against (ST-SUP-RP10-LC59).
 	witnessFields bool
@@ -221,6 +226,8 @@ type Relations struct {
 	invariants []types.DeclaredInvariant
 	// entities are the entities of the service, among which a sum_limit finds its parent.
 	entities []types.Entity
+	// removable holds the names of the entities with a tree in which a delete of a row deletes the rows below it.
+	removable map[string]bool
 }
 
 // Of gives the names of the relations that the schema declares on the resource type.
@@ -253,8 +260,15 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	if err != nil {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
+	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities}
 	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities}
 	for _, e := range ctx.Entities {
+		if e.Tree != nil {
+			if relations.removable == nil {
+				relations.removable = map[string]bool{}
+			}
+			relations.removable[e.Name], _ = authzschema.TreeRemovable(service, schema, e)
+		}
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
 			relations.tenant[e.ResourceType] = schema.RelationAdmits(e.ResourceType, tenantRelation, tenantSubject)
@@ -330,7 +344,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children, invariants: relations.invariants, entities: relations.entities}
+		witnessFields: relations.children, removable: relations.removable[e.Name], invariants: relations.invariants, entities: relations.entities}
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
@@ -350,7 +364,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	var refs []*entityField
 	for _, f := range e.Fields {
-		if c := f.ColumnName(); !sqlName.MatchString(c) || !sqlName.MatchString(f.Name) || c == "id" || c == tenantKey || c == "version" || c == "authz_token" || c == "created_time" || c == "updated_time" {
+		if c := f.ColumnName(); !sqlName.MatchString(c) || !sqlName.MatchString(f.Name) || c == "id" || c == tenantKey || c == "version" || c == "authz_token" || c == "created_time" || c == "updated_time" || (e.Tree != nil && c == types.TreeRemovedColumn) {
 			return nil, fmt.Errorf("the field name %s is not a plain column name of its own", f.Name)
 		}
 		goType, ok := goTypes[f.Type]
@@ -517,7 +531,7 @@ func (e *entity) columns() string {
 func (e *entity) statements(tenantKey string) (selectRow, forUpdate, forDelete, insert, update, remove string) {
 	table := "public." + quote(e.table)
 	where := fmt.Sprintf("%s = $1 AND \"id\" = $2::uuid", quote(tenantKey))
-	selectRow = fmt.Sprintf("SELECT %s FROM %s WHERE %s", e.columns(), table, where)
+	selectRow = fmt.Sprintf("SELECT %s FROM %s WHERE %s%s", e.columns(), table, where, e.live())
 	forUpdate = selectRow + " FOR NO KEY UPDATE"
 	forDelete = selectRow + " FOR UPDATE"
 	names := []string{quote(tenantKey), `"id"`}
@@ -538,6 +552,57 @@ func (e *entity) statements(tenantKey string) (selectRow, forUpdate, forDelete, 
 	update = fmt.Sprintf("UPDATE %s SET %s WHERE %s AND \"version\" = $3 AND \"id\" = $4::uuid RETURNING %s", table, strings.Join(sets, ", "), where, e.columns())
 	remove = fmt.Sprintf("DELETE FROM %s WHERE %s AND \"version\" = $3", table, where)
 	return
+}
+
+// live is the condition of each statement that reads rows of an entity with a tree, after the condition of the tenant:
+// the row is not one whose tree is being deleted (ST-SUP-RP10-LC67). It is empty for every other entity.
+func (e *entity) live() string {
+	if e.decl.Tree == nil {
+		return ""
+	}
+	return " AND " + quote(types.TreeRemovedColumn) + " IS NULL"
+}
+
+// parentReference is the reference of a tree to the parent row.
+func (e *entity) parentReference() *entityField {
+	for _, f := range e.fields {
+		if e.decl.Tree != nil && f.decl.Name == e.decl.Tree.Parent {
+			return f
+		}
+	}
+	return nil
+}
+
+// renderTree writes Tree of the declaration of an entity with a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67): the walks
+// up for each read and, for an entity that a command writes, the statements of a move, of a delete and of the worker
+// that deletes the rows below a deleted row. Each one takes the tenant as $1, and gives an ID as text.
+func renderTree(w *writer, e *entity, tenantKey string) {
+	parent := e.parentReference()
+	if parent == nil {
+		return
+	}
+	table, tenant, column, removed := "public."+quote(e.table), quote(tenantKey), quote(parent.decl.ColumnName()), quote(types.TreeRemovedColumn)
+	of := func(columns string) string {
+		return fmt.Sprintf("SELECT %s FROM %s AS n WHERE n.%s = $1", columns, table, tenant)
+	}
+	node := fmt.Sprintf(`n."id", n.%s, n.%s`, column, removed)
+	w.f("\t// The rows form a tree by %s (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67).\n\tTree: &command.Tree{\n\t\tField: %q,\n", parent.decl.Name, parent.decl.Name)
+	w.f("\t\tAbove: %q,\n", fmt.Sprintf(`WITH RECURSIVE up (id, parent, removed, level) AS (%s AND n."id" = $2::uuid UNION ALL SELECT %s, up.level + 1 FROM up JOIN %s AS n ON n.%s = $1 AND n."id" = up.parent WHERE up.level < $3) `+
+		`SELECT id::text, parent::text, removed IS NOT NULL FROM up ORDER BY level`, of(node+", 1"), node, table, tenant))
+	// UNION takes each row once, and OFFSET 0 keeps the read of one row by its key.
+	w.f("\t\tAboveAll: %q,\n", fmt.Sprintf(`WITH RECURSIVE up (id, parent, removed) AS (%s AND n."id" = ANY($2::text[]::uuid[]) UNION SELECT u.* FROM up CROSS JOIN LATERAL (%s AND n."id" = up.parent OFFSET 0) AS u WHERE up.removed IS NULL) `+
+		`SELECT id::text, parent::text, removed IS NOT NULL FROM up`, of(node), of(node)))
+	if e.readOnly {
+		w.f("\t},\n")
+		return
+	}
+	w.f("\t\tMaxDepth: %d,\n\t\tRemovable: %t,\n", e.decl.Tree.Depth(), e.removable)
+	w.f("\t\tHeight: %q,\n", fmt.Sprintf(`WITH RECURSIVE down (id, level) AS (%s AND n.%s = $2::uuid UNION ALL SELECT n."id", down.level + 1 FROM down JOIN %s AS n ON n.%s = $1 AND n.%s = down.id WHERE down.level < $3) `+
+		`SELECT coalesce(max(level), 0) FROM down`, of(`n."id", 1`), column, table, tenant, column))
+	w.f("\t\tHasBelow: %q,\n", fmt.Sprintf(`SELECT EXISTS (%s AND n.%s = $2::uuid)`, of("1"), column))
+	w.f("\t\tMark: %q,\n", fmt.Sprintf(`UPDATE %s SET %s = NULL, %s = now(), "version" = "version" + 1, "updated_time" = now() WHERE %s = $1 AND "id" = $2::uuid AND "version" = $3%s`, table, column, removed, tenant, e.live()))
+	w.f("\t\tBelow: %q,\n", fmt.Sprintf(`SELECT n."id"::text, EXISTS (SELECT 1 FROM %s AS c WHERE c.%s = $1 AND c.%s = n."id") FROM %s AS n WHERE n.%s = $1 AND n.%s = $2::uuid ORDER BY n."id" LIMIT $3`, table, tenant, column, table, tenant, column))
+	w.f("\t\tSelectMarked: %q,\n\t},\n", fmt.Sprintf(`SELECT "version" FROM %s WHERE %s = $1 AND "id" = $2::uuid AND %s IS NOT NULL`, table, tenant, removed))
 }
 
 // unchanged gives the statement that counts the rows of the IDs $2 that still have the versions $3 in the tenant $1
@@ -880,7 +945,7 @@ func renderUnique(w *writer, e *entity) {
 // (ST-SUP-RC35-OC19, ST-SUP-RC32-OC31): the
 // fields of e except the secret ones, under the Go name <Entity>View, and no write part.
 func (e *entity) view() *entity {
-	v := &entity{decl: e.decl, goName: e.goName + "View", table: e.table, resourceType: e.resourceType, read: e.read,
+	v := &entity{decl: e.decl, readOnly: true, goName: e.goName + "View", table: e.table, resourceType: e.resourceType, read: e.read,
 		list: e.list, references: e.references}
 	for _, f := range e.fields {
 		if f.sealed || f.compared {
@@ -899,7 +964,8 @@ func (e *entity) view() *entity {
 
 // ViewColumns gives the columns of the table of the entity e that its read-only view reads, which the migration job
 // grants a consuming worker SELECT on and nothing more (ST-SUP-RC35-OC19, security review of PR #451, L4): the tenant
-// column, the ID, each field that is not secret, the version and, for an entity with a resource type, the token.
+// column, the ID, each field that is not secret, the version, for an entity with a resource type the token,
+// and for one with a tree the time of its removal, which each read tests.
 func ViewColumns(e types.Entity, tenantKey string) []string {
 	columns := []string{tenantKey, "id"}
 	for _, f := range e.Fields {
@@ -910,6 +976,9 @@ func ViewColumns(e types.Entity, tenantKey string) []string {
 	columns = append(columns, "version")
 	if e.ResourceType != "" {
 		columns = append(columns, "authz_token")
+	}
+	if e.Tree != nil {
+		columns = append(columns, types.TreeRemovedColumn)
 	}
 	return columns
 }
@@ -988,6 +1057,9 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 				id = fmt.Sprintf("func(v %s) string {\n\t\tif v.%s == nil {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn *v.%s\n\t}", e.goName, r.field.goName, r.field.goName)
 			}
 			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s", r.entity, r.resourceType, id)
+			if e.decl.Tree != nil && r.field == e.parentReference() {
+				w.f(", Field: %q", r.field.decl.Name)
+			}
 			if r.read != "" {
 				w.f(", ReadPermission: %q", r.read)
 			}
@@ -998,6 +1070,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 		}
 		w.f("\t},\n")
 	}
+	renderTree(w, e, tenantKey)
 	w.f("}))\n\n")
 	w.f("// %sReader gives the read-only repository of %s of a %s handle; the handle refuses an entity that its %s\n// does not declare it reads (ST-SUP-RP10-LC53).\n", e.decl.Name, e.decl.Name, owner, owner)
 	w.f("func %sReader[P any](h *command.Handle[P]) (*command.Reader[%s], error) {\n\treturn command.ReadRepo(h, %sEntity)\n}\n\n", e.decl.Name, e.goName, e.goName)
@@ -1067,12 +1140,17 @@ func renderEventData(w *writer, e *entity) {
 	}
 }
 
-// fileTarget is the scan target of the column of a file field. A field with a scan shows the mark of it.
+// fileTarget is the scan target of the column of a file field. A field with a scan shows the mark of it, and one that
+// keeps its versions the number of the version.
 func fileTarget(f *entityField) string {
+	into := "files.Into"
 	if f.decl.Scan != nil {
-		return fmt.Sprintf("files.IntoScanned(&v.%s)", f.goName)
+		into += "Scanned"
 	}
-	return fmt.Sprintf("files.Into(&v.%s)", f.goName)
+	if f.decl.KeepsVersions() {
+		into += "Kept"
+	}
+	return fmt.Sprintf("%s(&v.%s)", into, f.goName)
 }
 
 // hasFiles tells whether the entity has a file field.
@@ -1096,8 +1174,12 @@ func renderFiles(w *writer, e *entity) {
 			if f.decl.LargeVideo() {
 				scan += " LargeVideo: true,"
 			}
-			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
-				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), scan, e.goName, f.goName, e.goName, f.goName)
+			keep := ""
+			if f.decl.KeepsVersions() {
+				keep = " Keep: true,"
+			}
+			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
+				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), keep, scan, e.goName, f.goName, e.goName, f.goName)
 		}
 	}
 	w.f("\t},\n")
@@ -1246,11 +1328,13 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 				w.f(", Field: %q, Within: %q, Key: %q, Check: %q", r.field.decl.Name, r.within, postgresadapter.WithinKeyName(e.decl.Name, r.field.decl.ColumnName()),
 					postgresadapter.WithinCheckName(e.decl.Name, r.field.decl.ColumnName()))
 			}
+			parent := e.decl.Tree != nil && r.field == e.parentReference()
+			if r.within == "" && !e.witnessFields && (parent || r.atMost > 0) {
+				// The tree names its parent by this field (ST-SUP-RP10-LC66), and a limit counts by it.
+				w.f(", Field: %q", r.field.decl.Name)
+			}
 			if r.atMost > 0 {
 				// The runtime counts the rows of the referenced row before the write (ST-SUP-RP10-LC61).
-				if r.within == "" && !e.witnessFields {
-					w.f(", Field: %q", r.field.decl.Name)
-				}
 				w.f(", AtMost: %d, Count: %q", r.atMost, e.count(tenantKey, r.field))
 			}
 			if e.witnessFields {
@@ -1314,6 +1398,16 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		}
 		w.f("\t},\n")
 	}
+	var callers []string
+	for _, f := range e.fields {
+		if f.decl.FromCaller() {
+			callers = append(callers, fmt.Sprintf("\t\t{Field: %q, Of: func(v *%s) *string { return &v.%s }},\n", f.decl.Name, e.goName, f.goName))
+		}
+	}
+	if len(callers) > 0 {
+		w.f("\t// The runtime sets these fields to the caller of a create, and no write changes them (ST-SUP-RP10-LC70).\n\tCaller: []command.CallerField[%s]{\n%s\t},\n", e.goName, strings.Join(callers, ""))
+	}
+	renderTree(w, e, tenantKey)
 	w.f("}))\n\n")
 	w.f("// %sRepository gives the repository of %s of a command handle; the handle refuses an entity that its command does\n// not declare it writes.\n", e.goName, e.decl.Name)
 	if e.resourceType == "" {
@@ -1329,7 +1423,8 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 // entity (ST-SUP-RC32-OC26): the type <Entity>Repo embeds the repository of the runtime, and its GetForUpdate,
 // GetForDelete, Update and Delete take no parent, as the runtime refuses each parent of them, so a wrong parent does
 // not compile. An entity with a reference to an entity with a resource type also gets Move, the update that changes a
-// reference and takes the loaded value of each new referenced row (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17).
+// reference, takes the loaded value of each new referenced row and is decided on the old and on the new row
+// (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17).
 func renderTypedRepository(w *writer, e *entity) {
 	name, loaded := e.goName+"Repo", "command.Loaded["+e.goName+"]"
 	w.f("// %s is the repository of %s, an entity with the resource type %s of its own, which is no child entity: its\n", name, e.decl.Name, e.resourceType)
@@ -1349,7 +1444,7 @@ func renderTypedRepository(w *writer, e *entity) {
 	w.f("// Delete deletes the loaded row from. It takes no parent.\n")
 	w.f("func (r *%s) Delete(ctx context.Context, from %s) error {\n\treturn r.Repository.Delete(ctx, from)\n}\n\n", name, loaded)
 	if len(e.references) > 0 {
-		w.f("// Move writes value over the loaded row from, where value changes a reference: parents are the loaded values of\n// the rows that the changed references name, each decided with the permission of its reference.\n")
+		w.f("// Move writes value over the loaded row from, where value changes a reference: parents are the loaded values of\n// the rows that the changed references name. The permission of each changed reference is decided on the row that it\n// leaves and on the new one, and a deny on either is not found.\n")
 		w.f("func (r *%s) Move(ctx context.Context, from %s, value %s, parents ...command.Ref) (%s, error) {\n\treturn r.Repository.Update(ctx, from, value, parents...)\n}\n\n", name, loaded, e.goName, loaded)
 	}
 }

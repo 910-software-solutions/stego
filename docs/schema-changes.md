@@ -9,7 +9,8 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate` and `index`. The schema history puts the steps of the changes in order. A step moves one change
+`seal`, `relate`, `index` and `tree`. The schema history puts the steps of the
+changes in order. A step moves one change
 to `expand` or to `contract`.
 
 ```yaml
@@ -423,6 +424,51 @@ continues at the validate migration. `stego compat` names the within step to
 declare when you add `within` to a reference of a table with rows. A change or
 a removal of `within` has no step yet, so the check against the base refuses
 it.
+
+## Tree steps
+
+The table of an entity with a `tree` has two things more than another table
+(ST-SUP-RC01-OC59): the nullable column `tree_removed_at`, which marks a deleted
+row whose rows below it are not deleted yet, and the index
+`<table>_<parent>_tree` on the tenant column, the parent and `id`. A first
+release has both in `001_initial`. When the tables of the release before have
+rows, make the entity a tree with a tree step. Its `field` names the parent of
+the tree, and it has an expand step only:
+
+```yaml
+entities:
+  - name: Node
+    tree: {parent: parent_id, max_depth: 20}
+schema_changes:
+  - {id: node-tree, kind: tree, entity: Node, field: parent_id}
+schema_history:
+  - {change: node-tree, phase: expand}
+```
+
+The parent must be a field of the base already, or have an add step before the
+tree step. The step adds the column, which writes no row again, and builds the
+index `CONCURRENTLY`. For a parent with `within`, it also builds the unique key
+and adds the foreign key, as a within step does, so declare no within change for
+the parent. Its validate migration then reads the rows of each tenant and stops
+the migration job when they are no tree. The refusal names the step, the table,
+the number of rows in a circle of parents or below one, and the number of rows
+deeper than `max_depth`, and no value of a row. Give these rows another parent
+or none, or declare a larger `max_depth`, then run the migration job again: it
+continues at the validate migration.
+
+The schema check of the release before accepts the column and the indexes, but
+not the foreign key of a parent with `within`. During that rolling deploy, do not
+restart the pods of the release before, as with a within step.
+The release before does not hold the rules of a tree either. Until its last pod
+stops, it can still write a parent that closes a circle, or a row that is too
+deep. The reads and the delete of the new release end on such rows, but a row in
+a circle is below no top row, so no caller finds it from the top. When callers can
+move rows, stop the moves during the deploy, or look for such rows after it.
+
+`stego compat` names the tree step to declare when you make an entity of the base
+a tree. No step removes a tree or moves it to another parent yet, so the check
+against the base refuses both. To stop its use, keep `tree` and take `children`,
+`path`, `size` and `shared` from the collections.
 
 ## Unique steps
 

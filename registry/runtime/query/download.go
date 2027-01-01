@@ -3,11 +3,13 @@ package query
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +67,11 @@ type DownloadSpec[T any] struct {
 	// Check refuses, with ErrNotFound, a decided row that is not one of the collection that the path names, or is nil
 	// for a path that names no more than the row (ST-SUP-RC20-OC24).
 	Check func(ctx context.Context, r *http.Request, h *Handle[struct{}], value T) error
+	// Of holds the permanent IDs of the entity and of the field, only for a field that keeps its versions
+	// (ST-SUP-RC20-OC74), and Number gives the number of the version that the path names. Number is nil for a download of the file that is
+	// there now.
+	Of     files.Owner
+	Number func(r *http.Request) string
 }
 
 // ServeDownload gives the handler of GET and HEAD <collection path>/{id}/<field> (ST-SUP-RC20-OC64). Each request is
@@ -80,10 +87,21 @@ func ServeDownload[T any](rt *Runtime, s DownloadSpec[T]) (http.Handler, error) 
 		return nil, errors.New("query: a download route needs the runtime with the file store and the places for transfers")
 	case s.Query == nil || s.Entity == nil || s.File == nil || s.ID == nil || s.Probes == nil || s.SubjectType == "":
 		return nil, errors.New("query: a download route needs its query, its entity, its file, the probes, the subject type and the ID of the row")
+	case s.Number != nil && (s.Of.EntityID == "" || s.Of.FieldID == ""):
+		return nil, errors.New("query: a download of a version needs the permanent IDs of the entity and of the field")
 	case rt.audit == nil:
 		return nil, fmt.Errorf("query: the download %s needs the audit, which records who got the file", s.Query.name)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveDownload(rt, s, w, r) }), nil
+}
+
+// version reads the text of a number of a version, from 1, and gives zero for a text that is none.
+func version(text string) int {
+	n, err := strconv.ParseInt(text, 10, 32)
+	if err != nil || n < 1 || strconv.FormatInt(n, 10) != text {
+		return 0
+	}
+	return int(n)
 }
 
 // found is what the fill of a download reads.
@@ -94,56 +112,23 @@ type found struct {
 }
 
 func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		rt.writeProblem(w, http.StatusMethodNotAllowed)
-		return
-	}
-	b, err := BindContext(r.Context(), s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
-	if err != nil {
-		rt.writeProblem(w, http.StatusUnauthorized)
-		return
-	}
-	ran := false
-	defer func() {
-		if !ran {
-			b.Call.Returned()
-			b.Call.Rollback()
-		}
-	}()
-	refuse := func(err error) {
-		status, code := answerOf(r.Context(), err, nil)
-		if errors.Is(err, ErrRevocationPending) {
-			status, code = http.StatusServiceUnavailable, ErrorCodeRevocationPending
-		}
-		otel.SetErrorCode(r.Context(), code)
-		rt.writeCodedProblem(w, status, code)
-	}
-	if err := rt.AwaitWrite(w, r, b.Tenant, b.Principal); err != nil {
-		refuse(err)
-		return
-	}
-	ran = true
-	if b.RequestID == "" {
-		b.RequestID = NewRequestID()
-	}
-	look := func(ctx context.Context, id string, h *Handle[struct{}]) (found, error) {
-		repo, err := Repo(h, s.Entity)
-		if err != nil {
-			return found{}, err
-		}
-		repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
-		row, err := repo.Get(ctx, id)
-		if err != nil {
-			return found{}, err
-		}
-		if s.Check != nil {
-			if err := s.Check(ctx, r, h, row.Value()); err != nil {
-				return found{}, err
+	read := func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
+		at := found{file: s.File(row.Value()), id: row.ID(), entity: s.Entity.info()}
+		if s.Number != nil {
+			of := s.Of
+			of.Row, of.Version = row.ID(), version(s.Number(r))
+			if of.Version == 0 {
+				return found{}, ErrNotFound
 			}
+			one, err := files.Version(ctx, tx, tenantID, of)
+			if errors.Is(err, files.ErrNotFound) {
+				return found{}, ErrNotFound
+			}
+			if err != nil {
+				return found{}, fmt.Errorf("query: read a version of a file: %w", err)
+			}
+			at.file = one.OfField(at.file)
 		}
-		at := found{file: s.File(row.Value()), id: row.ID(), entity: repo.entity.info()}
 		if at.file.State() != files.Ready {
 			return found{}, ErrNotFound
 		}
@@ -152,9 +137,8 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		}
 		return at, nil
 	}
-	at, err := Run(r.Context(), rt, s.Query, b, s.ID(r), look)
-	if err != nil {
-		refuse(err)
+	b, at, refuse, again, ok := readRowOf(rt, s, w, r, "GET, HEAD", true, read)
+	if !ok {
 		return
 	}
 	header := w.Header()
@@ -250,12 +234,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		defer cancel()
 	}
 	ctx, stop := files.Watch(ctx, func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }, decideEvery, func(ctx context.Context) error {
-		again, err := BindContext(ctx, s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
-		if err != nil {
-			return err
-		}
-		now, err := Run(ctx, rt, s.Query, again, s.ID(r), look)
-		if err == nil && now.file.ID() != at.file.ID() {
+		now, err := again(ctx)
+		if err == nil && now.file.ID() != at.file.ID() && s.Of.EntityID == "" {
+			// In a field that keeps its versions, the file of this download stays when the next version comes.
 			err = ErrNotFound
 		}
 		if errors.Is(err, ErrNotFound) && !Transient(err) {
@@ -270,7 +251,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	number := int(part.start / files.PieceBytes)
 	var reader *files.Reader
 	var first []byte
-	err = in(ctx, func(ctx context.Context, tx files.Tx) (err error) {
+	err := in(ctx, func(ctx context.Context, tx files.Tx) (err error) {
 		if reader, err = rt.files.Open(ctx, tx, b.Tenant.ID(), at.file.ID()); err != nil || r.Method == http.MethodHead || !reader.InDatabase() {
 			return err
 		}
@@ -368,6 +349,167 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// readRowOf answers the parts of a request on the file of a row that come before its answer: the methods in methods, the
+// identity, the wait for the caller's own writes, and the read of the row, which it decides at the floor and checks
+// against the path. bytes tells that the call gives the bytes of the file; a call that gives none is a read of the row in
+// the audit. read then gives the result from the decided row in the same transaction. ok is false when the request has
+// its answer, refuse answers a later error, and again decides and reads one more time.
+func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string, bytes bool,
+	read func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (R, error)) (b Bound[struct{}], result R, refuse func(error), again func(ctx context.Context) (R, error), ok bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet && (r.Method != http.MethodHead || !strings.Contains(methods, http.MethodHead)) {
+		w.Header().Set("Allow", methods)
+		rt.writeProblem(w, http.StatusMethodNotAllowed)
+		return b, result, nil, nil, false
+	}
+	b, err := BindContext(r.Context(), s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
+	if err != nil {
+		rt.writeProblem(w, http.StatusUnauthorized)
+		return b, result, nil, nil, false
+	}
+	ran := false
+	defer func() {
+		if !ran {
+			b.Call.Returned()
+			b.Call.Rollback()
+		}
+	}()
+	refuse = func(err error) {
+		status, code := answerOf(r.Context(), err, nil)
+		if errors.Is(err, ErrRevocationPending) {
+			status, code = http.StatusServiceUnavailable, ErrorCodeRevocationPending
+		}
+		otel.SetErrorCode(r.Context(), code)
+		rt.writeCodedProblem(w, status, code)
+	}
+	if err := rt.AwaitWrite(w, r, b.Tenant, b.Principal); err != nil {
+		refuse(err)
+		return b, result, nil, nil, false
+	}
+	ran = true
+	if b.RequestID == "" {
+		b.RequestID = NewRequestID()
+	}
+	look := func(ctx context.Context, id string, h *Handle[struct{}]) (R, error) {
+		var none R
+		repo, err := Repo(h, s.Entity)
+		if err != nil {
+			return none, err
+		}
+		if bytes {
+			repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
+		}
+		row, err := repo.Get(ctx, id)
+		if err != nil {
+			return none, err
+		}
+		if s.Check != nil {
+			if err := s.Check(ctx, r, h, row.Value()); err != nil {
+				return none, err
+			}
+		}
+		return read(ctx, repo.core.tx, b.Tenant.ID(), row)
+	}
+	result, err = Run(r.Context(), rt, s.Query, b, s.ID(r), look)
+	if err != nil {
+		refuse(err)
+		return b, result, nil, nil, false
+	}
+	return b, result, refuse, func(ctx context.Context) (R, error) {
+		b, err := BindContext(ctx, s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
+		if err != nil {
+			var none R
+			return none, err
+		}
+		return Run(ctx, rt, s.Query, b, s.ID(r), look)
+	}, true
+}
+
+// versionPage reads the parameters of the list of the versions: the most items of a page, 100 for a request that states
+// none, and the version that the page comes after. ok is false for another parameter, and for a value that is not valid.
+func versionPage(r *http.Request) (most, before int, ok bool) {
+	parameters, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, 0, false
+	}
+	most = 100
+	for name, values := range parameters {
+		n := version(values[0])
+		if len(values) != 1 || n == 0 {
+			return 0, 0, false
+		}
+		switch name {
+		case "pageSize":
+			most = min(n, MaxLimit)
+		case CursorParameter:
+			before = n
+		default:
+			return 0, 0, false
+		}
+	}
+	return most, before, true
+}
+
+// kept is one item of the list of the versions of a file.
+type kept struct {
+	files.View
+	CreatedTime time.Time `json:"created_time"`
+}
+
+// ServeVersions gives the handler of GET <collection path>/{id}/<field>/versions (ST-SUP-RC20-OC74): the versions of the
+// file of a row, the last one first, with no byte of them, in pages of pageSize items after cursor, the number of the last
+// version of the page before. It decides the read of the row as a download does. kind is the kind of the page, or empty for
+// a service that answers a list with a bare array. A row with no file has no version.
+func ServeVersions[T any](rt *Runtime, s DownloadSpec[T], kind string) (http.Handler, error) {
+	s.Number = func(*http.Request) string { return "" }
+	if _, err := ServeDownload(rt, s); err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		most, before, ok := versionPage(r)
+		if !ok {
+			w.Header().Set("Cache-Control", "no-store")
+			rt.writeProblem(w, http.StatusBadRequest)
+			return
+		}
+		_, page, _, _, ok := readRowOf(rt, s, w, r, http.MethodGet, false, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) ([]files.Kept, error) {
+			of := s.Of
+			of.Row, of.Version = row.ID(), before
+			// One more version than the page tells whether there is a next one.
+			all, err := files.Versions(ctx, tx, tenantID, of, most+1)
+			if err != nil {
+				return nil, fmt.Errorf("query: read the versions of a file: %w", err)
+			}
+			for i := range all {
+				all[i].File = all[i].OfField(s.File(row.Value()))
+			}
+			return all, nil
+		})
+		if !ok {
+			return
+		}
+		next := ""
+		if len(page) > most {
+			page = page[:most]
+			next = strconv.Itoa(page[most-1].Version())
+		}
+		items := make([]kept, len(page))
+		for i, v := range page {
+			items[i] = kept{View: v.View(), CreatedTime: v.Created.UTC()}
+		}
+		var body any = items
+		if kind != "" {
+			list := map[string]any{"kind": kind, "size": len(items), "items": items}
+			if next != "" {
+				list["next"] = next
+			}
+			body = list
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}), nil
 }
 
 // largeBytes is files.LargeBytes, and decideEvery files.DecideEvery; a test sets other ones.

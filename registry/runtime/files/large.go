@@ -168,8 +168,8 @@ func UploadBytes(ctx context.Context, tx Tx, tenant string, at Owner, id string)
 		return 0, ErrNotFound
 	}
 	var size int64
-	err := tx.QueryRowContext(ctx, `SELECT bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND entity_id = $3 AND row_id = $4 AND field_id = $5 AND version = $6 AND resumable`,
-		tenant, id, at.EntityID, at.Row, at.FieldID, at.Version).Scan(&size)
+	err := tx.QueryRowContext(ctx, `SELECT bytes FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND entity_id = $3 AND row_id = $4 AND field_id = $5 AND resumable`,
+		tenant, id, at.EntityID, at.Row, at.FieldID).Scan(&size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}

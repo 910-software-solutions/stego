@@ -34,6 +34,9 @@ func validateAuthorizationCoverage(service *types.ServiceDeclaration) []Validati
 			continue
 		}
 		for _, operation := range collection.Operations {
+			if operation.OfTree() {
+				continue // The permission of read decides it, and validateTreeCollections checks that (ST-DECL-INV118).
+			}
 			place := fmt.Sprintf("entities[%d].permissions.%s", ei, operation)
 			permission, named := entity.Permissions[operation]
 			switch {

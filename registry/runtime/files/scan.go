@@ -140,7 +140,19 @@ func Settle(ctx context.Context, tx Tx, tenant string, f File) (bool, error) {
 	if f.state != Ready && f.state != Refused {
 		return false, errors.New("files: only an answer ends the check of a file")
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET state = $3, touched_at = pg_catalog.clock_timestamp() WHERE tenant_id = $1 AND id = $2::uuid AND state = 'checking'`, tenant, f.id, f.state)
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET state = $3, scan = nullif($4, ''), touched_at = pg_catalog.clock_timestamp() WHERE tenant_id = $1 AND id = $2::uuid AND state = 'checking'`, tenant, f.id, f.state, f.scan)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// SettleKept is Settle for the file id that is a version of the row and field of, and that the row does not hold any more.
+func SettleKept(ctx context.Context, tx Tx, tenant string, of Owner, id string, v Verdict) (bool, error) {
+	f := File{id: id, state: Checking}.Checked(v)
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET state = $6, scan = nullif($7, ''), touched_at = pg_catalog.clock_timestamp()
+WHERE tenant_id = $1 AND id = $2::uuid AND entity_id = $3 AND row_id = $4 AND field_id = $5 AND state = 'checking'`, tenant, id, of.EntityID, of.Row, of.FieldID, f.state, f.scan)
 	if err != nil {
 		return false, err
 	}

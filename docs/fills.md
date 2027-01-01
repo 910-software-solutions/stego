@@ -342,7 +342,8 @@ Each field of an entity is one item of `fields`:
 | `compare_only` | `true` for a `secret` that the service only checks and never reads back, such as a PIN. See below. |
 | `writable` | `always`, `create` or `never`: which collection writes can set the field. The default is `always`. See below. |
 | `searchable` | For a `string`, and for a `ref` (equality only): `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
-| `max_bytes`, `media_types`, `name_from`, `counts_as_view` | For a `file`: its largest size, the types that an upload may have, the field that gives its name at a download, and `false` for a preview, whose download is no view. See [Files](files.md). |
+| `max_bytes`, `media_types`, `name_from`, `versions`, `counts_as_view` | For a `file`: its largest size, the types that an upload may have, the field that gives its name at a download, whether an upload keeps the version before it, and `false` for a preview, whose download is no view. See [Files](files.md). |
+| `value_from` | For a string: `caller_id` stores the subject ID of the caller at a create. No request sets or changes it. |
 | `format` | For a string: `file_name` refuses a value that is no safe name of a file, such as a path or `..`. |
 | `attempts` | For a compare-only secret only: `{limit: <1 to 100>, unlock_after: <1m to 24h>}`, the limit of wrong checks and, when you give it, the time after which a locked row opens again. See [Limit the wrong attempts](#limit-the-wrong-attempts). |
 
@@ -909,7 +910,7 @@ The repository of an entity with its own resource type is the generated type
 | `GetForDelete(ctx, id)` | As `GetForUpdate`, with `FOR UPDATE`. Use it before a delete, or before a change of a key column. | As `GetForUpdate`. |
 | `Create(ctx, value, parent...)` | Inserts a row, writes its audit row and, in a service with change events, stages its event. `parent` is the loaded row of each reference of the new row. | For each reference of the row: the `permission` that the reference declares, else the permission of the command, on the referenced row. A command create of a row with no reference is covered by the decision before the fill. A worker create of a row with no reference is decided on the tenant resource. |
 | `Update(ctx, from, value)` | Writes the value over the loaded row `from`, only while the row still has the version of `from`. The value keeps each reference of the row. | The permission of the command on the row, or of the worker. |
-| `Move(ctx, from, value, parent...)` | As `Update`, for a value that changes a reference. `parent` is the loaded row that each changed reference names. Only an entity with a reference has it. | As `Update`, and for each changed reference the decision of `Create` on its new row. |
+| `Move(ctx, from, value, parent...)` | As `Update`, for a value that changes a reference. `parent` is the loaded row that each changed reference names. Only an entity with a reference has it. | As `Update`, and for each changed reference the decision of `Create` on the row that it leaves and on its new row. A value that clears an optional reference is decided on the row that it leaves. A deny on either row is `command.ErrNotFound`. |
 | `Delete(ctx, from)` | Deletes the loaded row `from`, with the same version check. | As `Update`. |
 | `List(ctx, list, limit, args...)` | Reads the rows of a declared list, at most `limit`, with no lock. | Keeps only the rows on which the caller has the list permission of the entity (else its read permission), or the worker its permission. |
 | `ListForUpdate(ctx, list, nil, args...)` | Reads the rows of a declared list with `lock: true`, and locks the allowed rows. The parent is `nil`. | As `List`. |
@@ -933,7 +934,9 @@ none.
 A parent that the repository does not take does not compile: `go build` and
 `stego test` give `too many arguments in call to parcels.Update`. For an
 update that keeps the references of the row, give no parent. For an update
-that changes a reference, call `Move` with the new referenced row.
+that changes a reference, call `Move` with the new referenced row. Do not give the
+row that the reference leaves: the runtime decides on it by the ID that the
+stored row holds.
 
 Each read of a row decides a permission. This is also true for a row other
 than the resource member of the command. In the example, the `transfer` fill

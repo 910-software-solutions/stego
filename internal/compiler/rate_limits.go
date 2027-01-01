@@ -36,9 +36,9 @@ func budgetLiteral(l *types.RateLimit) (string, error) {
 	return fmt.Sprintf("service.Budget{Rate: %q, Burst: %d}", rate, burst), nil
 }
 
-// rateLimits gives the rate limits of the service. operations gives the pattern of each operation of a collection, by
+// rateLimits gives the rate limits of the service. operations gives the patterns of each operation of a collection, by
 // <collection>.<operation>, as the rest-api component registers it, and streams the queries that gRPC alone serves.
-func rateLimits(svc *types.ServiceDeclaration, operations map[string]string, streams map[string]bool) (rateLimitData, error) {
+func rateLimits(svc *types.ServiceDeclaration, operations map[string][]string, streams map[string]bool) (rateLimitData, error) {
 	limits := svc.ResolvedRateLimits()
 	data := rateLimitData{Mode: limits.Mode}
 	var err error
@@ -71,11 +71,7 @@ func rateLimits(svc *types.ServiceDeclaration, operations map[string]string, str
 			if l == nil {
 				continue
 			}
-			var patterns []string
-			if pattern := operations[c.Name+"."+string(op)]; pattern != "" {
-				patterns = append(patterns, pattern)
-			}
-			if err := add("collections."+c.Name+"."+string(op), l, patterns...); err != nil {
+			if err := add("collections."+c.Name+"."+string(op), l, operations[c.Name+"."+string(op)]...); err != nil {
 				return data, err
 			}
 		}

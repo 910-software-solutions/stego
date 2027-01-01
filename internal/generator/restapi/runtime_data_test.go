@@ -454,6 +454,9 @@ func (p *crudProject) goCommand(env []string, args ...string) (string, error) {
 	return string(output), err
 }
 
+// tidy gives the project the sums of its modules.
+func (p *crudProject) tidy() { p.t.Helper(); p.mustGo("mod", "tidy") }
+
 func (p *crudProject) mustGo(args ...string) string {
 	p.t.Helper()
 	output, err := p.goCommand(nil, args...)

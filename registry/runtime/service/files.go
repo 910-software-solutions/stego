@@ -163,9 +163,15 @@ func number(name string) (int64, error) {
 }
 
 // fileRoles are the roles that read and write files: the runtime role, and the worker role when a consuming worker
-// uses an entity with a file field.
+// uses an entity with a file field, or when the rows of a tree have one, which the removal of the rows below a deleted
+// row deletes (ST-SUP-RP10-LC67).
 func fileRoles(p *Parts, runtimeRole, workerRole string) []string {
 	roles := []string{runtimeRole}
+	for _, e := range p.Files.Entities {
+		if slices.Contains(p.Workers.TreeTables, e.Table) {
+			return append(roles, workerRole)
+		}
+	}
 	if p.Workers.Consumers == nil {
 		return roles
 	}

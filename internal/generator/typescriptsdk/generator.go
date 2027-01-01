@@ -105,7 +105,7 @@ type operation struct {
 var fileInputs = map[string]bool{"file": true, "mediaType": true, "files": true}
 
 // fileCodes are the problem codes of a refused file, which a client with a file operation lists by itself.
-var fileCodes = []string{"file.busy", "file.digest", "file.exists", "file.incomplete", "file.length_required", "file.parts", "file.space", "file.too_large", "file.type"}
+var fileCodes = []string{"file.busy", "file.digest", "file.exists", "file.incomplete", "file.length_required", "file.parts", "file.space", "file.too_large", "file.type", "file.version_changed", "file.version_required"}
 
 // resumeCodes are those of an upload that can continue.
 var resumeCodes = []string{"file.not_scannable", "file.offset", "file.unavailable", "file.upload", "file.waiting"}

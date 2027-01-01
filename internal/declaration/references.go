@@ -239,7 +239,7 @@ func writesRows(op types.Operation) bool {
 	case types.OpRead, types.OpList, types.OpDelete:
 		return false
 	}
-	return true
+	return !op.OfTree()
 }
 
 // reachesResourceType tells whether a reference of the entity names an entity with a resource type, or an entity
@@ -353,6 +353,10 @@ func WithinWarnings(service *types.ServiceDeclaration) []ValidationError {
 				}
 				if !slices.ContainsFunc(to.Fields, func(g types.Field) bool { return g.Type == types.FieldTypeRef && g.To == f.To }) {
 					continue
+				}
+				if e.Tree != nil && e.Tree.Parent == name {
+					warnings = append(warnings, treeWithinWarning(ei, e, f, service.Collections))
+					break
 				}
 				warnings = append(warnings, ValidationError{Category: "authorization", Rule: "reference-within",
 					Path: fmt.Sprintf("entities[%d].references.%s", ei, name), Found: name, Allowed: []string{f.Name, types.WithinNone},

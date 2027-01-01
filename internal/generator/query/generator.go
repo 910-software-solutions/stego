@@ -112,6 +112,8 @@ type entity struct {
 	// 2026-12-17: text order is code-point order).
 	codePoint bool
 	collated  []string
+	// tree is what the query runtime reads of the tree of the entity, or nil for an entity that is no tree.
+	tree *TreeRead
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -191,6 +193,10 @@ func plan(ctx gen.Context) (*model, error) {
 		basePath: strings.TrimSuffix(ctx.BasePath, "/")}
 	m.contractImport = generatedImport(ctx, m.namespace)
 	m.probeImport = generatedImport(ctx, probes)
+	trees, err := TreeReads(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
 	declared := map[string]types.Entity{}
 	for _, e := range ctx.Entities {
 		declared[e.Name] = e
@@ -199,7 +205,7 @@ func plan(ctx gen.Context) (*model, error) {
 	goNames := map[string]string{}
 	routes := map[string]string{}
 	for _, decl := range ctx.Queries {
-		q, err := checkQuery(ctx, decl, declared, entities, m)
+		q, err := checkQuery(ctx, decl, declared, trees, entities, m)
 		if err != nil {
 			return nil, err
 		}
@@ -252,7 +258,7 @@ func generatedImport(ctx gen.Context, ns string) string {
 }
 
 // checkQuery checks one declared query and binds it to its entities and its fill.
-func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Entity, entities map[string]*entity, m *model) (*queryModel, error) {
+func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Entity, trees map[string]*TreeRead, entities map[string]*entity, m *model) (*queryModel, error) {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("query: the query %s %s", decl.Name, fmt.Sprintf(format, args...))
 	}
@@ -279,6 +285,9 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 	for _, name := range decl.Reads {
 		e, err := entityOf(name, declared, entities, m)
 		if err != nil {
+			return nil, refuse("reads %s: %v", name, err)
+		}
+		if err := e.bindTree(trees); err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}
 		if slices.Contains(q.reads, e) {

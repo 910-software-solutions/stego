@@ -228,7 +228,7 @@ func TestReferences(t *testing.T) {
 			t.Fatal("the tree row with no parent wrote a relation")
 		}
 
-		// The move of po1 to Customer c2: place_order on c2, and the relation moves.
+		// The move of po1 to Customer c2: place_order on c1, which it leaves, and on c2, and the relation moves.
 		e.decision.setRelations(append(allowAll, relation(t, "user:u-7", "place", "t1", "service", "orders"))...)
 		before = e.tuples()
 		e.decision.taken()
@@ -252,8 +252,10 @@ func TestReferences(t *testing.T) {
 		for _, d := range e.decision.taken() {
 			decided = append(decided, d.Action+" "+d.Resource)
 		}
-		if !slices.Contains(decided, "place_order customer:c2") {
-			t.Fatalf("the move was decided as %v, want place_order on customer:c2", decided)
+		for _, want := range []string{"place_order customer:c1", "place_order customer:c2"} {
+			if !slices.Contains(decided, want) {
+				t.Fatalf("the move was decided as %v, want %s among them", decided, want)
+			}
 		}
 		if moved := e.tuples()[len(before):]; !slices.Equal(moved, []string{"delete order:po1#customer@customer:c1", "touch order:po1#customer@customer:c2"}) {
 			t.Fatalf("the move enqueued %v, want the delete of the old relation and the touch of the new one", moved)

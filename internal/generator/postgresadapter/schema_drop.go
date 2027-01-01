@@ -388,7 +388,8 @@ func normalized(table tableModel) tableModel {
 
 // fixedColumn tells whether the column is one that STEGO adds to each table itself, which no schema change may name:
 // the key, the tenant column, the times of the row, its version and its authorization token (security review of
-// PR #423, L1).
+// PR #423, L1), and the time of the delete of a row of a tree (ST-SUP-RC01-OC59).
 func fixedColumn(table tableModel, column string) bool {
-	return slices.Contains([]string{keyColumn, createdColumn, updatedColumn, versionColumn, tokenColumn}, column) || slices.Contains(table.lead, column)
+	return slices.Contains([]string{keyColumn, createdColumn, updatedColumn, versionColumn, tokenColumn}, column) || slices.Contains(table.lead, column) ||
+		(table.tree != "" && column == types.TreeRemovedColumn)
 }

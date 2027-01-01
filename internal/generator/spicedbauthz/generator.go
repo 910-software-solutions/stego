@@ -285,11 +285,12 @@ func read(ctx gen.Context) (plan, error) {
 			continue
 		}
 		for _, op := range collection.Operations {
-			permission := entity.Permissions[op]
+			// The permission of read decides each operation of a tree (ST-DECL-INV118).
+			permission := entity.Permissions[op.DecidedBy()]
 			o := operationPlan{Collection: collection.Name, Operation: string(op), ResourceType: entity.ResourceType, Permission: permission}
 			switch {
 			case permission == types.PermissionPublic:
-				o.Public, o.Permission, o.Reason = true, "", entity.PublicReasons[op]
+				o.Public, o.Permission, o.Reason = true, "", entity.PublicReasons[op.DecidedBy()]
 			case op == types.OpCreate && len(collection.Scope) == 0 && ctx.Tenancy.Provisioning != nil:
 				// A create of an entity with no parent is decided on the service-level resource of the tenant
 				// provisioning (ST-SUP-RC29-OC01); checking refuses it when the declaration has no provisioning.

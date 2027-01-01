@@ -379,7 +379,7 @@ const (
 )
 
 // operationKeys are the keys of an operation that the check compares itself or that no client depends on.
-var operationKeys = []string{"operationId", "parameters", "requestBody", "responses", "summary", "description", "tags", "deprecated", "externalDocs", oldAddressKey}
+var operationKeys = []string{"operationId", "parameters", "requestBody", "responses", "summary", "description", "tags", "deprecated", "externalDocs", oldAddressKey, "x-stego-old-name-of"}
 
 func (c *apiComparison) operation(old, now apiOperation) error {
 	// The generated clients and the CLI name their method from the operation ID.

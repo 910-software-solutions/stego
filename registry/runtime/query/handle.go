@@ -107,6 +107,9 @@ type Spec struct {
 	// it refuses, decides it as a missing row, and answers ErrNotFound, so a malformed key never fails the read
 	// statement with 500 (walkthrough 10, B4). Nil checks no form.
 	ValidID func(id string) bool
+	// Tree declares that the rows of the entity form a tree. Nil is an entity that is no tree: each of its statements
+	// is as it was before trees, and Children, Path, Size and Shared refuse it.
+	Tree *Tree
 }
 
 // ColumnType is the declared type of a column, by which the read audit converts its value (Spec.Types).
@@ -145,8 +148,12 @@ func (t ColumnType) known() bool {
 // is an error that names the column and the type and never holds the value, so the read gives no result.
 func auditValue(column string, t ColumnType, v any) (any, error) {
 	if t == ColumnFile || t == ColumnScannedFile {
-		f, err := fileOf(v, t == ColumnScannedFile)
-		if err != nil {
+		into := files.Into
+		if t == ColumnScannedFile {
+			into = files.IntoScanned
+		}
+		var f files.File
+		if err := into(&f).Scan(v); err != nil {
 			return nil, fmt.Errorf("query: the column %s holds a value that is not of its declared type %s", column, t)
 		}
 		return f.Audited(), nil
@@ -368,31 +375,29 @@ func (r Row) Time(column string) (time.Time, error) {
 }
 
 // File reads a file column: what the row holds of its file, and the zero file for a row with none.
-func (r Row) File(column string) (files.File, error) { return r.file(column, false) }
+func (r Row) File(column string) (files.File, error) { return r.file(column, files.Into) }
 
 // ScannedFile is File for a field that declares a scan: the file shows the mark of its scan.
-func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, true) }
+func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, files.IntoScanned) }
 
-func (r Row) file(column string, scans bool) (files.File, error) {
+func (r Row) file(column string, into func(*files.File) sql.Scanner) (files.File, error) {
 	v, ok := r.Value(column)
 	if !ok {
 		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
 	}
-	f, err := fileOf(v, scans)
-	if err != nil {
+	var f files.File
+	if err := into(&f).Scan(v); err != nil {
 		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
 	}
 	return f, nil
 }
 
-// fileOf reads the value of a file column as the driver gives it.
-func fileOf(v any, scans bool) (files.File, error) {
-	var f files.File
-	into := files.Into(&f)
-	if scans {
-		into = files.IntoScanned(&f)
-	}
-	return f, into.Scan(v)
+// KeptFile is File for a field that keeps its versions: its file always has the number of its version.
+func (r Row) KeptFile(column string) (files.File, error) { return r.file(column, files.IntoKept) }
+
+// ScannedKeptFile is File for a field that declares a scan and keeps its versions.
+func (r Row) ScannedKeptFile(column string) (files.File, error) {
+	return r.file(column, files.IntoScannedKept)
 }
 
 // auditState is the state of an entity for the audit row of a read: each column and its value, converted by the
@@ -517,11 +522,15 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			return nil, fmt.Errorf("query: the entity %s declares %q in the C collation, which is not one of its text columns other than the key", spec.Name, column)
 		}
 	}
+	if err := spec.checkTree(); err != nil {
+		return nil, err
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
 	spec.Collated = append([]string(nil), spec.Collated...)
 	spec.Unsearched = append([]string(nil), spec.Unsearched...)
 	spec.Prefixed = append([]string(nil), spec.Prefixed...)
 	spec.Types = maps.Clone(spec.Types)
+	spec.Tree = spec.Tree.clone()
 	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii},
 		load: load}, nil
 }
@@ -780,7 +789,8 @@ func (r *Repository[T]) load(row Row, token authz.Token) (Loaded[T], error) {
 // transaction with the tenant predicate, then, for a protected entity, decides the entity's read permission on it
 // at the floor through the authorization handle; a row that is not there and a deny are both ErrNotFound, with no
 // data from the row. A read of an entity with a pii field writes its audit row before Get returns the value
-// (ST-SUP-RP11-LC08).
+// (ST-SUP-RP11-LC08). A row of a tree that is marked, or that is below a marked row, is a missing row: it is not read,
+// and it is decided as one (ST-SUP-RP11-LC26).
 func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -794,8 +804,8 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	// A key that does not have the form of the entity's key is a missing row: no statement reads it, and it is decided
 	// as a missing row is (walkthrough 10, B4).
 	if e.spec.ValidID == nil || e.spec.ValidID(id) {
-		rows, err := c.tx.QueryContext(ctx, "SELECT "+e.selectList+" FROM "+e.table+" WHERE "+TenantColumn+" = $1 AND "+
-			e.spec.Key+" = $2", c.tenant.ID(), id)
+		statement, args := e.rowStatement(id)
+		rows, err := c.tx.QueryContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}

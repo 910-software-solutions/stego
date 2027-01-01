@@ -552,6 +552,123 @@ func TestRelateWarnings(t *testing.T) {
 	})
 }
 
+// moveService is a declaration whose Document may move from one Folder to another by an update of its collection.
+const moveService = `kind: service
+name: files
+archetype: rest-crud
+language: go
+base_path: /api/files/v1
+tenancy: {kind: pooled, key: tenant_id}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+entities:
+  - name: Folder
+    resource_type: folder
+    permissions: {read: view, list: view}
+    fields:
+      - {name: title, type: string}
+  - name: Document
+    resource_type: document
+    permissions: {read: view, list: view, update: edit, patch: edit, upsert: edit, delete: edit}
+    references:
+      folder_id: {relation: folder, permission: edit}
+    fields:
+      - {name: folder_id, type: ref, to: Folder}
+      - {name: code, type: string, max_length: 40}
+      - {name: text, type: string}
+collections:
+  documents: {entity: Document, operations: [read, update, list]}
+`
+
+// moveSchema is its schema, with the permission edit of a document as the test gives it.
+func moveSchema(edit string) string {
+	return `definition user {}
+definition folder {
+	relation owner: user
+	relation editor: user
+	permission manage = owner
+	permission edit = editor + manage
+	permission view = edit
+}
+definition document {
+	relation folder: folder
+	relation shared: folder
+	relation owner: user
+	permission direct = owner
+	permission inherited = folder->edit
+	permission edit = ` + edit + `
+	permission view = edit
+}
+`
+}
+
+// TestMoveAccessWarnings proves which references of a collection stego validate warns about while the upgrade to the
+// release that decides a move on the row that it leaves is pending.
+func TestMoveAccessWarnings(t *testing.T) {
+	warnings := func(t *testing.T, service, edit string) []ValidationError {
+		t.Helper()
+		schema, err := CompileAuthzSchema("authz/schema.zed", []byte(moveSchema(edit)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return MoveAccessWarnings(readTD03(t, service), schema)
+	}
+	t.Run("ST-DECL-INV85-T A reference that a collection can move with no permission on the old row is warned about once, with what the owner can do", func(t *testing.T) {
+		got := warnings(t, moveService, "direct + folder->edit")
+		if len(got) != 1 || got[0].Rule != "move-access" || got[0].Path != "entities[1].references.folder_id" || got[0].Found != "document#edit" {
+			t.Fatalf("got the warnings %+v, want one move-access at entities[1].references.folder_id for document#edit", got)
+		}
+		for _, want := range []string{"the update of collections.documents", "the permission edit of Folder through the relation folder", "on the Folder that the row leaves",
+			"gets 404", "change nothing: this warning ends with stego apply", "writable: create", "references.folder_id a permission of folder that they hold"} {
+			if !strings.Contains(got[0].Message, want) {
+				t.Errorf("the warning %q does not hold %q", got[0].Message, want)
+			}
+		}
+	})
+	t.Run("ST-DECL-INV85-T The permission of the row decides if a reference that can move is warned about", func(t *testing.T) {
+		for edit, want := range map[string]int{
+			"direct": 1, "direct + folder->edit": 1, "folder->view": 1, "folder->edit - direct": 0, "direct - folder->edit": 1,
+			// Another relation to a folder is another folder.
+			"shared->edit": 1,
+			"folder->edit": 0, "folder->manage": 0, "inherited": 0, "direct & folder->edit": 0, "(direct + folder->view) & inherited": 0,
+		} {
+			if got := warnings(t, moveService, edit); len(got) != want {
+				t.Errorf("edit = %s gave %d warnings, want %d: %+v", edit, len(got), want, got)
+			}
+		}
+	})
+	t.Run("ST-DECL-INV85-T Only a write of a collection that can change the reference is warned about", func(t *testing.T) {
+		const update = "documents: {entity: Document, operations: [read, update, list]}"
+		const field = "{name: folder_id, type: ref, to: Folder}"
+		for _, c := range []struct {
+			name, from, to string
+			want           int
+		}{
+			{"an upsert", update, "documents: {entity: Document, operations: [read, upsert, list], upsert_key: [code]}", 1},
+			{"an upsert whose key holds the reference", update, "documents: {entity: Document, operations: [read, upsert, list], upsert_key: [folder_id, code]}", 0},
+			{"an update and an upsert with one permission", update, "documents: {entity: Document, operations: [update, upsert], upsert_key: [code]}", 1},
+			{"two collections with one permission", update, update + "\n  drafts: {entity: Document, operations: [update]}", 1},
+			{"no write", update, "documents: {entity: Document, operations: [read, list]}", 0},
+			{"a patch and a delete", update, "documents: {entity: Document, operations: [patch, delete], patchable: [text]}", 0},
+			{"the scope field", update, "documents: {entity: Document, operations: [update], scope: {folder_id: Folder}}", 0},
+			{"an implicit field", update, "documents: {entity: Document, operations: [update], implicit: {folder_id: f-1}}", 0},
+			{"writable create", field, "{name: folder_id, type: ref, to: Folder, writable: create}", 0},
+			{"writable always", field, "{name: folder_id, type: ref, to: Folder, writable: always}", 1},
+			{"an optional reference", field, "{name: folder_id, type: ref, to: Folder, optional: true}", 1},
+		} {
+			service := strings.Replace(moveService, c.from, c.to, 1)
+			if service == moveService {
+				t.Fatalf("%s: the declaration did not change", c.name)
+			}
+			if got := warnings(t, service, "direct"); len(got) != c.want {
+				t.Errorf("%s gave %d warnings, want %d: %+v", c.name, len(got), c.want, got)
+			}
+		}
+		if got := MoveAccessWarnings(readTD03(t, moveService), nil); got != nil {
+			t.Errorf("a schema that does not compile gave %+v, want none", got)
+		}
+	})
+}
+
 func TestAtMost(t *testing.T) {
 	const at = "entities[3].references.sprint_id.at_most"
 	of := func(t *testing.T, sprint string) *types.ServiceDeclaration {

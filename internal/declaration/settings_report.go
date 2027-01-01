@@ -90,7 +90,8 @@ func auditSettings(service *types.ServiceDeclaration) []Setting {
 }
 
 // entitySettings resolves the tenant of each entity, owned when omitted (ST-DECL-UC05-R04), and the sensitivity of
-// each field, public when omitted (ST-DECL-UC05-R06), at the paths that the faults use.
+// each field, public when omitted (ST-DECL-UC05-R06), at the paths that the faults use, and the limits of its tree
+// when it declares one (ST-DECL-INV118).
 func entitySettings(service *types.ServiceDeclaration) []Setting {
 	var settings []Setting
 	for i, entity := range service.Entities {
@@ -102,6 +103,10 @@ func entitySettings(service *types.ServiceDeclaration) []Setting {
 				continue
 			}
 			settings = append(settings, resolved(fieldPath(i, j)+".sensitivity", field.Sensitivity, "public"))
+		}
+		if tree := entity.Tree; tree != nil {
+			settings = append(settings, Setting{Path: entityPath(i) + ".tree.max_depth", Value: tree.Depth(), Default: tree.MaxDepth == nil},
+				Setting{Path: entityPath(i) + ".tree.max_rows", Value: tree.Rows(), Default: tree.MaxRows == nil})
 		}
 	}
 	return settings

@@ -211,7 +211,7 @@ func bodyFields(collection types.Collection, entity types.Entity, op types.Opera
 			continue
 		}
 		if f.Name == "id" || f.Computed || (f.Type == types.FieldTypeTimestamp && !f.ClientSetTime()) || f.Name == "created_by" ||
-			f.Name == "updated_by" || f.Name == "generation" {
+			f.Name == "updated_by" || f.Name == "generation" || f.FromCaller() {
 			continue
 		}
 		fields = append(fields, f.Name)

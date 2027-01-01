@@ -661,7 +661,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		read := map[string][]string{
 			"Parts": {"Release", "WorkerNames", "Workers", "OwnerRole", "WorkerRole", "OutboxRelayRole", "RelayRole",
 				"AuthzSchema", "PurgeRole", "Grants", "Schema", "Activity", "ViewersKept", "Files", "Senders", "Members"},
-			"WorkerParts": {"AnchorPeriod", "RetentionMonths", "TenantSchema", "Consumers", "ConsumerTables", "ConsumerReadTables"},
+			"WorkerParts": {"AnchorPeriod", "RetentionMonths", "TenantSchema", "Consumers", "ConsumerTables", "ConsumerReadTables", "TreeTables", "TreeAttempts", "TreeValues"},
 		}
 		notRead := map[string][]string{"Parts": partsNotRead, "WorkerParts": workerPartsNotRead}
 		for _, f := range partsReadForGrants {

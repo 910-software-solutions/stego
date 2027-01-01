@@ -320,8 +320,8 @@ type EntitySpec[T any] struct {
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
 	// ReadOnly marks the read-only declaration of an entity that a worker or a command reads (ST-SUP-RP10-LC53, decision
-	// ST-SUP-Q186 (a)): it has only Select, Scan, Clone and ValidID, its value holds no secret field, and only ReadRepo
-	// reaches it, with Get and List.
+	// ST-SUP-Q186 (a)): it has only Select, Scan, Clone and ValidID, and for a tree the Above of Tree, its value holds no
+	// secret field, and only ReadRepo reaches it, with Get and List.
 	ReadOnly bool
 	// EventData gives the declared event fields of a value by their declared names, and EventVersion their version
 	// from 1: the change event of each write of the entity then holds them as data and data_version
@@ -340,6 +340,10 @@ type EntitySpec[T any] struct {
 	// permission such as sync = tenant->worker_<name> reaches the rows of that tenant only. Only the runtime writes
 	// this relation, and a delete clears it (ST-SUP-RP10-LC05, ST-SUP-Q132). It needs a resource type on the entity.
 	Tenant bool
+	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
+	Tree *Tree
+	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
+	Caller []CallerField[T]
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject
@@ -362,8 +366,9 @@ type Relationship[T any] struct {
 }
 
 // Reference is one reference of a row of an entity to a row of another entity, as the declaration states it
-// (ST-DECL-EN02): the referenced entity, the field that holds the referenced ID, the permission that a create and a
-// move decide on the referenced row, and the relation that the runtime writes for the reference (ST-SUP-RP10-LC05).
+// (ST-DECL-EN02): the referenced entity, the field that holds the referenced ID, the permission that a create decides
+// on the referenced row, and a move on the row that it leaves and on the new one, and the relation that the runtime
+// writes for the reference (ST-SUP-RP10-LC05).
 type Reference[T any] struct {
 	// Entity is the name of the referenced entity, such as Customer, and ResourceType its resource type, such as
 	// customer, or empty for an entity with none.
@@ -372,8 +377,9 @@ type Reference[T any] struct {
 	// reference that is not set: it is not decided and has no relation.
 	ID func(value T) string
 	// Permission is the permission that the declaration names for the reference, such as place_order, which a
-	// command decides on the referenced row when it creates the row or moves the reference. Empty is the command's
-	// own permission; a worker always decides its own permission (ST-SUP-RP10-LC17).
+	// command decides on the referenced row when it creates the row, and on the old and the new referenced row when it
+	// moves the reference. Empty is the command's own permission; a worker always decides its own permission
+	// (ST-SUP-RP10-LC17).
 	Permission string
 	// ReadPermission is the read permission of the referenced entity, such as view, for a reference of a child entity
 	// (no resource type of its own) to an entity with a resource type. A command decides it as the caller on the
@@ -843,6 +849,14 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 			return nil, fmt.Errorf("command: a schema relation of %s: %w", spec.Name, err)
 		}
 	}
+	tree, err := checkTree(spec)
+	if err != nil {
+		return nil, err
+	}
+	spec.Tree = tree
+	if spec.Caller, err = checkCaller(spec); err != nil {
+		return nil, err
+	}
 	spec.Parent = slices.Clone(spec.Parent)
 	spec.Relationships = slices.Clone(spec.Relationships)
 	spec.Relations = slices.Clone(spec.Relations)
@@ -868,6 +882,13 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 		if r.Entity == "" || r.ID == nil {
 			return nil, fmt.Errorf("command: a reference of %s needs the referenced entity and the reader of its ID", spec.Name)
 		}
+	}
+	tree, err := checkTree(spec)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Tree = tree; len(spec.Caller) > 0 {
+		return nil, fmt.Errorf("command: the read-only entity %s fills no field with its caller", spec.Name)
 	}
 	spec.Parent = slices.Clone(spec.Parent)
 	return &Entity[T]{spec: spec}, nil
@@ -1468,11 +1489,60 @@ func (r *Repository[T]) decideParents(ctx context.Context, verb string, parents 
 	return s.allUsed(verb, e.spec.Name, used)
 }
 
+// decideLeft decides a reference that a move changes or clears on the row that it leaves, as decideReference decides it
+// on the new row (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). ref holds the ID of the stored row, and the move takes no loaded
+// value of the row that it leaves. So its token is not known, and the decision is at the floor alone, or fresh while
+// the floor is zero (ST-SUP-RP06-LC09).
+func (s *state) decideLeft(ctx context.Context, ref reference) error {
+	if s.mode != modeConsumer || ref.resourceType == "" {
+		return s.decideReference(ctx, ref, rowRef{st: s, entity: ref.entity, resourceType: ref.resourceType, id: ref.id})
+	}
+	ok, staging, err := s.decideBoth(ctx, ref.resourceType, ref.id, "")
+	if err != nil || ok {
+		return err
+	}
+	// A deny in a consumer is undecided only when the row has no relations yet, which its own token tells
+	// (notePending). A worker that names the entity in neither its writes nor its reads cannot read that token, so its
+	// deny is a deny.
+	for _, entities := range []map[Declared]bool{s.writes, s.reads} {
+		for d := range entities {
+			if row, ok := d.(tokenRow); ok && d.entityName() == ref.entity {
+				token, found, err := row.rowToken(ctx, s, ref.id)
+				if err != nil {
+					return err
+				}
+				if found {
+					s.notePending(ref.id, token)
+				}
+			}
+		}
+	}
+	return &deniedError{entity: ref.entity, id: ref.id, staging: staging}
+}
+
+// tokenRow is a declared entity that reads the authorization token of one of its rows; every *Entity[T] is one.
+type tokenRow interface {
+	rowToken(ctx context.Context, s *state, id string) (token string, found bool, err error)
+}
+
+// rowToken reads the authorization token of the row id of an entity with a resource type, in the transaction of s, with
+// no lock. The statement wraps the row read, so no other column comes back and no sealed value is opened.
+func (e *Entity[T]) rowToken(ctx context.Context, s *state, id string) (token string, found bool, err error) {
+	err = s.queryRow(ctx, "SELECT authz_token FROM ("+e.statements().selectRow+") AS stored", s.tenant.ID(), id).Scan(&token)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", false, nil
+	case err != nil:
+		return "", false, s.failOf(ctx, e, "read "+e.spec.Name, err)
+	}
+	return token, true, nil
+}
+
 // decideMove decides the references of an update. A child decides on each row it refers to before and after the
-// update (decideParents). Any other entity with references, such as one with a resource type of its own, decides on
-// each reference that the update moves, on the new referenced row: parents must hold its loaded value and nothing
-// else; an update that moves no reference takes no parent (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). It gives the moved
-// references and their new rows.
+// update (decideParents). Any other entity with references, such as one with a resource type of its own, decides
+// each reference that the update moves or clears on the row that it leaves, by the stored ID (decideLeft), and on the
+// new referenced row: parents must hold the loaded value of the new row and nothing else; an update that moves no
+// reference takes no parent (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). It gives the moved references and their new rows.
 func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, value T) ([]moved, error) {
 	s, e := r.st, r.entity
 	if r.isChild() || len(e.spec.Parent) == 0 {
@@ -1498,7 +1568,7 @@ func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, val
 	}
 	parents = nonNil(parents)
 	var moves []moved
-	var refs, held []reference
+	var left, refs, held []reference
 	for _, ref := range e.spec.Parent {
 		oldID, newID := ref.ID(from), ref.ID(value)
 		if oldID == newID {
@@ -1512,6 +1582,9 @@ func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, val
 		}
 		m := moved{entity: ref.Entity, resourceType: ref.ResourceType, relation: ref.Relation, oldID: oldID, newID: newID}
 		moves = append(moves, m)
+		if oldID != "" {
+			left = append(left, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: oldID, permission: ref.Permission})
+		}
 		if newID != "" {
 			refs = append(refs, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: newID,
 				permission: ref.Permission, relation: ref.Relation, field: ref.Field, within: ref.Within, key: ref.Key})
@@ -1534,6 +1607,11 @@ func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, val
 	}
 	if err := s.allUsed("move", e.spec.Name, used); err != nil {
 		return nil, err
+	}
+	for _, ref := range left {
+		if err := s.decideLeft(ctx, ref); err != nil {
+			return nil, err
+		}
 	}
 	for i, ref := range refs {
 		if err := s.decideReference(ctx, ref, rows[i]); err != nil {
@@ -2049,6 +2127,9 @@ type state struct {
 	writeSeq     uint64
 	created      map[rowKey]*createdRecord
 	createTokens map[uint64]bool
+	// trees holds the entity of each tree lock that the transaction holds, and whether it holds it alone
+	// (ST-SUP-RP10-LC66).
+	trees map[string]bool
 	// rooms counts, for each reference with AtMost that the attempt added a row to, the rows of the referenced row, whose
 	// lock the transaction holds (makeRoom).
 	rooms map[string]int
@@ -2448,6 +2529,9 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 			return nil, err
 		}
 	}
+	if err := r.readTree(ctx, value); err != nil {
+		return nil, err
+	}
 	if lock != lockNone {
 		if err := s.checkCommandOn(ctx, e.spec.ResourceType, e.spec.Name, meta.ID, meta.Token); err != nil {
 			return nil, err
@@ -2605,6 +2689,9 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	if err != nil {
 		return nil, err
 	}
+	if rows, err = r.liveRows(ctx, rows); err != nil {
+		return nil, err
+	}
 	allowed, err := r.allowedRows(ctx, rows, false)
 	if err != nil {
 		return nil, err
@@ -2668,6 +2755,11 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	if len(rows) > e.spec.LockAtMost {
 		return nil, false, s.breakWith(internalf("the locked list %s of %s matches more than its Lock at most %d rows",
 			l.spec.Name, e.spec.Name, e.spec.LockAtMost))
+	}
+	// The limit counts the rows below a marked root too: the rows after the limit are not read, so the runtime cannot
+	// tell how many of them are live.
+	if rows, err = r.liveRows(ctx, rows); err != nil {
+		return nil, false, err
 	}
 	allowed, err := r.allowedRows(ctx, rows, true)
 	if err != nil {
@@ -2988,6 +3080,7 @@ func (r *Repository[T]) Create(ctx context.Context, value T, parents ...Ref) (Lo
 		return nil, err
 	}
 	defer r.st.leave()
+	value = r.byCaller(value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}
@@ -3018,9 +3111,17 @@ type createDecision struct {
 // call made before, so each referenced row is decided once.
 func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, rows []rowRef, decided map[createDecision][]decisionAllow) (Loaded[T], []files.New, error) {
 	s, e := r.st, r.entity
-	value, stored, err := r.newFiles(nil, value)
+	value, stored, err := r.newFiles(ctx, nil, "", value)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The lock of the tree comes before each decision, so the place that is checked below is the one that commits
+	// (ST-SUP-RP10-LC66).
+	treeParent := e.treeParent(value)
+	if treeParent != "" {
+		if err := r.lockTree(ctx, true); err != nil {
+			return nil, nil, err
+		}
 	}
 	// records are the witness records of the create, for its created-by-Create record (ST-SUP-RP10-LC59).
 	var records []witnessRecord
@@ -3075,6 +3176,11 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	// (ST-SUP-RP10-LC37). A worker's create that gives no parent is held by the composite key alone.
 	for i, p := range rows {
 		if err := r.checkWithin(value, refs[i], p); err != nil {
+			return nil, nil, err
+		}
+	}
+	if treeParent != "" {
+		if err := r.checkTreePlace(ctx, treeParent, "", 0); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -3147,23 +3253,40 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err != nil {
 		return nil, err
 	}
+	value = e.keepCaller(from2.value, value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}
-	value, stores, err := r.newFiles(&from2.value, value)
+	value, stores, err := r.newFiles(ctx, &from2.value, from2.meta.ID, value)
 	if err != nil {
 		return nil, err
 	}
 	if e.spec.KeyChanged(from2.value, value) && from2.lock != lockDelete {
 		return nil, s.breakWith(internalf("an update of a key column of %s needs a value that GetForDelete locked", e.spec.Name))
 	}
+	// An update that keeps the parent of a row of a tree changes no place in it and takes no lock of it. A move takes the
+	// lock before each decision (ST-SUP-RP10-LC66).
+	treeFrom, treeTo := e.treeParent(from2.value), e.treeParent(value)
+	if treeFrom != treeTo {
+		if err := r.lockTree(ctx, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return nil, err
 	}
-	// A child decides on its parent, and an update that moves a reference on the new referenced row too.
+	// A child decides on its parent, and an update that moves a reference on the row that it leaves and the new one too.
 	moves, err := r.decideMove(ctx, parents, from2.value, value)
 	if err != nil {
 		return nil, err
+	}
+	if treeFrom != treeTo {
+		if err := r.decideTop(ctx, from2.value, value, treeFrom, treeTo); err != nil {
+			return nil, err
+		}
+		if err := r.checkTreeMove(ctx, from2.meta.ID, treeFrom, treeTo); err != nil {
+			return nil, err
+		}
 	}
 	// The subject of a field-sourced relationship is set at create and does not change (ST-SUP-Q118).
 	for _, rel := range e.spec.Relationships {
@@ -3255,17 +3378,39 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if from2.lock == lockUpdate {
 		return s.breakWith(internalf("a delete of %s needs a value that GetForDelete locked, not GetForUpdate", e.spec.Name))
 	}
+	if e.spec.Tree != nil {
+		if err := r.lockTree(ctx, false); err != nil {
+			return err
+		}
+	}
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return err
 	}
 	if err := r.decideParents(ctx, "delete", parent, from2.value); err != nil {
 		return err
 	}
-	step := "delete " + e.spec.Name
+	if e.spec.Tree != nil {
+		if done, err := r.deleteTree(ctx, from2); err != nil || done {
+			return err
+		}
+	}
+	if err := r.changeOne(ctx, "delete "+e.spec.Name, e.spec.Delete, from2.meta); err != nil {
+		return err
+	}
+	if err := r.deleteFiles(ctx, from2); err != nil {
+		return err
+	}
+	return r.deleted(ctx, from2.value, from2.meta)
+}
+
+// changeOne runs a statement of the entity that changes the row of meta only while it has the version of meta, such as
+// Delete (ST-SUP-RP10-LC24).
+func (r *Repository[T]) changeOne(ctx context.Context, step, statement string, meta Meta) error {
+	s, e := r.st, r.entity
 	if err := s.setLockTimeout(ctx); err != nil {
 		return s.fail(ctx, step, err)
 	}
-	result, err := s.exec(ctx, e.spec.Delete, s.tenant.ID(), from2.meta.ID, from2.meta.Version)
+	result, err := s.exec(ctx, statement, s.tenant.ID(), meta.ID, meta.Version)
 	if err != nil {
 		return r.failDelete(ctx, step, err)
 	}
@@ -3277,10 +3422,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		s.conflict = &conflictError{text: "the version of a row of " + e.spec.Name + " moved"}
 		return s.conflict
 	}
-	if err := r.deleteFiles(ctx, from2); err != nil {
-		return err
-	}
-	return r.deleted(ctx, from2.value, from2.meta)
+	return nil
 }
 
 // deleted does what each deleted row needs after its statement, for Delete and DeleteAll: its counts, its relations,

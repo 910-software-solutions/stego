@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -195,7 +196,10 @@ func startWith(t *testing.T, endpoint string) *service {
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
 	process := exec.Command(binary)
-	process.Env = append(env, "PORT="+port, "DATABASE_URL="+as(stegoruntime.RuntimeRole),
+	ring := make([]byte, 32)
+	_, err = rand.Read(ring)
+	must(t, err)
+	process.Env = append(env, "PORT="+port, "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring))), "DATABASE_URL="+as(stegoruntime.RuntimeRole),
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,

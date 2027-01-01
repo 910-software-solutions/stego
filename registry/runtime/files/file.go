@@ -42,6 +42,8 @@ type File struct {
 	bytes     int64
 	mediaType string
 	sha256    string
+	// version is the number of the version of a field that keeps its versions, from 1, and zero for any other field.
+	version int
 	// scan is the mark of the scan, or empty for ScanNone. scans tells that the field declares a scan, so that the API, the
 	// audit and the event show the mark.
 	scan  string
@@ -57,6 +59,8 @@ type View struct {
 	Bytes     *int64 `json:"bytes,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
+	// Version is the number of the version, for a field that keeps its versions alone (ST-SUP-RC20-OC74).
+	Version int `json:"version,omitempty"`
 	// Scan is the mark of the scan, always there for a field that declares one, and empty for each other field.
 	Scan string `json:"scan,omitempty"`
 }
@@ -68,6 +72,7 @@ type stored struct {
 	Bytes     int64  `json:"bytes"`
 	MediaType string `json:"media_type"`
 	SHA256    string `json:"sha256"`
+	Version   int    `json:"version,omitempty"`
 	Scan      string `json:"scan,omitempty"`
 }
 
@@ -85,12 +90,31 @@ func (f File) Bytes() int64      { return f.bytes }
 func (f File) MediaType() string { return f.mediaType }
 func (f File) SHA256() string    { return f.sha256 }
 
+// Version gives the number of the version of a file in a field that keeps its versions, and zero for any other file.
+func (f File) Version() int { return f.version }
+
+// OfVersion gives the new file with the number of its version, which the command runtime sets for a field that keeps its
+// versions. A file that a row holds keeps its number.
+func (f File) OfVersion(number int) File {
+	if f.IsNew() {
+		f.version = number
+	}
+	return f
+}
+
 // Scan gives the mark of the scan of the file, for a field that declares one, and empty text for each other field.
 func (f File) Scan() string {
 	if f.scans && f.scan == "" {
 		return ScanNone
 	}
 	return f.scan
+}
+
+// OfField gives the file f, a version of the field whose row holds now, as that field shows its files: with the mark of the
+// scan when the field declares one.
+func (f File) OfField(now File) File {
+	f.scans = now.scans
+	return f
 }
 
 // IsZero tells whether the row has no file.
@@ -101,7 +125,7 @@ func (f File) View() View {
 	if f.state == "" {
 		return View{State: Empty, Scan: f.Scan()}
 	}
-	return View{State: f.state, Bytes: &f.bytes, MediaType: f.mediaType, SHA256: f.sha256, Scan: f.Scan()}
+	return View{State: f.state, Bytes: &f.bytes, MediaType: f.mediaType, SHA256: f.sha256, Version: f.version, Scan: f.Scan()}
 }
 
 // Audited gives the file for the audit state of its row: its state and, for a row with a file, its size, its media type,
@@ -114,6 +138,9 @@ func (f File) Audited() map[string]any {
 	out := map[string]any{"state": f.state, "bytes": f.bytes, "media_type": f.mediaType, "sha256": f.sha256}
 	if mark := f.Scan(); mark != "" {
 		out["scan"] = mark
+	}
+	if f.version > 0 {
+		out["version"] = f.version
 	}
 	return out
 }
@@ -150,6 +177,7 @@ func (f *File) UnmarshalJSON(text []byte) error {
 	*f = File{scan: v.Scan, scans: v.Scan != ""}
 	if v.State != Empty {
 		f.state, f.mediaType, f.sha256 = v.State, v.MediaType, v.SHA256
+		f.version = v.Version
 		if v.Bytes != nil {
 			f.bytes = *v.Bytes
 		}
@@ -161,8 +189,8 @@ func (f *File) UnmarshalJSON(text []byte) error {
 type (
 	column File
 	into   struct {
-		file  *File
-		scans bool
+		file        *File
+		scans, kept bool
 	}
 )
 
@@ -172,14 +200,21 @@ func Column(f File) driver.Valuer { return column(f) }
 // Into gives the scan target of the column of a file, which it reads into f.
 func Into(f *File) sql.Scanner { return into{file: f} }
 
+// IntoKept is Into for a field that keeps its versions: a file with no number is from before the field kept them, and is
+// the version 1.
+func IntoKept(f *File) sql.Scanner { return into{file: f, kept: true} }
+
 // IntoScanned is Into for a field that declares a scan: the file then shows the mark of its scan (File.Scan).
 func IntoScanned(f *File) sql.Scanner { return into{file: f, scans: true} }
+
+// IntoScannedKept is Into for a field that declares a scan and keeps its versions.
+func IntoScannedKept(f *File) sql.Scanner { return into{file: f, scans: true, kept: true} }
 
 func (c column) Value() (driver.Value, error) {
 	if c.id == "" {
 		return nil, nil
 	}
-	text, err := json.Marshal(stored{ID: c.id, State: c.state, Bytes: c.bytes, MediaType: c.mediaType, SHA256: c.sha256, Scan: c.scan})
+	text, err := json.Marshal(stored{ID: c.id, State: c.state, Bytes: c.bytes, MediaType: c.mediaType, SHA256: c.sha256, Version: c.version, Scan: c.scan})
 	return string(text), err
 }
 
@@ -200,7 +235,10 @@ func (i into) Scan(value any) error {
 	if err := json.Unmarshal(text, &s); err != nil || s.ID == "" || s.State == "" {
 		return errors.New("files: a file column does not hold a file")
 	}
-	*i.file = File{id: s.ID, state: s.State, bytes: s.Bytes, mediaType: s.MediaType, sha256: s.SHA256, scan: s.Scan, scans: i.scans}
+	*i.file = File{id: s.ID, state: s.State, bytes: s.Bytes, mediaType: s.MediaType, sha256: s.SHA256, version: s.Version, scan: s.Scan, scans: i.scans}
+	if i.kept && s.Version == 0 {
+		i.file.version = 1
+	}
 	return nil
 }
 

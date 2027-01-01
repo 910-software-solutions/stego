@@ -67,9 +67,17 @@ func validateCommandFill(commands []types.Command, facts Facts) []ValidationErro
 	return faults
 }
 
+// treeRemovalDestination and treeRemovalWorker are the outbox destination of the rows below a deleted row of a tree,
+// and the name of the runs of its worker (TreeRemovalDestination and TreeRemovalWorker of registry/runtime/command).
+const (
+	treeRemovalDestination = "command.tree-removals"
+	treeRemovalWorker      = "tree-removal"
+)
+
 // reservedDestinations are the outbox destinations that no effect may name: a relationship tuple goes only through
-// the authorization handle, and an audit row only through the audit runtime.
-var reservedDestinations = map[string]bool{"authz": true, "audit": true}
+// the authorization handle, an audit row only through the audit runtime, and the removal of the rows below a row of a
+// tree only through the delete of the row.
+var reservedDestinations = map[string]bool{"authz": true, "audit": true, treeRemovalDestination: true}
 
 // validateCommandEffects checks each effect of each command (ST-DECL-INV42): its destination is one that an active
 // component declares or that a worker of the declaration consumes, it is not authz or audit, and its effect name is
@@ -102,7 +110,7 @@ func effectFaults(kind, name, path string, effects []types.Effect, own string, f
 		case effect.Destination == "" || effect.Name == "":
 			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at, Found: effect.String(), Message: fmt.Sprintf("%s %q has the effect %q with no destination or no name; give both", kind, name, effect.String())})
 		case reservedDestinations[effect.Destination]:
-			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at + ".destination", Found: effect.Destination, Message: fmt.Sprintf("%s %q stages the effect %q for %s, which is not an effect: a relationship goes only through the authorization handle and an audit row only through the audit runtime", kind, name, effect.String(), effect.Destination)})
+			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at + ".destination", Found: effect.Destination, Message: fmt.Sprintf("%s %q stages the effect %q for %s, which is not an effect: a relationship goes only through the authorization handle, an audit row only through the audit runtime, and the removal of the rows of a tree only through the delete of their root", kind, name, effect.String(), effect.Destination)})
 		case own != "" && effect.Destination == own:
 			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at + ".destination", Found: effect.Destination, Message: fmt.Sprintf("%s %q stages the effect %q for the destination it consumes itself; stage it for another destination", kind, name, effect.String())})
 		case !known[effect.Destination]:

@@ -37,7 +37,14 @@ type filer struct {
 	cmd      *Command[testProbe]
 }
 
-func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
+// newFiler makes the env; before, when given, runs before the runtime is made and may add tables and entities.
+func newFiler(t *testing.T, atMost int, change func(*Config), before ...func(*filer)) *filer {
+	t.Helper()
+	return newFilerOf(t, atMost, change, nil, before...)
+}
+
+// newFilerOf is newFiler with a change of the declaration of the entity picture.
+func newFilerOf(t *testing.T, atMost int, change func(*Config), shape func(*EntitySpec[picture]), before ...func(*filer)) *filer {
 	t.Helper()
 	base := &eraser{env: newEnv(t), ring: vaultRing(t, "1 "+throwawayKey(t))}
 	f := &filer{eraser: base}
@@ -70,6 +77,9 @@ func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
 	s.Relations = []string{"order", "viewer"}
 	s.LockAtMost = atMost
 	s.DeleteRows = "DELETE FROM pictures WHERE tenant_id = $1 AND id = ANY($2)"
+	if shape != nil {
+		shape(&s)
+	}
 	if f.pictures, err = NewEntity(s); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +89,9 @@ func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
 		Lock:   "SELECT " + cols + " FROM pictures WHERE tenant_id = $1 AND id = ANY($2) AND order_id = $3 ORDER BY id FOR NO KEY UPDATE",
 		Values: DeclaredValues(ListValue{Param: "order_id"})}); err != nil {
 		t.Fatal(err)
+	}
+	for _, run := range before {
+		run(f)
 	}
 	f.rt = f.env.runtime(func(c *Config) {
 		c.Ring, c.ProblemBase = f.ring, "https://problems.example/"

@@ -555,6 +555,14 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 			}
 		}
 		e.References = byField(r, path+".references", name, e.References)
+		if e.Tree != nil {
+			tree := *e.Tree
+			tree.Parent = r.field(path+".tree.parent", name, tree.Parent)
+			if tree.CountBy != "" {
+				tree.CountBy = r.field(path+".tree.count_by", name, tree.CountBy)
+			}
+			e.Tree = &tree
+		}
 		if e.Events != nil {
 			events := *e.Events
 			events.Fields = fields(path+".events.fields", name, events.Fields)

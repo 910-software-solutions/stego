@@ -371,6 +371,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, checkOutboxDestination(schema)...)
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
+	faults = append(faults, validateTreeSchema(service, schema)...)
 	return faults
 }
 
@@ -1221,8 +1222,11 @@ func (g *reachGraph) run() map[string]bool {
 	return reach
 }
 
-// rowOperations are the operations of a collection that decide their permission on the row.
-var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers}
+// rowOperations are the operations of a collection that decide a permission on the row; in a scoped collection they only
+// check that its ancestors exist. The operation shared is not among them: it lists the rows that the caller holds itself,
+// whatever the caller may read above them (ST-DECL-INV118).
+var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers,
+	types.OpChildren, types.OpPath, types.OpSize}
 
 // ScopedAccessWarnings gives one warning for each permission that an operation of rowOperations of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the
@@ -1257,7 +1261,7 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			continue
 		}
 		for _, op := range rowOperations {
-			permission := e.Permissions[op]
+			permission := e.Permissions[op.DecidedBy()]
 			// A permission is checked once for each scope: another scoped collection of the entity may reach it
 			// through another relation, from another parent.
 			key := strings.Join([]string{e.Name, permission, relation, p.ResourceType, read}, "#")
@@ -1266,21 +1270,19 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			}
 			seen[key] = true
 			rewrite, isPermission := schema.PermissionRewrite(e.ResourceType, permission)
-			g := scopeGuard{schema: schema, resourceType: e.ResourceType, relation: relation, parentType: p.ResourceType, read: read}
-			if isPermission && g.guarded(rewrite, 0) {
+			g := newScopeGuard(schema, e, scope, p.ResourceType, read)
+			if isPermission && g.holds(permission) {
 				continue
 			}
-			expression := permission
-			if isPermission {
-				expression = rewriteText(rewrite)
+			// The operations of the activity feed are newer than the STEGO that also decided the read of the parent.
+			earlier := op != types.OpActivity && op != types.OpViewers
+			was := fmt.Sprintf("; an earlier STEGO also decided the read of the %s", p.Name)
+			if !earlier {
+				was = ""
 			}
-			remedy := fmt.Sprintf("; an earlier STEGO also decided the read of the %s. Write it as an intersection, which keeps the access of an earlier STEGO", p.Name)
-			if op == types.OpActivity || op == types.OpViewers {
-				remedy = ". Write it as an intersection"
-			}
-			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op), Found: e.ResourceType + "#" + permission,
-				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s%s: permission %s = (%s) & %s->%s",
-					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, remedy, permission, expression, relation, read)})
+			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op.DecidedBy()), Found: e.ResourceType + "#" + permission,
+				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s%s. %s",
+					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, was, g.advice(permission, rewrite, earlier))})
 		}
 		warnings = append(warnings, ancestorWarnings(service, schema, c, index, first, seen)...)
 	}
@@ -1298,7 +1300,7 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 	decides := false
 	if ei, ok := index[c.Entity]; ok && service.Entities[ei].ResourceType != "" {
 		for _, op := range rowOperations {
-			permission := service.Entities[ei].Permissions[op]
+			permission := service.Entities[ei].Permissions[op.DecidedBy()]
 			decides = decides || (slices.Contains(c.Operations, op) && permission != "" && permission != types.PermissionPublic)
 		}
 	}
@@ -1325,26 +1327,183 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 		}
 		seen[key] = true
 		rewrite, isPermission := schema.PermissionRewrite(a.ResourceType, read)
-		guard := scopeGuard{schema: schema, resourceType: a.ResourceType, relation: relation, parentType: g.ResourceType, read: above}
-		if isPermission && guard.guarded(rewrite, 0) {
+		guard := newScopeGuard(schema, a, chain[i].Link, g.ResourceType, above)
+		if isPermission && guard.holds(read) {
 			continue
 		}
-		expression := read
-		if isPermission {
-			expression = rewriteText(rewrite)
-		}
 		warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ai, types.OpRead), Found: a.ResourceType + "#" + read,
-			Message: fmt.Sprintf("the read %s of %s, an ancestor in the path of collections.%s, does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens the %s there, also to a caller that may not read the %s; an earlier STEGO also decided the read of each ancestor. Write it as an intersection, which keeps the access of an earlier STEGO: permission %s = (%s) & %s->%s",
-				read, a.ResourceType, c.Name, above, g.Name, relation, c.Name, c.Entity, a.ResourceType, c.Entity, g.Name, read, expression, relation, above)})
+			Message: fmt.Sprintf("the read %s of %s, an ancestor in the path of collections.%s, does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens the %s there, also to a caller that may not read the %s; an earlier STEGO also decided the read of each ancestor. %s",
+				read, a.ResourceType, c.Name, above, g.Name, relation, c.Name, c.Entity, a.ResourceType, c.Entity, g.Name, guard.advice(read, rewrite, true))})
+	}
+	return warnings
+}
+
+// MoveAccessWarnings gives one warning for each reference of an entity with a resource type of its own that an update or
+// an upsert of a collection can change, when the permission of that operation does not need the permission of the
+// reference on the referenced row through the relation of the reference (ST-DECL-INV85). A move decides the permission
+// of the reference on the row that it leaves too (ST-SUP-RP10-LC05), and an earlier STEGO did not, so a caller that
+// holds the permission on the row alone can no longer move it. A permission that needs the one of the reference held it
+// already. A field with writable create or never, a scope field, an implicit field and a field of the upsert key do not
+// change, and a patch names no reference. The caller gives these warnings only while the upgrade is pending. A schema
+// that does not compile gives none.
+func MoveAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
+	if service == nil || schema == nil {
+		return nil
+	}
+	var warnings []ValidationError
+	seen := map[string]bool{}
+	for _, c := range service.Collections {
+		ei, e := entityIndex(service.Entities, c.Entity)
+		if e == nil || e.ResourceType == "" {
+			continue
+		}
+		for _, op := range []types.Operation{types.OpUpdate, types.OpUpsert} {
+			permission := e.Permissions[op]
+			if !slices.Contains(c.Operations, op) || permission == "" {
+				continue
+			}
+			rewrite, isPermission := schema.PermissionRewrite(e.ResourceType, permission)
+			for _, f := range e.Fields {
+				reference := e.References[f.Name]
+				_, p := entityIndex(service.Entities, f.To)
+				_, scoped := c.Scope[f.Name]
+				_, implicit := c.Implicit[f.Name]
+				if f.Type != types.FieldTypeRef || p == nil || p.ResourceType == "" || reference.Relation == "" || reference.Permission == "" ||
+					f.Kept() || f.Computed || scoped || implicit || (op == types.OpUpsert && slices.Contains(c.UpsertKey, f.Name)) {
+					continue
+				}
+				key := strings.Join([]string{e.Name, f.Name, permission}, "#")
+				g := scopeGuard{schema: schema, resourceType: e.ResourceType, relation: reference.Relation, parentType: p.ResourceType, read: reference.Permission, open: map[string]bool{}}
+				if seen[key] || (isPermission && g.guarded(rewrite, 0)) {
+					continue
+				}
+				seen[key] = true
+				warnings = append(warnings, ValidationError{Category: "authorization", Rule: "move-access", Path: fmt.Sprintf("entities[%d].references.%s", ei, f.Name), Found: e.ResourceType + "#" + permission,
+					Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the permission %s of %s through the relation %s. After this upgrade, a write that changes %s decides %s on the %s that the row leaves too, not only on the new one (ST-SUP-RP10-LC05). So a caller who may write the %s but does not hold %s on its old %s can no longer move it, and gets 404. If that is right for this service, change nothing: this warning ends with stego apply. If no write of a collection should change %s, give the field writable: create. If such callers must still move the row, give references.%s a permission of %s that they hold; a create decides the same permission",
+						permission, e.ResourceType, op, c.Name, reference.Permission, p.Name, reference.Relation, f.Name, reference.Permission, p.Name,
+						e.Name, reference.Permission, p.Name, f.Name, f.Name, p.ResourceType)})
+			}
+		}
 	}
 	return warnings
 }
 
 // scopeGuard decides whether a permission of resourceType needs the permission read of its parent of parentType
-// through the relation relation.
+// through the relation relation. In a tree, above is the relation of a row to the row above it, when the tree holds
+// both under one row of the parent (within): a permission of the row above that needs the read of the parent then
+// needs the same read as the row itself.
 type scopeGuard struct {
 	schema                                   *AuthzSchema
 	resourceType, relation, parentType, read string
+	above                                    string
+	// tree is the reference of a tree to the row above, and scope the field that it must be held within; crosses tells
+	// that it is not.
+	tree, scope string
+	crosses     bool
+	// open holds the permissions whose check runs now: a permission of the row above that is one of them is guarded when
+	// this one is, because a tree has no circle and its first row has no row above.
+	open map[string]bool
+}
+
+// newScopeGuard gives the guard of the permissions of the entity e, whose field scope refers to the parent.
+func newScopeGuard(schema *AuthzSchema, e types.Entity, scope, parentType, read string) scopeGuard {
+	g := scopeGuard{schema: schema, resourceType: e.ResourceType, relation: e.References[scope].Relation, parentType: parentType, read: read,
+		scope: scope, open: map[string]bool{}}
+	if e.Tree != nil && schema.namesParent(e) {
+		up := e.References[e.Tree.Parent]
+		if schema.cleanRelation(e.ResourceType, up.Relation, e.ResourceType) {
+			g.above, g.tree, g.crosses = up.Relation, e.Tree.Parent, up.WithinField() != scope
+		}
+	}
+	return g
+}
+
+// holds tells whether the permission needs the read of the parent.
+func (g scopeGuard) holds(permission string) bool {
+	if g.crosses {
+		g.above = ""
+	}
+	return g.needs(permission, 0)
+}
+
+// needs tells whether each way to hold a permission of the type needs the read of the parent.
+func (g scopeGuard) needs(permission string, depth int) bool {
+	rewrite, ok := g.schema.PermissionRewrite(g.resourceType, permission)
+	if !ok {
+		return false
+	}
+	if g.open[permission] {
+		return true
+	}
+	g.open[permission] = true
+	defer delete(g.open, permission)
+	return g.guarded(rewrite, depth)
+}
+
+// advice tells how to write the permission so that it needs the read of the parent: as an intersection with the arrow
+// to that read. In a tree, only the terms that do not need the read go into the intersection, and the term
+// parent->permission stays in the union, because the schema proves only by that term that a permission of a row holds
+// for each row below it (treeUnproved): without the proof, STEGO refuses the operation size and count_by, and a delete
+// of a row does not delete the rows below it. earlier tells that an earlier STEGO also decided the read of the parent.
+func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite, earlier bool) string {
+	keeps := ", which keeps the access of an earlier STEGO"
+	if !earlier {
+		keeps = ""
+	}
+	arrow := g.relation + "->" + g.read
+	if g.above == "" || rewrite == nil || !g.schema.proves(g.resourceType, permission, g.schema.arrowTo(g.above, g.resourceType, permission)) {
+		expression := permission
+		if rewrite != nil {
+			expression = rewriteText(rewrite)
+		}
+		return fmt.Sprintf("Write it as an intersection%s: permission %s = (%s) & %s", keeps, permission, expression, arrow)
+	}
+	within := ""
+	if g.crosses {
+		within = fmt.Sprintf("Add within: %s to the reference %s, so that a row and the row above it have the same one. ", g.scope, g.tree)
+		g.crosses = false
+		if g.holds(permission) {
+			return within + "The permission can then stay as it is"
+		}
+	}
+	g.open[permission] = true
+	defer delete(g.open, permission)
+	var open, kept []*core.SetOperation_Child
+	below := false
+	for _, term := range unionTerms(rewrite) {
+		if g.child(term, 0) {
+			kept = append(kept, term)
+			below = below || g.schema.arrowTo(g.above, g.resourceType, permission)(term)
+		} else {
+			open = append(open, term)
+		}
+	}
+	text := fmt.Sprintf("((%s) & %s)", termsText(open), arrow)
+	if len(kept) > 0 {
+		text += " + " + termsText(kept)
+	}
+	if !below {
+		text += " + " + g.above + "->" + permission
+	}
+	return fmt.Sprintf("%sWrite it as this union%s, and still proves that the permission holds for each row below a row: permission %s = %s", within, keeps, permission, text)
+}
+
+// unionTerms gives the terms of a union, with those of each union nested in it.
+func unionTerms(rewrite *core.UsersetRewrite) []*core.SetOperation_Child {
+	var terms []*core.SetOperation_Child
+	for _, child := range rewrite.GetUnion().GetChild() {
+		if nested := child.GetUsersetRewrite(); nested.GetUnion() != nil {
+			terms = append(terms, unionTerms(nested)...)
+			continue
+		}
+		terms = append(terms, child)
+	}
+	return terms
+}
+
+// termsText gives the text of a union of terms.
+func termsText(terms []*core.SetOperation_Child) string {
+	return rewriteText(&core.UsersetRewrite{RewriteOperation: &core.UsersetRewrite_Union{Union: &core.SetOperation{Child: terms}}})
 }
 
 // maxGuardDepth bounds the walk through the permissions of the schema; a deeper permission counts as not guarded.
@@ -1384,15 +1543,24 @@ func (g scopeGuard) guarded(rewrite *core.UsersetRewrite, depth int) bool {
 func (g scopeGuard) child(child *core.SetOperation_Child, depth int) bool {
 	switch {
 	case child.GetTupleToUserset() != nil:
-		arrow := child.GetTupleToUserset()
-		return arrow.GetTupleset().GetRelation() == g.relation && g.onlyParent() && g.schema.implies(g.parentType, arrow.GetComputedUserset().GetRelation(), g.read, depth+1)
+		return g.arrow(child.GetTupleToUserset().GetTupleset().GetRelation(), child.GetTupleToUserset().GetComputedUserset().GetRelation(), depth)
+	case child.GetFunctionedTupleToUserset() != nil && child.GetFunctionedTupleToUserset().GetFunction() == core.FunctionedTupleToUserset_FUNCTION_ANY:
+		return g.arrow(child.GetFunctionedTupleToUserset().GetTupleset().GetRelation(), child.GetFunctionedTupleToUserset().GetComputedUserset().GetRelation(), depth)
 	case child.GetComputedUserset() != nil:
-		rewrite, ok := g.schema.PermissionRewrite(g.resourceType, child.GetComputedUserset().GetRelation())
-		return ok && g.guarded(rewrite, depth+1)
+		return g.needs(child.GetComputedUserset().GetRelation(), depth+1)
 	case child.GetUsersetRewrite() != nil:
 		return g.guarded(child.GetUsersetRewrite(), depth+1)
 	}
 	return false
+}
+
+// arrow tells whether an arrow needs the read of the parent: one to the parent, to a permission that needs its read,
+// or one to the row above in a tree, to a permission that does.
+func (g scopeGuard) arrow(relation, permission string, depth int) bool {
+	if relation == g.relation {
+		return g.onlyParent() && g.schema.implies(g.parentType, permission, g.read, depth+1)
+	}
+	return g.above != "" && relation == g.above && g.needs(permission, depth+1)
 }
 
 // onlyParent tells whether the relation admits subjects of the parent type only. An arrow through a relation that

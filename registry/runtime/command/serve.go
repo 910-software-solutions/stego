@@ -253,7 +253,8 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a change that names
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
+// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty); a change that names
 // no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
 // (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; ErrInUse, a delete of a row that other rows
 // refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
@@ -305,6 +306,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		return Outcome{Status: http.StatusBadRequest, Code: ErrorCodeInvalid, Audit: audit.OutcomeFailed,
 			Field: invalid.field, Reason: invalid.reason}
 	}
+	if code := treeCode(err); code != "" {
+		// The state of the tree refuses the write, and no other write raced it (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67).
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
+	}
 	code := ErrorCode(err)
 	if code == audit.ErrorCodeConflict {
 		// A unique violation of a declared key names the fields of the key, never a value (ST-SUP-RP10-LC48).
@@ -349,10 +354,11 @@ func unavailableNow(err error) bool {
 // (ST-SUP-RP10-LC69).
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
-	if o.Code == ErrorCodeInUse {
+	switch o.Code {
+	case ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeInUse:
+		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
 		st.Code = int32(codes.FailedPrecondition)
-	}
-	if o.Code == rowversion.CodeChanged {
+	case rowversion.CodeChanged:
 		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
 		st.Code = int32(codes.Aborted)
 	}

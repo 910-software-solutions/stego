@@ -27,6 +27,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/ports"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
+	"golang.org/x/mod/semver"
 )
 
 // ValidationError is one fault of the check, as Declaring's fault list holds it (ST-DECL-RM01).
@@ -104,9 +105,35 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	warnings = append(warnings, declaration.FeedWildcardWarnings(service, schema)...)
 	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
 	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
+	// A tree whose rows below a row cannot be deleted with it, and a share that each create gives its caller
+	// (ST-DECL-INV118).
+	warnings = append(warnings, declaration.TreeWarnings(service, schema)...)
+	if moveAccessPending(projectDir, "v"+MoveAccessRuntimeVersion) {
+		warnings = append(warnings, declaration.MoveAccessWarnings(service, schema)...)
+	}
 	// A permission that nobody can hold hides its rows with no other sign.
 	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
+}
+
+// MoveAccessRuntimeVersion is the first runtime library version that decides a move of a row on the row that it leaves
+// too (ST-SUP-RP10-LC05). The bump that releases it sets it to its own version, with no v before it: the next run of
+// scripts/runtime-bump.sh refuses a Go source that still names the version before as "vX.Y.Z".
+const MoveAccessRuntimeVersion = "0.0.0-set-at-the-bump"
+
+// moveAccessPending tells whether the last apply of the project took a runtime library before version first, so the
+// next apply changes who may move a row (ST-DECL-INV85). A record that names no runtime library, or a version that does
+// not parse, counts as before. A project with no apply yet, or with a record that cannot be read, has no such upgrade.
+func moveAccessPending(projectDir, first string) bool {
+	state, err := LoadState(filepath.Join(projectDir, ".stego", "state.yaml"))
+	if err != nil || state == nil || state.LastApplied == nil {
+		return false
+	}
+	archetype := state.LastApplied.Archetype
+	if archetype == nil || archetype.Runtime == nil || !semver.IsValid(archetype.Runtime.Version) {
+		return true
+	}
+	return semver.Compare(archetype.Runtime.Version, first) < 0
 }
 
 // aliasNotices gives, for each deprecated alias that the declaration binds, one notice that names the mixins of the
