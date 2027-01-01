@@ -532,11 +532,12 @@ func TestTenantIdentity(t *testing.T) {
 			"AddDirectorySecret": func() error {
 				return AddDirectorySecret(ctx, db, "public", zero, "x", [SecretDigestSize]byte{}, "user:a")
 			},
-			"DirectorySecrets":   func() error { _, err := DirectorySecrets(ctx, db, "public", zero); return err },
-			"EndDirectorySecret": func() error { return EndDirectorySecret(ctx, db, "public", zero, "x") },
-			"DirectoryUsers":     func() error { _, _, err := DirectoryUsers(ctx, db, "public", zero, "x", DirectoryFilter{}); return err },
-			"PutDirectoryUser":   func() error { return PutDirectoryUser(ctx, db, "public", zero, "x", "user", DirectoryUser{}, true) },
-			"DropDirectoryUser":  func() error { return DropDirectoryUser(ctx, db, "public", zero, "x", "x") },
+			"DirectorySecrets":    func() error { _, err := DirectorySecrets(ctx, db, "public", zero); return err },
+			"EndDirectorySecret":  func() error { return EndDirectorySecret(ctx, db, "public", zero, "x") },
+			"DirectoryUsers":      func() error { _, _, err := DirectoryUsers(ctx, db, "public", zero, "x", DirectoryFilter{}); return err },
+			"PutDirectoryUser":    func() error { return PutDirectoryUser(ctx, db, "public", zero, "x", "user", DirectoryUser{}, true) },
+			"ForgetDirectoryUser": func() error { return ForgetDirectoryUser(ctx, db, "public", zero, "user:a") },
+			"DropDirectoryUser":   func() error { return DropDirectoryUser(ctx, db, "public", zero, "x", "x") },
 			"DirectoryGroups": func() error {
 				_, _, err := DirectoryGroups(ctx, db, "public", zero, "x", DirectoryFilter{})
 				return err

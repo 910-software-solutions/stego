@@ -3,6 +3,7 @@ package tenant
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,13 @@ BEGIN
 	DELETE FROM {{schema}}.stego_directory_secrets WHERE directory_id = v_directory AND secret_id = p_id AND of_secret IS NULL;
 	RETURN FOUND;
 END
+$$;
+
+-- Which of many digests, in hex with a comma between them, are of a secret or a token: one read for the secrets of strangers.
+CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_secrets_known(p_digests text) RETURNS TABLE (o_digest text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+	SELECT pg_catalog.encode(s.digest, 'hex') FROM {{schema}}.stego_directory_secrets AS s
+		WHERE s.digest = ANY (ARRAY(SELECT pg_catalog.decode(d.h, 'hex') FROM pg_catalog.unnest(pg_catalog.string_to_array(p_digests, ',')) AS d (h)))
 $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_of_secret(p_digest bytea)
@@ -682,7 +690,7 @@ $$;
 
 // directoryFunctions are the functions of directoryText that the runtime role calls, with their argument types.
 var directoryFunctions = []string{"stego_directory_connect(text, uuid, text, text, text, text)", "stego_directory(text)", "stego_directory_set(text, text, boolean, boolean)",
-	"stego_directory_secret_add(text, uuid, bytea, text)", "stego_directory_secrets_of(text)", "stego_directory_secret_end(text, uuid)", "stego_directory_of_secret(bytea)",
+	"stego_directory_secret_add(text, uuid, bytea, text)", "stego_directory_secrets_of(text)", "stego_directory_secret_end(text, uuid)", "stego_directory_of_secret(bytea)", "stego_directory_secrets_known(text)",
 	"stego_directory_token_add(text, uuid, uuid, bytea, double precision)", "stego_directory_users_page(text, uuid, uuid, text, text, text, boolean, bigint, integer)",
 	"stego_directory_put_user(text, uuid, uuid, boolean, text, text, text, text, boolean, jsonb, bytea, text, integer)", "stego_directory_drop_user(text, uuid, uuid)", "stego_directory_forget(text, text)",
 	"stego_directory_bind(text, uuid, uuid, text)",
@@ -927,6 +935,40 @@ func EndDirectorySecret(ctx context.Context, q Querier, schema string, t Tenant,
 type DirectoryKey struct {
 	Tenant                    Tenant
 	Directory, Secret, Issuer string
+}
+
+// KnownSecrets tells which of digests are of a secret or a token of any directory, in one read. It tells nothing more of
+// them: DirectoryBySecret does, for each.
+func KnownSecrets(ctx context.Context, db *sql.DB, schema string, digests [][SecretDigestSize]byte) (map[[SecretDigestSize]byte]bool, error) {
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return nil, err
+	}
+	texts := make([]string, len(digests))
+	for i, digest := range digests {
+		texts[i] = hex.EncodeToString(digest[:])
+	}
+	rows, err := db.QueryContext(ctx, "SELECT o_digest FROM "+quotedSchema+".stego_directory_secrets_known($1)", strings.Join(texts, ","))
+	if err != nil {
+		return nil, fmt.Errorf("tenant: read which secrets are of a directory: %w", err)
+	}
+	defer rows.Close()
+	known := map[[SecretDigestSize]byte]bool{}
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, fmt.Errorf("tenant: read which secrets are of a directory: %w", err)
+		}
+		digest, err := hex.DecodeString(text)
+		if err != nil || len(digest) != SecretDigestSize {
+			return nil, errors.New("tenant: the digest of a secret is not valid")
+		}
+		known[[SecretDigestSize]byte(digest)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tenant: read which secrets are of a directory: %w", err)
+	}
+	return known, nil
 }
 
 // DirectoryBySecret finds the connection of the secret or the token of digest, or ErrNoDirectory. The secret alone names

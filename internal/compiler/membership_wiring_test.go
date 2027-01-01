@@ -260,7 +260,7 @@ func checkRolesWiring(t *testing.T, p *wiringProject) {
 		// The spaces that align the fields are not of the text.
 		wiring := strings.Join(strings.Fields(p.read("out/"+RuntimeWiringNamespace+"/runtime.go")), " ")
 		for _, want := range []string{`"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `DirectoryRoles: []string{"editor", "manager"}`, "AdminClaimWait: 259200000000000", `SignInProof: "auth_time"`} {
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `DirectoryRoles: []string{"editor", "manager"}`, "AdminClaimWait: 259200000000000", `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}

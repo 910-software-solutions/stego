@@ -180,7 +180,15 @@ func (m *members) directoryKey(ctx context.Context, text string, prefixes ...str
 		if decoded, err := base64.RawURLEncoding.Strict().DecodeString(random); err != nil || len(decoded) != invitationSecretSize {
 			break
 		}
-		key, err := tenant.DirectoryBySecret(ctx, m.rt.cfg.DB, m.Schema, sha256.Sum256([]byte(text)))
+		digest := sha256.Sum256([]byte(text))
+		known, err := m.Directory.secrets.known(ctx, m.rt.cfg.DB, m.Schema, digest)
+		if err != nil {
+			return tenant.DirectoryKey{}, m.failed(err, "the directory of a secret was not read")
+		}
+		if !known {
+			break
+		}
+		key, err := tenant.DirectoryBySecret(ctx, m.rt.cfg.DB, m.Schema, digest)
 		if errors.Is(err, tenant.ErrNoDirectory) {
 			break
 		}
@@ -190,7 +198,9 @@ func (m *members) directoryKey(ctx context.Context, text string, prefixes ...str
 		return key, nil
 	}
 	otel.SetErrorCode(ctx, ErrorCodeDenied)
-	slog.WarnContext(ctx, "command: a request to the address of the directories had a secret that opens nothing", otel.SlogEventKey, DirectoryRefusedEvent)
+	if held, ok := m.Directory.refused.allow(time.Now()); ok {
+		slog.WarnContext(ctx, "command: a request to the address of the directories had a secret that opens nothing", otel.SlogEventKey, DirectoryRefusedEvent, "held_back", held)
+	}
 	return tenant.DirectoryKey{}, refused
 }
 

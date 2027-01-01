@@ -2,6 +2,8 @@ package command
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -588,4 +591,57 @@ func TestForgetPerson(t *testing.T) {
 	}
 	// The digest keeps them out, also by the domain, until the directory sends them again.
 	d.must(t, http.StatusNotFound, "", "bob", joinRoute, "", joinTeam)
+}
+
+func TestWrongDirectorySecrets(t *testing.T) {
+	d := connected(t)
+	get := func(secret string) int {
+		r := httptest.NewRequest(http.MethodGet, scimPath+"/ServiceProviderConfig", nil)
+		r.Header.Set("Authorization", "Bearer "+secret)
+		w := httptest.NewRecorder()
+		d.handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	secrets := &d.spec.Directory.secrets
+	before := secrets.reads
+	var strangers sync.WaitGroup
+	var wrong atomic.Int64
+	for range 50 {
+		strangers.Go(func() {
+			for range 40 {
+				random := make([]byte, invitationSecretSize)
+				_, _ = rand.Read(random)
+				if get(DirectorySecretPrefix+base64.RawURLEncoding.EncodeToString(random)) != http.StatusUnauthorized {
+					wrong.Add(1)
+				}
+			}
+		})
+	}
+	// The directory gets each answer while the strangers ask.
+	for i := range 50 {
+		if code := get(d.secret); code != http.StatusOK {
+			t.Errorf("the request %d of the directory gave %d", i, code)
+		}
+	}
+	strangers.Wait()
+	if wrong.Load() != 0 {
+		t.Errorf("%d wrong secrets gave another answer than 401", wrong.Load())
+	}
+	if reads := secrets.reads - before; reads >= 1000 {
+		t.Errorf("2050 secrets took %d reads, want far fewer", reads)
+	}
+	// One line went out, and the rest is counted for the next.
+	if held := d.spec.Directory.refused.held; held != 1999 {
+		t.Errorf("%d lines are held back after 2000 wrong secrets, want 1999", held)
+	}
+	refused := &refusedSecrets{}
+	now := time.Now()
+	for i, want := range []bool{true, false, false} {
+		if _, ok := refused.allow(now.Add(time.Duration(i) * time.Second)); ok != want {
+			t.Errorf("the line %d is written: %t, want %t", i, ok, want)
+		}
+	}
+	if held, ok := refused.allow(now.Add(refusedEvery)); !ok || held != 2 {
+		t.Errorf("the line after a minute is written: %t, with %d held back, want 2", ok, held)
+	}
 }

@@ -124,6 +124,9 @@ type DirectoryJoin struct {
 	users, groups *query.Query
 	// calls counts the requests of each connection.
 	calls *limit.Rates
+	// secrets looks up the secrets of the requests, and refused writes the line of those that open nothing.
+	secrets secretReads
+	refused refusedSecrets
 }
 
 // directoryRate is DirectoryRate with its burst.

@@ -300,5 +300,9 @@ them out of the app in its directory too, or the directory sends them again.
 A connection may send 25 requests in a second and 100 at one time to each replica. Above
 that it gets 429 with `Retry-After`, and a directory waits and sends the request again.
 
+A wrong secret gets 401. However many come, one replica has one database read open for
+them at a time and writes one line `directory.secret.refused` in a minute, with the
+count that it held back. The right secret of a directory is never refused for them.
+
 Each change writes an audit row in the record of the tenant. Its actor is the
 account of the caller, or the connection of the directory.
