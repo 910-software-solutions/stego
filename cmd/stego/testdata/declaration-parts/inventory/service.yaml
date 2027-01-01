@@ -79,7 +79,8 @@ collections:
     operations: [create, read, list]
 
 commands:
-  - name: place-order
+  - name: submit-order
+    id: place-order
     writes: [Order, StockItem]
     reads: [Warehouse]
     resource_type: order
@@ -128,7 +129,8 @@ commands:
     relationships_written: [warehouse#clerk]
 
 queries:
-  - name: open-orders
+  - name: waiting-orders
+    id: open-orders
     reads: [Order]
     resource_type: order
     permission: view
@@ -145,7 +147,8 @@ queries:
     route: GET /orders/{orderId}/summary
 
 workers:
-  - name: fulfill-orders
+  - name: pack-orders
+    id: fulfill-orders
     trigger: consumes fulfillment
     writes: [Order, StockItem]
     resource_type: order
@@ -189,14 +192,14 @@ observations:
   - name: placed
     kind: counter
     severity: info
-    emitted_by: [place-order]
+    emitted_by: [submit-order]
     counts: committed
     outcome_measured: orders-placed
   - name: wait
     kind: histogram
     severity: info
     value: "wait: ms"
-    emitted_by: [place-order]
+    emitted_by: [submit-order]
   - name: low_stock
     kind: event
     severity: warn
