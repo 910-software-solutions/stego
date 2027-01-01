@@ -43,17 +43,16 @@ func TestMain(m *testing.M) {
 	os.Exit(pgtest.Main(m))
 }
 
-// identity is a verified identity for the tests; only a package of the runtime module can make one.
-type identity struct {
-	seal.IdentityMark
-	tenant string
-}
+// decided is a stand-in for an allow of the authorization runtime; only a package of the runtime module can make one.
+type decided struct{ seal.DecisionMark }
 
-func (i identity) TenantClaim() (string, bool) { return i.tenant, i.tenant != "" }
+func decidedTenant(id string) (tenant.Tenant, error) {
+	return tenant.New(tenant.Requested(tenant.ProvisionAction, id, decided{seal.NewDecisionMark(id, string(tenant.ProvisionAction))}))
+}
 
 func testTenant(t testing.TB, id string) tenant.Tenant {
 	t.Helper()
-	tn, err := tenant.New(tenant.Claim(identity{IdentityMark: seal.NewIdentityMark(id, true), tenant: id}))
+	tn, err := decidedTenant(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +576,7 @@ func crashHelper(mode string) {
 	if err != nil {
 		os.Exit(2)
 	}
-	tn, err := tenant.New(tenant.Claim(identity{IdentityMark: seal.NewIdentityMark("tenant-a", true), tenant: "tenant-a"}))
+	tn, err := decidedTenant("tenant-a")
 	if err != nil {
 		os.Exit(2)
 	}
@@ -1113,7 +1112,7 @@ func TestQueueTenancy(t *testing.T) {
 		rows.Close()
 		// move has two overloads: the move with the park cause and the move of twelve arguments of the releases before
 		// it (ST-SUP-RP01-LC16-T05); each is checked above.
-		if strings.Join(names, ",") != "blocked,claim,claim_destination,empty_private,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
+		if strings.Join(names, ",") != "backlog,blocked,claim,claim_destination,empty_private,expire_leases,failed,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
 			t.Fatalf("the relay functions are %v", names)
 		}
 		var relayCommands []string
@@ -1410,7 +1409,7 @@ func TestQueueRelayArguments(t *testing.T) {
 }
 
 func TestQueueRelayRoles(t *testing.T) {
-	t.Run("ST-SUP-RP01-LC19-T04 Only the worker role can run the relay functions", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC19-T04 Only the worker role can run the relay functions, but resolve and failed", func(t *testing.T) {
 		db, dsn := testDatabase(t)
 		request := requestPool(t, db)
 		token := uuid.New()
@@ -1422,6 +1421,7 @@ func TestQueueRelayRoles(t *testing.T) {
 			`SELECT stego_outbox.purge_done(NULL, 1, 3600000)`,
 			`SELECT * FROM stego_outbox.blocked(NULL, 1)`,
 			`SELECT * FROM stego_outbox.oldest(NULL)`,
+			`SELECT * FROM stego_outbox.backlog(NULL, '[]')`,
 		}
 		for _, call := range calls {
 			if err := relayCall(t, request, call); err == nil || !strings.Contains(err.Error(), "permission denied") {
@@ -1447,9 +1447,10 @@ func TestQueueRelayRoles(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := runtimeUser(t, dsn)
-			if name == "resolve" || name == "empty_private" {
+			if name == "resolve" || name == "empty_private" || name == "failed" {
 				// Resolve and the empty of the private messages of a deleted row (ST-SUP-RP01-LC41) run on the request
-				// path too, in a transaction of the message's tenant.
+				// path too, in a transaction of the message's tenant. failed gives one number and one time for a job that
+				// retires, and names no tenant and no message.
 				want = strings.Join(sortedRoles(request0, want), ",")
 			}
 			if grantees != want {

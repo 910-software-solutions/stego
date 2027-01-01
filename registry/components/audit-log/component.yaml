@@ -1,8 +1,10 @@
 # Version 1.1.1 refuses an anchor_period longer than 24h, so the anchor job publishes the head of each chain at least
 # once a day (ST-SUP-RC28-OC08).
+# Version 1.3.0 goes with the index that a service has for the operation activity, which the migration job of runtime
+# v0.268.0 builds (ST-SUP-RC28-OC10). The generated code does not change.
 kind: component
 name: audit-log
-version: 1.2.0
+version: 1.3.0
 stage: ga
 output_namespace: internal/auditlog
 

@@ -1,5 +1,10 @@
 package types
 
+import (
+	"fmt"
+	"strings"
+)
+
 // Authorization is the authorization setting of a declaration (ST-DECL-EN11): the provider that supplies the decision
 // and relationship ports, the path of the service's own .zed schema in its source, the subject type that a request's
 // identity maps to, and the subject type that a system principal acts as.
@@ -76,6 +81,21 @@ type Reference struct {
 	// Follows says that the row goes with the referenced row: a delete of that row deletes it too, and it is in the
 	// trash and in the archive while that row is (ST-DECL-INV130).
 	Follows bool `yaml:"follows,omitempty" json:",omitempty"`
+	// AtMost is the most rows of the entity that name one row through this reference, a whole number from 1 to
+	// MaxAtMost, or nil for no limit. A write that would make more is refused with 409 and the code reference.full; rows
+	// that are there stay (ST-DECL-EN02, ST-DECL-INV127).
+	AtMost *int `yaml:"at_most,omitempty" json:",omitempty"`
+}
+
+// MaxAtMost is the largest at_most of a reference: the count of one write reads at most this many rows.
+const MaxAtMost = 10000
+
+// Most gives the at_most of the reference, or 0 for no limit.
+func (r Reference) Most() int {
+	if r.AtMost == nil {
+		return 0
+	}
+	return *r.AtMost
 }
 
 // MaxFollows is the most references with Follows in a row from an entity upwards (ST-DECL-INV130), so a statement that
@@ -115,6 +135,27 @@ const SystemSubjectType = "service_account"
 // FloorMarkerType is the definition of the floor marker that the authorization generator adds to the schema it
 // writes to the provider (ST-SUP-RP06-LC13), so the service's own schema does not define it.
 const FloorMarkerType = "stego_floor"
+
+// ServiceMarkPrefix is the type prefix of the definition that names the service in the schema that the authorization
+// generator writes to the provider (ServiceMark), so the service's own schema defines no type with it. The runtime
+// reads the served schema by the same prefix (authz.ServiceMarkPrefix of the runtime library).
+const ServiceMarkPrefix = "stego_service/"
+
+// ServiceMark gives the name of the one empty definition that names the service in its emitted schema by its permanent ID
+// (ST-DECL-INV125), by which the migration job knows the SpiceDB of its own service (ST-SUP-RP14-LC21). A new name of
+// the service does not change it. An ID has the form of a service name (ServiceNameForm), which has no underscore, so
+// two IDs never give one mark. SpiceDB takes a type name of 3 to 64 lower-case letters, digits and underscores, so the
+// mark is stego_service/s<ID with _ for ->, and stego_service/x_<letter> for an ID of one letter. authz.MarkedService of
+// the runtime library is its inverse.
+func ServiceMark(id string) (string, error) {
+	if !ServiceNameForm.MatchString(id) {
+		return "", fmt.Errorf("the service ID %q does not match %s", id, ServiceNameForm)
+	}
+	if len(id) == 1 {
+		return ServiceMarkPrefix + "x_" + id, nil
+	}
+	return ServiceMarkPrefix + "s" + strings.ReplaceAll(id, "-", "_"), nil
+}
 
 // SlotAuthorization holds what a slot binding states for authorization (part of ST-DECL-EN05): the relations, as
 // resource_type#relation, that its fills may write. It is inline in SlotDeclaration.

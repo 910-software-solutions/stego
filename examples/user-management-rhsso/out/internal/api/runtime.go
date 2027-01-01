@@ -129,14 +129,14 @@ var errAfterSlot = errors.New("an after slot failed")
 // each failure and each retry visible as a metric and a log line that name the slot and hold no error text.
 type AfterSlots struct {
 	mu          sync.Mutex
-	collections map[string]func(ctx context.Context, slot string, payload []byte) error
+	collections map[string]func(ctx context.Context, slot string, d outbox.Delivery) error
 	failures    metric.Int64Counter
 	retries     metric.Int64Counter
 }
 
 // NewAfterSlots gives the after slots of the collections, with no metric until Meter sets one.
 func NewAfterSlots() *AfterSlots {
-	return &AfterSlots{collections: map[string]func(context.Context, string, []byte) error{}}
+	return &AfterSlots{collections: map[string]func(context.Context, string, outbox.Delivery) error{}}
 }
 
 // Meter records the failure and the retry metrics of the after slots on meter, before the worker runs. A nil meter,
@@ -161,7 +161,7 @@ func (a *AfterSlots) Meter(meter metric.MeterProvider) error {
 }
 
 // add registers the after slots of one collection.
-func (a *AfterSlots) add(collection string, deliver func(ctx context.Context, slot string, payload []byte) error) {
+func (a *AfterSlots) add(collection string, deliver func(ctx context.Context, slot string, d outbox.Delivery) error) {
 	if a == nil {
 		return
 	}
@@ -186,7 +186,7 @@ func (a *AfterSlots) Deliver(ctx context.Context, d outbox.Delivery) error {
 		}
 		slog.WarnContext(ctx, "an after slot runs again through the outbox", "slot", d.Kind)
 	}
-	if run == nil || run(ctx, slot, d.Payload) != nil {
+	if run == nil || run(ctx, slot, d) != nil {
 		afterSlotFailed(ctx, failures, d.Kind)
 		return errAfterSlot
 	}
@@ -263,9 +263,10 @@ func (rt *Runtime) boundQuery(ctx context.Context, b command.Bound, q *query.Que
 
 // answerWrite answers an error of Run and writes the audit row of the denied or failed write in its own short
 // transaction (ST-SUP-RC28-OC03): a slot refusal is the slot's status and outcome denied, a deny is 404, the same
-// answer as a missing row, a refused field value 400 naming the field (ST-SUP-Q118), a conflict 409 and every other
-// error 500. A row that is not there is 404 and outcome
-// denied for an operation that decides a permission, as a deny is, so the answer never tells that a row exists or
+// answer as a missing row, a refused field value 400 naming the field (ST-SUP-Q118), a change
+// larger than its audit record can hold 413 naming the limit, a conflict 409, a delete of a row that
+// other rows refer to 409 with a code of its own (ST-SUP-RC20-OC72), and every other error 500. A row that is
+// not there is 404 and outcome denied for an operation that decides a permission, as a deny is, so the answer never tells that a row exists or
 // once existed (ST-SUP-RC20-OC37, ST-SUP-RP10-LC31), and 404 not_found otherwise. No error text reaches the answer or
 // the audit row.
 func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req command.Request, action, resourceType, kind string, decided bool, err error) {
@@ -303,9 +304,21 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	case http.StatusBadRequest:
 		// The runtime refused a field's value (command.ErrInvalid): the answer names the field and the fixed reason.
 		handleError(w, r, Validation([]ValidationError{{Field: o.Field, Message: o.Reason}}))
+	case http.StatusRequestEntityTooLarge:
+		// The change is larger than its audit record can hold: the answer names the limit, and the field that takes
+		// the most of the record when it is known.
+		detail := "the " + kind + " was not written: " + o.Reason
+		if o.Field != "" {
+			detail += "; the largest field is " + o.Field
+		}
+		handleError(w, r, errorForStatus(o.Status, detail))
 	case http.StatusNotFound:
 		handleError(w, r, missing(kind, req))
 	case http.StatusConflict:
+		if o.Code == command.ErrorCodeInUse {
+			handleError(w, r, InUse(kind))
+			return
+		}
 		if o.Field != "" {
 			// A unique violation names the fields of the key, never a value (ST-SUP-RC20-OC50, ST-SUP-RP10-LC48).
 			handleError(w, r, Conflict("the "+kind+" was not written: another "+kind+" has the same "+o.Field+", which must be unique"))
@@ -444,14 +457,16 @@ func jsonResponse(status int, body []byte) idempotency.Response {
 	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
-// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email, or the
-// user ID when the identity has none.
+// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
+// provider verified, or the ID of the caller's account. An address that is not verified is what the person typed, so it
+// could name another one, and two providers can give one subject to two people (ST-SUP-RP33-LC03).
 func callerName(ctx context.Context) string {
 	identity, _ := authn.FromContext(ctx)
-	if email := identity.Email(); email != "" {
-		return email
+	if identity.EmailVerified() {
+		return identity.Email()
 	}
-	return identity.UserID()
+	account, _ := identity.Account()
+	return account
 }
 
 // ptrOf gives a pointer to a copy of v.
@@ -725,12 +740,13 @@ func unsearchedDetail(parameter, field string) string {
 	return parameter + " names the field " + strconv.Quote(field) + ", which a list neither searches nor orders: the field is declared searchable: false, or its max_length is over 500 characters, so it has no search index"
 }
 
-// callerIdentity is the caller of a slot request: the verified identity of the request.
+// callerIdentity is the caller of a slot request: the account, the first role and the attributes of the verified identity.
 func callerIdentity(ctx context.Context) *slots.Identity {
 	identity, _ := authn.FromContext(ctx)
 	role := ""
 	if roles := identity.Roles(); len(roles) > 0 {
 		role = roles[0]
 	}
-	return &slots.Identity{UserID: identity.UserID(), Role: role, Attributes: identity.Attributes()}
+	account, _ := identity.Account()
+	return &slots.Identity{UserID: account, Role: role, Attributes: identity.Attributes()}
 }

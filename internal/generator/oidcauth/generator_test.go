@@ -1,6 +1,7 @@
 package oidcauth
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func TestGenerator(t *testing.T) {
 			t.Fatal(err)
 		}
 		if auth.Issuer != "https://sso.example.com/realms/shop" || auth.Audience != "orders-api" || strings.Join(auth.Algorithms, ",") != "RS256,ES256" ||
-			auth.SubjectClaim != "sub" || auth.TenantClaim != "" {
+			auth.SubjectClaim != "sub" {
 			t.Fatalf("the settings are %+v", auth)
 		}
 		if auth, err := g.RuntimeAuth(context(with("algorithms", nil))); err != nil || strings.Join(auth.Algorithms, ",") != "RS256" {
@@ -55,8 +56,6 @@ func TestGenerator(t *testing.T) {
 			"an issuer with a query":               with("issuer", "https://sso.example.com/realms/shop?x=1"),
 			"an issuer with a user":                with("issuer", "https://u@sso.example.com/realms/shop"),
 			"an issuer with a fragment":            with("issuer", "https://sso.example.com/realms/shop#a"),
-			"no issuer":                            with("issuer", nil),
-			"no audience":                          with("audience", nil),
 			"an audience with a space":             with("audience", " orders-api"),
 			"alg none":                             with("algorithms", []any{"none"}),
 			"HS256":                                with("algorithms", []any{"HS256"}),
@@ -117,6 +116,84 @@ func TestAcceptIDToken(t *testing.T) {
 					t.Fatalf("accept_id_token as %s gave %v, want a refusal that names accept_id_token and %s", name, err, Component)
 				}
 			})
+		}
+	})
+}
+
+func TestTrustOfTheDeployment(t *testing.T) {
+	t.Run("ST-SUP-RC37-OC01-T02 A declaration that states no issuer or no audience passes, and each stated part keeps its checks", func(t *testing.T) {
+		g := &Generator{}
+		none := with("issuer", nil)
+		delete(none, "audience")
+		for name, c := range map[string]struct {
+			config           map[string]any
+			issuer, audience string
+		}{
+			"no issuer":                 {with("issuer", nil), "", "orders-api"},
+			"no audience":               {with("audience", nil), "https://sso.example.com/realms/shop", ""},
+			"no issuer and no audience": {none, "", ""},
+			"an empty issuer":           {with("issuer", ""), "", "orders-api"},
+		} {
+			auth, err := g.RuntimeAuth(context(c.config))
+			if err != nil || auth.Issuer != c.issuer || auth.Audience != c.audience {
+				t.Errorf("%s gave the issuer %q and the audience %q, %v, want %q and %q", name, auth.Issuer, auth.Audience, err, c.issuer, c.audience)
+			}
+			if strings.Join(auth.Algorithms, ",") != "RS256,ES256" || auth.SubjectClaim != "sub" {
+				t.Errorf("%s changed the other settings: %+v", name, auth)
+			}
+		}
+		// The part that is stated gets each check, also beside a part that is not.
+		for name, config := range map[string]map[string]any{
+			"a space as the issuer, no audience": {"issuer": " "},
+			"an http issuer, no audience":        {"issuer": "http://sso.example.com/realms/shop"},
+			"a space as the audience, no issuer": {"audience": " "},
+		} {
+			if err := g.ValidateContext(context(config)); err == nil || !strings.Contains(err.Error(), Component) {
+				t.Errorf("%s gave %v, want a refusal that names %s", name, err, Component)
+			}
+		}
+		// A component that does not take them from the deployment, such as rh-sso-auth, still needs both.
+		for name, config := range map[string]Config{
+			"no issuer":   {Audience: "orders-api"},
+			"no audience": {Issuer: "https://sso.example.com/realms/shop"},
+		} {
+			if _, err := Configure("rh-sso-auth", config); err == nil || !strings.Contains(err.Error(), "rh-sso-auth") {
+				t.Errorf("Configure with %s and no FromDeployment gave %v, want a refusal", name, err)
+			}
+		}
+	})
+}
+
+func TestProviderList(t *testing.T) {
+	t.Run("ST-SUP-RC37-OC05-T01 A declaration leaves the list of providers to the deployment, and then states no setting of one provider", func(t *testing.T) {
+		g := &Generator{}
+		// The registry fills the defaults of the settings that the declaration does not state.
+		list := func(key string, value any) map[string]any {
+			config := map[string]any{"provider_list": true, "algorithms": []any{"RS256"}, "subject_claim": "sub", "accept_id_token": false, "header": "X-Token"}
+			if key != "" {
+				config[key] = value
+			}
+			return config
+		}
+		auth, err := g.RuntimeAuth(context(list("", nil)))
+		if err != nil || !auth.ProviderList || auth.Header != "X-Token" || auth.Issuer+auth.Audience+auth.RoleClaim+auth.SubjectClaim+auth.CAFile != "" || auth.Algorithms != nil || auth.AcceptIDToken {
+			t.Fatalf("the list gave %+v, %v, want the header and the list alone", auth, err)
+		}
+		if auth, err := g.RuntimeAuth(context(with("provider_list", false))); err != nil || auth.ProviderList || auth.Issuer == "" {
+			t.Errorf("no list gave %+v, %v", auth, err)
+		}
+		for key, value := range map[string]any{"issuer": "https://sso.example.com", "audience": "orders-api", "roles_claim": "roles", "ca_file": "/etc/ca.pem",
+			"algorithms": []any{"ES256"}, "subject_claim": "oid", "accept_id_token": true} {
+			var fault *gen.InputFault
+			if err := g.ValidateContext(context(list(key, value))); !errors.As(err, &fault) || fault.Setting != key || !strings.Contains(err.Error(), "STEGO_SIGN_IN_PROVIDERS_FILE") {
+				t.Errorf("%s beside the list gave %v, want a refusal of that setting that names the file", key, err)
+			}
+		}
+		for key, value := range map[string]any{"header": "X Token", "provider_list": "yes"} {
+			var fault *gen.InputFault
+			if err := g.ValidateContext(context(list(key, value))); !errors.As(err, &fault) || fault.Setting != key {
+				t.Errorf("%s %v gave %v, want a refusal of that setting", key, value, err)
+			}
 		}
 	})
 }

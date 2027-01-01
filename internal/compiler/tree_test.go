@@ -108,7 +108,7 @@ func TestTreeCompile(t *testing.T) {
 	t.Run("ST-DECL-INV118-T O: the architecture model gives each operation of a tree the decision of read, and a service with no tree keeps its model and its view", func(t *testing.T) {
 		in := nestedFixture(t)
 		before, data := deriveFixture(t, in)
-		if verbs := offeredVerbs(before); !slices.Equal(verbs, collectionVerbs) {
+		if verbs := matrixVerbs(before); !slices.Equal(verbs, collectionVerbs[:7]) {
 			t.Errorf("the view of a service with no tree has the operations %v", verbs)
 		}
 		// The folders of a shelf are the tree.
@@ -117,7 +117,7 @@ func TestTreeCompile(t *testing.T) {
 		in.Service.Entities[1].Fields = append(in.Service.Entities[1].Fields, types.Field{Name: "parent_id", Type: types.FieldTypeRef, To: "Folder", Optional: true})
 		in.Service.Collections[2].Operations = append(in.Service.Collections[2].Operations, types.TreeOperations...)
 		model, _ := deriveFixture(t, in)
-		if verbs := offeredVerbs(model); !slices.Equal(verbs, append(slices.Clone(collectionVerbs), "children", "path", "size", "shared")) {
+		if verbs := matrixVerbs(model); !slices.Equal(verbs, append(slices.Clone(collectionVerbs[:7]), "children", "path", "size", "shared")) {
 			t.Errorf("the view of a tree has the operations %v", verbs)
 		}
 		found := 0

@@ -40,12 +40,18 @@ import (
 
 // tenantIdentity is a stand-in for a verified identity with a tenant claim; as a type of the runtime module it can
 // embed the seal's mark.
-type tenantIdentity struct{ seal.IdentityMark }
+// decided is a stand-in for an allow of the authorization runtime.
+type decided struct{ seal.DecisionMark }
 
-// mustTenant builds the Tenant id from a verified claim.
+// decidedTenant builds the Tenant id of an allowed Provision.
+func decidedTenant(id string) (tenant.Tenant, error) {
+	return tenant.New(tenant.Requested(tenant.ProvisionAction, id, decided{seal.NewDecisionMark(id, string(tenant.ProvisionAction))}))
+}
+
+// mustTenant is decidedTenant for an ID that is valid.
 func mustTenant(t *testing.T, id string) tenant.Tenant {
 	t.Helper()
-	tn, err := tenant.New(tenant.Claim(tenantIdentity{seal.NewIdentityMark(id, true)}))
+	tn, err := decidedTenant(id)
 	if err != nil {
 		t.Fatal(err)
 	}

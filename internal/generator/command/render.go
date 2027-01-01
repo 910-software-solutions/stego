@@ -646,7 +646,7 @@ type ListParam struct {
 // take the tenant as $1. Read takes the most rows as $2; Lock takes the IDs to lock as the text array $2, applies the
 // filter again, and locks FOR NO KEY UPDATE. Each term with a value binds it as a parameter from $3: a constant, the
 // time of the run for now, or a declared parameter, which the fill gives through the generated With function; is_set
-// binds none. Both order by the key, so a schema step that adds or renames a column changes the list with the release
+// binds none. Both order by the key, so a schema step that adds or retypes a column changes the list with the release
 // and no fill gives SQL text. Lock is empty for a list that does not lock. reads are the entities that the command or
 // the worker only reads: a parent term takes the loaded row of its parent as the fill has it, Loaded<Entity>View for
 // a parent of reads, else Loaded<Entity>.

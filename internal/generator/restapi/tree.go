@@ -180,7 +180,7 @@ func treeMoves(e types.Entity) bool {
 
 // treeID writes the read of the row of the path of an operation that names one.
 func (w *runtimeHandlerWriter) treeID() {
-	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", w.c.entity.Name)
+	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", w.c.entity.WrittenName())
 }
 
 // inScope writes the check that the row id, which the caller may read, is of the parent of the path, through its link,
@@ -210,6 +210,10 @@ func (w *runtimeHandlerWriter) treeRequest(op types.Operation, parent string) {
 	}
 	if len(e.FileFields()) > 0 {
 		w.f("\tfileOrder(order)\n")
+		if w.renamed() {
+			// The part comes after the name that the API shows for the file field.
+			w.f("\tfor i := range order {\n\t\tif order[i].Part != \"\" {\n\t\t\torder[i].Field = %sNames.ID(order[i].Field)\n\t\t}\n\t}\n", c.camel)
+		}
 	}
 	if op == types.OpShared {
 		w.f("\tif parameters.Get(\"orderBy\") == \"\" {\n\t\t// The row that changed last comes first.\n\t\torder = nil\n\t}\n")
@@ -237,7 +241,7 @@ func (w *runtimeHandlerWriter) respondPage(op types.Operation) {
 		w.f("\t_ = json.NewEncoder(w).Encode(page.items)\n}\n\n")
 		return
 	}
-	w.f("\tresult := map[string]any{\"kind\": %q, \"size\": len(page.items), \"items\": page.items}\n", w.c.entity.Name+"List")
+	w.f("\tresult := map[string]any{\"kind\": %s, \"size\": len(page.items), \"items\": page.items}\n", w.listKind())
 	w.f("\tif page.more {\n\t\tnext, err := h.rt.Queries.CursorText(%s, b.Tenant, b.Principal, page.next)\n\t\tif err != nil {\n\t\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\t\treturn\n\t\t}\n\t\tresult[\"next\"] = next\n\t}\n", w.commandVar(op))
 	w.f("\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
 }
@@ -258,7 +262,7 @@ func (w *runtimeHandlerWriter) children() {
 	w.f("// Children lists one level of the tree of %s through query.Run: the rows below the row of the path, or with no row the\n// rows with no parent (ST-SUP-RC20-OC68). A row that is not there and one that the caller may not read are both 404.\n", c.decl.Name)
 	w.f("func (h *%sHandler) Children(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(false)
-	w.f("\tif id != \"\" && !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif id != \"\" && !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.WrittenName())
 	w.treeRequest(types.OpChildren, ", Parent: id")
 	w.treeRun(types.OpChildren, "page", "request", "request query.TreeRequest", "treePage", "treePage{}", func() {
 		if len(c.chain) > 0 {
@@ -276,9 +280,9 @@ func (w *runtimeHandlerWriter) children() {
 	w.treePageOf()
 	w.f("\tif err != nil {\n")
 	if c.scope != "" {
-		w.f("\t\tif id == \"\" {\n\t\t\tanswerTree(w, r, %q, scope, err)\n\t\t\treturn\n\t\t}\n", c.decl.ParentEntity())
+		w.f("\t\tif id == \"\" {\n\t\t\tanswerTree(w, r, %q, scope, err)\n\t\t\treturn\n\t\t}\n", w.entityLabel(c.decl.ParentEntity()))
 	}
-	w.f("\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.respondPage(types.OpChildren)
 }
 
@@ -294,7 +298,7 @@ func (w *runtimeHandlerWriter) shared() {
 	w.treeRun(types.OpShared, "page", "request", "request query.TreeRequest", "treePage", "treePage{}", nil)
 	w.f("\t\tresult, err := repo.Shared(ctx, request, []string{%s})\n\t\tif err != nil {\n\t\t\treturn treePage{}, err\n\t\t}\n", quoteAll(c.decl.Shared))
 	w.treePageOf()
-	w.f("\tif err != nil {\n\t\tanswerTree(w, r, %q, \"\", err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif err != nil {\n\t\tanswerTree(w, r, %q, \"\", err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.respondPage(types.OpShared)
 }
 
@@ -312,9 +316,9 @@ func (w *runtimeHandlerWriter) path() {
 		w.ancestors(true, "nil", false)
 	}
 	w.f("\t\titems := make([]any, 0, len(path))\n\t\tfor _, row := range path {\n\t\t\titems = append(items, %sPresented(%s))\n\t\t}\n\t\treturn items, nil\n\t})\n", c.camel, w.presentedArgs(c.camel+"FromView(row.Value())"))
-	w.f("\tif err != nil {\n\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n", e.Name)
+	w.f("\tif err != nil {\n\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n", e.WrittenName())
 	if w.envelope {
-		w.f("\t_ = json.NewEncoder(w).Encode(map[string]any{\"kind\": %q, \"size\": len(items), \"items\": items})\n}\n\n", e.Name+"List")
+		w.f("\t_ = json.NewEncoder(w).Encode(map[string]any{\"kind\": %s, \"size\": len(items), \"items\": items})\n}\n\n", w.listKind())
 	} else {
 		w.f("\t_ = json.NewEncoder(w).Encode(items)\n}\n\n")
 	}
@@ -330,7 +334,7 @@ func (w *runtimeHandlerWriter) size() {
 	w.treeRun(types.OpSize, "count", "id", "id string", "query.Count", "query.Count{}", nil)
 	w.f("\t\tcount, err := repo.Size(ctx, id)\n\t\tif err != nil {\n\t\t\treturn query.Count{}, err\n\t\t}\n")
 	w.inScope("query.Count{}")
-	w.f("\t\treturn count, nil\n\t})\n\tif err != nil {\n\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\t\treturn count, nil\n\t})\n\tif err != nil {\n\t\tanswerTree(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(treeCount(count))\n}\n\n")
 }
 
@@ -340,7 +344,7 @@ func (w *runtimeHandlerWriter) size() {
 func treeOperations(c types.Collection, e types.Entity, base, response string, parents, list []openAPIParam, counts bool) (map[string]openAPIOperation, openAPISchema) {
 	out := map[string]openAPIOperation{}
 	name := collectionToPascalCase(c.Name)
-	ref := "#/components/schemas/" + e.Name
+	ref := "#/components/schemas/" + e.WrittenName()
 	id := openAPIParam{Name: "id", In: "path", Required: true, Schema: openAPISchema{Type: "string"}}
 	missing := openAPIResponse{Description: "Not found: the row or a parent of the path is not there, or the caller may not read it"}
 	row := openAPISchema{Ref: ref}
@@ -369,9 +373,10 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 	if counts {
 		count := treeCountSchema(files, fmt.Sprintf("The number of the rows directly below the row, at most %d; more tells that there are more", treeChildrenMost))
 		if e.Tree.CountBy != "" {
-			by := openAPISchema{Type: "object", Description: "The number of them for each " + e.Tree.CountBy + "; a value that is not there has none", Properties: map[string]openAPISchema{}}
+			by := openAPISchema{Type: "object", Properties: map[string]openAPISchema{}}
 			for _, f := range e.Fields {
 				if f.Name == e.Tree.CountBy {
+					by.Description = "The number of them for each " + f.WrittenName() + "; a value that is not there has none"
 					for _, value := range f.Values {
 						by.Properties[value] = openAPISchema{Type: "integer"}
 					}
@@ -395,26 +400,26 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 		if p.Name == "orderBy" {
 			ordered[i].Description += ", also created_time and updated_time; a text field that a search takes by its start is ordered with no regard to case"
 			for _, f := range e.FileFields() {
-				ordered[i].Description += fmt.Sprintf("; %[1]s.bytes and %[1]s.media_type order by the size and the type of the file, a row with none last", f.Name)
+				ordered[i].Description += fmt.Sprintf("; %[1]s.bytes and %[1]s.media_type order by the size and the type of the file, a row with none last", f.WrittenName())
 			}
 		}
 	}
 	for _, op := range c.Operations {
 		switch op {
 		case types.OpChildren:
-			top := operation("List the "+e.Name+" rows with no parent via "+c.Name, "listTop"+name, params(ordered...), "One page of the top level", pageOf(item, true))
+			top := operation("List the "+e.WrittenName()+" rows with no parent via "+c.Name, "listTop"+name, params(ordered...), "One page of the top level", pageOf(item, true))
 			if len(parents) == 0 {
 				delete(top.Responses, "404")
 			}
 			out[base+"/children"] = top
-			out[base+"/{id}/children"] = operation("List the "+e.Name+" rows directly below a row via "+c.Name, "listChildren"+name, params(append([]openAPIParam{id}, ordered...)...), "One page of the level below the row", pageOf(item, true))
+			out[base+"/{id}/children"] = operation("List the "+e.WrittenName()+" rows directly below a row via "+c.Name, "listChildren"+name, params(append([]openAPIParam{id}, ordered...)...), "One page of the level below the row", pageOf(item, true))
 		case types.OpPath:
-			out[base+"/{id}/path"] = operation("List the "+e.Name+" rows above a row via "+c.Name, "readPath"+name, params(id), "The rows from the highest one that the caller may read down to the row, with no gap", pageOf(row, false))
+			out[base+"/{id}/path"] = operation("List the "+e.WrittenName()+" rows above a row via "+c.Name, "readPath"+name, params(id), "The rows from the highest one that the caller may read down to the row, with no gap", pageOf(row, false))
 		case types.OpSize:
-			out[base+"/{id}/size"] = operation("Count the "+e.Name+" rows below a row via "+c.Name, "readSize"+name, params(id), "The number of the rows on all levels below the row",
+			out[base+"/{id}/size"] = operation("Count the "+e.WrittenName()+" rows below a row via "+c.Name, "readSize"+name, params(id), "The number of the rows on all levels below the row",
 				treeCountSchema(files, fmt.Sprintf("At most %d rows are counted; more tells that there are more", e.Tree.Rows())))
 		case types.OpShared:
-			shared := operation("List the "+e.Name+" rows that are shared with the caller via "+c.Name, "listShared"+name, params(ordered...),
+			shared := operation("List the "+e.WrittenName()+" rows that are shared with the caller via "+c.Name, "listShared"+name, params(ordered...),
 				"One page of the rows on which the caller itself holds "+strings.Join(c.Shared, " or "), pageOf(item, true))
 			delete(shared.Responses, "404")
 			shared.Responses["422"] = openAPIResponse{Description: "More rows are shared with the caller than the list reads; the code is tree.too_many_shared"}

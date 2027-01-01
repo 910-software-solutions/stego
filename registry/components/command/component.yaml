@@ -75,9 +75,17 @@
 # Version 1.37.0 takes, in the list of a child entity whose parent the command only reads, the read-only value of that
 # parent (Loaded<Parent>View) in the With<Parent> function of the list; before, the list named the value that only a
 # write gives, so the service did not compile (ST-SUP-RC32-OC16-T03). Only the code of such a list changes.
+# Version 1.38.0 names the pii fields of the change events of an entity, which the event of a delete holds as null
+# (ST-SUP-RP10-LC55), and gives an entity with a pii field the statement that finds a changed row before an answer is
+# stored (ST-SUP-RP07-LC14). It needs runtime v0.268.0.
+# Version 1.39.0 takes the files of a request (ST-SUP-RC20-OC66), stores a file field, and refuses a row over the
+# at_most of its reference. It needs runtime v0.269.0.
 kind: component
 name: command
-version: 1.37.0
+# Version 1.40.0 reads the settings of the large files, STEGO_FILES_LARGE_TRANSFERS,
+# STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL and STEGO_FILES_ROW_GONE_WAIT, and names each entity by its permanent
+# ID. It needs runtime v0.269.0.
+version: 1.40.0
 stage: ga
 output_namespace: commands
 
@@ -208,8 +216,129 @@ environment:
     secret: false
     read_with: files
     example: "4"
+  - name: STEGO_FILES_LARGE_TRANSFERS
+    type: integer
+    required: false
+    description: "The most uploads and downloads of files of more than 100 MiB of a pod at one time, or 4 with no value. Each can take 16 MiB, and with the other transfers at most half of GOMEMLIMIT."
+    secret: false
+    read_with: files/objectstore
+    example: "4"
+  - name: STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL
+    type: integer
+    required: false
+    description: "The most of these transfers of one principal in a pod at one time, or 2 with no value."
+    secret: false
+    read_with: files/objectstore
+    example: "2"
+  - name: STEGO_FILES_ROW_GONE_WAIT
+    type: string
+    required: false
+    description: "How long a file stays whose row is gone while no delete named it, such as after a wrong statement by hand: 0s to 720h, or 24h with no value. A delete of a row never waits."
+    secret: false
+    read_with: files
+    example: "24h"
+  # The object storage of the files, for a service that declares files.object_storage (ST-SUP-RP31-LC04).
+  - name: STEGO_FILES_STORE_URL
+    type: url
+    required: true
+    description: "The HTTPS address of the bucket of the files, with the bucket in the host name or as the path. It holds only them, and ends old versions after at most 30 days."
+    secret: false
+    read_with: files/objectstore
+    example: "https://orders-files.nyc3.digitaloceanspaces.com"
+  - name: STEGO_FILES_STORE_REGION
+    type: string
+    required: true
+    description: "The region of the bucket, which each request is signed for."
+    secret: false
+    read_with: files/objectstore
+    example: "nyc3"
+  - name: STEGO_FILES_STORE_CREDENTIAL_FILE
+    type: path
+    required: true
+    description: "The file of the access key of the bucket: one line, <access key ID>:<secret access key>. A new key needs no restart."
+    secret: false
+    secret_source: {name: "{service}-files-store", key: credential}
+    read_with: files/objectstore
+    example: "/etc/stego/secret/files-store"
+  - name: STEGO_FILES_STORE_CA_FILE
+    type: path
+    required: false
+    description: "A PEM file of the certificate authorities to trust for the bucket in place of those of the system."
+    secret: false
+    read_with: files/objectstore
+    example: "/etc/stego/files-store-ca.pem"
+  - name: STEGO_FILES_STORE_TAKE_OVER
+    type: string
+    required: false
+    description: "The mark that the bucket holds now, to make this installation its owner. Set it once, only when the former owner is gone."
+    secret: false
+    read_with: files/objectstore
+    example: "0195d3c8-7f0e-7a52-9c1d-5b6f2a3e4d10"
+  - name: STEGO_FILES_FORMER_STORE_URL
+    type: url
+    required: false
+    description: "The address of the bucket that held the files before. With it, the service still reads these files and moves them to the bucket in use."
+    secret: false
+    read_with: files/objectstore
+    example: "https://orders-files-old.nyc3.digitaloceanspaces.com"
+  - name: STEGO_FILES_FORMER_STORE_REGION
+    type: string
+    required: false
+    description: "The region of the former bucket."
+    required_when: "a former bucket is named"
+    secret: false
+    read_with: files/objectstore
+    example: "nyc3"
+  - name: STEGO_FILES_FORMER_STORE_CREDENTIAL_FILE
+    type: path
+    required: false
+    description: "The file of the access key of the former bucket, as that of the bucket in use."
+    required_when: "a former bucket is named"
+    secret: false
+    read_with: files/objectstore
+    example: "/etc/stego/former-files-store"
+  - name: STEGO_FILES_FORMER_STORE_CA_FILE
+    type: path
+    required: false
+    description: "The certificate authorities to trust for the former bucket."
+    secret: false
+    read_with: files/objectstore
+    example: "/etc/stego/files-store-ca.pem"
+  - name: STEGO_FILES_HOME
+    type: string
+    required: false
+    allowed: {values: [object-storage, database, stay]}
+    default: "object-storage"
+    description: "Where the files go: to the bucket, back to the database, or nowhere with stay. Bring all files back before a release that declares no object storage."
+    secret: false
+    read_with: files/objectstore
+  - name: STEGO_FILES_MOVE_ABOVE_BYTES
+    type: integer
+    required: false
+    description: "A file with more bytes than this goes to the bucket, and a smaller one stays in the database. With no value, it is 256 KiB."
+    secret: false
+    read_with: files/objectstore
+    example: "0"
+  - name: STEGO_FILES_WAITING_BYTES
+    type: integer
+    required: false
+    description: "The most bytes that may wait in the database for the bucket, 10 GiB with no value. Above it, a new upload gets 503."
+    secret: false
+    read_with: files/objectstore
+    example: "10737418240"
+  # The scan of the files, for a service with a field that declares scan with the provider clamav (ST-SUP-RP31-LC06).
+  - name: STEGO_FILES_CLAMAV_ADDRESS
+    type: string
+    required: false
+    description: "The address of the clamd that runs in the pod of the controller mode: a loopback address with a port, or unix:<path>. With no value, it is 127.0.0.1:3310."
+    secret: false
+    read_with: files/clamav
+    example: "unix:/run/clamav/clamd.sock"
 
 # The platform needs (ST-SUP-EN09): the key ring of the secret fields, only for a service whose generated code imports
 # the sealing runtime (ST-SUP-RC32-OC21).
 needs:
   - {kind: secret, name: "{service}-secret-key-ring", keys: [key-ring]}
+  # The bucket of the files, only for a service that keeps them in object storage (ST-SUP-RP31-LC04).
+  - {kind: secret, name: "{service}-files-store", keys: [credential]}
+  - {kind: egress, name: "{service}-files-store-address", port: 443, read_with: files/objectstore}

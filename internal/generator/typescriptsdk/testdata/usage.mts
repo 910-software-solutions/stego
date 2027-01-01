@@ -1,5 +1,5 @@
 // ST-SUP-RC24-OC13-T01 The emitted declarations compile under strict TypeScript and separate the two model directions
-import {createBrowserClient, type RequestSchemas, type Client} from './sdk/index.js';
+import {createBrowserClient, SDKError, type RequestSchemas, type Client} from './sdk/index.js';
 const client: Client = createBrowserClient();
 const body: RequestSchemas['Record'] = {id: 'r1', name: 'One', count: 0, enabled: false, description: null};
 const response = await client.createRecord({body});
@@ -29,3 +29,5 @@ client.uploadScan({id: 'r1', file: bytes, mediaType: 'text/html'});
 
 // @ts-expect-error Response-only fields cannot be sent.
 client.createRecord({body: {id: "r", name: "x", count: 0, enabled: false, server_id: "server"}});
+const again: string | undefined = new SDKError("sign_in_not_recent", 401).loginUrl;
+client.login(again); client.login();

@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -23,24 +25,64 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// gateFixture is the tenant check of a service whose provisioning routes are under /api/v1, with no tenant list: a
-// request that reaches the list fails the check, so a test sees each request that the check does not exempt.
+// closedList is a database on a closed port, whose lists nothing can read, and its address.
+func closedList(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := listener.Addr().String()
+	_ = listener.Close()
+	db, err := sql.Open("pgx", "postgres://runtime:none@"+closed+"/app?sslmode=disable&connect_timeout=5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db, closed
+}
+
+// gateFixture is the tenant check of a service whose provisioning routes are under /api/v1, over a list of members that
+// nothing can read: a request that names a tenant gets 503 and one that names none 400, so a test sees each request that
+// the check does not exempt.
 func gateFixture(t *testing.T) *tenantProvisioning {
 	t.Helper()
-	p := &Provisioning{ResourceType: "service", Provision: "provision", Retire: "retire",
-		ProvisionRoute: "POST /api/v1/stego/tenants", RetireRoute: "POST /api/v1/stego/tenants/{tenantId}/retire"}
+	p := memberProvisioning()
+	p.ListRoute = "GET /api/v1/stego/tenants"
 	if err := p.check(); err != nil {
 		t.Fatal(err)
 	}
-	tp := &tenantProvisioning{exempt: http.NewServeMux(), marker: &exemptRoute{},
-		patterns: map[string]bool{p.ProvisionRoute: true, p.RetireRoute: true}}
-	tp.exempt.Handle(p.ProvisionRoute, tp.marker)
-	tp.exempt.Handle(p.RetireRoute, tp.marker)
+	db, _ := closedList(t)
+	members, err := tenant.NewMembers(db, "public", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := &tenantProvisioning{exempt: http.NewServeMux(), marker: &exemptRoute{}, patterns: map[string]bool{}, members: members, subjectType: "user"}
+	for _, route := range []string{p.ProvisionRoute, p.RetireRoute, p.AdminsRoute, p.MyTenantsRoute, p.OpenRoute, p.ListRoute} {
+		tp.patterns[route] = true
+		tp.exempt.Handle(route, tp.marker)
+	}
 	return tp
 }
 
+// gateVerifier is a verifier of one key, and the bearer credential of a person u-1.
+func gateVerifier(t *testing.T) (*authn.Verifier, string) {
+	t.Helper()
+	signing := authntest.NewKey(t, "k1")
+	keys, err := authn.ParseKeys(authntest.Document(signing.JWK()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: accounttest.Source(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(verifier.Stop)
+	return verifier, "Bearer " + authntest.Mint(t, authntest.Header("k1"), authntest.Claims("https://issuer.example", "orders", "u-1", time.Now()), signing)
+}
+
 func TestTenantGate(t *testing.T) {
-	t.Run("ST-SUP-RC27-OC11-T04 Only the two provisioning patterns of the main router pass the tenant check", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC11-T04 Only the exact patterns of the provisioning routes in the main router pass the tenant check", func(t *testing.T) {
 		tp := gateFixture(t)
 		// The main router of a generated service, with an owned-data route under /stego/ that is more specific than
 		// the pattern of Retire, as a declared collection with that path_prefix would register it.
@@ -51,6 +93,10 @@ func TestTenantGate(t *testing.T) {
 		}
 		handle("POST /api/v1/stego/tenants", "provision")
 		handle("POST /api/v1/stego/tenants/{tenantId}/retire", "retire")
+		handle("POST /api/v1/stego/tenants/{tenantId}/admins", "admins")
+		handle("GET /api/v1/stego/my-tenants", "mine")
+		handle("POST /api/v1/stego/my-tenants", "open")
+		handle("GET /api/v1/stego/tenants", "list")
 		handle("POST /api/v1/stego/tenants/x/retire", "owned-data create")
 		handle("GET /api/v1/orders", "orders")
 		cases := []struct {
@@ -74,9 +120,14 @@ func TestTenantGate(t *testing.T) {
 			{"POST", "/api/v1/STEGO/tenants", false},
 			{"POST", "/stego/tenants", false},
 			{"POST", "/x/api/v1/stego/tenants", false},
-			{"HEAD", "/api/v1/stego/tenants", false},
+			{"POST", "/api/v1/stego/tenants/org-a/admins", true},
+			{"POST", "/api/v1/stego/tenants/org-a/admins/x", false},
+			{"GET", "/api/v1/stego/my-tenants", true},
+			{"POST", "/api/v1/stego/my-tenants", true},
+			{"PUT", "/api/v1/stego/my-tenants", false},
+			{"GET", "/api/v1/stego/tenants", true},
+			{"HEAD", "/api/v1/stego/tenants", true},
 			{"OPTIONS", "/api/v1/stego/tenants", false},
-			{"GET", "/api/v1/stego/tenants", false},
 			{"PUT", "/api/v1/stego/tenants/org-a/retire", false},
 			{"DELETE", "/api/v1/stego/tenants/org-a/retire", false},
 			{"CONNECT", "/api/v1/stego/tenants", false},
@@ -94,9 +145,12 @@ func TestTenantGate(t *testing.T) {
 			t.Error("a provisioning route is exempt with no main router")
 		}
 		// The owned-data route under /stego/ goes through the tenant check: a request of no tenant does not reach it.
+		verifier, credential := gateVerifier(t)
+		r := httptest.NewRequest("POST", "/api/v1/stego/tenants/x/retire", nil)
+		r.Header.Set("Authorization", credential)
 		w := httptest.NewRecorder()
-		tp.gated(router, router).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/stego/tenants/x/retire", nil))
-		if reached != "" || w.Code == http.StatusOK {
+		verifier.Middleware(tp.gated(router, router)).ServeHTTP(w, r)
+		if reached != "" || w.Code != http.StatusBadRequest {
 			t.Errorf("the owned-data route under /stego/ answered %d and reached %q past the tenant check", w.Code, reached)
 		}
 		// The exempt routes reach the provisioning handlers of the router.
@@ -110,37 +164,10 @@ func TestTenantGate(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC27-OC14-T01 A request that no route matches gets the answer of the router, and a route gets the tenant check", func(t *testing.T) {
-		// The tenant list is on a closed port: a request that reaches the tenant check gets 503 unavailable, so the
-		// test sees each request that the check reads the list for.
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		closed := listener.Addr().String()
-		_ = listener.Close()
-		db, err := sql.Open("pgx", "postgres://runtime:none@"+closed+"/app?sslmode=disable&connect_timeout=5")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
+		// The list of members is on a closed port: a request that names a tenant and reaches the tenant check gets 503
+		// unavailable, so the test sees each request that the check reads the list for.
 		tp := gateFixture(t)
-		if tp.gate, err = tenant.NewGate(db, "public", time.Second); err != nil {
-			t.Fatal(err)
-		}
-		signing := authntest.NewKey(t, "k1")
-		keys, err := authn.ParseKeys(authntest.Document(signing.JWK()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			TenantClaim: "tenant", Keys: keys})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(verifier.Stop)
-		claims := authntest.Claims("https://issuer.example", "orders", "u-1", time.Now())
-		claims["tenant"] = "initech"
-		token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
+		verifier, credential := gateVerifier(t)
 		reached := ""
 		router := http.NewServeMux()
 		router.HandleFunc("GET /api/v1/orders", func(http.ResponseWriter, *http.Request) { reached = "orders" })
@@ -162,8 +189,9 @@ func TestTenantGate(t *testing.T) {
 			reached = ""
 			r := httptest.NewRequest(c.method, c.target, nil)
 			if c.bearer {
-				r.Header.Set("Authorization", "Bearer "+token)
+				r.Header.Set("Authorization", credential)
 			}
+			r.Header.Set(tenant.Header, "initech")
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 			var problem struct {
@@ -184,10 +212,11 @@ func TestTenantGate(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC27-OC16-T04 With no tenant list, GET of the tenants path answers 405 with Allow: POST in the problem form and runs no handler", func(t *testing.T) {
-		// The provisioning of gateFixture has no list_tenants, so the emitted router holds only the routes of Provision
-		// and Retire under /stego/tenants (sec-58). The fixture has no tenant gate: a request that reaches the tenant
-		// check fails it, so the test sees a request that the check does not leave to the router.
+		// With no list_tenants, the emitted router holds only the routes of Provision and Retire under /stego/tenants
+		// (sec-58). A request that reaches the tenant check is not answered with 405, so the test sees a request that the
+		// check does not leave to the router.
 		tp := gateFixture(t)
+		delete(tp.patterns, "GET /api/v1/stego/tenants")
 		tp.problemType = "https://errors.example/orders/"
 		reached := ""
 		router := http.NewServeMux()
@@ -243,78 +272,18 @@ func TestTenantGate(t *testing.T) {
 			t.Errorf("with no base the tenant problem is %s, want the type about:blank", w.Body)
 		}
 	})
-
-	t.Run("ST-SUP-RC27-OC11-T06 A verified token with no valid tenant claim is refused as not provisioned", func(t *testing.T) {
-		tp := gateFixture(t)
-		signing := authntest.NewKey(t, "k1")
-		keys, err := authn.ParseKeys(authntest.Document(signing.JWK()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// A verifier with no tenant claim gives an identity that names no tenant.
-		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(verifier.Stop)
-		token := authntest.Mint(t, authntest.Header("k1"), authntest.Claims("https://issuer.example", "orders", "u-1", time.Now()), signing)
-		reached := false
-		router := http.NewServeMux()
-		router.HandleFunc("GET /api/v1/orders", func(http.ResponseWriter, *http.Request) { reached = true })
-		r := httptest.NewRequest("GET", "/api/v1/orders", nil)
-		r.Header.Set("Authorization", "Bearer "+token)
-		w := httptest.NewRecorder()
-		verifier.Middleware(tp.gated(router, router)).ServeHTTP(w, r)
-		var problem struct {
-			Code string `json:"code"`
-		}
-		_ = json.Unmarshal(w.Body.Bytes(), &problem)
-		if w.Code != http.StatusForbidden || problem.Code != "tenant.not_provisioned" || reached {
-			t.Errorf("a token with no tenant claim answered %d %s and reached the handler %t; want 403 with the code tenant.not_provisioned",
-				w.Code, w.Body.String(), reached)
-		}
-		// A gRPC call with the same token is refused with PERMISSION_DENIED and the same code.
-		svc := &Service{verifier: verifier, tenants: tp}
-		if _, err := svc.Authenticate(context.Background(), "Bearer "+token); status.Code(err) != codes.PermissionDenied ||
-			status.Convert(err).Message() != "tenant.not_provisioned" {
-			t.Errorf("a gRPC call with no tenant claim gave %v, want PERMISSION_DENIED with the code tenant.not_provisioned", err)
-		}
-	})
 }
 
 func TestTenantGateUnavailable(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC43-T03 A tenant list that the database cannot serve now is 503 with Retry-After over HTTP and Unavailable over gRPC", func(t *testing.T) {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		closed := listener.Addr().String()
-		_ = listener.Close()
-		db, err := sql.Open("pgx", "postgres://runtime:none@"+closed+"/app?sslmode=disable&connect_timeout=5")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		gate, err := tenant.NewGate(db, "public", time.Second)
+		db, closed := closedList(t)
+		members, err := tenant.NewMembers(db, "public", time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
 		tp := gateFixture(t)
-		tp.gate = gate
-		signing := authntest.NewKey(t, "k1")
-		keys, err := authn.ParseKeys(authntest.Document(signing.JWK()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: keys, TenantClaim: "tenant"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(verifier.Stop)
-		claims := authntest.Claims("https://issuer.example", "orders", "u-1", time.Now())
-		claims["tenant"] = "t1"
-		token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
+		tp.members = members
+		verifier, credential := gateVerifier(t)
 		// Walkthrough 29, SQL53-LOG: the 503 of the tenant gate comes before any command, and wrote no warn line
 		// command.database.unavailable, so the page on its SQLSTATE class never fired.
 		var logs bytes.Buffer
@@ -326,7 +295,8 @@ func TestTenantGateUnavailable(t *testing.T) {
 		router := http.NewServeMux()
 		router.HandleFunc("GET /api/v1/orders", func(http.ResponseWriter, *http.Request) { reached = true })
 		r := httptest.NewRequest("GET", "/api/v1/orders", nil)
-		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Authorization", credential)
+		r.Header.Set(tenant.Header, "t1")
 		w := httptest.NewRecorder()
 		verifier.Middleware(tp.gated(router, router)).ServeHTTP(w, r)
 		var problem struct {
@@ -339,7 +309,7 @@ func TestTenantGateUnavailable(t *testing.T) {
 				w.Code, w.Header(), w.Body.String(), reached)
 		}
 		svc := &Service{verifier: verifier, tenants: tp}
-		if _, err := svc.Authenticate(context.Background(), "Bearer "+token); status.Code(err) != codes.Unavailable ||
+		if _, err := svc.Authenticate(metadata.NewIncomingContext(context.Background(), metadata.Pairs(tenant.MetadataKey, "t1")), credential); status.Code(err) != codes.Unavailable ||
 			status.Convert(err).Message() != "unavailable" {
 			t.Errorf("a gRPC call gave %v, want UNAVAILABLE with the code unavailable", err)
 		}
@@ -379,59 +349,32 @@ func TestRefusalCodes(t *testing.T) {
 	t.Run("ST-SUP-RP03-LC12-T04 A refusal before the router gives its fixed problem code, and no token or tenant, to the access line of the request", func(t *testing.T) {
 		// erp-demo production run (2026-11-27): a 401 of the authentication and a 403 tenant.not_provisioned of the
 		// tenant check logged only their status, so an operator could not tell why from the log of the service.
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		closed := listener.Addr().String()
-		_ = listener.Close()
-		db, err := sql.Open("pgx", "postgres://runtime:none@"+closed+"/app?sslmode=disable&connect_timeout=5")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		unavailable := gateFixture(t)
-		if unavailable.gate, err = tenant.NewGate(db, "public", time.Second); err != nil {
-			t.Fatal(err)
-		}
-		signing := authntest.NewKey(t, "k1")
-		keys, err := authn.ParseKeys(authntest.Document(signing.JWK()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		withClaim, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			TenantClaim: "tenant", Keys: keys})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(withClaim.Stop)
-		// A verifier with no tenant claim gives an identity that names no tenant: 403 tenant.not_provisioned.
-		noClaim, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(noClaim.Stop)
+		verifier, credential := gateVerifier(t)
+		member := newMemberService(t)
 		const tenantID = "initech-4711"
-		claims := authntest.Claims("https://issuer.example", "orders", "u-1", time.Now())
-		claims["tenant"] = tenantID
-		token := authntest.Mint(t, authntest.Header("k1"), claims, signing)
 		router := http.NewServeMux()
 		router.HandleFunc("GET /api/v1/orders", func(http.ResponseWriter, *http.Request) {})
+		unavailable := verifier.Middleware(gateFixture(t).gated(router, router))
 		for _, c := range []struct {
 			name    string
 			handler http.Handler
 			bearer  string
+			tenants []string
 			status  int
 			code    string
 		}{
-			{"no token", withClaim.Middleware(unavailable.gated(router, router)), "", http.StatusUnauthorized, "ORDERS-AUT-001"},
-			{"a token that does not verify", withClaim.Middleware(unavailable.gated(router, router)), token + "x", http.StatusUnauthorized, "ORDERS-AUT-001"},
-			{"no tenant", noClaim.Middleware(gateFixture(t).gated(router, router)), token, http.StatusForbidden, tenant.ErrNotProvisionedCode},
-			{"a tenant list that cannot be read", withClaim.Middleware(unavailable.gated(router, router)), token, http.StatusServiceUnavailable, "unavailable"},
+			{"no token", unavailable, "", []string{tenantID}, http.StatusUnauthorized, "ORDERS-AUT-001"},
+			{"a token that does not verify", unavailable, credential + "x", []string{tenantID}, http.StatusUnauthorized, "ORDERS-AUT-001"},
+			{"no tenant", unavailable, credential, nil, http.StatusBadRequest, tenant.ErrRequiredCode},
+			{"a tenant of another person", member.handler, member.token(t, "ann"), []string{tenantID}, http.StatusForbidden, tenant.ErrNotProvisionedCode},
+			{"a list of members that cannot be read", unavailable, credential, []string{tenantID}, http.StatusServiceUnavailable, "unavailable"},
 		} {
 			r := httptest.NewRequest("GET", "/api/v1/orders?tenant="+tenantID, nil)
 			if c.bearer != "" {
-				r.Header.Set("Authorization", "Bearer "+c.bearer)
+				r.Header.Set("Authorization", c.bearer)
+			}
+			for _, id := range c.tenants {
+				r.Header.Add(tenant.Header, id)
 			}
 			// The place for the code that the telemetry runtime of the service gives each request (otel.WithErrorCode).
 			r = r.WithContext(otel.WithErrorCode(r.Context()))
@@ -441,7 +384,7 @@ func TestRefusalCodes(t *testing.T) {
 			if w.Code != c.status || !ok || code != c.code {
 				t.Errorf("%s: the answer is %d and the code of the access line %q (%t), want %d and %q", c.name, w.Code, code, ok, c.status, c.code)
 			}
-			if strings.Contains(code, tenantID) || strings.Contains(code, token) {
+			if strings.Contains(code, tenantID) || c.bearer != "" && strings.Contains(code, c.bearer) {
 				t.Errorf("%s: the code of the access line %q holds a value of the request", c.name, code)
 			}
 		}

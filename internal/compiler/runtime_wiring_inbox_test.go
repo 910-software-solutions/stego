@@ -33,7 +33,7 @@ func TestRuntimeWiringInbox(t *testing.T) {
 			}
 		}
 		data.Inbox = ""
-		if source, err = renderRuntimeWiring(data); err != nil || strings.Contains(string(source), "subscriptions") {
+		if source, err = renderRuntimeWiring(data); err != nil || strings.Contains(string(source), "subscriptions.") {
 			t.Errorf("the runtime wiring of a service with no subscription names the inbox (%v)", err)
 		}
 	})

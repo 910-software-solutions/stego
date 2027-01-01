@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // put uploads the bytes data as the content of the node id. match is the ETag of the version that it replaces, or empty.
@@ -27,6 +29,7 @@ func (n tree) transfer(method, id, path string, data []byte, header ...string) r
 	request, err := http.NewRequest(method, n.base+base+"/spaces/"+n.space+"/nodes/"+id+path, body)
 	must(t, err)
 	request.Header.Set("Authorization", "Bearer "+n.who.token)
+	request.Header.Set(tenant.Header, n.who.tenant.ID())
 	if data != nil {
 		request.Header.Set("Content-Type", "application/octet-stream")
 	}

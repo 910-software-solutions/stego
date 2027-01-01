@@ -20,11 +20,13 @@ import (
 
 	"google.golang.org/grpc/metadata"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // eraser is the command test env with a runtime that has a key ring and a problem base, as each service with a pii
@@ -659,30 +661,29 @@ func TestServeErasedAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set, Accounts: accounttest.Source(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
 		post := func() *httptest.ResponseRecorder {
 			r := httptest.NewRequest(http.MethodPost, "/commands/keep", strings.NewReader(`{"id":"serve-1"}`))
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set(idempotency.KeyHeader, `"k-serve"`)
 			w := httptest.NewRecorder()
-			verifier.Middleware(handler).ServeHTTP(w, r)
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", handler)).ServeHTTP(w, r)
 			return w
 		}
 		call := func() error {
 			var err error
 			r := httptest.NewRequest(http.MethodPost, "/", nil)
 			r.Header.Set("Authorization", "Bearer "+token)
-			verifier.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				message, _ := structpb.NewStruct(map[string]any{"id": "serve-2"})
 				_, err = rpc(metadata.NewIncomingContext(r.Context(), metadata.Pairs(RPCKeyMetadata, `"k-rpc"`)), message)
-			})).ServeHTTP(httptest.NewRecorder(), r)
+			}))).ServeHTTP(httptest.NewRecorder(), r)
 			return err
 		}
 		if w := post(); w.Code != http.StatusCreated {

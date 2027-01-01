@@ -52,7 +52,8 @@ func TestTreeStatements(t *testing.T) {
 			"a list by resource search": {search: true, read: func(ctx context.Context, repo *Repository[Order]) error {
 				_, err := repo.List(ctx, ListRequest{Where: where})
 				return err
-			}, want: []string{"WITH v AS MATERIALIZED (SELECT * FROM app.orders WHERE tenant_id = $1 AND id = ANY($2)) SELECT id, total, authz_token FROM v WHERE true AND total = $3 ORDER BY id"}},
+			}, want: []string{"DECLARE stego_searched_list_1 NO SCROLL CURSOR FOR WITH v AS MATERIALIZED (SELECT * FROM app.orders WHERE tenant_id = $1 AND id = ANY($3)) SELECT id, total, authz_token FROM v WHERE true AND total = $2 ORDER BY id ASC",
+				"FETCH FORWARD 100 FROM stego_searched_list_1", "CLOSE stego_searched_list_1"}},
 			"an ordered list by resource search": {search: true, read: func(ctx context.Context, repo *Repository[Order]) error {
 				_, err := repo.List(ctx, ListRequest{Order: byTotal})
 				return err

@@ -29,6 +29,9 @@ type resolvedCompilation struct {
 	RuntimeData bool
 	// QueryStreams are the queries whose gRPC method is a server stream (ST-SUP-RC33-OC08), which get no HTTP route.
 	QueryStreams map[string]bool
+	// CheckOnly is true when the contexts are those of a run that only checks, which leave out parts of the
+	// declaration (prepareComponents). Reconcile never makes a plan that is written from them.
+	CheckOnly bool
 }
 
 // prepareComponents resolves each context once. All checks finish before rendering.
@@ -135,7 +138,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	if err != nil {
 		return nil, err
 	}
-	resolved := &resolvedCompilation{Components: components, Names: componentNames, Contexts: map[string]gen.Context{}, InputSnapshots: map[string]fileSnapshot{}, OutDir: outDir, OutDirName: outDirName, SlotsPackage: slotsPackage, HoldsFills: fills, RuntimeData: runtimeData, QueryStreams: declaration.QueryStreams(svcDecl, facts)}
+	resolved := &resolvedCompilation{CheckOnly: input.CheckOnly, Components: components, Names: componentNames, Contexts: map[string]gen.Context{}, InputSnapshots: map[string]fileSnapshot{}, OutDir: outDir, OutDirName: outDirName, SlotsPackage: slotsPackage, HoldsFills: fills, RuntimeData: runtimeData, QueryStreams: declaration.QueryStreams(svcDecl, facts)}
 	// A check (stego validate) reconciles a declaration whose schema changes generation does not carry out yet, and
 	// writes nothing, so its generators get the stored shape with no schema step: the reconciler refuses such a
 	// declaration in every run that writes (unbuiltSchemaChanges).
@@ -150,26 +153,22 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	if input.CheckOnly {
 		invariants = nil
 	}
-	// A renamed field keeps its API name, the name before its first rename, and is stored in the column of its
-	// declared name (ST-GEN-UC12-R04).
+	// A retyped field and a sealed field keep their name in the API, and are stored in a column of another name
+	// (ST-GEN-UC12-R04).
 	entities, dropped, err := storedEntities(svcDecl, schemaChanges)
 	if err != nil {
 		return nil, err
 	}
-	// The patchable fields of a collection name a renamed field by its declared name; the generators read its API
-	// name.
-	collections := gen.StoredCollections(svcDecl.Collections, schemaChanges)
-	droppedCollections := gen.StoredCollections(svcDecl.DroppedCollections, schemaChanges)
 	// The ledger component alone serves the entities of kind ledger and the collections over them: the other
 	// components get the data entities only, so no plain table, CRUD route or command of a ledger is made
 	// (ST-SUP-RC31-OC14).
-	dataEntities, dataCollections := withoutLedgers(entities, collections)
+	dataEntities, dataCollections := withoutLedgers(entities, svcDecl.Collections)
 	for _, compName := range componentNames {
 		comp := components[compName]
 		generator := input.Generators[compName]
 		componentEntities, componentCollections := dataEntities, dataCollections
 		if compName == ledgerComponent {
-			componentEntities, componentCollections = entities, collections
+			componentEntities, componentCollections = entities, svcDecl.Collections
 		}
 		ctx := gen.Context{
 			Conventions:     conventions,
@@ -212,7 +211,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			// The entities with dropped_by and their collections only give back the stored shape of the steps
 			// before their drop (ST-GEN-Q47).
 			DroppedEntities:    dropped,
-			DroppedCollections: droppedCollections,
+			DroppedCollections: svcDecl.DroppedCollections,
 			EntityOrder:        svcDecl.EntityOrder,
 			CollectionOrder:    svcDecl.CollectionOrder,
 		}
@@ -272,7 +271,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	}
 	if runtimeData && svcDecl.Tenancy != nil {
 		wiring := runtimeWiringInput{Service: svcDecl, Components: components, Names: componentNames, Generators: input.Generators, Contexts: resolved.Contexts}
-		if err := declaredAuthentication(wiring, &runtimeWiringData{TenantClaim: svcDecl.Tenancy.Claim}); err != nil {
+		if err := declaredAuthentication(wiring, &runtimeWiringData{}); err != nil {
 			return nil, err
 		}
 	}
@@ -389,6 +388,7 @@ func pooledTenancy(service *types.ServiceDeclaration, componentNames []string) *
 			provisioning := *p
 			pooled.Provisioning = &provisioning
 		}
+		pooled.Members = tenancy.Members
 	}
 	return pooled
 }
@@ -503,9 +503,9 @@ func withoutLedgers(entities []types.Entity, collections []types.Collection) ([]
 }
 
 // storedEntities gives the live entities and the entities with dropped_by of the declaration with the stored names of
-// their fields (gen.StoredNames, gen.SealedNames), read together, so that a rename names a field of either.
+// their fields (gen.RetypedNames, gen.SealedNames), read together, so that a change names a field of either.
 func storedEntities(svcDecl *types.ServiceDeclaration, changes []types.SchemaChange) (live, dropped []types.Entity, err error) {
-	all, err := gen.StoredNames(svcDecl.AllEntities(), svcDecl.Invariants, svcDecl.AllCollections(), changes)
+	all, err := gen.RetypedNames(svcDecl.AllEntities(), svcDecl.Invariants, svcDecl.AllCollections(), changes)
 	if err != nil {
 		return nil, nil, err
 	}

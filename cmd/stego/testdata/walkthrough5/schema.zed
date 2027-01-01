@@ -3,6 +3,7 @@ definition user {}
 // The service resource that an operator provisions and retires tenants on.
 definition service {
 	relation operator: user
+	relation admin: user
 	permission provision = operator
 	permission retire = operator
 }

@@ -238,7 +238,7 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 		// A refusal of the rate limits keeps its status and its details, such as the time to wait: a client that got
 		// UNAUTHENTICATED would sign in again and again (ST-SUP-RC07-OC21).
 		switch status.Code(err) {
-		case codes.PermissionDenied, codes.Internal, codes.Unavailable, codes.ResourceExhausted:
+		case codes.PermissionDenied, codes.InvalidArgument, codes.Internal, codes.Unavailable, codes.ResourceExhausted:
 			return nil, err
 		}
 		if err != nil || verified == nil {

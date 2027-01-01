@@ -46,7 +46,7 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				}
 			}
 			if !field.IsFile() {
-				for _, member := range []set{{"max_bytes", field.MaxBytes != nil}, {"media_types", field.MediaTypes != nil}, {"name_from", field.NameFrom != ""}, {"versions", field.Versions != ""}, {"counts_as_view", field.CountsAsView != nil}} {
+				for _, member := range []set{{"max_bytes", field.MaxBytes != nil}, {"media_types", field.MediaTypes != nil}, {"name_from", field.NameFrom != ""}, {"versions", field.Versions != ""}, {"scan", field.Scan != nil}, {"counts_as_view", field.CountsAsView != nil}} {
 					if member.stated {
 						add(path+"."+member.name, string(field.Type), []string{string(types.FieldTypeFile)}, "%s states %s, which is only for a file field", where, member.name)
 					}
@@ -77,8 +77,37 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				add(fmt.Sprintf("entities[%d].permissions.upload", i), permission, nil, "%s has a public upload; an upload needs a permission on the row", where)
 			}
 			// The limits.
-			if size := field.MaxBytes; size != nil && (!size.Whole || size.Bytes < 1 || size.Bytes > types.MaxFileBytes) {
-				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 25MiB, the most of the file store in the database")
+			switch size := field.MaxBytes; {
+			case size == nil:
+			case field.Outside && (!size.Whole || size.Bytes < 1 || size.Bytes > types.MaxOutsideFileBytes):
+				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 5GiB, the most of the file store in object storage")
+			case !field.Outside && (!size.Whole || size.Bytes < 1 || size.Bytes > types.MaxFileBytes):
+				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 25MiB, the most of the file store in the database; with files.object_storage it is up to 5GiB")
+			}
+			if scan := field.Scan; scan != nil {
+				if !slices.Contains(types.ScanProviders, scan.Provider) {
+					add(path+".scan.provider", scan.Provider, types.ScanProviders, "%s has a scan by a provider that is not known", where)
+				}
+				if keep, err := scan.Keep(); err != nil || keep < 0 || keep == 0 && scan.KeepRefused != "" || keep > types.MaxKeepRefused {
+					fault(".scan.keep_refused", scan.KeepRefused, "keeps the bytes of a refused file for a time that is not a duration above zero of at most 720h, such as 72h")
+				}
+				switch large := field.FileBytes() > types.ScanFileBytes; scan.TooLarge {
+				case "", types.TooLargeRefuse:
+					if large {
+						fault(".max_bytes", field.MaxBytes.Text, "takes files of more than 2000MiB, the most that %s checks as a whole: set max_bytes to at most 2000MiB, or, for videos only, state scan.too_large: %s, and each such video says that nobody scanned it", scan.Provider, types.TooLargeVideo)
+					}
+				case types.TooLargeVideo:
+					if len(field.LargeTypes()) == 0 {
+						fault(".scan.too_large", scan.TooLarge, "accepts videos that are not scanned, and none of its media_types is a video: video/mp4 or video/quicktime")
+					}
+					if !large {
+						fault(".scan.too_large", scan.TooLarge, "accepts videos that are not scanned, and its max_bytes is not above 2000MiB, so each file is scanned: raise max_bytes, or take too_large away")
+					}
+				default:
+					add(path+".scan.too_large", scan.TooLarge, []string{types.TooLargeRefuse, types.TooLargeVideo}, "%s has a scan.too_large that is not known", where)
+				}
+			} else if field.FileBytes() > types.ScanFileBytes && (field.MediaTypes.Any() || len(field.LargeTypes()) != len(field.MediaTypes)) {
+				fault(".max_bytes", field.MaxBytes.Text, "takes files of more than 2000MiB of a type that is no video and has no scan: set max_bytes to at most 2000MiB, or take only video/mp4 and video/quicktime")
 			}
 			switch {
 			case len(field.MediaTypes) == 0:
@@ -217,15 +246,14 @@ func validateCommandFiles(service *types.ServiceDeclaration) []ValidationError {
 	return faults
 }
 
-// FileWarnings warns of each file field that takes any type and declares no scan (ST-DECL-INV116). No field can declare
-// a scan yet, so it warns of each one.
+// FileWarnings warns of each file field that takes any type and declares no scan (ST-DECL-INV116).
 func FileWarnings(service *types.ServiceDeclaration) []ValidationError {
 	var warnings []ValidationError
 	for i, entity := range service.Entities {
 		for j, field := range entity.Fields {
-			if field.IsFile() && field.MediaTypes.Any() {
+			if field.IsFile() && field.MediaTypes.Any() && field.Scan == nil {
 				warnings = append(warnings, ValidationError{Category: "field-type", Rule: "file-any", Path: fieldPath(i, j) + ".media_types", Found: types.MediaTypeAny,
-					Message: fmt.Sprintf("the file field %q of the entity %q takes any type and declares no scan: a person can store a harmful file, and another one can download it; name the types that the field needs, or tell the readers", field.Name, entity.Name)})
+					Message: fmt.Sprintf("the file field %q of the entity %q takes any type and declares no scan: a person can store a harmful file, and another one can download it; declare a scan, name the types that the field needs, or tell the readers", field.Name, entity.Name)})
 			}
 		}
 	}

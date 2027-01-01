@@ -22,11 +22,13 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // uploads is a filer with the upload routes of its two file fields on a server, behind the real verifier, and the
@@ -71,19 +73,26 @@ func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[pic
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: set, TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: set, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
+	// Each token stands for the requests of a person in one tenant, whose membership is what the tenant check proves.
+	var memberOf sync.Map
 	u.as = func(tenant, subject string) string {
 		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
+		// The claim only makes the two tokens of a person of two tenants differ.
 		claims["tenant"] = tenant
-		return authntest.Mint(t, authntest.Header("k1"), claims, key)
+		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
+		memberOf.Store("Bearer "+token, tenant)
+		return token
 	}
 	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {
-		server := httptest.NewServer(verifier.Middleware(h))
+		server := httptest.NewServer(verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tenanttest.Handler(t, "user", tenantOf(t, r), h).ServeHTTP(w, r)
+		})))
 		t.Cleanup(server.Close)
 		return server
 	}
@@ -93,17 +102,17 @@ func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[pic
 
 func noProbe(*probe.Probe) struct{} { return struct{}{} }
 
-// answer is the status, the headers and the body of an answer.
-type answer struct {
+// fileAnswer is the status, the headers and the body of an answer.
+type fileAnswer struct {
 	status int
 	header http.Header
 	body   map[string]any
 }
 
-func (a answer) code() any { return a.body["code"] }
+func (a fileAnswer) code() any { return a.body["code"] }
 
 // put sends the file body to the field of the picture id with the media type mediaType.
-func (u *uploads) put(id, field, mediaType string, body []byte, change func(*http.Request)) answer {
+func (u *uploads) put(id, field, mediaType string, body []byte, change func(*http.Request)) fileAnswer {
 	u.t.Helper()
 	r, err := http.NewRequest(http.MethodPut, u.server.URL+"/pictures/"+id+"/"+field, bytes.NewReader(body))
 	if err != nil {
@@ -117,15 +126,15 @@ func (u *uploads) put(id, field, mediaType string, body []byte, change func(*htt
 	response, err := http.DefaultClient.Do(r)
 	if err != nil {
 		u.t.Error(err)
-		return answer{}
+		return fileAnswer{}
 	}
 	return read(u.t, response)
 }
 
-func read(t *testing.T, response *http.Response) answer {
+func read(t *testing.T, response *http.Response) fileAnswer {
 	t.Helper()
 	defer response.Body.Close()
-	a := answer{status: response.StatusCode, header: response.Header}
+	a := fileAnswer{status: response.StatusCode, header: response.Header}
 	if err := json.NewDecoder(response.Body).Decode(&a.body); err != nil {
 		t.Errorf("the answer %d is no JSON: %v", response.StatusCode, err)
 	}
@@ -145,7 +154,7 @@ func (u *uploads) open(id, field string, size int) net.Conn {
 	return conn
 }
 
-func (u *uploads) answerOn(conn net.Conn) answer {
+func (u *uploads) answerOn(conn net.Conn) fileAnswer {
 	u.t.Helper()
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
@@ -254,7 +263,7 @@ func TestUpload(t *testing.T) {
 		u.decision.setAllow(func(_, action, resource string) bool { return action != "upload" || resource != "picture:p1" })
 		var bodies []string
 		for _, id := range []string{"p1", "nowhere"} {
-			for _, a := range []answer{u.answerOn(u.open(id, "extra", len(large))), u.put(id, "content", "image/png", pictureOf(60, ""), nil)} {
+			for _, a := range []fileAnswer{u.answerOn(u.open(id, "extra", len(large))), u.put(id, "content", "image/png", pictureOf(60, ""), nil)} {
 				if a.status != http.StatusNotFound {
 					t.Errorf("%s gave %d %v", id, a.status, a.body)
 				}
@@ -485,7 +494,7 @@ func TestFairPlaces(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T12 Callers with no permission get their answer before a byte of the body and take no place, with an upload and with a command that takes files", func(t *testing.T) {
 		u := start(t)
 		u.decision.setAllow(func(subject, _, _ string) bool {
-			return strings.HasSuffix(subject, "|"+base64.RawURLEncoding.EncodeToString([]byte("good")))
+			return strings.HasSuffix(subject, accounttest.ID("https://issuer.example", "good"))
 		})
 		spec := u.addSpec(1000, MaxRequestFileBytes)
 		spec.Command = u.command("add-pictures", func(s *CommandSpec[testProbe]) {
@@ -581,4 +590,26 @@ func TestFairPlaces(t *testing.T) {
 
 func wrongHash(r *http.Request) {
 	r.Header.Set(ReprDigestHeader, "sha-256=:"+base64.StdEncoding.EncodeToString(make([]byte, sha256.Size))+":")
+}
+
+// tenantOf gives the tenant that the token of the request names, which the tenant check of a test takes (its middleware
+// has verified the token).
+func tenantOf(t *testing.T, r *http.Request) string {
+	t.Helper()
+	var claims struct {
+		Tenant string `json:"tenant"`
+	}
+	parts := strings.Split(r.Header.Get("Authorization"), ".")
+	if len(parts) != 3 {
+		t.Error("the request has no token of three parts")
+		return ""
+	}
+	text, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err == nil {
+		err = json.Unmarshal(text, &claims)
+	}
+	if err != nil || claims.Tenant == "" {
+		t.Errorf("the token names no tenant: %v", err)
+	}
+	return claims.Tenant
 }

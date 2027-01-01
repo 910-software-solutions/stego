@@ -92,7 +92,6 @@ func (c *core) allowRead(ctx context.Context, e *entity, id string, token authz.
 type Cursor struct {
 	after   string
 	started bool
-	page    authz.PageToken
 	// order is the text form of the order of the list, and values the encoded position of each order field, in that
 	// order (encodePosition).
 	order  string
@@ -312,11 +311,15 @@ func LowerColumn(column string) string {
 	return n[:46] + "_" + hex.EncodeToString(sum[:8])
 }
 
-// MaxSearchKeys is the most keys that an ordered list of an entity of small expected cardinality takes from the
+// MaxSearchKeys is the most keys that a list of an entity of small expected cardinality takes from the
 // resource search (ST-SUP-RP11-LC20).
 const MaxSearchKeys = 10000
 
-// ErrTooManyKeys is the error of an ordered list of an entity of small expected cardinality whose resource search
+// MaxForeignResults is the most results of other tenants that a list of an entity of small expected cardinality reads
+// from the resource search before it pages the table (ST-SUP-RP11-LC20).
+const MaxForeignResults = authz.MaxSearchDropped
+
+// ErrTooManyKeys is the error of a list of an entity of small expected cardinality whose resource search
 // gives more than MaxSearchKeys keys: the entity is not small, and the list fails closed (ST-SUP-RP11-LC20).
 var ErrTooManyKeys = errors.New("query: the resource search gives more keys than an entity of small expected cardinality may have")
 
@@ -362,15 +365,37 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 		"entity", entity, "bound", MaxSearchKeys, "lists", count)
 }
 
-// searchKeys gives every key that the resource search gives for the list permission, page by page, and refuses more
+// searchKeys gives every key that the resource search gives for the list permission, page by page, each key once: a
+// provider can give a resource one time for each way in which the principal reaches it. It refuses more
 // than MaxSearchKeys with ErrTooManyKeys, which it logs with the entity and the bound so that an operator sees a
-// wrong cardinality declaration. It never falls back to paging the table.
+// wrong cardinality declaration.
+//
+// The provider cannot search one tenant only, so it also gives what the principal reaches in other tenants. When the
+// search read MaxForeignResults of those and has not ended, searchKeys gives no keys (nil), and the list pages the
+// table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
+	seen, foreign, abandoned := map[string]bool{}, 0, false
 	keys, err := r.keysOf(ctx, []string{}, func(page authz.Page) (authz.SearchResult, error) {
-		return c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
+		if foreign >= MaxForeignResults {
+			abandoned = true
+			return authz.SearchResult{}, authz.ErrSearchExhausted
+		}
+		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
+		abandoned = errors.Is(err, authz.ErrSearchExhausted)
+		foreign += found.Dropped
+		found.Keys = slices.DeleteFunc(found.Keys, func(key string) bool {
+			again := seen[key]
+			seen[key] = true
+			return again
+		})
+		return found, err
 	})
+	if abandoned {
+		c.abandoned(ctx, e)
+		return nil, nil
+	}
 	if errors.Is(err, ErrTooManyKeys) {
 		overBound.warn(ctx, e.spec.Name)
 		if c.overBound != nil {
@@ -402,6 +427,13 @@ func (r *Repository[T]) keysOf(ctx context.Context, keys []string, read func(aut
 			return keys, nil
 		}
 		token = found.Next
+	}
+}
+
+// abandoned counts a list whose search gave MaxForeignResults results of other tenants, so it pages the table.
+func (c *core) abandoned(ctx context.Context, e *entity) {
+	if c.searchAbandoned != nil {
+		c.searchAbandoned.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
 	}
 }
 
@@ -470,10 +502,9 @@ func orderText(order []OrderBy) string {
 	return b.String()
 }
 
-// ListResult is one page of a list: the allowed values in the order of their key, and when More is true the cursor
-// of the next page. A list by resource search orders each page by key, and its pages follow the provider's order of
-// the tenant-qualified resource IDs (ST-SUP-RP06-LC22), which is not the order of the keys. More can be true on a page with fewer values than its limit, or none, when the call read its
-// ScanLimit rows: the fill goes on with Next.
+// ListResult is one page of a list: the allowed values in the order of the list, which is that of their key when the
+// list has none, and when More is true the cursor of the next page. More can be true on a page with fewer values than
+// its limit, or none, when the call read its ScanLimit rows: the fill goes on with Next.
 type ListResult[T any] struct {
 	Items []Loaded[T]
 	Next  Cursor
@@ -492,11 +523,14 @@ const (
 
 // List reads one page of the entity's rows in the tenant (ST-SUP-RP11-LC03, ST-SUP-RP11-LC07). For a protected
 // entity it holds only the rows that the principal may see on the query's declared permission for a list query,
-// and on the permission that the entity declares for list otherwise: for an entity with a small expected
-// cardinality, the provider's resource search gives the rows, also for a filtered list; otherwise, and for a list in
-// an order of declared fields, List pages the table and filters each page with one batch evaluation. Each search and each batch runs at least as fresh as the revocation floor read
-// at that page through the bound transaction (ST-SUP-RP06-LC04, ST-SUP-RP06-LC09). Each read of personal data is
-// audited before List returns (ST-SUP-RP11-LC08).
+// and on the permission that the entity declares for list otherwise. For an entity with a small expected cardinality
+// List takes the keys of all visible rows from the provider's resource search and reads only the rows of those keys;
+// for any other entity, and when the search mostly gives rows of other tenants (MaxForeignResults), it pages the table.
+// In both ways it reads in the order of the declared fields and then of the
+// key, and decides each chunk of rows with one batch evaluation, except for searched keys with no declared order, whose
+// decision is the search. Each search and each batch runs at least as fresh as
+// the revocation floor read at that page through the bound transaction (ST-SUP-RP06-LC04, ST-SUP-RP06-LC09). Each
+// read of personal data is audited before List returns (ST-SUP-RP11-LC08).
 func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResult[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -511,29 +545,17 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	if e.spec.ResourceType != "" {
 		read.permissions = []string{r.permission()}
 	}
-	if len(request.Order) > 0 {
-		// An order of declared fields reads the table in that order, with the key last (ST-SUP-RP11-LC18); a resource
-		// search has the provider's order, so it is not used. An entity of small expected cardinality reads only the
-		// rows of the keys that the resource search gives, in the order of the list (ST-SUP-RP11-LC20).
-		if e.spec.ResourceType != "" && e.spec.Search && c.authz != nil {
-			found, err := r.searchKeys(ctx)
-			if err != nil && !errors.Is(err, authz.ErrNoSearch) {
-				return ListResult[T]{}, err
-			}
-			read.keys = found
-		}
-		result, _, err := r.tablePage(ctx, read)
-		return result, err
-	}
-	// An entity of small expected cardinality lists through the provider's resource search, also with a filter: the
-	// search gives the rows that the principal may see, and the filter keeps those that match, so the work of a call
-	// does not grow with hidden rows that match (ST-SUP-RP11-LC20, ST-SUP-Q111 c). A provider with no search pages
-	// the table.
+	// An entity of small expected cardinality reads only the rows of the keys that the provider's resource search
+	// gives, in the order of the list, also with a filter: so the work of a call does not grow with hidden rows, and
+	// each row comes once although the search can give it more than once (ST-SUP-RP11-LC20, ST-SUP-Q111 c). A provider
+	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
+	// one order with one form of cursor, so a list may change between them at any page.
 	if e.spec.ResourceType != "" && e.spec.Search && c.authz != nil {
-		result, err := r.searchPage(ctx, read.limit, request.After, request.Where)
-		if !errors.Is(err, authz.ErrNoSearch) {
-			return result, err
+		found, err := r.searchKeys(ctx)
+		if err != nil && !errors.Is(err, authz.ErrNoSearch) {
+			return ListResult[T]{}, err
 		}
+		read.keys, read.searched = found, found != nil
 	}
 	result, _, err := r.tablePage(ctx, read)
 	return result, err
@@ -545,8 +567,10 @@ type pageRead struct {
 	after Cursor
 	order []OrderBy
 	where []Equal
-	// keys, when it is not nil, keeps only the rows of these keys; it needs an order.
+	// keys, when it is not nil, keeps only the rows of these keys.
 	keys []string
+	// searched tells that the keys are those that the search on the list permission gave.
+	searched bool
 	// digest is the text that the cursor of the page holds of all that chooses its rows.
 	digest string
 	// permissions are decided on each row of a protected entity in one batch: the first one makes the row visible.
@@ -569,7 +593,7 @@ func (e *entity) pageOf(request ListRequest, digest string) (pageRead, error) {
 	if err := e.checkFilter(request.Where); err != nil {
 		return pageRead{}, err
 	}
-	if (request.After.started || !request.After.page.IsZero()) && request.After.filter != digest {
+	if request.After.started && request.After.filter != digest {
 		return pageRead{}, ErrBadCursor
 	}
 	if len(request.Order) == 0 {
@@ -853,11 +877,13 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 	c := r.core
 	e := &r.entity.e
 	order, where, keys, digest := read.order, read.where, read.keys, read.digest
-	protected := e.spec.ResourceType != ""
+	// A list with no order takes the search itself, which ran at the floor of this call, as the decision of its rows; an
+	// ordered one also decides the rows of the searched keys (ST-SUP-Q282).
+	protected := e.spec.ResourceType != "" && (!read.searched || len(order) > 0)
 	// The first page has no key predicate, so a key of any type, such as uuid, needs no lowest value.
 	// The filter's values are the parameters after the tenant ($2 on), and then come the key and the limit.
-	// The statements in the order of the key take no keys: a list of searched keys is always in an order of fields
-	// (orderedStatement), and an unordered one reads the search page (searchPage).
+	// The statements in the order of the key take no keys: a list of searched keys always reads through
+	// orderedStatement, also when the key alone is its order.
 	filter, filterArgs := e.filterSQL(where, nil, 2)
 	n := len(filterArgs) + 2
 	first, next := e.keyStatements(filter, n)
@@ -882,7 +908,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 		}
 		return c.padDecision(ctx, e, padKey, read.permissions)
 	}
-	// An ordered list of searched keys reads the rows of the keys once in the call, through a cursor of the
+	// A list of searched keys reads the rows of the keys once in the call, through a cursor of the
 	// transaction from which each chunk is fetched, so the call does not read them again for each chunk.
 	// The cursor's plan follows the server's work_mem: with a very low work_mem the planner reads the whole table,
 	// which tells the size of the table but not which rows are hidden (C3 of the review of #261). The runtime keeps
@@ -899,7 +925,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 		var rows *sql.Rows
 		var err error
 		switch {
-		case len(order) > 0 && keys != nil:
+		case keys != nil:
 			if !cursorOpen {
 				at, err := decodePosition(values, len(order), started)
 				if err != nil {
@@ -1043,71 +1069,6 @@ func (e *entity) keyStatements(filter string, n int) (first, next string) {
 	next = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + " AND " +
 		e.spec.Key + " > $" + strconv.Itoa(n) + " ORDER BY " + e.spec.Key + " LIMIT $" + strconv.Itoa(n+1)
 	return first, next
-}
-
-// searchPage asks the provider for one page of the resources the principal may see and reads their rows in the
-// tenant. The authorization handle maps each result back to its row key, in Keys, only when it is of this tenant and
-// this resource type, and drops every other result (ST-SUP-RP06-LC22).
-func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor, where []Equal) (ListResult[T], error) {
-	c := r.core
-	e := &r.entity.e
-	found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: after.page, Limit: limit})
-	if errors.Is(err, authz.ErrNoSearch) {
-		return ListResult[T]{}, err
-	}
-	if err != nil {
-		// A provider that fails gives the same error as an undecided read.
-		return ListResult[T]{}, undecided(ctx, e.spec.Name, err)
-	}
-	var result ListResult[T]
-	if !found.Next.IsZero() {
-		result.Next, result.More = Cursor{page: found.Next, filter: filterDigest(where)}, true
-	}
-	if len(found.Keys) == 0 {
-		return result, nil
-	}
-	ids := found.Keys
-	// The filter reads only the rows of the search, so a page may hold fewer values than the limit and still have
-	// more after it. The rows are read by the tenant and the key alone first, and only then filtered, so the planner
-	// cannot walk an index of a filter field and test each row it passes, hidden rows included, against the keys
-	// (ST-SUP-RP11-LC20).
-	filter, filterArgs := e.filterSQL(where, nil, 3)
-	rows, err := c.tx.QueryContext(ctx, e.searchStatement(filter),
-		append([]any{c.tenant.ID(), ids}, filterArgs...)...)
-	if err != nil {
-		return ListResult[T]{}, fmt.Errorf("query: list %s: %w", e.spec.Name, err)
-	}
-	page, tokens, err := readRows(rows, e)
-	if err != nil {
-		return ListResult[T]{}, err
-	}
-	gone, err := c.belowMarked(ctx, e, page)
-	if err != nil {
-		return ListResult[T]{}, err
-	}
-	read := make([]readRow, 0, len(page))
-	for i, row := range page {
-		loaded, err := r.load(row, tokens[i])
-		if err != nil {
-			return ListResult[T]{}, err
-		}
-		if gone[loaded.ID()] {
-			continue
-		}
-		read = append(read, readRow{loaded.ID(), row})
-		result.Items = append(result.Items, loaded)
-	}
-	if err := c.audited(ctx, e, read...); err != nil {
-		return ListResult[T]{}, err
-	}
-	return result, nil
-}
-
-// searchStatement gives the statement of searchPage with the filter predicate filter: the rows of the tenant
-// (tenantSQL) and of the keys $2, read by the tenant and the key alone, then filtered and in the order of the key.
-func (e *entity) searchStatement(filter string) string {
-	return "WITH v AS MATERIALIZED (SELECT * FROM " + e.table + e.tenantSQL() + " AND " + e.spec.Key + " = ANY($2)) SELECT " +
-		e.selectList + " FROM v WHERE true" + filter + " ORDER BY " + e.spec.Key
 }
 
 // undecidedError is the error of a read that the decision port could not decide: it matches ErrUndecided, and

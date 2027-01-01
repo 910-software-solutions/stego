@@ -115,9 +115,9 @@ type Faults struct {
 	// Service holds the faults of the base path, the convention overrides, the archetype and the idempotency
 	// setting.
 	Service []ValidationError
-	// Entities holds the faults of the field types and of the versioned entities.
+	// Entities holds the faults of the field types and of the settings that are removed.
 	Entities []ValidationError
-	// Collections holds the faults of the unique-when-live keys, the collections and the mixin names.
+	// Collections holds the faults of the collections and the mixin names.
 	Collections []ValidationError
 	// Slots holds the faults of the slot bindings.
 	Slots []ValidationError
@@ -134,7 +134,7 @@ func (f Faults) All() []ValidationError {
 
 // Validate runs the checks that read only the declaration (ST-DECL-QRY01): the fields that the declaration format
 // does not declare, which the strict reading stage found, the base path, the convention overrides, the
-// idempotency setting, the field types, the versioned and unique-when-live entities, the collections and their
+// idempotency setting, the field types, the settings that are removed or not built, the collections and their
 // operations, the mixin names and the slot bindings. It reads no registry, generator or file, and it returns every fault it finds.
 func Validate(service *types.ServiceDeclaration, undeclared ...parser.UndeclaredField) Faults {
 	var faults Faults
@@ -144,15 +144,19 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 		faults.Service = append(faults.Service, ValidationError{Category: "service", Rule: "base-path", Path: "base_path", Found: service.BasePath, Message: err.Error()})
 	}
 	faults.Service = append(faults.Service, validateConventionOverrides(service.Overrides)...)
+	faults.Service = append(faults.Service, validateAPIBreaks(service)...)
 
 	faults.Service = append(faults.Service, validateArchetype(service.Archetype)...)
 	faults.Service = append(faults.Service, validateNameForms(service)...)
+	faults.Service = append(faults.Service, validateIdentities(service)...)
+	faults.Entities = append(faults.Entities, validateOldNames(service)...)
 	faults.Service = append(faults.Service, validateIdempotency(service)...)
 	faults.Service = append(faults.Service, validateIdempotencyValues(service)...)
 	faults.Service = append(faults.Service, validateProblemBase(service)...)
 	faults.Service = append(faults.Service, validateServerFactories(service)...)
 	faults.Service = append(faults.Service, validateDefaultsLeft(service)...)
-	faults.Service = append(faults.Service, validateTenancyClaim(service)...)
+	faults.Service = append(faults.Service, validateTenancyKey(service)...)
+	faults.Service = append(faults.Service, validateMembers(service)...)
 	faults.Service = append(faults.Service, validateProvisioning(service)...)
 	faults.Entities = append(faults.Entities, validateEntityTenants(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateLockAtMost(service.Entities)...)
@@ -161,12 +165,14 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Service = append(faults.Service, validateModesAndMixins(service)...)
 	faults.Service = append(faults.Service, validateControllers(service)...)
 	faults.Service = append(faults.Service, validateSettingBounds(service)...)
+	faults.Service = append(faults.Service, validateUnbuiltSettings(service)...)
 	faults.Service = append(faults.Service, validateDelivery(service.Delivery)...)
 	faults.Service = append(faults.Service, validateRateLimits(service)...)
 	faults.Entities = append(faults.Entities, validateFieldTypes(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateFieldDefaults(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateSecretFields(service)...)
 	faults.Entities = append(faults.Entities, validateFileFields(service)...)
+	faults.Entities = append(faults.Entities, validateAtMost(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateAttempts(service)...)
 	faults.Entities = append(faults.Entities, validateEvents(service)...)
 	faults.Entities = append(faults.Entities, validateMoney(service)...)
@@ -178,17 +184,12 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateDeclaredInvariants(service)...)
 	faults.Entities = append(faults.Entities, validateTrees(service)...)
 	faults.Entities = append(faults.Entities, validateFollows(service)...)
-	for _, err := range types.ValidateVersioned(service.Entities, service.Collections) {
-		faults.Entities = append(faults.Entities, ValidationError{Category: "field-type", Rule: "versioned-metadata", Path: locate(service, err.Error()), Message: err.Error()})
-	}
-
-	for _, err := range types.ValidateLiveUnique(service.Entities, service.Collections) {
-		faults.Collections = append(faults.Collections, ValidationError{Category: "field-type", Rule: "unique-when-live", Path: locate(service, err.Error()), Message: err.Error()})
-	}
+	faults.Entities = append(faults.Entities, validateRemovedSettings(service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities))...)
 	faults.Collections = append(faults.Collections, validateLedgerCollections(service)...)
 	faults.Collections = append(faults.Collections, validateTreeCollections(service)...)
+	faults.Collections = append(faults.Collections, validateActivity(service)...)
 	faults.Collections = append(faults.Collections, validateMixinUniqueness(service.Mixins)...)
 
 	faults.Slots = append(faults.Slots, validateSlotBindingCollections(service.Slots, service.Collections)...)
@@ -352,12 +353,11 @@ func defaultSuits(f types.Field) bool {
 // The forms of the declared names (ST-DECL-INV86): a generator writes these names into Go, SQL, proto, YAML and
 // JSON, so the declaration holds them to a form that no output can read as code, whatever components are active.
 var (
-	// A service name is also the name of its Kubernetes Service, a DNS-1035 label: it starts with a letter and does
-	// not end with a hyphen (ST-DECL-Q43).
-	serviceNameForm    = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// It starts with a letter and does not end with a hyphen (ST-DECL-Q43).
+	serviceNameForm    = types.ServiceNameForm
 	collectionNameForm = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-	entityNameForm     = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
-	fieldNameForm      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	entityNameForm     = types.EntityNameForm
+	fieldNameForm      = types.FieldNameForm
 	fillNameForm       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	// uuidForm is the form of a ref default: the key of a row, a UUID as the runtime reads it (command.ValidUUID).
 	uuidForm = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -458,21 +458,6 @@ func ReadingFault(err error) ValidationError {
 		fault.Path = fmt.Sprintf("line %d, position %d", fault.Line, fault.Position)
 	}
 	return fault
-}
-
-// locate gives the path of the entity or the collection that a message of the types package names first.
-func locate(service *types.ServiceDeclaration, message string) string {
-	for i, entity := range service.Entities {
-		if strings.HasPrefix(message, fmt.Sprintf("entity %s:", entity.Name)) || strings.HasPrefix(message, fmt.Sprintf("entity %q", entity.Name)) {
-			return entityPath(i)
-		}
-	}
-	for _, collection := range service.Collections {
-		if strings.HasPrefix(message, fmt.Sprintf("collection %s:", collection.Name)) || strings.HasPrefix(message, fmt.Sprintf("collection %q", collection.Name)) {
-			return collectionPath(collection.Name)
-		}
-	}
-	return "entities"
 }
 
 func entityPath(i int) string { return fmt.Sprintf("entities[%d]", i) }

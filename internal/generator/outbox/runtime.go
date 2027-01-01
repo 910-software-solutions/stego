@@ -99,6 +99,7 @@ func generateRuntime(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	wiring := &gen.Wiring{BackupObjects: []gen.BackupObject{
 		{Schema: "stego_outbox", Name: "messages", Kind: "table"},
 		{Schema: "stego_outbox", Name: "messages_sequence_seq", Kind: "sequence"},
+		{Schema: "stego_outbox", Name: "destinations", Kind: "table"},
 	}}
 	return files, wiring, nil
 }
