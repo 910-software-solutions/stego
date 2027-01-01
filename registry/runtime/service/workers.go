@@ -167,8 +167,8 @@ type WorkerParts struct {
 	// that a row of one of them has a personal field or a file: the stored answers that can hold such a row close with its
 	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
 	// (ST-SUP-RP07-LC14). TreeShares tells that a row of one of them can be shared: its delete ends its shares and closes
-	// the stored answers of the guests who held one, so the worker role may call the function that ends them
-	// (tenant.SharesRemoverGrants), and gets the rights of TreeValues.
+	// the stored answers of the guests who held one, so the worker role may call the functions that do it
+	// (tenant.SharesRemoverGrants, idempotency.GuestAnswersMigration), and gets no right on the stored answers.
 	TreeTables   []string
 	TreeAttempts bool
 	TreeValues   bool

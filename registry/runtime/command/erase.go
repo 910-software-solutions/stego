@@ -245,7 +245,7 @@ func (s *state) closeAnswers(ctx context.Context, step string) error {
 		return s.fail(ctx, step, err)
 	}
 	if len(s.unguested) > 0 {
-		erasure.Rows, erasure.Principals = nil, s.unguested
+		erasure.Rows, erasure.Guests = nil, s.unguested
 		if _, err := idempotency.CloseAnswers(ctx, rowsTx{s}, erasure); err != nil {
 			return s.fail(ctx, step, err)
 		}

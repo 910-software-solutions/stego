@@ -890,6 +890,19 @@ func joinedManifest(p Parts, runtimeRole string) (_ manifest.Manifest, err error
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("service: the manifest of the key table: %w", err)
 	}
+	if p.Guests != nil {
+		// The removal of the rows below a deleted row of a tree closes the answers of the guests of each row, as the
+		// worker role.
+		var removers []string
+		if p.Workers.TreeShares {
+			removers = []string{p.WorkerRole}
+		}
+		answers, err := idempotency.GuestAnswersManifest(idempotency.KeySchema, runtimeRole, removers...)
+		if err != nil {
+			return manifest.Manifest{}, fmt.Errorf("service: the manifest of the answers of guests: %w", err)
+		}
+		keys = manifest.Join(keys, answers)
+	}
 	var viewers manifest.Manifest
 	if p.ViewersKept > 0 {
 		// The removal of the rows below a deleted row of a tree forgets who viewed each row, as the worker role.
@@ -983,14 +996,11 @@ func entityGrants(want *manifest.Manifest, p Parts, runtimeRole string) error {
 	return nil
 }
 
-// closesAnswers tells that the removal of the rows below a deleted row of a tree closes stored answers.
-func (w WorkerParts) closesAnswers() bool { return w.TreeValues || w.TreeShares }
-
 // consumerRoles are the roles that run a consuming worker's fill: the worker role, whose outbox worker runs it in
 // the transaction of the claimed message, when the service has a consuming worker (ST-SUP-RC35-OC06, ST-SUP-Q136), or a
-// tree whose rows hold personal values or files or can be shared, whose removal closes stored answers (ST-SUP-RP10-LC67).
+// tree whose rows hold personal values or files, whose removal closes stored answers (ST-SUP-RP10-LC67).
 func consumerRoles(p *Parts, workerRole string) []string {
-	if p == nil || p.Workers.Consumers == nil && !p.Workers.closesAnswers() {
+	if p == nil || p.Workers.Consumers == nil && !p.Workers.TreeValues {
 		return nil
 	}
 	return []string{workerRole}

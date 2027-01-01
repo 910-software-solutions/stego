@@ -119,17 +119,18 @@ func TestTree(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC03-T37 The job lets the worker role end the shares of deleted rows only for a service with a tree whose rows can be shared, by one function, and takes it back", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC03-T37 The job lets the worker role end the shares of deleted rows only for a service with a tree whose rows can be shared, by functions alone, and takes it back", func(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)
 		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
-		// held gives what the worker role may do with the shares and with the stored answers.
+		// held gives the functions of the shares and of the stored answers that the worker role may call, and then its rights on
+		// their tables.
 		held := func() string {
 			t.Helper()
 			var got string
 			if err := f.admin.QueryRow(`SELECT concat_ws(';',
  (SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege($1, p.oid, 'EXECUTE')
-  AND (p.proname LIKE '%share%' OR p.proname IN ('stego_lock_members', 'stego_guest_tenants_of', 'stego_invite_to_row', 'stego_withdraw_to_row', 'stego_invitations_to_rows', 'stego_invitation_to_row_of', 'stego_accept_to_row'))),
+  AND (p.proname LIKE '%share%' OR p.proname LIKE 'idempotency%' OR p.proname IN ('stego_lock_members', 'stego_guest_tenants_of', 'stego_invite_to_row', 'stego_withdraw_to_row', 'stego_invitations_to_rows', 'stego_invitation_to_row_of', 'stego_accept_to_row'))),
  (SELECT string_agg(p || ' ' || t, ',' ORDER BY t, p) FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p,
   unnest(ARRAY['stego_shares', 'stego_share_invitations', 'idempotency_keys', 'idempotency_rows']) t WHERE has_table_privilege($1, 'public.' || t, p)))`, f.worker).Scan(&got); err != nil {
 				t.Fatal(err)
@@ -139,7 +140,7 @@ func TestTree(t *testing.T) {
 		shared, unshared := f.branches(), f.branches()
 		shared.Parts.Guests, unshared.Parts.Guests = &Guests{}, &Guests{}
 		shared.Parts.Workers.TreeShares = true
-		const ends = "stego_end_shares_of;INSERT idempotency_keys,SELECT idempotency_keys,UPDATE idempotency_keys,DELETE idempotency_rows,SELECT idempotency_rows"
+		const ends = "idempotency_guest_close,idempotency_guest_keys,stego_end_shares_of"
 		for _, step := range []struct {
 			name string
 			job  Migration
@@ -152,6 +153,17 @@ func TestTree(t *testing.T) {
 			if got := held(); got != step.want {
 				t.Errorf("%s: the worker role holds %q, want %q", step.name, got, step.want)
 			}
+			tx, err := f.admin.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("SET LOCAL ROLE " + quote(f.worker)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("SELECT response_body FROM public.idempotency_keys"); err == nil || !strings.Contains(err.Error(), "42501") {
+				t.Errorf("%s: a read of the stored answers as the worker role gave %v, want no privilege", step.name, err)
+			}
+			_ = tx.Rollback()
 		}
 	})
 

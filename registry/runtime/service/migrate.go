@@ -1045,8 +1045,7 @@ func recordGrants(p *Parts) []tableGrant {
 // runs in the transaction of the claimed message (ST-SUP-RP10-LC67): SELECT and DELETE on the table of each tree, and
 // no INSERT and no UPDATE, since it changes no row; recordGrants, which the audit row and the revocation of each row
 // need; SELECT and DELETE on the counts of wrong checks when a row of a tree has them; and keyGrants when a row of a tree
-// holds a personal value or a file, or can be shared. It decides nothing and keeps no message identity, so it reads no
-// revocation floor.
+// holds a personal value or a file. It decides nothing and keeps no message identity, so it reads no revocation floor.
 func treeGrants(p *Parts) []tableGrant {
 	if p == nil || len(p.Workers.TreeTables) == 0 {
 		return nil
@@ -1060,7 +1059,7 @@ func treeGrants(p *Parts) []tableGrant {
 	}
 	if p.Workers.Consumers == nil {
 		grants = append(grants, recordGrants(p)...)
-		if p.Workers.closesAnswers() {
+		if p.Workers.TreeValues {
 			grants = append(grants, keyGrants()...)
 		}
 	}

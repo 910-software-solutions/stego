@@ -411,7 +411,7 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 // share gives nothing of the row, also while they have another share (ST-SUP-RP07-LC14).
 func (s *shareRoutes) closeAnswers(ctx context.Context, tx *sql.Tx, t tenant.Tenant, person string) error {
 	_, account, _ := strings.Cut(person, ":")
-	erasure := idempotency.Erasure{Tenant: t.ID(), Principals: []string{authz.GuestType + ":" + account}, Answer: s.rt.erasedAnswer()}
+	erasure := idempotency.Erasure{Tenant: t.ID(), Guests: []string{authz.GuestType + ":" + account}, Answer: s.rt.erasedAnswer()}
 	if s.rt.cfg.Ring != nil {
 		erasure.Sealer = answerSealer{ring: s.rt.cfg.Ring}
 	}

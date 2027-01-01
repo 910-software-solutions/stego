@@ -106,6 +106,11 @@ func (m Migration) plan() (migrationPlan, error) {
 			return refuse("shares", err)
 		}
 		plan.tenantList += shares + grants
+		answers, err := idempotency.GuestAnswersMigration(idempotency.KeySchema, m.RuntimeRole, m.WorkerRole, m.Parts.Workers.TreeShares)
+		if err != nil {
+			return refuse("idempotency_keys", err)
+		}
+		keys += "\n" + answers
 	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
