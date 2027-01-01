@@ -91,6 +91,24 @@ func Fill(ctx context.Context, req queries.NodeNoteRequest, h *queries.NodeNoteH
 }
 `
 
+// treeQueryFillTest holds that the fill builds against its contract.
+const treeQueryFillTest = `package nodenote
+
+import (
+	"context"
+	"testing"
+
+	"example.com/fills/out/queries"
+)
+
+func TestBuilds(t *testing.T) {
+	var fill func(context.Context, queries.NodeNoteRequest, *queries.NodeNoteHandle) (queries.NodeNoteResponse, error) = Fill
+	if fill == nil {
+		t.Fatal("no fill")
+	}
+}
+`
+
 // treeSchema is the schema of treeService: each permission on a node holds for each node below it.
 const treeSchema = `definition user {}
 
@@ -143,6 +161,25 @@ const (
 	treeCLI              = "ST-SUP-RC20-OC68-T22 The CLI of a built service has a command for each request of a tree, and none of its writes takes the maker of a row"
 )
 
+// treeProject makes the project of treeQueryService with its tested and signed fill, and applies it. It gives the
+// folder of the project.
+func treeProject(t *testing.T) string {
+	t.Helper()
+	keys := testFillKeys(t)
+	p := &fillProject{dir: serviceFolder(t), keys: keys}
+	p.must(t, "no-key", "init", "--archetype", "rest-crud")
+	p.write(t, "service.yaml", treeQueryService)
+	p.write(t, "authz/schema.zed", treeSchema)
+	p.write(t, "SIGNERS", keys.signers)
+	p.write(t, "fills/node-note/fill.yaml", "kind: fill\nname: node-note\nimplements: query.query\n")
+	p.write(t, "fills/node-note/fill.go", treeQueryFill)
+	p.write(t, "fills/node-note/fill_test.go", treeQueryFillTest)
+	p.must(t, "no-key", "test")
+	p.must(t, "listed-ssh", "fill", "sign", "node-note")
+	p.must(t, "no-key", "apply")
+	return p.dir
+}
+
 // TestTree generates the service of treeService with its clients, builds it with the pinned Go SDK, and runs the checks
 // of a tree against it over HTTP and through each client. A missing server fails the test: a missing result
 // is not a pass.
@@ -151,13 +188,7 @@ func TestTree(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	project := td02Project(t, treeQueryService)
-	putFile(t, project, "authz/schema.zed", treeSchema)
-	putFile(t, project, "fills/node-note/fill.yaml", "kind: fill\nname: node-note\nimplements: query.query\n")
-	putFile(t, project, "fills/node-note/fill.go", treeQueryFill)
-	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
-		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
-	}
+	project := treeProject(t)
 	// The helpers of the checks are in fingerprint_test.go, which the check of a tree takes too.
 	output, runErr := runServiceCheck(t, project, "(TestTree|TestTreeFiles|TestTreeClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_files_test.go", "tree_clients_test.go", "tree_clients.mjs", "tree_files.mjs")
 	t.Run(treeLevels, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeLevels) })

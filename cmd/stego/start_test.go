@@ -514,6 +514,18 @@ func scaffoldsPassChecking(t *testing.T) {
 	}
 }
 
+// checkedProxy gives the GOPROXY entry of localtest.GoEnv: the checked module cache as the only module proxy.
+func checkedProxy(t *testing.T) string {
+	t.Helper()
+	for _, entry := range localtest.GoEnv() {
+		if strings.HasPrefix(entry, "GOPROXY=file://") && strings.HasSuffix(entry, ",off") {
+			return entry
+		}
+	}
+	t.Fatal("the environment of localtest names no folder as its module proxy")
+	return ""
+}
+
 func TestArchetypeScaffolds(t *testing.T) {
 	t.Parallel()
 	// The same init and validate run proves both records. A failure applies to both.
@@ -525,6 +537,13 @@ func TestArchetypeScaffolds(t *testing.T) {
 			environment := moduleOf(archetype)
 			signExampleFill(t, project, archetype, environment, "plan", "apply", "validate")
 			for _, command := range [][]string{{"validate"}, {"apply"}, {"deps"}, {"apply"}, {"drift"}} {
+				environment := environment
+				if command[0] == "deps" {
+					// go mod tidy finds the module of a test package that no go.mod names, such as github.com/kr/text
+					// below gopkg.in/yaml.v3, only in a proxy. It gets the checked module cache as its proxy, as each
+					// go command of a generated module does (ST-STD-LOCAL-R03).
+					environment = append(slices.Clone(environment), checkedProxy(t))
+				}
 				if run := stegoIn(t, project, environment, command...); run.code != 0 {
 					t.Fatalf("%s: stego %v: exit %d: %s%s", archetype, command, run.code, run.stdout, run.stderr)
 				}

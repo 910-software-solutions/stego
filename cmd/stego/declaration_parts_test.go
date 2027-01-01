@@ -57,7 +57,7 @@ func declarationParts() []string {
 }
 
 // namedMaps are the parts whose keys the author names.
-var namedMaps = []string{"collections", "collections.rate_limits", "entities.references", "tenancy.members.roles"}
+var namedMaps = []string{"collections", "collections.rate_limits", "entities.references", "entities.shares", "tenancy.members.roles"}
 
 // partPlace is one value of a part in a declaration: the item at of the mapping node.
 type partPlace struct {
@@ -297,7 +297,7 @@ func TestDeclarationParts(t *testing.T) {
 					t.Errorf("the plan of %s gave %v, want the refusal %q", p.name, err, refused.refusal)
 				}
 				for _, part := range parts {
-					below := part == refused.part || strings.HasPrefix(part, refused.part+".")
+					below := slices.ContainsFunc(refused.parts, func(whole string) bool { return part == whole || strings.HasPrefix(part, whole+".") })
 					if below && len(placesOf(document.Content[0], part)) > 0 {
 						mu.Lock()
 						found[part].output = true
@@ -416,6 +416,10 @@ type partAnswer struct {
 }
 
 var partAnswers = []partAnswer{
+	{part: "base_path", project: "shop", from: "base_path: /api/shop/v1", to: "base_path: /api/store/v1"},
+	{part: "earlier_versions.version", project: "folders", from: "{version: 3, ", to: "{version: 4, "},
+	{part: "collections.old_operations.name", project: "folders", from: "{name: delete, last_version: 2}", to: "{name: activity, last_version: 2}"},
+	{part: "collections.old_patchable.name", project: "folders", from: "{name: color, last_version: 1}", to: "{name: fax, last_version: 1}"},
 	{part: "entities.fields.old_names.last_version", project: "albums", from: "heading, last_version: 3", to: "heading, last_version: 2"},
 	{part: "entities.old_names.last_version", project: "albums", from: "Track, last_version: 3", to: "Track, last_version: 2"},
 	{part: "tenancy.members.permission", project: "albums", from: "    permission: manage_members", to: "    permission: see_members"},
@@ -511,10 +515,14 @@ var partAnswers = []partAnswer{
 	{part: "component_namespaces", project: "shop", from: "mixins:", to: "component_namespaces: {postgres-adapter: internal/store}\nmixins:"},
 }
 
-// refusedProjects are the samples that the plan refuses whole, with the part whose use it refuses, which answers
-// each part below it, and the refusal.
-var refusedProjects = map[string]struct{ part, refusal string }{
-	"ledger": {"entities.ledger", "the service does not mount the ledger component yet"},
+// refusedProjects are the samples that the plan refuses whole, with the parts whose use it refuses, each of which
+// answers each part below it, and the refusal.
+var refusedProjects = map[string]struct {
+	parts   []string
+	refusal string
+}{
+	"guests": {[]string{"tenancy.guests", "entities.shares"}, "checks guests and does not serve them yet"},
+	"ledger": {[]string{"entities.ledger"}, "the service does not mount the ledger component yet"},
 }
 
 // partNotes are the parts that change no generated file, because only a reader or another check reads them, with who
@@ -558,9 +566,10 @@ var partRules = map[string]string{
 	"entities.relationships.subject_type":          "[relationship]",
 	"entities.references":                          "[entity-references]",
 	"entities.references.relation":                 "[entity-references]",
+	"entities.tree":                                "[collection-tree]",
+	"entities.tree.parent":                         "[entity-tree]",
 	"entities.dropped_by":                          "[schema-change-entity]",
 	"collections.id":                               "[fill-collection]",
-	"collections.entity":                           "[collection-entity]",
 	"mixins":                                       "[event-fields]",
 	"overrides":                                    "[generator-input]",
 	"tenancy.key":                                  "[tenancy-key]",

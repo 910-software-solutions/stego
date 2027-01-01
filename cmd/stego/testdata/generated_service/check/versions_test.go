@@ -151,7 +151,7 @@ func TestAPIVersions(t *testing.T) {
 			t.Errorf("version 1 shows a row of version 2 as %v", m)
 		}
 		// The lists.
-		for version, shown := range map[string][]string{"/v1/todos": {"color", "done", "href", "id", "kind", "label", "note", "tag", "title"}, "/v2/tasks": {"color", "href", "id", "kind", "tag", "title"}} {
+		for version, shown := range map[string][]string{"/v1/todos": {"color", "done", "href", "id", "kind", "label", "note", "tag", "title", "version"}, "/v2/tasks": {"color", "href", "id", "kind", "tag", "title", "version"}} {
 			items, _ := want(t, s.at(c, "GET", version+"?search=color%3D%27green%27", "", ""), 200).members(t)["items"].([]any)
 			if len(items) != 1 {
 				t.Fatalf("the list of %s gave %v", version, items)
