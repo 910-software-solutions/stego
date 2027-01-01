@@ -30,6 +30,8 @@ type longFixture struct {
 	later  atomic.Pointer[func(subject string)]
 	// first runs in each first page.
 	first atomic.Pointer[func()]
+	// removed takes the right on o-1 away.
+	removed atomic.Bool
 }
 
 func newLongLists(t *testing.T, connections, pages int) *longFixture {
@@ -39,7 +41,7 @@ func newLongLists(t *testing.T, connections, pages int) *longFixture {
 	l := &longFixture{t: t, e: e, orders: orderEntity(t, true)}
 	l.pages.Store(int64(pages))
 	l.q = mustListQuery(t, "list-orders", l.orders, "view")
-	l.rt = e.runtimeOf(t, &fakeDecision{decide: allowAll, search: func(r authz.SearchRequest) authz.SearchResult {
+	l.rt = e.runtimeOf(t, &fakeDecision{decide: func(r authz.EvaluationRequest) bool { return !l.removed.Load() || keyOf(r.Resource) != "o-1" }, search: func(r authz.SearchRequest) authz.SearchResult {
 		from, _, _ := r.Page.Token.CursorFor("fake")
 		at, _ := strconv.Atoi(from)
 		found := authz.SearchResult{Resources: []authz.Resource{resourceIn(t, "t1", "order", "o-1")}}
@@ -286,6 +288,50 @@ func TestLongSearches(t *testing.T) {
 		lists.set(longList{person: "new"}, true)
 		if len(lists.until) != maxLongLists || !lists.known(longList{person: "new"}) || lists.known(longList{person: "7"}) {
 			t.Error("a list that is over keeps the room of a new one")
+		}
+	})
+	t.Run("ST-SUP-RP11-LC32-T09 A row whose right ends while the list waits, or during a later page of its search, is not in the list", func(t *testing.T) {
+		l := newLongLists(t, 4, 3)
+		// items gives the rows of one list with no order of its own.
+		items := func() (int, error) {
+			return Run(context.Background(), l.rt, l.q, bound(t, "t1", "user:hal", "list-orders"), struct{}{}, func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (int, error) {
+				r, err := Repo(h, l.orders)
+				if err != nil {
+					return 0, err
+				}
+				page, err := r.List(ctx, ListRequest{})
+				return len(page.Items), err
+			})
+		}
+		if n, err := items(); n != 1 || err != nil {
+			t.Fatalf("the list gives %d rows and %v before the right ends, want 1", n, err)
+		}
+		// The place comes before the first page after a long list, so the list waits after its first page only when nothing is
+		// remembered.
+		l.rt.longLists.set(longList{person: "user:hal", entity: l.orders.e.spec.Name}, false)
+		firsts := make(chan struct{}, 1)
+		first := func() { firsts <- struct{}{} }
+		l.first.Store(&first)
+		give := l.rt.searches.Try("user:hal", 1)
+		type outcome struct {
+			rows int
+			err  error
+		}
+		done := make(chan outcome, 1)
+		go func() { n, err := items(); done <- outcome{n, err} }()
+		<-firsts
+		await(t, "the list waits without a connection", func() bool { return l.e.db.Stats().InUse == 0 })
+		l.removed.Store(true)
+		give()
+		if got := <-done; got.rows != 0 || got.err != nil {
+			t.Errorf("a list that waited gives %d rows and %v after the right ended, want none", got.rows, got.err)
+		}
+		l.first.Store(nil)
+		l.removed.Store(false)
+		later := func(string) { l.removed.Store(true) }
+		l.later.Store(&later)
+		if n, err := items(); n != 0 || err != nil {
+			t.Errorf("a list gives %d rows and %v after the right ended during its search, want none", n, err)
 		}
 	})
 }

@@ -332,8 +332,9 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // table, as for an entity of large expected cardinality; it counts the list in query.list.search_abandoned.
 //
 // Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends, and
-// so does the first page when the last search of the list was long.
-func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
+// so does the first page when the last search of the list was long. It tells whether the search had more than one page:
+// between its first page and its end a removal can land, so the list decides the rows of such a search again.
+func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {
 	c := r.core
 	e := &r.entity.e
 	keys, seen, foreign := []string{}, map[string]bool{}, 0
@@ -345,7 +346,7 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 		if page == 1 && known || page == 2 && !known {
 			give, err := c.searchPlace(ctx, e)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			place = give
 		}
@@ -355,10 +356,10 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 			c.longLists.set(list, err != nil && !errors.Is(err, authz.ErrNoSearch) || ctx.Err() != nil || !found.Next.IsZero())
 		}
 		if errors.Is(err, authz.ErrNoSearch) {
-			return nil, err
+			return nil, false, err
 		}
 		if err != nil {
-			return nil, undecided(ctx, e.spec.Name, err)
+			return nil, false, undecided(ctx, e.spec.Name, err)
 		}
 		foreign += found.Dropped
 		for _, key := range found.Keys {
@@ -372,14 +373,14 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 			if c.overBound != nil {
 				c.overBound.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
 			}
-			return nil, fmt.Errorf("%w: the entity %s, more than %d keys", ErrTooManyKeys, e.spec.Name, MaxSearchKeys)
+			return nil, false, fmt.Errorf("%w: the entity %s, more than %d keys", ErrTooManyKeys, e.spec.Name, MaxSearchKeys)
 		}
 		if found.Next.IsZero() {
-			return keys, nil
+			return keys, page > 1, nil
 		}
 		if foreign >= MaxForeignResults {
 			c.abandoned(ctx, e)
-			return nil, nil
+			return nil, false, nil
 		}
 		token = found.Next
 	}
@@ -438,8 +439,8 @@ const (
 // List takes the keys of all visible rows from the provider's resource search and reads only the rows of those keys;
 // for any other entity, and when the search mostly gives rows of other tenants (MaxForeignResults), it pages the table.
 // In both ways it reads in the order of the declared fields and then of the
-// key, and decides each chunk of rows with one batch evaluation, except for searched keys with no declared order, whose
-// decision is the search. Each search and each batch runs at least as fresh as
+// key, and decides each chunk of rows with one batch evaluation, except for the keys of a search of one page
+// with no declared order, whose decision is the search. Each search and each batch runs at least as fresh as
 // the revocation floor read at that page through the bound transaction (ST-SUP-RP06-LC04, ST-SUP-RP06-LC09). Each
 // read of personal data is audited before List returns (ST-SUP-RP11-LC08).
 func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResult[T], error) {
@@ -483,14 +484,15 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
 	// one order with one form of cursor, so a list may change between them at any page.
 	var keys []string
+	var long bool
 	if e.spec.ResourceType != "" && e.spec.Search && c.authz != nil {
-		found, err := r.searchKeys(ctx)
+		found, searched, err := r.searchKeys(ctx)
 		if err != nil && !errors.Is(err, authz.ErrNoSearch) {
 			return ListResult[T]{}, err
 		}
-		keys = found
+		keys, long = found, searched
 	}
-	return r.tablePage(ctx, limit, request.After, request.Order, request.Where, keys)
+	return r.tablePage(ctx, limit, request.After, request.Order, request.Where, keys, long)
 }
 
 // MaxOrder is the most fields of the order of a list.
@@ -726,13 +728,14 @@ func takeCursor(tx *sql.Tx) (string, func()) {
 
 // tablePage pages the table by its key, or in order and then by its key, and keeps the allowed rows of each page,
 // until it holds limit values or the table ends.
-func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, order []OrderBy, where []Equal, keys []string) (ListResult[T], error) {
+func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, order []OrderBy, where []Equal, keys []string, long bool) (ListResult[T], error) {
 	c := r.core
 	e := &r.entity.e
 	var list *authz.List
-	// A list with no order takes the search itself, which ran at the floor of this call, as the decision of its rows; an
-	// ordered one also decides the rows of the searched keys (ST-SUP-Q282).
-	if e.spec.ResourceType != "" && (keys == nil || len(order) > 0) {
+	// A list with no order takes a short search itself, which ran at the floor of this call, as the decision of its rows;
+	// an ordered one, and one after a long search, also decides the rows of the searched keys (ST-SUP-Q282,
+	// ST-SUP-RP11-LC32).
+	if e.spec.ResourceType != "" && (keys == nil || long || len(order) > 0) {
 		list = c.authz.List(r.permission(), nil)
 	}
 	// The first page has no key predicate, so a key of any type, such as uuid, needs no lowest value.
