@@ -218,8 +218,7 @@ const ErrorCodeUnavailable = "unavailable"
 
 // answerOf gives the status and the fixed code of an error of Run for a request of the context ctx: a declared
 // refusal of refusal is its status and code; a database that cannot serve now is 503 unavailable; an error that
-// statusOf answers 500 is 499 client_closed when its caller went away (CallerGone) and has the code internal else;
-// a
+// statusOf answers 500 is 499 client_closed when its caller went away (CallerGone) and has the code internal else; a
 // list whose long search got no place (ErrSearchBusy) is 429 with its code; another status has no code.
 func answerOf(ctx context.Context, err error, refusal func(error) (int, string, bool)) (int, string) {
 	status, code := statusOf(err), ""
