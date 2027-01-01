@@ -14,7 +14,9 @@ name: idempotency
 # (docs/upgrade.md). It is a breaking change of an alpha component, so its minor version moves.
 # Version 0.6.0 adds the problem type idempotency-answer-erased, the 410 of a request whose stored answer a delete
 # closed (ST-SUP-RP07-LC14).
-version: 0.6.0
+# Version 0.7.0 leaves a field with value_from: caller_id out of the values that a request gives (ST-DECL-INV119). It
+# needs runtime v0.270.0.
+version: 0.7.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/idempotency

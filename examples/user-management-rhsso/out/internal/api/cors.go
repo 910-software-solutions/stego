@@ -14,7 +14,7 @@ import (
 //   - CORS_ALLOWED_ORIGINS: comma-separated list of the allowed origins, such as
 //     https://app.example.com; with none, the middleware sets no CORS header
 //   - CORS_ALLOWED_METHODS: allowed HTTP methods (default: GET,POST,PATCH,PUT,DELETE,OPTIONS)
-//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization)
+//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization,If-Match,If-None-Match)
 //
 // A request whose Origin is one of the allowed origins gets that origin back in
 // Access-Control-Allow-Origin, and may read Retry-After; an origin that is not listed gets no CORS header.
@@ -32,7 +32,7 @@ func NewCORSMiddleware() func(http.Handler) http.Handler {
 	}
 	allowedHeaders := os.Getenv("CORS_ALLOWED_HEADERS")
 	if allowedHeaders == "" {
-		allowedHeaders = "Content-Type,Authorization,Stego-Tenant"
+		allowedHeaders = "Content-Type,Authorization,If-Match,If-None-Match,Stego-Tenant"
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -45,8 +45,9 @@ func NewCORSMiddleware() func(http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Methods", allowedMethods)
 				w.Header().Set("Access-Control-Allow-Headers", allowedHeaders)
+				// A change names in If-Match the version that a read gave in ETag.
 				// A script of the origin reads after how many seconds to send a refused request again.
-				w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+				w.Header().Set("Access-Control-Expose-Headers", "Retry-After,ETag")
 			}
 
 			if r.Method == http.MethodOptions {

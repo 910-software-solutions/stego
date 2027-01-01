@@ -258,6 +258,11 @@ var partsClassifiedFor = map[string]string{
 	// several sign-in providers, large files, one SpiceDB for each service, the end of a tenant claim, and the
 	// retiring of a background job. partsNotRead names each field of Parts that the migration job does not read.
 	"v0.269.0": "h1:wAen7I/FC8vTVzmYuKBLCUKCBgsxwlt2+wMTCm9BJpo=",
+	// v0.270.0 is v0.269.0 with the version of a row, trees, kept versions of a file, two versions of an API, the people
+	// of a company and a start that waits for an outage. The new packages are apiversion, companydomain and scim. Parts
+	// has the new field Guests, which the migration job reads. WorkerParts has the new fields TreeTables, TreeAttempts
+	// and TreeValues, which it reads, and Trees, which it does not read and which workerPartsNotRead holds.
+	"v0.270.0": "h1:BSHlE9pPzO5Dzj+l5NA5fhZT0cvZZ02EJ280ae5ukus=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

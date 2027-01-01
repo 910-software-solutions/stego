@@ -19,17 +19,17 @@ last_applied:
                 mode: 420
             go.mod:
                 exists: true
-                sha256: 9ffd44ad1eff06922031bc8a261a08894df311eb8000c60a388e9ec4a86d0fb9
+                sha256: c722e3e399ea0b9eabadb48fca2ab714fdb6eaeebfbd62c56382b8ca8f9b1104
                 mode: 420
             go.sum:
                 exists: true
-                sha256: d8ad5e3b965343fd6d7ca36de44d5bb5da0e787444679ab3124777d32490319e
+                sha256: 3ef62d9f18237a2d7306ceac7aee85f999621a7cdf1b009d5e847a9015c90d8d
                 mode: 420
             service.yaml:
                 exists: true
-                sha256: 7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9
+                sha256: 66fdf3a97b41c2f409dd1bba746cbbc46cedbbd31ec71454366880b77481fa37
                 mode: 420
-        sha256: d1a2616544ab48352a222b9c965811c997ad70ec7c4eb17058b7b908db9b4f93
+        sha256: 7bc36450ac7c9ddee9d55bd1de5f9acf0901893da65d54d34440147a0b85b86f
     compiler_build:
         go_version: go1.26.12
         goos: linux
@@ -39,16 +39,16 @@ last_applied:
         revision: unknown
         source_state: unknown
     service_name: user-management
-    service_hash: 7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9
+    service_hash: 66fdf3a97b41c2f409dd1bba746cbbc46cedbbd31ec71454366880b77481fa37
     registry_sha: env-override
-    registry_content_sha256: bf3a5f3366adde6a84c6e62db51ca49451739f21b12b311a35fc5ee96faecf80
+    registry_content_sha256: 6f65a609a24cf7ed5116cb14ec176d7a9260a31ec6e76d2c73637328fafdd6c5
     components:
         audit-log:
             version: 1.3.0
             sha: 109861ebb56be9d4595de3b11001009d5bdaa615413c840cde48bfdbed529869
         command:
-            version: 1.40.0
-            sha: 3f83591970e9818a694c41284dc295ee48d2aa8301f3c2208173bfe8edde86cc
+            version: 1.41.0
+            sha: 575382f3270a1d4f62d0f3ab17fe5d955bcc0de2456f20951fc9754b53daab85
         domain-probe:
             version: 1.1.0
             sha: 1d240b2607ef15fbbb370d4507dffabcdbfde34303daa0d31ebbcb5bae16928b
@@ -65,23 +65,23 @@ last_applied:
             version: 2.3.0
             sha: 269082ce9bfc324328457fc40167703b119c99b8e59834e2bf6c1ee927888be0
         postgres-adapter:
-            version: 7.2.0
-            sha: 48a64621e85245eac680dce177ec3a4d98222138854a33b9357c457b7662ea14
+            version: 7.3.0
+            sha: fbbdf9a174e0afcebb49c018d7515fc65c2b6f6940dbff963220195c521dc747
         query:
-            version: 1.14.0
-            sha: 0bf2a364f773c33156ea625b093ba4df267c9926334aa4693fdb44a5548d1574
+            version: 1.15.0
+            sha: aac262d8f33f12a91c28245da57b06982bf7252afc750e9fbee7582d8d12ced0
         rest-api:
-            version: 4.57.0
-            sha: c484069b061fbed7b53dc10d0fb7306ed483b4852440511aa5319617653922aa
+            version: 5.0.0
+            sha: 27c8159611e69f83bf4931e9333cccd3523306af71cb016bd68c831ca4c13410
         rh-sso-auth:
-            version: 3.2.0
-            sha: b0b2435281e2a24e45c8b7e1ec13cb30ec46ac5c673ef9c33ad49f8ef7a446c1
+            version: 3.3.0
+            sha: 1775e9fa2dfae0b1c1db5a50f6ee8b6978d2778535a70c384b4fab767e914061
         spicedb-authz:
-            version: 1.9.0
-            sha: 9801324ee05247e9b623a8bd097118b58ba306ebed2917a486e65802f73a776c
+            version: 1.11.0
+            sha: f771991d65f4dd79f247779153ba673582d4b8e3e98196d2695ce7d9f8b16041
         tenancy:
-            version: 2.2.0
-            sha: e1b84e9d55b01ae7057015e6176417bb9879103dadcfc0c9d5c1c556563700e7
+            version: 2.3.0
+            sha: 466abe4c088ef83276d40d34bf0f5d8f8c9282606f94b2689ea3e99c8d94786b
     entities:
         OrgSetting:
             - name: org_id
@@ -121,31 +121,31 @@ last_applied:
               hash: 7010470968f065336b064ccdff88745bce15c1ba5deaf386e3c39d08ec627970
     files:
         contracts/backup/backup.json: cc5223f0c6f47858a1b3a46ce987a0caf1c92ffd90fc8723d477a1594ed14af2
-        contracts/databaseaccess/access.go: 13404df283afcf82c0b93d2b7f934468d94cf253e7e5e72ff4267c8081e5b22a
+        contracts/databaseaccess/access.go: 42e7382a9b67b9c9ee547dc00bb4a915acbef6aefdee1fbf31ff5956cb44a567
         contracts/databaseaccess/access.json: 9f5a5a0af4b3a922f3b5e14659e7b180e46e2ad578a4661883dc2331e8782317
         health/health.go: 2c826640b28535e427dd98f5172531a2815cf9e7429b6845154c5d108b98068b
         http_tls_open_other.go: 5fedad5901ff9caa0dabba0acf76935b8f07314f6dbb8cb9a81471e98b99706d
         http_tls_open_unix.go: 3865bc443b82e094d9a31fbcacaa4c2fefc3e8ec4c545c29702a38c3f3d1bef1
-        internal/api/all_users_handler.go: 8e448e969d7d9340e8681a910d2a8e653be88b0c31d542257c3bff88dbebc00f
-        internal/api/cors.go: df25ec1e15a80b5452a2b315b938f087be52bf10335ce0050b48bdc944938602
-        internal/api/data/entities.go: 7cd7ed2a84a0e6a2d42825ad0f7a514aa30370312898e261d41030907638a500
-        internal/api/data/links.go: 6ddd3817f7506f6e504b478ea292e931e65ae57bce9b7342bca26e19da042be0
-        internal/api/data/views.go: 1be283153b4255edcc2a8bf134b49b933177c655c201f21b1d9aae84c24a95c1
+        internal/api/all_users_handler.go: b42829e286c476358595ae33689f3b5b50b406d26aefc1252bb74a199224f9cb
+        internal/api/cors.go: c1a435106d0829025e4c2271f939155460a28c0e8a62a2dc82e363b0fdc9658d
+        internal/api/data/entities.go: 5e853a111c7edb9820b3508eed7a8570f0f06c4a19e065074b78dda0e7f49542
+        internal/api/data/links.go: e52b19ddc5efb8466ede534033704452aa58de587d57a602d31cf69293f566e3
+        internal/api/data/views.go: d31ed6fb1633c2077e2048eb56bbb8a91446aa05f42ffbfe61bf6d7d76fe2499
         internal/api/discovery.go: 31cf4a80ece098d319dad61a8c861282481707c57deeaab8af29485c6ded4f85
         internal/api/errors.go: 27e38837f314bf61f61e60c7325368769e1e7caa36d3635845494abf63557fb5
-        internal/api/openapi.json: fe030b3682bb405f042c1f46af3e5966d3443f6663e54ca034095675f114afbc
-        internal/api/org_settings_handler.go: 152e622b86acaf5aa1faa49b3eafbab1cf66da497fd42549c01f7c59019c1af8
-        internal/api/org_users_handler.go: 41f1809c5eed844595bdbce1aef271d328fcfe9dae8d477315bf5c571fa87d2a
-        internal/api/organizations_handler.go: d2d76ab7ea7ae69fb4afc1fa9188f93812c42dce70262cd7179c15e1aeb36766
+        internal/api/openapi.json: f23fa15919760249bde1ff5c6cf487aafbc7b74cca7187e385f450d652f8541c
+        internal/api/org_settings_handler.go: 76990d37bede34aa74d794854fd0c249c7263670430849b53e9bf62dd3cc8911
+        internal/api/org_users_handler.go: 794f99ab790266f7a33042ea88aa7dfafbd99d2befe9df1b51de82b33d687ab9
+        internal/api/organizations_handler.go: 09e4c9442e85e3d6c03954285f46f57a78beb6689bc6ad21dc4c4de363f5bcf9
         internal/api/router.go: e7acc2bc6c49bfaf6f691053de4518fa1cf9bc6f1d842b5b4197ea1ea9f72903
-        internal/api/runtime.go: d81fc3340ff9f06dd01dd089bdf18886571312708138634ae8e52018f27ba0c0
+        internal/api/runtime.go: cf87efd808ccaac62e484709c907841f2db770ad178b2ea41eac2894b4b42b88
         internal/api/validation.go: 100ae4b7dd9084fffb15b014054fd2f69493c2e5c30037d35633d14cee777d23
-        internal/api/validation.json: a3bc9287c2e29290eca11c7fbece2f349cd65fce8645841173bdf65a84eefa78
+        internal/api/validation.json: 4032187ef1de177b1c96a3547df63163abec8d58be969dca323edd22539f350b
         internal/auditlog/audit.go: 96554eeb1837173f45073ed0a63389471536eab376ce6475ca1d41bab7639a48
-        internal/authz/authz.go: a6cc770545e83c663f1bcf7440a38692071c4f8801c4e5f6ea6646a35f5f636a
+        internal/authz/authz.go: 99f57b65bbdea72e260cd7619d3e298455856e6b26cf12b3fea16e401f174103
         internal/authz/schema.zed: 8017cd70a1a4df1968666b26b21ade317052f9332313b89979be29391b92dbc1
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
-        internal/stegoruntime/runtime.go: 0ffcc0a312d2b8472df21aa11e531841f1bba488564ac0e0e578ac2fd4b03281
+        internal/stegoruntime/runtime.go: 44252fd36993b8ca3a7539eaf1d577cc223c7ec0a032f64f31eeb67b899d279e
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
         internal/storage/migrate.go: 9222a8ca93d96292fe2bf00ed1d8513bc84a7c9d987476560a4de0cb4640eb78
         internal/storage/migrations/001_initial.sql: 1a2b4d964b1e7a2f5756ae33d3486866e89546189008d82ad6c68b6d3b68864d
@@ -158,7 +158,7 @@ last_applied:
         internal/tenancy/migrations/roles.sql: 14b52e7c3840dba3b1a493c37710dee0f6c0156291b23dd88516ea91176f4e21
         internal/tenancy/migrations/row_security.sql: caccad6f4187109df25ad4a8ee109608014161ef8c2dd5ef91ba2e503bd78c84
         internal/tenancy/row_security.go: bc32bf3a246f43078ab948524a9ce0942fcc670019ecccd2f916b01344fe4704
-        main.go: ed47ce35aa82685746e4fa41e3046b424adecc09c6ad5594ed0e293365dbf28d
+        main.go: ce3c221526d7cc1f40e7281aa8abe580bc9bc9dd4b1a24134e59d5e247702e12
         probes/observations.json: 3219f8292bdb4a47a2882aa87528a231132ea9219db88c094ea0051559fad046
         probes/probes.go: 414006e5676083d05ec27f2be4c691f9527797a22d736d7bdc5539a673863fc1
         slots/after_create.go: 03242bcad46578176c9ac819f42390080ebebb94f72c480316f09740289ad80f
@@ -183,42 +183,42 @@ last_applied:
         slots/validate_operators.go: 9a6b461075eab73624b2d67c378256162732270002904cd6aad2a0a13b6abcc0
         tracing/runtime.go: 8d0318dfbc512aedae7e460914878c65ef1e898a02f75862e2d4f57213fc14dd
     project_files:
-        Containerfile: b72784e841686c9dc6ba044150ca2a84a44972666fd7ca37dfe8e9e880ac2d27
-        architecture/architecture.json: 1ae55806c9e98828165f9e3c46b5b9abddb565124507192393afa8f94164dfda
-        architecture/index.html: 415ed0c63de0b239bf32921580cb6c97b2125ad5d11d9a6fd63977a3e85d8fa0
-        deploy/base/deployment.yaml: c852b147983c3ff8ab7dae9ea5c7e7f1f4453b328b4016af3cbf4dcc1fd2a68e
+        Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
+        architecture/architecture.json: 6047cd2d286438ecf4be19d0c60e47b268788018d3fac58985d2e26d354cf907
+        architecture/index.html: 2a2831c2eb6e6f78e74b538c9019e0c5276667b8a9b4ea5f341eaae40089a7be
+        deploy/base/deployment.yaml: 57b7239cf4b20de6e29fa006b29d1acde8477e2abeff5b38959233c23aaf3b66
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
-        deploy/base/migration-job.yaml: c44bc33b60c9f05a2fdb4e0af197c06dee463a36c44146aed2e22c9b9bbd1c8f
+        deploy/base/migration-job.yaml: 9cb7307cf346dfcce026eaa406059b0e04a2d3b683cbd4a11e79fadc39814769
         deploy/base/network-policy.yaml: 5355b73cdd6091b8b8f4b0300ada1490d8a2dcaf661b4aa72a94c5ab566c0232
         deploy/base/service-account.yaml: 0d2b6d1b569463cae25b85eb2d9cc3dda50f28f9da57d1fd5ced3a729494686b
         deploy/base/service.yaml: dd7e3ab0ae398676abd0458c7a5d66c2d290bedab3a6235223256f7136d7f411
-        deploy/base/worker-deployment.yaml: 7eb30fb9bd04ed8529922d5e700b46c120f0063425b60222665a4cccc5c1f110
+        deploy/base/worker-deployment.yaml: 9d115bb58ebfe44e5ab2dafa92e76bfae0c013b49ee59b0bd9d2598d06be610d
         deploy/base/worker-network-policy.yaml: 4c5f1f9dc1cad654855b5b7a0c35aa566119442931e5cd55205dce5b823f9613
         deploy/base/worker-service-account.yaml: c3ff4f18d2f1abd6b90c278a754031f60df8796f79b31f78907104e42622a827
         deploy/components/fs-group/deployment-fs-group.yaml: 9a4f92991ebab2ead72ab1a3129ebf94f44fa63249b337e6e6ce8fa11944d667
-        deploy/components/fs-group/job-fs-group.yaml: 802df2aaa47913c59ad9161cd1690a3a4bd9d8e074d850695432a12654346ff7
+        deploy/components/fs-group/job-fs-group.yaml: b0f2d5c8822aad532696fd16e043d9d7d3e22003d7d3a67f7ae7a3d8253f097a
         deploy/components/fs-group/kustomization.yaml: a2d4d6333b32022bd78ae60a4b33c580e49299b925218db208ce70b461690839
         deploy/components/fs-group/worker-deployment-fs-group.yaml: 688d28f419abab3a00b555f03d007885eb54a8c687275d46a291491f627760ee
         deploy/components/secret-files/kustomization.yaml: 17d9606eb43a3083fea20cf3ecf178c9dc1eb6369f5df7fb5af92f644c7c600d
         deploy/components/secret-files/mount-files.yaml: d7ce2a2f91934db433fd17d67e1b84900d42f1f20e2db3023d2ff8f3e284bb4f
-        deploy/components/secret-files/mount-job-files.yaml: e9ec5a84be3ace11b63e8a3fdba4c5308e4ae352cca579eef3e48bc430a6a592
+        deploy/components/secret-files/mount-job-files.yaml: 225029247417733fc1b6f3a9970999a7d44682c7107fb0a0dea076d005737a68
         deploy/components/secret-files/mount-worker-files.yaml: 2255037cd8bb971e12ccc5f714cfe2557582a9f3e539d81cbdd61fe6a532cd34
         deploy/components/secret-files/remove-env.yaml: a60c4392c97e190ccb6a164f0ccf5e79c018239ed2223baefcff29d4e17a3260
-        deploy/components/secret-files/remove-job-env.yaml: a59b290a124edcf18a4bcf952d44f4db91afff7938b7ad92d094313edfb51f3a
+        deploy/components/secret-files/remove-job-env.yaml: 8d7769d2a93a9fdef1bb4caedaaa0861c5145cb9b6cee1459d9c8b11a4ca6755
         deploy/components/secret-files/remove-worker-env.yaml: 89d5ed9887d7f954348c74b2cf12f1460086420d6680de5c033ca160036129f6
-        deploy/environment-variables.md: 8182a31f79ffa62ce4156e4ab885dfb35ca5dede44a6a11adcb6de131a90fb0c
-        deploy/platform-requirements.yaml: 27ebdbea5b5e6e53c5cd254221d0d5e167e03a8b283e58b64f5e1a96d6efde3a
+        deploy/environment-variables.md: 46df0054d5c920a37504e3af4f1129b3a82ae7cf879e88c70992693eec9791f4
+        deploy/platform-requirements.yaml: 9c2f01c1b85d2599857d1272dc4ed86a7f4d82430b4312eda591ef6c90a3c25b
     archetype:
         name: rest-crud
-        version: 3.364.0
+        version: 3.365.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
-            version: v0.269.0
-            sum: h1:d/j+0hBZos+lPqWf4z5rCdcVHw59RyYm9lz8n7/JfYk=
+            version: v0.270.0
+            sum: h1:BSHlE9pPzO5Dzj+l5NA5fhZT0cvZZ02EJ280ae5ukus=
         imports_runtime: true
         go_sdk:
             version: go1.26.12
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: 00ae0a7f156af905843d4d8ffb5f2c8c088577e552305ae2351330c138e12c4e
+record_sha256: d4c621e7ef6bb2741d107b7ecbae5da5212072926c3c48f435d4acfd3440b3bf

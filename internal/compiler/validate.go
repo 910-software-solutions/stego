@@ -118,7 +118,7 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 // MoveAccessRuntimeVersion is the first runtime library version that decides a move of a row on the row that it leaves
 // too (ST-SUP-RP10-LC05). The bump that releases it sets it to its own version, with no v before it: the next run of
 // scripts/runtime-bump.sh refuses a Go source that still names the version before as "vX.Y.Z".
-const MoveAccessRuntimeVersion = "0.0.0-set-at-the-bump"
+const MoveAccessRuntimeVersion = "0.270.0"
 
 // moveAccessPending tells whether the last apply of the project took a runtime library before version first, so the
 // next apply changes who may move a row (ST-DECL-INV85). A record that names no runtime library, or a version that does

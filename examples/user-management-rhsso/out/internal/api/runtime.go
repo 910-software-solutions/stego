@@ -28,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 
 	data "github.com/example/service/out/internal/api/data"
 	slots "github.com/example/service/out/slots"
@@ -208,39 +209,23 @@ type invalidRequest struct{ problem *ServiceError }
 
 func (e *invalidRequest) Error() string { return "the request is not valid" }
 
-// preconditionFailed is the answer of an upsert with optimistic concurrency whose If-Match precondition does not
-// hold: 412 for a stale or malformed generation or a row that does not exist, 428 for a stored row and no If-Match
-// (ST-SUP-RC20-OC14). The command writes nothing.
-type preconditionFailed struct {
-	status int
-	detail string
+// versioned is one row of a read or a list with the version that the next change of it names.
+type versioned[T any] struct {
+	value   T
+	version int64
 }
 
-func (e *preconditionFailed) Error() string { return "the precondition of the request does not hold" }
-
-// ifMatchGeneration reads the If-Match header of an upsert with optimistic concurrency: one strong entity tag that
-// holds the decimal generation the client last read, such as "3". It gives the generation, whether the request
-// sends the header, and whether the header has that form; a weak tag, *, a list or any other text is not valid.
-func ifMatchGeneration(r *http.Request) (int64, bool, bool) {
-	values := r.Header.Values("If-Match")
-	if len(values) == 0 {
-		return 0, false, false
-	}
-	if len(values) != 1 {
-		return 0, true, false
-	}
-	tag := strings.TrimSpace(values[0])
-	if len(tag) < 3 || len(tag) > 21 || tag[0] != '"' || tag[len(tag)-1] != '"' {
-		return 0, true, false
-	}
-	var generation int64
-	for _, digit := range tag[1 : len(tag)-1] {
-		if digit < '0' || digit > '9' || generation > (1<<62)/10 {
-			return 0, true, false
+// presentVersion gives the presented value v of one row with the member version (ST-SUP-RC20-OC76).
+func presentVersion(v any, version int64) any {
+	members, ok := v.(map[string]any)
+	if !ok {
+		data, err := json.Marshal(v)
+		if err != nil || json.Unmarshal(data, &members) != nil {
+			return v
 		}
-		generation = generation*10 + int64(digit-'0')
 	}
-	return generation, true, true
+	members["version"] = version
+	return members
 }
 
 // requestKey is the idempotency key of a write that takes no key from the client: a PUT, a DELETE, or a create or
@@ -272,14 +257,9 @@ func (rt *Runtime) boundQuery(ctx context.Context, b command.Bound, q *query.Que
 func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req command.Request, action, resourceType, kind string, decided bool, err error) {
 	var refused *slotRefusal
 	var invalid *invalidRequest
-	var precondition *preconditionFailed
 	switch {
 	case errors.As(err, &invalid):
 		handleError(w, r, invalid.problem)
-		return
-	case errors.As(err, &precondition):
-		_ = rt.Commands.RecordFailure(r.Context(), req, action, resourceType, command.Outcome{Status: precondition.status, Code: "precondition_failed", Audit: audit.OutcomeFailed})
-		handleError(w, r, errorForStatus(precondition.status, precondition.detail))
 		return
 	case errors.As(err, &refused):
 		status := refused.status
@@ -301,6 +281,8 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	o := command.OutcomeOf(err)
 	_ = rt.Commands.RecordFailure(r.Context(), req, action, resourceType, o)
 	switch o.Status {
+	case http.StatusPreconditionRequired, http.StatusPreconditionFailed:
+		handleError(w, r, versionProblem(kind, o))
 	case http.StatusBadRequest:
 		// The runtime refused a field's value (command.ErrInvalid): the answer names the field and the fixed reason.
 		handleError(w, r, Validation([]ValidationError{{Field: o.Field, Message: o.Reason}}))
@@ -330,6 +312,21 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	default:
 		handleError(w, r, InternalError("internal error"))
 	}
+}
+
+// versionProblem answers a change of a stored row that names no version of it, 428, or another one than the row has
+// now, 412, with the fixed code and with what to send (ST-SUP-RC20-OC76). It never gives the stored version.
+func versionProblem(kind string, o command.Outcome) *ServiceError {
+	detail := "the " + kind + " has changed since the version that If-Match names, or does not exist; read it again, make the change on what you read, and send it with the ETag of that read in If-Match"
+	if o.Status == http.StatusPreconditionRequired {
+		detail = "a change of a stored " + kind + " names the version that it was made on: send the ETag of the last read of the " + kind + " in the header If-Match, such as If-Match: \"7\"; each row also gives it as the member version"
+	}
+	if o.Code == rowversion.CodeExists {
+		detail = "a " + kind + " with this key is there already, and If-None-Match: * asks for a new one only; it can be the one that this request made when it was sent before. Read it: when it is what you want, nothing is left to do, and otherwise make the change on it and send it with its ETag in If-Match, without If-None-Match"
+	}
+	problem := errorForStatus(o.Status, detail)
+	problem.Code = o.Code
+	return problem
 }
 
 // missing is the 404 of a write: of the row that the request names, or, for a write that names no row, such as a
@@ -452,9 +449,11 @@ func writeResult(w http.ResponseWriter, result command.Result) {
 	_, _ = w.Write(result.Response.Body)
 }
 
-// jsonResponse is the response of a write with a JSON body.
-func jsonResponse(status int, body []byte) idempotency.Response {
-	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+// jsonResponse is the response of a write with a JSON body of a row at version, which its ETag gives.
+func jsonResponse(status int, body []byte, version int64) idempotency.Response {
+	header := http.Header{"Content-Type": {"application/json"}}
+	rowversion.SetTag(header, version)
+	return idempotency.Response{Status: status, Header: header, Body: body}
 }
 
 // callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
@@ -653,7 +652,7 @@ func listFields(text string, fields map[string]bool) (map[string]bool, error) {
 	return selected, nil
 }
 
-// selectFields gives the members of the presented value v that the selection names, with id, kind and href, and v
+// selectFields gives the members of the presented value v that the selection names, with id, kind, href and version, and v
 // itself when there is no selection (ST-SUP-RC20-OC12).
 func selectFields(v any, selected map[string]bool) any {
 	if selected == nil {
@@ -668,7 +667,7 @@ func selectFields(v any, selected map[string]bool) any {
 		return v
 	}
 	for name := range members {
-		if !selected[name] && name != "kind" && name != "href" {
+		if !selected[name] && name != "kind" && name != "href" && name != "version" {
 			delete(members, name)
 		}
 	}

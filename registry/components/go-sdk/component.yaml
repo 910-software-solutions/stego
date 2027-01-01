@@ -27,7 +27,9 @@ name: go-sdk
 # other rows refer to (ST-SUP-RC06-OC14).
 # Version 3.4.0 uploads and downloads files, gives the tenant of a request as a parameter, and gives the answer 429 as
 # RateLimited. It needs runtime v0.269.0.
-version: 3.4.0
+# Version 3.5.0 gives IfMatch for the version of a row in a change, and VersionChanged for the answer 412 of an old
+# one. It needs runtime v0.270.0.
+version: 3.5.0
 stage: ga
 output_namespace: sdk
 config:

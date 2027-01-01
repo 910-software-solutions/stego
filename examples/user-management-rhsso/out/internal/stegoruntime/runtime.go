@@ -43,7 +43,7 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9"
+	DeclarationVersion = "66fdf3a97b41c2f409dd1bba746cbbc46cedbbd31ec71454366880b77481fa37"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
@@ -342,9 +342,6 @@ func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err erro
 	}
 	// Each log/slog line of the process is a JSON line, as each line of the log provider (walkthrough 21, U-E).
 	service.UseJSONLog()
-	if checking {
-		return checkService(telemetry, ctx)
-	}
 	selection, err := selectModes()
 	if err != nil {
 		return nil, err
@@ -363,33 +360,24 @@ func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err erro
 			return nil, err
 		}
 	}
-	return newRuntime(func(svcParts service.Parts) (*service.Service, error) {
-		return service.NewWaiting(ctx, settings, svcParts, workerSettings)
-	},
-		telemetry, selection, workerSettings)
-}
-
-// newRuntime makes the runtime of the service that open gives for the declared parts, with the handlers and the routes of
-// the declared commands and queries. NewService opens the service, and the check of the start checks it, so both make the
-// same handlers and register the same routes.
-func newRuntime(open func(service.Parts) (*service.Service, error), telemetry Telemetry, selection modes.Selection, workerSettings service.WorkerSettings) (rt *Runtime, err error) {
 	afterSlots := api.NewAfterSlots()
 	svcParts := parts(afterSlots)
 	svcParts.Instance = telemetry.Instance()
-	svc, err := open(svcParts)
+	svc, err := service.NewWaiting(ctx, settings, svcParts, workerSettings)
 	if err != nil {
 		return nil, err
 	}
 	rt = &Runtime{svc: svc, routes: http.NewServeMux(), selection: selection, workerSettings: workerSettings, afterSlots: afterSlots}
+	if err = afterSlots.Meter(svc.Telemetry().MeterProvider()); err != nil {
+		_ = rt.Close()
+		return nil, err
+	}
 	defer func() {
 		if err != nil {
 			_ = rt.Close()
 			rt = nil
 		}
 	}()
-	if err = afterSlots.Meter(svc.Telemetry().MeterProvider()); err != nil {
-		return nil, err
-	}
 	// The revocation status route, which answers the state of a write's revocation to its writer alone, comes from
 	// its entry of the operation-to-permission table only (ST-SUP-RC29-OC17, ST-SUP-RC29-OC18).
 	for _, o := range svcauthz.Operations {
@@ -433,56 +421,15 @@ func newRuntime(open func(service.Parts) (*service.Service, error), telemetry Te
 			rt.routes.Handle(o.Route, addSignIn)
 		case "detach-sign-in":
 			rt.routes.Handle(o.Route, detachSignIn)
+		case "retiring":
+			// The failed messages of a job that retires, all at once, for the operator.
+			if retiring := svc.RetiringMessages(); retiring != nil {
+				rt.routes.Handle(o.Route, retiring)
+			}
 		}
-	}
-	// The failed messages of a job that retires, all at once, for the operator.
-	if retiring := svc.RetiringMessages(); retiring != nil {
-		rt.routes.Handle(provisioning().RetiringRoute, retiring)
 	}
 	return rt, nil
 }
-
-// checking tells that the process checks the start and does not start the service (BeginCheck).
-var checking bool
-
-// BeginCheck makes this process the check of the start, the one argument check: NewService then makes every part of the
-// start that needs no setting, on stand-ins that open nothing, and the process ends before it listens. The check reads no
-// setting of the machine: a process that has a variable starts itself again with none (service.CheckApart), and BeginCheck
-// then sets the stand-ins that the library gives. main.go calls it before anything else, and only in the process of the check.
-func BeginCheck() {
-	service.CheckApart()
-	settings := service.CheckEnvironment()
-	for name, value := range settings {
-		// Setenv refuses only a name or a value that no process environment can hold.
-		_ = os.Setenv(name, value)
-	}
-	checking = true
-}
-
-// CheckDatabase gives the process of the check a pool that opens no connection, in place of the database that main.go opens
-// for its own constructors, such as the purge job of the idempotency keys; in each other process it gives nil.
-func CheckDatabase() *sql.DB {
-	if !checking {
-		return nil
-	}
-	return service.CheckDatabase()
-}
-
-// checkService is NewService in the process of the check: service.Check makes the parts that NewService, Run and Migrate
-// make, and newRuntime makes the handlers and the routes.
-func checkService(telemetry Telemetry, ctx context.Context) (*Runtime, error) {
-	return newRuntime(func(svcParts service.Parts) (*service.Service, error) {
-		job, err := migration()
-		if err != nil {
-			return nil, err
-		}
-		return service.Check(ctx, service.CheckConfig{Auth: declared, Parts: svcParts, Migration: job,
-			Start: startConfig(declaredModes, service.WorkerSettings{})})
-	}, telemetry, declaredModes, service.WorkerSettings{})
-}
-
-// Checking tells whether the process checks the start: the gRPC application then makes its handlers and opens no listener.
-func (rt *Runtime) Checking() bool { return checking }
 
 // basePath is the base path of the service, under which the runtime serves the parked-message routes.
 const basePath = "/api/user-mgmt/v1"
@@ -529,12 +476,20 @@ func (rt *Runtime) Run(ctx context.Context) error {
 		// database (ST-SUP-RP05-LC15, ST-SUP-RP05-LC16).
 		slog.InfoContext(ctx, "the audit sink", "event.name", "service.audit_sink.selected", "port", audit.SinkDestination, "https", workerSettings.AuditSink.HTTPS())
 	}
-	config := startConfig(rt.selection, workerSettings)
-	if len(config.Selection) == 0 {
+	// The api mode starts no component of the service runtime: its HTTP server is main's, and the health check
+	// answers its readiness. The workers run for the worker and controller modes.
+	var background modes.Selection
+	for _, m := range []modes.Mode{modes.Worker, modes.Controller} {
+		if rt.selection.Has(m) {
+			background = append(background, m)
+		}
+	}
+	if len(background) == 0 {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	workers, err := rt.svc.Start(ctx, config)
+	workers, err := rt.svc.Start(ctx, service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
+		LeaseSettings: lease.Settings{Renew: LeaseRelease}})
 	if errors.Is(err, health.ErrStopped) {
 		// The process was told to stop while the workers waited for a part that was away.
 		return ctx.Err()
@@ -552,19 +507,6 @@ func (rt *Runtime) Run(ctx context.Context) error {
 		return err
 	}
 	return ctx.Err()
-}
-
-// startConfig is how a process of selection starts its worker and controller modes. The api mode starts no component of
-// the service runtime: its HTTP server is main's, and the health check answers its readiness.
-func startConfig(selection modes.Selection, workerSettings service.WorkerSettings) service.StartConfig {
-	var background modes.Selection
-	for _, m := range []modes.Mode{modes.Worker, modes.Controller} {
-		if selection.Has(m) {
-			background = append(background, m)
-		}
-	}
-	return service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
-		LeaseSettings: lease.Settings{Renew: LeaseRelease}}
 }
 
 // SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
@@ -645,42 +587,32 @@ func Migrate(ctx context.Context) error {
 	if err != nil {
 		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
-	job, err := migration()
-	if err != nil {
-		return err
-	}
-	// The operators and the openers that the deployment names, read before the job opens the database
-	// (ST-SUP-RP14-LC15).
-	if settings.Grants, err = service.ReadProvisioningGrants(declared, *job.Parts); err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
-	}
-	return service.Migrate(ctx, settings, job)
-}
-
-// migration gives what varies with the declaration of the migration job: the texts, the roles, the grants and the
-// backfills. The check of the start makes it too.
-func migration() (service.Migration, error) {
 	queueText, err := svcoutbox.Migration(OutboxRelayRole, RuntimeRole, WorkerRole)
 	if err != nil {
-		return service.Migration{}, service.RefusedMigration("outbox_queue", err)
+		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
 	auditText, err := svcaudit.Migration(RuntimeRole)
 	if err != nil {
-		return service.Migration{}, service.RefusedMigration("audit_tables", err)
+		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
 	authzText, err := svcauthz.Migration(RuntimeRole, RelayRole, OutboxRelayRole, WorkerRole)
 	if err != nil {
-		return service.Migration{}, service.RefusedMigration("authorization_tables", err)
+		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
 	// The backfill of each open retype, which the job runs last, before the rollout (ST-GEN-UC13).
 	backfills, err := service.CopyBackfills(svcstorage.BackfillCopies, tenantSchema)
 	if err != nil {
-		return service.Migration{}, service.RefusedMigration("backfills", err)
+		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks
 	// (decision on finding F10 of the schema-change research, owner, 2026-11-13).
 	declaredParts := parts(nil)
-	return service.Migration{
+	// The operators and the openers that the deployment names, read before the job opens the database
+	// (ST-SUP-RP14-LC15).
+	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
+		return &service.StepError{Step: service.StepSettings, Err: err}
+	}
+	return service.Migrate(ctx, settings, service.Migration{
 		OwnerRole: OwnerRole, RuntimeRole: RuntimeRole, WorkerRole: WorkerRole, PurgeRole: PurgeRole, OutboxRelayRole: OutboxRelayRole, TenantConfig: svcstorage.TenantConfig,
 		LedgerCheck: func(ctx context.Context, conn *sql.Conn) error { return svcstorage.CheckLedger(ctx, conn) },
 		Ledger:      func(ctx context.Context, conn *sql.Conn) error { return svcstorage.Migrate(ctx, conn) },
@@ -691,7 +623,7 @@ func migration() (service.Migration, error) {
 		Definitions: svcauthz.Definitions,
 		Grants:      grants, TenantSchema: tenantSchema,
 		Service: Service, Backfills: backfills, Parts: &declaredParts,
-	}, nil
+	})
 }
 
 // MigrationStage gives the stage of a failure of Migrate, such as migrate.ledger_check, which names the step and no

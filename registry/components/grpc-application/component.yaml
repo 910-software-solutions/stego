@@ -22,7 +22,9 @@
 kind: component
 name: grpc-application
 # Version 3.2.0 names each entity by its permanent ID. It needs runtime v0.269.0.
-version: 3.2.0
+# Version 3.3.0 tells in the metadata of an answer that a method has an end, for a command or a query whose last
+# version is an earlier one (ST-SUP-RP34). It needs runtime v0.270.0.
+version: 3.3.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).
