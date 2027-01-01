@@ -179,6 +179,9 @@ func validatePlannedReads(service *types.ServiceDeclaration, planned map[string]
 			if operation == types.OpRead && service.Authorization != nil && treeReadUnnamed(service, e) {
 				continue // validateTreeCollections or validateAuthorizationCoverage names the collection.
 			}
+			if operation == types.OpList && archiveListUnnamed(service, e) {
+				continue // validateMarkCollections or validateAuthorizationCoverage names the collection.
+			}
 			if permission == "" && collectionAllows(service.Collections, e.Name, operation) && service.Authorization != nil {
 				continue // validateAuthorizationCoverage names the collection whose operation has no permission.
 			}

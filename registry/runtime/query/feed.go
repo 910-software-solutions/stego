@@ -305,7 +305,8 @@ func (f *Feed) cursor(id, position string) Cursor { return KeyCursor(f.prefix(id
 // decideFeed reads whether the row is there and has the values of Within, and makes the one decision of the request:
 // the permission onRow on the row, or on the ID of a row that is not there; or onService on the service-level resource
 // in the tenant, when onRow is empty, or when the row is not there and onService is not empty. It gives whether the
-// row is there, and ErrNotFound for a deny and for a row that lacks a value of Within.
+// row is there, and ErrNotFound for a deny, for a row that lacks a value of Within and for a row in the trash or below
+// one (ST-SUP-RP10-LC72).
 func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string, request FeedRequest) (bool, error) {
 	e := f.e
 	found, within := false, true
@@ -313,7 +314,9 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 	if e.spec.ValidID == nil || e.spec.ValidID(request.ID) {
 		// The statement finds the rows that a read of the row finds: not one that a delete above it has taken out of
 		// its tree and that the worker has still to remove (ST-SUP-RP10-LC67).
-		condition, args := "", append([]any{c.tenant.ID()}, e.rowArguments(request.ID)...)
+		// A row in the trash is found here and hidden below.
+		_, by := e.byID(e.spec.Key, request.ID, Trashed|Archived, false)
+		condition, args := "", append([]any{c.tenant.ID()}, by...)
 		for _, w := range request.Within {
 			args = append(args, w.Value)
 			condition += fmt.Sprintf(" AND %s = $%d", w.Field, len(args))
@@ -322,7 +325,8 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 		if tokenColumn == "" {
 			tokenColumn = DefaultTokenColumn
 		}
-		rows, err := c.tx.QueryContext(ctx, e.rowColumnsStatement(tokenColumn+", COALESCE(true"+condition+", false)"), args...)
+		statement, _ := e.byID(tokenColumn+", COALESCE(true"+condition+", false)", request.ID, Trashed|Archived, false)
+		rows, err := c.tx.QueryContext(ctx, statement, args...)
 		if err != nil {
 			return false, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}
@@ -343,6 +347,14 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 			return false, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}
 	}
+	hidden := false
+	if found && e.marked() {
+		live, err := c.there(ctx, e, request.ID, 0)
+		if err != nil {
+			return false, err
+		}
+		hidden = !live
+	}
 	permission := onRow
 	resource, err := c.resource(e, request.ID)
 	if onRow == "" || !found && onService != "" {
@@ -356,7 +368,7 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 	if err != nil {
 		return false, undecided(ctx, e.spec.Name, err)
 	}
-	if !result.Allowed || !within {
+	if !result.Allowed || !within || hidden {
 		return false, ErrNotFound
 	}
 	c.decide(true)

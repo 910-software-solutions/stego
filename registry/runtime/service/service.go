@@ -163,6 +163,13 @@ type Parts struct {
 	// Files are the parts of a service with a file field, or nil for a service with none, which gets no table, no job and
 	// no setting of the files (ST-SUP-RP31-LC02).
 	Files *FileParts
+	// Trash names each entity whose rows leave the trash for good after a time (command.Trash.KeepFor), with the name of
+	// the change event of its delete; the controller mode deletes them (ST-SUP-RP10-LC76). Each is an entity of Commands,
+	// Collections or WorkerEntities. Nil: no row leaves the trash by itself.
+	Trash []command.TrashPurge
+	// Children are the child entities of the entities with a trash, whose rows go with a row that is deleted from the trash,
+	// in the order of command.Config.Children. Nil: none has one.
+	Children []command.Child
 	// Provisioning is the declared tenant provisioning, which each service needs: nobody could have a tenant without it
 	// (ST-DECL-EN27). New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse a request that
 	// does not name a tenant to which the verified person belongs, by the list of members in Workers.TenantSchema
@@ -499,6 +506,8 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
 		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
 		Logger: svc.telemetry.LoggerProvider(),
+		// The rows of a child entity go with a row that is deleted from the trash (ST-SUP-RP10-LC76).
+		Children: p.Children,
 		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
 		Viewers: p.ViewersKept > 0}
 	if p.Members != nil && len(p.Members.DirectoryRoles) > 0 {

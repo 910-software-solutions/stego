@@ -104,6 +104,9 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	// A tree whose rows below a row cannot be deleted with it, and a share that each create gives its caller
 	// (ST-DECL-INV118).
 	warnings = append(warnings, declaration.TreeWarnings(service, schema)...)
+	// A tree whose row with rows below it cannot go to the trash or the archive (ST-DECL-INV128).
+	warnings = append(warnings, declaration.TreeMarkWarnings(service, schema)...)
+	warnings = append(warnings, declaration.KeepForWarnings(service, schema)...)
 	if moveAccessPending(projectDir, "v"+MoveAccessRuntimeVersion) {
 		warnings = append(warnings, declaration.MoveAccessWarnings(service, schema)...)
 	}

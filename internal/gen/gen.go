@@ -408,6 +408,8 @@ type Context struct {
 // An index is undone by taking the change off SchemaChanges, so its field has no prefix index (PrefixIndexed).
 // A tree is undone by taking the tree off its entity, and with it the within of the parent: only the parent of a tree
 // has the composite key of a reference to its own table (ST-SUP-RC01-OC59).
+// A trash and an archive are undone by taking the setting off the entity, and an untrash and an unarchive by giving it
+// back, so the mark leaves the shape of an entity at the expand step of an untrash or an unarchive (ST-SUP-RC01-OC60).
 // A unique change of a declared invariant (types.SchemaChange.UniqueOfInvariant) builds its unique index at its
 // contract step, so its invariant is in the shape only after that step: until then it is undone by taking the
 // invariant off Invariants, also in the context of the whole history while the change is at expand
@@ -430,7 +432,8 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
-		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && !change.UniqueOfField(c.Entities) && !invariant {
+		_, _, marks := change.Mark()
+		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && !marks && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
 		if invariant {
@@ -496,6 +499,12 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 				return Context{}, fmt.Errorf("schema change %q makes the field %s.%s unique, which the declaration does not declare unique or in a unique_composite", change.ID, change.Entity, change.Field)
 			}
 			shaped.Entities[at].Fields = types.WithoutUnique(fields, change.Field)
+			continue
+		}
+		if _, _, marks := change.Mark(); marks {
+			if err := undoMarks(&shaped.Entities[at], change); err != nil {
+				return Context{}, err
+			}
 			continue
 		}
 		if change.Kind == "tree" {
@@ -622,6 +631,24 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 		shaped.Entities[at].Fields = append(fields[:found:found], fields[found+1:]...)
 	}
 	return shaped, nil
+}
+
+// undoMarks gives the entity its trash or archive setting before the change of a mark. The time of keep_for is no part of
+// the table, so an untrash gives back a trash with none.
+func undoMarks(entity *types.Entity, change types.SchemaChange) error {
+	mark, gives, _ := change.Mark()
+	if entity.HasMark(mark) != gives {
+		return fmt.Errorf("schema change %q is of the kind %s, and the entity %s after its step declares %s: %t", change.ID, change.Kind, change.Entity, mark, !gives)
+	}
+	switch {
+	case mark == types.OpArchive:
+		entity.Archive = !gives
+	case gives:
+		entity.Trash = nil
+	default:
+		entity.Trash = &types.Trash{}
+	}
+	return nil
 }
 
 // restoreEntity gives the context back the entity that the drop change removes, from the dropped entities of c, with

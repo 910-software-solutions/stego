@@ -32,6 +32,9 @@ const (
 	queryComponent   = "query"
 )
 
+// versionedPlace is the last line of the members of versioned, after which a service with marks has those of the row.
+const versionedPlace = "	version int64\n"
+
 // dataFolder is the folder, under the component's namespace, of the entity declarations of the command and the
 // query runtime.
 const dataFolder = "data"
@@ -526,7 +529,11 @@ func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]s
 	if err != nil {
 		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search, trees)
+	marks, err := query.MarkReads(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
+	}
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search, trees, marks)
 	if err != nil {
 		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
@@ -534,7 +541,7 @@ func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]s
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "entities.go"), Content: entityFile},
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "views.go"), Content: viewFile},
 	}
-	linkFile, err := renderChainLinks(ctx, collections)
+	linkFile, err := renderChainLinks(ctx, collections, relations, marks)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -551,19 +558,23 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 	if err != nil {
 		return nil, err
 	}
+	relations, err := command.SchemaRelations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("rest-api: %w", err)
+	}
 	dataImport := path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, dataFolder)
 	hasSlots := false
 	for _, c := range collections {
 		hasSlots = hasSlots || len(c.slots) > 0
 	}
 	keys := idempotencyKeys(ctx)
-	runtimeFile, err := renderRuntimeHelpers(ctx, names, dataImport, slotsImportPath, hasSlots, slices.ContainsFunc(collections, (*runtimeCollection).servesFeed), keys)
+	runtimeFile, err := renderRuntimeHelpers(ctx, names, dataImport, slotsImportPath, hasSlots, slices.ContainsFunc(collections, (*runtimeCollection).servesFeed), keys, relations)
 	if err != nil {
 		return nil, err
 	}
 	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "runtime.go"), Content: runtimeFile})
 	for _, c := range collections {
-		source, err := renderRuntimeHandler(ctx, c, dataImport, slotsImportPath, keys)
+		source, err := renderRuntimeHandler(ctx, c, dataImport, slotsImportPath, keys, relations)
 		if err != nil {
 			return nil, fmt.Errorf("rest-api: collection %s: %w", c.decl.Name, err)
 		}
@@ -574,7 +585,7 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 
 // renderRuntimeHelpers writes runtime.go: the Runtime that the handlers run on and the answers of the errors of Run.
 // The bind, the outcome map and the outcome row of a write are the command runtime's (ST-SUP-RP10-LC34).
-func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImportPath string, hasSlots, hasFeeds bool, keys *idempotencyHeader) ([]byte, error) {
+func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImportPath string, hasSlots, hasFeeds bool, keys *idempotencyHeader, relations command.Relations) ([]byte, error) {
 	var b bytes.Buffer
 	pkg := path.Base(ctx.OutputNamespace)
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"log/slog\"\n\t\"net\"\n\t\"net/http\"\n\t\"net/url\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"time\"\n\t\"unicode/utf8\"\n\n", pkg)
@@ -629,11 +640,35 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	if renamed {
 		helpers = renamedHelpers(helpers)
 	}
+	// The parts of the trash and the archive are only in a service that declares one (ST-SUP-RC20-OC75).
+	marks := marked(ctx.Entities)
+	if marks {
+		answer := markConflictAnswer
+		if renamed {
+			answer = strings.Replace(answer, "problem.Rows = o.Taken.Rows\n", "problem.Rows = slices.Clone(o.Taken.Rows)\n\t\t\t\tfor i := range problem.Rows {\n\t\t\t\t\tproblem.Rows[i].Fields = apinames.Name(r.Context(), problem.Rows[i].Fields)\n\t\t\t\t}\n", 1)
+		}
+		helpers = strings.Replace(helpers, treeConflictPlace, treeConflictPlace+answer, 1)
+		helpers = strings.Replace(helpers, versionedPlace, versionedPlace+"	marks   query.RowMarks\n", 1)
+	}
 	b.WriteString(helpers)
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
 	if tree {
 		b.WriteString(treeHelpers)
+	}
+	if marks {
+		b.WriteString(markHelpers)
+		if slices.ContainsFunc(ctx.Collections, func(c types.Collection) bool {
+			fields, _ := relations.Renamable(c.Entity)
+			return slices.Contains(c.Operations, types.OpRestore) && len(fields) > 0
+		}) {
+			b.WriteString(restoreHelpers)
+		}
+		if slices.ContainsFunc(ctx.Collections, func(c types.Collection) bool {
+			return slices.Contains(c.Operations, types.OpListTrash) || slices.Contains(c.Operations, types.OpListArchive)
+		}) {
+			b.WriteString(markedPageType)
+		}
 	}
 	if hasFeeds {
 		b.WriteString(feedHelper)
@@ -1433,14 +1468,20 @@ type runtimeHandlerWriter struct {
 	slotsAlias string
 	// hidden and hiddenPatch are the last versions of the names that the current version does not have (hiddenNames).
 	hidden, hiddenPatch map[string]int
+	// relations are what the schema and the marks of the service need of the command runtime.
+	relations command.Relations
+	// linkView is true while ancestors writes the check of a row that can be in the trash.
+	linkView bool
+	// values is the refusal of a member in the decoder of the new values of a restore, and empty in that of a patch.
+	values string
 }
 
 func (w *runtimeHandlerWriter) f(format string, args ...any) { fmt.Fprintf(&w.Buffer, format, args...) }
 
 // renderRuntimeHandler writes the handler file of one collection: its command and query declarations, its handler
 // type, and one method per declared operation that calls Run.
-func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slotsImportPath string, keys *idempotencyHeader) ([]byte, error) {
-	w := &runtimeHandlerWriter{c: c, ctx: ctx, keys: keys, envelope: ctx.Conventions.ResponseFormat == "envelope"}
+func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slotsImportPath string, keys *idempotencyHeader, relations command.Relations) ([]byte, error) {
+	w := &runtimeHandlerWriter{relations: relations, c: c, ctx: ctx, keys: keys, envelope: ctx.Conventions.ResponseFormat == "envelope"}
 	w.hiddenNames()
 	if c.ops[types.OpUpsert] {
 		// The lookup of an upsert is a list of the upsert command over the entity of the release, with each field of
@@ -1450,7 +1491,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		for _, key := range c.decl.UpsertLookup() {
 			list.Filter = append(list.Filter, types.ListTerm{Field: key, Op: types.ListEquals, Param: key})
 		}
-		plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil)
+		plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil, relations)
 		if err != nil {
 			return nil, err
 		}
@@ -1464,8 +1505,9 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		w.slotsAlias = "slots"
 	}
 	e := c.entity
-	hasWrite := c.ops[types.OpCreate] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete] || c.ops[types.OpUpsert]
-	hasBody := c.ops[types.OpCreate] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpUpsert]
+	changesMark := slices.ContainsFunc(c.decl.Operations, types.Operation.ChangesMark)
+	hasWrite := changesMark || c.ops[types.OpCreate] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete] || c.ops[types.OpUpsert]
+	hasBody := changesMark || c.ops[types.OpCreate] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpUpsert]
 	needTime, needFmt := false, false
 	for _, f := range e.Fields {
 		if f.Type == types.FieldTypeTimestamp && (hasBody || f.Sensitivity == "secret") {
@@ -1488,7 +1530,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		w.f("\t\"io\"\n")
 	}
 	w.f("\t\"net/http\"\n")
-	if c.decl.Lists() || w.checksKept() && keptJSON(e) {
+	if c.lists() || w.checksKept() && keptJSON(e) {
 		w.f("\t\"strconv\"\n")
 	}
 	if w.checksKept() && keptJSON(e) {
@@ -1521,10 +1563,10 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if delivers {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n")
 	}
-	if c.ops[types.OpRead] || c.ops[types.OpList] || c.decl.HasTreeOperation() || c.servesFeed() {
+	if c.ops[types.OpRead] || c.ops[types.OpList] || c.servesFeed() || c.lists() || c.decl.HasTreeOperation() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n")
 	}
-	if c.ops[types.OpRead] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete] || c.ops[types.OpUpsert] {
+	if changesMark || c.ops[types.OpRead] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete] || c.ops[types.OpUpsert] {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/rowversion\"\n")
 	}
 	if w.hasSecret() {
@@ -1593,6 +1635,10 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 			w.size()
 		case types.OpShared:
 			w.shared()
+		case types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive:
+			w.changeMark(op)
+		case types.OpListTrash, types.OpListArchive:
+			w.markedList(op)
 		case types.OpActivity, types.OpViewers:
 			w.feed(op)
 		}
@@ -1611,7 +1657,8 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 
 // commandVar is the variable of an operation's command or query declaration.
 func (w *runtimeHandlerWriter) commandVar(op types.Operation) string {
-	if op == types.OpRead || op == types.OpList || op == types.OpActivity || op == types.OpViewers || op.OfTree() {
+	switch {
+	case op == types.OpRead, op == types.OpList, op == types.OpActivity, op == types.OpViewers, op.OfTree(), op == types.OpListTrash, op == types.OpListArchive:
 		return w.c.camel + collectionToPascalCase(string(op)) + "Query"
 	}
 	return w.c.camel + collectionToPascalCase(string(op)) + "Command"
@@ -1627,6 +1674,8 @@ func (w *runtimeHandlerWriter) declarations() {
 		switch op {
 		case types.OpRead:
 			w.f("// %s is the query of a read of %s (ST-SUP-RP11).\nvar %s = mustQuery(query.NewQuery(%q, data.Entity%sView()%s))\n\n", w.commandVar(op), c.decl.Name, w.commandVar(op), string(op), e.Name, w.ancestorViews(false))
+		case types.OpListTrash, types.OpListArchive:
+			w.f("// %s is the query %s of %s, on the %s permission of %s (ST-SUP-RC20-OC75).\nvar %s = mustQuery(query.NewListQuery(%q, data.Entity%sView(), %q%s))\n\n", w.commandVar(op), op, c.decl.Name, op.DecidedBy(), e.Name, w.commandVar(op), string(op), e.Name, e.Permissions[op.DecidedBy()], w.ancestorViews(true))
 		case types.OpList:
 			w.f("// %s is the query of a list of %s, on the list permission of %s (ST-SUP-RP11-LC07).\nvar %s = mustQuery(query.NewListQuery(%q, data.Entity%sView(), %q%s))\n\n", w.commandVar(op), c.decl.Name, e.Name, w.commandVar(op), string(op), e.Name, e.Permissions[types.OpList], w.ancestorViews(true))
 		case types.OpChildren, types.OpPath, types.OpSize, types.OpShared:
@@ -1637,7 +1686,7 @@ func (w *runtimeHandlerWriter) declarations() {
 			w.f("// %s is the generated command of a %s of %s (ST-SUP-RC20-OC37).\n", w.commandVar(op), op, c.decl.Name)
 			writes := []string{"data." + e.Name + "Entity"}
 			for _, f := range c.refs {
-				if name := "data." + f.To + "Entity"; op != types.OpDelete && !slices.Contains(writes, name) {
+				if name := "data." + f.To + "Entity"; op != types.OpDelete && !op.ChangesMark() && !slices.Contains(writes, name) {
 					writes = append(writes, name)
 				}
 			}
@@ -1700,7 +1749,7 @@ func (w *runtimeHandlerWriter) declarations() {
 				// The table is named with its schema, so no relation of the same name earlier on the search path
 				// stands in for it.
 				token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", table)
-				w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n", p, e.ResourceType, token)
+				w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s, ValidID: command.ValidUUID},\n", p, e.ResourceType, token, w.resourceMarks())
 			}
 			w.f("}))\n\n")
 		}
@@ -1711,7 +1760,7 @@ func (w *runtimeHandlerWriter) declarations() {
 	if c.ops[types.OpUpsert] {
 		w.f("// %sUpsertKey finds the row of an upsert by %s: its natural key, with its scope and implicit fields\n// (ST-SUP-RC20-OC13). It is a list of the upsert command over the entity of this release, whose parameters the\n// handler binds (ST-SUP-RP10-LC38).\nvar %sUpsertKey = command.Must(command.NewList(data.%sEntity, command.ListSpec{Name: \"upsert-key\", Read: %q,\n\tValues: command.DeclaredValues(%s)}))\n\n", c.camel, strings.Join(c.decl.UpsertLookup(), ", "), c.camel, e.Name, w.upsertList.Read, strings.Join(w.upsertList.Values, ", "))
 	}
-	if c.decl.Lists() {
+	if c.lists() {
 		w.f("// %sSearchFields are the fields that a list search may name, with the kind of their values: the declared\n// fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).\nvar %sSearchFields = map[string]query.FieldKind{", c.camel, c.camel)
 		implicit := map[string]bool{}
 		for _, kv := range c.implicit {
@@ -1905,28 +1954,35 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\treturn %s, nil\n}\n\n", c.lower)
 	}
 	if c.ops[types.OpPatch] {
-		w.f("// %sPatchRequest holds the patchable fields of %s; a nil field is not changed (ST-SUP-RC20-OC15), and a\n// field in cleared, whose member is null, is cleared (decision ST-SUP-Q243).\ntype %sPatchRequest struct {\n", c.pascal, c.decl.Name, c.pascal)
-		for _, f := range c.patchFields() {
-			w.f("\t%s *%s `json:%q`\n", toPascalCase(f.Name), fieldTypeToGo(f.Type), f.Name)
-		}
-		if len(c.clearFields()) > 0 {
-			w.f("\t// cleared names each optional field whose member the body gives as null.\n\tcleared map[string]bool\n")
-		}
-		w.f("}\n\n")
-		w.f("// decode%sPatch gives the patch of a patch body. A kind member that is not %s is refused, and so is each\n// member that is not kind or the API name of a patchable field, in its exact letter case (ST-SUP-RC20-OC15).\n", c.pascal, e.Name)
-		w.f("func decode%sPatch(bodyBytes []byte) (%sPatchRequest, error) {\n", c.pascal, c.pascal)
-		w.f("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(bodyBytes, &rawMap); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body is not a JSON object\")}\n\t}\n", c.pascal)
-		w.f("\tif member, twice := duplicateMember(bodyBytes); twice {\n\t\treturn %s, &invalidRequest{problem: Validation([]ValidationError{{Field: memberName(member), Message: \"the body gives this member more than once\"}})}\n\t}\n", c.pascal+"PatchRequest{}")
-		w.patchMembers()
-		w.checkKind(c.pascal + "PatchRequest")
-		w.clientTimeText(c.pascal+"PatchRequest{}", c.patchFields())
-		w.f("\tvar patch %sPatchRequest\n\tif err := json.Unmarshal(bodyBytes, &patch); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body does not decode into the patch of %s\")}\n\t}\n", c.pascal, c.pascal, e.Name)
-		w.clientTimeValue("patch", c.pascal+"PatchRequest{}", c.patchFields(), true)
-		w.canonicalRefs("patch", c.patchFields(), true)
-		w.nullMembers()
-		w.f("\treturn patch, nil\n}\n\n")
+		w.patchDecoder()
 	}
+	w.restoreDecoder()
 	w.keptCheck()
+}
+
+// patchDecoder writes the type of a patch of the patchable fields and the decoder of its body.
+func (w *runtimeHandlerWriter) patchDecoder() {
+	c, e := w.c, w.c.entity
+	w.f("// %sPatchRequest holds the patchable fields of %s; a nil field is not changed (ST-SUP-RC20-OC15), and a\n// field in cleared, whose member is null, is cleared (decision ST-SUP-Q243).\ntype %sPatchRequest struct {\n", c.pascal, c.decl.Name, c.pascal)
+	for _, f := range c.patchFields() {
+		w.f("\t%s *%s `json:%q`\n", toPascalCase(f.Name), fieldTypeToGo(f.Type), f.Name)
+	}
+	if len(c.clearFields()) > 0 {
+		w.f("\t// cleared names each optional field whose member the body gives as null.\n\tcleared map[string]bool\n")
+	}
+	w.f("}\n\n")
+	w.f("// decode%sPatch gives the patch of a patch body. A kind member that is not %s is refused, and so is each\n// member that is not kind or the API name of a patchable field, in its exact letter case (ST-SUP-RC20-OC15).\n", c.pascal, e.Name)
+	w.f("func decode%sPatch(bodyBytes []byte) (%sPatchRequest, error) {\n", c.pascal, c.pascal)
+	w.f("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(bodyBytes, &rawMap); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body is not a JSON object\")}\n\t}\n", c.pascal)
+	w.f("\tif member, twice := duplicateMember(bodyBytes); twice {\n\t\treturn %s, &invalidRequest{problem: Validation([]ValidationError{{Field: memberName(member), Message: \"the body gives this member more than once\"}})}\n\t}\n", c.pascal+"PatchRequest{}")
+	w.patchMembers()
+	w.checkKind(c.pascal + "PatchRequest")
+	w.clientTimeText(c.pascal+"PatchRequest{}", c.patchFields())
+	w.f("\tvar patch %sPatchRequest\n\tif err := json.Unmarshal(bodyBytes, &patch); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body does not decode into the patch of %s\")}\n\t}\n", c.pascal, c.pascal, e.Name)
+	w.clientTimeValue("patch", c.pascal+"PatchRequest{}", c.patchFields(), true)
+	w.canonicalRefs("patch", c.patchFields(), true)
+	w.nullMembers()
+	w.f("\treturn patch, nil\n}\n\n")
 }
 
 // clearFields gives the patchable fields that a patch clears with null: the optional ones (decision ST-SUP-Q243).
@@ -1991,6 +2047,9 @@ func (w *runtimeHandlerWriter) patchMembers() {
 		quoted[i] = strconv.Quote(name)
 	}
 	message := w.patchMessage()
+	if w.values != "" {
+		message = w.values
+	}
 	w.unknownMembers(c.pascal+"PatchRequest{}", quoted, message)
 }
 
@@ -2040,6 +2099,7 @@ func (w *runtimeHandlerWriter) writeMembers() {
 	for i, name := range names {
 		quoted[i] = strconv.Quote(name)
 	}
+	quoted = append(quoted, w.quotedMarks()...)
 	message := w.writeMessage()
 	w.unknownMembers(e.Name+"{}", quoted, message)
 }
@@ -2049,7 +2109,7 @@ func (w *runtimeHandlerWriter) writeMembers() {
 // ignores their values, so a value of another JSON type is not a decode failure (ST-SUP-RC20-OC17, ST-SUP-RC20-OC55,
 // security review of PR #464).
 func (w *runtimeHandlerWriter) stripServerMembers() {
-	names := []string{strconv.Quote("id"), strconv.Quote("href"), strconv.Quote("version")}
+	names := append([]string{strconv.Quote("id"), strconv.Quote("href"), strconv.Quote("version")}, w.quotedMarks()...)
 	for _, f := range w.c.entity.Fields {
 		if isServerManaged(f) {
 			names = append(names, strconv.Quote(f.Name))
@@ -2686,6 +2746,10 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
 		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
 		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
+		if w.linkView {
+			// The row may be in the trash.
+			w.f("\t\t\tlinks = links.With(command.Trashed)\n")
+		}
 		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
 	}
 }
@@ -2733,7 +2797,7 @@ func (w *runtimeHandlerWriter) presentedArgs(v, version string) string {
 
 // respond writes the response of a fill.
 func (w *runtimeHandlerWriter) respond(status, value, loaded string) {
-	w.f("\t\tresponse, err := json.Marshal(%sPresented(%s))\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.c.camel, w.presentedArgs(value, loaded+".Version()"))
+	w.f("\t\tresponse, err := json.Marshal(%s)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.presented(value, loaded+".Version()", loaded+".Marks()", ""))
 	w.f("\t\treturn jsonResponse(%s, response, %s.Version()), nil\n", status, loaded)
 }
 
@@ -2958,7 +3022,12 @@ func (w *runtimeHandlerWriter) upsert() {
 	for _, key := range c.decl.UpsertLookup() {
 		keys = append(keys, c.lower+"."+toPascalCase(key))
 	}
-	w.f("\t\tfound, err := repo.List(ctx, %sUpsertKey.With(%s), 1)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, strings.Join(keys, ", "))
+	lookup := "repo"
+	if e.Archive {
+		// An archived row keeps its values, so the lookup finds it, and the change of it is refused (ST-SUP-RP10-LC73).
+		lookup = "repo.With(command.Archived)"
+	}
+	w.f("\t\tfound, err := %s.List(ctx, %sUpsertKey.With(%s), 1)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", lookup, c.camel, strings.Join(keys, ", "))
 	w.f("\t\tinserts = len(found) == 0\n\t\tif len(found) == 0 {\n")
 	// An If-Match names a stored row, and there is none. The insert would be decided on each required parent through
 	// its reference; that decision comes first, so a caller who may not write under the parent gets 404, the answer of
@@ -3048,9 +3117,17 @@ func (w *runtimeHandlerWriter) lockRow(op types.Operation) {
 	e := w.c.entity
 	w.f("\t\trepo, err := data.%sRepository(ch)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", e.Name)
 	w.lockTree(op, "id")
-	w.f("\t\tfrom, err := repo.GetForDelete(ctx, id)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
+	rows := "repo"
+	if w.inTrash(op) {
+		rows = "rows"
+		w.f("\t\t// The row may be in the trash.\n\t\trows := repo.With(command.Trashed)\n")
+	}
+	w.f("\t\tfrom, err := %s.GetForDelete(ctx, id)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", rows)
 	w.f("\t\tstored := %s\n\t\t_ = stored\n", w.fromData("from.Value()"))
 	w.notInCollection()
+	if w.inTrash(op) && e.Tree != nil {
+		w.f("\t\t// A row below one in the trash is not there. The one above it is the row to take.\n\t\tif !from.Marks().TrashedAbove.IsZero() {\n\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t}\n")
+	}
 	w.checkVersion()
 }
 
@@ -3132,10 +3209,16 @@ func (w *runtimeHandlerWriter) remove() {
 	w.match(types.OpDelete)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpDelete))
+	w.linkView = w.inTrash(types.OpDelete)
 	w.ancestors(false, "idempotency.Response{}", false)
+	w.linkView = false
 	w.lockRow(types.OpDelete)
 	w.before(types.OpDelete, nil)
-	w.f("\t\tif err := repo.Delete(ctx, from); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
+	rows := "repo"
+	if w.inTrash(types.OpDelete) {
+		rows = "rows"
+	}
+	w.f("\t\tif err := %s.Delete(ctx, from); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", rows)
 	w.after(types.OpDelete, "", "from", nil)
 	w.f("\t\treturn idempotency.Response{Status: http.StatusNoContent}, nil\n\t})\n")
 	w.finish(types.OpDelete, "id")
@@ -3170,15 +3253,16 @@ func (w *runtimeHandlerWriter) read() {
 	}
 	// The row is the deepest resource that the path names: it is decided first, then the chain (ST-SUP-RC20-OC24).
 	w.ancestors(true, row+"{}", false)
-	w.f("\t\treturn %s{%sFromView(view), view.Version}, nil\n\t})\n", row, c.camel)
+	w.f("\t\treturn %s, nil\n\t})\n", w.rowOf("view", "loaded"))
 	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\trowversion.SetTag(w.Header(), value.version)\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
+	presented := w.presented("value.value", "value.version", "value.marks", "")
 	if !w.viewed() {
-		w.f("\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value.value", "value.version"))
+		w.f("\t_ = json.NewEncoder(w).Encode(%s)\n}\n\n", presented)
 		return
 	}
 	// The answer goes out before the view is written, so the caller does not wait for the view.
-	w.f("\tquery.AnswerNow(w, %sPresented(%s))\n", c.camel, w.presentedArgs("value.value", "value.version"))
+	w.f("\tquery.AnswerNow(w, %s)\n", presented)
 	w.f("\t// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.\n\th.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.Entity%sView(), id)\n}\n\n", e.Name)
 }
 
@@ -3441,7 +3525,7 @@ func (w *runtimeHandlerWriter) list() {
 	w.ancestors(true, c.camel+"Page{}", true)
 	w.f("\t\trepo, err := query.Repo(qh, data.Entity%sView())\n\t\tif err != nil {\n\t\t\treturn %sPage{}, err\n\t\t}\n", e.Name, c.camel)
 	w.f("\t\tresult, err := repo.List(ctx, request)\n\t\tif err != nil {\n\t\t\treturn %sPage{}, err\n\t\t}\n", c.camel)
-	w.f("\t\tpage := %sPage{next: result.Next, more: result.More}\n\t\tfor _, item := range result.Items {\n\t\t\tview := item.Value()\n\t\t\tpage.items = append(page.items, versioned[%s]{%sFromView(view), view.Version})\n\t\t}\n\t\treturn page, nil\n\t})\n", c.camel, e.Name, c.camel)
+	w.f("\t\tpage := %sPage{next: result.Next, more: result.More}\n\t\tfor _, item := range result.Items {\n\t\t\tview := item.Value()\n\t\t\tpage.items = append(page.items, %s)\n\t\t}\n\t\treturn page, nil\n\t})\n", c.camel, w.rowOf("view", "item"))
 	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n")
 	if len(c.chain) > 0 {
 		// A parent chain that the check refuses is 404 with the parent of the path, the same for an ancestor that is
@@ -3461,7 +3545,7 @@ func (w *runtimeHandlerWriter) list() {
 	// A list whose caller went away is 499, not 500 (ST-SUP-Q260).
 	w.f("\tif query.CallerGone(r.Context(), err) {\n\t\tanswerCallerGone(w, r)\n\t\treturn\n\t}\n")
 	w.f("\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n")
-	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, selectFields(%sPresented(%s), fields))\n\t}\n", c.camel, w.presentedArgs("item.value", "item.version"))
+	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, %s)\n\t}\n", w.presented("item.value", "item.version", "item.marks", "fields"))
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if w.envelope {
 		w.f("\tresult := map[string]any{\"kind\": %s, \"size\": len(items), \"items\": items}\n", w.listKind())
@@ -3479,7 +3563,7 @@ func (w *runtimeHandlerWriter) list() {
 // link has no resource type: the query runtime and the command runtime decide nothing on it. Its declaration for the
 // command runtime has write statements that match no row and write nothing, so no write goes through a link. It gives
 // nil when no collection has a parent chain.
-func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte, error) {
+func renderChainLinks(ctx gen.Context, collections []*runtimeCollection, relations command.Relations, marks map[string]*query.MarkRead) ([]byte, error) {
 	entities := map[string]types.Entity{}
 	for _, e := range ctx.Entities {
 		entities[e.Name] = e
@@ -3544,16 +3628,22 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 		}
 		fmt.Fprintf(&b, ".\n// The parent chain check reads it with no permission decision, and reads no other field of the row\n// (ST-SUP-RC20-OC24).\ntype %sLink struct {\n\tID   string\n\tLink string\n}\n\n", name)
 		fmt.Fprintf(&b, "// %sLinkView is the declaration of the link of %s for the query runtime. It has no resource type, so a read\n// through it decides no permission.\n", camel, entity)
-		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\", Link: true,\n\tColumns: []string{%s},\n}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
-			camel, name+"Link", table, viewColumns, name, name, load)
+		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\", Link: true,\n\tColumns: []string{%s},\n%s}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
+			camel, name+"Link", table, viewColumns, marks[entity].LinkMarks(), name, name, load)
 		fmt.Fprintf(&b, "// Entity%sLinkView is the declaration of the link of %s that the parent chain check of a query reads through.\nfunc Entity%sLinkView() *query.Entity[%sLink] { return %sLinkView }\n\n", name, entity, name, name, camel)
 		fmt.Fprintf(&b, "// %sLinkEntity is the declaration of the link of %s for the command runtime. It has no resource type, so a read\n// through it decides no permission. Its write statements match no row, so no write goes through it.\n", name, entity)
 		fmt.Fprintf(&b, "var %sLinkEntity = command.Must(command.NewEntity(command.EntitySpec[%sLink]{\n\tName: %q,\n\tLink: true,\n", name, name, name+"Link")
 		fmt.Fprintf(&b, "\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", "SELECT "+row, "SELECT "+row+" FOR NO KEY UPDATE", "SELECT "+row+" FOR UPDATE")
 		fmt.Fprintf(&b, "\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", "SELECT "+from+" AND false", "SELECT "+row+" AND $3::bigint IS NULL AND false",
 			fmt.Sprintf(`DELETE FROM public.%s WHERE %s = $1 AND "id" = $2::uuid AND "version" = $3 AND false`, strconv.Quote(table), tenant))
+		// The link of a row in the trash, by its own mark or by one above it, is not there: the link names the row as a
+		// child names its parent, whose marks the runtime reads, and decides nothing on it (ST-SUP-RP10-LC72).
+		parent := ""
+		if of := relations.MarksOf(entity, ctx.Tenancy.Key); of != "" {
+			parent = fmt.Sprintf("\tParent: []command.Reference[%sLink]{{Entity: %q, ResourceType: %q, ID: func(v %sLink) string { return v.ID }, ReadPublic: true, Marks: %q}},\n", name, entity, entities[entity].ResourceType, name, of)
+		}
 		fmt.Fprintf(&b, "\tScan: func(row command.Scanner) (%sLink, command.Meta, error) {\n\t\tvar v %sLink\n\t\terr := row.Scan(%s)\n\t\treturn v, command.Meta{ID: v.ID}, err\n\t},\n", name, name, scan)
-		fmt.Fprintf(&b, "\tValues:     func(%sLink) []any { return nil },\n\tState:      func(v %sLink) map[string]any { return map[string]any{\"id\": v.ID} },\n\tKeyChanged: func(before, after %sLink) bool { return false },\n\tClone:      func(v %sLink) %sLink { return v },\n\tValidID:    command.ValidUUID,\n}))\n\n", name, name, name, name, name)
+		fmt.Fprintf(&b, "\tValues:     func(%sLink) []any { return nil },\n\tState:      func(v %sLink) map[string]any { return map[string]any{\"id\": v.ID} },\n\tKeyChanged: func(before, after %sLink) bool { return false },\n\tClone:      func(v %sLink) %sLink { return v },\n\tValidID:    command.ValidUUID,\n%s}))\n\n", name, name, name, name, name, parent)
 		fmt.Fprintf(&b, "// %sLinkRepository gives the repository of the link of %s of a command handle.\nfunc %sLinkRepository[P any](h *command.Handle[P]) (*command.Repository[%sLink], error) {\n\treturn command.Repo(h, %sLinkEntity)\n}\n\n", name, entity, name, name, name)
 	}
 	out, err := format.Source(b.Bytes())

@@ -34,8 +34,13 @@ type invariantModel struct {
 	// as pg_get_expr writes it and as the migration writes it.
 	columns          []string
 	predicate, where string
-	// function is the source of the trigger function of a sum_limit, which the manifest names whole.
-	function string
+	// own is where without the condition on the marks.
+	own string
+	// index is the name of the unique index: the name of the invariant, or liveName of it with trash (ST-SUP-RC01-OC60).
+	index string
+	// function is the source of the trigger function of a sum_limit, which the manifest names whole, and restore the one
+	// of its restore trigger, or empty (sumLimitRestore).
+	function, restore string
 	// field is the declared field that a sum_limit sums, which a refusal of the command names, and parent the entity
 	// that holds its limit; parentTable is the table of parent, on which a second constraint trigger runs the
 	// function when a row of it changes (security review of PR #75, M1).
@@ -73,6 +78,11 @@ func changedByStep(ctx gen.Context, invariant string, entities ...string) error 
 		if change.Entity == "" || !slices.Contains(entities, change.Entity) {
 			continue
 		}
+		if _, _, marks := change.Mark(); marks {
+			// The step of a mark builds the index of the invariant again, or gives the trigger its function
+			// (ST-SUP-RC01-OC60).
+			continue
+		}
 		if unique != nil {
 			at, stepped := first[unique.ID]
 			if change.ID == unique.ID || (stepped && last[change.ID] < at) {
@@ -105,7 +115,7 @@ func (m invariantModel) sql(table tableModel) string {
 	switch m.kind {
 	case invariantUnique:
 		// Each text column of the key takes the C collation, as the key of each unique index does (uniqueKeySQL).
-		statement := fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s)", sqlIdentifier(m.name), sqlIdentifier(table.name),
+		statement := fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s)", sqlIdentifier(m.index), sqlIdentifier(table.name),
 			uniqueKeySQL(table, append(append([]string{}, table.lead...), m.columns...), false))
 		if m.where != "" {
 			statement += " WHERE " + m.where
@@ -115,18 +125,64 @@ func (m invariantModel) sql(table tableModel) string {
 		// The second trigger runs the function on a change of the parent row, so a limit is never lowered under the
 		// sum of its children (security review of PR #75, M1). The parent table comes before the table of the child,
 		// which refers to it.
-		return fmt.Sprintf("CREATE FUNCTION public.%s() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $stego$%s$stego$;\n"+
-			"CREATE CONSTRAINT TRIGGER %s AFTER INSERT OR UPDATE ON public.%s FOR EACH ROW EXECUTE FUNCTION public.%s();\n"+
+		return m.functionSQL("CREATE") + fmt.Sprintf("CREATE CONSTRAINT TRIGGER %s AFTER INSERT OR UPDATE ON public.%s FOR EACH ROW EXECUTE FUNCTION public.%s();\n"+
 			"CREATE CONSTRAINT TRIGGER %s AFTER UPDATE ON public.%s FOR EACH ROW EXECUTE FUNCTION public.%s();\n",
-			sqlIdentifier(m.name), m.function, sqlIdentifier(m.name), sqlIdentifier(table.name), sqlIdentifier(m.name),
-			sqlIdentifier(m.name), sqlIdentifier(m.parentTable), sqlIdentifier(m.name))
+			sqlIdentifier(m.name), sqlIdentifier(table.name), sqlIdentifier(m.name),
+			sqlIdentifier(m.name), sqlIdentifier(m.parentTable), sqlIdentifier(m.name)) + m.restoreSQL(table)
 	}
 	return ""
 }
 
+// triggerFunctionSQL gives the statement of a trigger function of a sum_limit; create is CREATE or CREATE OR REPLACE.
+func triggerFunctionSQL(create, name, source string) string {
+	return fmt.Sprintf("%s FUNCTION public.%s() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $stego$%s$stego$;\n",
+		create, sqlIdentifier(name), source)
+}
+
+// functionSQL gives the statement of the trigger function of a sum_limit.
+func (m invariantModel) functionSQL(create string) string {
+	return triggerFunctionSQL(create, m.name, m.function)
+}
+
+// restoreName gives the name of the restore trigger of a sum_limit and of its function.
+func (m invariantModel) restoreName() string { return sqlName(m.name, "restore") }
+
+// restoreSQL gives the restore trigger of a sum_limit on table with its function, or nothing for a sum_limit with none.
+func (m invariantModel) restoreSQL(table tableModel) string {
+	if m.restore == "" {
+		return ""
+	}
+	name := sqlIdentifier(m.restoreName())
+	return triggerFunctionSQL("CREATE", m.restoreName(), m.restore) + fmt.Sprintf("CREATE TRIGGER %s AFTER UPDATE ON public.%s REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION public.%s();\n",
+		name, sqlIdentifier(table.name), name)
+}
+
+// sumLimitChange gives the statements that give each sum_limit of the table old the functions and the restore trigger of
+// the table next, when a change of the trash changes which rows count (ST-SUP-RC01-OC60). The triggers stay as they are.
+func sumLimitChange(old, next tableModel) string {
+	var out strings.Builder
+	for _, m := range next.invariants {
+		at := slices.IndexFunc(old.invariants, func(o invariantModel) bool { return o.name == m.name })
+		if m.kind != invariantSumLimit || at < 0 {
+			continue
+		}
+		before := old.invariants[at]
+		if before.function != m.function {
+			out.WriteString(m.functionSQL("CREATE OR REPLACE"))
+		}
+		if before.restore != "" && m.restore == "" {
+			fmt.Fprintf(&out, "DROP TRIGGER %s ON public.%s;\nDROP FUNCTION public.%s();\n", sqlIdentifier(m.restoreName()), sqlIdentifier(next.name), sqlIdentifier(m.restoreName()))
+		}
+		if before.restore == "" {
+			out.WriteString(m.restoreSQL(next))
+		}
+	}
+	return out.String()
+}
+
 // definition gives the definition of the unique index of the invariant on table as pg_get_indexdef writes it.
 func (m invariantModel) definition(table tableModel) string {
-	definition := "CREATE UNIQUE INDEX " + deparsedName(m.name) + " ON public." + deparsedName(table.name) + " USING btree (" +
+	definition := "CREATE UNIQUE INDEX " + deparsedName(m.index) + " ON public." + deparsedName(table.name) + " USING btree (" +
 		uniqueKeySQL(table, append(append([]string{}, table.lead...), m.columns...), true) + ")"
 	if m.predicate != "" {
 		definition += " WHERE " + m.predicate
@@ -157,13 +213,13 @@ func invariantModels(ctx gen.Context, owned map[string]bool, key string) (map[st
 	if len(ctx.Invariants) == 0 {
 		return nil, nil
 	}
-	byName := map[string]types.Entity{}
+	byName, marks := map[string]types.Entity{}, map[string]markModel{}
 	for _, entity := range ctx.Entities {
-		byName[entity.Name] = entity
+		byName[entity.Name], marks[entity.Name] = entity, marksOf(ctx, entity)
 	}
 	models := map[string][]invariantModel{}
 	for _, invariant := range ctx.Invariants {
-		model, entity, err := invariantModelOf(invariant, byName, owned, key)
+		model, entity, err := invariantModelOf(invariant, byName, marks, owned, key)
 		if err == nil {
 			err = changedByStep(ctx, invariant.Name, entity, model.parent)
 		}
@@ -178,7 +234,7 @@ func invariantModels(ctx gen.Context, owned map[string]bool, key string) (map[st
 	return models, nil
 }
 
-func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types.Entity, owned map[string]bool, key string) (invariantModel, string, error) {
+func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types.Entity, marks map[string]markModel, owned map[string]bool, key string) (invariantModel, string, error) {
 	model := invariantModel{name: invariant.Name, kind: invariant.Kind}
 	if invariant.Kind != invariantUnique && invariant.Kind != invariantSumLimit {
 		return model, "", fmt.Errorf("the kind %s has no emission in the store; postgres-adapter emits unique and sum_limit, so state the rule as a slot binding at before_create and before_update of the collection of %s (ST-SUP-RC01-OC20)",
@@ -220,13 +276,19 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 			}
 			model.columns = append(model.columns, f.ColumnName())
 		}
+		var where, predicate []string
 		if invariant.Where != "" {
-			where, predicate, err := invariantWhere(invariant.Where, column)
-			if err != nil {
+			var err error
+			if where, predicate, err = invariantWhere(invariant.Where, column); err != nil {
 				return model, "", err
 			}
-			model.where, model.predicate = where, predicate
 		}
+		model.index = model.name
+		model.own = strings.Join(where, " AND ")
+		if live, terms := marks[entity.Name].live(""); len(live) > 0 {
+			model.index, where, predicate = liveName(model.name), append(where, live...), append(predicate, terms...)
+		}
+		model.where, model.predicate = strings.Join(where, " AND "), joinTerms(predicate)
 		return model, entity.Name, nil
 	}
 	// sum_limit: on is the entity and the field it sums; parent is the reference or the entity of the parent and the
@@ -267,8 +329,12 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 		return model, "", fmt.Errorf("the limit %s.%s is not a number", parent.Name, limitName)
 	}
 	model.field, model.parent, model.parentTable = summed.Name, parent.Name, tableName(parent.Name)
-	model.function = sumLimitFunction(invariant.Name, tableName(entity.Name), tableName(parent.Name), summed.ColumnName(), ref.ColumnName(),
-		limit.ColumnName(), key, owned[entity.Name])
+	sums := sumLimit{name: invariant.Name, child: tableName(entity.Name), parent: tableName(parent.Name), column: summed.ColumnName(), ref: ref.ColumnName(),
+		limit: limit.ColumnName(), key: key, owned: owned[entity.Name], marks: marks[entity.Name]}
+	model.function = sumLimitFunction(sums)
+	if sums.marks.under {
+		model.restore = sumLimitRestore(sums)
+	}
 	return model, entity.Name, nil
 }
 
@@ -336,40 +402,101 @@ func parentReference(entity types.Entity, name string, byName map[string]types.E
 // transaction that is not READ COMMITTED a statement does not take a new snapshot, so the sum could miss a child that
 // committed during the lock wait: the function then raises a serialization failure, which the runtime retries as a
 // conflict (security review of PR #75, L1). The error names the invariant, the table and the column, never a value.
-func sumLimitFunction(name, child, parent, column, ref, limit, key string, owned bool) string {
-	tenant := sqlIdentifier(key)
-	parentKey := "p.id = NEW." + sqlIdentifier(ref)
-	childKey := "c." + sqlIdentifier(ref) + " = NEW." + sqlIdentifier(ref)
-	childrenOf := "c." + sqlIdentifier(ref) + " = NEW.id"
-	if owned {
-		parentKey = "p." + tenant + " = NEW." + tenant + " AND " + parentKey
-		childKey = "c." + tenant + " = NEW." + tenant + " AND " + childKey
-		childrenOf = "c." + tenant + " = NEW." + tenant + " AND " + childrenOf
+func sumLimitFunction(l sumLimit) string {
+	newLimit := "NEW." + sqlIdentifier(l.limit)
+	// A row in the trash does not count, so a write of it is checked when it comes back (ST-SUP-RC01-OC60). The rows below
+	// a row that comes back do so in one statement, whose restore trigger checks each parent once (sumLimitRestore).
+	skips := ""
+	if l.marks.trash {
+		skips = "  IF NEW." + sqlIdentifier(types.TrashedAtColumn) + " IS NOT NULL"
+		if l.marks.under {
+			skips += " OR NEW." + sqlIdentifier(types.TrashedUnderColumn) + " IS NOT NULL"
+		}
+		skips += " THEN\n    RETURN NULL;\n  END IF;\n"
 	}
-	sum := "(SELECT COALESCE(sum(c." + sqlIdentifier(column) + "), 0) FROM public." + sqlIdentifier(child) + " c WHERE "
-	message := fmt.Sprintf("the sum of %s.%s passes the limit %s.%s of the invariant %s", child, column, parent, limit, name)
-	raise := func(table, column string) string {
-		return "    RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = " + sqlString(name) + ", TABLE = " + sqlString(table) +
-			", COLUMN = " + sqlString(column) + ", MESSAGE = " + sqlString(message) + ";\n"
+	if l.marks.under {
+		skips += "  IF TG_OP = 'UPDATE' THEN\n    IF OLD." + sqlIdentifier(types.TrashedUnderColumn) + " IS NOT NULL THEN\n      RETURN NULL;\n    END IF;\n  END IF;\n"
 	}
-	readCommitted := "  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN\n" +
-		"    RAISE EXCEPTION USING ERRCODE = 'serialization_failure', CONSTRAINT = " + sqlString(name) + ", MESSAGE = " +
-		sqlString("the invariant "+name+" sums its children under READ COMMITTED only") + ";\n  END IF;\n"
-	newLimit := "NEW." + sqlIdentifier(limit)
 	return "\nBEGIN\n" +
-		"  IF TG_TABLE_NAME = " + sqlString(parent) + " THEN\n" +
-		"    IF " + newLimit + " IS NULL OR " + newLimit + " IS NOT DISTINCT FROM OLD." + sqlIdentifier(limit) + " THEN\n      RETURN NULL;\n    END IF;\n" +
-		indent(readCommitted) +
-		"    IF " + sum + childrenOf + ") > " + newLimit + " THEN\n" +
-		"  " + raise(parent, limit) +
+		"  IF TG_TABLE_NAME = " + sqlString(l.parent) + " THEN\n" +
+		"    IF " + newLimit + " IS NULL OR " + newLimit + " IS NOT DISTINCT FROM OLD." + sqlIdentifier(l.limit) + " THEN\n      RETURN NULL;\n    END IF;\n" +
+		indent(l.readCommitted()) +
+		"    IF " + l.sum("NEW.id") + " > " + newLimit + " THEN\n" +
+		"  " + l.raise(l.parent, l.limit) +
 		"    END IF;\n    RETURN NULL;\n  END IF;\n" +
-		"  IF NEW." + sqlIdentifier(ref) + " IS NULL THEN\n    RETURN NULL;\n  END IF;\n" +
-		readCommitted +
-		"  PERFORM 1 FROM public." + sqlIdentifier(parent) + " p WHERE " + parentKey + " FOR NO KEY UPDATE;\n" +
-		"  IF " + sum + childKey + ")\n" +
-		"     > (SELECT p." + sqlIdentifier(limit) + " FROM public." + sqlIdentifier(parent) + " p WHERE " + parentKey + ") THEN\n" +
-		raise(child, column) +
-		"  END IF;\n  RETURN NULL;\nEND\n"
+		"  IF NEW." + sqlIdentifier(l.ref) + " IS NULL THEN\n    RETURN NULL;\n  END IF;\n" +
+		skips +
+		l.readCommitted() +
+		l.check("NEW") +
+		"  RETURN NULL;\nEND\n"
+}
+
+// sumLimitRestore gives the source of the restore trigger function of a sum_limit on a tree whose trash reaches the rows
+// below a row (ST-SUP-RC01-OC60). A restore clears trashed_under of up to 100,000 rows in one statement. The trigger of
+// each row would sum all children of its parent for each one, so the time would grow with the square of the rows. This
+// trigger runs once for the statement and checks each parent of its rows once, in the order of the keys, with the lock
+// and the snapshot of sumLimitFunction. It checks every row that counts after the statement, not only those that came
+// back, so it needs no join of the two transition tables.
+func sumLimitRestore(l sumLimit) string {
+	columns := "n." + sqlIdentifier(l.ref)
+	if l.owned {
+		columns = "n." + sqlIdentifier(l.key) + ", " + columns
+	}
+	live, _ := l.marks.live("n.")
+	return "\nDECLARE\n  child record;\nBEGIN\n" +
+		"  IF NOT EXISTS (SELECT 1 FROM old_rows o WHERE o." + sqlIdentifier(types.TrashedUnderColumn) + " IS NOT NULL) THEN\n    RETURN NULL;\n  END IF;\n" +
+		l.readCommitted() +
+		"  FOR child IN SELECT DISTINCT " + columns + " FROM new_rows n WHERE n." + sqlIdentifier(l.ref) + " IS NOT NULL AND " + strings.Join(live, " AND ") + " ORDER BY " + columns + " LOOP\n" +
+		indent(l.check("child")) +
+		"  END LOOP;\n  RETURN NULL;\nEND\n"
+}
+
+// sumLimit is what the functions of a sum_limit name: the invariant, the tables of the child and of the parent, the
+// summed column, the reference to the parent and the limit, the tenant column of owned tables, and the marks of the
+// child, whose rows in the trash do not count.
+type sumLimit struct {
+	name, child, parent, column, ref, limit, key string
+	owned                                        bool
+	marks                                        markModel
+}
+
+// sum gives the sum of the children that count of the parent with the key id, in the tenant of the row that id names.
+func (l sumLimit) sum(id string) string {
+	where := "c." + sqlIdentifier(l.ref) + " = " + id
+	if l.owned {
+		row, _, _ := strings.Cut(id, ".")
+		where = "c." + sqlIdentifier(l.key) + " = " + row + "." + sqlIdentifier(l.key) + " AND " + where
+	}
+	live, _ := l.marks.live("c.")
+	return "(SELECT COALESCE(sum(c." + sqlIdentifier(l.column) + "), 0) FROM public." + sqlIdentifier(l.child) + " c WHERE " + strings.Join(append([]string{where}, live...), " AND ") + ")"
+}
+
+// check gives the statements that lock the parent of the child row and then compare the sum of its children with its
+// limit.
+func (l sumLimit) check(row string) string {
+	parentKey := "p.id = " + row + "." + sqlIdentifier(l.ref)
+	if l.owned {
+		parentKey = "p." + sqlIdentifier(l.key) + " = " + row + "." + sqlIdentifier(l.key) + " AND " + parentKey
+	}
+	return "  PERFORM 1 FROM public." + sqlIdentifier(l.parent) + " p WHERE " + parentKey + " FOR NO KEY UPDATE;\n" +
+		"  IF " + l.sum(row+"."+sqlIdentifier(l.ref)) + "\n" +
+		"     > (SELECT p." + sqlIdentifier(l.limit) + " FROM public." + sqlIdentifier(l.parent) + " p WHERE " + parentKey + ") THEN\n" +
+		l.raise(l.child, l.column) +
+		"  END IF;\n"
+}
+
+// raise gives the statement that refuses the write, naming the invariant, the table and the column.
+func (l sumLimit) raise(table, column string) string {
+	message := fmt.Sprintf("the sum of %s.%s passes the limit %s.%s of the invariant %s", l.child, l.column, l.parent, l.limit, l.name)
+	return "    RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = " + sqlString(l.name) + ", TABLE = " + sqlString(table) +
+		", COLUMN = " + sqlString(column) + ", MESSAGE = " + sqlString(message) + ";\n"
+}
+
+// readCommitted gives the statement that refuses a transaction of another isolation level.
+func (l sumLimit) readCommitted() string {
+	return "  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN\n" +
+		"    RAISE EXCEPTION USING ERRCODE = 'serialization_failure', CONSTRAINT = " + sqlString(l.name) + ", MESSAGE = " +
+		sqlString("the invariant "+l.name+" sums its children under READ COMMITTED only") + ";\n  END IF;\n"
 }
 
 // indent puts two more spaces before each line of the statements.
@@ -377,21 +504,20 @@ func indent(statements string) string {
 	return "  " + strings.ReplaceAll(strings.TrimSuffix(statements, "\n"), "\n", "\n  ") + "\n"
 }
 
-// invariantWhere gives the condition of a unique invariant as the migration writes it and as pg_get_expr writes the
+// invariantWhere gives the terms of the condition of a unique invariant as the migration writes them and as pg_get_expr writes the
 // predicate of its index. Checking holds each term to field = value or field <> value (ST-DECL-INV30); the adapter
 // takes a quoted text on a text or enum field, true or false on a bool field, and a whole number on an integer
 // field, and refuses every other pairing, because a predicate whose text it cannot give is a schema check fault at
 // each start.
-func invariantWhere(where string, column func(string) (types.Field, error)) (string, string, error) {
-	var sqlTerms, exprTerms []string
+func invariantWhere(where string, column func(string) (types.Field, error)) (sqlTerms, exprTerms []string, err error) {
 	for _, term := range strings.Split(where, " and ") {
 		match := whereTermForm.FindStringSubmatch(strings.TrimSpace(term))
 		if match == nil {
-			return "", "", fmt.Errorf("the condition %q is not of the form field = value", term)
+			return nil, nil, fmt.Errorf("the condition %q is not of the form field = value", term)
 		}
 		f, err := column(match[1])
 		if err != nil {
-			return "", "", err
+			return nil, nil, err
 		}
 		op, literal := match[2], match[3]
 		if op == "!=" {
@@ -399,7 +525,7 @@ func invariantWhere(where string, column func(string) (types.Field, error)) (str
 		}
 		typ, err := columnType(f)
 		if err != nil {
-			return "", "", err
+			return nil, nil, err
 		}
 		name := f.ColumnName()
 		ref := deparsedName(name)
@@ -416,17 +542,13 @@ func invariantWhere(where string, column func(string) (types.Field, error)) (str
 			(f.Type == types.FieldTypeInt32 || f.Type == types.FieldTypeInt64):
 			expr = deparsedBound(ref, typ, op, literal)
 		default:
-			return "", "", fmt.Errorf("the condition %q compares the %s field %s with %s; the adapter takes a quoted text on a text or enum field, true or false on a bool field and a whole number on an integer field",
+			return nil, nil, fmt.Errorf("the condition %q compares the %s field %s with %s; the adapter takes a quoted text on a text or enum field, true or false on a bool field and a whole number on an integer field",
 				term, f.Type, match[1], literal)
 		}
 		sqlTerms = append(sqlTerms, sqlIdentifier(name)+" "+op+" "+literal)
 		exprTerms = append(exprTerms, expr)
 	}
-	predicate := exprTerms[0]
-	if len(exprTerms) > 1 {
-		predicate = "(" + strings.Join(exprTerms, " AND ") + ")"
-	}
-	return strings.Join(sqlTerms, " AND "), predicate, nil
+	return sqlTerms, exprTerms, nil
 }
 
 // InvariantConstraints gives, for the entity, the declared field that each sum_limit names in the error of its
@@ -467,7 +589,8 @@ func InvariantConstraints(invariants []types.DeclaredInvariant, entities []types
 }
 
 // InvariantIndexes gives, for the entity, the columns of the key of each unique invariant on it, by the name of its
-// index, as UniqueIndexes does for the unique fields, so a unique violation of the invariant names its key.
+// index, as UniqueIndexes does for the unique fields, so a unique violation of the invariant names its key. With trash the
+// index of the live rows has a second name (ST-SUP-RC01-OC60).
 func InvariantIndexes(invariants []types.DeclaredInvariant, entity types.Entity) map[string][]string {
 	out := map[string][]string{}
 	for _, invariant := range invariants {
@@ -485,6 +608,9 @@ func InvariantIndexes(invariants []types.DeclaredInvariant, entity types.Entity)
 		}
 		if len(columns) > 0 {
 			out[invariant.Name] = columns
+			if entity.Trash != nil {
+				out[liveName(invariant.Name)] = columns
+			}
 		}
 	}
 	return out
@@ -495,16 +621,16 @@ func InvariantIndexes(invariants []types.DeclaredInvariant, entity types.Entity)
 func uniqueInvariantOf(ctx gen.Context, change types.SchemaChange) (invariantModel, error) {
 	key := tenantColumn(ctx)
 	owned := map[string]bool{}
-	byName := map[string]types.Entity{}
+	byName, marks := map[string]types.Entity{}, map[string]markModel{}
 	for _, entity := range ctx.Entities {
 		owned[entity.Name] = key != "" && ownedEntity(entity)
-		byName[entity.Name] = entity
+		byName[entity.Name], marks[entity.Name] = entity, marksOf(ctx, entity)
 	}
 	for _, invariant := range ctx.Invariants {
 		if invariant.Name != change.Field || invariant.Kind != invariantUnique {
 			continue
 		}
-		model, _, err := invariantModelOf(invariant, byName, owned, key)
+		model, _, err := invariantModelOf(invariant, byName, marks, owned, key)
 		if err != nil {
 			return model, fmt.Errorf("declared invariant %s: %w", invariant.Name, err)
 		}
@@ -631,7 +757,7 @@ func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types
 		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), "public"
 	}
 	definition := model.definition(next)
-	index := stepIndex{name: "public." + sqlIdentifier(model.name), statement: concurrently(model.sql(next)), definition: definition,
+	index := stepIndex{name: "public." + sqlIdentifier(model.index), statement: concurrently(model.sql(next)), definition: definition,
 		then: "DROP INDEX CONCURRENTLY IF EXISTS " + duplicateIndex(next, model).name + ";\n"}
 	return out, index, nil
 }

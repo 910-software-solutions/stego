@@ -604,7 +604,7 @@ func (m *members) shares(ctx context.Context, tx *sql.Tx, q tenant.Querier, t te
 func memberChangeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
 		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned, tenant.ErrNoShare,
-		tenant.ErrShareExists, tenant.ErrShareLimit,
+		tenant.ErrShareExists, tenant.ErrShareLimit, ErrArchived,
 		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen,
 		tenant.ErrNoDirectory, tenant.ErrDirectoryExists, tenant.ErrDirectoryLimit, tenant.ErrDirectoryUser, errDirectorySignIn, errDirectoryAdmin, errVersion, errCompanySignIn} {
 		if errors.Is(err, known) {
@@ -646,6 +646,8 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeDirectoryAdmin)
 	case errors.Is(err, tenant.ErrNotOpen):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotOpen, Audit: audit.OutcomeDenied}
+	case errors.Is(err, ErrArchived):
+		return conflict(ErrorCodeArchived)
 	case errors.Is(err, tenant.ErrShareExists):
 		return conflict(ErrorCodeShareExists)
 	case errors.Is(err, tenant.ErrShareLimit):

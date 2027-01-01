@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "stego:architecture/5",
+  "$id": "stego:architecture/6",
   "title": "STEGO architecture model",
   "description": "The architecture model that stego apply writes as architecture/architecture.json (ST-GEN-RM04). Version 4: each change of the schema raises the version (ST-GEN-Q43).",
   "type": "object",
@@ -34,7 +34,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 5
+      "const": 6
     },
     "record": {
       "type": "object",
@@ -1007,6 +1007,12 @@
             "path",
             "size",
             "shared",
+            "trash",
+            "restore",
+            "list_trash",
+            "archive",
+            "unarchive",
+            "list_archive",
             "post",
             "void",
             "reverse",

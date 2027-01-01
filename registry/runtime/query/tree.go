@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,6 +143,10 @@ type TreePage[T any] struct {
 //
 // The page has the rules of List: its limits, its filter, its order and its cursor, which also holds the parent, so
 // a cursor of the children of another row is ErrBadCursor.
+//
+// The rows below an archived row are archived with it, and this request names the row, so it gives them, each with its
+// marks. Below a live row and on the top level it leaves out the archived rows. It never gives a row in the trash, and
+// the view of the repository (With) also gives what it names (ST-SUP-RP10-LC72 to LC75).
 func (r *Repository[T]) Children(ctx context.Context, request TreeRequest) (TreePage[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -155,20 +158,21 @@ func (r *Repository[T]) Children(ctx context.Context, request TreeRequest) (Tree
 	if err != nil {
 		return TreePage[T]{}, err
 	}
-	read, err := e.pageOf(request.ListRequest, treeDigest("children", []string{request.Parent}, request.Where))
+	read, err := e.pageOf(request.ListRequest, r.digestOf(treeDigest("children", []string{request.Parent}, request.Where)))
 	if err != nil {
 		return TreePage[T]{}, err
 	}
 	below := Equal{Field: e.spec.Tree.Parent, null: true}
+	read.permissions, read.sameLevel, read.seen = permissions, true, r.view
 	if request.Parent != "" {
-		parent, err := c.readable(ctx, e, request.Parent)
-		if err != nil {
+		var parent string
+		if parent, read.over, err = c.readable(ctx, e, request.Parent, r.view); err != nil {
 			return TreePage[T]{}, err
 		}
 		below = Equal{Field: e.spec.Tree.Parent, Value: parent}
+		read.seen = read.over.sees(r.view)
 	}
-	read.where = append([]Equal{below}, request.Where...)
-	read.permissions, read.sameLevel = permissions, true
+	read.where = slices.Concat([]Equal{below}, e.unseen(read.seen), request.Where)
 	return r.treePage(ctx, read, request.Can)
 }
 
@@ -177,7 +181,8 @@ func (r *Repository[T]) Children(ctx context.Context, request TreeRequest) (Tree
 // reads all the grants first, page by page, and takes a row with two of the relations once; more than MaxSearchKeys
 // rows is ErrTooManyKeys, and a provider that reads no grants gives authz.ErrNoSearch. It then reads only these rows,
 // and decides the read permission and those of request.Can on each, as Children does: a grant is not a decision. With
-// no order the row that changed last comes first.
+// no order the row that changed last comes first. A row in the trash and an archived one are not among them, by
+// themselves or by a row above them, but those of the view of the repository.
 func (r *Repository[T]) Shared(ctx context.Context, request TreeRequest, relations []string) (TreePage[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -201,11 +206,12 @@ func (r *Repository[T]) Shared(ctx context.Context, request TreeRequest, relatio
 	if len(request.Order) == 0 {
 		request.Order = []OrderBy{{Field: updatedColumn, Descending: true}}
 	}
-	read, err := e.pageOf(request.ListRequest, treeDigest("shared", relations, request.Where))
+	read, err := e.pageOf(request.ListRequest, r.digestOf(treeDigest("shared", relations, request.Where)))
 	if err != nil {
 		return TreePage[T]{}, err
 	}
 	read.keys, read.permissions = []string{}, permissions
+	read.seen, read.where = r.view, append(e.unseen(r.view), request.Where...)
 	seen := map[string]bool{}
 	for _, relation := range relations {
 		read.keys, err = r.keysOf(ctx, read.keys, func(page authz.Page) (authz.SearchResult, error) {
@@ -231,7 +237,8 @@ func (r *Repository[T]) Shared(ctx context.Context, request TreeRequest, relatio
 // Path reads the row id and the rows above it that the principal may read (ST-SUP-RP11-LC26), the top one first and
 // the row last. From the row upwards it stops below the first row that the principal may not read, and does not tell
 // that there is one. One statement reads the rows and one batch decides them. A row that is not there, that the
-// principal may not read or that is in a tree that is being deleted is ErrNotFound.
+// principal may not read or that is in a tree that is being deleted is ErrNotFound, and so is a row in the trash. Each
+// row of the path tells its marks.
 func (r *Repository[T]) Path(ctx context.Context, id string) ([]Loaded[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -246,12 +253,20 @@ func (r *Repository[T]) Path(ctx context.Context, id string) ([]Loaded[T], error
 	var run []Row
 	var tokens []authz.Token
 	if e.spec.ValidID == nil || e.spec.ValidID(id) {
-		rows, err := c.tx.QueryContext(ctx, e.pathStatement(), c.tenant.ID(), id, e.spec.Tree.MaxDepth+1)
+		rows, err := c.tx.QueryContext(ctx, e.pathStatement(r.view), c.tenant.ID(), id, e.levels())
 		if err != nil {
 			return nil, fmt.Errorf("query: read the path of %s: %w", e.spec.Name, err)
 		}
 		if run, tokens, err = readRows(rows, e); err != nil {
 			return nil, err
+		}
+	}
+	if e.marked() {
+		// The run goes up to the top row, so the marks above each row of it are those of the rows after it.
+		var over standing
+		for i, row := range slices.Backward(run) {
+			run[i].marks.TrashedAbove, run[i].marks.ArchivedAbove = over.trashed, over.archived
+			over = over.under(standing{trashed: row.marks.Trashed, archived: row.marks.Archived})
 		}
 	}
 	// A missing row is decided as Get decides it, on the key that the fill gave.
@@ -312,7 +327,8 @@ func (r *Repository[T]) Path(ctx context.Context, id string) ([]Loaded[T], error
 
 // Size counts all the rows below the row id, on each level, up to MaxRows of the tree (ST-SUP-RP11-LC26). It decides
 // the read permission on the row, of which it reads no value; the permission of the rows below it is proved by the
-// schema, so a tree with no counts refuses Size. ErrNotFound is as for Path.
+// schema, so a tree with no counts refuses Size. ErrNotFound is as for Path. It counts no row in the trash. It counts the
+// archived rows only below an archived row: the size of a live row leaves out each one and the rows below it.
 func (r *Repository[T]) Size(ctx context.Context, id string) (Count, error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -326,13 +342,13 @@ func (r *Repository[T]) Size(ctx context.Context, id string) (Count, error) {
 	if !e.spec.Tree.Counts {
 		return Count{}, fmt.Errorf("query: the tree of %s has no counts, because its schema does not prove the read permission of the rows below a row", e.spec.Name)
 	}
-	key, err := c.readable(ctx, e, id)
+	key, at, err := c.readable(ctx, e, id, r.view)
 	if err != nil {
 		return Count{}, err
 	}
 	var count Count
 	var bytes int64
-	if err := c.tx.QueryRowContext(ctx, e.sizeStatement(), c.tenant.ID(), key, e.spec.Tree.MaxRows+1).Scan(&count.Rows, &bytes); err != nil {
+	if err := c.tx.QueryRowContext(ctx, e.sizeStatement(at.sees(r.view)), c.tenant.ID(), key, e.spec.Tree.MaxRows+1).Scan(&count.Rows, &bytes); err != nil {
 		return Count{}, fmt.Errorf("query: count the rows below a row of %s: %w", e.spec.Name, err)
 	}
 	if most := int64(e.spec.Tree.MaxRows); count.Rows > most {
@@ -375,33 +391,56 @@ func treeDigest(kind string, of []string, where []Equal) string {
 }
 
 // readable gives the stored key of the row id of a tree when the principal may read it, and ErrNotFound otherwise, as
-// Get does, and reads no value of the row, so it writes no read audit row.
-func (c *core) readable(ctx context.Context, e *entity, id string) (string, error) {
+// Get does in the view, and what holds for the row and so for each row below it. It reads no value of the row, so it
+// writes no read audit row.
+func (c *core) readable(ctx context.Context, e *entity, id string, view View) (string, standing, error) {
+	var none, over, own standing
 	key, found := id, false
 	var token authz.Token
 	if e.spec.ValidID == nil || e.spec.ValidID(id) {
 		var stored string
 		var text sql.NullString
-		err := c.tx.QueryRowContext(ctx, e.unmarkedStatement(e.spec.Key+", "+e.spec.TokenColumn), c.tenant.ID(), id,
-			e.spec.Tree.MaxDepth+1).Scan(&stored, &text)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("query: read %s: %w", e.spec.Name, err)
+		columns, dest := e.spec.Key+", "+e.spec.TokenColumn, []any{&stored, &text}
+		var times [4]sql.NullTime
+		if m := e.spec.Marks; m != nil {
+			for i, column := range []string{m.Trashed, m.Archived} {
+				if column != "" {
+					columns, dest = columns+", "+column, append(dest, &times[i])
+				}
+			}
+			dest = append(dest, &times[2], &times[3])
 		}
+		statement, args := e.byID(columns, id, view, true)
+		err := c.tx.QueryRowContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...).Scan(dest...)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", none, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
+		}
+		own.trashed, own.archived = times[0].Time.UTC(), times[1].Time.UTC()
+		over.trashed, over.archived = times[2].Time.UTC(), times[3].Time.UTC()
 		if err == nil {
 			key, found = stored, true
 			if token, err = authz.ParseToken(text.String); err != nil {
-				return "", fmt.Errorf("query: the token of a row of %s: %w", e.spec.Name, err)
+				return "", none, fmt.Errorf("query: the token of a row of %s: %w", e.spec.Name, err)
 			}
 		}
 	}
 	allowed, err := c.allowRead(ctx, e, key, token)
 	if err != nil {
-		return "", undecided(ctx, e.spec.Name, err)
+		return "", none, undecided(ctx, e.spec.Name, err)
 	}
 	if !found || !allowed {
-		return "", ErrNotFound
+		return "", none, ErrNotFound
 	}
-	return key, nil
+	return key, over.under(own), nil
+}
+
+// sees gives the marks that a read of the rows below s sees in the view: below an archived row that the request names,
+// each row is archived, and the read gives them all.
+func (s standing) sees(view View) View {
+	if !s.archived.IsZero() {
+		return view | Archived
+	}
+	return view
 }
 
 // treePage reads one page of the table and puts the decisions of can and the count of children with each row of it.
@@ -411,9 +450,12 @@ func (r *Repository[T]) treePage(ctx context.Context, read pageRead, can []strin
 		return TreePage[T]{}, err
 	}
 	page := TreePage[T]{Items: make([]TreeItem[T], len(list.Items)), Next: list.Next, More: list.More}
-	ids := make([]string, len(list.Items))
+	ids, archived := make([]string, len(list.Items)), []string{}
 	for i, value := range list.Items {
 		ids[i] = value.ID()
+		if value.Marks().InArchive() {
+			archived = append(archived, ids[i])
+		}
 		page.Items[i] = TreeItem[T]{Value: value, Can: make(map[string]bool, len(can))}
 		for _, permission := range can {
 			page.Items[i].Can[permission] = decided[i][slices.Index(read.permissions, permission)]
@@ -422,7 +464,7 @@ func (r *Repository[T]) treePage(ctx context.Context, read pageRead, can []strin
 	if !r.entity.e.spec.Tree.Counts || len(ids) == 0 {
 		return page, nil
 	}
-	counts, err := r.core.countChildren(ctx, &r.entity.e, ids)
+	counts, err := r.core.countChildren(ctx, &r.entity.e, ids, archived, r.view)
 	if err != nil {
 		return TreePage[T]{}, err
 	}
@@ -432,8 +474,10 @@ func (r *Repository[T]) treePage(ctx context.Context, read pageRead, can []strin
 	return page, nil
 }
 
-// countChildren counts the rows directly below each row of ids, at most MaxChildren for each, in one statement.
-func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[string]*Count, error) {
+// countChildren counts the rows directly below each row of ids, at most MaxChildren for each, in one statement: those that
+// Children of the row gives in the view, so the archived ones only for a row of archived, which are those of ids in the
+// archive.
+func (c *core) countChildren(ctx context.Context, e *entity, ids, archived []string, view View) (map[string]*Count, error) {
 	counts := make(map[string]*Count, len(ids))
 	for _, id := range ids {
 		counts[id] = &Count{}
@@ -447,7 +491,11 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[
 	fail := func(err error) (map[string]*Count, error) {
 		return nil, fmt.Errorf("query: count the children of %s: %w", e.spec.Name, err)
 	}
-	rows, err := c.tx.QueryContext(ctx, e.countStatement(), c.tenant.ID(), ids)
+	statement, args := e.countStatement(view), []any{c.tenant.ID(), ids}
+	if e.countsArchived(view) {
+		args = append(args, archived)
+	}
+	rows, err := c.tx.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return fail(err)
 	}
@@ -482,163 +530,29 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[
 	return counts, nil
 }
 
-// belowMarked gives the keys of the rows of a list that are below a marked row of their tree, or whose rows above were
-// deleted since the list read them: a flat list, a search and the shared rows leave them out, as a read by ID finds
-// none of them (ST-SUP-RP11-LC26). One statement walks up from all the rows together and reads each row above once.
-func (c *core) belowMarked(ctx context.Context, e *entity, page []Row) (map[string]bool, error) {
-	gone := map[string]bool{}
-	if e.spec.Tree == nil {
-		return gone, nil
-	}
-	parents, starts := map[string]string{}, map[string]bool{}
-	for _, row := range page {
-		key, err := row.Text(e.spec.Key)
-		if err != nil {
-			return nil, err
-		}
-		if parent, _ := row.Value(e.spec.Tree.Parent); parent != nil {
-			if parents[key], err = row.Text(e.spec.Tree.Parent); err != nil {
-				return nil, err
-			}
-			starts[parents[key]] = true
-		}
-	}
-	if len(starts) == 0 {
-		return gone, nil
-	}
-	fail := func(err error) (map[string]bool, error) {
-		return nil, fmt.Errorf("query: read the rows above the rows of %s: %w", e.spec.Name, err)
-	}
-	rows, err := c.tx.QueryContext(ctx, e.aboveAllStatement(), c.tenant.ID(), slices.Sorted(maps.Keys(starts)))
-	if err != nil {
-		return fail(err)
-	}
-	defer rows.Close()
-	above, known := map[string]string{}, map[string]bool{}
-	for rows.Next() {
-		var key string
-		var parent sql.NullString
-		var marked bool
-		if err := rows.Scan(&key, &parent, &marked); err != nil {
-			return fail(err)
-		}
-		above[key] = parent.String
-		if marked {
-			known[key] = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fail(err)
-	}
-	// Each row is looked at once: hidden follows the rows upwards until one whose answer is known.
-	hidden := func(key string) bool {
-		var way []string
-		answer := false
-		for key != "" {
-			if found, ok := known[key]; ok {
-				answer = found
-				break
-			}
-			parent, there := above[key]
-			if !there {
-				answer = true
-				break
-			}
-			// The answer until the way ends, so the walk also ends when old data holds a circle.
-			known[key] = false
-			way = append(way, key)
-			key = parent
-		}
-		for _, key := range way {
-			known[key] = answer
-		}
-		return answer
-	}
-	for key, parent := range parents {
-		if hidden(parent) {
-			gone[key] = true
-		}
-	}
-	return gone, nil
-}
-
-// aboveAllStatement gives the statement of belowMarked: each row of the keys $2 and each row above one of them once,
-// with its parent and whether it is marked. UNION takes each row once, so the walk ends also when old data holds a
-// circle, and a marked row ends its way. OFFSET 0 keeps the read of one row a subquery of its own, so the planner always
-// reads it by its key and never the whole table for each level.
-func (e *entity) aboveAllStatement() string {
-	t, key := e.spec.Tree, "t."+e.spec.Key
-	columns := "SELECT " + key + ", t." + t.Parent + ", t." + t.Removed + " IS NOT NULL FROM " + e.table + " AS t WHERE t." + TenantColumn + " = $1 AND " + key
-	return "WITH RECURSIVE above (id, parent, marked) AS (" + columns + " = ANY($2) UNION SELECT u.id, u.parent, u.marked FROM above AS a CROSS JOIN LATERAL (" +
-		columns + " = a.parent OFFSET 0) AS u (id, parent, marked) WHERE NOT a.marked) SELECT id, parent, marked FROM above"
-}
-
-// aboveSQL gives the start of a statement that knows the row $2 and the rows above it, from the row upwards, as the
-// rows of above: at most $3 of them, so the walk ends also when old data holds a circle. A marked row ends it, since
-// the mark takes the row out of the tree above it.
-func (e *entity) aboveSQL() string {
-	t, key := e.spec.Tree, e.spec.Key
-	columns := func(alias, level string) string {
-		return "SELECT " + alias + "." + key + ", " + alias + "." + t.Parent + ", " + alias + "." + t.Removed + " IS NOT NULL, " + level
-	}
-	return "WITH RECURSIVE above (id, parent, marked, level) AS (" +
-		columns("t", "1") + " FROM " + e.table + " AS t WHERE t." + TenantColumn + " = $1 AND t." + key + " = $2 UNION ALL " +
-		columns("t", "a.level + 1") + " FROM above AS a JOIN " + e.table + " AS t ON t." + TenantColumn + " = $1 AND t." + key +
-		" = a.parent WHERE a.level < $3 AND NOT a.marked) "
-}
-
-// notMarked is the condition that neither the row of aboveSQL nor a row above it is marked.
-const notMarked = "NOT EXISTS (SELECT 1 FROM above WHERE above.marked)"
-
-// unmarkedStatement gives the statement that reads columns of the row $2 of a tree, unless the row or one above it is
-// marked. $3 is the most rows of the walk.
-func (e *entity) unmarkedStatement(columns string) string {
-	return e.aboveSQL() + "SELECT " + columns + " FROM " + e.table + e.tenantSQL() + " AND " + e.spec.Key + " = $2 AND " + notMarked
-}
-
-// rowStatement gives the statement of Get for the row id, and its arguments after the tenant.
-func (e *entity) rowStatement(id string) (string, []any) {
-	return e.rowColumnsStatement(e.selectList), e.rowArguments(id)
-}
-
-// rowColumnsStatement gives the statement that reads columns of the one row of rowArguments, when a read finds it.
-func (e *entity) rowColumnsStatement(columns string) string {
-	if e.spec.Tree != nil {
-		return e.unmarkedStatement(columns)
-	}
-	return "SELECT " + columns + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2"
-}
-
-// rowArguments gives the arguments of rowColumnsStatement after the tenant, from $2.
-func (e *entity) rowArguments(id string) []any {
-	if e.spec.Tree != nil {
-		return []any{id, e.spec.Tree.MaxDepth + 1}
-	}
-	return []any{id}
-}
-
 // pathStatement gives the statement of Path: the row $2 and the rows above it, from the row upwards, and no row when
-// one of them is marked.
-func (e *entity) pathStatement() string {
-	columns := append(slices.Clone(e.spec.Columns), e.spec.TokenColumn)
-	return e.aboveSQL() + "SELECT t." + strings.Join(columns, ", t.") + " FROM above AS a JOIN " + e.table + " AS t ON t." + TenantColumn +
-		" = $1 AND t." + e.spec.Key + " = a.id WHERE " + notMarked + " ORDER BY a.level"
+// one of them hides the row in the view.
+func (e *entity) pathStatement(view View) string {
+	return e.aboveSQL() + "SELECT t." + strings.ReplaceAll(e.selectList, ", ", ", t.") + " FROM above AS a JOIN " + e.table + " AS t ON t." + TenantColumn +
+		" = $1 AND t." + e.spec.Key + " = a.id WHERE " + e.hidden(view) + " ORDER BY a.level"
 }
 
-// below gives the predicate of the rows directly below parent, under the alias t: the tenant, no mark and the parent.
-func (e *entity) below(parent string) string {
-	return e.tenantOf("t.") + " AND " + e.comparedOf("t.", e.spec.Tree.Parent) + " = " + parent
+// below gives the predicate of the rows directly below parent, under the alias t: the tenant, no mark that seen does not
+// name, and the parent.
+func (e *entity) below(parent string, seen View) string {
+	return e.tenantOf("t.") + e.unseenSQL("t.", seen) + " AND " + e.comparedOf("t.", e.spec.Tree.Parent) + " = " + parent
 }
 
 // sizeStatement gives the statement of Size: the number of the rows below the row $2, on each level, at most $3.
 // PostgreSQL makes the rows of a recursive query only as they are read, so the LIMIT also ends the walk. UNION takes
 // each row once, so the walk ends, and counts right, also when old data holds a circle. OFFSET 0 keeps the read of
 // the children of one row a subquery of its own, so the planner always reads them through the index of the parent
-// and never the whole table for each level. With the number comes the size of the files of the first $3 less one rows.
-func (e *entity) sizeStatement() string {
+// and never the whole table for each level. A row with a mark that seen does not name ends its way. With the number
+// comes the size of the files of the first $3 less one rows.
+func (e *entity) sizeStatement(seen View) string {
 	key := "t." + e.spec.Key
 	children := func(parent string) string {
-		return "SELECT " + key + ", " + e.fileBytes("t.") + " FROM " + e.table + " AS t" + e.below(parent) + " AND " + key + " <> $2"
+		return "SELECT " + key + ", " + e.fileBytes("t.") + " FROM " + e.table + " AS t" + e.below(parent, seen) + " AND " + key + " <> $2"
 	}
 	return "WITH RECURSIVE below (id, bytes) AS (" + children("$2") + " UNION SELECT c.id, c.bytes FROM below AS b CROSS JOIN LATERAL (" +
 		children("b.id") + " OFFSET 0) AS c (id, bytes)) SELECT pg_catalog.count(*), coalesce(pg_catalog.sum(s.bytes) FILTER (WHERE s.place < $3), 0)::pg_catalog.int8 " +
@@ -656,8 +570,13 @@ func (e *entity) fileBytes(alias string) string {
 
 // countStatement gives the statement of the counts of a page: for each row of the keys $2 the number of the rows
 // directly below it for each value of the field of the count, of the first MaxChildren ones, and apart from them the
-// one after, which tells that there are more. The keys are read from the table, so $2 has the type of the key.
-func (e *entity) countStatement() string {
+// one after, which tells that there are more. The keys are read from the table, so $2 has the type of the key. $3 holds
+// the keys of the rows whose archived children count (countsArchived).
+func (e *entity) countStatement(view View) string {
+	below := e.below("p."+e.spec.Key, view|Archived)
+	if e.countsArchived(view) {
+		below += " AND (t." + e.spec.Marks.Archived + " IS NULL OR p." + e.spec.Key + " = ANY($3))"
+	}
 	value := "NULL::pg_catalog.text"
 	if by := e.spec.Tree.CountBy; by != "" {
 		value = "t." + by + "::pg_catalog.text"
@@ -666,6 +585,12 @@ func (e *entity) countStatement() string {
 	return "SELECT p." + e.spec.Key + ", c.value, c.over, c.n, c.bytes FROM " + e.table + " AS p CROSS JOIN LATERAL (" +
 		"SELECT r.value, r.place > " + most + " AS over, pg_catalog.count(*) AS n, coalesce(pg_catalog.sum(r.bytes), 0)::pg_catalog.int8 AS bytes FROM (" +
 		"SELECT b.value, b.bytes, pg_catalog.row_number() OVER () AS place FROM (" +
-		"SELECT " + value + " AS value, " + e.fileBytes("t.") + " AS bytes FROM " + e.table + " AS t" + e.below("p."+e.spec.Key) + " LIMIT " + strconv.Itoa(MaxChildren+1) +
+		"SELECT " + value + " AS value, " + e.fileBytes("t.") + " AS bytes FROM " + e.table + " AS t" + below + " LIMIT " + strconv.Itoa(MaxChildren+1) +
 		") AS b) AS r GROUP BY 1, 2) AS c" + e.tenantOf("p.") + " AND p." + e.spec.Key + " = ANY($2)"
+}
+
+// countsArchived tells whether the count of children asks, for each row, whether its archived children count: they do for
+// a row that is archived itself. A view of the archive counts them all.
+func (e *entity) countsArchived(view View) bool {
+	return e.spec.Marks != nil && e.spec.Marks.Archived != "" && view&Archived == 0
 }

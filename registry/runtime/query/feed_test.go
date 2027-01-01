@@ -185,6 +185,42 @@ func TestFeed(t *testing.T) {
 		return permission + " note:" + resourceIn(t, tenantID, "note", id).ID
 	}
 
+	t.Run("ST-SUP-RP10-LC72-T26 The activity and the viewers of a row in the trash are those of a missing row, for who may read them and for who may read those of a deleted row, and an archived row has both", func(t *testing.T) {
+		e := newFeedEnv(t, nil)
+		e.insert(t, "ALTER TABLE app.notes ADD COLUMN trashed_at timestamptz, ADD COLUMN archived_at timestamptz")
+		spec := e.notes.e.spec
+		spec.Marks = &Marks{Trashed: "trashed_at", Archived: "archived_at", RestorePermission: "restore"}
+		notes, err := NewEntity(spec, e.notes.load)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.feed, err = NewFeed(notes, e.feed.spec); err != nil {
+			t.Fatal(err)
+		}
+		e.activity, e.viewers = mustQuery(t, "activity", notes), mustQuery(t, "viewers", notes)
+		const live, bin, old = "01999999-0000-7000-8000-000000000001", "01999999-0000-7000-8000-000000000002", "01999999-0000-7000-8000-000000000003"
+		for _, id := range []string{live, bin, old} {
+			e.note(t, "t1", id, live)
+			e.record(t, "t1", id, "user:lee", "create", nil, map[string]any{"folder": live})
+			for _, permission := range []string{"see_history", "see_viewers"} {
+				e.grant(t, permission, "t1", "note", id, "user:lee")
+			}
+		}
+		for _, permission := range []string{"see_deleted", "see_erased"} {
+			e.grant(t, permission, "t1", "service", "shop", "user:lee")
+		}
+		e.insert(t, "UPDATE app.notes SET trashed_at = now() WHERE id = $1", bin)
+		e.insert(t, "UPDATE app.notes SET archived_at = now() WHERE id = $1", old)
+		for id, want := range map[string]error{live: nil, old: nil, bin: ErrNotFound} {
+			if page, err := e.readActivity(t, "t1", "user:lee", FeedRequest{ID: id}); !errors.Is(err, want) || (want == nil) != (len(page.Items) == 1) {
+				t.Errorf("the activity of %s gives %d items and %v, want %v", id, len(page.Items), err, want)
+			}
+			if _, err := e.readViewers(t, "t1", "user:lee", FeedRequest{ID: id}); !errors.Is(err, want) {
+				t.Errorf("the viewers of %s give %v, want %v", id, err, want)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC70-T01 Each feed is decided on its own permission before anything is read, and a deny, a missing row and a malformed ID give the same not found after one decision", func(t *testing.T) {
 		e := newFeedEnv(t, nil)
 		e.note(t, "t1", noteOne, folderA)

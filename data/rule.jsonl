@@ -57,6 +57,7 @@
 {"id":"ST-DECL-INV125-RL","title":"types.ServiceDeclaration.identify","invariant_id":"ST-DECL-INV125","file":"internal/types/identity.go"}
 {"id":"ST-DECL-INV126-RL","title":"declaration.validateIdentities","invariant_id":"ST-DECL-INV126","file":"internal/declaration/identity.go"}
 {"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
+{"id":"ST-DECL-INV128-RL","title":"declaration.validateMarks","invariant_id":"ST-DECL-INV128","file":"internal/declaration/marks.go"}
 {"id":"ST-DECL-INV129-RL","title":"declaration.validateAPIVersions","invariant_id":"ST-DECL-INV129","file":"internal/declaration/api_version.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV131-RL","title":"declaration.joinFaults","invariant_id":"ST-DECL-INV131","file":"internal/declaration/members.go"}

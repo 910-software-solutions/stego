@@ -148,8 +148,9 @@ type Equal struct {
 	Field  string
 	Value  any
 	Prefix bool
-	// null is the condition that the column is NULL, which only the runtime makes, for the top level of a tree.
-	null bool
+	// null is the condition that the column is NULL and set that it is not, which only the runtime makes: for the top
+	// level of a tree and for the marks of a row.
+	null, set bool
 }
 
 // MaxFilter is the most conditions of the filter of a list.
@@ -222,8 +223,8 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 	args := make([]any, 0, len(where)+1)
 	for _, w := range where {
 		n := first + len(args)
-		if w.null {
-			b.WriteString(" AND " + w.Field + " IS NULL")
+		if w.null || w.set {
+			b.WriteString(" AND " + w.Field + map[bool]string{true: " IS NULL", false: " IS NOT NULL"}[w.null])
 			continue
 		}
 		if w.Prefix {
@@ -387,7 +388,7 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 		"entity", entity, "bound", MaxSearchKeys, "lists", count)
 }
 
-// searchKeys gives every key that the resource search gives for the list permission, page by page, each key once: a
+// searchKeys gives every key that the resource search gives for the permission of a list, page by page, each key once: a
 // provider can give a resource one time for each way in which the principal reaches it. It refuses more
 // than MaxSearchKeys with ErrTooManyKeys, which it logs with the entity and the bound so that an operator sees a
 // wrong cardinality declaration.
@@ -402,7 +403,7 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends, and
 // so does the first page when the last search of the list was long. It tells whether the search had more than one page:
 // between its first page and its end a removal can land, so the list decides the rows of such a search again.
-func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {
+func (r *Repository[T]) searchKeys(ctx context.Context, permission string) ([]string, bool, error) {
 	c := r.core
 	e := &r.entity.e
 	guest, most := c.principal.IsGuest(), MaxForeignResults
@@ -431,7 +432,7 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) 
 		}
 		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
 		page.Single = true
-		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
+		found, err := c.authz.Search(ctx, permission, e.spec.ResourceType, nil, page)
 		if pages == 1 {
 			c.longLists.set(list, err != nil && !errors.Is(err, authz.ErrNoSearch) || ctx.Err() != nil || !found.Next.IsZero())
 		}
@@ -459,6 +460,23 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) 
 		c.countOverBound(ctx, e)
 	}
 	return keys, pages > 1, err
+}
+
+// searchedKeys gives the keys of searchKeys for a list that reads only the rows of its search, and nil for one that pages
+// the table: that of an entity of large expected cardinality, and that of a provider with no search.
+//
+// A guest holds few rows, of an entity of each size, so each list of a guest reads only the rows of the search: a page of
+// the table with few values would tell them how many rows of the tenant they may not see. So it also fails when the
+// provider does not search (ST-SUP-RP11-LC31).
+func (r *Repository[T]) searchedKeys(ctx context.Context, permission string) (keys []string, long bool, err error) {
+	c, e, guest := r.core, &r.entity.e, r.core.principal.IsGuest()
+	if e.spec.ResourceType == "" || !e.spec.Search && !guest || c.authz == nil {
+		return nil, false, nil
+	}
+	if keys, long, err = r.searchKeys(ctx, permission); !guest && errors.Is(err, authz.ErrNoSearch) {
+		return nil, false, nil
+	}
+	return keys, long, err
 }
 
 // errStopSearch is the error of a read of keysOf that stops for a reason that its caller knows.
@@ -515,6 +533,8 @@ type OrderBy struct {
 	// Part orders by what a row holds of the file in Field, and a file column takes no order with no part: the size, or
 	// the media type in the order of the code points. A row with no file has none, so it comes last (ST-SUP-RP11-LC30).
 	Part FilePart
+	// mark tells that Field is the column of this mark, which only the runtime orders by: each row of the list has it.
+	mark View
 }
 
 // FilePart is a part of what a row holds of its file, by which a list can be ordered.
@@ -596,7 +616,8 @@ const (
 // key, and decides each chunk of rows with one batch evaluation, except for the keys of a search of one page
 // with no declared order, whose decision is the search. Each search and each batch runs at least as fresh as
 // the revocation floor read at that page through the bound transaction (ST-SUP-RP06-LC04, ST-SUP-RP06-LC09). Each
-// read of personal data is audited before List returns (ST-SUP-RP11-LC08).
+// read of personal data is audited before List returns (ST-SUP-RP11-LC08). It holds no row in the trash and no archived
+// row, by itself or by a row above it, but those of the view of the repository (With).
 func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResult[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -607,10 +628,11 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	if c.hiddenFromGuest(e) {
 		return ListResult[T]{}, ErrNotFound
 	}
-	read, err := e.pageOf(request, filterDigest(request.Where))
+	read, err := e.pageOf(request, r.digestOf(filterDigest(request.Where)))
 	if err != nil {
 		return ListResult[T]{}, err
 	}
+	read.seen, read.where = r.view, append(e.unseen(r.view), request.Where...)
 	if e.spec.ResourceType != "" {
 		read.permissions = []string{r.permission()}
 	}
@@ -619,16 +641,11 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// each row comes once although the search can give it more than once (ST-SUP-RP11-LC20, ST-SUP-Q111 c). A provider
 	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
 	// one order with one form of cursor, so a list may change between them at any page.
-	// A guest holds few rows, of an entity of each size, so each list of a guest reads only the rows of the search: a page
-	// of the table with few values would tell them how many rows of the tenant they may not see. So it also fails when the
-	// provider does not search (ST-SUP-RP11-LC31).
-	if e.spec.ResourceType != "" && (e.spec.Search || c.principal.IsGuest()) && c.authz != nil {
-		found, long, err := r.searchKeys(ctx)
-		if err != nil && (c.principal.IsGuest() || !errors.Is(err, authz.ErrNoSearch)) {
-			return ListResult[T]{}, err
-		}
-		read.keys, read.searched = found, found != nil && !long
+	found, long, err := r.searchedKeys(ctx, r.permission())
+	if err != nil {
+		return ListResult[T]{}, err
 	}
+	read.keys, read.searched = found, found != nil && !long
 	result, _, err := r.tablePage(ctx, read)
 	c.decide(err == nil && e.spec.ResourceType != "")
 	return result, err
@@ -649,9 +666,13 @@ type pageRead struct {
 	digest string
 	// permissions are decided on each row of a protected entity in one batch: the first one makes the row visible.
 	permissions []string
-	// sameLevel tells that the rows are the children of one row that the call found, or of none, so no row of the page
-	// is below a marked row of a tree and the page needs no walk.
+	// sameLevel tells that the rows are the children of one row that the call found, or of none, so the page needs no walk
+	// upwards: over is what holds for each row of it from above.
 	sameLevel bool
+	over      standing
+	// seen names the marks with which a row above a row of the page does not hide it. The conditions on the marks of the
+	// row itself are in where.
+	seen View
 }
 
 // pageOf checks a request before any row is read and gives its page: the limit, the filter, the order and the
@@ -699,6 +720,9 @@ func (e *entity) checkOrder(order []OrderBy) error {
 	}
 	seen := map[string]bool{}
 	for _, o := range order {
+		if o.mark != 0 {
+			continue
+		}
 		if o.Part != "" || e.spec.Types[o.Field] == ColumnFile {
 			// The size and the type of a file are no personal data, also of a personal file.
 			name := o.Field + "." + string(o.Part)
@@ -731,7 +755,10 @@ func (e *entity) checkOrder(order []OrderBy) error {
 func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, key string, size int, where []Equal, keys []string) (string, []any) {
 	var by []string
 	for _, o := range order {
-		if o.Descending {
+		if o.mark != 0 {
+			// The index of the marked rows gives this order.
+			by = append(by, o.Field+" DESC")
+		} else if o.Descending {
 			by = append(by, e.compared(o.column())+" DESC NULLS LAST")
 		} else {
 			by = append(by, e.compared(o.column())+" ASC NULLS LAST")
@@ -744,7 +771,10 @@ func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, k
 		return "$" + strconv.Itoa(len(args)+1)
 	}
 	after := ""
-	if started {
+	if started && len(order) == 1 && order[0].mark != 0 {
+		at := param(values[0])
+		after = " AND " + order[0].Field + " <= " + at + " AND (" + order[0].Field + " < " + at + " OR " + e.spec.Key + " > " + param(key) + ")"
+	} else if started {
 		var alternatives, equal []string
 		for i, o := range order {
 			if values[i] == nil {
@@ -794,6 +824,12 @@ func position(row Row, order []OrderBy) (string, error) {
 	var b []byte
 	for _, o := range order {
 		v, _ := row.Value(o.Field)
+		switch o.mark {
+		case Trashed:
+			v = row.marks.Trashed
+		case Archived:
+			v = row.marks.Archived
+		}
 		if o.Part != "" {
 			file, err := row.File(o.Field)
 			switch {
@@ -1058,11 +1094,9 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 			values = positions[len(page)-1]
 		}
 		key, started = ids[len(ids)-1], true
-		gone := map[string]bool{}
-		if !read.sameLevel {
-			if gone, err = c.belowMarked(ctx, e, page); err != nil {
-				return ListResult[T]{}, nil, err
-			}
+		gone, err := c.above(ctx, e, page, read)
+		if err != nil {
+			return ListResult[T]{}, nil, err
 		}
 		var each [][]bool
 		if protected {

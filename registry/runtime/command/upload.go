@@ -403,6 +403,10 @@ func (u *upload[T]) decide(ctx context.Context, r *http.Request, req Request) (t
 		if err := u.check(ctx, r, h, row.Value()); err != nil {
 			return idempotency.Response{}, err
 		}
+		// An archived row takes no file, also not the same one again, and the client learns it before it sends a byte.
+		if row.Marks().InArchive() {
+			return idempotency.Response{}, fmt.Errorf("%w: %s", ErrArchived, u.spec.Entity.spec.Name)
+		}
 		there = u.field.Get(row.Value())
 		return idempotency.Response{Status: http.StatusOK}, nil
 	})

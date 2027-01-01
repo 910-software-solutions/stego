@@ -138,7 +138,7 @@ func renderContract(m *model) []byte {
 	if used[capability.ReadJSON] {
 		w.p("\"encoding/json\"")
 	}
-	if used[capability.ReadTime] {
+	if used[capability.ReadTime] || slices.ContainsFunc(m.entities, (*entity).keeps) {
 		w.p("\"time\"")
 	}
 	w.p("\nprobes %q", m.probeImport)
@@ -164,6 +164,12 @@ func renderContract(m *model) []byte {
 		w.p("type TreeRequest = query.TreeRequest\n")
 		w.p("// TreePage is one page of TreeItem: the row, the decisions that the request asks for and the count of its children.")
 		w.p("type TreePage[T any] = query.TreePage[T]\n")
+	}
+	if slices.ContainsFunc(m.entities, func(e *entity) bool { return e.marks != nil && e.marks.marks != nil }) {
+		w.p("// View names the marked rows that a repository reads beside the live ones (Repository.With, ST-SUP-RP10-LC75).")
+		w.p("type View = query.View\n")
+		w.p("// The views of the rows in the trash and in the archive.")
+		w.p("const (\nTrashed = query.Trashed\nArchived = query.Archived\n)\n")
 	}
 	w.p("// ErrNotFound is the error of a read of a row that is not there or that the caller may not read.")
 	w.p("var ErrNotFound = query.ErrNotFound\n")
@@ -275,6 +281,7 @@ func renderSpec(w *writer, e *entity, load string) {
 		w.p("Collated: []string{%s},", strings.Join(collated, ", "))
 	}
 	renderTree(w, e)
+	renderMarks(w, e)
 	// Each entity declares the type of each column. The read audit of an entity with a pii field converts each column
 	// by it, so a jsonb column is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11),
 	// and the runtime takes a prefix condition of a filter only on a column of the type text (ST-SUP-RP11-LC25;
@@ -827,7 +834,7 @@ func pointerFields(v *capability.Value) {
 // entity's Spec (ST-SUP-RP11-LC24). prefixed tells whether a field has a prefix index (gen.Context.PrefixIndexed),
 // whose column the Spec names in Prefixed (ST-SUP-RC01-OC55); nil names none. search gives, for an entity, the
 // CodePoint and Collated of its Spec (postgresadapter.CodePointSearch); nil gives none.
-func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool, search func(types.Entity) (bool, []string), trees map[string]*TreeRead) ([]byte, error) {
+func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool, search func(types.Entity) (bool, []string), trees map[string]*TreeRead, marks map[string]*MarkRead) ([]byte, error) {
 	declared := map[string]types.Entity{}
 	for _, e := range entities {
 		declared[e.Name] = e
@@ -842,6 +849,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 		if err := e.bindTree(trees); err != nil {
 			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("query: the entity %s: %w", name, err)}
 		}
+		e.marks = marks[name]
 		e.value.GoType = e.value.Entity.Name + "View"
 		e.filtered = filtered[name]
 		e.prefixed = prefixed
@@ -857,7 +865,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 	if used[capability.ReadJSON] {
 		w.p("\"encoding/json\"")
 	}
-	if used[capability.ReadTime] {
+	if used[capability.ReadTime] || slices.ContainsFunc(m.entities, (*entity).keeps) {
 		w.p("\"time\"")
 	}
 	w.p("")

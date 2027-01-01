@@ -665,7 +665,8 @@ tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To 
 of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give a row a photo, a PDF or
 another file, see [docs/files.md](docs/files.md), and for object storage and a malware scan
 [docs/object-storage.md](docs/object-storage.md). To keep the rows of an entity in a tree, such as folders
-in folders, see [docs/trees.md](docs/trees.md).
+in folders, see [docs/trees.md](docs/trees.md). To give the rows of an entity a trash or an archive, see
+[docs/trash-and-archive.md](docs/trash-and-archive.md).
 
 A change of a stored row names the version of the row that the app read, in `If-Match`. A change with no version gets
 428, and a change of an old version gets 412. See [docs/row-versions.md](docs/row-versions.md).

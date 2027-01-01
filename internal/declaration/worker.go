@@ -76,8 +76,8 @@ func ConsumedDestination(worker types.Worker) string {
 }
 
 // validateWorkerNames checks that each worker's name is in lower kebab case, is unique in the declaration, and is
-// not the name of a command, a query or a controller (ST-DECL-INV65), nor in a service with a tree the name of the
-// worker that deletes the rows of a tree.
+// not the name of a command, a query or a controller (ST-DECL-INV65), nor in a service with a tree or a trash the name of
+// the worker that deletes the rows of a tree or of the trash.
 func validateWorkerNames(service *types.ServiceDeclaration) []ValidationError {
 	others := map[string]string{}
 	for _, command := range service.Commands {
@@ -98,6 +98,8 @@ func validateWorkerNames(service *types.ServiceDeclaration) []ValidationError {
 			faults = append(faults, ValidationError{Category: "worker", Rule: "worker-name", Path: path, Found: worker.Name, Message: fmt.Sprintf("the worker name %q must match %s: lower kebab case, at most 63 characters", worker.Name, kebabName)})
 		case worker.Name == treeRemovalWorker && slices.ContainsFunc(service.Entities, func(e types.Entity) bool { return e.Tree != nil }):
 			faults = append(faults, ValidationError{Category: "worker", Rule: "worker-name", Path: path, Found: worker.Name, Message: fmt.Sprintf("the worker name %q is the name of the worker that deletes the rows below a deleted row of a tree; give the worker another name", worker.Name)})
+		case worker.Name == trashPurgeWorker && slices.ContainsFunc(service.Entities, func(e types.Entity) bool { return e.Trash != nil }):
+			faults = append(faults, ValidationError{Category: "worker", Rule: "worker-name", Path: path, Found: worker.Name, Message: fmt.Sprintf("the worker name %q is the name of the job that deletes the rows whose time in the trash has ended; give the worker another name", worker.Name)})
 		case seen[worker.Name]:
 			faults = append(faults, ValidationError{Category: "worker", Rule: "worker-name", Path: path, Found: worker.Name, Message: fmt.Sprintf("the worker name %q is used twice; give each worker its own name", worker.Name)})
 		case others[worker.Name] != "":
