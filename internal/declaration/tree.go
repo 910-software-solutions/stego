@@ -279,7 +279,9 @@ func TreeWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []Vali
 			continue
 		}
 		if i := slices.Index(c.Operations, types.OpDelete); i >= 0 && schema.namesParent(*e) {
-			if ok, reason := TreeRemovable(service, schema, *e); !ok {
+			plain := *service
+			plain.Entities = types.WithoutFollows(service.Entities, types.EndingFollows(service.SchemaChanges, service.SchemaHistory))
+			if ok, reason := TreeRemovable(&plain, schema, *e); !ok {
 				warnings = append(warnings, ValidationError{Category: "authorization", Rule: ruleCollectionTree, Path: fmt.Sprintf("%s.operations[%d]", collectionPath(c.Name), i), Found: string(types.OpDelete),
 					Message: fmt.Sprintf("collection %q deletes a row of %s, a tree, and a delete of a row with rows below it gets 409 tree.not_empty, because %s (ST-DECL-INV118)", c.Name, e.Name, reason)})
 			}
@@ -305,7 +307,7 @@ func TreeCounts(service *types.ServiceDeclaration, schema *AuthzSchema, entity t
 
 // TreeRemovable tells whether a delete of a row of the tree of the entity may delete the rows below it with no
 // decision on each (ST-DECL-INV118): the schema proves that the delete permission of a row holds for each row below
-// it, and no other reference of the declaration refers to the entity. The reason of a no names what to change.
+// it, and no other reference of the declaration refers to the entity, unless its rows follow (ST-DECL-INV130). The reason of a no names what to change.
 func TreeRemovable(service *types.ServiceDeclaration, schema *AuthzSchema, entity types.Entity) (bool, string) {
 	return treeRemovable(service, schema, entity, false)
 }
@@ -330,7 +332,7 @@ func treeRemovable(service *types.ServiceDeclaration, schema *AuthzSchema, entit
 			continue
 		}
 		for _, f := range e.Fields {
-			if f.Type == types.FieldTypeRef && f.To == entity.Name && (e.Name != entity.Name || f.Name != entity.Tree.Parent) {
+			if f.Type == types.FieldTypeRef && f.To == entity.Name && (e.Name != entity.Name || f.Name != entity.Tree.Parent) && !e.References[f.Name].Follows {
 				return false, fmt.Sprintf("the field %q of %s refers to %s, and its rows would keep the row; delete them first in a command, or remove the field", f.Name, e.Name, entity.Name)
 			}
 		}

@@ -539,17 +539,17 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 		// The table is named with its schema, so no relation of the same name earlier on the search path stands in
 		// for it.
 		columns, entity := "authz_token", ""
-		if r.entity != "" {
+		if r.written {
 			// The command writes the entity of its resource, so a request that changes the row names the version of it
 			// (ST-SUP-RP10-LC77).
 			columns, entity = "authz_token, version", fmt.Sprintf(", Entity: %q", r.entity)
 		}
 		marks := ""
-		if of := m.relations.MarksOf(r.owner, m.tenantKey); of != "" {
+		if of := m.relations.MarksOf(r.entity, m.tenantKey); of != "" {
 			marks = fmt.Sprintf(", Marks: %q", of)
 		}
 		token := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND id = $2::%s FOR SHARE", columns, r.table, m.tenantKey, r.keyCast)
-		w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s%s, ValidID: command.ValidUUID},\n}))\n\n", c.decl.Permission, r.resourceType, token, entity, marks)
+		w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s%s, %sValidID: command.ValidUUID},\n}))\n\n", c.decl.Permission, r.resourceType, token, entity, marks, LiveSpec(m.ctx.Entities, r.entity, m.tenantKey))
 	}
 	spec := fmt.Sprintf("command.ServeSpec[*commands.%s, *commands.%s, %s]", c.request.name, c.response.name, probe)
 	w.f("// %sSpec is what varies with the declaration of %s.\nfunc %sSpec(fill commands.%sFill, options Options) %s {\n", lower, c.decl.Name, lower, c.goName, spec)

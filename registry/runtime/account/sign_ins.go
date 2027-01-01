@@ -69,6 +69,30 @@ func (a *Accounts) SignIns(ctx context.Context, by authn.Identity) ([]Held, erro
 	return held, nil
 }
 
+// Recovery is the last recovery of an account: its time, and the ID of the sign-in that it added. SignIn is "" for a
+// sign-in that the recovery ended, which opens no account now, or a new one.
+type Recovery struct {
+	At     time.Time
+	SignIn string
+}
+
+// LastRecovery gives the last recovery of the account of by, or the one that ended the sign-in of by, and false when
+// there is none. So a person who did not ask for a recovery learns why they are out.
+func (a *Accounts) LastRecovery(ctx context.Context, by authn.Identity) (Recovery, bool, error) {
+	account, ok := by.Account()
+	var last Recovery
+	var signIn sql.NullString
+	err := a.db.QueryRowContext(ctx, a.recovered, sql.NullString{String: account, Valid: ok}, by.Issuer(), by.UserID()).Scan(&last.At, &signIn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Recovery{}, false, nil
+	}
+	if err != nil {
+		return Recovery{}, false, fmt.Errorf("account: read the last recovery: %w", err)
+	}
+	last.SignIn = signIn.String
+	return last, true, nil
+}
+
 // Attach makes the sign-in of added one more way in to the account of by, and reports whether it is new there
 // (ST-SUP-RP33-LC05). Both are identities that the verifier gave for a token, so the caller proved both; it compares no
 // address, name or other claim of the two. The caller of Attach checks how old the two sign-ins are.

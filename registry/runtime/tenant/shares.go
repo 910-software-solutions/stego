@@ -229,6 +229,10 @@ DECLARE
 	v_member boolean;
 	v_blocked timestamptz;
 	v_account uuid := pg_catalog.substring(p_person, ':([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$')::uuid;
+	-- Each account that this sign-in opened, now or before, as in stego_admit.
+	v_persons text[] := ARRAY(SELECT p_person UNION SELECT pg_catalog.split_part(p_person, ':', 1) || ':' || a.id
+		FROM {{schema}}.stego_sign_in_changes AS c CROSS JOIN LATERAL (VALUES (c.account_id), (c.from_account)) AS a (id)
+		WHERE c.sign_in = p_sign_in AND a.id IS NOT NULL);
 BEGIN
 	IF p_person IS NULL OR p_sign_in IS NULL OR p_max_guests IS NULL OR p_max_row IS NULL OR p_max_person IS NULL OR p_max_tenants IS NULL THEN
 		RAISE EXCEPTION 'stego_accept_to_row: no person, no sign-in or no limit';
@@ -252,7 +256,7 @@ BEGIN
 		RETURN QUERY SELECT 'gone'::text, v_member;
 		RETURN;
 	END IF;
-	SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
+	SELECT max(b.blocked_at) INTO v_blocked FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = ANY (v_persons) OR b.sign_in = p_sign_in);
 	IF v_blocked >= v.made_at THEN
 		RETURN QUERY SELECT 'blocked'::text, v_member;
 		RETURN;

@@ -766,13 +766,6 @@ func (s *shareRoutes) redeem(ctx context.Context, req Request, caller authn.Iden
 	return result, made, nil
 }
 
-// secretOf tells whether text has the form of a secret with the prefix prefix.
-func secretOf(prefix, text string) bool {
-	random, ok := strings.CutPrefix(text, prefix)
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(random)
-	return ok && err == nil && len(decoded) == invitationSecretSize
-}
-
 // sharedWith is one share of the list of shares: the account of the person, and whether they are a guest here.
 type sharedWith struct {
 	Share        shareItem `json:"share"`

@@ -283,7 +283,7 @@ func (e *entity) unseenSQL(alias string, seen View) string {
 // digestOf gives the part of a cursor digest that binds it to the view of the repository: a cursor of one view is refused
 // for another.
 func (r *Repository[T]) digestOf(digest string) string {
-	if r.view == 0 || !r.entity.e.marked() {
+	if r.view == 0 || !r.entity.e.marked() && r.entity.e.spec.LiveInTrash == "" {
 		return digest
 	}
 	return treeDigest("view", []string{strconv.Itoa(int(r.view)), digest}, nil)
@@ -427,7 +427,7 @@ func (e *entity) levels() int {
 // marksAbove come after the columns.
 func (e *entity) byID(columns string, id string, seen View, above bool) (string, []any) {
 	if len(e.climbs) == 0 {
-		return "SELECT " + columns + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2" + e.unseenSQL("", seen|Archived), []any{id}
+		return "SELECT " + columns + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2" + e.unseenSQL("", seen|Archived) + e.live("", seen), []any{id}
 	}
 	if above {
 		columns += e.marksAbove()
@@ -436,7 +436,7 @@ func (e *entity) byID(columns string, id string, seen View, above bool) (string,
 	if slices.ContainsFunc(e.climbs, func(up climb) bool { return up.parent != "" }) {
 		args = append(args, e.levels())
 	}
-	return e.aboveSQL() + "SELECT " + columns + " FROM " + e.table + e.tenantSQL() + " AND " + e.spec.Key + " = $2 AND " + e.hidden(seen), args
+	return e.aboveSQL() + "SELECT " + columns + " FROM " + e.table + e.tenantSQL(seen) + " AND " + e.spec.Key + " = $2 AND " + e.hidden(seen), args
 }
 
 // there tells whether a read by ID in the view finds the row id now. It reads no value of the row.

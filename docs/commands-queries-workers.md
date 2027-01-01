@@ -1912,6 +1912,20 @@ runtime writes each log record at the level warn or higher in this way, at most
 10 lines of one event name in each minute, and then one line with the event
 name and the number of lines that it dropped.
 
+### How long a message waits between two attempts
+
+An attempt can fail because the destination is down or gives no clear answer.
+The runtime then sends the message again, with the same key. After an attempt
+with no clear answer, the second attempt comes at once. Each later attempt
+waits: about 1 second, then twice as long each time, up to 5 minutes. A random
+part is taken off, so the messages do not all come back at the same moment. An
+attempt that the destination refused waits from the first time on.
+
+After 25 attempts the runtime parks the message, which takes at least 35
+minutes. Thus a short outage parks no message. A message that must land, such
+as one for SpiceDB, is not parked for its attempts. A message for SpiceDB waits
+at most 2 seconds, so a revocation lands soon after SpiceDB is back.
+
 ### See and resolve the parked messages
 
 In the api mode, the service serves two routes for an operator, behind the
@@ -1953,7 +1967,7 @@ The destination decides which resolutions it accepts (ST-SUP-RP01-LC13):
 
 - An idempotent destination refuses `acted` with 409. To send such a message
   again is safe, and `acted` would lose what the delivery writes. These
-  destinations are idempotent: `authz`, the audit sink, the change events, a
+  destinations are idempotent: `authz`, `authz.cleanup`, the audit sink, the change events, a
   subscription that a worker consumes, and each destination of an effect whose
   component declares it with `idempotent: true` in its setting
   `destinations`. For them, correct the cause and send the message again with
@@ -1996,6 +2010,21 @@ relationship writes and deletes of SpiceDB. When you discard a message that
 removes an access, SpiceDB keeps that access: the revocation is never
 applied. Send the message again with `not_acted`. The destination `authz` is
 idempotent, so it refuses `acted`.
+
+The destination `authz.cleanup` removes the relationships of rows that a call
+deleted in a large number: with `DeleteAll` or `DeleteSome`, or below a deleted
+row of a [tree](trees.md), or with a row that they [follow](follows.md). It has a claim slot of its own, so a large delete
+holds back no new row and no revocation. STEGO uses it only when the schema
+proves that these relationships give nobody a permission on a row that is left.
+The members of a team can have a role on a project. The relationships of such a
+type go through `authz`, before each later write of the same row. So the end of
+somebody's access never waits for a clean-up.
+
+**Note:** The deleted rows are gone for each caller of the service at the commit.
+SpiceDB still holds their relationships until the clean-up is done, for some
+seconds, or for minutes after a delete of tens of thousands of rows. If another
+service asks SpiceDB itself about such a row, it gets the old answer until then.
+Let that service read the row from this service first.
 
 ### Take the change events of another service
 

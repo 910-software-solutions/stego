@@ -313,7 +313,7 @@ func (r Relations) marksOf(to types.Entity, byName map[string]types.Entity, tena
 // rowsIn gives the statement that reads the rows of the child entity e that are in one row of to, which has a trash, by the
 // field f (command.Reference.Rows), or empty: also for an entity whose rows are in a row of another entity too.
 func (r Relations) rowsIn(e types.Entity, f types.Field, to types.Entity, tenantKey string) string {
-	if to.ResourceType == "" || to.Trash == nil || !e.OneParent(r.entities) {
+	if to.ResourceType == "" || to.Trash == nil || !e.OneParent(r.entities) || types.FollowsRow(e) {
 		return ""
 	}
 	return fmt.Sprintf(`SELECT "id"::text FROM public.%s WHERE %s = $1 AND %s = $2::uuid ORDER BY "id" LIMIT $3`, quote(TableName(e.Name)), quote(tenantKey), quote(f.ColumnName()))

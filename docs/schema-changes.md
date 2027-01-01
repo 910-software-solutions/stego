@@ -9,8 +9,8 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate`, `index`, `tree`, `trash`, `archive`, `untrash` and `unarchive`. The
-schema history puts the steps of the changes in order. A step moves one change
+`seal`, `relate`, `index`, `tree`, `follows`, `unfollows`, `trash`, `archive`, `untrash` and
+`unarchive`. The schema history puts the steps of the changes in order. A step moves one change
 to `expand` or to `contract`.
 
 ```yaml
@@ -548,6 +548,95 @@ A change that gives a table with a trash its first rule that is wider than one p
 or that takes the last one away, is refused: take the trash off first.
 
 See [Trash and archive](trash-and-archive.md) for what the settings do.
+## Follows steps
+
+A reference with `follows: true` lets a row go with the row that it names (see
+[Rows that go with another row](follows.md)). The table of the named entity then
+has the nullable column `removed_at` and an index of its marked rows,
+`<table>_removed_at_marked`. A tree uses its column `tree_removed_at`. The table of
+the reference has the index `<table>_<reference>_follows`, in which a removal finds
+its rows. When the tables of the release before have rows, add `follows` with a
+follows step, which has an expand step only:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+schema_changes:
+  - {id: task-follows, kind: follows, entity: Task, field: project_id}
+schema_history:
+  - {change: task-follows, phase: expand}
+```
+
+The step adds the column, which writes no row again, and builds each index
+`CONCURRENTLY`. When other rows follow the same entity already, it builds only the
+index of the reference. An add step that brings the entity or the reference does
+the same work, so declare no follows change beside it.
+
+The release before does not know the mark. Until its last pod stops, such a pod
+still shows a deleted project and its tasks, and it can still add a task to it. The
+worker deletes such a task too. A row that refers to the project and does not
+follow it stops the removal: its message waits, and it ends when you delete that
+row. So do the first delete of a large row after the deploy.
+
+`stego compat` names the follows step to declare. An unfollows step takes `follows`
+away again.
+
+## Unfollows steps
+
+An unfollows step takes `follows: true` off a reference, in two releases
+(ST-SUP-RC01-OC61). You need both, because rows that a caller deleted can still be
+in their tables. The worker deletes them, and until then only `follows` hides them.
+
+The first release keeps `follows: true` and has the expand step:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+schema_changes:
+  - {id: task-ends, kind: unfollows, entity: Task, field: project_id}
+schema_history:
+  - {change: task-ends, phase: expand}
+```
+
+From this release, the delete of a project with a task is refused with 409
+`reference.in_use`. A delete that the release before began goes on: its rows stay
+hidden, and the worker deletes them.
+
+The second release takes `follows: true` out and has the contract step:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add}
+schema_history:
+  - {change: task-ends, phase: expand}
+  - {change: task-ends, phase: contract}
+```
+
+The migration job refuses the contract step, and changes nothing, in two cases:
+
+- A pod of a release before the expand step still runs.
+- A deleted row is left that the new release would show again. The line
+  `migrate: the step is refused` names the change and the number of rows. Let the
+  first release run until its worker deleted them, and run the job again. If the
+  number does not go down, do what [Run a service with a
+  tree](trees.md#run-a-service-with-a-tree) tells.
+
+Rows of a retired tenant do not count: no release shows them.
+
+**References on one way.** When a comment follows a task, and the task follows a
+project, end the upper reference first, or both in one release. `stego validate`
+refuses to end the lower one alone: a comment would keep a task that must go with
+its project.
+
+The column `removed_at` and the indexes stay in the tables. The pods of the first
+release read them while the second release starts. The column is empty and takes no
+space in a row. When you add `follows` again later, its step finds them.
 
 ## Unique steps
 

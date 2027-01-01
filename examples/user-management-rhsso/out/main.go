@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -41,60 +42,76 @@ import (
 
 func main() {
 	stegoMainStarted = time.Now()
+	if len(os.Args) == 2 && os.Args[1] == "check" {
+		stegoruntime.BeginCheck()
+		if err := run(true); err != nil {
+			stegoReportFailure(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	stegoRefuseEnvironment()
 	if len(os.Args) == 2 && os.Args[1] == "migrate" {
-		if err := stegoruntime.Migrate(context.Background()); err != nil {
+		if err := stegoGuard(func() error { return stegoruntime.Migrate(context.Background()) }); err != nil {
 			stegoReportFailure(os.Stderr, &stegoServiceFailure{stage: stegoruntime.MigrationStage(err), cause: err})
 			os.Exit(1)
 		}
 		return
 	}
-	if err := run(); err != nil {
+	if err := run(false); err != nil {
 		stegoReportFailure(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run() (stegoErr error) {
+func run(stegoCheck bool) (stegoErr error) {
 	stegoStage := "startup"
 	var stegoModes []string
 	defer func() {
+		if value := recover(); value != nil {
+			stegoErr = stegoPanicked(value, stegoCheck)
+		}
 		if errors.Is(stegoErr, stegohealth.ErrStopped) {
 			stegoErr = nil
 		}
 		if stegoErr != nil {
-			stegoErr = &stegoServiceFailure{stage: stegoStage, cause: stegoErr, tasks: stegoTaskNames(stegoErr), abortedTasks: stegoAbortedTaskNames(stegoErr), modes: stegoModes}
+			stegoErr = &stegoServiceFailure{stage: stegoStage, cause: stegoErr, tasks: stegoTaskNames(stegoErr), abortedTasks: stegoAbortedTaskNames(stegoErr), modes: stegoModes, check: stegoCheck}
 		}
 	}()
 	stegoStage = "modes"
-	if stegoModes, stegoErr = stegoruntime.Modes(); stegoErr != nil {
-		return stegoErr
+	if !stegoCheck {
+		if stegoModes, stegoErr = stegoruntime.Modes(); stegoErr != nil {
+			return stegoErr
+		}
 	}
 	slog.SetDefault(slog.New(stegootel.NewProcessHandler(stegoServiceName)))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	stegoStage = "http.configure"
-	stegoStartStage(stegoStage)
-	addr, err := stegoHTTPAddress()
-	if err != nil {
-		return err
+	var stegoHTTP *stegoHTTPStart
+	if !stegoCheck {
+		stegoStage = "http.configure"
+		stegoStartStage(stegoStage)
+		addr, err := stegoHTTPAddress()
+		if err != nil {
+			return err
+		}
+		httpTLS, err := stegoHTTPTransport()
+		if err != nil {
+			return &stegoSettingFault{variable: "STEGO_HTTP_TLS_CERT", cause: err, problem: "or STEGO_HTTP_TLS_KEY or STEGO_HTTP_REQUIRE_TLS is refused: give the absolute paths of a PEM certificate and of its key, which only the service may read, and 0 or 1"}
+		}
+		stegoStage = "http.listen"
+		stegoStartStage(stegoStage)
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			return &stegoListenFault{cause: err}
+		}
+		if httpTLS != nil {
+			listener = tls.NewListener(listener, httpTLS)
+		}
+		slog.InfoContext(ctx, "the server listens", "event.name", "service.listening", "server", "http", "address", listener.Addr().String())
+		stegoHTTP = stegoStartHTTP(ctx, listener)
+		defer stegoHTTP.stop()
 	}
-	httpTLS, err := stegoHTTPTransport()
-	if err != nil {
-		return &stegoSettingFault{variable: "STEGO_HTTP_TLS_CERT", cause: err, problem: "or STEGO_HTTP_TLS_KEY or STEGO_HTTP_REQUIRE_TLS is refused: give the absolute paths of a PEM certificate and of its key, which only the service may read, and 0 or 1"}
-	}
-	stegoStage = "http.listen"
-	stegoStartStage(stegoStage)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return &stegoListenFault{cause: err}
-	}
-	if httpTLS != nil {
-		listener = tls.NewListener(listener, httpTLS)
-	}
-	slog.InfoContext(ctx, "the server listens", "event.name", "service.listening", "server", "http", "address", listener.Addr().String())
-	stegoHTTP := stegoStartHTTP(ctx, listener)
-	defer stegoHTTP.stop()
 	// Slot wiring — fills composed via operators.
 	// Slot: before_create (gate) for org-users
 	beforeCreateOrgUsersGate := slots.NewBeforeCreateGate(
@@ -152,6 +169,7 @@ func run() (stegoErr error) {
 	stegoStartStage("component.rest-api.constructor[3]")
 	orgSettingsHandler := api.NewOrgSettingsHandler(service.CollectionRuntime())
 
+	stegoStage = "http.handler"
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/user-mgmt/v1/organizations", organizationsHandler.Create)
 	mux.HandleFunc("GET /api/user-mgmt/v1/organizations/{id}", organizationsHandler.Read)
@@ -191,6 +209,9 @@ func run() (stegoErr error) {
 	topMux.Handle("GET /.well-known/oauth-protected-resource", service.SignIn())
 	topMux.Handle("GET /.well-known/oauth-protected-resource/", service.SignIn())
 	topMux.Handle("/", tracingRuntime.Handler(cORSMiddleware(service.Middleware(mux, tracingRuntime.Route(validationMiddleware(mux))))))
+	if stegoCheck {
+		return nil
+	}
 	stegoHTTP.open(topMux, tracingRuntime.HTTPErrorLog())
 	stegoLogStartStages(ctx)
 	stegoStage = "service.run"
@@ -276,6 +297,8 @@ type stegoServiceFailure struct {
 	tasks        []string
 	abortedTasks []string
 	modes        []string
+	// check tells that the process is the check of the start, which read no setting, so the record may name the reason.
+	check bool
 }
 
 func (e *stegoServiceFailure) Error() string { return "service failed at " + e.stage }
@@ -424,7 +447,9 @@ func stegoCauseClass(err error) string {
 func stegoReportFailure(output io.Writer, err error) {
 	stage := "service.run"
 	var tasks, abortedTasks, modes []string
+	check := false
 	if failure, ok := err.(*stegoServiceFailure); ok {
+		check = failure.check
 		stage = failure.stage
 		tasks = failure.tasks
 		abortedTasks = failure.abortedTasks
@@ -453,6 +478,16 @@ func stegoReportFailure(output io.Writer, err error) {
 			remedy = text
 		}
 	}
+	// The check of the start names the reason of a fault of the declaration too: a text of the runtime about what stego
+	// generated from the declaration. The process of the check removed its environment before anything else, so the text
+	// can hold no value of a setting. No other process gives it.
+	var reason string
+	var reasoned interface{ FaultReason() string }
+	if check && fault != "" && errors.As(err, &reasoned) {
+		if text := reasoned.FaultReason(); stegoRemedyText(text) {
+			reason = text
+		}
+	}
 	// The record has the one form of each line of the runtime (walkthrough 25, L-1): the timestamp in UTC, the
 	// severity, the service name, the event name and the message, and its fields under attributes with the prefix
 	// stego.; a list is one text with its names joined by commas.
@@ -467,7 +502,7 @@ func stegoReportFailure(output io.Writer, err error) {
 	line = append(line, `,"event.name":"service.failed","message":"Service failed","attributes":{"stego.stage":`...)
 	line = text(line, stage)
 	for _, attr := range []struct{ key, value string }{{"stego.tasks", strings.Join(tasks, ",")}, {"stego.aborted_tasks", strings.Join(abortedTasks, ",")},
-		{"stego.modes", strings.Join(modes, ",")}, {"stego.fault", fault}, {"stego.object", object}, {"stego.remedy", remedy},
+		{"stego.modes", strings.Join(modes, ",")}, {"stego.fault", fault}, {"stego.object", object}, {"stego.remedy", remedy}, {"stego.reason", reason},
 		{"stego.cause", stegoCauseClass(err)}, {"stego.sqlstate", stegoSQLState(err)}} {
 		if attr.value == "" {
 			continue
@@ -491,6 +526,47 @@ func stegoReportFailure(output io.Writer, err error) {
 	case <-done:
 	case <-timer.C:
 	}
+}
+
+// stegoPanic is a start that stopped with a panic. reason is empty but in the check of the start.
+type stegoPanic struct{ reason string }
+
+func (stegoPanic) Error() string { return "the start stopped with a panic" }
+
+// FaultClass, FaultObject, FaultRemedy and FaultReason give the failure record its texts.
+func (stegoPanic) FaultClass() string  { return "panic" }
+func (stegoPanic) FaultObject() string { return "process" }
+func (stegoPanic) FaultRemedy() string {
+	return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code: run env -i ./service check, which needs no setting and names the reason; correct the fill, or report the stage, the reason and the declaration to the maintainers of stego"
+}
+func (p stegoPanic) FaultReason() string { return p.reason }
+
+// stegoPanicked gives the error of the panic value: with its text when shown, which only the check is, as printable ASCII
+// of at most 512 bytes.
+func stegoPanicked(value any, shown bool) error {
+	if !shown {
+		return stegoPanic{}
+	}
+	text := []byte(fmt.Sprint(value))
+	if len(text) > 512 {
+		text = text[:512]
+	}
+	for i, c := range text {
+		if c < 0x20 || c > 0x7e {
+			text[i] = ' '
+		}
+	}
+	return stegoPanic{reason: string(text)}
+}
+
+// stegoGuard runs run and gives a panic of it as an error.
+func stegoGuard(run func() error) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = stegoPanicked(value, false)
+		}
+	}()
+	return run()
 }
 
 // stegoHTTPServer sets limits for the generated request-response API.

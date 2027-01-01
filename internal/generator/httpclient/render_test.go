@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
@@ -24,6 +25,9 @@ var keyTests []byte
 
 //go:embed testdata/trust_test.go
 var trustTests []byte
+
+//go:embed testdata/cause_test.go
+var causeTests []byte
 
 func TestStreamRequestIsolation(t *testing.T) { testStreams(t, false) }
 func TestStreamLimitOptions(t *testing.T)     { testStreams(t, true) }
@@ -122,6 +126,26 @@ func TestNotSent(t *testing.T) {
 	})
 }
 
+func TestRequestCause(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T17 Only the client of the browser backend keeps the cause of a failed request, and its text stays fixed", func(t *testing.T) {
+		file, err := RenderProxy("client", "", 0, FollowLinks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runClientTest(t, file, "cause_test.go", causeTests, "TestRequestCause")
+		for name, render := range map[string]func(string, string) (gen.File, error){"CLI": RenderCLI, "SDK": RenderSDK,
+			"service": func(namespace, tracing string) (gen.File, error) { return Render(namespace, tracing, FollowLinks) }} {
+			other, err := render("client", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(other.Bytes(), []byte("requestError")) {
+				t.Errorf("the client of the %s keeps causes too, so its component needs a new version", name)
+			}
+		}
+	})
+}
+
 // runTrustTest runs the test name of testdata/trust_test.go in a module that holds the client of RenderCLI.
 func runTrustTest(t *testing.T, name string) {
 	t.Helper()
@@ -129,9 +153,16 @@ func runTrustTest(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runClientTest(t, file, "trust_test.go", trustTests, name)
+}
+
+// runClientTest runs the test name of the file source, with the helpers of isolation_test.go, in a module that holds
+// the client file.
+func runClientTest(t *testing.T, file gen.File, source string, tests []byte, name string) {
+	t.Helper()
 	dir := t.TempDir()
 	files := map[string][]byte{"go.mod": []byte("module example.com/trust-test\ngo 1.26.12\n"), "client.go": file.Bytes(),
-		"isolation_test.go": isolationTests, "trust_test.go": trustTests}
+		"isolation_test.go": isolationTests, source: tests}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
 			t.Fatal(err)
@@ -141,7 +172,7 @@ func runTrustTest(t *testing.T, name string) {
 	cmd.Dir = dir
 	cmd.Env = localtest.GoEnv()
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the CLI client: %v\n%s", err, output)
+		t.Fatalf("the generated client: %v\n%s", err, output)
 	}
 }
 

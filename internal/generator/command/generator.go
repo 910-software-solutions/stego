@@ -240,14 +240,13 @@ type relationHelper struct {
 
 // resource is the resource of a command's permission: its type and the table of the entity that has it.
 type resource struct {
+	entity       string // the entity that the resource type is of
 	resourceType string
 	table        string
 	keyCast      string
-	// owner is the entity of the resource.
-	owner string
-	// entity is the entity of the resource when the command writes it, or empty: a request that changes the row names
-	// the version of it (ST-SUP-RP10-LC77).
-	entity string
+	// written tells whether the command writes the entity of the resource: a request that changes the row then names the
+	// version of it (ST-SUP-RP10-LC77).
+	written bool
 }
 
 // param is one path parameter of a command's route and the request field that holds it.
@@ -723,10 +722,8 @@ func (m *model) planPermission(cmd *command, byName map[string]types.Entity) err
 	if owner.Tenant != "" && owner.Tenant != "owned" {
 		return fmt.Errorf("command: the resource of the command %s is the entity %s, which is not owned by a tenant", decl.Name, owner.Name)
 	}
-	cmd.resource = &resource{resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid", owner: owner.Name}
-	if slices.Contains(decl.Writes, owner.Name) {
-		cmd.resource.entity = owner.Name
-	}
+	cmd.resource = &resource{entity: owner.Name, resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid"}
+	cmd.resource.written = slices.Contains(decl.Writes, owner.Name)
 	// The runtime checks the token statement at start against one form of plain identifiers (ST-SUP-RP10-LC31).
 	if !sqlName.MatchString(cmd.resource.table) {
 		return fmt.Errorf("command: the resource table %q of the command %s is not a plain SQL name", cmd.resource.table, decl.Name)

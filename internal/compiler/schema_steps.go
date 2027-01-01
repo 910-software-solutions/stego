@@ -95,9 +95,10 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 // index of a string field in the search at its expand step (ST-SUP-RC01-OC55). A tree gives the table of its entity the
 // column and the index of a tree at its expand step, and checks the rows (ST-SUP-RC01-OC59). A trash and an
 // archive give the table of their entity the columns and the indexes of a mark, and an untrash and an unarchive take them
-// away when no row has the mark (ST-SUP-RC01-OC60).
+// away when no row has the mark (ST-SUP-RC01-OC60). An unfollows lets a delete end at its expand step, and waits at its
+// contract step until no removed row is left (ST-SUP-RC01-OC61).
 var generatedSchemaKinds = map[string]bool{"add": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true, "index": true, "tree": true,
-	"trash": true, "archive": true, "untrash": true, "unarchive": true}
+	"follows": true, "unfollows": true, "trash": true, "archive": true, "untrash": true, "unarchive": true}
 
 // unbuiltSchemaChanges refuses a declaration with a schema change of a kind that generation does not carry out
 // yet, naming the change and its kind. Checking still accepts it (stego validate), so the author can declare it.

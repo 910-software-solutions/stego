@@ -25,8 +25,8 @@ const _ = uint(RoundCeiling - RoundBound)
 
 // RelaySlots is the number of claim slots that the destination authz asks for (outbox.Destination.Slots), so the
 // deliveries of a burst wait together and land in the same rounds. The worker gives them within the connections that
-// its pool already has. With two more destinations it runs 11 slots and needs 13 connections, which the default pool of
-// 16 holds.
+// its pool already has. With CleanupDestination and two more destinations it runs 11 slots and needs 13 connections,
+// which the default pool of 16 holds.
 const RelaySlots = 8
 
 // landing is one tuple write that a delivery waits for.

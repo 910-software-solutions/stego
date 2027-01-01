@@ -709,6 +709,9 @@ func schemaNames(table tableModel, key string) []string {
 	for _, column := range table.prefix {
 		names = append(names, prefixName(table.name, column))
 	}
+	for _, column := range table.follows {
+		names = append(names, followsName(table.name, column))
+	}
 	return names
 }
 

@@ -395,6 +395,7 @@ func normalized(table tableModel) tableModel {
 	table.foreign = slices.SortedFunc(slices.Values(table.foreign), func(a, b foreignModel) int { return strings.Compare(a.name, b.name) })
 	table.search = slices.Sorted(slices.Values(table.search))
 	table.prefix = slices.Sorted(slices.Values(table.prefix))
+	table.follows = slices.Sorted(slices.Values(table.follows))
 	table.unique = slices.SortedFunc(slices.Values(table.unique), func(a, b []string) int { return slices.Compare(a, b) })
 	// Which columns hold a secret is a mark of the manifest, not of the schema that a step changes.
 	table.secret = nil
@@ -407,5 +408,5 @@ func normalized(table tableModel) tableModel {
 // (ST-SUP-RC01-OC60).
 func fixedColumn(table tableModel, column string) bool {
 	return slices.Contains([]string{keyColumn, createdColumn, updatedColumn, versionColumn, tokenColumn}, column) || slices.Contains(table.lead, column) ||
-		(table.tree != "" && column == types.TreeRemovedColumn) || slices.Contains(table.marks.names(), column) || slices.Contains(table.open.leaving.names(), column)
+		(table.tree != "" && column == types.TreeRemovedColumn) || (table.removed != "" && column == table.removed) || slices.Contains(table.marks.names(), column) || slices.Contains(table.open.leaving.names(), column)
 }

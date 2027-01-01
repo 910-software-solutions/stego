@@ -276,19 +276,20 @@ func (g *ProvisioningGrants) subjects(ctx context.Context, db *sql.Conn, owner, 
 // describes it.
 const SignInTakenOffEvent = "migrate.provisioning.sign_in_taken_off"
 
-// tellTakenOff writes a line for each person of list whose sign-in opens no account and was taken off one. The job makes a
+// tellTakenOff writes a line for each person of list whose sign-in opens no account and was taken off one,
+// by the person or by a recovery of the account. The job makes a
 // new account for it and gives that one the relation, as the list says. This is wrong when the person took the sign-in off
 // because somebody else has it, and only the operator can know.
 func tellTakenOff(ctx context.Context, tx *sql.Tx, schema string, list grantList) error {
 	for i, in := range list.persons {
 		digest := sha256.Sum256([]byte(in.Issuer + "\x00" + in.Subject))
 		var off bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+quote(schema)+".stego_sign_in_changes WHERE sign_in = $1 AND change = 'detached') AND NOT EXISTS (SELECT 1 FROM "+
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+quote(schema)+".stego_sign_in_changes WHERE sign_in = $1 AND change IN ('detached', 'ended')) AND NOT EXISTS (SELECT 1 FROM "+
 			quote(schema)+".stego_sign_ins WHERE issuer = $2 AND subject = $3)", digest[:], in.Issuer, in.Subject).Scan(&off); err != nil {
 			return err
 		}
 		if off {
-			slog.WarnContext(ctx, "the migration job gives a relation to a sign-in that a person took off their account", otel.SlogEventKey, SignInTakenOffEvent,
+			slog.WarnContext(ctx, "the migration job gives a relation to a sign-in that was taken off its account", otel.SlogEventKey, SignInTakenOffEvent,
 				"relation", list.relation, "place", i+1, "stego.remedy",
 				"put the sign-in that the person uses now in the list, and run the job again")
 		}

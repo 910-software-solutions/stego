@@ -262,6 +262,8 @@ func TestTenantMembers(t *testing.T) {
 		{"the weaker proof with no reason", "recent_sign_in: {proof: issued_at}", "recent_sign_in.reason", "state the reason"},
 		{"a short invitation", "invitation_life: 59m", "invitation_life", "1h to 168h"},
 		{"a long invitation", "invitation_life: 169h", "invitation_life", "1h to 168h"},
+		{"a wait below zero", "recovery_wait: -1s", "recovery_wait", "0s, which is no wait, to 720h"},
+		{"a long wait", "recovery_wait: 721h", "recovery_wait", "0s, which is no wait, to 720h"},
 		{"no open invitation", "open_invitations: 0", "open_invitations", "from 1 to 1000"},
 		{"too many open invitations", "open_invitations: 1001", "open_invitations", "from 1 to 1000"},
 		{"no member", "max_members: 0", "max_members", "from 1 to 10000"},
@@ -289,8 +291,8 @@ func TestTenantMembers(t *testing.T) {
 		})
 	}
 	t.Run(inv122+" The two ends of each range and the weaker proof with a reason pass", func(t *testing.T) {
-		for _, setting := range []string{"recent_sign_in: {within: 1m}, invitation_life: 1h, open_invitations: 1, max_members: 1",
-			"recent_sign_in: {within: 24h, proof: issued_at, reason: the provider signs no auth_time}, invitation_life: 168h, open_invitations: 1000, max_members: 10000"} {
+		for _, setting := range []string{"recent_sign_in: {within: 1m}, invitation_life: 1h, recovery_wait: 0s, open_invitations: 1, max_members: 1",
+			"recent_sign_in: {within: 24h, proof: issued_at, reason: the provider signs no auth_time}, invitation_life: 168h, recovery_wait: 720h, open_invitations: 1000, max_members: 10000"} {
 			expectAccepted(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+setting+"}", ""))
 		}
 	})

@@ -406,8 +406,8 @@ func TestKubernetesBaseApply(t *testing.T) {
 		if !slices.Contains(stages[0], "COPY go.mod go.sum ./") || !slices.Contains(stages[0], "COPY out/ ./out/") {
 			t.Errorf("the build stage does not copy the module files and the generated output: %v", stages[0])
 		}
-		if len(runs) != 1 {
-			t.Fatalf("the build stage runs %v, not the one build", runs)
+		if len(runs) != 2 || !strings.Contains(runs[1], "timeout 60 env -i "+delivery.ImageExecutable+" check;") || !slices.Contains(stages[0], "USER "+delivery.ImageUser) {
+			t.Fatalf("the build stage is %v, not the build and then the start check as another user", stages[0])
 		}
 		run := runs[0]
 		if !strings.HasPrefix(run, "env -i ") {

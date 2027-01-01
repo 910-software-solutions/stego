@@ -155,6 +155,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Service = append(faults.Service, validateIdempotency(service)...)
 	faults.Service = append(faults.Service, validateIdempotencyValues(service)...)
 	faults.Service = append(faults.Service, validateProblemBase(service)...)
+	faults.Service = append(faults.Service, validateStartable(service)...)
 	faults.Service = append(faults.Service, validateServerFactories(service)...)
 	faults.Service = append(faults.Service, validateDefaultsLeft(service)...)
 	faults.Service = append(faults.Service, validateTenancyKey(service)...)
@@ -186,6 +187,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateKeyBytes(service)...)
 	faults.Entities = append(faults.Entities, validateDeclaredInvariants(service)...)
 	faults.Entities = append(faults.Entities, validateTrees(service)...)
+	faults.Entities = append(faults.Entities, validateFollows(service)...)
 	faults.Entities = append(faults.Entities, validateRemovedSettings(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateMarks(service)...)
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
@@ -296,8 +298,8 @@ func validateFieldDefaults(entities []types.Entity) []ValidationError {
 
 // defaultSuits tells whether a field's default suits its type. A ref holds the key of the row it refers to, which
 // is a UUID, so its default must be a UUID in the 8-4-4-4-12 hex form: the create that leaves out the field stores
-// it (security review of PR #399, L1). A type whose default form the format does not fix (bytes, timestamp, jsonb)
-// accepts any default here, except on the server-managed generation field, whose default the generated handlers
+// it (security review of PR #399, L1). A default of a bytes, a timestamp or a jsonb field is a text that PostgreSQL reads
+// as the type (storedDefault), except on the server-managed generation field, whose default the generated handlers
 // write as a Go literal, so it must be a string, an integer or a boolean of its type.
 func defaultSuits(f types.Field) bool {
 	if f.Name == "generation" {
@@ -350,6 +352,8 @@ func defaultSuits(f types.Field) bool {
 			}
 		}
 		return false
+	case types.FieldTypeTimestamp, types.FieldTypeJsonb, types.FieldTypeBytes:
+		return storedDefault(f.Type, f.Default)
 	}
 	return true
 }

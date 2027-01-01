@@ -433,11 +433,12 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
 		_, _, marks := change.Mark()
-		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && !marks && !change.UniqueOfField(c.Entities) && !invariant {
+		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && change.Kind != types.FollowsKind && change.Kind != types.UnfollowsKind && !marks && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
-		if invariant {
-			// The unique index of the invariant comes at the contract step (ST-SUP-RC01-OC35).
+		if invariant || change.Kind == types.UnfollowsKind {
+			// The unique index of the invariant comes at the contract step (ST-SUP-RC01-OC35), and the rows of a reference
+			// stop to follow there (ST-SUP-RC01-OC61).
 			if at, contracted := contract[change.ID]; !contracted || at >= steps {
 				undo = append(undo, change)
 			}
@@ -459,9 +460,10 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 	}
 	shaped.Collections = append([]types.Collection(nil), c.Collections...)
 	// An index is undone by taking the change off the schema changes of the shape: the prefix index of its field is
-	// in the shape only while an index change names the field (PrefixIndexed, ST-SUP-RC01-OC55).
+	// in the shape only while an index change names the field (PrefixIndexed, ST-SUP-RC01-OC55). The mark and the index
+	// that an unfollows change leaves are in the shape in the same way (types.KeepsRemovedColumn).
 	shaped.SchemaChanges = slices.DeleteFunc(slices.Clone(c.SchemaChanges), func(change types.SchemaChange) bool {
-		return change.Kind == "index" && slices.ContainsFunc(undo, func(u types.SchemaChange) bool { return u.ID == change.ID })
+		return (change.Kind == "index" || change.Kind == types.UnfollowsKind) && slices.ContainsFunc(undo, func(u types.SchemaChange) bool { return u.ID == change.ID })
 	})
 	sort.SliceStable(undo, func(i, j int) bool { return first[undo[i].ID] > first[undo[j].ID] })
 	for _, change := range undo {
@@ -518,6 +520,19 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 				references[change.Field] = ref
 				shaped.Entities[at].References = references
 			}
+			continue
+		}
+		if change.Kind == types.FollowsKind || change.Kind == types.UnfollowsKind {
+			// A follows is undone by taking it off its reference, so the mark of the removed rows leaves the shape of the
+			// referenced entity, unless other rows follow it too, and an unfollows by putting it back (ST-DECL-INV130).
+			ref, ok := shaped.Entities[at].References[change.Field]
+			if !ok || (change.Kind == types.FollowsKind && !ref.Follows) {
+				return Context{}, fmt.Errorf("schema change %q of kind %s names the reference %s.%s, which the declaration does not declare so at its step", change.ID, change.Kind, change.Entity, change.Field)
+			}
+			references := maps.Clone(shaped.Entities[at].References)
+			ref.Follows = change.Kind == types.UnfollowsKind
+			references[change.Field] = ref
+			shaped.Entities[at].References = references
 			continue
 		}
 		if change.Kind == "within" {
@@ -1370,6 +1385,13 @@ type Wiring struct {
 	// component can supply it.
 	MigrationJob *MigrationJobSpec
 
+	// StartCheck selects the generated functions of the check of the start,
+	// the process with the one argument check: main.go calls Begin before
+	// anything else and then runs run, whose constructors open nothing and
+	// which returns before the service listens. Only one component can
+	// supply them.
+	StartCheck *StartCheckSpec
+
 	// SchemaCheck selects a generated function with signature
 	// func(context.Context, *sql.DB) error that main.go runs after the
 	// database ping and before the access check, at the stage that the
@@ -1407,6 +1429,17 @@ type MigrationJobSpec struct {
 	Namespace string
 	Function  string
 	Stage     string
+}
+
+// StartCheckSpec names the generated functions of the check of the start, in
+// the package of the import path Namespace. Begin, with signature func(),
+// makes the process the check. Database, with signature func() *sql.DB, gives
+// the check a pool that opens no connection, in place of the database that
+// main.go opens for its constructors, and gives nil in each other process.
+type StartCheckSpec struct {
+	Namespace string
+	Begin     string
+	Database  string
 }
 
 // SchemaCheckSpec names the generated schema check and the function with
@@ -1507,3 +1540,15 @@ const SQLDatabase Resource = "sql-database"
 // OptionalSQLDatabase supplies the process pool, or nil when no consumed
 // constructor requires a database. It does not create a database dependency.
 const OptionalSQLDatabase Resource = "optional-sql-database"
+
+// DroppedTables gives the dropped entities whose table this release still has: a drop takes the table away at its
+// contract step (ST-SUP-RC01-OC34).
+func (c Context) DroppedTables() []types.Entity {
+	var out []types.Entity
+	for _, e := range c.DroppedEntities {
+		if !slices.ContainsFunc(c.SchemaHistory, func(s types.SchemaStep) bool { return s.Change == e.DroppedBy && s.Phase == "contract" }) {
+			out = append(out, e)
+		}
+	}
+	return out
+}

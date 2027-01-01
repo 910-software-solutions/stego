@@ -55,8 +55,14 @@ func modeSelectionExpression(input AssemblerInput, imports importResult, consume
 // the database and every constructor, so that an unknown mode, a mode that the declaration does not state or an
 // argument that is not a mode stops the start at that stage, and the failure record of every later failure names
 // the selected modes (ST-GEN-INV26, ST-GEN-INV16).
-func writeModeSelection(buf *bytes.Buffer, call string) {
+//
+// The process of the check (checked) runs no mode and has another argument, so it reads none.
+func writeModeSelection(buf *bytes.Buffer, call string, checked bool) {
 	if call == "" {
+		return
+	}
+	if checked {
+		fmt.Fprintf(buf, "	stegoStage = \"modes\"\n\tif !stegoCheck {\n\t\tif stegoModes, stegoErr = %s; stegoErr != nil {\n\t\t\treturn stegoErr\n\t\t}\n\t}\n", call)
 		return
 	}
 	fmt.Fprintf(buf, "	stegoStage = \"modes\"\n\tif stegoModes, stegoErr = %s; stegoErr != nil {\n\t\treturn stegoErr\n\t}\n", call)

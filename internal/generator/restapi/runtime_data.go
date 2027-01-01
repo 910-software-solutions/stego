@@ -14,6 +14,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/follows"
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/generator/query"
 	"github.com/910-software-solutions/stego/internal/types"
@@ -1749,7 +1750,7 @@ func (w *runtimeHandlerWriter) declarations() {
 				// The table is named with its schema, so no relation of the same name earlier on the search path
 				// stands in for it.
 				token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", table)
-				w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s, ValidID: command.ValidUUID},\n", p, e.ResourceType, token, w.resourceMarks())
+				w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s, %sValidID: command.ValidUUID},\n", p, e.ResourceType, token, w.resourceMarks(), command.LiveSpec(w.ctx.Entities, e.Name, "tenant_id"))
 			}
 			w.f("}))\n\n")
 		}
@@ -3594,7 +3595,7 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection, relatio
 	names := slices.Sorted(maps.Keys(links))
 	var b bytes.Buffer
 	b.WriteString("package data\n\nimport (\n\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n)\n\n")
-	tenant := strconv.Quote(ctx.Tenancy.Key)
+	tenant, live := strconv.Quote(ctx.Tenancy.Key), follows.New(ctx.Entities, ctx.Tenancy.Key)
 	for _, typeName := range names {
 		entity, link := links[typeName][0], links[typeName][1]
 		if _, ok := entities[typeName]; ok {
@@ -3621,15 +3622,23 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection, relatio
 			load += "\tif v.Link, err = r.Text(" + strconv.Quote(column) + "); err != nil {\n\t\treturn " + name + "Link{}, err\n\t}\n"
 		}
 		from := fmt.Sprintf(`%s FROM public.%s WHERE %s = $1`, columns, strconv.Quote(table), tenant)
-		row := from + ` AND "id" = $2::uuid`
+		// A row that is removed, or that follows a removed row, is no link of a chain (ST-SUP-RP10-LC79).
+		row := from + ` AND "id" = $2::uuid` + live.Live(entity, "")
+		hidden := ""
+		if text := live.Live(entity, follows.Row); text != "" {
+			hidden = fmt.Sprintf("\n\tLive: %q,", text)
+			if live.TrashAbove(entity) != "" {
+				hidden += fmt.Sprintf("\n\tLiveInTrash: %q,", live.InTrash().Live(entity, follows.Row))
+			}
+		}
 		fmt.Fprintf(&b, "// %sLink is the key of one stored %s", name, entity)
 		if column != "" {
 			fmt.Fprintf(&b, " and its field %s, which names its parent in the path", link)
 		}
 		fmt.Fprintf(&b, ".\n// The parent chain check reads it with no permission decision, and reads no other field of the row\n// (ST-SUP-RC20-OC24).\ntype %sLink struct {\n\tID   string\n\tLink string\n}\n\n", name)
 		fmt.Fprintf(&b, "// %sLinkView is the declaration of the link of %s for the query runtime. It has no resource type, so a read\n// through it decides no permission.\n", camel, entity)
-		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\", Link: true,\n\tColumns: []string{%s},\n%s}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
-			camel, name+"Link", table, viewColumns, marks[entity].LinkMarks(), name, name, load)
+		fmt.Fprintf(&b, "var %sLinkView = must(query.NewEntity(query.Spec{Name: %q, Schema: \"public\", Table: %q, Key: \"id\", Link: true,\n\tColumns: []string{%s},%s\n%s}, func(r query.Row) (%sLink, error) {\n\tvar v %sLink\n\tvar err error\n%s\treturn v, nil\n}))\n\n",
+			camel, name+"Link", table, viewColumns, hidden, marks[entity].LinkMarks(), name, name, load)
 		fmt.Fprintf(&b, "// Entity%sLinkView is the declaration of the link of %s that the parent chain check of a query reads through.\nfunc Entity%sLinkView() *query.Entity[%sLink] { return %sLinkView }\n\n", name, entity, name, name, camel)
 		fmt.Fprintf(&b, "// %sLinkEntity is the declaration of the link of %s for the command runtime. It has no resource type, so a read\n// through it decides no permission. Its write statements match no row, so no write goes through it.\n", name, entity)
 		fmt.Fprintf(&b, "var %sLinkEntity = command.Must(command.NewEntity(command.EntitySpec[%sLink]{\n\tName: %q,\n\tLink: true,\n", name, name, name+"Link")

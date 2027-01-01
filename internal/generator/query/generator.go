@@ -116,6 +116,10 @@ type entity struct {
 	tree *TreeRead
 	// marks is what it reads of the marks of the rows, or nil for an entity on whose rows no mark holds.
 	marks *MarkRead
+	// live is the condition that hides a removed row and the rows that follow it, or empty (query.Spec.Live).
+	live string
+	// liveInTrash is live for a view that reads the trash, or empty when both are one (query.Spec.LiveInTrash).
+	liveInTrash string
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -293,6 +297,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		if err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}
+		e.live, e.liveInTrash = liveRows(ctx.Entities, e), liveInTrash(ctx.Entities, e)
 		if err := e.bindTree(trees); err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}

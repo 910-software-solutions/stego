@@ -36,7 +36,7 @@ func TestPurgeTrash(t *testing.T) {
 			`INSERT INTO mark_projects (tenant_id, id, name) VALUES ('t2', 'other', 'other')`,
 			`UPDATE mark_projects SET trashed_at = now() - interval '31 days', trashed_by = 'u-9' WHERE id <> 'p230'`,
 			old("mark_nodes", "due", "30 days 1 minute"), old("mark_nodes", "young", "29 days 23 hours"))
-		report, err := PurgeTrash(e.ctx, e.rt, "public", purges(e)...)
+		report, err := PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...)
 		if err != nil || report.Deleted != 1+229+1 || len(report.Late) != 0 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
@@ -53,7 +53,7 @@ func TestPurgeTrash(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM stego_outbox.messages WHERE destination = $1 AND convert_from(payload, 'UTF8') LIKE '%' || $2 || '%'`, authz.DestinationName, "node"); n == 0 {
 			t.Error("the relationships of the row stay")
 		}
-		if report, err = PurgeTrash(e.ctx, e.rt, "public", purges(e)...); err != nil || report.Deleted != 0 {
+		if report, err = PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...); err != nil || report.Deleted != 0 {
 			t.Errorf("a second purge gave %+v and %v", report, err)
 		}
 	})
@@ -65,7 +65,7 @@ func TestPurgeTrash(t *testing.T) {
 			old("mark_projects", "used", "30 days 23 hours"), old("mark_projects", "free", "30 days 1 hour"))
 		run := func(want int64, late ...string) {
 			t.Helper()
-			report, err := PurgeTrash(e.ctx, e.rt, "public", purges(e)...)
+			report, err := PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...)
 			if err != nil || report.Deleted != want || !slices.Equal(report.Late, late) {
 				t.Fatalf("the purge gave %+v and %v, want %d rows and late %v", report, err, want, late)
 			}
@@ -95,7 +95,7 @@ func TestPurgeTrash(t *testing.T) {
 			}
 		}
 		rt := e.runtime(func(c *Config) { c.Tenants, c.Children = tenantsOf{}, e.rt.cfg.Children })
-		if report, err := PurgeTrash(e.ctx, rt, "public", purges(e)...); err != nil || report.Deleted != 2 || len(report.Late) != 0 {
+		if report, err := PurgeTrash(e.ctx, rt, "public", nil, purges(e)...); err != nil || report.Deleted != 2 || len(report.Late) != 0 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
 		left("f:2 f2:2 gone:2 listed:2 live:2")
@@ -136,7 +136,7 @@ func TestPurgeTrash(t *testing.T) {
 			`INSERT INTO mark_nodes (tenant_id, id, parent_id, name) SELECT 't2', 'q' || i, 'r1', 'q' FROM generate_series(1, 450) i`,
 			old("mark_nodes", "n1", "31 days"), old("mark_nodes", "r", "31 days"))
 		rt := e.runtime(func(c *Config) { c.Tenants = tenantsOf{"t2": true} })
-		if report, err := PurgeTrash(e.ctx, rt, "public", purges(e)...); err != nil || report.Deleted != 2 {
+		if report, err := PurgeTrash(e.ctx, rt, "public", nil, purges(e)...); err != nil || report.Deleted != 2 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
 		e.wantState("n1-! n2<n1 n3<n2")
@@ -150,7 +150,7 @@ func TestPurgeTrash(t *testing.T) {
 			t.Errorf("%d rows of the retired tenant are audited, want 452", n)
 		}
 		// The next run finds the folder that left the tree and lets the worker go on.
-		if report, err := PurgeTrash(e.ctx, rt, "public", purges(e)...); err != nil || report.Deleted != 0 || len(report.Late) != 0 {
+		if report, err := PurgeTrash(e.ctx, rt, "public", nil, purges(e)...); err != nil || report.Deleted != 0 || len(report.Late) != 0 {
 			t.Errorf("a second purge gave %+v and %v", report, err)
 		}
 		te := &treeEnv{env: e.env}
@@ -179,7 +179,7 @@ func TestPurgeTrash(t *testing.T) {
 			var report TrashReport
 			wg.Go(func() { changed = e.do(paused) })
 			<-done
-			wg.Go(func() { report, purged = PurgeTrash(e.ctx, e.rt, "public", purges(e)...) })
+			wg.Go(func() { report, purged = PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...) })
 			e.waitLockWaits(1)
 			close(release)
 			wg.Wait()
@@ -194,7 +194,7 @@ func TestPurgeTrash(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := PurgeTrash(e.ctx, e.rt, "public", TrashPurge{Entity: keeps}); err == nil {
+		if _, err := PurgeTrash(e.ctx, e.rt, "public", nil, TrashPurge{Entity: keeps}); err == nil {
 			t.Error("the purge of an entity with no time is taken")
 		}
 	})
@@ -229,7 +229,7 @@ func TestPurgeTrash(t *testing.T) {
 			}
 		}
 		u.exec(`UPDATE pictures SET trashed_at = now() - interval '31 days' WHERE id = 'p1'`)
-		if report, err := PurgeTrash(u.ctx, u.rt, "public", TrashPurge{Entity: u.pictures}); err != nil || report.Deleted != 1 {
+		if report, err := PurgeTrash(u.ctx, u.rt, "public", nil, TrashPurge{Entity: u.pictures}); err != nil || report.Deleted != 1 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
 		if got := u.stored(); got != ([3]int{}) {

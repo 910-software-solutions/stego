@@ -3,7 +3,13 @@
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/modules.go"}
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_linux.go"}
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/confined_linux.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/confined_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/session_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/session_unix.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/startcheck.go"}
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
+{"record_id":"ST-DECL-EN02-DM","file":"internal/types/follows.go"}
 {"record_id":"ST-DECL-EN02-DM","file":"internal/types/marks.go"}
 {"record_id":"ST-DECL-EN02-DM","file":"internal/types/tree.go"}
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
@@ -105,8 +111,9 @@
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_drop.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_relax.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_seal.go"}
+{"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_unfollows.go"}
 {"record_id":"ST-SUP-RC01-G23","file":"internal/generator/postgresadapter/tree_steps.go.tmpl"}
-{"record_id":"ST-SUP-RC01-G24","file":"internal/generator/postgresadapter/mark_steps.go.tmpl"}
+{"record_id":"ST-SUP-RC01-G25","file":"internal/generator/postgresadapter/mark_steps.go.tmpl"}
 {"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/attach.go.tmpl"}
 {"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/files.go.tmpl"}
 {"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/testdata/files/files_test.go"}
@@ -152,6 +159,7 @@
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/renamable.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/render.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/witnesses.go"}
+{"record_id":"ST-SUP-RC32-G01","file":"internal/generator/follows/follows.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/marks.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/render.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/testdata/fills/get-order-total/fill.go"}

@@ -348,7 +348,7 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 		}
 	}
 	hidden := false
-	if found && e.marked() {
+	if found && (e.marked() || e.spec.LiveInTrash != "") {
 		live, err := c.there(ctx, e, request.ID, 0)
 		if err != nil {
 			return false, err

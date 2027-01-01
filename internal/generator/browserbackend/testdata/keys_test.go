@@ -101,7 +101,7 @@ func TestSessionKeyRollout(t *testing.T) {
 	old, next, third := bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 32), bytes.Repeat([]byte{9}, 32)
 	store := func(keys ...[]byte) *sessionStore {
 		t.Helper()
-		s, err := newStore(ctx, db, keys...)
+		s, err := checkedStore(ctx, db, keys...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +173,7 @@ func TestSessionKeyRollout(t *testing.T) {
 		return
 	}
 	for _, keys := range [][][]byte{nil, {old, old}, {old[:31]}, {old, next, third, bytes.Repeat([]byte{10}, 32)}} {
-		_, err := newStore(ctx, db, keys...)
+		_, err := checkedStore(ctx, db, keys...)
 		require(t, errors.Is(err, errSessionKeys), "invalid store key ring accepted")
 	}
 }

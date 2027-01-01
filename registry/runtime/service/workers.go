@@ -303,22 +303,8 @@ func (svc *Service) Start(ctx context.Context, c StartConfig) (_ *Workers, err e
 			w.closePools()
 		}
 	}()
-	registry := modes.NewRegistry()
-	var workerSet, controllerSet []modes.Component
-	if c.Selection.Has(modes.Worker) {
-		if workerSet, err = svc.startWorker(ctx, c, w); err != nil {
-			return nil, err
-		}
-	}
-	if c.Selection.Has(modes.Controller) {
-		if controllerSet, err = svc.startController(c, w); err != nil {
-			return nil, err
-		}
-	}
-	if err := registry.Register(modes.Worker, workerSet...); err != nil {
-		return nil, err
-	}
-	if err := registry.Register(modes.Controller, controllerSet...); err != nil {
+	registry, err := svc.components(ctx, c, w)
+	if err != nil {
 		return nil, err
 	}
 	w.readiness = modes.NewReadiness(svc.pool)
@@ -375,6 +361,30 @@ func (svc *Service) Start(ctx context.Context, c StartConfig) (_ *Workers, err e
 	return w, nil
 }
 
+// components makes the components of the selected modes in w and registers them, and starts none. Start runs what it
+// gives, and Check only makes it.
+func (svc *Service) components(ctx context.Context, c StartConfig, w *Workers) (_ *modes.Registry, err error) {
+	registry := modes.NewRegistry()
+	var workerSet, controllerSet []modes.Component
+	if c.Selection.Has(modes.Worker) {
+		if workerSet, err = svc.startWorker(ctx, c, w); err != nil {
+			return nil, err
+		}
+	}
+	if c.Selection.Has(modes.Controller) {
+		if controllerSet, err = svc.startController(c, w); err != nil {
+			return nil, err
+		}
+	}
+	if err := registry.Register(modes.Worker, workerSet...); err != nil {
+		return nil, err
+	}
+	if err := registry.Register(modes.Controller, controllerSet...); err != nil {
+		return nil, err
+	}
+	return registry, nil
+}
+
 // track gives the state of the component name and marks it running.
 func (w *Workers) track(name string) *component {
 	for _, c := range w.components {
@@ -428,11 +438,15 @@ func (svc *Service) openPool(ctx context.Context, dsn string, login databaseLogi
 	if err != nil {
 		return nil, err
 	}
-	return openWaiting(ctx, cfg, login)
+	return svc.openWaiting(ctx, cfg, login)
 }
 
-// openWaiting opens the pool of cfg, and waits while its database is away. Its error names the login.
-func openWaiting(ctx context.Context, cfg pgconn.Config, login databaseLogin) (*sql.DB, error) {
+// openWaiting opens the pool of cfg, and waits while its database is away. Its error names the login. The check gets a
+// pool that opens nothing.
+func (svc *Service) openWaiting(ctx context.Context, cfg pgconn.Config, login databaseLogin) (*sql.DB, error) {
+	if svc.checking {
+		return closedPool(cfg.Pool), nil
+	}
 	return health.Await(ctx, StartStage, func(db *sql.DB) { _ = db.Close() }, func(ctx context.Context) (*sql.DB, error) {
 		db, err := openDatabase(ctx, cfg)
 		if err != nil {
@@ -477,7 +491,7 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	if err != nil {
 		return nil, err
 	}
-	if w.workerDB, err = openWaiting(ctx, cfg, workerLogin); err != nil {
+	if w.workerDB, err = svc.openWaiting(ctx, cfg, workerLogin); err != nil {
 		return nil, err
 	}
 	// Each step in flight holds one connection, and the claims and the purge timer one more each.
@@ -508,12 +522,15 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		if svc.workers == nil {
 			return nil, errors.New("service: the consuming workers need the command runtime of the workers")
 		}
-		// A message that waits can be of a sender that this release does not have any more.
-		former, err := queue.Senders(ctx)
-		if err != nil {
-			return nil, err
+		// A message that waits can be of a sender that this release does not have any more. The check has no database, and
+		// so no such message.
+		if !svc.checking {
+			former, err := queue.Senders(ctx)
+			if err != nil {
+				return nil, err
+			}
+			svc.workers.AddFormerStagers(former)
 		}
-		svc.workers.AddFormerStagers(former)
 		if err := p.Consumers(svc.workers, w.worker, func(name string) command.WorkerObserver { return svc.probes.Worker(name) }); err != nil {
 			return nil, err
 		}
@@ -607,8 +624,11 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 			return nil, err
 		}
 		if w.relay, err = checkRelay(ctx, func(ctx context.Context) (*authz.Relay, error) {
-			return p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider())
+			return p.NewRelay(ctx, w.relayDB, svc.relationships(), w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider())
 		}); err != nil {
+			return nil, err
+		}
+		if err := w.worker.Register(w.relay.Cleanup()); err != nil {
 			return nil, err
 		}
 		worker, relay, interval := w.worker, w.relay, p.WatchInterval

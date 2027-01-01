@@ -19,6 +19,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -120,6 +121,14 @@ type Spec struct {
 	// marks. ParentMarks name the marked entities of which this one is a child.
 	Marks       *Marks
 	ParentMarks []ParentMark
+	// Live is the generated condition, with AND before it, that a row of the entity is there (ST-SUP-RP10-LC79): it is not
+	// removed, and no row that it follows is. It names the row {row}, for which each statement puts its table or its alias,
+	// and $1 is the tenant. The mark of a tree is in Tree. Empty is an entity that follows no row and that no row follows:
+	// each of its statements is as it was before Live.
+	Live string
+	// LiveInTrash is Live for a view that reads the trash (Trashed): a row in the trash does not take the rows that follow it
+	// away there. Empty: both are one.
+	LiveInTrash string
 }
 
 // ColumnType is the declared type of a column, by which the read audit converts its value (Spec.Types).
@@ -458,7 +467,8 @@ type Entity[T any] struct {
 func (e *Entity[T]) info() *entity { return &e.e }
 
 // NewEntity checks spec and makes the declaration of an entity of type T, whose rows load gives as values of T.
-func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) {
+func NewEntity[T any](spec Spec, load func(Row) (T, error)) (_ *Entity[T], err error) {
+	defer func() { err = fault.Refused("entity", spec.Name, err) }()
 	if load == nil {
 		return nil, errors.New("query: an entity needs its load function")
 	}
@@ -537,6 +547,12 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 		if t, typed := spec.Types[column]; !seen[column] || column == spec.Key || (typed && t != ColumnText) {
 			return nil, fmt.Errorf("query: the entity %s declares %q in the C collation, which is not one of its text columns other than the key", spec.Name, column)
 		}
+	}
+	if spec.Live != "" && (!strings.HasPrefix(spec.Live, " AND ") || !strings.Contains(spec.Live, liveRow)) {
+		return nil, fmt.Errorf("query: the entity %s declares Live, which is no condition over %s", spec.Name, liveRow)
+	}
+	if spec.LiveInTrash != "" && (spec.Live == "" || !strings.HasPrefix(spec.LiveInTrash, " AND ") || !strings.Contains(spec.LiveInTrash, liveRow)) {
+		return nil, fmt.Errorf("query: the entity %s declares LiveInTrash, which is no condition over %s beside Live", spec.Name, liveRow)
 	}
 	if err := spec.checkTree(); err != nil {
 		return nil, err

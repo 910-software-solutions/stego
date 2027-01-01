@@ -334,6 +334,56 @@ func (s *AuthzSchema) grantsBut(subjectType, typeName, relation string) bool {
 	return false
 }
 
+// NothingBehind tells whether the relationships of a deleted row of the entity give nobody a permission on a row that is
+// left (ST-SUP-RP06-LC29): each relation of the schema that admits the resource type of the entity as a subject, such
+// as the relation parent of its children, is the relation of a reference to the entity, which only the runtime writes
+// and which keeps the row while a row refers to it. A type with another such relation, such as a group whose members
+// hold a role on a document, ends access when its row goes, so its relationships go at once.
+func NothingBehind(service *types.ServiceDeclaration, schema *AuthzSchema, entity types.Entity) bool {
+	if service == nil || schema == nil || entity.ResourceType == "" {
+		return false
+	}
+	byType := map[string]types.Entity{}
+	for _, e := range service.AllEntities() {
+		if e.ResourceType != "" {
+			byType[e.ResourceType] = e
+		}
+	}
+	for name, definition := range schema.definitions {
+		for relation, subjects := range definition.relations {
+			if slices.Contains(subjects, entity.ResourceType) && !refersBy(byType[name], relation, entity.Name) {
+				return false
+			}
+			for _, slot := range service.Slots {
+				if slices.Contains(subjects, entity.ResourceType) && slices.Contains(slot.RelationshipsWritten, name+"#"+relation) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// refersBy tells whether each write of the relation on the type of the entity e is of a reference of e to the entity to.
+func refersBy(e types.Entity, relation, to string) bool {
+	refers := false
+	for _, f := range e.Fields {
+		if e.References[f.Name].Relation != relation {
+			continue
+		}
+		if f.Type != types.FieldTypeRef || f.To != to {
+			return false
+		}
+		refers = true
+	}
+	for _, r := range e.Relationships {
+		if r.Relation == relation {
+			return false
+		}
+	}
+	return refers
+}
+
 // CheckAuthorization runs the checks of the authorization that the declaration binds, reading the schema from the
 // project folder: the authorization setting (ST-DECL-UC06-R01), the schema path and its compile, every name the
 // declaration takes from the schema (ST-DECL-INV22), the relations a slot binding may write (ST-DECL-INV23), the
@@ -373,6 +423,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
 	faults = append(faults, validateTreeSchema(service, schema)...)
+	faults = append(faults, followsFaults(service, schema)...)
 	return faults
 }
 

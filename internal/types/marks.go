@@ -140,11 +140,17 @@ func uniqueKeyOf(f Field) []string {
 }
 
 // LeavesWithTrash tells whether the rows of e go with the row of the entity of that they name when that one leaves the
-// trash for good (ST-SUP-RP10-LC76): e is a child entity, with no resource type, that a collection, a command or a worker
-// writes, so the runtime has its declaration, and of is its one parent (OneParent). The rows of any other entity hold the
-// row that they name. In a tree no row of any entity may name a row of e: a row that is not below the folder could, and
-// would stop its removal halfway.
+// trash for good (ST-SUP-RP10-LC76). With follows: true on the reference they do, as with a delete of a live row
+// (ST-DECL-INV130): the author chose it. With no follows, they do when e is a child entity, with no resource type, that a
+// collection, a command or a worker writes, so the runtime has its declaration, and of is its one parent (OneParent). The
+// rows of any other entity hold the row that they name. In a tree no row of any entity may name a row of such an e: a row
+// that is not below the folder could, and would stop its removal halfway.
 func (sd *ServiceDeclaration) LeavesWithTrash(e, of Entity) bool {
+	if FollowsRow(e) {
+		return e.DroppedBy == "" && slices.ContainsFunc(e.Fields, func(f Field) bool {
+			return f.Type == FieldTypeRef && f.To == of.Name && e.References[f.Name].Follows
+		})
+	}
 	written := slices.ContainsFunc(sd.Collections, func(c Collection) bool { return c.Entity == e.Name }) ||
 		slices.ContainsFunc(sd.Commands, func(c Command) bool { return slices.Contains(c.Writes, e.Name) }) ||
 		slices.ContainsFunc(sd.Workers, func(w Worker) bool { return slices.Contains(w.Writes, e.Name) })
@@ -165,4 +171,21 @@ func (e Entity) OneParent(entities []Entity) bool {
 		}
 	}
 	return e.ResourceType == "" && parents == 1
+}
+
+// UnderTrash tells whether a row of the entity can be away with a row in the trash that it follows, directly or through
+// others (Reference.Follows).
+func UnderTrash(entities []Entity, e Entity) bool {
+	return underTrash(entities, e, map[string]bool{})
+}
+
+func underTrash(entities []Entity, e Entity, seen map[string]bool) bool {
+	seen[e.Name] = true
+	return slices.ContainsFunc(e.Fields, func(f Field) bool {
+		if f.Type != FieldTypeRef || !e.References[f.Name].Follows || seen[f.To] {
+			return false
+		}
+		i := slices.IndexFunc(entities, func(to Entity) bool { return to.Name == f.To })
+		return i >= 0 && (entities[i].Trash != nil || underTrash(entities, entities[i], seen))
+	})
 }

@@ -42,11 +42,9 @@ type TrashEntity interface {
 	Declared
 	trash() *Trash
 	purgeRow(ctx context.Context, s *state, id string, before time.Time) (purged bool, err error)
-	removeStep(ctx context.Context, s *state, root string) (left bool, err error)
-	isTree() bool
+	removeStep(ctx context.Context, s *state, root string, all map[string]TreeEntity) (left bool, err error)
+	takesBelow() bool
 }
-
-func (e *Entity[T]) isTree() bool { return e.spec.Tree != nil }
 
 // TrashReport is what one run of PurgeTrash did: how many rows it deleted, without those below them, and the entities
 // with a row that is more than PurgeLate past its end, by their names in order.
@@ -157,15 +155,16 @@ type dueRow struct {
 // PurgeTrash deletes each row of the entities whose time in the trash has ended, of each tenant of the tenant list of
 // schema, a retired one too (ST-SUP-RP10-LC76). Each row goes in a transaction of its own, as Delete deletes it: with its
 // files, its relationships, its audit row, its change event and the copies that the runtime keeps of it. The rows below
-// a row of a tree go in the steps of RemoveBelow: through the outbox for an active tenant, and here for one that is not
-// active, whose messages no worker runs. It decides nothing: the caller who put the row in the trash held the permission.
+// a row, in its tree or that follow it, go in the steps of RemoveBelow, whose trees PurgeTrash takes too: through the
+// outbox for an active tenant, and here for one that is not active, whose messages no worker runs. It decides nothing: the caller who put the row in the trash held the permission.
 // The audit row names the service account TrashPurgeWorker as the actor, and on whose behalf it acts: the subject ID of
 // who put the row in the trash, which its state holds too.
 //
 // The rows of a child entity (Config.Children) go with the row that they name. A row that another row refers to, and a
-// row of a tree with rows below it that no delete may take, stays in the trash and is tried again in the next run. So is one that another transaction holds. A fault with one row does not keep the
-// others: the error names each entity with one, and no value.
-func PurgeTrash(ctx context.Context, rt *Runtime, schema string, purges ...TrashPurge) (TrashReport, error) {
+// row of a tree with rows below it that no delete may take, stays in the trash and is tried again in the next run. So is
+// one that another transaction holds. A fault with one row does not keep the others: the error names each entity with one,
+// and no value.
+func PurgeTrash(ctx context.Context, rt *Runtime, schema string, trees map[string]TreeEntity, purges ...TrashPurge) (TrashReport, error) {
 	var report TrashReport
 	if rt == nil {
 		return report, errors.New("command: PurgeTrash needs the runtime")
@@ -188,7 +187,7 @@ func PurgeTrash(ctx context.Context, rt *Runtime, schema string, purges ...Trash
 			}
 		}
 		for _, p := range purges {
-			if err := rt.purgeTenant(ctx, t, p, active, &report, late); err != nil && failed[p.Entity.entityName()] == nil {
+			if err := rt.purgeTenant(ctx, t, trees, p, active, &report, late); err != nil && failed[p.Entity.entityName()] == nil {
 				failed[p.Entity.entityName()] = fmt.Errorf("command: purge the trash of %s: %w", p.Entity.entityName(), err)
 			}
 			if err := ctx.Err(); err != nil {
@@ -211,7 +210,7 @@ func PurgeTrash(ctx context.Context, rt *Runtime, schema string, purges ...Trash
 }
 
 // purgeTenant deletes the due rows of one entity of the tenant t, page by page, and gives the first fault.
-func (rt *Runtime) purgeTenant(ctx context.Context, t tenant.Tenant, p TrashPurge, active bool, report *TrashReport, late map[string]bool) error {
+func (rt *Runtime) purgeTenant(ctx context.Context, t tenant.Tenant, trees map[string]TreeEntity, p TrashPurge, active bool, report *TrashReport, late map[string]bool) error {
 	var first error
 	var after dueRow
 	for {
@@ -220,14 +219,14 @@ func (rt *Runtime) purgeTenant(ctx context.Context, t tenant.Tenant, p TrashPurg
 			return errors.Join(first, err)
 		}
 		for _, row := range page {
-			purged, err := rt.purgeOne(ctx, t, p, active, row, before)
+			purged, err := rt.purgeOne(ctx, t, trees, p, active, row, before)
 			switch {
 			case purged:
 				report.Deleted++
 				continue
 			case ctx.Err() != nil:
 				return errors.Join(first, ctx.Err())
-			case err == nil, errors.Is(err, ErrConflict), errors.Is(err, errReferred), errors.Is(err, ErrTreeNotEmpty):
+			case err == nil, errors.Is(err, ErrConflict), errors.Is(err, errReferred), errors.Is(err, ErrInUse), errors.Is(err, ErrTreeNotEmpty):
 			case first == nil:
 				first = err
 			}
@@ -288,22 +287,22 @@ func (rt *Runtime) dueRows(ctx context.Context, t tenant.Tenant, trash *Trash, a
 }
 
 // purgeOne deletes one due row, and, for a tenant that is not active, the rows below it.
-func (rt *Runtime) purgeOne(ctx context.Context, t tenant.Tenant, p TrashPurge, active bool, row dueRow, before time.Time) (bool, error) {
+func (rt *Runtime) purgeOne(ctx context.Context, t tenant.Tenant, trees map[string]TreeEntity, p TrashPurge, active bool, row dueRow, before time.Time) (bool, error) {
 	var purged bool
-	err := rt.purgeStep(ctx, t, p, row, active, func(ctx context.Context, s *state) (err error) {
+	err := rt.purgeStep(ctx, t, nil, p, row, active, func(ctx context.Context, s *state) (err error) {
 		purged, err = p.Entity.purgeRow(ctx, s, row.id, before)
 		return err
 	})
 	if err != nil {
 		return false, err
 	}
-	if active || !p.Entity.isTree() {
+	if active || !p.Entity.takesBelow() {
 		return purged, nil
 	}
 	// A run that stopped between the steps finds the row again: it keeps its mark of the trash until the last step.
 	for left := true; left; {
-		if err := rt.purgeStep(ctx, t, p, row, active, func(ctx context.Context, s *state) (err error) {
-			left, err = p.Entity.removeStep(ctx, s, row.id)
+		if err := rt.purgeStep(ctx, t, trees, p, row, active, func(ctx context.Context, s *state) (err error) {
+			left, err = p.Entity.removeStep(ctx, s, row.id, trees)
 			return err
 		}); err != nil {
 			return purged, err
@@ -313,15 +312,28 @@ func (rt *Runtime) purgeOne(ctx context.Context, t tenant.Tenant, p TrashPurge, 
 }
 
 // purgeStep runs do in a transaction of the tenant t, as the service account TrashPurgeWorker, with all that a delete
-// removes, and commits it.
-func (rt *Runtime) purgeStep(ctx context.Context, t tenant.Tenant, p TrashPurge, row dueRow, active bool, do func(ctx context.Context, s *state) error) (err error) {
+// removes, and commits it. trees are the entities whose rows a step below the row deletes.
+func (rt *Runtime) purgeStep(ctx context.Context, t tenant.Tenant, trees map[string]TreeEntity, p TrashPurge, row dueRow, active bool, do func(ctx context.Context, s *state) error) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, purgeStepTime)
 	defer cancel()
 	system, err := authz.System(TrashPurgeWorker)
 	if err != nil {
 		return internalf("the principal of the purge was not made")
 	}
-	writes := map[Declared]bool{p.Entity: true}
+	name := p.Entity.entityName()
+	writes, relations, events := map[Declared]bool{p.Entity: true}, p.Entity.relations(), map[string]ChangeEvents{}
+	for of, e := range trees {
+		if of == name {
+			continue
+		}
+		writes[e], relations = true, append(slices.Clip(relations), e.relations()...)
+		if event := e.removalEvent(); event != "" {
+			events[of] = ChangeEvents{Entity: of, Deleted: event}
+		}
+	}
+	if p.Deleted != "" {
+		events[name] = ChangeEvents{Entity: name, Deleted: p.Deleted}
+	}
 	recheckSeals(ctx, rt, writes)
 	tx, err := tenant.Begin(ctx, rt.cfg.DB, t, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -341,17 +353,14 @@ func (rt *Runtime) purgeStep(ctx context.Context, t tenant.Tenant, p TrashPurge,
 	s.request = Request{RequestID: uuid.NewString()}
 	s.lockTimeout = DefaultLockTimeout
 	s.inbound = func(id string) string { return lengthPrefixed(TrashPurgeWorker, s.request.RequestID, id) }
-	name := p.Entity.entityName()
-	if p.Deleted != "" {
-		s.changeEvents = map[string]ChangeEvents{name: {Entity: name, Deleted: p.Deleted}}
-	}
+	s.changeEvents = events
 	if err := s.setLockTimeout(ctx); err != nil {
 		return s.fail(ctx, "lock timeout", err)
 	}
 	if err := s.checkIsolation(ctx); err != nil {
 		return err
 	}
-	if s.az, err = rt.cfg.Authz.Bind(tx, t, system, p.Entity.relations()); err != nil {
+	if s.az, err = rt.cfg.Authz.Bind(tx, t, system, relations); err != nil {
 		return internalf("the authorization handle was not bound")
 	}
 	if err := do(ctx, s); err != nil {
@@ -374,7 +383,7 @@ func (e *Entity[T]) purgeRow(ctx context.Context, s *state, id string, before ti
 	}
 	step := "purge " + e.spec.Name
 	st := e.statements()
-	row, err := s.lockedRow(ctx, step, st.forDelete, s.tenant.ID(), id)
+	row, err := s.lockedRow(ctx, step, r.viewText(st.forDelete), s.tenant.ID(), id)
 	if err != nil {
 		return false, err
 	}
@@ -390,10 +399,8 @@ func (e *Entity[T]) purgeRow(ctx context.Context, s *state, id string, before ti
 		return false, nil
 	}
 	from := view[T]{value: value, meta: meta, entity: e, st: s, lock: lockDelete, ok: true}
-	if e.spec.Tree != nil {
-		if done, err := r.deleteTree(ctx, from, meta.Marks); err != nil || done {
-			return done, err
-		}
+	if done, err := r.deleteWithBelow(ctx, from, meta.Marks); err != nil || done {
+		return done, err
 	}
 	if _, err := r.removeChildren(ctx, id, nil); err != nil {
 		return false, err

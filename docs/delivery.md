@@ -20,7 +20,8 @@ platform supplies those values.
   `/cachi2/output/deps/gomod/pkg/mod`, where the Go module prefetch of Konflux puts them. The build holds the modules
   to `go.sum` (`-mod=readonly`), and `go mod verify` checks the module cache. The file does not turn off the network
   itself: build it in the hermetic mode of Konflux, or locally with `--network=none`. The final image is `scratch`
-  with the executable `/service` and the CA certificates. It runs as the user `65532:65532`, so it starts with the
+  with the executable `/service` and the CA certificates. The build stage runs the start check of the executable
+  (see "Check the start before a release"), so a service that would stop at its start gives no image. The image runs as the user `65532:65532`, so it starts with the
   read-only root file system and the `/tmp` emptyDir of the base. For a local build, mount a writable copy of the
   module cache folder of `stego build download` at that path, for example
   `buildah build --network=none -v "$PWD/modules-copy:/cachi2/output/deps/gomod/pkg/mod" -f Containerfile .`.
@@ -52,6 +53,7 @@ platform supplies those values.
 3. Give each service a locked AppProject: restrict `sourceRepos` and `destinations`, and refuse the namespaces
    `kube-system` and `argocd`. STEGO refuses the project `default`.
 4. Choose the revision of the environment files. A full commit pins them. A protected branch follows them.
+5. Let the shared pipeline run the migration job on a new empty database (see "Check the start before a release").
 
 ## Probes and modes
 
@@ -371,6 +373,7 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | `migrate.tables` | `schema_change.unique_duplicates` | the unique index | Two or more rows hold one value of the key of a unique step (cause `constraint_violation`, SQLSTATE 23505). |
   | `migrate.tables` | - | - | A step drops a file field, or an entity with one, while a file of it is left (SQLSTATE 23001). The message of the database names the field. Delete these rows with the release before, or keep the field (see [Change a file field](files.md#change-a-file-field)). |
   | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step or of a `tree` step (SQLSTATE 23503). |
+  | `migrate.tables` | `schema_change.removals_pending` | `stego_schema.releases` | The contract step of an `unfollows` finds deleted rows that the worker did not delete yet (cause `refused`, ST-SUP-RC01-OC61). See [Unfollows steps](schema-changes.md#unfollows-steps). |
   | `migrate.tables` | `schema_change.tree_broken` | the table | Rows of the table of a `tree` step name their parents in a circle, or are deeper than the `max_depth` of the tree (cause `refused`, ST-SUP-RC01-OC59). |
   | `migrate.tables` | `schema_change.rows_marked` | the table | An `untrash` or `unarchive` step finds rows of a tenant that are still in the trash or in the archive (cause `refused`, ST-SUP-RC01-OC60). The message gives how many. Bring these rows back or remove them with the release before, then run the job again. |
 
@@ -398,8 +401,10 @@ While a process waits:
 | SpiceDB that does not answer or does not serve | `spicedb.connection` | `spicedb` |
 | The key document or the discovery document of the issuer: a network fault, a time limit, a status of 500 or more other than 501, or 429 | `authn.keys.load`, `authn.discovery` | `key_document_url`, `discovery_document` |
 | The migration Job of the release | `migration.pending` | `migration_ledger` |
+| The migration Job of a browser service, which makes the session table | `table` with the cause `table_missing` | `public.stego_browser_sessions` |
 
-Each other fault stops the start with the failure record. A fault that the process does not know stops it too. The
+Each other fault stops the start with the failure record. A fault that the process does not know stops it too. A
+fault of the declaration is found before a release (see "Check the start before a release"). The
 classes of a database that stops the start are:
 
 | Fault | Cause | When |
@@ -416,8 +421,19 @@ gives the fault `setting`, the variable in lower case as the object, and a remed
 must hold, also for `PORT`, `STEGO_MODE`, `STEGO_LOG_LEVEL`, the `OTEL_` variables and a variable of a library, such
 as `PGHOST` (exit code 2). A port that another process holds gives the fault `http.listen` and the object `port`.
 
-A browser service waits for its database in the same way. It stops when its session schema is not there or its
-issuer does not answer.
+A browser service waits in the same way: for its database, for its session table, and for the discovery document of
+its issuer. The line of the wait gives the stage `database.ping`, `database.schema`, `database.access`,
+`browser.session_schema` or `browser.discovery`. No session route answers before the service is built. The migration
+Job does not wait: it has its own retry. These faults stop a browser service at once:
+
+| Fault | Object | Cause | When |
+|---|---|---|---|
+| `table`, `column`, `constraint`, `index` | the table, the column, the constraint or the index | none | The session table is there and differs from that of the release. A view or a sequence with its name is such a table. |
+| `table` | `public.stego_browser_sessions` | `version_not_supported` | The server is not PostgreSQL 16, 17 or 18. |
+| `owner`, `login`, `grant` | `public.stego_browser_sessions` | none | A role of the database fails the check, also when the session table is not there yet. |
+| `authn.discovery` | `discovery_document` | `certificate_refused` | The certificate of the issuer does not verify. |
+| `authn.discovery` | `discovery_document` | `refused` | The issuer answers with another status than 200, 429 or 5xx, with 501, or with a redirect; or its document is not JSON, names another issuer, lacks an HTTPS endpoint or S256 PKCE, or has no logout endpoint that `logout_scope: identity_provider` can use. |
+| `browser.settings` | the variable in lower case | none | A setting of the browser backend is refused, such as the client ID, the file of the client secret or the CA file of the issuer. |
 
 From runtime v0.192.0 two more refusals of a start give a fault, an object, a remedy and a cause in the record
 (walkthrough 24). Before, they gave the stage alone, such as `component.stego-runtime.constructor[0]`, and the reason
@@ -446,7 +462,8 @@ object, a remedy and a cause, as the record of an api does:
 | `database.open`, `database.ping` (pod) | `database.connection`, or a class of [the table above](#a-start-that-waits-and-a-start-that-stops) | `database` | the class of the SQLSTATE or of the network, else `connection_failed` | The pool of the pod does not open, or the database refuses the ping. The pod waits while the database is away. |
 
 The remedy is a fixed text. No field holds a connection string, a password, a login name or the text of the error.
-A refused schema check keeps the stage `database.schema` and its fault class, such as `table` or `grant`.
+A refused schema check keeps the stage `database.schema` and its fault class, such as `table` or `grant`. A database
+that goes away during the check gives the stage `database.access` and a `database.` class, and the pod waits.
 
 For example, a Job whose SpiceDB refused the connection writes
 `{"timestamp":"2026-11-22T07:20:01.000000000Z","severity":"ERROR","service.name":"orders","event.name":"service.failed","message":"Service failed","attributes":{"stego.stage":"migrate.authorization_schema","stego.fault":"spicedb.connection","stego.object":"spicedb","stego.remedy":"the migration job cannot reach SpiceDB: ...","stego.cause":"unavailable"}}`.
@@ -538,6 +555,73 @@ The local tests run the migrate mode directly against the local PostgreSQL stand
 manifest of the Job with the kustomize library. To run the migration of a service by hand, run the binary with
 `migrate` and the variables of the Job, for example
 `STEGO_MIGRATION_DATABASE_URL=... STEGO_SPICEDB_ENDPOINT=... STEGO_SPICEDB_KEY_FILE=... ./service migrate`.
+
+## Check the start before a release
+
+A pod whose service stops at its start restarts again and again. The start check finds such a service before a
+release. Run the service binary with the one argument `check`, beside `migrate`:
+
+`./service check`
+
+It reads no setting: a process that has variables in its environment starts itself again with none. Only the package
+initialisation runs before that. So when its failure record gives no reason, run `env -i ./service check`, which gives it.
+
+The check makes each part of the start that comes from the declaration, the generated code and the fills: the verifier
+of the tokens, the schema manifest, the entities of the commands, the collections and the workers, the queries, the
+outbox queue and all its destinations, the consumers, the tickers, the steps of the migration job, the constructors of
+the fills and the routes. It reads no setting, opens no connection and no listener, and ends in less than a second. A
+sound service gives the exit status 0. Any other service gives the exit status 1 and one failure record on the error
+output, a JSON line with the event `service.failed`. Other lines, such as `telemetry.runtime.started`, are no fault.
+The record gives:
+
+- `stego.stage`: the stage of the start, such as `service.run`, or `process.init` for the package initialisation,
+  which runs before each other stage.
+- `stego.fault` and `stego.object`: the part of the declaration, such as `declaration.destinations`, and the generated
+  name, such as `outbox_worker` or `order.place`. The fault `panic` is a panic of a fill or of the generated code.
+- `stego.reason`: the reason, such as the text of a panic. Only a process with no variable in its environment
+  gives it, as the check is, so the record never holds a value of a setting.
+- `stego.remedy`: what to do.
+
+These run the check:
+
+| Where | When the service would stop |
+|---|---|
+| `stego apply` | It builds the generated code from the module cache of the host, with no network. The code stays written, and the command fails with the reason. An apply that changes nothing runs the check too. When the service cannot be built there, such as before the first `stego deps`, the command passes, and one NOTE line says that the check did not run and why. The first build of a service takes up to some minutes, and a later one some seconds. |
+| `stego build` | It fails with the reason and writes no result. |
+| The build of the `Containerfile`, such as on Konflux | The build fails, with the failure record in its log. |
+
+`stego apply` and `stego build` run code that STEGO did not write: the fills and each Go module of the service. A module
+with bad code can steal a key or change a file. So on Linux the check runs the executable with no environment, in a root
+folder that holds the executable alone, with a user, a network, a process and an IPC namespace of its own. It has no file
+of the user, no network, no agent, no terminal and no process of the host, and each of its processes ends with the check.
+
+A host that is not Linux, and a host that refuses these namespaces, as many containers and some CI machines do, does not
+run the check. One NOTE line says so, and the build of the `Containerfile` still runs it. To run it there all the same,
+give `--check-start-unconfined` to `stego apply` or `stego build`. The code then has all rights of your user: it can read,
+change and delete your files, use your keys, your agents and the network, and read the environment of stego. On a host
+that is not Linux, a process that it starts can go on after the check. Use the argument only in a job that holds no secret.
+
+Give a CI job that runs `stego build` no signing key and no token that can publish: sign and publish in another job, which
+takes the result by its digest, as `.github/workflows/application-build.yml` does.
+
+The build of the `Containerfile` runs the check as the user 65532, after the build and in an instruction of its own. That
+user owns no file of the build stage, so the check cannot change what goes into the image. It has the network of the image
+build: build with the network off.
+
+The check makes the HTTP service and the gRPC service of a declaration. The binary of a browser-service takes the
+argument too, but only its package initialisation is checked. The processes of `grpc-processes` and the workloads of
+`controller` have a main of their own and do not take the argument.
+
+The check opens no database, so it cannot find a schema that PostgreSQL or SpiceDB refuses. Run the migration job on a
+new empty database before a release too: the CI file that STEGO writes only calls the shared pipeline of the platform,
+so the platform adds this step there. In a checkout of STEGO, `scripts/check-application-start.py` does both steps, as
+`.github/workflows/application-build.yml` does for the example `user-management`: it runs the check, starts a
+PostgreSQL and a SpiceDB container by their digests, and runs `migrate` on them:
+
+```
+python3 scripts/check-application-start.py --application <file> --project <folder> \
+  --postgres postgres@sha256:<digest> --spicedb authzed/spicedb@sha256:<digest>
+```
 
 ## Size the PostgreSQL server
 

@@ -33,7 +33,7 @@ func (svc *Service) trashJob() (*lease.Job, error) {
 	return &lease.Job{Name: command.TrashPurgeWorker, Interval: TrashPurgeInterval,
 		Degraded: func() string { return late.Load().(string) },
 		Run: func(ctx context.Context, _ *lease.Held) error {
-			report, err := command.PurgeTrash(ctx, rt, schema, svc.parts.Trash...)
+			report, err := command.PurgeTrash(ctx, rt, schema, svc.parts.Workers.Trees, svc.parts.Trash...)
 			if ctx.Err() != nil {
 				return err
 			}

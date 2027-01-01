@@ -254,6 +254,7 @@ tenancy:
 | `recent_sign_in.within` | The most time since the sign-in of a person who invites, changes roles or removes, 1 minute to 24 hours. The default is 15 minutes. |
 | `recent_sign_in.proof` | `auth_time`, the default, or `issued_at` with a `reason`. See [Let the provider tell when a person signed in](operations.md#let-the-provider-tell-when-a-person-signed-in). |
 | `invitation_life` | The life of an invitation, 1 hour to 168 hours. The default is 168 hours, 7 days. |
+| `recovery_wait` | How long a [recovery](#give-a-person-their-account-back) waits before it is good, `0s` to `720h`. The default is `0s`, no wait. |
 | `open_invitations` | The most open invitations of one tenant, 1 to 1000. The default is 100. |
 | `max_members` | The most members of one tenant, 1 to 10,000. The default is 1000. |
 | `join.domain.roles` | The roles that a domain of a company may give, of those in `roles`. With none, the default, nobody joins by a domain. |
@@ -290,8 +291,8 @@ the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 
 ### The routes of the members
 
-Each route but the acceptance takes `Stego-Tenant`. Each `POST` but the
-acceptance takes an `Idempotency-Key`. No route is of the operator.
+Each route but the acceptance and the two of `my-account` takes `Stego-Tenant`. Each
+`POST` but these three takes an `Idempotency-Key`. No route is of the operator.
 
 | Route | What it does | Recent sign-in |
 |---|---|---|
@@ -303,6 +304,10 @@ acceptance takes an `Idempotency-Key`. No route is of the operator.
 | `POST <base path>/stego/members/roles` | `{"account": "...", "roles": ["manager"]}` gives a member exactly these roles. | yes |
 | `POST <base path>/stego/members/remove` | `{"account": "..."}` takes a member out. | yes |
 | `POST <base path>/stego/members/leave` | Takes the caller out. | no |
+| `POST <base path>/stego/members/recovery` | `{"account": "..."}` makes a [recovery](#give-a-person-their-account-back) for a member. Only an administrator may. | yes |
+| `POST <base path>/stego/members/recovery/withdraw` | `{"account": "..."}` ends the recovery of a member that is not used. Only an administrator may. | no |
+| `POST <base path>/stego/my-account/recover` | `{"secret": "stgr_..."}` makes the sign-in of the caller the one sign-in of the account of the recovery. | yes |
+| `POST <base path>/stego/my-account/recovery/refuse` | Ends the recovery of the account of the caller that is not used. | yes |
 
 | Answer | Meaning |
 |---|---|
@@ -464,7 +469,7 @@ Each answer gives the account as it is then:
   on until its limit, `STEGO_GRPC_STREAM_TIMEOUT` (5 minutes when it is not set,
   30 minutes at most).
 - An account adds at most 20 sign-ins in 24 hours. Taking one off has no limit.
-- **To give an account back,** the operator finds the change in
+- **To see what happened to an account,** the operator finds the change in
   `stego_sign_in_changes` as the owner role: the row names the account, the
   sign-in that did it and the time.
 - **An operator whom the deployment names** by a subject and an issuer must
@@ -568,15 +573,83 @@ no session.
 - The sign-in goes to the API of `api_prefix`. When another API has the accounts,
   name it in `service.yaml`: `accounts_api: <a name of apis>`.
 
+### Give a person their account back
+
+A person who can no longer sign in, because the company left a provider or they
+lost it, asks an administrator of their tenant. The person keeps the account, the
+roles and the work.
+
+1. **The administrator makes a recovery** for the `account` from the list of
+   members:
+
+   ```sh
+   curl -X POST https://<host>/api/notes/v1/stego/members/recovery \
+     -H "Authorization: Bearer $TOKEN" -H "Stego-Tenant: $TENANT" \
+     -H 'Idempotency-Key: "'$(uuidgen)'"' -H 'Content-Type: application/json' \
+     -d '{"account": "'$ACCOUNT'"}'
+   ```
+
+   The answer has the `secret` this one time. Put it after `#` in a link of your
+   app, as for an invitation. STEGO sends no mail.
+2. **The administrator gives the link to that person alone,** by a way where they
+   know who it is, such as in person or by a call to a known number. **Who has the
+   secret becomes this person in the tenant.**
+3. **The person signs in with the new sign-in,** and your app posts the secret to
+   `POST <base path>/stego/my-account/recover`. The answer has the `account` and
+   the `tenant_id`.
+
+Rules:
+
+- The secret is good for 24 hours and for one sign-in. With `recovery_wait: 72h`
+  these 24 hours start after 72 hours, at `ready_at`, so the person has time to
+  refuse. Without it the secret is good at once. A wait that you set later does not
+  change a recovery that was made before: that one stays good for its 24 hours. So
+  withdraw the open ones, when that matters.
+- **The person can refuse it.** `GET <base path>/stego/my-account` shows an
+  `open_recovery` to a person who still has a sign-in of the account. Show it in
+  your app, and offer `POST <base path>/stego/my-account/recovery/refuse`. Somebody
+  who stole that sign-in can refuse too; the audit log shows `refuse-recovery`.
+  Then remove the member and invite the person again.
+- **STEGO sends no message about a recovery.** An administrator can also make another
+  one after each refusal. So a wait protects only a person who hears of it: let your
+  app show the `open_recovery` at each visit, and send a message when your app makes
+  a recovery.
+- To take a wrong link back, withdraw it. A new recovery for the same person ends the
+  one before too.
+- **Each older sign-in of the account ends when the secret is used.** So nobody can
+  be in the account beside the person. A person who finds their own sign-in closed
+  sees why in `GET <base path>/stego/my-account`: `recovery` has the time of it,
+  also after that sign-in opened a new account. Show that in your app. A person with more than one provider adds the others again.
+- **Only for a person who is in this tenant alone.** With the secret, an
+  administrator could open what that person sees in another company. Such a person,
+  also a guest of one row there, and one who holds a permission of the whole service, gets 409
+  `account.not_recoverable`.
+- A member whom the domain or the directory of the company brought in gets 409
+  `member.company_sign_in`: the company gives that sign-in back at its provider.
+- The recovery ends when the person leaves the tenant, and when the one who made
+  it loses the admin role.
+- The audit log of the tenant shows who made it (`recover-member`), a
+  withdrawal (`withdraw-recovery`), and each use of it (`recover-account`), also a
+  refused one, with the ID of the sign-in and its provider.
+
+| Answer | Meaning |
+|---|---|
+| 404 `recovery.not_valid` | The secret gives back no account. The answer does not tell why. |
+| 409 `recovery.waits` | The secret is good from `ready_at` on. |
+| 409 `account.not_recoverable` | The person is in another tenant too, also as a guest, or holds a permission of the whole service. |
+| 409 `account.sign_in_taken` | The new sign-in opens another account that is in use. Accounts are never merged. |
+| 409 `member.company_sign_in` | The domain or the directory of the company brought the person in. |
+| 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. |
+
 ## What the service keeps
 
 Five tables, `stego_accounts`, `stego_sign_ins`, `stego_sign_in_changes`,
 `stego_members` and `stego_openings`, hold the accounts, their sign-ins and the
 changes of these, who belongs to which tenant and who opened it. They hold no name
-and no email address. With `members`, four
-more tables, `stego_member_roles`, `stego_invitations`, `stego_joins` and
-`stego_join_blocks`, hold the roles of each member, the invitations, how each
-person came in and who was removed. An invitation has the digest of its secret,
+and no email address. With `members`, five
+more tables, `stego_member_roles`, `stego_invitations`, `stego_joins`,
+`stego_join_blocks` and `stego_recoveries`, hold the roles of each member, the
+invitations, how each person came in, who was removed and the recoveries. An invitation has the digest of its secret,
 its roles, its times, and the accounts of who made it and who accepted it. The
 runtime role cannot read these tables: it calls functions that each answer for
 one person or one tenant. A service does not start on a database without them, and

@@ -104,6 +104,10 @@ const (
 	literalNumeric = "numeric"
 )
 
+// boundPrecision is the precision in bits at which literalConstant reads a bound: PostgreSQL writes each digit of a
+// numeric, and the digits of the largest double, about 1.8e308, and of the smallest, 5e-324, need less than this.
+const boundPrecision = 4096
+
 // literalConstant gives the type that PostgreSQL gives the literal text of a bound, and the constant as
 // pg_get_constraintdef writes it: a literal with a point or an exponent is numeric, and else an integer, a bigint
 // or a numeric by its size; a negative literal is the constant of its absolute value, negated. An integer of zero or
@@ -123,7 +127,7 @@ func literalConstant(literal string) (string, string) {
 	}
 	text := digits
 	if typ == literalNumeric {
-		value, _, err := big.ParseFloat(digits, 10, 256, big.ToNearestEven)
+		value, _, err := big.ParseFloat(digits, 10, boundPrecision, big.ToNearestEven)
 		if err == nil {
 			text = decimalText(digits, value)
 		}
@@ -311,6 +315,14 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 		// The index of the marked rows (ST-SUP-RC01-OC60).
 		for _, index := range markedIndexes(table, table.marks) {
 			b.WriteString(index.source(table))
+		}
+		for _, column := range table.follows {
+			// The index of a reference by which the rows follow others (ST-SUP-RP10-LC79).
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", followsName(table.name, column), followsKeys(table, column))
+		}
+		if table.removed != "" {
+			// The index of the marked rows (ST-SUP-RP10-LC79).
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Predicate: %q, Lookup: true},\n", markedName(table.name, table.removed), markedKeys(table), markedPredicate(table))
 		}
 		// The partial unique index of each unique invariant (ST-SUP-RC01-OC17).
 		for _, invariant := range table.invariants {

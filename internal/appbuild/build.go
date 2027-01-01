@@ -47,6 +47,10 @@ type Options struct {
 	// module cache that it records, so that a check that runs go does so offline; an error stops the build. Nil
 	// checks nothing.
 	CheckSource func(module, goCommand, moduleCache string) error
+	// CheckStart checks the start of the executable binary, built twice with the same bytes, before the result is
+	// written; target is the folder of its main package in the source of the build. The program runs then with no
+	// setting of this process, and an error stops the build. Nil runs nothing.
+	CheckStart func(ctx context.Context, target, binary string) error
 }
 
 type Artifact struct {
@@ -480,8 +484,9 @@ func binarySettings(name string) (map[string]string, error) {
 	return settings, nil
 }
 
-// Build makes two fresh source trees, module caches, and build caches. It never
-// executes the application. The caller supplies CI isolation and record signing.
+// Build makes two fresh source trees, module caches, and build caches. It
+// executes the application only through CheckStart, for the check of its
+// start. The caller supplies CI isolation and record signing.
 func Build(ctx context.Context, options Options) (*Record, error) {
 	if ctx == nil {
 		return nil, errors.New("application build requires a context")
@@ -529,7 +534,7 @@ func Build(ctx context.Context, options Options) (*Record, error) {
 		return nil, err
 	}
 	var result *Record
-	var firstBinary string
+	var firstBinary, firstTarget string
 	for index, label := range []string{"first", "second-with-a-different-path"} {
 		root := filepath.Join(o.Work, label)
 		for _, name := range []string{"source", "home", "tmp", "modules", "cache", "gopath"} {
@@ -649,9 +654,14 @@ func Build(ctx context.Context, options Options) (*Record, error) {
 		}
 		if index == 0 {
 			result = record
-			firstBinary = binary
+			firstBinary, firstTarget = binary, filepath.Join(module, filepath.FromSlash(o.Target))
 		} else if !reflect.DeepEqual(result, record) {
 			return nil, errors.New("independent application builds differ")
+		}
+	}
+	if o.CheckStart != nil {
+		if err := o.CheckStart(ctx, firstTarget, firstBinary); err != nil {
+			return nil, err
 		}
 	}
 	afterSDK, _, err := inventory(sdk, pin.Files, pin.Bytes)

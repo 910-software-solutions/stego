@@ -547,7 +547,7 @@ ALTER TABLE public.books ENABLE TRIGGER books_note_sync;
 		stepCase(t, "present in another form", stepSchema+noteV2+"ALTER TABLE public.books ADD CONSTRAINT books_note_v2_complete CHECK (note_v2 IS NOT NULL);\n", optional, true)
 		stepCase(t, "present as another kind", stepSchema+noteV2+"ALTER TABLE public.books ADD CONSTRAINT books_note_v2_complete UNIQUE (tenant_id, note_v2);\n", optional, true)
 	})
-	t.Run("ST-SUP-RP15-LC01-T25 An optional index may be missing, and is the index of the manifest when present", func(t *testing.T) {
+	t.Run("ST-SUP-RP15-LC01-T26 An optional index may be missing, and is the index of the manifest when present", func(t *testing.T) {
 		optional := stepManifest()
 		optional.Tables[1].OptionalIndexes = []Index{{Name: "books_pages_live", Columns: []string{"tenant_id", "pages"}, Predicate: "(note IS NULL)"}}
 		const live = "CREATE UNIQUE INDEX books_pages_live ON public.books (tenant_id, pages) WHERE note IS NULL;\n"

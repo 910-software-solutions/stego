@@ -309,7 +309,7 @@ func (r *Repository[T]) listText(statement string) string {
 	if a := r.entity.archive(); a != nil && r.view.has(Archived) {
 		statement = strings.ReplaceAll(statement, a.Not, "")
 	}
-	return statement
+	return r.viewText(statement)
 }
 
 // checkListMarks refuses a statement of a list of e that does not leave out the rows with each mark.
@@ -752,9 +752,22 @@ func (r *Repository[T]) parentFates(ctx context.Context, values ...T) ([]fate, e
 	return out, nil
 }
 
-// placeOf gives the fate of a row with value by the rows above it: its ancestors in a tree, or the parent of a row of a
-// child entity. An entity with neither, and a row on the top level, runs no statement.
-func (r *Repository[T]) placeOf(ctx context.Context, value T) (fate, error) {
+// placeOf gives the fate of the row id with value by the rows above it: its ancestors in a tree, the parent of a row of a
+// child entity, and the rows that it follows. An entity with none of them, and a row on the top level, runs no statement.
+func (r *Repository[T]) placeOf(ctx context.Context, id string, value T) (fate, error) {
+	place, err := r.placeIn(ctx, value)
+	if err != nil {
+		return fate{}, err
+	}
+	above, err := r.trashAbove(ctx, id)
+	if err != nil {
+		return fate{}, err
+	}
+	return place.under(above[id], time.Time{}), nil
+}
+
+// placeIn is placeOf without the rows that the row follows.
+func (r *Repository[T]) placeIn(ctx context.Context, value T) (fate, error) {
 	if parent := r.entity.treeParent(value); parent != "" {
 		path, err := r.above(ctx, parent)
 		if err != nil {
@@ -777,7 +790,7 @@ func (r *Repository[T]) marksNow(ctx context.Context, from view[T]) (RowMarks, e
 	if !r.st.remarked {
 		return from.meta.Marks, nil
 	}
-	f, err := r.placeOf(ctx, from.value)
+	f, err := r.placeOf(ctx, from.meta.ID, from.value)
 	return f.of(from.meta.Marks), err
 }
 
@@ -788,12 +801,20 @@ func (e *Entity[T]) marksOfRef(ctx context.Context, s *state, ref Ref) (RowMarks
 	if !s.remarked || !from.ok {
 		return from.meta.Marks, nil
 	}
+	r := &Repository[T]{st: s, entity: e}
 	if e.spec.Marks != nil && e.spec.Marks.Of != "" {
 		// A row that this attempt deleted has no marks to read, and is as before the marks.
 		marks, _, err := s.marksOfRow(ctx, e.spec.Name, e.spec.Marks.Of, from.meta.ID)
+		if err != nil {
+			return marks, err
+		}
+		above, err := r.trashAbove(ctx, from.meta.ID)
+		if at := above[from.meta.ID]; !at.IsZero() {
+			marks.TrashedAbove = at
+		}
 		return marks, err
 	}
-	return (&Repository[T]{st: s, entity: e}).marksNow(ctx, from)
+	return r.marksNow(ctx, from)
 }
 
 // marksOfRow reads the marks of the row id with a statement in the form of Marks.Of, and tells whether the row is there.

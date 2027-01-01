@@ -18,8 +18,10 @@ type wiredMembers struct {
 	Roles        []wiredRole
 	Former       []string
 	Within, Life time.Duration
-	Proof        string
-	Open, Most   int
+	// Wait is the wait of a recovery before it is good.
+	Wait       time.Duration
+	Proof      string
+	Open, Most int
 	// DomainRoles are the roles that a proved domain may give, and DirectoryRoles those that a directory may give, in
 	// order, or none. ClaimWait is the wait of a claim of the admin role by a proof of the domain.
 	DomainRoles, DirectoryRoles []string
@@ -54,6 +56,9 @@ func wireMembers(service *types.ServiceDeclaration, authz gen.Context) (*wiredMe
 	}
 	if wired.Life, err = time.ParseDuration(members.Life()); err != nil {
 		return nil, fmt.Errorf("tenancy.members.invitation_life: %w", err)
+	}
+	if wired.Wait, err = time.ParseDuration(members.Wait()); err != nil {
+		return nil, fmt.Errorf("tenancy.members.recovery_wait: %w", err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(members.Roles)) {
 		wired.Roles = append(wired.Roles, wiredRole{Name: name, GivenBy: members.GivenBy(name), Label: members.Roles[name].Label, Givers: declaration.MemberGivers(service, schema, name)})

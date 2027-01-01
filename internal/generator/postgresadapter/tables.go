@@ -344,6 +344,12 @@ type tableModel struct {
 	// checks, and open is what a change of a mark leaves in the table until its contract step (ST-SUP-RC01-OC60).
 	marks markModel
 	open  openMark
+	// removed is the column of the mark of a removed row (types.RemovedColumnOf) of an entity whose rows other rows
+	// follow, or empty for any other table. The table then has an index of its marked rows alone (ST-SUP-RP10-LC79).
+	removed string
+	// follows are the reference columns by which the rows follow a row of another table (types.Reference.Follows). Each one
+	// has an index, which finds the rows below a removed row (ST-SUP-RP10-LC79).
+	follows []string
 	// invariants are the declared invariants on the entity of the table that the adapter emits after its indexes
 	// (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	invariants []invariantModel
@@ -383,6 +389,12 @@ func prefixName(table, column string) string { return sqlName(table, column, "pr
 
 // treeName gives the name of the tree index of a table whose rows name their parent in column (ST-SUP-RC01-OC59).
 func treeName(table, column string) string { return sqlName(table, column, "tree") }
+
+// markedName gives the name of the index of the marked rows of a table (ST-SUP-RP10-LC79).
+func markedName(table, column string) string { return sqlName(table, column, "marked") }
+
+// followsName gives the name of the index of a reference by which the rows of a table follow others (ST-SUP-RP10-LC79).
+func followsName(table, column string) string { return sqlName(table, column, "follows") }
 
 // lowerName gives the name of the lower-case copy of a column: <column>_lower, cut as sqlName cuts a name, as the
 // runtime's manifest.LowerColumn and query.LowerColumn give it (ST-SUP-RC01-OC55).
@@ -478,9 +490,23 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 		}
 		table.columns = append(table.columns, table.marks.columns()...)
 		table.checks = append(table.checks, table.marks.checks(table.name)...)
+		if types.KeepsRemovedColumn(slices.Concat(ctx.Entities, ctx.DroppedEntities), ctx.SchemaChanges, entity.Name) {
+			if table.removed = types.RemovedColumn; table.tree != "" {
+				table.removed = types.TreeRemovedColumn
+			}
+			if slices.ContainsFunc(entity.Fields, func(f types.Field) bool { return f.ColumnName() == table.removed }) {
+				return nil, tableFault(table, fmt.Errorf("entity %s: a field takes the name of the column %s, which the table of an entity gets whose rows other rows follow; give the field another name", entity.Name, table.removed))
+			}
+			if table.tree == "" {
+				table.columns = append(table.columns, columnModel{name: table.removed, typ: "timestamp with time zone"})
+			}
+		}
 		for _, field := range entity.Fields {
 			if field.Type != types.FieldTypeRef || field.To == "" {
 				continue
+			}
+			if types.KeepsFollowsIndex(ctx.SchemaChanges, entity, field.Name) {
+				table.follows = append(table.follows, field.ColumnName())
 			}
 			from, to := []string{field.ColumnName()}, []string{keyColumn}
 			if table.owned && owned[field.To] {
@@ -511,6 +537,9 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 		models = append(models, table)
 	}
 	if err := checkNamesApart(models); err != nil {
+		return nil, err
+	}
+	if err := checkStartable(models); err != nil {
 		return nil, err
 	}
 	return models, nil
@@ -589,6 +618,16 @@ func checkNamesApart(models []tableModel) error {
 		}
 		for _, index := range markedIndexes(table, table.marks) {
 			if err := claim(relations, index.name(), "the index of the marked rows of "+table.name+" ("+index.column+")"); err != nil {
+				return tableFault(table, err)
+			}
+		}
+		for _, column := range table.follows {
+			if err := claim(relations, followsName(table.name, column), "the index of the rows of "+table.name+" that follow by "+column); err != nil {
+				return tableFault(table, err)
+			}
+		}
+		if table.removed != "" {
+			if err := claim(relations, markedName(table.name, table.removed), "the index of the removed rows of "+table.name); err != nil {
 				return tableFault(table, err)
 			}
 		}
@@ -991,6 +1030,45 @@ func treeIndexDefinition(table tableModel) string {
 		" USING btree (" + deparsedList(treeKeys(table)) + ")"
 }
 
+// followsKeys gives the key columns of the index of a reference by which the rows follow others: the tenant column, the
+// reference and the key, in which a removal reads the rows. Its tenant column has no COLLATE, as in the tree index.
+func followsKeys(table tableModel, column string) []string {
+	return append(append([]string{}, table.lead...), column, keyColumn)
+}
+
+func followsIndexSQL(table tableModel, column string) string {
+	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(followsName(table.name, column)),
+		sqlIdentifier(table.name), strings.Join(quoted(followsKeys(table, column)), ", "))
+}
+
+// followsIndexDefinition gives the definition of that index as pg_get_indexdef writes it.
+func followsIndexDefinition(table tableModel, column string) string {
+	return "CREATE INDEX " + deparsedName(followsName(table.name, column)) + " ON public." + deparsedName(table.name) +
+		" USING btree (" + deparsedList(followsKeys(table, column)) + ")"
+}
+
+// markedKeys gives the key columns of the index of the marked rows: the tenant column and the key. Nearly always it holds
+// no row, so a statement that asks whether the tenant has a marked row reads next to nothing (ST-SUP-RP10-LC79).
+func markedKeys(table tableModel) []string {
+	return append(append([]string{}, table.lead...), keyColumn)
+}
+
+// markedPredicate is the predicate of the index of the marked rows, as pg_get_expr writes it.
+func markedPredicate(table tableModel) string {
+	return "(" + deparsedName(table.removed) + " IS NOT NULL)"
+}
+
+func markedIndexSQL(table tableModel) string {
+	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s) WHERE %s IS NOT NULL;\n", sqlIdentifier(markedName(table.name, table.removed)),
+		sqlIdentifier(table.name), strings.Join(quoted(markedKeys(table)), ", "), sqlIdentifier(table.removed))
+}
+
+// markedIndexDefinition gives the definition of the index of the marked rows as pg_get_indexdef writes it.
+func markedIndexDefinition(table tableModel) string {
+	return "CREATE INDEX " + deparsedName(markedName(table.name, table.removed)) + " ON public." + deparsedName(table.name) +
+		" USING btree (" + deparsedList(markedKeys(table)) + ") WHERE " + markedPredicate(table)
+}
+
 func uniqueIndexSQL(table tableModel, columns []string) string {
 	name, where, _ := uniqueLive(table, columns)
 	if where != "" {
@@ -1116,6 +1194,14 @@ func indexSQL(table tableModel) string {
 	// The marked rows are read through an index of them alone (ST-SUP-RC01-OC60).
 	for _, index := range markedIndexes(table, table.marks) {
 		out.WriteString(index.sql(table))
+	}
+	// A removal reads the rows that follow a row through the index of their reference (ST-SUP-RP10-LC79).
+	for _, column := range table.follows {
+		out.WriteString(followsIndexSQL(table, column))
+	}
+	// Each read of a row that follows another one looks whether the tenant has a marked row above (ST-SUP-RP10-LC79).
+	if table.removed != "" {
+		out.WriteString(markedIndexSQL(table))
 	}
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))

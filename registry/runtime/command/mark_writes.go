@@ -123,7 +123,7 @@ func (r *Repository[T]) changeMark(ctx context.Context, from Loaded[T], c markCh
 	if err := s.decideWrite(ctx, e.spec.ResourceType, e.spec.Name, from2.meta.ID, from2.meta.Token); err != nil {
 		return nil, err
 	}
-	place, err := r.placeOf(ctx, from2.value)
+	place, err := r.placeOf(ctx, from2.meta.ID, from2.value)
 	if err != nil {
 		return nil, err
 	}

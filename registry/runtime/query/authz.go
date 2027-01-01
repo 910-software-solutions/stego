@@ -264,11 +264,12 @@ func (e *entity) comparedOf(alias, column string) string {
 // indexes are in the C collation (CodePoint) it also gives " AND tenant_id COLLATE pg_catalog."C" = $1": the plain
 // predicate is in the default collation of the primary key and of the row-level security policy, and the second
 // one lets the planner use a search index that leads with the tenant column in the C collation. For a tree it also
-// hides the marked rows, so no list reads one (ST-SUP-RP11-LC26).
-func (e *entity) tenantSQL() string { return e.tenantOf("") }
+// hides the marked rows, so no list reads one (ST-SUP-RP11-LC26), and for each entity the rows that are removed with a
+// row that they follow (Live), seen naming the marks above a row that do not hide it.
+func (e *entity) tenantSQL(seen View) string { return e.tenantOf("", seen) }
 
 // tenantOf is tenantSQL for the table under the alias with its period, such as t., or empty for none.
-func (e *entity) tenantOf(alias string) string {
+func (e *entity) tenantOf(alias string, seen View) string {
 	column := alias + TenantColumn
 	predicate := " WHERE " + column + " = $1"
 	if e.spec.CodePoint {
@@ -277,7 +278,24 @@ func (e *entity) tenantOf(alias string) string {
 	if e.spec.Tree != nil {
 		predicate += " AND " + alias + e.spec.Tree.Removed + " IS NULL"
 	}
-	return predicate
+	return predicate + e.live(alias, seen)
+}
+
+// liveRow stands in Spec.Live for the row of the statement.
+const liveRow = "{row}"
+
+// live gives Spec.Live for the table under the alias with its period, or for the table by its own name when alias is
+// empty: a name with no table in it would mean a column of a table that the condition reads. With the trash in seen it is
+// Spec.LiveInTrash.
+func (e *entity) live(alias string, seen View) string {
+	if alias == "" {
+		alias = e.table + "."
+	}
+	live := e.spec.Live
+	if seen&Trashed != 0 && e.spec.LiveInTrash != "" {
+		live = e.spec.LiveInTrash
+	}
+	return strings.ReplaceAll(live, liveRow+".", alias)
 }
 
 // prefixCondition gives the predicate of a prefix condition on the lower-case copy of a column, copy, whose text is
@@ -752,7 +770,7 @@ func (e *entity) checkOrder(order []OrderBy) error {
 // then of the key, with NULL values last in either direction. A position value that is NULL has no row after it on
 // its field but the rows that are NULL there too. A field of Collated is ordered and compared in the C collation, the
 // order of the code points (compared), and the tenant predicate is tenantSQL.
-func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, key string, size int, where []Equal, keys []string) (string, []any) {
+func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, key string, size int, where []Equal, keys []string, seen View) (string, []any) {
 	var by []string
 	for _, o := range order {
 		if o.mark != 0 {
@@ -812,10 +830,10 @@ func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, k
 		// filtered and put in order, so the planner cannot walk an index of the order field or of a filter field and
 		// test each row it passes, hidden rows included, against the keys: the work depends on the visible rows only
 		// (ST-SUP-RP11-LC20).
-		return "WITH v AS MATERIALIZED (SELECT * FROM " + e.table + e.tenantSQL() + searched + ") SELECT " +
+		return "WITH v AS MATERIALIZED (SELECT * FROM " + e.table + e.tenantSQL(seen) + searched + ") SELECT " +
 			e.selectList + " FROM v WHERE true" + filter + after + tail, args
 	}
-	return "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + after + tail, args
+	return "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL(seen) + filter + after + tail, args
 }
 
 // position gives the encoded position values of a row on the fields of order, which a cursor of the list holds:
@@ -996,7 +1014,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 	// orderedStatement, also when the key alone is its order.
 	filter, filterArgs := e.filterSQL(where, nil, 2)
 	n := len(filterArgs) + 2
-	first, next := e.keyStatements(filter, n)
+	first, next := e.keyStatements(filter, n, read.seen)
 	// One call reads at most ScanLimit rows, in chunks of at least MinChunk, so a principal who may see few rows
 	// never makes one call read the whole table (ST-SUP-RP11-LC07).
 	chunk := max(read.limit, MinChunk)
@@ -1041,7 +1059,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 				if err != nil {
 					return ListResult[T]{}, nil, err
 				}
-				statement, args := e.orderedStatement(order, started, at, key, 0, where, keys)
+				statement, args := e.orderedStatement(order, started, at, key, 0, where, keys, read.seen)
 				cursor, free = takeCursor(c.tx)
 				if _, err := c.tx.ExecContext(ctx, "DECLARE "+cursor+" NO SCROLL CURSOR FOR "+statement,
 					append([]any{c.tenant.ID()}, args...)...); err != nil {
@@ -1057,7 +1075,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 			if posErr != nil {
 				return ListResult[T]{}, nil, posErr
 			}
-			statement, args := e.orderedStatement(order, started, at, key, size, where, keys)
+			statement, args := e.orderedStatement(order, started, at, key, size, where, keys, read.seen)
 			rows, err = c.tx.QueryContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...)
 		case started:
 			rows, err = c.tx.QueryContext(ctx, next, append(append([]any{c.tenant.ID()}, filterArgs...), key, size)...)
@@ -1171,10 +1189,10 @@ func (c *core) padDecision(ctx context.Context, e *entity, key string, permissio
 // keyStatements gives the statements of a list in the order of the key, with the filter predicate filter, whose
 // parameters come before $n: first reads the first rows of the tenant (tenantSQL) up to the limit $n, and next the
 // rows after the key $n up to the limit $n+1.
-func (e *entity) keyStatements(filter string, n int) (first, next string) {
-	first = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + " ORDER BY " +
+func (e *entity) keyStatements(filter string, n int, seen View) (first, next string) {
+	first = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL(seen) + filter + " ORDER BY " +
 		e.spec.Key + " LIMIT $" + strconv.Itoa(n)
-	next = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + " AND " +
+	next = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL(seen) + filter + " AND " +
 		e.spec.Key + " > $" + strconv.Itoa(n) + " ORDER BY " + e.spec.Key + " LIMIT $" + strconv.Itoa(n+1)
 	return first, next
 }

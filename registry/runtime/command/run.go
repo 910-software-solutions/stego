@@ -26,6 +26,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -468,6 +469,10 @@ type Resource struct {
 	// refuses another version before the fill, and refuses a request with no version when the fill changes the row
 	// (ST-SUP-RP10-LC77).
 	Entity string
+	// Live tells whether the row of the ID $2 in the tenant $1 is there: it is not removed, and it follows no removed row
+	// (ST-SUP-RP10-LC79). It gives one bool, false for a missing row. It is empty for an entity that follows no row and
+	// that no row follows.
+	Live string
 	// ValidID tells whether id is a key of the resource, such as a uuid.
 	ValidID func(id string) bool
 	// Service is the service name of the service-level resource <Type>:<Service>, such as service:todo-svc, on which
@@ -502,7 +507,8 @@ type Command[P any] struct {
 }
 
 // NewCommand checks the declaration of one command.
-func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
+func NewCommand[P any](spec CommandSpec[P]) (_ *Command[P], err error) {
+	defer func() { err = fault.Refused("command", commandObject(spec.Name, spec.Writes), err) }()
 	if spec.Name == "" || spec.Probe == nil {
 		return nil, errors.New("command: a command needs a name and its probe")
 	}
@@ -557,6 +563,15 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 		changeEvents: changeEvents, lists: lists, resets: resets, witnesses: witnesses}, nil
 }
 
+// commandObject names a command in a fault of the declaration: with the entity when it writes one, such as Todo.update,
+// since each collection has an operation of the same name.
+func commandObject(name string, writes []Declared) string {
+	if len(writes) == 1 && writes[0] != nil {
+		return writes[0].entityName() + "." + name
+	}
+	return name
+}
+
 // boundRelations gives the relations of an authorization handle: the declared ones, which the fill may write, and
 // those that the runtime writes for the references of the written entities, which only the runtime writes. A
 // declared relation that is the relation of a declared relationship or of a parent reference of a written entity is
@@ -608,7 +623,7 @@ func checkWrites(owner string, declared []Declared) (map[Declared]bool, error) {
 //
 // with plain identifiers only, so it reads one row of the tenant by its key and locks it FOR SHARE, which makes the
 // revocation's UPDATE of the row's token wait until the command's transaction ends (ST-SUP-RP10-LC31). Quotes,
-// dollar quotes, comments, parentheses, WITH, TABLE and VALUES are refused, and FOR KEY SHARE, which does not block
+// dollar quotes, comments, parentheses are refused, and the form leaves no place for WITH, TABLE or VALUES but as the name of a table, such as public.values of an entity Value, and FOR KEY SHARE, which does not block
 // that UPDATE, does not match.
 func checkResource(owner, permission string, r *Resource) error {
 	switch {
@@ -616,16 +631,18 @@ func checkResource(owner, permission string, r *Resource) error {
 		return nil
 	case permission == "" || r == nil:
 		return fmt.Errorf("command: %s declares a permission without its resource, or a resource without a permission", owner)
-	case r.Service != "" && (r.Type == "" || r.Token != "" || r.ValidID != nil || r.Entity != ""):
-		return fmt.Errorf("command: the service-level resource of %s needs its type, and no token statement, no ValidID and no entity", owner)
+	case r.Service != "" && (r.Type == "" || r.Token != "" || r.Live != "" || r.ValidID != nil || r.Entity != ""):
+		return fmt.Errorf("command: the service-level resource of %s needs its type, and no statement, no ValidID and no entity", owner)
 	case r.Service != "":
 		return nil
 	case r.Type == "" || r.ValidID == nil:
 		return fmt.Errorf("command: the resource of %s needs its type and ValidID", owner)
+	case r.Live != "" && (!strings.Contains(r.Live, "$1") || !strings.Contains(r.Live, "$2")):
+		return fmt.Errorf("command: the statement Live of the resource of %s does not take the tenant as $1 and the ID as $2", owner)
 	}
 	if strings.ContainsAny(r.Token, `'"()`) || strings.Contains(r.Token, "$$") || strings.Contains(r.Token, "--") ||
-		strings.Contains(r.Token, "/*") || refusedWord.MatchString(r.Token) {
-		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment, a parenthesis, WITH, TABLE or VALUES", owner)
+		strings.Contains(r.Token, "/*") {
+		return fmt.Errorf("command: the token statement of the resource of %s holds a quote, a comment or a parenthesis", owner)
 	}
 	form := tokenStatement.FindStringSubmatch(r.Token)
 	if form == nil {
@@ -637,13 +654,9 @@ func checkResource(owner, permission string, r *Resource) error {
 	return nil
 }
 
-// tokenStatement is the one form of the token statement of a resource, and refusedWord the words that it never
-// holds.
-var (
-	tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*(\s*,\s*version)?\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
-		`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+SHARE\s*;?\s*$`)
-	refusedWord = regexp.MustCompile(`(?i)\b(WITH|TABLE|VALUES)\b`)
-)
+// tokenStatement is the one form of the token statement of a resource.
+var tokenStatement = regexp.MustCompile(`(?i)^\s*SELECT\s+[a-z_][a-z0-9_]*(\s*,\s*version)?\s+FROM\s+[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?\s+` +
+	`WHERE\s+tenant_id\s*=\s*\$1\s+AND\s+[a-z_][a-z0-9_]*\s*=\s*\$2(::[a-z_][a-z0-9_]*)?\s+FOR\s+SHARE\s*;?\s*$`)
 
 // Request is what Run knows of one command request, from the generated handler.
 type Request struct {
@@ -1051,6 +1064,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	} else if id == "" || !r.ValidID(id) {
 		return ErrDenied
 	}
+	live := true
 	if r.Service == "" {
 		if err := s.setLockTimeout(ctx); err != nil {
 			return s.fail(ctx, "lock timeout", err)
@@ -1070,6 +1084,13 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 		// token of the row.
 		_ = token
 		s.resourceVersion = version.Int64
+		// A removed row, and a row that follows one, is denied as a missing row is, with the same calls: its
+		// relationships can still be there (ST-SUP-RP10-LC79).
+		if r.Live != "" {
+			if err := s.queryRow(ctx, r.Live, s.tenant.ID(), id).Scan(&live); err != nil {
+				return s.fail(ctx, "read whether the resource is removed", err)
+			}
+		}
 	}
 	allowed, err := s.evaluate(ctx, s.az, permission, r.Type, id, "", nil)
 	switch {
@@ -1085,7 +1106,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	case err != nil:
 		return internalf("the permission of the command was not decided")
 	}
-	if !allowed {
+	if !allowed || !live {
 		return ErrDenied
 	}
 	if r.Service == "" {

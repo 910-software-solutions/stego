@@ -174,7 +174,8 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	if svc.parts.Members != nil {
 		// Who accepts an invitation belongs to no tenant yet, and the secret names the tenant (ST-SUP-RC27-OC23). Each
 		// other route of the members is one of the tenant of the request, behind the check.
-		exempt := []string{p.memberRoute(AcceptInvitationPath)}
+		// A person who lost their sign-in belongs to none as the new one either (ST-SUP-RC27-OC35).
+		exempt := []string{p.memberRoute(AcceptInvitationPath), p.memberRoute(RecoverAccountPath), p.memberRoute(RefuseRecoveryPath)}
 		if svc.parts.Members.joins() {
 			// Who joins by their company belongs to no tenant yet either.
 			exempt = append(exempt, "GET "+p.basePath()+JoinableTenantsPath, p.memberRoute(JoinPath))

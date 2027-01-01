@@ -86,7 +86,7 @@ BEGIN
 	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.member:' || p_person, 0));
 	-- stego_attach_sign_in moves a sign-in under this lock. A person whose sign-in moved after the call read their account
 	-- would get a place that nobody can open, so the call starts again and reads the account of the sign-in anew.
-	IF EXISTS (SELECT 1 FROM {{schema}}.stego_sign_in_changes AS c WHERE c.change = 'moved' AND c.from_account = v_account)
+	IF EXISTS (SELECT 1 FROM {{schema}}.stego_sign_in_changes AS c WHERE c.from_account = v_account)
 		AND NOT EXISTS (SELECT 1 FROM {{schema}}.stego_sign_ins AS s WHERE s.account_id = v_account) THEN
 		RAISE EXCEPTION 'stego_member_room: the sign-in of the person opens another account now' USING ERRCODE = '40001';
 	END IF;

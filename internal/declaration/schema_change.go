@@ -17,7 +17,7 @@ func schemaChangePath(i int) string { return fmt.Sprintf("schema_changes[%d]", i
 func schemaStepPath(i int) string   { return fmt.Sprintf("schema_history[%d]", i) }
 
 // schemaChangeKinds are the kinds of schema change, in the order the specification gives them.
-var schemaChangeKinds = []string{"add", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index", "tree", "trash", "archive", "untrash", "unarchive"}
+var schemaChangeKinds = []string{"add", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index", "tree", "follows", "unfollows", "trash", "archive", "untrash", "unarchive"}
 
 // backfillKinds are the kinds of schema change whose expand step starts a backfill, which runs only in controller
 // mode.
@@ -40,7 +40,7 @@ const (
 // for add and drop, which may change a whole entity, and the four kinds of a mark take only the entity. A relax names its field and gives the field before the change
 // as its Definition (decision on finding F12, owner, 2026-11-13).
 var schemaValues = map[string]map[string]schemaValue{
-	"field":              {"add": valueOptional, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired, "tree": valueRequired},
+	"field":              {"add": valueOptional, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired, "tree": valueRequired, "follows": valueRequired, "unfollows": valueRequired},
 	"from":               {"retype": valueRequired, "seal": valueOptional},
 	"conversion":         {"retype": valueRequired},
 	"inverse_conversion": {"retype": valueRequired},
@@ -84,7 +84,7 @@ func validateSchemaChangeKind(changes []types.SchemaChange) []ValidationError {
 		}
 		seen[change.ID] = true
 		if !contains(schemaChangeKinds, change.Kind) {
-			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, retype, require, drop, unique, relax, within, seal, relate, index, tree, trash, archive, untrash or unarchive%s", change.ID, change.Kind, newNameHint(change))})
+			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, retype, require, drop, unique, relax, within, seal, relate, index, tree, follows, unfollows, trash, archive, untrash or unarchive%s", change.ID, change.Kind, newNameHint(change))})
 			continue
 		}
 		for _, value := range []string{"field", "from", "conversion", "inverse_conversion", "fill_value", "definition", "relation"} {
@@ -239,7 +239,7 @@ func (s stepShape) of(entity string, field types.Field) string {
 // require is undone by removing its field, or its entity; a retype by
 // giving the field its type and constraints before the change (gen.RetypeField); a relax by giving the field what it
 // was before the change (types.SchemaChange.RelaxedFrom); and a drop of a field by giving the entity the field of
-// its Definition. A unique and a tree change no field. A change of a mark is undone by
+// its Definition. A unique, a tree, a follows and an unfollows change no field. A change of a mark is undone by
 // giving the entity its setting before the change. A change with no step is checked against the declared shape, and is
 // not undone. When a later change cannot be undone, the reason names it, its step and the shape of the field after
 // that step; that later change is also refused by its own check.
@@ -262,7 +262,7 @@ func shapeAtStep(service *types.ServiceDeclaration, change types.SchemaChange) s
 	shape.step = schemaStepPath(at)
 	var later []types.SchemaChange
 	for _, other := range service.SchemaChanges {
-		if position, ok := first[other.ID]; ok && other.Entity == change.Entity && position > at && other.Kind != "unique" && other.Kind != "within" && other.Kind != "relate" && other.Kind != "index" && other.Kind != "tree" {
+		if position, ok := first[other.ID]; ok && other.Entity == change.Entity && position > at && other.Kind != "unique" && other.Kind != "within" && other.Kind != "relate" && other.Kind != "index" && other.Kind != "tree" && other.Kind != types.FollowsKind && other.Kind != types.UnfollowsKind {
 			later = append(later, other)
 		}
 	}
@@ -475,6 +475,12 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 			if reason := markChangeFault(service, entity, change); reason != "" {
 				fault(".entity", reason)
 			}
+		case types.FollowsKind, types.UnfollowsKind:
+			// A follows gives the table of the referenced entity the mark of its removed rows, and an unfollows takes follows
+			// off the reference again (ST-DECL-INV130).
+			if reason := followsChangeFault(service, change); reason != "" {
+				fault(".field", reason)
+			}
 		case "within":
 			// The reference of a within holds its key within a field (ST-DECL-INV58, ST-DECL-Q42).
 			switch field, _ := findField(entity, change.Field); {
@@ -583,6 +589,56 @@ func withMark(entity *types.Entity, change types.SchemaChange, after bool) {
 	}
 }
 
+// followsChangeFault gives why the follows or unfollows change does not agree with its reference, or empty. The changes of
+// one reference take turns, each after the last step of the one before, and the declaration has follows: true as the last
+// one leaves it: an unfollows takes it off at its contract step (ST-DECL-INV130).
+func followsChangeFault(service *types.ServiceDeclaration, change types.SchemaChange) string {
+	entity, kept := findEntity(service.Entities, change.Entity)
+	if !kept {
+		entity, _ = findEntity(service.DroppedEntities, change.Entity)
+	}
+	declared := entity.References[change.Field].Follows
+	first, phases := firstSteps(service.SchemaHistory), schemaPhases(service.SchemaHistory)
+	if field, ok := findField(entity, change.Field); !ok || field.Type != types.FieldTypeRef {
+		return fmt.Sprintf("the entity declares no reference of this name; a change of kind %s names a reference", change.Kind)
+	}
+	var turns []types.SchemaChange
+	for _, other := range service.SchemaChanges {
+		if other.Entity != change.Entity {
+			continue
+		}
+		switch {
+		case (other.Kind == types.FollowsKind || other.Kind == types.UnfollowsKind) && other.Field == change.Field:
+			turns = append(turns, other)
+		case other.Kind == "add" && other.Field == change.Field && first[other.ID] > first[change.ID]:
+			return fmt.Sprintf("the schema change %q adds the reference in a later step; an add step gives a reference its follows too, so remove this change", other.ID)
+		}
+	}
+	slices.SortStableFunc(turns, func(a, b types.SchemaChange) int { return first[a.ID] - first[b.ID] })
+	at := slices.IndexFunc(turns, func(c types.SchemaChange) bool { return c.ID == change.ID })
+	if at > 0 {
+		before := turns[at-1]
+		switch {
+		case before.Kind == change.Kind:
+			return fmt.Sprintf("the schema change %q names the same reference; keep the first one", before.ID)
+		case before.Kind == types.UnfollowsKind && !slices.Contains(service.SchemaHistory[:first[change.ID]], types.SchemaStep{Change: before.ID, Phase: "contract"}):
+			return fmt.Sprintf("the schema change %q still takes follows off the reference; put its contract step before this one, in a release of its own", before.ID)
+		}
+	}
+	if at != len(turns)-1 {
+		return ""
+	}
+	switch ended := change.Kind == types.UnfollowsKind && slices.Contains(phases[change.ID], "contract"); {
+	case ended && declared:
+		return "the change has its contract step, and the reference still declares follows: true; remove follows from it"
+	case !ended && !declared && change.Kind == types.UnfollowsKind:
+		return "the reference declares no follows: true, which it keeps until the release with the contract step; put follows: true back, or add the contract step when the release with the expand step runs"
+	case !ended && !declared:
+		return "the entity declares no reference of this name with follows: true; a follows change names a reference that gets follows: true"
+	}
+	return ""
+}
+
 // indexFault gives why the index change names no field that a prefix index serves, or empty: the field of the change
 // at its step is a public string field in the search (not out of it, types.Field.Unsearched) of an entity that a
 // collection lists, and no index change before it names it (ST-DECL-INV58, ST-SUP-RC01-OC55; decision on the security
@@ -655,7 +711,7 @@ func openSchemaChanges(service *types.ServiceDeclaration) []types.SchemaChange {
 	var open []types.SchemaChange
 	for _, change := range service.SchemaChanges {
 		// A unique of a field finishes at its expand step too, which builds its unique index (ST-GEN-Q48).
-		if (change.Kind == "relax" && !change.RelaxesSearch()) || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || change.Kind == "archive" || change.UniqueOfField(service.Entities) {
+		if (change.Kind == "relax" && !change.RelaxesSearch()) || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || change.Kind == "follows" || change.Kind == "archive" || change.UniqueOfField(service.Entities) {
 			continue
 		}
 		if steps := phases[change.ID]; len(steps) > 0 && steps[len(steps)-1] == "expand" {
@@ -708,6 +764,8 @@ func validateSchemaSteps(service *types.ServiceDeclaration) []ValidationError {
 			fault("a change of kind tree has an expand step only, which adds the column and the index of the tree and checks the rows")
 		case len(steps) == 2 && change.Kind == "archive":
 			fault("a change of kind archive has an expand step only, which adds the columns and the index of the archived rows")
+		case len(steps) == 2 && change.Kind == "follows":
+			fault("a change of kind follows has an expand step only, which adds the mark of the removed rows to the table that the rows follow")
 		case len(steps) == 2 && change.Kind == "relate":
 			fault("a change of kind relate has an expand step only; the relate job of the controller gives each row the tuple")
 		case len(steps) == 2 && change.UniqueOfField(service.Entities):

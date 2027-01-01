@@ -2078,3 +2078,115 @@ func TestDispatchNotUnderstood(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitAfterUnknown(t *testing.T) {
+	broken := func(context.Context, *sql.Tx, Delivery) error { return errors.New("the connection broke") }
+
+	t.Run("ST-SUP-RP01-LC44-T01 The wait grows from the second attempt with an unknown outcome", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		m, later := message("billing", "charge:1"), message("billing", "charge:1")
+		enqueue(t, db, q, m, later)
+		w := newWorker(t, q, func(c *WorkerConfig) { c.RetryMin, c.RetryMax = time.Second, 8*time.Second })
+		register(t, w, Destination{Name: "billing", Idempotent: true, Handler: broken})
+		// The longest wait after each attempt: none, then one second that doubles up to eight.
+		for i, longest := range []time.Duration{0, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second} {
+			cycle(t, w)
+			row := readRow(t, db, m.ID)
+			wait := row.AvailableAt.Sub(clock.Now())
+			if row.State != OutcomeUnknown || row.Attempts != int64(i+1) || wait > longest || wait < longest/2 {
+				t.Fatalf("after attempt %d the message is %s with %d attempts and waits %s, want from %s to %s", i+1, row.State,
+					row.Attempts, wait, longest/2, longest)
+			}
+			if wait > 0 {
+				clock.Advance(wait - 10*time.Millisecond)
+				cycle(t, w)
+				if row := readRow(t, db, m.ID); row.Attempts != int64(i+1) {
+					t.Fatalf("the message was sent before its wait ended: %+v", row)
+				}
+				clock.Advance(10 * time.Millisecond)
+			}
+			if row := readRow(t, db, later.ID); row.State != Pending || row.Attempts != 0 {
+				t.Fatalf("the later message of the key went while the first one waits: %+v", row)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC44-T02 An outage of half an hour parks no message", func(t *testing.T) {
+		for _, outage := range []time.Duration{30 * time.Minute, 24 * time.Hour} {
+			db, _ := testDatabase(t)
+			clock := newClock()
+			q := newQueue(t, db, clock)
+			m := message("billing", "charge:1")
+			enqueue(t, db, q, m)
+			limits := DefaultWorkerConfig()
+			w := newWorker(t, q, func(c *WorkerConfig) {
+				c.RetryMin, c.RetryMax, c.MaxAttempts = limits.RetryMin, limits.RetryMax, limits.MaxAttempts
+			})
+			start := clock.Now()
+			back := start.Add(outage)
+			register(t, w, Destination{Name: "billing", Idempotent: true, Handler: func(ctx context.Context, tx *sql.Tx, d Delivery) error {
+				if clock.Now().Before(back) {
+					return broken(ctx, tx, d)
+				}
+				return nil
+			}})
+			row := readRow(t, db, m.ID)
+			for i := 0; i < 100 && row.State != Done && row.State != Parked; i++ {
+				// The claim of a slot of the destination, as Run claims, gives the code of the last attempt.
+				if _, err := w.cycleOf(context.Background(), context.Background(), "billing", false); err != nil {
+					t.Fatal(err)
+				}
+				if row = readRow(t, db, m.ID); row.AvailableAt.After(clock.Now()) {
+					clock.Advance(row.AvailableAt.Sub(clock.Now()))
+				}
+			}
+			took := clock.Now().Sub(start)
+			if outage < time.Hour && (row.State != Done || took > outage+limits.RetryMax) {
+				t.Fatalf("after an outage of %s the message is %s with %d attempts at %s, want done within %s of its end", outage,
+					row.State, row.Attempts, took, limits.RetryMax)
+			}
+			// An outage with no end parks it at the attempts limit, with the code of the last attempt.
+			if outage > time.Hour && (row.State != Parked || row.Attempts != DefaultMaxAttempts || row.FailureCode != "delivery-failed") {
+				t.Fatalf("after %s the message is %s with %d attempts and the code %q, want parked at the limit", took, row.State,
+					row.Attempts, row.FailureCode)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC44-T03 A destination can have a shorter longest wait", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		unknown, refused := message("authz", "doc:1"), message("authz", "doc:2")
+		enqueue(t, db, q, unknown, refused)
+		w := newWorker(t, q, func(c *WorkerConfig) { c.RetryMin, c.RetryMax = time.Second, 5*time.Minute })
+		register(t, w, Destination{Name: "authz", Idempotent: true, MustLand: true, RetryMax: 2 * time.Second,
+			Handler: func(ctx context.Context, tx *sql.Tx, d Delivery) error {
+				if d.ID == refused.ID {
+					return TransientRefusal(errors.New("503"))
+				}
+				return broken(ctx, tx, d)
+			}})
+		for i := 0; i < 40; i++ {
+			cycle(t, w)
+			cycle(t, w)
+			for _, id := range []uuid.UUID{unknown.ID, refused.ID} {
+				if row := readRow(t, db, id); row.AvailableAt.Sub(clock.Now()) > 2*time.Second || row.State == Parked {
+					t.Fatalf("after %d attempts the message is %s and waits %s, want at most 2 s", row.Attempts, row.State,
+						row.AvailableAt.Sub(clock.Now()))
+				}
+			}
+			clock.Advance(2 * time.Second)
+		}
+		if row := readRow(t, db, unknown.ID); row.Attempts < 30 {
+			t.Fatalf("the message had %d attempts in 80 s, want one at least each 2 s", row.Attempts)
+		}
+		for _, wait := range []time.Duration{-1, time.Millisecond, 25 * time.Hour} {
+			if err := w.Register(Destination{Name: "other", Handler: broken, RetryMax: wait}); err == nil {
+				t.Errorf("a longest wait of %s was accepted", wait)
+			}
+		}
+	})
+}

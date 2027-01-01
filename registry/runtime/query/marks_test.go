@@ -952,8 +952,8 @@ func TestMarksAbove(t *testing.T) {
 		plain, marked := nodeEntity(t, nil), markedNodes(t, nil)
 		tn := mustTenant(t, "t1")
 		byID, args := marked.e.byID(marked.e.selectList, "0000000e-0000-7000-8000-000000000001", 0, true)
-		first, _ := marked.e.keyStatements(func() string { filter, _ := marked.e.filterSQL(marked.e.unseen(0), nil, 2); return filter }(), 2)
-		trashed, trashArgs := marked.e.orderedStatement([]OrderBy{{Field: "trashed_at", Descending: true, mark: Trashed}}, true, []any{day1}, nid(1), 100, []Equal{{Field: "trashed_at", set: true}}, nil)
+		first, _ := marked.e.keyStatements(func() string { filter, _ := marked.e.filterSQL(marked.e.unseen(0), nil, 2); return filter }(), 2, 0)
+		trashed, trashArgs := marked.e.orderedStatement([]OrderBy{{Field: "trashed_at", Descending: true, mark: Trashed}}, true, []any{day1}, nid(1), 100, []Equal{{Field: "trashed_at", set: true}}, nil, 0)
 		for name, c := range map[string]struct {
 			statement string
 			args      []any

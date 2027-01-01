@@ -249,6 +249,8 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		{uniqueCollation("uniquecp", "uniquecptenancy"), "uniquecp_access.json"},
 		{treeFresh("treefresh", "treefreshtenancy"), "treefresh_access.json"}, {treeBase("treebase", "treebasetenancy"), "treebase_access.json"},
 		{treeHead("treestep", "treesteptenancy"), "treestep_access.json"},
+		{unfollowsRelease("unfbase", "unfbasetenancy"), "unfbase_access.json"}, {unfollowsRelease("unfexp", "unfexptenancy", "expand"), "unfexp_access.json"},
+		{unfollowsRelease("unfcon", "unfcontenancy", "expand", "contract"), "unfcon_access.json"},
 		{relateService("relate", "relatetenancy", types.SchemaChange{ID: "payout-tenant-relate", Kind: "relate", Entity: "Payout", Relation: "tenant"},
 			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}}
 	for _, ctx := range markReleases() {
@@ -291,7 +293,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests,
 		"collation_steps_test.go": collationStepsTests, "boards_steps_before_code_point.sql": boardsBeforeCodePoint,
 		"unique_collation_test.go": uniqueCollationTests, "uniquecp_before_code_point.sql": uniqueBeforeCodePoint, "uniquecp_lists.json": uniqueCollationLists(t),
-		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests, "mark_steps_test.go": markStepsTests, "treefresh_statements.json": treeStatements(t)} {
+		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests, "unfollows_steps_test.go": unfollowsStepsTests, "mark_steps_test.go": markStepsTests, "treefresh_statements.json": treeStatements(t)} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -760,6 +762,13 @@ func TestTables(t *testing.T) {
 		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestMarkSteps", c.id) })
 	}
 
+	// The cases of testdata/unfollows_steps_test.go run in the same generated module, under TestUnfollowsSteps.
+	for _, c := range []struct{ id, title string }{
+		{"ST-SUP-RC01-OC61-T03", "The contract steps of an unfollows refuse while the release before reports itself, and while a removed row is left of a tenant that is not retired, each with its change and its count, and change nothing"},
+		{"ST-SUP-RC01-OC61-T04", "A database that the three releases of an unfollows migrated in turn and a new one have the same schema, which the release of the expand steps takes too"},
+	} {
+		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestUnfollowsSteps", c.id) })
+	}
 	// The cases of testdata/drop_steps_test.go run in the same generated module, under TestDropSteps.
 	onDrop := func(t *testing.T, id string) {
 		t.Helper()

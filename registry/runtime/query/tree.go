@@ -534,13 +534,13 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids, archived []str
 // one of them hides the row in the view.
 func (e *entity) pathStatement(view View) string {
 	return e.aboveSQL() + "SELECT t." + strings.ReplaceAll(e.selectList, ", ", ", t.") + " FROM above AS a JOIN " + e.table + " AS t ON t." + TenantColumn +
-		" = $1 AND t." + e.spec.Key + " = a.id WHERE " + e.hidden(view) + " ORDER BY a.level"
+		" = $1 AND t." + e.spec.Key + " = a.id WHERE " + e.hidden(view) + e.live("t.", view) + " ORDER BY a.level"
 }
 
 // below gives the predicate of the rows directly below parent, under the alias t: the tenant, no mark that seen does not
 // name, and the parent.
 func (e *entity) below(parent string, seen View) string {
-	return e.tenantOf("t.") + e.unseenSQL("t.", seen) + " AND " + e.comparedOf("t.", e.spec.Tree.Parent) + " = " + parent
+	return e.tenantOf("t.", seen) + e.unseenSQL("t.", seen) + " AND " + e.comparedOf("t.", e.spec.Tree.Parent) + " = " + parent
 }
 
 // sizeStatement gives the statement of Size: the number of the rows below the row $2, on each level, at most $3.
@@ -586,7 +586,7 @@ func (e *entity) countStatement(view View) string {
 		"SELECT r.value, r.place > " + most + " AS over, pg_catalog.count(*) AS n, coalesce(pg_catalog.sum(r.bytes), 0)::pg_catalog.int8 AS bytes FROM (" +
 		"SELECT b.value, b.bytes, pg_catalog.row_number() OVER () AS place FROM (" +
 		"SELECT " + value + " AS value, " + e.fileBytes("t.") + " AS bytes FROM " + e.table + " AS t" + below + " LIMIT " + strconv.Itoa(MaxChildren+1) +
-		") AS b) AS r GROUP BY 1, 2) AS c" + e.tenantOf("p.") + " AND p." + e.spec.Key + " = ANY($2)"
+		") AS b) AS r GROUP BY 1, 2) AS c" + e.tenantOf("p.", view) + " AND p." + e.spec.Key + " = ANY($2)"
 }
 
 // countsArchived tells whether the count of children asks, for each row, whether its archived children count: they do for
