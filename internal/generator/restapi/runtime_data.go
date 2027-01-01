@@ -3276,10 +3276,16 @@ func (c *runtimeCollection) servesFeed() bool {
 	return c.ops[types.OpActivity] || c.ops[types.OpViewers]
 }
 
-// filledFields are the fields that STEGO fills by itself by their name, which an entry of an activity leaves out, as it
-// does a field with value_from: they change with each change and tell nothing more than the entry does
+// filledFields are the names of the fields that STEGO fills by itself, and of those that a version of STEGO before value_from
+// filled: created_by and updated_by, which a service may keep for their old values.
+var filledFields = []string{"created_by", "created_time", "updated_by", "updated_time", "generation"}
+
+// shownInActivity tells whether an entry of an activity may name f. It names no secret field and no field that STEGO
+// fills, or filled, by itself: that changes with each change and tells nothing more than the entry does
 // (ST-SUP-RP05-LC18).
-var filledFields = map[string]bool{"created_time": true, "updated_time": true, "generation": true}
+func shownInActivity(f types.Field) bool {
+	return !f.Secret() && !f.FromCaller() && !slices.Contains(filledFields, f.Name) && !slices.Contains(filledFields, f.WrittenName())
+}
 
 // erasedViewers tells whether the viewers of the collection also give the erased persons, to a caller with the
 // permission Viewers after erasure.
@@ -3313,7 +3319,7 @@ func (w *runtimeHandlerWriter) feedDeclaration() {
 	if c.ops[types.OpActivity] {
 		w.f("\tFields: []query.FeedField{")
 		for _, f := range e.Fields {
-			if !f.Secret() && !filledFields[f.Name] && !f.FromCaller() {
+			if shownInActivity(f) {
 				w.f("{Column: %q, Name: %q}, ", f.ColumnName(), f.Name)
 			}
 		}

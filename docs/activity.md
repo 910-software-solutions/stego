@@ -98,7 +98,8 @@ definition document {
 - `fields` holds the names of the fields that an update changed, and no value.
   A change of a `secret` field is not named, so an update of only such a field
   has an empty list. The fields that STEGO fills by itself, such as
-  `updated_time`, are not named.
+  `updated_time`, are not named. Nor is a field named `created_by` or
+  `updated_by` that only keeps its old values.
 - An attempt that was refused or that failed is not in the list. It is in the
   audit.
 - A missing row and a missing permission give the same 404.
