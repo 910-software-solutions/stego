@@ -54,51 +54,89 @@ func (r *Refused) Error() string {
 	return text
 }
 
-// Binary runs the check of the binary name in a new empty folder, with an empty environment and the time limit limit. It
-// gives a reason in skipped when the binary cannot run on this host, and an error when the service would stop at its
-// start.
-func Binary(ctx context.Context, name string, limit time.Duration) (skipped string, err error) {
+// Answer is what a caller tells its user of a check that gave no error. Skipped is the reason of a check that did not run,
+// else empty. Open is the reason of a check that ran with the network of the host, else empty.
+type Answer struct{ Skipped, Open string }
+
+// Binary runs the check of the binary name in a new empty folder, with an empty environment and the time limit limit. The
+// binary holds code that stego does not know, such as a fill and its modules, so on Linux it runs with no network, and its
+// process group ends with the check. Skipped of the answer tells that the binary cannot run on this host, and Open that the
+// host cannot take the network away. The error tells that the service would stop at its start.
+func Binary(ctx context.Context, name string, limit time.Duration) (Answer, error) {
+	return check(ctx, name, limit, apart)
+}
+
+// check is Binary with the function that takes the network away from a command, which a test gives.
+func check(ctx context.Context, name string, limit time.Duration, apart func(*exec.Cmd) bool) (answer Answer, err error) {
 	name, err = filepath.Abs(name)
 	if err != nil {
-		return "", err
+		return answer, err
 	}
 	info, err := buildinfo.ReadFile(name)
 	if err != nil {
-		return "", fmt.Errorf("the check of the start cannot read the build record of the binary: %w", err)
+		return answer, fmt.Errorf("the check of the start cannot read the build record of the binary: %w", err)
 	}
 	platform := map[string]string{}
 	for _, setting := range info.Settings {
 		platform[setting.Key] = setting.Value
 	}
 	if platform["GOOS"] != runtime.GOOS || platform["GOARCH"] != runtime.GOARCH {
-		return fmt.Sprintf("the binary is built for %s/%s and this host is %s/%s", platform["GOOS"], platform["GOARCH"], runtime.GOOS, runtime.GOARCH), nil
+		answer.Skipped = fmt.Sprintf("the binary is built for %s/%s and this host is %s/%s", platform["GOOS"], platform["GOARCH"], runtime.GOOS, runtime.GOARCH)
+		return answer, nil
 	}
 	dir, err := os.MkdirTemp("", "stego-start-check-")
 	if err != nil {
-		return "", err
+		return answer, err
 	}
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	output := bounded{left: outputLimit}
-	cmd := exec.CommandContext(ctx, name, "check")
-	// An empty environment, not a nil one, which would be the environment of this process with its secrets.
-	cmd.Dir, cmd.Env = dir, []string{}
-	cmd.Stdout, cmd.Stderr = io.Discard, &output
-	cmd.WaitDelay = 2 * time.Second
-	err = cmd.Run()
+	var output *bounded
+	// start runs the check, with no network when closed is true, and waits for its end.
+	start := func(closed bool) (started bool, err error) {
+		output = &bounded{left: outputLimit}
+		cmd := exec.CommandContext(ctx, name, "check")
+		// An empty environment, not a nil one, which would be the environment of this process with its secrets.
+		cmd.Dir, cmd.Env = dir, []string{}
+		cmd.Stdout, cmd.Stderr = io.Discard, output
+		cmd.WaitDelay = 2 * time.Second
+		end := grouped(cmd)
+		cmd.Cancel = end
+		if closed && !apart(cmd) {
+			return false, errors.New("only Linux can start it with no network")
+		}
+		if err := cmd.Start(); err != nil {
+			return false, err
+		}
+		err = cmd.Wait()
+		// A process that the check started and left behind ends with it.
+		_ = end()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The check passed, and only a process that it left behind held its output open.
+			err = nil
+		}
+		return true, err
+	}
+	started, err := start(true)
+	if !started && ctx.Err() == nil {
+		// A host can refuse the namespaces, as many containers do. A binary that cannot start at all fails again here.
+		answer.Open = printable(err.Error())
+		if started, err = start(false); !started && ctx.Err() == nil {
+			return Answer{}, fmt.Errorf("the check of the start cannot run the binary: %w", err)
+		}
+	}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() == context.DeadlineExceeded:
-		return "", fmt.Errorf("the check of the start did not end in %s: a package initialisation or a constructor of a fill waits; it must not wait, open a connection or read a file", limit)
+		return Answer{}, fmt.Errorf("the check of the start did not end in %s: a package initialisation or a constructor of a fill waits; it must not wait, open a connection or read a file", limit)
 	case ctx.Err() != nil:
-		return "", ctx.Err()
+		return Answer{}, ctx.Err()
 	case err == nil:
-		return "", nil
+		return answer, nil
 	case !errors.As(err, &exit):
-		return "", fmt.Errorf("the check of the start cannot run the binary: %w", err)
+		return Answer{}, fmt.Errorf("the check of the start cannot run the binary: %w", err)
 	}
-	return "", refusal(output.kept.Bytes(), exit)
+	return Answer{}, refusal(output.kept.Bytes(), exit)
 }
 
 // refusal gives the error of a check that ended with exit: the last failure record of its output, or, when it wrote none,
@@ -135,18 +173,18 @@ func refusal(output []byte, exit *exec.ExitError) error {
 // Project builds the service whose main package is the folder target of the module folder module, and runs its check. It
 // uses goCommand, or the go command of PATH when it is empty, and the module cache of the host, offline. It writes nothing
 // in the project. The build goes to the build cache of the user, as each go command does, so the next check compiles only
-// what changed. It gives a reason in skipped when the check cannot run: the generated main.go holds no check, or the
+// what changed. Skipped of the answer tells why the check cannot run: the generated main.go holds no check, or the
 // service cannot be built here, such as before stego deps has loaded its modules.
-func Project(ctx context.Context, module, target, goCommand string) (skipped string, err error) {
+func Project(ctx context.Context, module, target, goCommand string) (answer Answer, err error) {
 	if !Holds(filepath.Join(module, target)) {
-		return "the generated main.go holds no check of the start", nil
+		return Answer{Skipped: "the generated main.go holds no check of the start"}, nil
 	}
 	if goCommand == "" {
 		goCommand = "go"
 	}
 	dir, err := os.MkdirTemp("", "stego-start-build-")
 	if err != nil {
-		return "", err
+		return answer, err
 	}
 	defer os.RemoveAll(dir)
 	binary := filepath.Join(dir, "service")
@@ -159,16 +197,16 @@ func Project(ctx context.Context, module, target, goCommand string) (skipped str
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return answer, ctx.Err()
 		}
 		if building.Err() != nil {
-			return fmt.Sprintf("the service was not built in %s", buildLimit), nil
+			return Answer{Skipped: fmt.Sprintf("the service was not built in %s", buildLimit)}, nil
 		}
 		reason, fault := "the service cannot be built here offline", firstFault(output.kept.String(), err)
 		if strings.Contains(fault, "GOPROXY=off") || strings.Contains(fault, "go.sum") || strings.Contains(fault, "updates to go.mod") {
 			reason += ", because this machine does not hold each Go module of it (stego deps resolves them, and go mod download loads them)"
 		}
-		return reason + ": " + fault, nil
+		return Answer{Skipped: reason + ": " + fault}, nil
 	}
 	return Binary(ctx, binary, Limit)
 }

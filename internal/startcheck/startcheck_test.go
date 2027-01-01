@@ -3,6 +3,7 @@ package startcheck
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,10 +62,10 @@ func TestBinary(t *testing.T) {
 	}
 }
 `)
-		skipped, err := Binary(t.Context(), name, Limit)
+		answer, err := Binary(t.Context(), name, Limit)
 		var refused *Refused
-		if skipped != "" || !errors.As(err, &refused) {
-			t.Fatalf("the check gave %q, %v; want a refusal", skipped, err)
+		if answer.Skipped != "" || !errors.As(err, &refused) {
+			t.Fatalf("the check gave %q, %v; want a refusal", answer.Skipped, err)
 		}
 		if want := (Refused{Stage: "service.run", Fault: "declaration.destinations", Object: "outbox_worker", Reason: "at most 32", Remedy: "declare fewer? destinations"}); *refused != want {
 			t.Errorf("the refusal is %+v, want %+v", *refused, want)
@@ -87,9 +88,9 @@ func TestBinary(t *testing.T) {
 			if c.name == "a wait" {
 				limit = 300 * time.Millisecond
 			}
-			skipped, err := Binary(t.Context(), binary(t, source), limit)
-			if skipped != "" || err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "goroutine") {
-				t.Errorf("%s gave %q, %v; want an error with %q", c.name, skipped, err, c.want)
+			answer, err := Binary(t.Context(), binary(t, source), limit)
+			if answer.Skipped != "" || err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "goroutine") {
+				t.Errorf("%s gave %q, %v; want an error with %q", c.name, answer.Skipped, err, c.want)
 			}
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -99,16 +100,105 @@ func TestBinary(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC03-R01-T05 A sound service passes, and a binary of another platform is not run and gives the reason", func(t *testing.T) {
-		if skipped, err := Binary(t.Context(), binary(t, branch+"\t\treturn\n\t}\n\tos.Exit(1)\n}\n"), Limit); skipped != "" || err != nil {
-			t.Errorf("a sound service gave %q, %v", skipped, err)
+		if answer, err := Binary(t.Context(), binary(t, branch+"\t\treturn\n\t}\n\tos.Exit(1)\n}\n"), Limit); answer.Skipped != "" || err != nil {
+			t.Errorf("a sound service gave %q, %v", answer.Skipped, err)
 		}
 		other := "arm64"
 		if runtime.GOARCH == other {
 			other = "amd64"
 		}
-		skipped, err := Binary(t.Context(), binary(t, branch+"\t\tos.Exit(1)\n\t}\n}\n", "GOARCH="+other), Limit)
-		if want := "the binary is built for " + runtime.GOOS + "/" + other + " and this host is " + runtime.GOOS + "/" + runtime.GOARCH; err != nil || skipped != want {
-			t.Errorf("a binary of another platform gave %q, %v; want %q", skipped, err, want)
+		answer, err := Binary(t.Context(), binary(t, branch+"\t\tos.Exit(1)\n\t}\n}\n", "GOARCH="+other), Limit)
+		if want := "the binary is built for " + runtime.GOOS + "/" + other + " and this host is " + runtime.GOOS + "/" + runtime.GOARCH; err != nil || answer.Skipped != want {
+			t.Errorf("a binary of another platform gave %q, %v; want %q", answer.Skipped, err, want)
+		}
+	})
+}
+
+// TestApart holds what the program of a service can reach while its check runs.
+func TestApart(t *testing.T) {
+	host, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	dial := binary(t, strings.Replace(branch, `import "os"`, "import (\n\t\"net\"\n\t\"os\"\n)", 1)+`		if _, err := net.Dial("tcp", "`+host.Addr().String()+`"); err != nil {
+			os.Exit(5)
+		}
+		return
+	}
+}
+`)
+	open := func(*exec.Cmd) bool { return false }
+	t.Run("ST-BLD-UC03-R05-T05 The program of the service reaches no network while its check runs, and a host that cannot take the network away is told in the answer", func(t *testing.T) {
+		if answer, err := check(t.Context(), dial, Limit, open); err != nil || answer.Open == "" || answer.Skipped != "" {
+			t.Errorf("with the network of the host the program gave %+v, %v; want a sound service and the reason of the open network", answer, err)
+		}
+		answer, err := Binary(t.Context(), dial, Limit)
+		if answer.Open != "" {
+			t.Skipf("this host starts no process with no network: %s", answer.Open)
+		}
+		if err == nil || !strings.Contains(err.Error(), "exit status 5") {
+			t.Errorf("the program of the service reached the port of the host: %+v, %v", answer, err)
+		}
+	})
+	t.Run("ST-BLD-UC03-R05-T06 A process that the program starts ends with the check, when the check passes and at the time limit", func(t *testing.T) {
+		for _, c := range []struct {
+			name, session, end string
+			apart              func(*exec.Cmd) bool
+		}{
+			{"a check that passes", "", "return", open},
+			{"a check at its limit", "", "select {\n\t\tcase <-time.After(time.Hour):\n\t\t}", open},
+			{"a check that passes, and a process with a session of its own", "child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}", "return", apart},
+		} {
+			file := filepath.Join(t.TempDir(), "alive")
+			name := binary(t, `package main
+
+import (
+	"os"
+	"os/exec"
+	"syscall"
+	"time"
+)
+
+var _ = syscall.SIGTERM
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "check" {
+		child := exec.Command("/proc/self/exe", "stay")
+		child.Stderr = os.Stderr
+		`+c.session+`
+		if err := child.Start(); err != nil {
+			os.Exit(6)
+		}
+		for range 100 {
+			if _, err := os.Stat("`+file+`"); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		`+c.end+`
+	}
+	for {
+		_ = os.WriteFile("`+file+`", []byte(time.Now().String()), 0o600)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+`)
+			answer, err := check(t.Context(), name, 3*time.Second, c.apart)
+			if c.session != "" && answer.Open != "" {
+				t.Skipf("this host gives no process namespace: %s", answer.Open)
+			}
+			if limited := strings.Contains(c.end, "select"); limited != (err != nil) {
+				t.Errorf("%s gave %+v, %v", c.name, answer, err)
+			}
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatalf("%s: the process of the program did not run: %v", c.name, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if after, _ := os.ReadFile(file); string(after) != string(before) {
+				t.Errorf("%s: the process that the program started still runs", c.name)
+			}
 		}
 	})
 }
@@ -118,9 +208,9 @@ func TestProject(t *testing.T) {
 	t.Run("ST-BLD-UC03-R01-T06 The check of a project builds its service offline, writes nothing in the project and refuses a service that stops", func(t *testing.T) {
 		root := module(t, map[string]string{"out/main.go": refusing})
 		before := names(t, root)
-		skipped, err := Project(t.Context(), root, "out", "")
-		if skipped != "" || err == nil || !strings.Contains(err.Error(), "would stop at its start") {
-			t.Errorf("a service that stops gave %q, %v", skipped, err)
+		answer, err := Project(t.Context(), root, "out", "")
+		if answer.Skipped != "" || err == nil || !strings.Contains(err.Error(), "would stop at its start") {
+			t.Errorf("a service that stops gave %q, %v", answer.Skipped, err)
 		}
 		if after := names(t, root); after != before {
 			t.Errorf("the check changed the files of the project:\n%s\nwant\n%s", after, before)
@@ -135,8 +225,8 @@ func TestProject(t *testing.T) {
 		t.Setenv("GOPATH", t.TempDir())
 		t.Setenv("GOCACHE", cache)
 		root := module(t, map[string]string{"out/main.go": branch + "\t\treturn\n\t}\n}\n"})
-		if skipped, err := Project(t.Context(), root, "out", ""); skipped != "" || err != nil {
-			t.Fatalf("a sound service gave %q, %v", skipped, err)
+		if answer, err := Project(t.Context(), root, "out", ""); answer.Skipped != "" || err != nil {
+			t.Fatalf("a sound service gave %q, %v", answer.Skipped, err)
 		}
 		again := exec.Command("go", "build", "-x", "-trimpath", "-buildvcs=false", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out")
 		again.Dir, again.Env = root, goEnvironment(t.TempDir())
@@ -161,9 +251,9 @@ func TestProject(t *testing.T) {
 			{"another program", map[string]string{"out/main.go": "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(1) }\n"}, "", "holds no check of the start"},
 			{"no main package", map[string]string{"other/main.go": refusing}, "", "holds no check of the start"},
 		} {
-			skipped, err := Project(t.Context(), module(t, c.files), "out", c.tool)
-			if err != nil || !strings.Contains(skipped, c.want) {
-				t.Errorf("%s gave %q, %v; want the reason %q", c.name, skipped, err, c.want)
+			answer, err := Project(t.Context(), module(t, c.files), "out", c.tool)
+			if err != nil || !strings.Contains(answer.Skipped, c.want) {
+				t.Errorf("%s gave %q, %v; want the reason %q", c.name, answer.Skipped, err, c.want)
 			}
 		}
 	})

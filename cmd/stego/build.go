@@ -112,16 +112,17 @@ func runBuild(args []string) error {
 // a service that would stop at its start gives no build result. A binary of another platform and a program that is no
 // generated service are not run, and a line on the error output says so.
 func checkBuiltStart(ctx context.Context, target, binary string) error {
-	skipped := "its main package is not one that this version of stego generates"
+	answer := startcheck.Answer{Skipped: "its main package is not one that this version of stego generates"}
 	if startcheck.Holds(target) {
 		var err error
-		if skipped, err = startcheck.Binary(ctx, binary, startcheck.Limit); err != nil {
+		if answer, err = startcheck.Binary(ctx, binary, startcheck.Limit); err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
 	}
-	if skipped != "" {
-		fmt.Fprintf(os.Stderr, "NOTE: the check of the start of the built executable did not run: %s. Run the executable with the argument check on its platform.\n", skipped)
+	if answer.Skipped != "" {
+		fmt.Fprintf(os.Stderr, "NOTE: the check of the start of the built executable did not run: %s. Run the executable with the argument check on its platform.\n", answer.Skipped)
 	}
+	noteOpenCheck(os.Stderr, answer)
 	return nil
 }
 

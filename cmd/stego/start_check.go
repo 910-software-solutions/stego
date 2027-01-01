@@ -24,12 +24,20 @@ func checkAppliedStart(project, outDir string, out io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	skipped, err := startcheck.Project(ctx, project, target, fill.GoCommand)
+	answer, err := startcheck.Project(ctx, project, target, fill.GoCommand)
 	if err != nil {
 		return fmt.Errorf("the generated code is written, but %w", err)
 	}
-	if skipped != "" {
-		fmt.Fprintf(out, "NOTE: the check of the start of the service did not run: %s. stego build and the CI of the service run it.\n", skipped)
+	if answer.Skipped != "" {
+		fmt.Fprintf(out, "NOTE: the check of the start of the service did not run: %s. stego build and the CI of the service run it.\n", answer.Skipped)
 	}
+	noteOpenCheck(out, answer)
 	return nil
+}
+
+// noteOpenCheck writes one line on out when the check of the start ran the service with the network of the host.
+func noteOpenCheck(out io.Writer, answer startcheck.Answer) {
+	if answer.Open != "" {
+		fmt.Fprintf(out, "NOTE: the check of the start ran the service with the network of this host, because the host cannot take it away: %s.\n", answer.Open)
+	}
 }
