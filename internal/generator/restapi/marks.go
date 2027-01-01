@@ -354,6 +354,7 @@ func (w *runtimeHandlerWriter) markedList(op types.Operation) {
 	w.f("\t\tpage := markedPage{items: make([]any, 0, len(result.Items)), next: result.Next, more: result.More}\n\t\tfor _, row := range result.Items {\n\t\t\tview := row.Value()\n\t\t\tpage.items = append(page.items, %s)\n\t\t}\n\t\treturn page, nil\n\t})\n",
 		w.presented(c.camel+"FromView(view)", "view.Version", "row.Marks()", "fields"))
 	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n\tif errors.Is(err, query.ErrBadRequest) {\n\t\thandleError(w, r, BadRequest(\"the list request is not valid\"))\n\t\treturn\n\t}\n")
+	w.searchRefusals()
 	parent, scope := strconv.Quote(e.WrittenName()), `""`
 	if c.scope != "" {
 		parent, scope = strconv.Quote(w.entityLabel(c.decl.ParentEntity())), "scope"

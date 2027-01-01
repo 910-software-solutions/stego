@@ -1673,12 +1673,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				if len(listOp.Parameters) == 0 {
 					listOp.Parameters = nil
 				}
-				if tenants != nil && tenants.Guests != nil {
-					listOp.Responses["422"] = openAPIResponse{Description: "Problem share.list_too_large: the caller is a guest of the tenant who may view more than 10,000 entities of the type, or too many of other tenants; read each entity by its ID"}
-				}
-				if slices.ContainsFunc(entities, func(e types.Entity) bool { return e.Name == eb.Entity && searched(tenants, e) }) {
-					addSearchLimited(listOp.Responses)
-				}
+				addSearchRefusals(listOp.Responses, tenants, entities, eb.Entity)
 				collectionOps["get"] = listOp
 			case types.OpCreate:
 				responseSchema := rowSchema(ref)
@@ -1919,6 +1914,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				spec.Components.Schemas[restoreSchemaName(eb)] = *restore
 			}
 			for path, ops := range markOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed, apiVersion(basePath)), restore, keys, entities, errorTypeBase) {
+				if list, ok := ops["get"]; ok {
+					addSearchRefusals(list.Responses, tenants, entities, e.Name)
+				}
 				spec.Paths[path] = openAPIPathItem{Operations: ops}
 			}
 		}

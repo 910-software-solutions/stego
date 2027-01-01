@@ -77,6 +77,45 @@ func TestMarkService(t *testing.T) {
 	}
 }
 
+func TestMarkSearchRefusals(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC75-T61 The lists of the trash and of the archive give and state the answer of a long list that got no place, and that of a guest with too many rows", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			small, guests bool
+		}{"an entity of large cardinality": {}, "an entity of small cardinality": {small: true}, "a service with guests": {guests: true}} {
+			ctx := markContext()
+			if c.small {
+				ctx.Entities[1].ExpectedCardinality = types.CardinalitySmall
+			}
+			if c.guests {
+				tenancy := *ctx.Tenancy
+				tenancy.Guests = &types.TenantGuests{}
+				ctx.Tenancy = &tenancy
+			}
+			d := treeDocumentOf(t, ctx)
+			for _, list := range []string{"", "/trash", "/archive"} {
+				answers := d.Paths["/api/v1/spaces/{space_id}/nodes"+list]["get"].Responses
+				if got := strings.Contains(answers["429"].Description, "rate.search_limited"); got != (c.small || c.guests) {
+					t.Errorf("%s: the list nodes%s states the answer of a long list: %v", name, list, got)
+				}
+				if got := strings.Contains(answers["422"].Description, "share.list_too_large"); got != c.guests {
+					t.Errorf("%s: the list nodes%s states the answer of a guest: %v", name, list, got)
+				}
+			}
+			code := ""
+			for _, f := range crudFiles(t, ctx) {
+				code += string(f)
+			}
+			for _, handler := range []string{"List", "ListTrash", "ListArchive"} {
+				_, body, found := strings.Cut(code, "func (h *SpaceNodesHandler) "+handler+"(")
+				body, _, _ = strings.Cut(body, "\n}\n")
+				if !found || strings.Contains(body, "query.ErrSearchBusy") != (c.small || c.guests) || strings.Contains(body, "query.ErrGuestList") != c.guests {
+					t.Errorf("%s: the handler %s (found: %v) does not answer as the document states:\n%s", name, handler, found, body)
+				}
+			}
+		}
+	})
+}
+
 func TestMarkOpenAPI(t *testing.T) {
 	ctx := markContext()
 	data, err := new(Generator).OpenAPIDocument(ctx)
