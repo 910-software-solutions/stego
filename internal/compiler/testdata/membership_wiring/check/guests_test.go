@@ -33,7 +33,9 @@ func TestGuests(t *testing.T) {
 			a = in(f.a, "ann", http.MethodPost, "/documents", fmt.Sprintf(`{"title":%q}`, title))
 			return a.status == http.StatusCreated
 		})
-		f.eventually("ann reads "+title, func() bool { return in(f.b, "ann", http.MethodGet, "/documents/"+a.body.ID, "").status == http.StatusOK })
+		f.eventually("ann reads "+title, func() bool {
+			return in(f.b, "ann", http.MethodGet, "/documents/"+a.body.ID, "").status == http.StatusOK
+		})
 		return a.body.ID
 	}
 	shown, hidden := document("plan"), document("salaries")
@@ -103,7 +105,9 @@ func TestGuests(t *testing.T) {
 			t.Fatalf("the end answered %d %s", a.status, a.text)
 		}
 		for _, base := range []string{f.a, f.b} {
-			f.eventually("the refusal of the guest", func() bool { return in(base, "bob", http.MethodGet, "/documents/"+shown, "").status == http.StatusForbidden })
+			f.eventually("the refusal of the guest", func() bool {
+				return in(base, "bob", http.MethodGet, "/documents/"+shown, "").status == http.StatusForbidden
+			})
 		}
 		if a := accept(f.a, "bob", secret); a.status != http.StatusNotFound || a.body.Code != "invitation.not_valid" {
 			t.Errorf("the used secret answered %d %s", a.status, a.text)
