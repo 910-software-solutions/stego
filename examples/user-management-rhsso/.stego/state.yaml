@@ -31,17 +31,17 @@ last_applied:
                 mode: 420
         sha256: d1a2616544ab48352a222b9c965811c997ad70ec7c4eb17058b7b908db9b4f93
     compiler_build:
-        go_version: go1.27.5
+        go_version: go1.26.12
         goos: linux
         goarch: amd64
-        module_version: v0.4.2-0.20261230130730-ee250da0bf8c+dirty
-        vcs: git
-        revision: ee250da0bf8cfec094ed6890460812c23ddb4918
-        source_state: modified
+        module_version: (devel)
+        vcs: unknown
+        revision: unknown
+        source_state: unknown
     service_name: user-management
     service_hash: 7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9
     registry_sha: env-override
-    registry_content_sha256: bf3a5f3366adde6a84c6e62db51ca49451739f21b12b311a35fc5ee96faecf80
+    registry_content_sha256: 55deb2feaf2aaab3f60221daa0044bfe2dedc1ac87632fb7f1adbad0e944b7a2
     components:
         audit-log:
             version: 1.3.0
@@ -77,8 +77,8 @@ last_applied:
             version: 3.2.0
             sha: b0b2435281e2a24e45c8b7e1ec13cb30ec46ac5c673ef9c33ad49f8ef7a446c1
         spicedb-authz:
-            version: 1.9.0
-            sha: 9801324ee05247e9b623a8bd097118b58ba306ebed2917a486e65802f73a776c
+            version: 1.10.0
+            sha: 5204b6b467366187bf2f8ad5f3b4a617e0687f758c64f78c59e6795372acb139
         tenancy:
             version: 2.2.0
             sha: e1b84e9d55b01ae7057015e6176417bb9879103dadcfc0c9d5c1c556563700e7
@@ -142,10 +142,10 @@ last_applied:
         internal/api/validation.go: 100ae4b7dd9084fffb15b014054fd2f69493c2e5c30037d35633d14cee777d23
         internal/api/validation.json: a3bc9287c2e29290eca11c7fbece2f349cd65fce8645841173bdf65a84eefa78
         internal/auditlog/audit.go: 96554eeb1837173f45073ed0a63389471536eab376ce6475ca1d41bab7639a48
-        internal/authz/authz.go: a6cc770545e83c663f1bcf7440a38692071c4f8801c4e5f6ea6646a35f5f636a
+        internal/authz/authz.go: 99f57b65bbdea72e260cd7619d3e298455856e6b26cf12b3fea16e401f174103
         internal/authz/schema.zed: 8017cd70a1a4df1968666b26b21ade317052f9332313b89979be29391b92dbc1
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
-        internal/stegoruntime/runtime.go: 51729d8731c3fe80b3876305299fc277dd218ad1254a819b0e4c8386b0f951e6
+        internal/stegoruntime/runtime.go: 6d7f22bac9529e104a1dba4765ca24d7bc466757e5fbd846565404bb561ac87d
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
         internal/storage/migrate.go: 9222a8ca93d96292fe2bf00ed1d8513bc84a7c9d987476560a4de0cb4640eb78
         internal/storage/migrations/001_initial.sql: 1a2b4d964b1e7a2f5756ae33d3486866e89546189008d82ad6c68b6d3b68864d
@@ -184,8 +184,8 @@ last_applied:
         tracing/runtime.go: 8d0318dfbc512aedae7e460914878c65ef1e898a02f75862e2d4f57213fc14dd
     project_files:
         Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
-        architecture/architecture.json: 1ae55806c9e98828165f9e3c46b5b9abddb565124507192393afa8f94164dfda
-        architecture/index.html: 415ed0c63de0b239bf32921580cb6c97b2125ad5d11d9a6fd63977a3e85d8fa0
+        architecture/architecture.json: dcb12dee1c5ba90c6bef9da5959ec5da866e46a1b8a0c2b4571e8dd3176b81ea
+        architecture/index.html: 8cd4f12b5fc61d786b92dee088288b307366fcd48f9f693490851eb0c441046f
         deploy/base/deployment.yaml: c852b147983c3ff8ab7dae9ea5c7e7f1f4453b328b4016af3cbf4dcc1fd2a68e
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: c44bc33b60c9f05a2fdb4e0af197c06dee463a36c44146aed2e22c9b9bbd1c8f
@@ -221,4 +221,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: e325e92c61816692af96241b3e4b2bda5b82528c45dc053106760b0b9aa5ae41
+record_sha256: 04e8478337d15063d4b63fd1c8896ab87566e302a690886889ed683c7c02c7c5

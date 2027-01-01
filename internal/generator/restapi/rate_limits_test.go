@@ -37,7 +37,8 @@ func TestRateLimitedOperations(t *testing.T) {
 		}
 		return doc, data
 	}
-	// limited gives each operation with a 429 answer, and each with none.
+	// limited gives each operation with the 429 answer of the rate limits, and each with none. The addition of a sign-in has
+	// a limit of its own, which counts the changes of the account and which no mode takes away.
 	limited := func(t *testing.T, doc *openapi3.T) (with, without []string) {
 		t.Helper()
 		for path, item := range doc.Paths.Map() {
@@ -47,8 +48,12 @@ func TestRateLimitedOperations(t *testing.T) {
 					without = append(without, method+" "+path)
 					continue
 				}
-				with = append(with, method+" "+path)
 				description := *response.Value.Description
+				if strings.Contains(description, "account.sign_in_changes_limit") && !strings.Contains(description, "rate.") && strings.HasSuffix(path, "/my-account/sign-ins") {
+					without = append(without, method+" "+path)
+					continue
+				}
+				with = append(with, method+" "+path)
 				if !strings.Contains(description, "rate.caller_limited") || !strings.Contains(description, "rate.tenant_limited") || response.Value.Headers["Retry-After"] == nil {
 					t.Errorf("the 429 answer of %s %s is %q with the headers %v", method, path, description, response.Value.Headers)
 				}
