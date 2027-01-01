@@ -130,9 +130,10 @@ type TenantKey struct {
 	Name, Column string
 }
 
-// runtimeTable is the grammar of the names of the tables of the runtime library, which are never the table of a
-// declared entity (ST-SUP-RP15-LC02 rule 1).
-var runtimeTable = regexp.MustCompile(`^(?:messages|idempotency_keys|idempotency_rows|attempt_counts|leases|audit_.*|authz_.*)$`)
+// runtimeTable is the grammar of the names of the tables that the runtime library makes in the schema of the entities,
+// which are never the table of a declared entity (ST-SUP-RP15-LC02 rule 1). The runtime holds its other schemas, such as
+// stego_outbox, whole, and no entity has its table there.
+var runtimeTable = regexp.MustCompile(`^(?:idempotency_keys|idempotency_rows|attempt_counts|leases|audit_event(?:_p[0-9]{6})?|audit_chain_heads|audit_anchor_boundaries|audit_retention_checkpoints|authz_floor|authz_revocations|authz_revocation_tuples|stego_.*)$`)
 
 // Column is one column: its name, its type as format_type gives it, such as character varying(255), and whether
 // the code needs it NOT NULL. A column that the code takes as nullable may be NOT NULL in the database. A column of a
@@ -511,7 +512,7 @@ func (m Manifest) Validate() error {
 				return fmt.Errorf("manifest: table %s: the partition trigger %q is not complete", id, tr.Name)
 			}
 		}
-		if t.Entity && (t.Partitioned || runtimeTable.MatchString(t.Name)) {
+		if t.Entity && (t.Partitioned || strings.HasPrefix(t.Schema, "stego_") || runtimeTable.MatchString(t.Name)) {
 			return fmt.Errorf("manifest: table %s is partitioned or a runtime table, so it is not the table of a declared entity", id)
 		}
 		if t.Partitioned && len(t.OptionalTriggers) > 0 {
@@ -795,7 +796,8 @@ func namedFunctions(cat *catalog, signatures []signature) map[uint32]string {
 
 // checkSearchPath gives a fault for each relation that has the name of a table of the manifest in a schema of the
 // search path of the session (path, as current_schemas(true) gives it) that comes before the schema of the table, or
-// in any schema of the path when the path does not hold that schema: a name with no schema resolves to it first. It
+// in any schema of the path when the path does not hold that schema: a name with no schema resolves to it first. A
+// relation that is a table of the manifest itself gives none. It
 // gives a fault for each function that has the name of a function of the manifest in a schema of the path before the
 // schema of that function, when the path holds that schema. It also refuses a schema
 // named after the role of the session (role), which the default search path "$user", public puts first.
@@ -817,8 +819,13 @@ func checkSearchPath(ctx context.Context, tx *sql.Tx, m Manifest, path []string,
 	}
 	type object struct{ kind, schema, name string }
 	var objects []object
+	// A table of the manifest is no stranger in the place of another one: Check holds it to the manifest, and each
+	// statement names the schema of its tables. So an entity Message has the table public.messages beside
+	// stego_outbox.messages.
+	declared := map[string]bool{}
 	for _, t := range m.Tables {
 		objects = append(objects, object{"relation", t.Schema, t.Name})
+		declared[tableKey(t.Schema, t.Name)] = true
 	}
 	for _, f := range m.Functions {
 		schema, fn, _ := strings.Cut(f.Name, ".")
@@ -867,6 +874,9 @@ func checkSearchPath(ctx context.Context, tx *sql.Tx, m Manifest, path []string,
 		}
 		before := earlier(o.schema)
 		for _, schema := range found[o.kind+"\x1f"+o.name] {
+			if o.kind == "relation" && declared[tableKey(schema, o.name)] {
+				continue
+			}
 			if schema != o.schema && slices.Contains(before, schema) {
 				faults = append(faults, fmt.Sprintf("the %s %s.%s comes before %s.%s on the search path of the session", o.kind, schema, o.name, o.schema, o.name))
 			}

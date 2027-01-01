@@ -498,6 +498,9 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 	if err := checkNamesApart(models); err != nil {
 		return nil, err
 	}
+	if err := checkStartable(models); err != nil {
+		return nil, err
+	}
 	return models, nil
 }
 
