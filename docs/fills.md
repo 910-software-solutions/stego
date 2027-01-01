@@ -88,6 +88,8 @@ entities:
     permissions: {read: view, list: view}
     fields:
       - { name: title, type: string, min_length: 1, max_length: 80 }
+      - { name: created_by, type: string, value_from: caller_id }
+      - { name: updated_by, type: string, value_from: last_caller_id }
   - name: DailyTotal
     resource_type: daily_total
     permissions: {read: view, list: view}
@@ -352,11 +354,11 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 
 ### Who made and who changed a row
 
+<!-- excerpt -->
 ```yaml
-fields:
-  - {name: title, type: string}
-  - {name: created_by, type: string, value_from: caller_id}
-  - {name: updated_by, type: string, value_from: last_caller_id}
+      - { name: title, type: string, min_length: 1, max_length: 80 }
+      - { name: created_by, type: string, value_from: caller_id }
+      - { name: updated_by, type: string, value_from: last_caller_id }
 ```
 
 - The value is the ID of the account: the same one that the audit has as the

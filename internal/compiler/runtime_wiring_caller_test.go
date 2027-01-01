@@ -36,8 +36,25 @@ func callerCheck(t *testing.T, p *wiringProject, postgres, endpoint, key, name, 
 	output, err := runTLSCheck(t, p.dir, "./out/wiringcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
 		"STEGO_WIRING_BINARY="+first, "STEGO_WIRING_NEXT_BINARY="+second, "STEGO_WIRING_HIDDEN="+hidden), "-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^"+name+"$")
 	if err != nil || !strings.Contains(string(output), "--- PASS: "+name) {
-		t.Errorf("the check %s: %v\n%.9000s", name, err, output)
+		t.Errorf("the check %s: %v\n%.9000s\n\n%s", name, err, output, whereStuck(string(output), name))
 	}
+}
+
+// whereStuck gives, of the output of a check that ran out of time, the running test and where the test name waits. It comes
+// last, because the proof run shows only the last lines of a failed test.
+func whereStuck(output, name string) string {
+	_, dump, found := strings.Cut(output, "panic: test timed out")
+	if !found {
+		return ""
+	}
+	parts := strings.Split(dump, "\n\n")
+	kept := "the check ran out of time" + parts[0]
+	for _, part := range parts[1:] {
+		if strings.Contains(part, "."+name+"(") || strings.Contains(part, "."+name+".func") {
+			kept += "\n\n" + part
+		}
+	}
+	return kept
 }
 
 // orderWrites are the changes that give the orders of the fixture an update and an upsert beside the patch.
