@@ -9,6 +9,11 @@ const after: string | null = response.authzRevocationLocation;
 void after;
 await client.getRecord({id: 'r1', search: 'One'}, {signal: new AbortController().signal, traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'});
 await client.deleteRecord({id: 'r1'});
+// A change takes the row that was read, whose version the client sends (ST-SUP-RC24-OC21).
+const row = {...body, version: 7};
+await client.replaceRecord({id: 'r1', read: row});
+// @ts-expect-error A change with no row that was read does not compile.
+client.replaceRecord({id: 'r1'});
 // @ts-expect-error A required path argument is absent.
 client.getRecord();
 // @ts-expect-error The body has an incorrect field type.

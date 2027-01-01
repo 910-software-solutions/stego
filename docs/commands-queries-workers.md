@@ -490,6 +490,22 @@ Before the fill runs, the runtime reads the row with this ID and decides the
 permission of the caller on it. If the caller does not have the permission,
 the answer is 404, and the fill does not run.
 
+When `writes` holds the entity of this row, a request that changes the row
+names the version of it, as an update does. The fill does nothing for this:
+
+- The request sends the version in `If-Match`, or over gRPC in the metadata
+  `if-match`. Another version than the row has now gives 412
+  `row.version_changed`, and the fill does not run.
+- When the request names no version and the fill updates or deletes the row,
+  the answer is 428 `row.version_required`, and nothing changes. A command that
+  only reads the row, or writes other rows, needs no version.
+- The answer gives the new version in `ETag`, or in the metadata `etag`.
+
+The runtime holds the row from its decision to the end of the transaction, so
+no other request changes it in between. The answer of a query gives the version
+when its fill puts the member `Version` of the row in it. See [The version of a
+row](row-versions.md).
+
 Note: a query takes its resource member in lower camel case only. See
 [Declare a query](#declare-a-query).
 
@@ -724,6 +740,8 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
 | A delete of a row that other rows refer to | 409 | `FailedPrecondition` | `reference.in_use` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
+| A request that names no version of the row that the command changes | 428 | `InvalidArgument` | `row.version_required` |
+| A request that names another version of the row than it has now | 412 | `Aborted` | `row.version_changed` |
 | A decision that the authorization provider cannot make now, a database that cannot serve now, or a statement that ran past its statement timeout (SQLSTATE 57014) while the caller still waits | 503 | `Unavailable` | `undecided` or `unavailable` |
 | Any other error | 500 | `Internal` | `internal` |
 
@@ -2436,8 +2454,11 @@ build blocks no write.
 ### Send an upsert again
 
 A client that lost the answer of an upsert can send the same upsert again at
-once. It needs no header. The first upsert answers 201, and the second one
-answers 200 for the same row.
+once. When the first one made the row, the second one answers 428, because the
+row exists and the request names no version of it (see [The version of a
+row](row-versions.md)). Nothing changes: read the row. When it has your
+values, the first upsert was done. Otherwise send the upsert again with the
+version that you read.
 
 Inside the relay lag, SpiceDB lets nobody see the new row, so the second
 upsert does not find it and tries to insert it. The unique key refuses that
@@ -2459,11 +2480,9 @@ command with `waits_for_own_writes: true` does, and runs once more:
 - The before slots of the upsert run again in the second run, as they do when
   a command runs again after a conflict.
 
-An upsert with `concurrency: optimistic` answers 428 to the second request,
-because the row is there and the request sends no `If-Match`. An `If-Match`
-that you send inside the relay lag answers 412. Send the location of the
-first write in `Authz-Revocation-After` with it, so that the upsert waits
-first.
+An `If-Match` that you send inside the relay lag answers 412. Send the location
+of the first write in `Authz-Revocation-After` with it, so that the upsert
+waits first.
 
 ### Waiter limits and the answer `revocation_pending`
 

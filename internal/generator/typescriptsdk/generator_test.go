@@ -58,6 +58,13 @@ paths:
         - {name: id, in: path, required: true, schema: {type: string}}
       responses:
         '204': {description: Deleted}
+    put:
+      operationId: replaceRecord
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: If-Match, in: header, required: true, schema: {type: string}, x-stego-row-version: true}
+      responses:
+        '204': {description: Replaced}
   /api/records/{id}/archive:
     post:
       operationId: archiveRecord

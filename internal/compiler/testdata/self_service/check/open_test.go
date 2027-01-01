@@ -249,6 +249,9 @@ func (f *fixture) send(base, sub, method, path, body string, headers ...string) 
 		_, _ = rand.Read(key)
 		request.Header.Set("Idempotency-Key", `"k-`+hex.EncodeToString(key)+`"`)
 	}
+	if method == http.MethodPut || method == http.MethodDelete {
+		request.Header.Set("If-Match", `"1"`) // No check changes a row twice.
+	}
 	for _, h := range headers {
 		name, value, _ := strings.Cut(h, ": ")
 		request.Header.Set(name, value)

@@ -45,6 +45,13 @@ a way that the service refuses.
 The SDK never sends a request again. To send a write again after an unknown
 outcome, send it with the same key.
 
+A change of a stored row names the version of the row that was read. Give it in
+the parameters with `sdk.IfMatch`, such as
+`PatchOrdersParams{IfMatch: sdk.IfMatch(order.Version)}`. An upsert takes a
+pointer, because a new key has no version. `sdk.VersionChanged(status)` tells
+the answer 412 of a row that changed after that read: read it again and decide
+again (see [The version of a row](../../../docs/row-versions.md)).
+
 `RateLimited(status, header, body)` tells whether an answer is the 429 of a rate
 limit of the service, and gives the time after which to send the same request
 again, with the same key. Another 429, such as of a proxy, is not that answer.

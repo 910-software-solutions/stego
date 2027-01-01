@@ -1115,31 +1115,13 @@ func validateCollectionReferences(collections []types.Collection, entities []typ
 			})
 		}
 
-		// Validate concurrency requires upsert operation.
-		if c.Concurrency != "" && !hasUpsertOp {
+		if c.Concurrency != "" {
 			errs = append(errs, ValidationError{
 				Category: "collection",
 				Rule:     "concurrency",
 				Path:     collectionPath(c.Name) + ".concurrency",
-				Found:    string(c.Concurrency),
-				Message:  fmt.Sprintf("collection %q specifies concurrency %q but does not include 'upsert' in its operations list — concurrency is only meaningful with the upsert operation", c.Name, c.Concurrency),
-			})
-		}
-
-		// Validate concurrency value is a recognized mode.
-		if c.Concurrency != "" && !types.ValidConcurrencyModes[c.Concurrency] {
-			var validModes []string
-			for mode := range types.ValidConcurrencyModes {
-				validModes = append(validModes, string(mode))
-			}
-			sort.Strings(validModes)
-			errs = append(errs, ValidationError{
-				Category: "collection",
-				Rule:     "concurrency",
-				Path:     collectionPath(c.Name) + ".concurrency",
-				Found:    string(c.Concurrency),
-				Allowed:  validModes,
-				Message:  fmt.Sprintf("collection %q has invalid concurrency mode %q — valid modes: %v", c.Name, c.Concurrency, validModes),
+				Found:    c.Concurrency,
+				Message:  fmt.Sprintf("collection %q has the key concurrency, which is removed: remove the line. Each update, patch, delete and upsert of a stored row now names the version of the row in If-Match, with no line in the declaration, and the client sends the ETag of its last read in place of the field generation", c.Name),
 			})
 		}
 

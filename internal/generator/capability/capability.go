@@ -99,7 +99,7 @@ func ValueOf(entity types.Entity) (Value, error) {
 	v.Fields = append(v.Fields, Field{Column: "id", GoName: "ID", GoType: "string", Read: ReadText, Type: types.FieldTypeString})
 	reserved := map[string]bool{"id": true, "tenant_id": true, "authz_token": true, "version": true, "created_time": true,
 		"updated_time": true}
-	goNames := map[string]bool{"ID": true, "CreatedTime": true, "UpdatedTime": true}
+	goNames := map[string]bool{"ID": true, "CreatedTime": true, "UpdatedTime": true, "Version": true}
 	for _, f := range entity.Fields {
 		if !plainColumn.MatchString(f.Name) || reserved[f.Name] || !plainColumn.MatchString(f.ColumnName()) || reserved[f.ColumnName()] {
 			return Value{}, fmt.Errorf("the entity %s has the field %q, which is not a plain lower-case column name or is a column that the runtime keeps", entity.Name, f.Name)
@@ -121,7 +121,9 @@ func ValueOf(entity types.Entity) (Value, error) {
 	}
 	v.Fields = append(v.Fields,
 		Field{Column: "created_time", GoName: "CreatedTime", GoType: "time.Time", Read: ReadTime, Type: types.FieldTypeTimestamp},
-		Field{Column: "updated_time", GoName: "UpdatedTime", GoType: "time.Time", Read: ReadTime, Type: types.FieldTypeTimestamp})
+		Field{Column: "updated_time", GoName: "UpdatedTime", GoType: "time.Time", Read: ReadTime, Type: types.FieldTypeTimestamp},
+		// The version of the row, which the next change of it names (ST-SUP-RP35).
+		Field{Column: "version", GoName: "Version", GoType: "int64", Read: ReadInt, Type: types.FieldTypeInt64})
 	return v, nil
 }
 

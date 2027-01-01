@@ -31,7 +31,12 @@ document with another header parameter is refused. Each value is at most 1024
 visible ASCII characters. Each operation requires `stegoTenant`,
 except those of the caller alone: `listMyTenants`, `openMyTenant`, `getMyAccount`,
 `addMySignIn`, `detachMySignIn` and `acceptTenantInvitation`. A command requires `idempotencyKey`, such as
-`{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. The client never makes
+`{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. A change of a stored
+row takes the row that was read as `read`, in place of `ifMatch`, and the
+client sends its version: `client.patchOrders({id, read: order, body})`. When
+the row changed after that read, the error has `versionChanged: true`: read the
+row again and decide again (see [The version of a
+row](../../../docs/row-versions.md)). The client never makes
 a key and never sends a request again: to send a write again after an unknown
 outcome, send it with the same key. The optional second
 argument supplies an abort signal and trace context. Results contain `status`,

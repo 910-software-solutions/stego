@@ -43,7 +43,7 @@ func TestDeleteInUse(t *testing.T) {
 		if r := s.send(owner, http.MethodGet, "/folders/"+id, "", ""); r.status != http.StatusOK {
 			t.Errorf("%s: a read of the Folder after the refused delete gave %s", what, r)
 		}
-		if r := s.send(author, http.MethodDelete, "/documents/"+document, "", ""); r.status != http.StatusNoContent {
+		if r := s.send(author, http.MethodDelete, "/documents/"+document, "", "", 1); r.status != http.StatusNoContent {
 			t.Fatalf("the delete of the Document gave %s", r)
 		}
 		if r := send(id); r.status != status || stored(t, id) != 0 {
@@ -52,12 +52,12 @@ func TestDeleteInUse(t *testing.T) {
 	}
 	t.Run("ST-SUP-RC20-OC72-T01 A collection of a built service answers a delete of a row that another row refers to with 409 reference.in_use", func(t *testing.T) {
 		check(t, "the delete", http.StatusNoContent, func(id string) reply {
-			return s.send(owner, http.MethodDelete, "/folders/"+id, "", "")
+			return s.send(owner, http.MethodDelete, "/folders/"+id, "", "", 1)
 		})
 	})
 	t.Run("ST-SUP-RP10-LC69-T03 A command of a built service answers a delete of a row that another row refers to with 409 reference.in_use", func(t *testing.T) {
 		check(t, "the command", http.StatusCreated, func(id string) reply {
-			return s.send(owner, http.MethodPost, "/folders/"+id+"/remove", newKey(), `{}`)
+			return s.send(owner, http.MethodPost, "/folders/"+id+"/remove", newKey(), `{}`, 1)
 		})
 	})
 }

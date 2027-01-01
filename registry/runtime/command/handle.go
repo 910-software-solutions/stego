@@ -2051,7 +2051,11 @@ type state struct {
 	// commandPermission is the command's declared permission, which a command's locked read and write decide too
 	// (ST-SUP-RP10-LC05); empty for a command without one and for a worker.
 	commandPermission string
-	writes            map[Declared]bool
+	// versioned is the entity of the resource row of a command that writes that entity, or empty, and resourceVersion
+	// the version of the row when the command was decided (ST-SUP-RP10-LC77).
+	versioned       string
+	resourceVersion int64
+	writes          map[Declared]bool
 	// reads are the read-only entities that a worker or a command declares it reads (ST-SUP-RP10-LC53).
 	reads map[Declared]bool
 	// attempts are the counts that the call resets when it commits, by row, and chargeFailed is set when a charge of a
@@ -3253,6 +3257,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err != nil {
 		return nil, err
 	}
+	if err := s.changesResource(e.spec.Name, from2.meta.ID); err != nil {
+		return nil, err
+	}
 	value = e.keepCaller(from2.value, value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
@@ -3371,6 +3378,9 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	s, e := r.st, r.entity
 	from2, err := r.check(from, "delete")
 	if err != nil {
+		return err
+	}
+	if err := s.changesResource(e.spec.Name, from2.meta.ID); err != nil {
 		return err
 	}
 	// A delete takes the strongest lock: a value that GetForUpdate locked would make it stronger later, so it is

@@ -359,8 +359,15 @@ func (s *service) send(c caller, method, path, body string) reply {
 	return s.sendKeyed(c, method, path, "", body)
 }
 
-// sendKeyed sends one request as send does, with an Idempotency-Key when key is not empty.
-func (s *service) sendKeyed(c caller, method, path, key, body string) reply {
+// change sends one change of a stored row, which names the version of the row in If-Match (ST-SUP-RC20-OC76).
+func (s *service) change(c caller, method, path, body, version string) reply {
+	s.t.Helper()
+	return s.sendKeyed(c, method, path, "", body, version)
+}
+
+// sendKeyed sends one request as send does, with an Idempotency-Key when key is not empty and with If-Match when a
+// version is given.
+func (s *service) sendKeyed(c caller, method, path, key, body string, version ...string) reply {
 	t := s.t
 	t.Helper()
 	var reader io.Reader
@@ -371,6 +378,9 @@ func (s *service) sendKeyed(c caller, method, path, key, body string) reply {
 	must(t, err)
 	if key != "" {
 		request.Header.Set("Idempotency-Key", `"`+key+`"`)
+	}
+	for _, v := range version {
+		request.Header.Set("If-Match", `"`+v+`"`)
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
@@ -454,7 +464,7 @@ func TestExample(t *testing.T) {
 		memberID, err := authz.ResourceID(owner.tenant, userID)
 		must(t, err)
 		s.awaitAllowed(owner, "member", memberID, "edit")
-		if r := s.send(owner, http.MethodPatch, "/organizations/"+org+"/users/"+userID, `{"display_name":"Cee"}`); r.status != http.StatusOK || r.member(t, "display_name") != "Cee" {
+		if r := s.change(owner, http.MethodPatch, "/organizations/"+org+"/users/"+userID, `{"display_name":"Cee"}`, "1"); r.status != http.StatusOK || r.member(t, "display_name") != "Cee" {
 			t.Errorf("the patch of the user answered %d %s, want 200 with the new name", r.status, r.body)
 		}
 		if items := s.send(owner, http.MethodGet, "/users?search="+url.QueryEscape("display_name = 'Cee'"), "").items(t); len(items) != 1 {
@@ -472,7 +482,7 @@ func TestExample(t *testing.T) {
 			{http.MethodPatch, `{"display_name":"Owned"}`},
 			{http.MethodDelete, ""},
 		} {
-			if r := s.send(memberOwner, w.method, item, w.body); r.status != http.StatusNotFound {
+			if r := s.change(memberOwner, w.method, item, w.body, "2"); r.status != http.StatusNotFound {
 				t.Errorf("the %s of the member by its owner with no view of the organization answered %d %s, want 404", w.method, r.status, r.body)
 			}
 		}
@@ -488,7 +498,7 @@ func TestExample(t *testing.T) {
 				t.Fatalf("the relay did not write the relation of the setting to its organization:\n%s", s.log)
 			}
 		}
-		second := s.send(owner, http.MethodPut, "/organizations/"+org+"/orgsettings", `{"key":"theme","value":{"dark":false},"generation":2}`)
+		second := s.change(owner, http.MethodPut, "/organizations/"+org+"/orgsettings", `{"key":"theme","value":{"dark":false},"generation":2}`, "1")
 		if first.status != http.StatusCreated || second.status != http.StatusOK || first.member(t, "id") != second.member(t, "id") {
 			t.Errorf("the upserts answered %d %s and %d %s, want 201 and 200 for one row", first.status, first.body, second.status, second.body)
 		}
@@ -1111,7 +1121,7 @@ func TestRepeatedUpsert(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write and updates the row", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write, finds the row and asks for its version", func(t *testing.T) {
 		s.t = t
 		owner, path := repeater, repeaterPath
 		first := insert(t, owner, path, "theme", "dark")
@@ -1125,21 +1135,24 @@ func TestRepeatedUpsert(t *testing.T) {
 		}
 		s.startProcess("worker")
 		second := <-answer
-		// The update writes no tuple, so the answer names no revocation: the wait sets none.
-		if second.status != http.StatusOK || second.member(t, "id") != first.member(t, "id") || second.header.Get(authz.RevocationHeader) != "" {
-			t.Fatalf("the same upsert sent again answered %d %v %s after %s, want 200 for the row %s", second.status, second.header, second.body, second.took, first.member(t, "id"))
+		// The row is there now, and the request names no version of it. The wait sets no revocation header.
+		if second.status != http.StatusPreconditionRequired || second.member(t, "code") != "row.version_required" || second.header.Get(authz.RevocationHeader) != "" {
+			t.Fatalf("the same upsert sent again answered %d %v %s after %s, want 428 row.version_required", second.status, second.header, second.body, second.took)
+		}
+		if third := s.change(owner, http.MethodPut, path, setting("theme", "dark"), "1"); third.status != http.StatusOK || third.member(t, "id") != first.member(t, "id") {
+			t.Fatalf("the upsert with the version answered %d %s, want 200 for the row %s", third.status, third.body, first.member(t, "id"))
 		}
 		if rows, same := stored(owner, "theme", "dark"); rows != 1 || same != 1 {
 			t.Errorf("%d rows of the key, %d with the value, want 1 and 1", rows, same)
 		}
-		// Each of the two requests left one ok audit row, and the run that met the key left none.
+		// Each of the two writes left one ok audit row, the refused request one other, and the run that met the key none.
 		const audited = `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'upsert' AND outcome `
-		if ok, failed := s.count(audited+`= 'ok'`, owner.tenant.ID()), s.count(audited+`<> 'ok'`, owner.tenant.ID()); ok != 2 || failed != 0 {
-			t.Errorf("%d ok and %d other audit rows of the upserts, want 2 and 0", ok, failed)
+		if ok, failed := s.count(audited+`= 'ok'`, owner.tenant.ID()), s.count(audited+`<> 'ok'`, owner.tenant.ID()); ok != 2 || failed != 1 {
+			t.Errorf("%d ok and %d other audit rows of the upserts, want 2 and 1", ok, failed)
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and updates", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and ask the others for its version", func(t *testing.T) {
 		s.t = t
 		owner, path := sender, senderPath
 		const sent = 6
@@ -1153,12 +1166,12 @@ func TestRepeatedUpsert(t *testing.T) {
 		for range sent {
 			r := <-answers
 			codes[r.status]++
-			if r.status != http.StatusCreated && r.status != http.StatusOK {
-				t.Errorf("an upsert answered %d %s, want 201 or 200", r.status, r.body)
+			if r.status != http.StatusCreated && r.status != http.StatusPreconditionRequired {
+				t.Errorf("an upsert answered %d %s, want 201 or 428", r.status, r.body)
 			}
 		}
-		if rows, _ := stored(owner, "theme", "dark"); rows != 1 || codes[http.StatusCreated] != 1 || codes[http.StatusOK] != sent-1 {
-			t.Errorf("%d rows of the key and the answers %v, want 1 row, one 201 and %d times 200", rows, codes, sent-1)
+		if rows, _ := stored(owner, "theme", "dark"); rows != 1 || codes[http.StatusCreated] != 1 || codes[http.StatusPreconditionRequired] != sent-1 {
+			t.Errorf("%d rows of the key and the answers %v, want 1 row, one 201 and %d times 428", rows, codes, sent-1)
 		}
 	})
 }

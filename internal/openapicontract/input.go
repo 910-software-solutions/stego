@@ -4,6 +4,7 @@ package openapicontract
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -63,6 +64,16 @@ const serviceDocument = "openapi.json"
 // MaxDocument is the most bytes of an OpenAPI input.
 const MaxDocument = 1 << 20
 
+// withoutIndent gives the JSON document of the service with no white space between its members, so the indent that makes
+// it easy to read does not count for MaxDocument. A document that is no JSON stays as it is, and its check tells so.
+func withoutIndent(document []byte) []byte {
+	var short bytes.Buffer
+	if err := json.Compact(&short, document); err != nil {
+		return document
+	}
+	return short.Bytes()
+}
+
 // Check syntax before the OpenAPI loader. YAML aliases and duplicate keys must
 // not change the meaning of a captured contract.
 func checkDocument(data []byte) error {
@@ -102,6 +113,7 @@ func checkDocument(data []byte) error {
 					// (ST-SUP-RC20-OC46), x-stego-opaque a command answer with an opaque protobuf member
 					// (ST-SUP-RC20-OC54), x-output-only a request member that the server sets (ST-SUP-RC20-OC55), and
 					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63).
+					// RowVersionMark marks a parameter. x-stego-old-name-of names the member that a deprecated member is an old name of (ST-SUP-RC20-OC73).
 					// x-stego-old-name-of names the member that a deprecated member is an old name of, and x-stego-default gives the
 					// default of a member with two names (ST-SUP-RC20-OC73).
 					oldName := key.Value == "x-stego-old-name-of" && value.Tag == "!!str" && len(value.Value) <= 63
@@ -129,7 +141,13 @@ func checkDocument(data []byte) error {
 }
 
 // documentMarks are the extensions that an OpenAPI input may hold, each with a boolean value.
-var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-old-address": true, "x-stego-upload": true}
+var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-old-address": true, "x-stego-upload": true,
+	RowVersionMark: true}
+
+// RowVersionMark marks the If-Match parameter of a change of a stored row, which takes the version of the row
+// (ST-SUP-RC20-OC76), so a client can read it in the row that it changes. The tag of another thing, such as of the
+// bytes of a file, has no mark.
+const RowVersionMark = "x-stego-row-version"
 
 // AtAddress stands in an operation ID between the first ID and the address, in the document of a collection that is
 // served at more than one address.
@@ -228,7 +246,7 @@ func LoadUploads(ctx gen.Context) (*openapi3.T, map[string]string, error) {
 		if ctx.ServiceOpenAPI == nil {
 			return nil, nil, fmt.Errorf("SDK requires the setting document, or the rest-api component or a command or query route of the service, whose OpenAPI document the client is then made from")
 		}
-		root, names, inputs = serviceDocument, []string{serviceDocument}, map[string][]byte{serviceDocument: ctx.ServiceOpenAPI}
+		root, names, inputs = serviceDocument, []string{serviceDocument}, map[string][]byte{serviceDocument: withoutIndent(ctx.ServiceOpenAPI)}
 	} else if root, names, err = sourceNames(ctx.ComponentConfig); err != nil {
 		return nil, nil, err
 	}

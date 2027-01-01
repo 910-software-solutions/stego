@@ -244,7 +244,7 @@ func TestStrictBodies(t *testing.T) {
 		}
 		// Each member of the entity, kind, id and href, and no other: a client never writes a member that the server
 		// sets (x-output-only) or that it may only repeat (x-kept).
-		want := []string{"code", "due_at", "folder_id", "href", "id", "kind", "meta", "pin", "rank", "recovery", "sku", "state", "title"}
+		want := []string{"code", "due_at", "folder_id", "href", "id", "kind", "meta", "pin", "rank", "recovery", "sku", "state", "title", "version"}
 		for _, name := range []string{"TicketCreateRequest", "TicketUpdateRequest"} {
 			request := document.Components.Schemas[name]
 			properties, _ := request["properties"].(map[string]any)
@@ -303,7 +303,7 @@ func TestStrictBodies(t *testing.T) {
 		// The decode refuses each member that is not kind, id, href or a field, in its exact letter case, before it
 		// decodes the body, and an implicit field with another value than that of the collection.
 		inOrder(t, "decodeTickets", handlerFunc(t, files, "tickets", "decodeTickets"),
-			`case "kind", "id", "href", "folder_id", "code", "title", "sku", "state", "meta", "due_at", "rank", "pin", "recovery":`,
+			`case "kind", "id", "version", "href", "folder_id", "code", "title", "sku", "state", "meta", "due_at", "rank", "pin", "recovery":`,
 			"if unknown != \"\" {", "Validation([]ValidationError{{Field: memberName(unknown),", "json.Unmarshal(bodyBytes, &ticket)")
 		inOrder(t, "decodeRedEvents", handlerFunc(t, files, "red-events", "decodeRedEvents"),
 			"duplicateMember(bodyBytes)",

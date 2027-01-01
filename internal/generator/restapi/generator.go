@@ -931,7 +931,7 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_ORIGINS: comma-separated list of the allowed origins, such as\n")
 	fmt.Fprintf(&buf, "//     https://app.example.com; with none, the middleware sets no CORS header\n")
 	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_METHODS: allowed HTTP methods (default: GET,POST,PATCH,PUT,DELETE,OPTIONS)\n")
-	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization)\n")
+	fmt.Fprintf(&buf, "//   - CORS_ALLOWED_HEADERS: allowed request headers (default: Content-Type,Authorization,If-Match,If-None-Match)\n")
 	fmt.Fprintf(&buf, "//\n")
 	fmt.Fprintf(&buf, "// A request whose Origin is one of the allowed origins gets that origin back in\n")
 	fmt.Fprintf(&buf, "// Access-Control-Allow-Origin, and may read Retry-After; an origin that is not listed gets no CORS header.\n")
@@ -949,7 +949,7 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\tallowedHeaders := os.Getenv(\"CORS_ALLOWED_HEADERS\")\n")
 	fmt.Fprintf(&buf, "\tif allowedHeaders == \"\" {\n")
-	allowed := "Content-Type,Authorization"
+	allowed := "Content-Type,Authorization,If-Match,If-None-Match"
 	if pooled {
 		// Each request of such a service names its tenant (ST-SUP-RC27-OC11).
 		allowed += "," + tenantHeader
@@ -967,8 +967,9 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Origin\", origin)\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Methods\", allowedMethods)\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Headers\", allowedHeaders)\n")
+	fmt.Fprintf(&buf, "\t\t\t\t// A change names in If-Match the version that a read gave in ETag.\n")
 	fmt.Fprintf(&buf, "\t\t\t\t// A script of the origin reads after how many seconds to send a refused request again.\n")
-	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Expose-Headers\", \"Retry-After\")\n")
+	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Expose-Headers\", \"Retry-After,ETag\")\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 	fmt.Fprintf(&buf, "\t\t\tif r.Method == http.MethodOptions {\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.WriteHeader(http.StatusNoContent)\n")
@@ -1353,6 +1354,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		Paths:      make(map[string]openAPIPathItem),
 		Components: openAPIComponents{Schemas: make(map[string]openAPISchema)},
 	}
+	if len(collections) > 0 {
+		spec.Components.Schemas[versionSchemaName] = versionSchema()
+	}
 
 	// Collect scope fields per entity — these are URL-path-derived fields
 	// that should NOT be required in request body schemas (per item 202).
@@ -1421,6 +1425,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			schema.Required = required
 		}
 		nameMembers(&schema, e, apiVersion(basePath), false)
+		if e.WrittenName() == versionSchemaName {
+			return gen.File{}, fmt.Errorf("rest-api: the name %s of an entity is that of the version of a row in the API document; give the entity another name", versionSchemaName)
+		}
 		spec.Components.Schemas[e.WrittenName()] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
@@ -1498,6 +1505,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				request.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{presentKind(eb, collectionMap, entityMap, basePath)}, Description: "The name of the entity; a body may leave it out."}
 			}
 			request.Properties["id"] = outputOnlyProperty()
+			request.Properties["version"] = outputOnlyProperty()
 			if responseFormat == "envelope" {
 				if _, field := request.Properties["href"]; !field {
 					request.Properties["href"] = outputOnlyProperty()
@@ -1576,9 +1584,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						},
 					}
 				} else {
+					itemSchema := rowSchema(ref)
 					listResponseSchema = openAPISchema{
 						Type:  "array",
-						Items: &openAPISchema{Ref: ref},
+						Items: &itemSchema,
 					}
 				}
 				listOp := openAPIOperation{
@@ -1595,7 +1604,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 				collectionOps["get"] = listOp
 			case types.OpCreate:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1617,7 +1626,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 				collectionOps["post"] = createOp
 			case types.OpRead:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1637,7 +1646,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					},
 				}
 			case types.OpUpdate:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1679,7 +1688,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						". With another code, the row changed during the request"}
 				}
 			case types.OpUpsert:
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1698,12 +1707,6 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 						"409": {Description: "Conflict — the row of the key changed during the request, or a row that the caller cannot see holds the key"},
 						"503": {Description: upsertPendingDescription},
 					},
-				}
-				if eb.Concurrency == types.ConcurrencyOptimistic {
-					// The If-Match precondition of an upsert with optimistic concurrency (ST-SUP-RC20-OC14).
-					upsertOp.Parameters = append(upsertOp.Parameters, openAPIParam{Name: "If-Match", In: "header", Schema: openAPISchema{Type: "string"}})
-					upsertOp.Responses["412"] = openAPIResponse{Description: "Precondition failed — the If-Match generation is stale or not valid, or the row does not exist"}
-					upsertOp.Responses["428"] = openAPIResponse{Description: "Precondition required — the row exists and the request sends no If-Match"}
 				}
 				if len(upsertOp.Parameters) == 0 {
 					upsertOp.Parameters = nil
@@ -1754,7 +1757,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
-				responseSchema := openAPISchema{Ref: ref}
+				responseSchema := rowSchema(ref)
 				if responseFormat == "envelope" {
 					responseSchema = envelopeResourceSchema(ref)
 				}
@@ -1786,10 +1789,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		limitReferences(collectionOps, entityMap[eb.Entity], "post", "put")
 		limitReferences(itemOps, entityMap[eb.Entity], "put", "patch")
 		for method, op := range collectionOps {
-			collectionOps[method] = revocationHeaders(method, op)
+			collectionOps[method] = revocationHeaders(method, versionHeaders(method, false, op))
 		}
 		for method, op := range itemOps {
-			itemOps[method] = revocationHeaders(method, op)
+			itemOps[method] = revocationHeaders(method, versionHeaders(method, true, op))
 		}
 		if op, ok := collectionOps["post"]; ok {
 			collectionOps["post"] = erasable(keys.apply(op, types.OpCreate), entities, []string{eb.Entity}, errorTypeBase)
@@ -2621,8 +2624,81 @@ func envelopeResourceSchema(entityRef string) openAPISchema {
 					"href": {Type: "string"},
 				},
 			},
+			{Ref: "#/components/schemas/" + versionSchemaName},
 		},
 	}
+}
+
+// versionSchemaName is the name of versionSchema among the components of the document. Each answer with a row refers to
+// it, so the document of a service with many collections stays small.
+const versionSchemaName = "StegoRowVersion"
+
+// versionSchema gives the schema of the member version of each row that an answer holds (ST-SUP-RC20-OC76).
+func versionSchema() openAPISchema {
+	return openAPISchema{Type: "object", Required: []string{"version"}, Properties: map[string]openAPISchema{
+		"version": {Type: "integer", Format: "int64", Description: "The version of the row, which each change raises. The next change of the row names it in If-Match, in double quotes."},
+	}}
+}
+
+// rowSchema gives the schema of one row of an answer in the bare format: the entity with its version.
+func rowSchema(entityRef string) openAPISchema {
+	return openAPISchema{AllOf: []openAPISchema{{Ref: entityRef}, {Ref: "#/components/schemas/" + versionSchemaName}}}
+}
+
+// The headers of the version of a row (ST-SUP-RP35).
+const (
+	ifMatchHeader     = "If-Match"
+	ifNoneMatchHeader = "If-None-Match"
+	etagHeader        = "ETag"
+)
+
+// versionHeaders gives the operation of a collection its part of the version of a row (ST-SUP-RC20-OC76): each answer
+// with one row has its ETag, and each change of a stored row takes If-Match, with 428 for a missing and 412 for an old
+// version. On an item, an update, a patch and a delete need it. An upsert, the put on the collection, needs it only
+// when a row has its key, so the document cannot require it.
+func versionHeaders(method string, item bool, op openAPIOperation) openAPIOperation {
+	if !item && method == "get" {
+		return op
+	}
+	tag := "The version of the row, such as \"7\": the next change of the row sends it in " + ifMatchHeader
+	if method == "get" || method == "post" {
+		return withTag(op, tag)
+	}
+	description := "The version of the row that the change was made on: the " + etagHeader + " of the last read or write of the row, such as \"7\"."
+	if !item {
+		description += " Leave it out for a row that is not there yet; a row that has the key needs it."
+	}
+	op = withVersion(op, item, description, tag)
+	if !item {
+		op.Parameters = append(op.Parameters, openAPIParam{Name: ifNoneMatchHeader, In: "header", Schema: openAPISchema{Type: "string"},
+			Description: "The value * makes a new row only: when a row has the key, the answer is 412 with the problem code row.exists, and nothing changes. Send it with the first save of a row, so that a request that is sent again gets a clear answer."})
+		op.Responses["412"] = openAPIResponse{Description: op.Responses["412"].Description + ". With the problem code row.exists: a row has the key, and " + ifNoneMatchHeader + " asks for a new one only; read the row"}
+	}
+	return op
+}
+
+// withTag states the ETag of each answer of op that holds a row.
+func withTag(op openAPIOperation, description string) openAPIOperation {
+	for code, response := range op.Responses {
+		if code[0] == '2' && code != "204" {
+			response.Headers = maps.Clone(response.Headers)
+			if response.Headers == nil {
+				response.Headers = map[string]openAPIHeader{}
+			}
+			response.Headers[etagHeader] = openAPIHeader{Description: description, Schema: openAPISchema{Type: "string"}}
+			op.Responses[code] = response
+		}
+	}
+	return op
+}
+
+// withVersion states the If-Match of a change of a stored row, its two refusals and the ETag of its answer.
+func withVersion(op openAPIOperation, required bool, description, tag string) openAPIOperation {
+	op = withTag(op, tag)
+	op.Parameters = append(op.Parameters, openAPIParam{Name: ifMatchHeader, In: "header", Required: required, Description: description, Schema: openAPISchema{Type: "string"}, RowVersion: true})
+	op.Responses["412"] = openAPIResponse{Description: "Precondition failed, with the problem code row.version_changed: the row has changed since the version that " + ifMatchHeader + " names, or does not exist. Nothing changed; read the row again and make the change on it"}
+	op.Responses["428"] = openAPIResponse{Description: "Precondition required, with the problem code row.version_required: the request names no version of the stored row. Nothing changed; send the " + etagHeader + " of the last read in " + ifMatchHeader}
+	return op
 }
 
 // toPascalCase converts a snake_case string to PascalCase, treating "id" as
@@ -2715,6 +2791,8 @@ type openAPIParam struct {
 	Required    bool          `json:"required"`
 	Description string        `json:"description,omitempty"`
 	Schema      openAPISchema `json:"schema"`
+	// RowVersion marks the If-Match of a change of a stored row (openapicontract.RowVersionMark).
+	RowVersion bool `json:"x-stego-row-version,omitempty"`
 }
 
 type openAPIRequestBody struct {
