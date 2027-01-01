@@ -192,7 +192,7 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	t.Helper()
 	postgres := tlsPostgres(t)
 	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
-		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
+		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "guests_wiring/check/tree_test.go": "tree_guests_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -362,6 +362,44 @@ func TestGuestsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestGuestManyRows", []string{
 		"ST-SUP-RP11-LC31-T05 The reads of a person stay fast and none fails, while a guest with 19,000 rows in another tenant runs 20 lists at one time",
 	})
+}
+
+// treeGuestsService and treeGuestsSchema are the service of guestsService whose documents are a tree, and whose notes go with
+// their document (ST-SUP-RP10-LC79). A document and a note can each be shared. No row holds a personal value or a file, and
+// no worker consumes a message, so the worker role gets each right for the end of a share from the shares alone.
+var (
+	treeGuestsService = strings.NewReplacer(
+		"      - {name: title, type: string, min_length: 1, max_length: 255}\n", `      - {name: title, type: string, min_length: 1, max_length: 255}
+      - {name: parent_id, type: ref, to: Document, optional: true}
+    tree: {parent: parent_id, max_depth: 8}
+    references:
+      parent_id: {relation: parent, permission: edit}
+`,
+		"update: edit, delete: edit, list: view}", "update: edit, delete: remove, list: view}",
+		"{relation: document, permission: contribute}", "{relation: document, permission: contribute, follows: true}",
+		"    relationships:\n      - {relation: author,", "    shares:\n      reader: {given_by: remove}\n    relationships:\n      - {relation: author,",
+	).Replace(guestsService)
+	treeGuestsSchema = strings.NewReplacer(
+		"	permission view = owner + viewer + partner + reader\n", "	relation parent: document\n	permission view = owner + viewer + partner + reader + parent->view\n	permission remove = owner + parent->remove\n",
+		"	permission view = document->view\n", "	relation reader: user | guest\n	permission view = document->view + reader + remove\n	permission remove = document->remove\n",
+	).Replace(guestsSchema)
+)
+
+// treeGuestsChecks are the checks of the generated service that TestTreeGuestsWiring runs.
+var treeGuestsChecks = []string{
+	"ST-SUP-RP04-LC23-T17 A delete of a document takes the shared document below it and its shared note with it, and ends their shares, their invitations and the stored answers of their guests",
+	"ST-SUP-RP04-LC23-T18 A delete of a document with no document below it takes its shared note with it and ends the share",
+}
+
+// The proof of the end of the shares of the rows that go with a deleted row, which the outbox worker deletes as the worker
+// role.
+func TestTreeGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, treeGuestsSchema, treeGuestsService)
+	checkMembership(t, p, binary, "TestTreeGuests", treeGuestsChecks)
 }
 
 // wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can

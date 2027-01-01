@@ -983,11 +983,14 @@ func entityGrants(want *manifest.Manifest, p Parts, runtimeRole string) error {
 	return nil
 }
 
+// closesAnswers tells that the removal of the rows below a deleted row of a tree closes stored answers.
+func (w WorkerParts) closesAnswers() bool { return w.TreeValues || w.TreeShares }
+
 // consumerRoles are the roles that run a consuming worker's fill: the worker role, whose outbox worker runs it in
 // the transaction of the claimed message, when the service has a consuming worker (ST-SUP-RC35-OC06, ST-SUP-Q136), or a
-// tree whose rows hold personal values or files, whose removal closes stored answers (ST-SUP-RP10-LC67).
+// tree whose rows hold personal values or files or can be shared, whose removal closes stored answers (ST-SUP-RP10-LC67).
 func consumerRoles(p *Parts, workerRole string) []string {
-	if p == nil || p.Workers.Consumers == nil && !p.Workers.TreeValues {
+	if p == nil || p.Workers.Consumers == nil && !p.Workers.closesAnswers() {
 		return nil
 	}
 	return []string{workerRole}

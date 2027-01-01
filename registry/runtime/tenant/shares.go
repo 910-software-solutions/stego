@@ -74,7 +74,8 @@ $$;
 // no account yet, and the person last. So an acceptance and a move of the sign-in (account.Migration) never wait on each
 // other in a cycle, and the one that comes second sees what the first one did.
 //
-// The runtime role has no privilege on the two tables, and calls the functions only. Each function that writes for one
+// The runtime role has no privilege on the two tables, and calls the functions only. The worker role calls none of them but
+// stego_end_shares_of, and that one only in a service where it deletes rows that can be shared (SharesRemoverGrants). Each function that writes for one
 // tenant takes the tenant of the transaction, and takes the locks of stego_lock_members first, but for
 // stego_end_shares_of: the delete of a row runs it, while it holds the lock of that row. An acceptance locks the row after
 // the members, and before it writes the share, so the two never wait on each other in a cycle, and no share is written for a
@@ -331,6 +332,27 @@ func SharesMigration(schema, runtimeRole string) (string, error) {
 	}
 	return strings.NewReplacer(schemaTextPlaceholder, catalogfirst.Text(quotedSchema), schemaPlaceholder, quotedSchema,
 		runtimeRolePlaceholder, quotedRole).Replace(text), nil
+}
+
+// SharesRemoverGrants gives the text that the migration job runs after SharesMigration for the worker role. When the
+// worker role removes rows that can be shared, as the removal of the rows that go with a deleted row does
+// (ST-SUP-RP10-LC67), it may call stego_end_shares_of, which each delete of such a row runs, and no other function of the
+// shares. Otherwise the text takes back what an earlier release gave.
+func SharesRemoverGrants(schema, workerRole string, removes bool) (string, error) {
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return "", err
+	}
+	quotedRole, err := quoteName("worker role", workerRole)
+	if err != nil {
+		return "", err
+	}
+	function := quotedSchema + ".stego_end_shares_of(text, text, text[])"
+	text := "REVOKE ALL ON FUNCTION " + function + " FROM " + quotedRole + ";\n"
+	if removes {
+		text += "GRANT EXECUTE ON FUNCTION " + function + " TO " + quotedRole + ";\n"
+	}
+	return text, nil
 }
 
 // SharesReady is MembersReady for the shares and the invitations to rows.

@@ -129,6 +129,9 @@ A firm works for a client. The client has no tenant, and never had an account.
 - The IDs of accounts, and no names and no addresses. When you let a share reach the permission `activity` or `viewers`
   of the row, the guest reads the IDs of the members who changed or opened it.
 - A field that you fill with a name or an e-mail address shows it to each guest who reads the row.
+- The delete of a row ends its shares and its open invitations. When the delete takes other rows with it, as in a
+  [tree](trees.md) or with [`follows`](follows.md), no guest reads one of them from that moment, and the worker ends
+  their shares when it deletes them.
 - A guest cannot move a row: a change of a reference through which rights come to the row answers 404.
 - A list of a guest holds the rows that they may view and never tells how many others the tenant has. A guest who may view
   more than 10,000 rows of one entity, or about 20,000 rows of that entity in other tenants, gets 422

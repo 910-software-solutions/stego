@@ -101,7 +101,11 @@ func (m Migration) plan() (migrationPlan, error) {
 		if err != nil {
 			return refuse("shares", err)
 		}
-		plan.tenantList += shares
+		grants, err := tenant.SharesRemoverGrants(plan.tenants, m.WorkerRole, m.Parts.Workers.TreeShares)
+		if err != nil {
+			return refuse("shares", err)
+		}
+		plan.tenantList += shares + grants
 	}
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {

@@ -375,6 +375,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- if .TreeValues}}
 			TreeValues: true,
 {{- end}}
+{{- if .TreeShares}}
+			TreeShares: true,
+{{- end}}
 {{- end}}
 		},
 {{- if .Workers}}

@@ -195,10 +195,11 @@ type runtimeWiringData struct {
 	// Trees are the entities with a tree that a collection, a command or a worker writes, in the order of the
 	// declaration, whose rows below a deleted row the outbox worker deletes (ST-SUP-RP10-LC67); TreeImports are the
 	// packages of their values, by the name that the wiring gives each; TreeAttempts tells that a field of one of them
-	// counts wrong checks, and TreeValues that one is personal or a file.
-	Trees                    []wiredTree
-	TreeImports              []wiredImport
-	TreeAttempts, TreeValues bool
+	// counts wrong checks, TreeValues that one is personal or a file, and TreeShares that a row of one of them can be
+	// shared.
+	Trees                                []wiredTree
+	TreeImports                          []wiredImport
+	TreeAttempts, TreeValues, TreeShares bool
 	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
 	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
 	Limits       rateLimitData
@@ -247,6 +248,7 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
 			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
 			d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
+			d.TreeShares = d.TreeShares || len(e.Shares) > 0
 			break
 		}
 	}

@@ -159,6 +159,7 @@ func TestTreeWiring(t *testing.T) {
 		task, comment, invoice := ref("space_id", "Space", true), ref("task_id", "Task", true), ref("space_id", "Space", false)
 		task.Name, comment.Name, invoice.Name = "Task", "Comment", "Invoice"
 		comment.Fields = append(comment.Fields, types.Field{Name: "scan", Type: types.FieldTypeFile})
+		comment.Shares, invoice.Shares = map[string]types.Share{"reader": {GivenBy: "remove"}}, map[string]types.Share{"reader": {GivenBy: "remove"}}
 		svc := &types.ServiceDeclaration{Entities: []types.Entity{{Name: "Space"}, task, comment, invoice},
 			Collections: []types.Collection{{Name: "spaces", Entity: "Space"}, {Name: "tasks", Entity: "Task"}, {Name: "invoices", Entity: "Invoice"}},
 			Commands:    []types.Command{{Name: "say", Writes: []string{"Comment"}}}}
@@ -166,10 +167,16 @@ func TestTreeWiring(t *testing.T) {
 		for _, want := range []string{
 			"Trees: map[string]command.TreeEntity{\n\t\t\t\t\"Space\":   collectionentities.SpaceEntity,\n\t\t\t\t\"Task\":    collectionentities.TaskEntity,\n\t\t\t\t\"Comment\": commandentities.CommentEntity,\n\t\t\t},",
 			`TreeTables: []string{"spaces", "tasks", "comments"},`, "TreeValues: true",
+			"TreeShares: true",
 		} {
 			if strings.Count(text, want) != 1 {
 				t.Errorf("the wiring does not hold one %s:\n%s", want, text)
 			}
+		}
+		// A share of a row that follows no other gives the worker role nothing.
+		svc.Commands = nil
+		if text = render(t, svc, "example.com/spaces/out/rest-api"); strings.Contains(text, "TreeShares") {
+			t.Errorf("the wiring names a share of a row that the worker deletes:\n%s", text)
 		}
 	})
 	t.Run("ST-SUP-RP14-LC04-T07 A service with no tree keeps the wiring of a release before", func(t *testing.T) {

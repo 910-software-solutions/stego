@@ -166,10 +166,13 @@ type WorkerParts struct {
 	// row, so the worker role gets SELECT and DELETE on the table of the counts too. TreeValues tells
 	// that a row of one of them has a personal field or a file: the stored answers that can hold such a row close with its
 	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
-	// (ST-SUP-RP07-LC14).
+	// (ST-SUP-RP07-LC14). TreeShares tells that a row of one of them can be shared: its delete ends its shares and closes
+	// the stored answers of the guests who held one, so the worker role may call the function that ends them
+	// (tenant.SharesRemoverGrants), and gets the rights of TreeValues.
 	TreeTables   []string
 	TreeAttempts bool
 	TreeValues   bool
+	TreeShares   bool
 }
 
 // InboxEnv is what the Kafka inbox of each subscription gets from the worker mode.
