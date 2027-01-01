@@ -1417,12 +1417,20 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 	}
 	var callers []string
 	for _, f := range e.fields {
-		if f.decl.FromCaller() {
-			callers = append(callers, fmt.Sprintf("\t\t{Field: %q, Of: func(v *%s) *string { return &v.%s }},\n", f.decl.Name, e.goName, f.goName))
+		if !f.decl.FromCaller() {
+			continue
 		}
+		last, place := "", "Of: func(v *%s) *string"
+		if f.decl.FromLastCaller() {
+			last = "Last: true, "
+		}
+		if f.pointer {
+			place = "OfOptional: func(v *%s) **string"
+		}
+		callers = append(callers, fmt.Sprintf("\t\t{Field: %q, %s"+place+" { return &v.%s }},\n", f.decl.Name, last, e.goName, f.goName))
 	}
 	if len(callers) > 0 {
-		w.f("\t// The runtime sets these fields to the caller of a create, and no write changes them (ST-SUP-RP10-LC70).\n\tCaller: []command.CallerField[%s]{\n%s\t},\n", e.goName, strings.Join(callers, ""))
+		w.f("\t// The runtime sets these fields to the caller of the create, or with Last to that of each write (ST-SUP-RP10-LC70).\n\tCaller: []command.CallerField[%s]{\n%s\t},\n", e.goName, strings.Join(callers, ""))
 	}
 	renderTree(w, e, tenantKey)
 	w.f("}))\n\n")

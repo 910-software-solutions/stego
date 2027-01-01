@@ -347,7 +347,8 @@ type EntitySpec[T any] struct {
 	Tenant bool
 	// Tree declares that the rows form a tree (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67), or is nil.
 	Tree *Tree
-	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
+	// Caller are the fields that hold the subject ID of the caller who created the row, or who wrote it last
+	// (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
 	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
 	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
@@ -3373,7 +3374,7 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	if err := s.changesResource(e.spec.Name, from2.meta.ID); err != nil {
 		return nil, err
 	}
-	value = e.keepCaller(from2.value, value)
+	value = e.keepCaller(s, from2.value, value)
 	if err := r.checkFields(value); err != nil {
 		return nil, err
 	}

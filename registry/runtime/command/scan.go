@@ -500,7 +500,8 @@ func (e *Entity[T]) settleFile(ctx context.Context, s *state, id, name, file str
 	if held.ID() != file || held.State() != files.Checking {
 		return false, nil
 	}
-	after := before
+	// The worker of the scan is the actor of the audit row, so it is who wrote the row last too.
+	after := e.keepCaller(s, before, before)
 	field.Set(&after, held.Checked(v))
 	if ok, err := files.Settle(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), field.Get(after)); err != nil || !ok {
 		return false, err

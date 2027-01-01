@@ -386,20 +386,20 @@ func (m *guestModel) reachesRow(e types.Entity) bool {
 	})
 }
 
-// checkCallerNames refuses the fields created_by and updated_by on an entity whose rows a guest sees: the runtime fills
-// them with the e-mail address of the caller.
+// checkCallerNames refuses a field created_by or updated_by with no value_from on an entity whose rows a guest sees: it
+// holds the text that an earlier version of STEGO wrote, which can be the e-mail address of a member.
 func (m *guestModel) checkCallerNames(operations []guestOperation) []ValidationError {
 	var faults []ValidationError
 	seen := map[int]bool{}
 	for _, o := range operations {
-		// The answer of a create holds the address of the guest alone, and a delete and an upload answer no row.
+		// A create gives such a field no address, and a delete and an upload answer no row.
 		if o.entity < 0 || seen[o.entity] || o.operation == types.OpCreate || o.operation == types.OpDelete || o.operation == types.OpUpload {
 			continue
 		}
 		seen[o.entity] = true
 		for j, f := range m.service.Entities[o.entity].Fields {
-			if f.Name == "created_by" || f.Name == "updated_by" {
-				faults = append(faults, m.fault(fmt.Sprintf("entities[%d].fields[%d]", o.entity, j), f.Name, "the %s is open to a guest, and the field %s holds the e-mail address of a member; leave the field out, and take who made a row from the audit", o.text, f.Name))
+			if namesCaller(f) && !f.FromCaller() {
+				faults = append(faults, m.fault(fmt.Sprintf("entities[%d].fields[%d]", o.entity, j), f.Name, "the %s is open to a guest, and the old values of the field %s can be the e-mail addresses of members. Hide it in this release: declare a drop of the field with its expand step, which keeps the values in the database, and name the field in api_breaks. A field with value_from holds the ID of an account, and a guest may read it", o.text, f.WrittenName()))
 			}
 		}
 	}

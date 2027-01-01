@@ -6,6 +6,7 @@
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
 {"record_id":"ST-DECL-EN02-DM","file":"internal/types/tree.go"}
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
+{"record_id":"ST-DECL-INV119-RL","file":"internal/compiler/base_value_from.go"}
 {"record_id":"ST-DECL-INV121-RL","file":"internal/declaration/role_cover.go"}
 {"record_id":"ST-DECL-INV124-RL","file":"internal/declaration/rate_limit_changes.go"}
 {"record_id":"ST-DECL-INV129-RL","file":"internal/types/api_version.go"}

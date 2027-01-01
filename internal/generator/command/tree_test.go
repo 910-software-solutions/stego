@@ -196,4 +196,20 @@ func TestTreeEntity(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RP10-LC70-T15 The entity marks the field of the latest write, and gives the place of an optional field as a pointer", func(t *testing.T) {
+		ctx := treeContext()
+		ctx.Entities[1].Fields[3].Optional = true
+		ctx.Entities[1].Fields = append(ctx.Entities[1].Fields, types.Field{Name: "changed_by", Type: types.FieldTypeString, ValueFrom: types.ValueFromLastCallerID},
+			types.Field{Name: "changed_by_id", Type: types.FieldTypeString, Optional: true, ValueFrom: types.ValueFromLastCallerID})
+		source := line(treeFile(t, ctx, []string{"Node"}, nil))
+		for _, want := range []string{
+			`{Field: "made_by", OfOptional: func(v *Node) **string { return &v.MadeBy }},`,
+			`{Field: "changed_by", Last: true, Of: func(v *Node) *string { return &v.ChangedBy }},`,
+			`{Field: "changed_by_id", Last: true, OfOptional: func(v *Node) **string { return &v.ChangedByID }},`,
+		} {
+			if strings.Count(source, want) != 1 {
+				t.Errorf("the entity Node does not hold one %s:\n%s", want, source)
+			}
+		}
+	})
 }

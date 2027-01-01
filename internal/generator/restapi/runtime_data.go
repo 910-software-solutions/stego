@@ -587,7 +587,12 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	if renamed {
 		b.WriteString("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
 	}
-	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/authn\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
+	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n")
+	if hasSlots {
+		// Only the caller of a slot request is read from the verified identity itself.
+		b.WriteString("\t\"github.com/910-software-solutions/stego/registry/runtime/authn\"\n")
+	}
+	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
 	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/probe\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/rowversion\"\n\n")
 	fmt.Fprintf(&b, "\tdata %q\n", dataImport)
 	if hasSlots {
@@ -1302,18 +1307,6 @@ func jsonResponse(status int, body []byte, version int64) idempotency.Response {
 	header := http.Header{"Content-Type": {"application/json"}}
 	rowversion.SetTag(header, version)
 	return idempotency.Response{Status: status, Header: header, Body: body}
-}
-
-// callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
-// provider verified, or the ID of the caller's account. An address that is not verified is what the person typed, so it
-// could name another one, and two providers can give one subject to two people (ST-SUP-RP33-LC03).
-func callerName(ctx context.Context) string {
-	identity, _ := authn.FromContext(ctx)
-	if identity.EmailVerified() {
-		return identity.Email()
-	}
-	account, _ := identity.Account()
-	return account
 }
 
 // ptrOf gives a pointer to a copy of v.
@@ -2416,8 +2409,12 @@ func generationDefaults(entities []types.Entity) error {
 	return nil
 }
 
-// populateCreate writes the server values of a new row: the created_by and updated_by fields from the verified
-// caller, each timestamp field at the time of the change and the generation from its default (ST-SUP-RC20-OC17).
+// callerID is the subject ID of the verified caller in a generated handler: the permanent ID of the account, which the
+// audit holds too. No generated code reads the e-mail address of a caller (ST-STD-TXN-R20).
+const callerID = "b.Principal.Subject().ID"
+
+// populateCreate writes the server values of a new row: each field with value_from from the verified caller, each
+// timestamp field at the time of the change and the generation from its default (ST-SUP-RC20-OC17).
 func (w *runtimeHandlerWriter) populateCreate() {
 	c := w.c
 	for _, f := range c.entity.Fields {
@@ -2425,9 +2422,7 @@ func (w *runtimeHandlerWriter) populateCreate() {
 		switch {
 		case f.FromCaller():
 			// The subject ID of the caller, as the command runtime stores it (ST-SUP-RP10-LC70): the before slots see it.
-			w.setField(f, "b.Principal.Subject().ID")
-		case f.Name == "created_by" || f.Name == "updated_by":
-			w.setField(f, "callerName(r.Context())")
+			w.setField(f, callerID)
 		case f.Type == types.FieldTypeTimestamp && !f.ClientSetTime():
 			w.setField(f, "time.Now().UTC()")
 		case f.Name == "generation" && f.Default != nil:
@@ -2457,8 +2452,8 @@ func (w *runtimeHandlerWriter) clearServer() {
 }
 
 // populateUpdate writes the server values of a changed row: the create-only values from the stored row, the
-// generation raised by one, updated_by from the verified caller and updated_time at the time of the change
-// (ST-SUP-RC20-OC16, ST-SUP-RC20-OC18).
+// generation raised by one, each field with value_from last_caller_id from the verified caller and updated_time at the time
+// of the change (ST-SUP-RC20-OC16, ST-SUP-RC20-OC18).
 func (w *runtimeHandlerWriter) populateUpdate() {
 	c := w.c
 	for _, f := range c.entity.Fields {
@@ -2467,8 +2462,8 @@ func (w *runtimeHandlerWriter) populateUpdate() {
 		}
 		name := toPascalCase(f.Name)
 		switch {
-		case f.Name == "updated_by" && !f.FromCaller():
-			w.setField(f, "callerName(r.Context())")
+		case f.FromLastCaller():
+			w.setField(f, callerID)
 		case f.Name == "updated_time" && f.Type == types.FieldTypeTimestamp:
 			w.setField(f, "time.Now().UTC()")
 		case f.Name == "generation":
@@ -3107,8 +3102,8 @@ func (w *runtimeHandlerWriter) patch() {
 	w.forceScope("stored." + toPascalCase(c.scope))
 	for _, f := range e.Fields {
 		switch {
-		case f.Name == "updated_by" && !f.FromCaller():
-			w.setField(f, "callerName(r.Context())")
+		case f.FromLastCaller():
+			w.setField(f, callerID)
 		case f.Name == "updated_time" && f.Type == types.FieldTypeTimestamp:
 			w.setField(f, "time.Now().UTC()")
 		}
@@ -3196,9 +3191,10 @@ func (c *runtimeCollection) servesFeed() bool {
 	return c.ops[types.OpActivity] || c.ops[types.OpViewers]
 }
 
-// filledFields are the fields that STEGO fills by itself on each write, whose names an entry of an activity leaves
-// out: they change with each change and tell nothing more than the entry does (ST-SUP-RP05-LC18).
-var filledFields = map[string]bool{"created_by": true, "created_time": true, "updated_by": true, "updated_time": true, "generation": true}
+// filledFields are the fields that STEGO fills by itself by their name, which an entry of an activity leaves out, as it
+// does a field with value_from: they change with each change and tell nothing more than the entry does
+// (ST-SUP-RP05-LC18).
+var filledFields = map[string]bool{"created_time": true, "updated_time": true, "generation": true}
 
 // erasedViewers tells whether the viewers of the collection also give the erased persons, to a caller with the
 // permission Viewers after erasure.
@@ -3232,7 +3228,7 @@ func (w *runtimeHandlerWriter) feedDeclaration() {
 	if c.ops[types.OpActivity] {
 		w.f("\tFields: []query.FeedField{")
 		for _, f := range e.Fields {
-			if !f.Secret() && !filledFields[f.Name] {
+			if !f.Secret() && !filledFields[f.Name] && !f.FromCaller() {
 				w.f("{Column: %q, Name: %q}, ", f.ColumnName(), f.Name)
 			}
 		}
