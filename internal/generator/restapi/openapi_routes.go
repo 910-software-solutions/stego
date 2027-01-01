@@ -1,10 +1,12 @@
 package restapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -36,7 +38,7 @@ func (g *Generator) OpenAPIDocument(ctx gen.Context) ([]byte, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, err
 	}
-	file, err := serviceOpenAPIFile(ctx)
+	file, err := serviceOpenAPIFile(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +50,16 @@ func (g *Generator) OpenAPIDocument(ctx gen.Context) ([]byte, error) {
 // that the service serves over HTTP, in the form of ST-SUP-RC20-OC53, and no collection route. It gives nil when the
 // service serves none.
 func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
-	ctx := command
+	return routeOpenAPIDocument(command, 0)
+}
+
+// EarlierRouteOpenAPIDocument is RouteOpenAPIDocument for an earlier major version of the API (ST-DECL-INV129).
+func (g *Generator) EarlierRouteOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
+	return routeOpenAPIDocument(command, version)
+}
+
+func routeOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
+	ctx := gen.APIView(command, version)
 	ctx.PeerConfigs = maps.Clone(command.PeerConfigs)
 	ctx.PeerNamespaces = maps.Clone(command.PeerNamespaces)
 	if ctx.PeerConfigs == nil {
@@ -73,11 +84,17 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if version != 0 {
+		return earlierDocument(command, file.Content, version)
+	}
 	return file.Content, nil
 }
 
-// serviceOpenAPIFile gives openapi.json of the service of ctx: the collection routes and the command and query routes.
-func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
+// serviceOpenAPIFile gives openapi.json of the service of ctx: the collection routes and the command and query routes
+// that the current version of the API has. For another version than 0 it gives openapi.v<version>.json, with those of
+// that earlier version (ST-DECL-INV129).
+func serviceOpenAPIFile(service gen.Context, version int) (gen.File, error) {
+	ctx := gen.APIView(service, version)
 	collectionMap := make(map[string]types.Collection, len(ctx.Collections))
 	for _, collection := range ctx.Collections {
 		if _, exists := collectionMap[collection.Entity]; !exists {
@@ -96,7 +113,45 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
+	file, err := generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
+	if err != nil || version == 0 {
+		return file, err
+	}
+	file.Path = path.Join(ctx.OutputNamespace, gen.EarlierDocument(version))
+	file.Content, err = earlierDocument(service, file.Content, version)
+	return file, err
+}
+
+// earlierDocument marks each operation of the document of an earlier version as deprecated, and says in the
+// description of the API from when it is deprecated, which day is its last, and which version comes after it.
+func earlierDocument(ctx gen.Context, document []byte, version int) ([]byte, error) {
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(document))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
+	}
+	paths, _ := doc["paths"].(map[string]any)
+	base := types.VersionBase(ctx.BasePath, version) + "/"
+	for path, item := range paths {
+		// A path with no version, such as that of a revocation, is no part of the earlier version.
+		if !strings.HasPrefix(path, base) {
+			continue
+		}
+		operations, _ := item.(map[string]any)
+		for _, value := range operations {
+			if operation, ok := value.(map[string]any); ok && operation["responses"] != nil {
+				operation["deprecated"] = true
+			}
+		}
+	}
+	for _, earlier := range ctx.EarlierVersions {
+		if info, ok := doc["info"].(map[string]any); ok && earlier.Version == version {
+			info["description"] = fmt.Sprintf("Version %d of the API is deprecated from %s, and %s is the last day (UTC) on which a client can count on it. The current version is at %s.",
+				version, earlier.Deprecated, earlier.Until, ctx.BasePath)
+		}
+	}
+	return json.MarshalIndent(doc, "", "  ")
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,

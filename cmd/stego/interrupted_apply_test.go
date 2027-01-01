@@ -76,6 +76,7 @@ var tagDeclaration = onRuntimePath(`kind: service
 name: notes
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: Note
     fields: []

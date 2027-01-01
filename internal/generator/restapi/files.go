@@ -54,27 +54,31 @@ func uploads(collections []types.Collection, entities []types.Entity) bool {
 }
 
 // fileHTTPRoutes gives the download and the upload route of each file field of the entity of the collection c, whose
-// path is base (ST-SUP-RC20-OC63, ST-SUP-RC20-OC64), for a field that keeps its versions the list of them and the
-// download of one (ST-SUP-RC20-OC74), and with object storage those of one upload (ST-SUP-RC20-OC67). The pattern of a
-// download takes HEAD too. Each name that the version of the API shows for the field has the routes, with one handler
-// for all of them (ST-SUP-RC20-OC73).
-func fileHTTPRoutes(c types.Collection, e types.Entity, base string, version int) []httpRoute {
+// address is its path below the base path (ST-SUP-RC20-OC63, ST-SUP-RC20-OC64), for a field that keeps its versions the
+// list of them and the download of one (ST-SUP-RC20-OC74), and with object storage those of one upload
+// (ST-SUP-RC20-OC67). The pattern of a download takes HEAD too. Each name that a served version of the API shows for the
+// field has the routes, with one handler for all of them (ST-SUP-RC20-OC73). A route that only earlier versions have
+// stands at the base path of its last version.
+func fileHTTPRoutes(ctx gen.Context, c types.Collection, e types.Entity, address string) []httpRoute {
 	if !servesFiles(c) {
 		return nil
 	}
 	var out []httpRoute
 	for _, f := range e.FileFields() {
 		handler := toPascalCase(f.Name)
-		for _, name := range apiNames(f, version) {
-			at := base + "/{id}/" + name
-			out = append(out, httpRoute{"GET", at, "Download" + handler}, httpRoute{"PUT", at, "Upload" + handler})
+		earliest := gen.EarliestVersion(ctx.BasePath, ctx.EarlierVersions)
+		lasts := gen.MemberLastVersions(f, f.LastVersion, earliest, apiVersion(ctx.BasePath))
+		for _, name := range apiNames(f, earliest) {
+			last := types.EarlierLast(lasts[name], c.LastVersion)
+			at := types.VersionBase(ctx.BasePath, last) + address + "/{id}/" + name
+			out = append(out, httpRoute{"GET", at, "Download" + handler, last}, httpRoute{"PUT", at, "Upload" + handler, last})
 			if f.KeepsVersions() {
-				out = append(out, httpRoute{"GET", at + "/versions", "List" + handler + "Versions"},
-					httpRoute{"GET", at + "/versions/{version}", "Download" + handler + "Version"})
+				out = append(out, httpRoute{"GET", at + "/versions", "List" + handler + "Versions", last},
+					httpRoute{"GET", at + "/versions/{version}", "Download" + handler + "Version", last})
 			}
 			if f.Outside {
 				for _, method := range uploadMethods {
-					out = append(out, httpRoute{method, at + uploadAddress, "Continue" + handler})
+					out = append(out, httpRoute{method, at + uploadAddress, "Continue" + handler, last})
 				}
 			}
 		}

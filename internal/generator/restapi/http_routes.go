@@ -11,6 +11,8 @@ import (
 
 type httpRoute struct {
 	method, path, handler string
+	// last is the last version of the API that has the route, for a route below a row, or 0.
+	last int
 }
 
 func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
@@ -30,7 +32,7 @@ func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
 			return nil, err
 		}
 		for _, operation := range collection.Operations {
-			served, err := collectionHTTPRoutes(operation, ctx.BasePath+base)
+			served, err := collectionHTTPRoutes(operation, types.VersionBase(ctx.BasePath, collection.OperationLastVersion(operation))+base)
 			if err != nil {
 				return nil, err
 			}
@@ -40,13 +42,13 @@ func (*Generator) HTTPRoutes(ctx gen.Context) ([]gen.HTTPRoute, error) {
 		}
 		for _, entity := range ctx.Entities {
 			if entity.Name == collection.Entity {
-				for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+base, apiVersion(ctx.BasePath)) {
+				for _, route := range fileHTTPRoutes(ctx, collection, entity, base) {
 					routes = append(routes, gen.HTTPRoute{Pattern: route.pattern()})
 				}
 			}
 		}
 	}
-	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
+	for _, route := range serviceDiscoveryRoutes(ctx) {
 		routes = append(routes, gen.HTTPRoute{Pattern: route.pattern(), Discovery: true})
 	}
 	return routes, nil
@@ -58,7 +60,7 @@ func (r httpRoute) pattern() string { return r.method + " " + r.path }
 // which lists the rows with no parent at base and the rows below a row at its ID (ST-SUP-RC20-OC68).
 func collectionHTTPRoutes(operation types.Operation, base string) ([]httpRoute, error) {
 	route := func(method, path, handler string) ([]httpRoute, error) {
-		return []httpRoute{{method, path, handler}}, nil
+		return []httpRoute{{method, path, handler, 0}}, nil
 	}
 	switch operation {
 	case types.OpCreate:
@@ -80,7 +82,7 @@ func collectionHTTPRoutes(operation types.Operation, base string) ([]httpRoute, 
 	case types.OpViewers:
 		return route("GET", base+"/{id}/viewers", "Viewers")
 	case types.OpChildren:
-		return []httpRoute{{"GET", base + "/children", "Children"}, {"GET", base + "/{id}/children", "Children"}}, nil
+		return []httpRoute{{"GET", base + "/children", "Children", 0}, {"GET", base + "/{id}/children", "Children", 0}}, nil
 	case types.OpPath:
 		return route("GET", base+"/{id}/path", "Path")
 	case types.OpSize:
@@ -98,10 +100,19 @@ func discoveryHTTPRoutes(base string) []httpRoute {
 		metadata = "/{$}"
 	}
 	return []httpRoute{
-		{"GET", base + "/openapi", "ServeOpenAPI"},
-		{"GET", base + "/openapi.html", "ServeOpenAPIUI"},
-		{"GET", metadata, "ServeMetadata"},
+		{"GET", base + "/openapi", "ServeOpenAPI", 0},
+		{"GET", base + "/openapi.html", "ServeOpenAPIUI", 0},
+		{"GET", metadata, "ServeMetadata", 0},
 	}
+}
+
+// serviceDiscoveryRoutes gives the discovery routes of each major version that the service serves.
+func serviceDiscoveryRoutes(ctx gen.Context) []httpRoute {
+	routes := discoveryHTTPRoutes(ctx.BasePath)
+	for _, version := range ctx.EarlierVersionNumbers() {
+		routes = append(routes, discoveryHTTPRoutes(types.VersionBase(ctx.BasePath, version))...)
+	}
+	return routes
 }
 
 func validateCollectionHTTPPath(value string) error {
@@ -156,7 +167,7 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			return fmt.Errorf("collection %q path_prefix: %w", collection.Name, err)
 		}
 		for _, operation := range collection.Operations {
-			routes, err := collectionHTTPRoutes(operation, ctx.BasePath+path)
+			routes, err := collectionHTTPRoutes(operation, types.VersionBase(ctx.BasePath, collection.OperationLastVersion(operation))+path)
 			if err != nil {
 				return err
 			}
@@ -170,14 +181,14 @@ func validateHTTPRoutePatterns(ctx gen.Context, collections map[string]types.Col
 			if entity.Name != collection.Entity {
 				continue
 			}
-			for _, route := range fileHTTPRoutes(collection, entity, ctx.BasePath+path, apiVersion(ctx.BasePath)) {
+			for _, route := range fileHTTPRoutes(ctx, collection, entity, path) {
 				if err := registerHTTPRoute(mux, route); err != nil {
 					return fmt.Errorf("collection %q: %w", collection.Name, err)
 				}
 			}
 		}
 	}
-	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
+	for _, route := range serviceDiscoveryRoutes(ctx) {
 		path := route.path
 		if path == "/{$}" {
 			path = "/"

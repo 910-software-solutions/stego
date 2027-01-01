@@ -129,6 +129,7 @@ func effectFaults(kind, name, path string, effects []types.Effect, own string, f
 // operationRoute is one command or query route, with the place that declares it.
 type operationRoute struct {
 	kind, name, path, route string
+	lastVersion             int
 }
 
 // validateOperationRoutes checks that each command declares a route with POST and each query a route with GET, that
@@ -139,7 +140,7 @@ type operationRoute struct {
 func validateOperationRoutes(service *types.ServiceDeclaration, facts Facts) []ValidationError {
 	var routes []operationRoute
 	for i, command := range service.Commands {
-		routes = append(routes, operationRoute{"command", command.Name, commandPath(i) + ".route", command.Route})
+		routes = append(routes, operationRoute{"command", command.Name, commandPath(i) + ".route", command.Route, command.LastVersion})
 	}
 	streams := QueryStreams(service, facts)
 	for i, query := range service.Queries {
@@ -147,7 +148,7 @@ func validateOperationRoutes(service *types.ServiceDeclaration, facts Facts) []V
 			// A stream query, or a query whose method is not known while the component set did not resolve.
 			continue
 		}
-		routes = append(routes, operationRoute{"query", query.Name, queryPath(i) + ".route", query.Route})
+		routes = append(routes, operationRoute{"query", query.Name, queryPath(i) + ".route", query.Route, query.LastVersion})
 	}
 	var faults []ValidationError
 	mux := http.NewServeMux()
@@ -172,7 +173,7 @@ func validateOperationRoutes(service *types.ServiceDeclaration, facts Facts) []V
 			faults = append(faults, ValidationError{Category: r.kind, Rule: "operation-route", Path: r.path, Found: r.route, Message: fmt.Sprintf("%s %q has the route %q, whose segment %q holds a wildcard and more; a wildcard {name} must be a whole segment of the path, so give the verb its own segment, such as %s %s", r.kind, r.name, r.route, segment, method, strings.ReplaceAll(routePath, "}:", "}/"))})
 			continue
 		}
-		if err := registerRoute(mux, OperationPattern(service.BasePath, r.route)); err != nil {
+		if err := registerRoute(mux, OperationPattern(types.VersionBase(service.BasePath, r.lastVersion), r.route)); err != nil {
 			faults = append(faults, ValidationError{Category: r.kind, Rule: "operation-route", Path: r.path, Found: r.route, Message: fmt.Sprintf("%s %q has the route %q: %v", r.kind, r.name, r.route, err)})
 		}
 	}

@@ -8,9 +8,9 @@
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
 {"record_id":"ST-DECL-INV121-RL","file":"internal/declaration/role_cover.go"}
 {"record_id":"ST-DECL-INV124-RL","file":"internal/declaration/rate_limit_changes.go"}
+{"record_id":"ST-DECL-INV129-RL","file":"internal/types/api_version.go"}
 {"record_id":"ST-DECL-INV22-RL","file":"internal/declaration/granted.go"}
 {"record_id":"ST-DECL-INV37-RL","file":"internal/declaration/operation.go"}
-{"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/api_version.go"}
 {"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/old_names.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/runtime_data.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/settings_report.go"}
@@ -70,6 +70,7 @@
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_unix.go"}
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_windows.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"cmd/stego/compat_api.go"}
+{"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/api_versions.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_grpc.go"}
 {"record_id":"ST-GEN-INV46-RL","file":"internal/compiler/base_api_names.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/build_target.go"}
@@ -110,9 +111,11 @@
 {"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/files.go.tmpl"}
 {"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/testdata/files_test.go"}
 {"record_id":"ST-SUP-RC07-G01","file":"internal/generator/grpcapplication/testdata/sample.go"}
+{"record_id":"ST-SUP-RC07-G11","file":"internal/generator/grpcapplication/api_version.go"}
 {"record_id":"ST-SUP-RC08-G02","file":"internal/generator/grpcapplication/testdata/process_factory.go"}
 {"record_id":"ST-SUP-RC10-G01","file":"internal/generator/httpapplication/testdata/sample.go"}
 {"record_id":"ST-SUP-RC18-G01","file":"internal/generator/outbox/runtime.go"}
+{"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/api_version.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/feed_openapi.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/files.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/old_addresses.go"}

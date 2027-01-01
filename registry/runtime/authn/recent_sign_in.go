@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
@@ -150,7 +151,7 @@ func (s *RecentSignIn) Refuse(w http.ResponseWriter, r *http.Request, id Identit
 	writeUnauthorized(w, `Bearer error="insufficient_user_authentication", max_age="`+seconds+`"`, problem{
 		Type:  ProblemTypeOf(base, http.StatusUnauthorized, ErrorCodeSignInNotRecent),
 		Title: "Unauthorized", Status: http.StatusUnauthorized,
-		Detail: "The operation needs a recent sign-in.", Code: ErrorCodeSignInNotRecent, Instance: r.URL.Path,
+		Detail: "The operation needs a recent sign-in.", Code: ErrorCodeSignInNotRecent, Instance: apiversion.Path(r),
 		Timestamp: time.Now().UTC().Format(time.RFC3339)})
 }
 

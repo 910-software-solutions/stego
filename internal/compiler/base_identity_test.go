@@ -13,6 +13,7 @@ name: store
 id: shop
 archetype: rest-crud
 language: go
+base_path: /api/shop/v1
 entities:
   - name: Client
     id: Customer
@@ -72,7 +73,7 @@ func TestBaseIdentity(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC20-OC73-T04 ST-SUP-RC20-OC77-T02 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
 		t.Parallel()
-		base := change(t, identityBase, "language: go\n", "language: go\nbase_path: /api/shop/v1\n",
+		base := change(t, identityBase,
 			"{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: [{name: last_name, last_version: 1}],")
 		one := change(t, base, "old_names: [{name: last_name, last_version: 1}],", "")
 		for _, c := range []struct{ name, head, says string }{

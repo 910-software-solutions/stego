@@ -60,8 +60,8 @@ type runtimeCollection struct {
 	camel    string // its unexported Go name, such as orders
 	lower    string // the variable of one entity value, such as order
 	hrefBase string
-	// addresses are the addresses of the collection, the present one first (collectionAddresses).
-	addresses []collectionAddress
+	// addresses are the addresses of the collection, the present one first (servedAddresses).
+	addresses []servedAddress
 	slots     []collectionSlotParam
 	ops       map[types.Operation]bool
 	// scope is the field of the parent of a scoped collection, whose value is the path parameter of the same name,
@@ -419,7 +419,7 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 		wiring.ConstructorCollections[index] = c.decl.Name
 		wiring.ConstructorDeps[index] = []string{RuntimeService}
 		for _, op := range c.decl.Operations {
-			routes, err := collectionHTTPRoutes(op, c.hrefBase)
+			routes, err := collectionHTTPRoutes(op, types.VersionBase(ctx.BasePath, c.decl.OperationLastVersion(op))+strings.TrimPrefix(c.hrefBase, ctx.BasePath))
 			if err != nil {
 				return err
 			}
@@ -432,7 +432,7 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 				wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 			}
 		}
-		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase, apiVersion(ctx.BasePath)) {
+		for _, route := range fileHTTPRoutes(ctx, c.decl, c.entity, strings.TrimPrefix(c.hrefBase, ctx.BasePath)) {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 		}
 	}
@@ -443,7 +443,7 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 func runtimeCollections(ctx gen.Context, entities map[string]types.Entity, collectionMap map[string]types.Collection) ([]*runtimeCollection, error) {
 	var out []*runtimeCollection
 	for _, c := range ctx.Collections {
-		addresses, err := collectionAddresses(c, collectionMap, entities, apiVersion(ctx.BasePath))
+		addresses, err := servedAddresses(ctx, c, collectionMap, entities)
 		if err != nil {
 			return nil, err
 		}
@@ -581,7 +581,7 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	fmt.Fprintf(&b, "\t\"go.opentelemetry.io/otel/attribute\"\n\t\"go.opentelemetry.io/otel/metric\"\n\n")
 	renamed := slices.ContainsFunc(ctx.Collections, func(c types.Collection) bool {
 		return slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
-			return e.Name == c.Entity && renamedInAPI(e, apiVersion(ctx.BasePath))
+			return e.Name == c.Entity && renamedInAPI(e, gen.EarliestVersion(ctx.BasePath, ctx.EarlierVersions))
 		})
 	})
 	if renamed {
@@ -1431,6 +1431,8 @@ type runtimeHandlerWriter struct {
 	keys       *idempotencyHeader
 	envelope   bool
 	slotsAlias string
+	// hidden and hiddenPatch are the last versions of the names that the current version does not have (hiddenNames).
+	hidden, hiddenPatch map[string]int
 }
 
 func (w *runtimeHandlerWriter) f(format string, args ...any) { fmt.Fprintf(&w.Buffer, format, args...) }
@@ -1439,6 +1441,7 @@ func (w *runtimeHandlerWriter) f(format string, args ...any) { fmt.Fprintf(&w.Bu
 // type, and one method per declared operation that calls Run.
 func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slotsImportPath string, keys *idempotencyHeader) ([]byte, error) {
 	w := &runtimeHandlerWriter{c: c, ctx: ctx, keys: keys, envelope: ctx.Conventions.ResponseFormat == "envelope"}
+	w.hiddenNames()
 	if c.ops[types.OpUpsert] {
 		// The lookup of an upsert is a list of the upsert command over the entity of the release, with each field of
 		// the lookup as a parameter that the handler binds from the decoded body (ST-SUP-RC20-OC13,
@@ -1527,11 +1530,15 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if w.hasSecret() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/sealed\"\n")
 	}
+	if w.versioned() && hasWrite {
+		w.f("\t%s\n", apiVersionImport)
+	}
 	w.f("\n\tdata %q\n", dataImport)
 	if len(c.slots) > 0 {
 		w.f("\tslots %q\n", slotsImportPath)
 	}
 	w.f(")\n\n")
+	w.lastVersions()
 	w.namesTable()
 	w.addressHelpers()
 	w.declarations()
@@ -1824,7 +1831,7 @@ func (w *runtimeHandlerWriter) helpers() {
 	w.converters()
 	w.f("// %sPresented gives the response value of one %s: its secret fields are cleared, so no response and no stored\n// response holds them.\n", c.camel, e.Name)
 	request := ""
-	if w.addressed() && w.envelope {
+	if w.requested() {
 		request = "r *http.Request, "
 	}
 	if len(c.chain) > 1 {
@@ -1853,24 +1860,27 @@ func (w *runtimeHandlerWriter) helpers() {
 			w.f("\tv.%s = %s\n", toPascalCase(f.Name), zeroOf(fieldTypeToGo(f.Type)))
 		}
 	}
+	presented := "v"
 	if w.envelope {
 		value := "v"
 		if w.renamed() {
 			value = c.camel + "Names.Answer(v)"
 		}
-		href := c.hrefExpr("v")
+		href := w.hrefExpr("v")
 		if w.addressed() {
 			href = c.camel + "Href(r, v)"
 			if len(c.chain) > 1 {
 				href = c.camel + "Href(r, v, chain)"
 			}
 		}
-		w.f("\treturn presentVersion(presentEntity(%s, %s, v.ID, %s), version)\n}\n\n", value, w.kindExpr(), href)
+		presented = fmt.Sprintf("presentEntity(%s, %s, v.ID, %s)", value, w.kindExpr(), href)
 	} else if w.renamed() {
-		w.f("\treturn presentVersion(%sNames.Answer(v), version)\n}\n\n", c.camel)
-	} else {
-		w.f("\treturn presentVersion(v, version)\n}\n\n")
+		presented = c.camel + "Names.Answer(v)"
 	}
+	if len(w.hidden) > 0 {
+		presented = fmt.Sprintf("hideFields(r.Context(), %s, %sLastVersions)", presented, c.camel)
+	}
+	w.f("\treturn presentVersion(%s, version)\n}\n\n", presented)
 	if c.ops[types.OpCreate] || c.ops[types.OpUpdate] || c.ops[types.OpUpsert] {
 		w.f("// decode%s gives the %s of a create, an update or an upsert body. Each member that is not kind, id, href or a\n// field of %s, in its exact letter case, is refused, and so is a kind member that is not %s and an implicit field\n// with another value than that of the collection; the client values of the server-managed fields are cleared\n// (ST-SUP-RC20-OC55, ST-SUP-RC20-OC17, ST-SUP-RC20-OC19, ST-SUP-RC20-OC23).\n", c.pascal, e.Name, e.Name, e.Name)
 		w.f("func decode%s(bodyBytes []byte) (%s, error) {\n", c.pascal, e.Name)
@@ -1984,7 +1994,8 @@ func (w *runtimeHandlerWriter) patchMembers() {
 func (w *runtimeHandlerWriter) patchMessage() string {
 	var names []string
 	for _, f := range w.c.patchFields() {
-		if f.Name != "kind" {
+		// The text names no field of an earlier version, which the current one refuses.
+		if f.Name != "kind" && w.c.decl.PatchLastVersion(f) == 0 {
 			names = append(names, f.WrittenName())
 		}
 	}
@@ -2708,7 +2719,7 @@ func (w *runtimeHandlerWriter) ancestorLinks(inQuery bool, zero string, first in
 // presentedArgs gives the arguments of the call of Presented on the value v: v, its version, and the chain of a
 // collection whose href names an ancestor above the parent.
 func (w *runtimeHandlerWriter) presentedArgs(v, version string) string {
-	if w.addressed() && w.envelope {
+	if w.requested() {
 		v = "r, " + v
 	}
 	if len(w.c.chain) > 1 {
@@ -2781,6 +2792,7 @@ func (w *runtimeHandlerWriter) update() {
 	w.settle(c.lower, "decode"+c.pascal, nil)
 	w.f("\t\t%s.ID = id\n", c.lower)
 	w.keptUpdate()
+	w.hiddenUpdate()
 	w.populateUpdate()
 	w.forceScope("stored." + toPascalCase(c.scope))
 	w.before(types.OpUpdate, nil)
@@ -2998,6 +3010,7 @@ func (w *runtimeHandlerWriter) upsert() {
 		w.before(types.OpUpsert, nil)
 	})
 	w.keptUpdate()
+	w.hiddenUpdate()
 	w.populateUpdate()
 	w.forceScope("scope")
 	w.parents("stored")
@@ -3338,7 +3351,7 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 	unsearched := len(unsearchedFields(e, implicit)) > 0
 	named := ""
 	if unsearched {
-		named = fmt.Sprintf("\t\tif name := unsearchedOrder(parameters.Get(\"orderBy\"), %sUnsearchedFields); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"orderBy\", name)))\n\t\t\treturn\n\t\t}\n", c.camel)
+		named = fmt.Sprintf("\t\tif name := unsearchedOrder(parameters.Get(\"orderBy\"), %s); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"orderBy\", name)))\n\t\t\treturn\n\t\t}\n", w.shown(c.camel+"UnsearchedFields"))
 	}
 	if times {
 		for _, name := range treeTimes {
@@ -3350,7 +3363,7 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 			}
 		}
 	}
-	w.f("\torder, err := listOrder(parameters.Get(\"orderBy\"), map[string]bool{%s})\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(fields, ", "), named)
+	w.f("\torder, err := listOrder(parameters.Get(\"orderBy\"), %s)\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", w.shown("map[string]bool{"+strings.Join(fields, ", ")+"}"), named)
 	// A field selection names declared fields; a secret field is cleared in each presented value (ST-SUP-RC20-OC12).
 	var declared []string
 	for _, f := range e.Fields {
@@ -3363,7 +3376,7 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 			declared = append(declared, fmt.Sprintf("%q: true", name))
 		}
 	}
-	w.f("\tfields, err := listFields(parameters.Get(\"fields\"), map[string]bool{%s})\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(declared, ", "))
+	w.f("\tfields, err := listFields(parameters.Get(\"fields\"), %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", w.shown("map[string]bool{"+strings.Join(declared, ", ")+"}"))
 	// The filter of the list: the conditions of the search, then the scope field and the implicit fields, which
 	// the search may not name again (ST-SUP-RP11-LC20, ST-SUP-RC20-OC23, ST-SUP-RC20-OC24).
 	own := len(c.implicit)
@@ -3372,9 +3385,9 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 	}
 	named = ""
 	if unsearched {
-		named = fmt.Sprintf("\t\tif name := unsearchedSearch(parameters.Get(\"search\"), %sSearchFields, %sUnsearchedFields, query.MaxFilter-%d); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"search\", name)))\n\t\t\treturn\n\t\t}\n", c.camel, c.camel, own)
+		named = fmt.Sprintf("\t\tif name := unsearchedSearch(parameters.Get(\"search\"), %s, %s, query.MaxFilter-%d); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"search\", name)))\n\t\t\treturn\n\t\t}\n", w.shown(c.camel+"SearchFields"), w.shown(c.camel+"UnsearchedFields"), own)
 	}
-	w.f("\twhere, err := query.ParseSearch(parameters.Get(\"search\"), %sSearchFields, query.MaxFilter-%d)\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", c.camel, own, named)
+	w.f("\twhere, err := query.ParseSearch(parameters.Get(\"search\"), %s, query.MaxFilter-%d)\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", w.shown(c.camel+"SearchFields"), own, named)
 	if w.renamed() {
 		// The order and the search name a field as the API does, and the query runtime by its ID. The cursor holds the
 		// ID, so a page that began under one name goes on under the other.

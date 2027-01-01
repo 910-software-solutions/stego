@@ -45,8 +45,10 @@ func apiNameFaults(base, head *types.ServiceDeclaration) []BaseFault {
 			if at < 0 {
 				continue
 			}
-			gone := goneNames(gen.APIMembers(f, was), gen.APIMembers(after.Fields[at], now))
-			if len(gone) == 0 {
+			// A field that this version of the API no longer shows at all is no change of a name.
+			shown := gen.APIMembers(after.Fields[at], now)
+			gone := goneNames(gen.APIMembers(f, was), shown)
+			if len(gone) == 0 || len(shown) == 0 {
 				continue
 			}
 			faults = append(faults, BaseFault{Rule: APINamesRule, Entity: e.Name, Field: f.Name, Message: fmt.Sprintf(

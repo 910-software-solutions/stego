@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/910-software-solutions/stego/registry/runtime/account"
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -602,7 +603,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 		// The admins are checked after the decision (runTenant), so a caller who may not provision learns nothing
 		// of them (security review of PR #414, L3).
 		admins := func() (persons, error) { return spec.adminsOf(named.Admins, named.Admins != nil) }
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, body)
+		fingerprint, err := idempotency.Fingerprint(r.Method, apiversion.Path(r), body)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return

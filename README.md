@@ -269,9 +269,10 @@ Before plan, apply and build accept it, list your key in `SIGNERS`, run
 `stego test`, then `stego fill sign get-greeting`. The
 [rpc-service guide](registry/archetypes/rpc-service/README.md) goes on from
 the scaffold to the first tenant, its first administrator and the first row.
-The service takes the name of the
-project folder. When the folder holds no `go.mod`, `stego init` writes one with
-the module path of `--module`, or of `STEGO_MODULE`, or
+The service takes the name of the project folder. The scaffolds of `rest-crud`
+and `rpc-service` have the base path `/api/<name>/v1`, for the first major
+version of the API. When the folder holds no `go.mod`, `stego init` writes one
+with the module path of `--module`, or of `STEGO_MODULE`, or
 `github.com/example/service`, and the Go version only. Each later command reads
 the module path from `go.mod`, and refuses a `STEGO_MODULE` that differs from
 it. A `go.mod` that the folder already holds stays as written. Use
@@ -381,6 +382,12 @@ at `/api/my-svc/v1/stockitems`, also when the collection has the name
 the parent's collection and the scope parameter before it. To use another
 path, give the collection `path_prefix`, for example `path_prefix:
 /stock-items`, which comes after the base path.
+
+The last segment of `base_path` is `/v` and the number of the major version of
+the API. `stego validate` refuses a service with HTTP routes whose base path
+has no such number, because a later major version would have no address beside
+this one. One program can serve two versions, such as `/v1` and `/v2`: see
+[Versions of an API](docs/api-versions.md).
 
 A route of a scoped collection names each ancestor of the row, such as
 `/workspaces/{workspace_id}/projects/{project_id}/tickets/{id}`. The handler
@@ -748,7 +755,8 @@ It runs on the runtime data path and demonstrates the rest-crud archetype:
 - **Tenancy and authorization**: each operation runs in the caller's tenant and
   is decided in SpiceDB (`authz/schema.zed`), and each write leaves an audit row
 - **Collections** with multi-path access (org-scoped users + global user list)
-- **base_path** for route prefixing (`/api/user-mgmt/v1`)
+- **base_path** for route prefixing (`/api/user-mgmt/v1`), which ends in the
+  major version of the API
 - **RFC 9457** error responses with `application/problem+json`
 - **Envelope** response format with cursor pagination (`items`, `next`)
 - **Patch** operation with pointer-field request struct for partial updates

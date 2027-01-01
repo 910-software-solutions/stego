@@ -734,6 +734,35 @@ When the Job still stops, its failure record names the fault class. See the
 list of what the check needs in the README of the component
 [browser-backend](../registry/components/browser-backend/README.md).
 
+## Give the base path a version
+
+Why: the base path of a service with HTTP routes now ends in `/v` and the number
+of the major version of its API, such as `/api/orders/v1` (ST-DECL-INV129). With
+the number, a later version has an address beside this one, and one program can
+serve both. See [Versions of an API](api-versions.md). `stego validate` refuses
+a `base_path` with no number, and gives the line to write.
+
+The address of each route changes with it: `/api/orders/invoices` becomes
+`/api/orders/v1/invoices`. The service does not serve the address with no number
+any more. So keep it for your clients in the gateway:
+
+1. In the gateway or the proxy before the service, rewrite the prefix
+   `/api/orders/` to `/api/orders/v1/` for each path that does not start with
+   `/api/orders/v1/`. In the Gateway API of Kubernetes, this is the filter
+   `URLRewrite` with `ReplacePrefixMatch` in an HTTPRoute. Put the rule in at the
+   same time as the new release.
+2. Write the new `base_path`, run `stego apply`, and deploy the release.
+3. Build each generated client, SDK and CLI again, and give each other client the
+   new address. The links in the answers (`href`) have the new address already.
+4. Give a browser service an `api_prefix` that its API has: `/api/orders` stays
+   right for each version, and `/api/orders/v1` lets only version 1 through.
+5. When no client uses the old address, take the rule out of the gateway.
+
+Do the deploy at a quiet time. A client that sends a request again over the
+deploy with the same `Idempotency-Key` gets a refusal, because the stored request
+has another path. It then sends the request with a new key, after a read shows
+that the first one had no effect.
+
 ## Remove STEGO_MODULE
 
 Why: `stego init` writes the module path into `go.mod`, and each later command

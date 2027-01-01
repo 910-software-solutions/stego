@@ -46,6 +46,7 @@ func setupTestProject(t *testing.T) (projectDir, registryDir string) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -421,6 +422,7 @@ func TestReconcile_ArchetypeNotFound(t *testing.T) {
 name: test-service
 archetype: nonexistent
 language: go
+base_path: /api/v1
 entities: []
 collections: {}
 `
@@ -637,6 +639,7 @@ overrides: none
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities: []
 collections: {}
 mixins:
@@ -704,6 +707,7 @@ func TestReconcile_EntityFieldChangesShown(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -1306,6 +1310,7 @@ func TestReconcile_EntityFieldTypeChangeDetectedEndToEnd(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -1475,6 +1480,7 @@ slots: []
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -1632,6 +1638,7 @@ slots: []
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2221,6 +2228,7 @@ func TestReconcile_SlotBindingCollectionNotDefinedRejected(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2329,6 +2337,7 @@ func TestReconcile_ShortCircuitWithoutChainRejected(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2460,6 +2469,7 @@ func TestReconcile_LanguageMismatch(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: python
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2552,6 +2562,7 @@ func TestReconcile_UnsupportedLanguage(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: rust
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2643,6 +2654,7 @@ func TestReconcile_CORSOverrideDisabledSuppressesCORS(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2808,6 +2820,7 @@ func TestReconcile_CORSDefaultPreservedWithoutOverride(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -2959,6 +2972,7 @@ func TestReconcile_CORSOverrideDoesNotAffectPortResolution(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -3104,6 +3118,7 @@ func TestReconcile_CORSOverrideInvalidValueRejected(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget

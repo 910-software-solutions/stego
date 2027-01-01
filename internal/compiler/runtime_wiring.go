@@ -96,6 +96,8 @@ type runtimeWiringInput struct {
 
 // runtimeWiringData is the data of the template of the runtime wiring package.
 type runtimeWiringData struct {
+	// Versions are the API versions of a service that serves an earlier one, else nil (ST-SUP-RP34).
+	Versions                                                                    *apiVersionsData
 	Audit, Authz, Outbox, Storage, Tenancy, Idempotency, API, Commands, Queries string
 	// Workers is the runners package of the worker component for a service that declares workers (ST-SUP-RC35), and
 	// Tickers and Consumers tell whether a worker has an every trigger or a consumes trigger.
@@ -367,6 +369,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
+	versions, err := apiVersions(svc, in.Wirings)
+	if err != nil {
+		return nil, ComponentWiring{}, err
+	}
+	data.Versions = versions
 	data.SingleTenant = svc.SingleTenant()
 	operations := map[string][]string{}
 	for _, w := range in.Wirings {
@@ -419,25 +426,32 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// The address of the directories of the companies, which hold a secret of their own and no token for the verifier.
 		wiring.DiscoveryRoutes = append(wiring.DiscoveryRoutes, fmt.Sprintf("topMux.Handle(%q, service.Directory())", base+tenancy.SCIMPath+"/"))
 	}
-	var routes []string
+	if data.Versions != nil {
+		wiring.HandlerConstructor, wiring.HandlerWrapExpr = new(int), "%s.Versioned(%s)"
+	}
+	type operationRoute struct {
+		pattern string
+		last    int
+	}
+	var routes []operationRoute
 	for _, c := range svc.Commands {
-		routes = append(routes, c.Route)
+		routes = append(routes, operationRoute{c.Route, c.LastVersion})
 	}
 	for _, q := range svc.Queries {
 		if !in.QueryStreams[q.Name] {
-			routes = append(routes, q.Route)
+			routes = append(routes, operationRoute{q.Route, q.LastVersion})
 		}
 	}
 	for _, route := range routes {
-		method, target, ok := strings.Cut(route, " ")
+		method, target, ok := strings.Cut(route.pattern, " ")
 		if !ok {
-			return nil, ComponentWiring{}, fmt.Errorf("the route %q has no method and path", route)
+			return nil, ComponentWiring{}, fmt.Errorf("the route %q has no method and path", route.pattern)
 		}
 		// The paths under /stego/ are the service's own, such as the provisioning routes (ST-SUP-RC27-OC09).
-		if err := tenancy.CheckOwnRoute(route); err != nil {
+		if err := tenancy.CheckOwnRoute(route.pattern); err != nil {
 			return nil, ComponentWiring{}, err
 		}
-		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", method+" "+base+target))
+		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", method+" "+strings.TrimSuffix(types.VersionBase(svc.BasePath, route.last), "/")+target))
 	}
 	// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
 	// operation-to-permission table, to Routes, which registers their handlers from those entries.

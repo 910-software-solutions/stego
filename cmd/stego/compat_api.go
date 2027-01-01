@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
 	"github.com/910-software-solutions/stego/internal/types"
@@ -77,7 +78,7 @@ func compatAPIFaults(check compiler.BaseCheck, base compiler.BaseSource, head *t
 	if err != nil {
 		return nil, err
 	}
-	faults, notes, err := compiler.APIFaults(before, after)
+	faults, notes, err := compiler.APIFaults(before, after, time.Now())
 	printNotes(os.Stderr, notes)
 	return faults, err
 }
@@ -128,7 +129,7 @@ func refuseBrokenAPI(gate baseGate, plan *compiler.Plan, projectDir string, stdo
 			return err
 		}
 		var notes []string
-		if faults, notes, err = compiler.APIFaults(before, after); err != nil {
+		if faults, notes, err = compiler.APIFaults(before, after, time.Now()); err != nil {
 			return err
 		}
 		printNotes(stdout, notes)

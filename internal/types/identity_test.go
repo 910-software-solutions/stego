@@ -31,6 +31,9 @@ var declarationKeys = map[string]string{
 	"Authorization.subject_from_identity":          "none",
 	"Authorization.system_subject_type":            "none",
 	"Collection.can":                               "none",
+	"EarlierVersion.deprecated":                    "none",
+	"EarlierVersion.until":                         "none",
+	"VersionedName.name":                           "reference", // of old_patchable; one of old_operations is no field
 	"Collection.concurrency":                       "none",
 	"Collection.entity":                            "reference",
 	"Collection.implicit":                          "none",
@@ -326,6 +329,7 @@ name: new-shop
 id: old-shop
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: NewCustomer
     id: OldCustomer
@@ -373,6 +377,7 @@ collections:
     implicit: {new_state: new_state}
     upsert_key: [new_total]
     patchable: [new_state]
+    old_patchable: [{name: new_end, last_version: 1}]
   notes:
     entity: NewNote
     operations: [list]
@@ -503,7 +508,7 @@ func testDeclarationIsWrittenBackByItsNames(t *testing.T) {
 		t.Errorf("the emitters are written as %v and the worker with the id %s", got, written.Workers[0].ID)
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(strings.ToLower(line), "old") && strings.TrimSpace(line) != "old_names:" && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
+		if strings.Contains(strings.ToLower(line), "old") && !slices.Contains([]string{"old_names:", "old_patchable:"}, strings.TrimSpace(line)) && !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-")), "id: ") {
 			t.Errorf("the line %q holds an ID outside an id", line)
 		}
 	}

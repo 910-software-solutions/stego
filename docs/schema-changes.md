@@ -111,9 +111,8 @@ A worker that consumes a destination goes in two releases: see
 A client that knows only the old name must not break, so the API serves a
 renamed field under both names until its next major version (ST-SUP-RC20-OC73).
 `old_names` holds each old name, and `last_version` the last major version of
-the API that serves it: the number at the end of `base_path`, or 1 when the
-`base_path` has none. When you forget the line, `stego compat` refuses the
-change and gives the line to write.
+the API that serves it: the number at the end of `base_path`. When you forget
+the line, `stego compat` refuses the change and gives the line to write.
 
 - **Answers** give the same value under both names.
 - **Requests** take either name, also in `fields`, `orderBy` and `search`. Two

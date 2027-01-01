@@ -851,7 +851,7 @@ func TestArchetypeScaffolds(t *testing.T) {
 			t.Errorf("stego init changed the configuration: %v", err)
 		}
 		declaration, err := os.ReadFile(filepath.Join(project, "service.yaml"))
-		if err != nil || !strings.Contains(string(declaration), "name: "+name+"\n") || strings.Contains(string(declaration), "{{") {
+		if err != nil || !strings.Contains(string(declaration), "name: "+name+"\n") || !strings.Contains(string(declaration), "base_path: /api/"+name+"/v1\n") || strings.Contains(string(declaration), "{{") {
 			t.Errorf("the declaration does not hold the service name in place of its placeholders: %v\n%s", err, declaration)
 		}
 		signExampleFill(t, project, "rpc-service", nil, "validate")

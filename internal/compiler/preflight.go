@@ -187,27 +187,28 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			OutputNamespace: comp.OutputNamespace,
 			// The template data of the component's folder, which its generator in the stego binary renders
 			// (decision of 2026-12-01 on the registry authoring commands).
-			Templates:      source.Registry.ComponentTemplates(compName),
-			OutDirName:     outDirName,
-			AuthPackage:    authPackage,
-			BasePath:       svcDecl.BasePath,
-			ServiceName:    svcDecl.Name,
-			ErrorTypeBase:  svcDecl.ErrorTypeBase,
-			Audit:          svcDecl.Audit,
-			PortBindings:   portBindings,
-			Idempotency:    svcDecl.Idempotency,
-			Authorization:  svcDecl.Authorization,
-			PeerNamespaces: peerNamespaces,
-			PeerConfigs:    peerConfigs,
-			Tenancy:        tenancy,
-			Queries:        svcDecl.Queries,
-			FillSlots:      maps.Clone(facts.FillSlots),
-			Commands:       declaredCommands(svcDecl, facts.FillSlots),
-			Workers:        declaredWorkers(svcDecl, facts.FillSlots),
-			Subscriptions:  svcDecl.Subscriptions,
-			Destinations:   declaredDestinations(svcDecl, componentNames),
-			QueryStreams:   declaration.QueryStreams(svcDecl, facts),
-			NoRateLimits:   svcDecl.ResolvedRateLimits().Mode == types.RateLimitsNone,
+			Templates:       source.Registry.ComponentTemplates(compName),
+			OutDirName:      outDirName,
+			AuthPackage:     authPackage,
+			BasePath:        svcDecl.BasePath,
+			EarlierVersions: svcDecl.EarlierVersions,
+			ServiceName:     svcDecl.Name,
+			ErrorTypeBase:   svcDecl.ErrorTypeBase,
+			Audit:           svcDecl.Audit,
+			PortBindings:    portBindings,
+			Idempotency:     svcDecl.Idempotency,
+			Authorization:   svcDecl.Authorization,
+			PeerNamespaces:  peerNamespaces,
+			PeerConfigs:     peerConfigs,
+			Tenancy:         tenancy,
+			Queries:         svcDecl.Queries,
+			FillSlots:       maps.Clone(facts.FillSlots),
+			Commands:        declaredCommands(svcDecl, facts.FillSlots),
+			Workers:         declaredWorkers(svcDecl, facts.FillSlots),
+			Subscriptions:   svcDecl.Subscriptions,
+			Destinations:    declaredDestinations(svcDecl, componentNames),
+			QueryStreams:    declaration.QueryStreams(svcDecl, facts),
+			NoRateLimits:    svcDecl.ResolvedRateLimits().Mode == types.RateLimitsNone,
 			// The entities with dropped_by and their collections only give back the stored shape of the steps
 			// before their drop (ST-GEN-Q47).
 			DroppedEntities:    dropped,
@@ -560,6 +561,16 @@ func serviceOpenAPI(input ReconcilerInput, resolved *resolvedCompilation) error 
 		var err error
 		if document, err = provider.RouteOpenAPIDocument(command); err != nil || document == nil {
 			return err
+		}
+		for _, version := range command.EarlierVersionNumbers() {
+			earlier, err := provider.EarlierRouteOpenAPIDocument(command, version)
+			if err != nil {
+				return err
+			}
+			if command.EarlierOpenAPI == nil {
+				command.EarlierOpenAPI = map[int][]byte{}
+			}
+			command.EarlierOpenAPI[version] = earlier
 		}
 		command.ServiceOpenAPI = document
 		resolved.Contexts[commandComponent] = command

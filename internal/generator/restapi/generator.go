@@ -258,18 +258,28 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	files = append(files, routerFile)
 
 	// Generate errors file with RFC 9457 Problem Details support.
-	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase)
+	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase, len(ctx.EarlierVersions) > 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating errors: %w", err)
 	}
 	files = append(files, errorsFile)
 
 	// Generate OpenAPI spec.
-	openapiFile, err := serviceOpenAPIFile(ctx)
+	openapiFile, err := serviceOpenAPIFile(ctx, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating openapi spec: %w", err)
 	}
 	files = append(files, openapiFile)
+	// The documents of the earlier versions, and the request checks that read them (ST-DECL-INV129).
+	earlierFiles := map[int]gen.File{}
+	for _, version := range ctx.EarlierVersionNumbers() {
+		file, err := serviceOpenAPIFile(ctx, version)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generating the openapi spec of version %d: %w", version, err)
+		}
+		earlierFiles[version] = file
+		files = append(files, file)
+	}
 
 	wiring.Imports = []string{ctx.OutputNamespace}
 
@@ -306,7 +316,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			}
 		}
 		if hasBodyOps {
-			validationFile, err := generateValidation(ctx.OutputNamespace, uploads(ctx.Collections, ctx.Entities))
+			validationFile, err := generateValidation(ctx.OutputNamespace, uploads(ctx.Collections, ctx.Entities), ctx.EarlierVersionNumbers())
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating validation middleware: %w", err)
 			}
@@ -315,6 +325,14 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 				return nil, nil, fmt.Errorf("generating the document of the validation middleware: %w", err)
 			}
 			files = append(files, validationFile, gen.File{Path: path.Join(ctx.OutputNamespace, "validation.json"), Content: document})
+
+			for _, version := range ctx.EarlierVersionNumbers() {
+				document, err := validationDocument(earlierFiles[version].Content, oldKinds(gen.APIView(ctx, version))...)
+				if err != nil {
+					return nil, nil, fmt.Errorf("generating the document of the validation middleware of version %d: %w", version, err)
+				}
+				files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, earlierValidation(version)), Content: document})
+			}
 
 			// Add validation middleware constructor and wiring.
 			validationIdx := len(wiring.Constructors)
@@ -336,7 +354,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	// conventions. CORS is wired as the outermost middleware layer so it
 	// runs before auth and before validation on every request.
 	if ctx.Conventions.CORS == "enabled" {
-		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil)
+		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil, len(ctx.EarlierVersions) > 0)
 		if err != nil {
 			return nil, nil, fmt.Errorf("generating CORS middleware: %w", err)
 		}
@@ -370,11 +388,24 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 
 	// Generate discovery endpoint handler (OpenAPI spec, UI, metadata).
 	// These are always generated — no service.yaml configuration needed.
-	discoveryFile, err := generateDiscovery(ctx.OutputNamespace, ctx.ServiceName, ctx.BasePath, ctx.Collections, collectionMap)
+	current := gen.APIView(ctx, 0)
+	_, currentMap := collectionEntities(current)
+	discoveryFile, err := generateDiscovery(ctx.OutputNamespace, ctx.ServiceName, ctx.BasePath, current.Collections, currentMap)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating discovery endpoints: %w", err)
 	}
 	files = append(files, discoveryFile)
+	if numbers := ctx.EarlierVersionNumbers(); len(numbers) > 0 {
+		earlierDiscovery, err := generateEarlierDiscovery(ctx, numbers)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generating the discovery endpoints of the earlier versions: %w", err)
+		}
+		helpers, err := versionHelpers(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generating the helpers of the API versions: %w", err)
+		}
+		files = append(files, earlierDiscovery, helpers)
+	}
 
 	// Add discovery handler constructor and routes.
 	discoveryIdx := len(wiring.Constructors)
@@ -387,6 +418,16 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	for _, route := range discoveryHTTPRoutes(ctx.BasePath) {
 		wiring.DiscoveryRoutes = append(wiring.DiscoveryRoutes,
 			fmt.Sprintf("topMux.HandleFunc(%q, %s.%s)", route.pattern(), discoveryVar, route.handler))
+	}
+	for _, version := range ctx.EarlierVersionNumbers() {
+		for _, route := range discoveryHTTPRoutes(types.VersionBase(ctx.BasePath, version)) {
+			handler := route.handler
+			if handler != "ServeOpenAPIUI" {
+				handler = fmt.Sprintf("%sV%d", handler, version)
+			}
+			wiring.DiscoveryRoutes = append(wiring.DiscoveryRoutes,
+				fmt.Sprintf("topMux.HandleFunc(%q, %s.%s)", route.pattern(), discoveryVar, handler))
+		}
 	}
 	// Track the constructor index so the assembler knows which constructor
 	// the discovery routes reference.
@@ -614,7 +655,7 @@ func deriveErrorPrefix(serviceName string) string {
 // generateErrors produces the errors.go file with RFC 9457 Problem Details
 // types, error constructors, and a handleError function for serialization.
 // runtime.go declares MaxRequestBody.
-func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.File, error) {
+func generateErrors(ns string, serviceName string, errorTypeBase string, versioned bool) (gen.File, error) {
 	var buf bytes.Buffer
 
 	prefix := deriveErrorPrefix(serviceName)
@@ -625,6 +666,9 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t\"net/http\"\n")
 	fmt.Fprintf(&buf, "\t\"strings\"\n")
 	fmt.Fprintf(&buf, "\t\"time\"\n")
+	if versioned {
+		fmt.Fprintf(&buf, "\n\t%s\n", apiVersionImport)
+	}
 	fmt.Fprintf(&buf, ")\n\n")
 
 	// ServiceError struct.
@@ -780,7 +824,7 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "// JSON response with Content-Type application/problem+json, and with X-Content-Type-Options nosniff, so a\n")
 	fmt.Fprintf(&buf, "// client does not read the answer as another type.\n")
 	fmt.Fprintf(&buf, "func handleError(w http.ResponseWriter, r *http.Request, svcErr *ServiceError) {\n")
-	fmt.Fprintf(&buf, "\tsvcErr.Instance = r.URL.Path\n")
+	fmt.Fprintf(&buf, "\tsvcErr.Instance = %s\n", requestPath(versioned))
 	fmt.Fprintf(&buf, "\tsvcErr.Timestamp = time.Now().UTC().Format(time.RFC3339)\n")
 	fmt.Fprintf(&buf, "\t// Extract trace ID from W3C Trace Context header (OpenTelemetry propagation).\n")
 	fmt.Fprintf(&buf, "\tif tp := r.Header.Get(\"Traceparent\"); tp != \"\" {\n")
@@ -913,8 +957,8 @@ func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
 // request, OPTIONS too, to the handler. With origins set, it compares the
 // request's Origin with each listed origin, echoes the one origin that matches
 // with Vary: Origin, and answers an OPTIONS preflight with 204 No Content.
-// pooled lets a request name its tenant with no setting.
-func generateCORS(ns string, pooled bool) (gen.File, error) {
+// pooled lets a request name its tenant with no setting. versioned lets a script read the end of an earlier version of the API.
+func generateCORS(ns string, pooled, versioned bool) (gen.File, error) {
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -969,7 +1013,12 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Allow-Headers\", allowedHeaders)\n")
 	fmt.Fprintf(&buf, "\t\t\t\t// A change names in If-Match the version that a read gave in ETag.\n")
 	fmt.Fprintf(&buf, "\t\t\t\t// A script of the origin reads after how many seconds to send a refused request again.\n")
-	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Expose-Headers\", \"Retry-After,ETag\")\n")
+	exposed := "Retry-After,ETag"
+	if versioned {
+		fmt.Fprintf(&buf, "\t\t\t\t// It also reads the end of an earlier version of the API.\n")
+		exposed += ",Deprecation,Sunset,Link"
+	}
+	fmt.Fprintf(&buf, "\t\t\t\tw.Header().Set(\"Access-Control-Expose-Headers\", %q)\n", exposed)
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 	fmt.Fprintf(&buf, "\t\t\tif r.Method == http.MethodOptions {\n")
 	fmt.Fprintf(&buf, "\t\t\t\tw.WriteHeader(http.StatusNoContent)\n")
@@ -998,7 +1047,7 @@ func generateCORS(ns string, pooled bool) (gen.File, error) {
 // with 413; runtime.go declares MaxRequestBody.
 //
 // withFiles tells that the service has an upload route, whose body, the bytes of a file, the check does not read.
-func generateValidation(ns string, withFiles bool) (gen.File, error) {
+func generateValidation(ns string, withFiles bool, earlier []int) (gen.File, error) {
 	bypass := ""
 	if withFiles {
 		bypass = fmt.Sprintf(" || route.Operation.Extensions[%q] == true", uploadMarker)
@@ -1026,6 +1075,9 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\"github.com/getkin/kin-openapi/routers\"\n")
 	fmt.Fprintf(&buf, "\tlegacyrouter \"github.com/getkin/kin-openapi/routers/legacy\"\n")
 	fmt.Fprintf(&buf, "\n")
+	if len(earlier) > 0 {
+		fmt.Fprintf(&buf, "\t%s\n", apiVersionImport)
+	}
 	fmt.Fprintf(&buf, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
 	fmt.Fprintf(&buf, ")\n\n")
 
@@ -1033,6 +1085,11 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 	// (validationDocument).
 	fmt.Fprintf(&buf, "//go:embed validation.json\n")
 	fmt.Fprintf(&buf, "var openAPISpec []byte\n\n")
+	specParameter, specArgument, sent := "", "", "r"
+	if len(earlier) > 0 {
+		specParameter, specArgument, sent = "openAPISpec []byte", "openAPISpec", "apiversion.InItsVersion(r)"
+		writeEarlierValidation(&buf, earlier)
+	}
 
 	// The load of the document is work of the CPU only: NewValidationMiddleware starts it in a goroutine, so it runs
 	// while the start of the service waits on the network. The middleware that it gives, which main calls when it
@@ -1042,7 +1099,7 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "// validationRouter is the router of the embedded document, or the text of the panic of a document that does not load.\n")
 	fmt.Fprintf(&buf, "type validationRouter struct {\n\trouter  routers.Router\n\tfailure string\n}\n\n")
 	fmt.Fprintf(&buf, "// loadValidationRouter loads, validates and routes the embedded document.\n")
-	fmt.Fprintf(&buf, "func loadValidationRouter() validationRouter {\n")
+	fmt.Fprintf(&buf, "func loadValidationRouter(%s) validationRouter {\n", specParameter)
 	fmt.Fprintf(&buf, "\tloader := openapi3.NewLoader()\n")
 	fmt.Fprintf(&buf, "\tdoc, err := loader.LoadFromData(openAPISpec)\n")
 	fmt.Fprintf(&buf, "\tif err != nil {\n")
@@ -1059,13 +1116,17 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\treturn validationRouter{router: router}\n")
 	fmt.Fprintf(&buf, "}\n\n")
-	fmt.Fprintf(&buf, "// NewValidationMiddleware creates HTTP middleware that validates request bodies\n")
+	middleware := "NewValidationMiddleware"
+	if len(earlier) > 0 {
+		middleware = "validationMiddleware"
+	}
+	fmt.Fprintf(&buf, "// %s creates HTTP middleware that validates request bodies\n", middleware)
 	fmt.Fprintf(&buf, "// against the embedded OpenAPI specification using kin-openapi. It starts the load\n")
 	fmt.Fprintf(&buf, "// of the document in a goroutine; the middleware that it gives waits for the load\n")
 	fmt.Fprintf(&buf, "// when it wraps a handler, and panics when the document does not load.\n")
-	fmt.Fprintf(&buf, "func NewValidationMiddleware() func(http.Handler) http.Handler {\n")
+	fmt.Fprintf(&buf, "func %s(%s) func(http.Handler) http.Handler {\n", middleware, specParameter)
 	fmt.Fprintf(&buf, "\tloaded := make(chan validationRouter, 1)\n")
-	fmt.Fprintf(&buf, "\tgo func() { loaded <- loadValidationRouter() }()\n")
+	fmt.Fprintf(&buf, "\tgo func() { loaded <- loadValidationRouter(%s) }()\n", specArgument)
 	fmt.Fprintf(&buf, "\treturn func(next http.Handler) http.Handler {\n")
 	fmt.Fprintf(&buf, "\t\tresult := <-loaded\n")
 	fmt.Fprintf(&buf, "\t\tloaded <- result\n")
@@ -1085,7 +1146,7 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\treturn\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 
-	fmt.Fprintf(&buf, "\t\t\troute, pathParams, err := router.FindRoute(r)\n")
+	fmt.Fprintf(&buf, "\t\t\troute, pathParams, err := router.FindRoute(%s)\n", sent)
 	fmt.Fprintf(&buf, "\t\t\tif err != nil {\n")
 	fmt.Fprintf(&buf, "\t\t\t\t// No matching route in the spec — pass through to handler.\n")
 	fmt.Fprintf(&buf, "\t\t\t\tnext.ServeHTTP(w, r)\n")
@@ -3718,26 +3779,9 @@ func validateParentRefFields(collections []types.Collection, entityMap map[strin
 func generateDiscovery(ns string, serviceName string, basePath string, collections []types.Collection, collectionMap map[string]types.Collection) (gen.File, error) {
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
-
-	// Identify top-level (unscoped) collections for the metadata endpoint.
-	type collectionEntry struct {
-		Name string
-		Href string
-	}
-	var topLevelCollections []collectionEntry
-	for _, eb := range collections {
-		if len(eb.Scope) > 0 {
-			continue // scoped collections are not listed at top level
-		}
-		collPath, err := collectionBasePath(eb, collectionMap)
-		if err != nil {
-			return gen.File{}, fmt.Errorf("resolving path for collection %s: %w", eb.Name, err)
-		}
-		href := basePath + collPath
-		topLevelCollections = append(topLevelCollections, collectionEntry{
-			Name: cmp.Or(eb.EntityLabel, eb.Entity),
-			Href: href,
-		})
+	metaBytes, err := discoveryMetadata(serviceName, basePath, collections, collectionMap)
+	if err != nil {
+		return gen.File{}, err
 	}
 
 	fmt.Fprintf(&buf, "package %s\n\n", pkg)
@@ -3777,37 +3821,6 @@ func generateDiscovery(ns string, serviceName string, basePath string, collectio
 	fmt.Fprintf(&buf, "type DiscoveryHandler struct {\n")
 	fmt.Fprintf(&buf, "\tmetadata []byte\n")
 	fmt.Fprintf(&buf, "}\n\n")
-
-	// Build the metadata JSON at generation time and embed it as a byte literal.
-	type metadataCollection struct {
-		Kind string `json:"kind"`
-		Href string `json:"href"`
-	}
-	type metadataResponse struct {
-		Kind        string               `json:"kind"`
-		ID          string               `json:"id"`
-		Href        string               `json:"href"`
-		Collections []metadataCollection `json:"collections"`
-	}
-	meta := metadataResponse{
-		Kind:        "API",
-		ID:          serviceName,
-		Href:        basePath,
-		Collections: make([]metadataCollection, 0),
-	}
-	if meta.Href == "" {
-		meta.Href = "/"
-	}
-	for _, tc := range topLevelCollections {
-		meta.Collections = append(meta.Collections, metadataCollection{
-			Kind: tc.Name + "List",
-			Href: tc.Href,
-		})
-	}
-	metaBytes, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return gen.File{}, fmt.Errorf("marshaling metadata: %w", err)
-	}
 
 	// NewDiscoveryHandler constructor.
 	fmt.Fprintf(&buf, "// NewDiscoveryHandler creates a handler for the discovery endpoints.\n")

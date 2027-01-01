@@ -235,7 +235,7 @@ func TestFileDocument(t *testing.T) {
 		collection := types.Collection{Name: "todos", Entity: "Todo", Operations: []types.Operation{types.OpRead}}
 		served := func(name string) map[string]string {
 			out := map[string]string{}
-			for _, route := range fileHTTPRoutes(collection, entity, "/todos", 1) {
+			for _, route := range fileHTTPRoutes(gen.Context{}, collection, entity, "/todos") {
 				if method, end, ok := strings.Cut(route.pattern(), " /todos/{id}/"+name); ok {
 					out[method+" "+end] = route.handler
 				}
@@ -245,6 +245,13 @@ func TestFileDocument(t *testing.T) {
 		current, old := served("picture"), served("photo")
 		if len(current) < 7 || !maps.Equal(current, old) {
 			t.Errorf("the new name has the routes %v and the old name %v", current, old)
+		}
+		// An old name that only the earlier version has stands at the base path of that version.
+		both := gen.Context{BasePath: "/api/todo/v2", EarlierVersions: []types.EarlierVersion{{Version: 1}}}
+		for _, route := range fileHTTPRoutes(both, collection, entity, "/todos") {
+			if old := strings.Contains(route.path, "/photo"); old != strings.HasPrefix(route.path, "/api/todo/v1/") || old != (route.last == 1) {
+				t.Errorf("the route %s has the last version %d", route.pattern(), route.last)
+			}
 		}
 		for _, end := range []string{"", "/versions", "/versions/{version}", uploadAddress} {
 			now, before := document.Paths.Value("/api/todo/v1/todos/{id}/picture"+end), document.Paths.Value("/api/todo/v1/todos/{id}/photo"+end)

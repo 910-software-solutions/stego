@@ -11,7 +11,7 @@ import (
 func TestCommandsRejectAmbiguousBasePathsBeforeWriting(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-DECL-UC03-R01-T02 Checking a declaration whose base path is not literal writes nothing", func(t *testing.T) {
-		for _, prefix := range []string{"/api/{id}", "/api/../v1", "/api/%2f", "/api?mode=x", "/api\"v1", "/api\nv1", "/"} {
+		for _, prefix := range []string{"/api/{id}/v1", "/api/../v1", "/api/%2f/v1", "/api?mode=x/v1", "/api\"x/v1", "/api\nx/v1", "/"} {
 			t.Run(strconv.Quote(prefix), func(t *testing.T) {
 				t.Parallel()
 				assertCommandsRejectPathsBeforeWriting(t, "base_path: "+strconv.Quote(prefix)+"\n", "  widgets: {entity: Widget, operations: [read]}\n")

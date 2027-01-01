@@ -585,6 +585,10 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 		}
 		c.Implicit = byField(r, path+".implicit", entity, c.Implicit)
 		c.UpsertKey = fields(path+".upsert_key", entity, c.UpsertKey)
+		c.OldPatchable = slices.Clone(c.OldPatchable)
+		for j := range c.OldPatchable {
+			c.OldPatchable[j].Name = r.field(fmt.Sprintf("%s.old_patchable[%d].name", path, j), entity, c.OldPatchable[j].Name)
+		}
 		c.Patchable = fields(path+".patchable", entity, c.Patchable)
 	}
 

@@ -277,7 +277,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		if !ok || method != "GET" || !strings.HasPrefix(route, "/") || strings.ContainsAny(route, " \t?#") {
 			return nil, refuse("has the route %q; a query route is GET and a path", decl.Route)
 		}
-		q.method, q.path = method, m.basePath+route
+		q.method, q.path = method, types.VersionBase(m.basePath, decl.LastVersion)+route
 	}
 	if len(decl.Reads) == 0 {
 		return nil, refuse("reads no entity")
@@ -347,7 +347,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		}
 		q.member, q.memberGo = decl.ResourceMember, memberGoName(decl.ResourceMember)
 	}
-	for _, p := range pathParameter.FindAllStringSubmatch(strings.TrimPrefix(q.path, m.basePath), -1) {
+	for _, p := range pathParameter.FindAllStringSubmatch(strings.TrimPrefix(q.path, types.VersionBase(m.basePath, decl.LastVersion)), -1) {
 		if q.member == "" {
 			// A query with no resource member is a list of the rows that the caller may read (walkthrough 5, U12).
 			return nil, refuse("has the path parameter %s, but it names no resource member, so it is a list query, which takes no path parameter: remove %s from the route, or name the resource member of a get query of one row", p[0], p[0])

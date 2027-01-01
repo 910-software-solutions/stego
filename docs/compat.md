@@ -53,6 +53,11 @@ When the base ref has a record, the check refuses:
 - A new schema step when the base runs postgres-adapter before 6.1.0. Deploy
   a release with postgres-adapter 6.1.0 or later first.
 
+The check also holds the API that apps use (ST-GEN-INV46, ST-DECL-INV129). It
+refuses a release that takes something out of a major version of the API, and one
+that stops a version before its last day. See
+[Versions of an API](api-versions.md).
+
 The check also holds the permanent ID of the service, each entity, each field
 and each command, query, worker and controller (ST-GEN-INV44). It refuses an ID of the base that the head does not have
 or changed, an `id` that the base does not have, and a new thing with an ID

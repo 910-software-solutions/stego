@@ -337,7 +337,7 @@ func TestDetectDrift_InputChanged(t *testing.T) {
 	}
 
 	// Change a recorded source input after apply.
-	if err := os.WriteFile(filepath.Join(projectDir, "service.yaml"), []byte("kind: service\nname: test-service\narchetype: test-arch\nlanguage: go\n\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\n      - { name: note, type: string }\n\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, "service.yaml"), []byte("kind: service\nname: test-service\narchetype: test-arch\nlanguage: go\nbase_path: /api/v1\n\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\n      - { name: note, type: string }\n\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -508,7 +508,7 @@ func TestDetectDrift_StateWithoutInputs(t *testing.T) {
 	}
 
 	// Change a source that an old state never recorded.
-	if err := os.WriteFile(filepath.Join(projectDir, "service.yaml"), []byte("kind: service\nname: other\narchetype: test-arch\nlanguage: go\n\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\n\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, "service.yaml"), []byte("kind: service\nname: other\narchetype: test-arch\nlanguage: go\nbase_path: /api/v1\n\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\n\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
