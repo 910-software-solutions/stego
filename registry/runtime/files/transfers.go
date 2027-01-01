@@ -287,8 +287,10 @@ func Watch(ctx context.Context, cut func(), every time.Duration, decide func(ctx
 			case <-next.C:
 			}
 			err := errors.New("files: no decision yet")
-			// A decision that fails is asked for one time again, so that a short stop of a server ends no long transfer.
-			for try := 0; err != nil && try < 2 && watched.Err() == nil; try++ {
+			var no refusal
+			// A decision that fails is asked for one time again, so that a short stop of a server ends no long transfer. The
+			// answer no is a decision: a second one could come from an older state and say yes for 9 minutes more.
+			for try := 0; err != nil && !errors.As(err, &no) && try < 2 && watched.Err() == nil; try++ {
 				if try > 0 {
 					select {
 					case <-watched.Done():
@@ -299,6 +301,9 @@ func Watch(ctx context.Context, cut func(), every time.Duration, decide func(ctx
 				err = decide(once)
 				cancel()
 			}
+			if no.error != nil {
+				err = no.error
+			}
 			if err != nil && watched.Err() == nil {
 				end(err)
 				cut()
@@ -308,6 +313,13 @@ func Watch(ctx context.Context, cut func(), every time.Duration, decide func(ctx
 	}()
 	return watched, func() { end(nil); <-done }
 }
+
+// Denied marks err, an error of the function decide of Watch, as the answer no, and not as a failed decision.
+func Denied(err error) error { return refusal{err} }
+
+type refusal struct{ error }
+
+func (r refusal) Unwrap() error { return r.error }
 
 // decideTime is the most time of a decision of Watch, and decideAgain the pause before its second try. With DecideEvery
 // they end before 10 minutes.

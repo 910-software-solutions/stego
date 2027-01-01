@@ -41,6 +41,10 @@ type Cleaning struct {
 	Leave Leave
 	// RowGone is how long a file whose row is gone stays from the first run that saw it so.
 	RowGone time.Duration
+	// Guard stops the removal of the files whose row is gone when the database hides rows, or when too many would go.
+	Guard Guard
+	// Stopped, when set, gets the reason of Guard for each entity whose files it kept, and Clean then gives no error for it.
+	Stopped func(*StoppedError)
 }
 
 // Clean removes files of each tenant of the tenant list of schema, a retired one too, in transactions of at most
@@ -49,7 +53,8 @@ type Cleaning struct {
 // and go together, but a pod of a release that does not know the file field, such as during the rollout that adds it,
 // deletes only the row. A row can also seem to be gone by a mistake of an operator, such as a policy of its table that was
 // dropped. So the file of such a row stays for c.RowGone, and for good when a run sees the row again. A delete of a row in
-// this release does not wait: it removes the files of the row itself. A file in a store outside the database goes in the
+// this release does not wait: it removes the files of the row itself. Clean first looks at the rows of each tenant and then
+// removes, so that c.Guard can stop it for an entity: then no file of the entity goes, and the error holds a *StoppedError. A file in a store outside the database goes in the
 // same way: its record and its key go in the transaction in which c.Leave queues the removal of its object. The
 // controller runs Clean under its lease. db is a pool that pgconn.Open returned.
 func Clean(ctx context.Context, db *sql.DB, schema string, c Cleaning, entities ...Entity) (int64, error) {
@@ -59,69 +64,103 @@ func Clean(ctx context.Context, db *sql.DB, schema string, c Cleaning, entities 
 	}
 	var total int64
 	var failed []error
-	for _, t := range tenants {
-		// steps runs step, which gives how many files it removed and whether more can be left, until none is left.
-		steps := func(step func(tx *sql.Tx) (n int64, more bool, err error)) {
-			for more := true; more && ctx.Err() == nil; {
-				var n int64
-				if err := inTenant(ctx, db, t, func(tx *sql.Tx) (err error) {
-					n, more, err = step(tx)
-					return err
-				}); err != nil {
-					failed = append(failed, &tenant.EachError{Failures: []tenant.Failure{{Tenant: t, Err: err}}})
-					return
-				}
-				total += n
+	each := func(t tenant.Tenant, step func(tx *sql.Tx) (more bool, err error)) {
+		for more := true; more && ctx.Err() == nil; {
+			if err := inTenant(ctx, db, t, func(tx *sql.Tx) (err error) {
+				more, err = step(tx)
+				return err
+			}); err != nil {
+				failed = append(failed, &tenant.EachError{Failures: []tenant.Failure{{Tenant: t, Err: err}}})
+				return
 			}
 		}
-		steps(func(tx *sql.Tx) (int64, bool, error) {
+	}
+	// found are, for each entity, its files, those of them that would go, and the tenants of these.
+	found := make([]struct {
+		all, old int64
+		in       []tenant.Tenant
+	}, len(entities))
+	for _, t := range tenants {
+		each(t, func(tx *sql.Tx) (bool, error) {
 			n, err := clean(ctx, tx, t.ID(), c.Leave)
-			return n, n == CleanBatch, err
+			total += n
+			return n == CleanBatch, err
 		})
-		for _, e := range entities {
+		for i, e := range entities {
+			after, before := "", found[i].old
+			each(t, func(tx *sql.Tx) (bool, error) {
+				all, old, last, err := e.look(ctx, tx, t.ID(), after, c)
+				found[i].all, found[i].old, after = found[i].all+all, found[i].old+old, last
+				return last != "", err
+			})
+			if found[i].old > before {
+				found[i].in = append(found[i].in, t)
+			}
+		}
+	}
+	for i, e := range entities {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		if err := c.Guard.allow(ctx, "files of "+e.ID+" have no row", found[i].old, found[i].all); err != nil {
+			if stopped := (*StoppedError)(nil); c.Stopped != nil && errors.As(err, &stopped) {
+				c.Stopped(stopped)
+			} else {
+				failed = append(failed, err)
+			}
+			continue
+		}
+		for _, t := range found[i].in {
 			after := ""
-			steps(func(tx *sql.Tx) (int64, bool, error) {
+			each(t, func(tx *sql.Tx) (bool, error) {
 				n, last, err := e.clean(ctx, tx, t.ID(), after, c)
 				if n < CleanBatch {
 					after = last
 				}
-				return n, last != "", err
+				total += n
+				return last != "", err
 			})
 		}
-		if err := ctx.Err(); err != nil {
-			failed = append(failed, err)
-			break
-		}
 	}
-	return total, errors.Join(failed...)
+	return total, errors.Join(append(failed, ctx.Err())...)
 }
 
-// clean removes at most CleanBatch files whose row is gone for c.RowGone, of the next cleanRows rows of the entity with a
-// file after the row after, in the order of the row IDs, and gives the last of these rows, or none at the end. It first
-// writes when it saw each of these rows gone for the first time, and takes this back for a row that is there. A file that
-// another transaction holds stays for the next run, and so does one with bytes in a store outside the database when
-// c.Leave is nil.
-func (e Entity) clean(ctx context.Context, tx *sql.Tx, tenantID, after string, c Cleaning) (n int64, last string, err error) {
-	var found []byte
+// look writes when it saw the row of a file gone for the first time, for the next cleanRows rows of the entity with a file
+// after the row after, in the order of the row IDs, and takes this back for a row that is there. It gives the files of
+// these rows, those of them that clean would remove, and the last of the rows, or none at the end.
+func (e Entity) look(ctx context.Context, tx *sql.Tx, tenantID, after string, c Cleaning) (all, old int64, last string, err error) {
 	var seen int64
 	if err = tx.QueryRowContext(ctx, `WITH step AS (
 	SELECT DISTINCT row_id FROM stego_files.files
 	WHERE tenant_id = $1 AND entity_id = $2 AND state <> 'staged' AND row_id > $3 ORDER BY row_id LIMIT $4
 ), look AS (
 	SELECT s.row_id, NOT EXISTS (SELECT 1 FROM public.`+manifest.QuoteIdent(e.Table)+` AS r WHERE r.tenant_id = $1 AND r.id = s.row_id::uuid) AS gone FROM step AS s
+), found AS (
+	SELECT f.id, l.gone, f.row_gone_at, ($5 OR f.store = 'database' AND f.next_store IS NULL) AS goes FROM stego_files.files AS f JOIN look AS l ON l.row_id = f.row_id
+	WHERE f.tenant_id = $1 AND f.entity_id = $2 AND f.state <> 'staged'
 ), changed AS (
-	SELECT f.id, l.gone FROM stego_files.files AS f JOIN look AS l ON l.row_id = f.row_id
-	WHERE f.tenant_id = $1 AND f.entity_id = $2 AND f.state <> 'staged' AND l.gone = (f.row_gone_at IS NULL) FOR UPDATE OF f SKIP LOCKED
+	SELECT f.id, n.gone FROM stego_files.files AS f JOIN found AS n ON n.id = f.id
+	WHERE f.tenant_id = $1 AND n.gone = (f.row_gone_at IS NULL) FOR UPDATE OF f SKIP LOCKED
 ), marked AS (
 	UPDATE stego_files.files AS f SET row_gone_at = CASE WHEN c.gone THEN pg_catalog.clock_timestamp() END FROM changed AS c WHERE f.tenant_id = $1 AND f.id = c.id RETURNING c.gone
 )
-SELECT pg_catalog.count(*) FILTER (WHERE gone) FROM marked`, tenantID, e.ID, after, cleanRows).Scan(&seen); err != nil {
-		return 0, "", err
+SELECT coalesce((SELECT row_id FROM step ORDER BY row_id DESC LIMIT 1), ''), (SELECT pg_catalog.count(*) FILTER (WHERE gone) FROM marked), pg_catalog.count(*),
+	pg_catalog.count(*) FILTER (WHERE gone AND goes AND coalesce(row_gone_at, pg_catalog.now()) <= pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => $6::double precision)) FROM found`,
+		tenantID, e.ID, after, cleanRows, c.Leave != nil, c.RowGone.Seconds()).Scan(&last, &seen, &all, &old); err != nil {
+		return 0, 0, "", err
 	}
 	if seen > 0 {
 		slog.WarnContext(ctx, "files wait for their removal, because their rows are gone and no delete named them", otel.SlogEventKey, "files.row.gone",
 			"entity", e.ID, "files", seen, "wait", c.RowGone.String())
 	}
+	return all, old, last, nil
+}
+
+// clean removes at most CleanBatch files whose row is gone for c.RowGone, of the next cleanRows rows of the entity with a
+// file after the row after, and gives the last of these rows, or none at the end. A file that another transaction holds
+// stays for the next run, and so does one with bytes in a store outside the database when c.Leave is nil.
+func (e Entity) clean(ctx context.Context, tx *sql.Tx, tenantID, after string, c Cleaning) (n int64, last string, err error) {
+	var found []byte
 	err = tx.QueryRowContext(ctx, `WITH step AS (
 	SELECT DISTINCT row_id FROM stego_files.files
 	WHERE tenant_id = $1 AND entity_id = $2 AND state <> 'staged' AND row_id > $3 ORDER BY row_id LIMIT $4

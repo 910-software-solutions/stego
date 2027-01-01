@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,10 @@ const (
 	checkEvery   = 24 * time.Hour
 	sweepEvery   = 24 * time.Hour
 	orphanAfter  = 48 * time.Hour
+	// stoppedFor is the time after which a daily search that Guard stopped begins again, and sweepMost the most objects
+	// with no name that one search removes.
+	stoppedFor = time.Hour
+	sweepMost  = 10_000
 	// moveBatch is the most files of one read of the records, and moveFaults the most files in a row that fail before a
 	// run ends, because then the store fails and not a file.
 	moveBatch  = 100
@@ -53,6 +58,8 @@ type MoveConfig struct {
 	Leave func(ctx context.Context, tx *sql.Tx, objects []Object) error
 	// Oldest gives the age of the oldest removal of the tenant of tx that waits, or nil.
 	Oldest func(ctx context.Context, tx Tx, tenant string) (time.Duration, error)
+	// Guard stops the daily search when the database hides records, or when too many objects would go.
+	Guard Guard
 }
 
 // Mover is the job that moves files between stores with no stop, holds the mark of each store and removes the objects
@@ -61,12 +68,19 @@ type Mover struct {
 	cfg     MoveConfig
 	keepers map[*place]*Keeper
 	checked map[*place]time.Time
+	stopped map[*place]stop
 	// to is the ID of the store that takes the files in this run, or empty while it is not known.
 	to  string
 	now func() time.Time
 
 	mu      sync.Mutex
 	reasons []string
+}
+
+// stop is the time and the reason of a daily search that Guard stopped.
+type stop struct {
+	at  time.Time
+	why error
 }
 
 // NewMover checks cfg and gives the job.
@@ -77,7 +91,7 @@ func NewMover(cfg MoveConfig) (*Mover, error) {
 	if cfg.To != "" && cfg.To != InDatabase && cfg.Store.named(cfg.To) == nil {
 		return nil, fmt.Errorf("files: the move has no store %q", cfg.To)
 	}
-	m := &Mover{cfg: cfg, keepers: map[*place]*Keeper{}, checked: map[*place]time.Time{}, now: time.Now}
+	m := &Mover{cfg: cfg, keepers: map[*place]*Keeper{}, checked: map[*place]time.Time{}, stopped: map[*place]stop{}, now: time.Now}
 	for _, p := range cfg.Store.outside {
 		m.keepers[p] = newKeeper(cfg.DB, p, cfg.TakeOver)
 	}
@@ -654,13 +668,33 @@ func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place, tenants [
 	if err != nil || state.swept && state.sweptAge < sweepEvery {
 		return err
 	}
-	if err := m.leftovers(ctx, held, id, tenants); err != nil {
+	if last, ok := m.stopped[p]; ok && m.now().Sub(last.at) < stoppedFor {
+		return last.why
+	}
+	delete(m.stopped, p)
+	whole, err := m.search(ctx, held, p, id, tenants)
+	var stopped *StoppedError
+	if errors.As(err, &stopped) {
+		m.stopped[p] = stop{m.now(), err}
+	}
+	if err != nil || !whole {
 		return err
 	}
+	return writeStore(ctx, held, id, "swept", nil, nil, 0)
+}
+
+// search does the work of sweep. It looks at the whole bucket before it removes the first object, so that Guard knows how
+// many would go. whole is false when more than sweepMost objects have no name: the next run goes on.
+func (m *Mover) search(ctx context.Context, held *lease.Held, p *place, id string, tenants []tenant.Tenant) (whole bool, err error) {
+	if err := m.leftovers(ctx, held, id, tenants); err != nil {
+		return false, err
+	}
+	var orphans []string
+	var gone, all int64
 	for after, more := "", true; more; {
 		var page []Listed
 		if page, more, err = p.List(ctx, ObjectPrefix, after); err != nil {
-			return err
+			return false, err
 		}
 		var old []string
 		for _, o := range page {
@@ -669,70 +703,139 @@ func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place, tenants [
 				old = append(old, o.Name)
 			}
 		}
+		all += int64(len(page))
 		if err := m.keepers[p].Hold(ctx, held); err != nil {
-			return err
+			return false, err
 		}
 		if len(old) == 0 {
 			continue
 		}
-		orphans, err := unknown(ctx, m.cfg.DB, id, old)
+		names, err := unknown(ctx, m.cfg.DB, id, old)
 		if err != nil {
-			return err
+			return false, err
 		}
-		for _, orphan := range orphans {
-			if err := p.Remove(ctx, orphan); err != nil {
-				return err
+		gone += int64(len(names))
+		orphans = append(orphans, names[:min(len(names), sweepMost-len(orphans))]...)
+	}
+	if err := m.cfg.Guard.allow(ctx, "objects of the bucket have no name in the database", gone, all); err != nil {
+		return false, err
+	}
+	for i, orphan := range orphans {
+		if i%moveBatch == 0 {
+			if err := m.keepers[p].Hold(ctx, held); err != nil {
+				return false, err
 			}
 		}
+		if err := p.Remove(ctx, orphan); err != nil {
+			return false, err
+		}
 	}
-	return writeStore(ctx, held, id, "swept", nil, nil, 0)
+	return gone == int64(len(orphans)), nil
 }
 
 // leftovers marks the objects of the large files whose record is gone for orphanAfter while no removal named them, so that
 // clear removes them. A pod of a release that does not know large files leaves such ones when it deletes a row
-// (ST-SUP-RP31-LC02). A name and its record come in one transaction, and tenants are all of them, the retired ones too.
+// (ST-SUP-RP31-LC02). A name and its record come in one transaction, and tenants are all of them, the retired ones too. It
+// reads the names first, so that each upload that goes on has its record when the records are read.
 func (m *Mover) leftovers(ctx context.Context, held *lease.Held, store string, tenants []tenant.Tenant) error {
+	var ids []string
 	for after := "00000000-0000-0000-0000-000000000000"; ; {
 		page, err := objects(ctx, m.cfg.DB, `SELECT * FROM stego_files.objects_files($1, $2::uuid)`, store, after)
-		if err != nil || len(page) == 0 {
-			return err
-		}
-		after = page[len(page)-1]
-		all, err := json.Marshal(page)
 		if err != nil {
 			return err
 		}
-		there := map[string]bool{}
+		if len(page) == 0 {
+			break
+		}
+		ids, after = append(ids, page...), page[len(page)-1]
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	lost := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		lost[id] = true
+	}
+	// Each tenant tells its own large files, so a tenant with none costs one short read.
+	for _, t := range tenants {
+		if err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
+			for bytes, after := largeAbove, "ffffffff-ffff-ffff-ffff-ffffffffffff"; ; {
+				var found []byte
+				var n int
+				if err := tx.QueryRowContext(ctx, `WITH page AS (
+	SELECT f.bytes, f.id FROM stego_files.files AS f WHERE f.tenant_id = $1 AND f.store <> 'database' AND (f.bytes, f.id) > ($2, $3::uuid) ORDER BY f.bytes, f.id LIMIT $4
+), last AS (SELECT * FROM page ORDER BY bytes DESC, id DESC LIMIT 1)
+SELECT pg_catalog.count(*), coalesce(pg_catalog.jsonb_agg(id), '[]'), coalesce((SELECT bytes FROM last), 0), coalesce((SELECT id::text FROM last), '') FROM page`,
+					t.ID(), bytes, after, cleanRows).Scan(&n, &found, &bytes, &after); err != nil {
+					return err
+				}
+				if err := there(lost, found); err != nil || n < cleanRows {
+					return err
+				}
+			}
+		}); err != nil {
+			return err
+		}
+	}
+	// What is left is looked for by its ID, so that a wrong size in a record costs no file.
+	if len(lost) > 0 {
+		if err := m.cfg.Guard.right(ctx); err != nil {
+			return err
+		}
+	}
+	for rest := slices.Sorted(maps.Keys(lost)); len(rest) > 0; rest = rest[min(len(rest), cleanRows):] {
+		list, err := json.Marshal(rest[:min(len(rest), cleanRows)])
+		if err != nil {
+			return err
+		}
 		for _, t := range tenants {
 			if err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
 				var found []byte
 				if err := tx.QueryRowContext(ctx, `SELECT coalesce(pg_catalog.jsonb_agg(f.id), '[]') FROM stego_files.files AS f
-	JOIN pg_catalog.jsonb_array_elements_text($2::jsonb) AS n(id) ON f.id = n.id::uuid WHERE f.tenant_id = $1`, t.ID(), string(all)).Scan(&found); err != nil {
+	JOIN pg_catalog.jsonb_array_elements_text($2::jsonb) AS n(id) ON f.id = n.id::uuid WHERE f.tenant_id = $1`, t.ID(), string(list)).Scan(&found); err != nil {
 					return err
 				}
-				var ids []string
-				if err := json.Unmarshal(found, &ids); err != nil {
-					return err
-				}
-				for _, id := range ids {
-					there[id] = true
-				}
-				return nil
+				return there(lost, found)
 			}); err != nil {
 				return err
 			}
 		}
-		lost, err := json.Marshal(slices.DeleteFunc(slices.Clone(page), func(id string) bool { return there[id] }))
+	}
+	if err := m.cfg.Guard.allow(ctx, "files of more than 100 MiB have no record", int64(len(lost)), int64(len(ids))); err != nil {
+		return err
+	}
+	for page := range slices.Chunk(ids, cleanRows) {
+		all, err := json.Marshal(page)
+		if err != nil {
+			return err
+		}
+		gone, err := json.Marshal(slices.DeleteFunc(slices.Clone(page), func(id string) bool { return !lost[id] }))
 		if err != nil {
 			return err
 		}
 		if err := held.WithToken(ctx, func(ctx context.Context, tx *sql.Tx, _ int64) error {
-			_, err := tx.ExecContext(ctx, `SELECT stego_files.objects_lost($1, $2::jsonb, $3::jsonb, $4)`, store, string(all), string(lost), orphanAfter.Seconds())
+			_, err := tx.ExecContext(ctx, `SELECT stego_files.objects_lost($1, $2::jsonb, $3::jsonb, $4)`, store, string(all), string(gone), orphanAfter.Seconds())
 			return err
 		}); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// largeAbove is the size above which leftovers looks for the records of a tenant; a test sets another one.
+var largeAbove int64 = LargeBytes
+
+// there takes the IDs of the JSON list found out of lost.
+func there(lost map[string]bool, found []byte) error {
+	var ids []string
+	if err := json.Unmarshal(found, &ids); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		delete(lost, id)
+	}
+	return nil
 }
 
 func unknown(ctx context.Context, db *sql.DB, store string, names []string) ([]string, error) {

@@ -450,7 +450,7 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		const gone = 45 + 63 + 1 + 1
-		if n, err := Clean(ctx, e.db, "public", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
+		if n, err := Clean(ctx, e.db, "public", Cleaning{Guard: Guard{Share: 100}}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, gone)
 		}
 		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id::text = ANY($1)`, kept); int(n) != len(kept) || e.count(t, `SELECT count(*) FROM stego_files.files`) != n {

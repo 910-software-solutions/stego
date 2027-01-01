@@ -258,6 +258,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		if err == nil && now.file.ID() != at.file.ID() {
 			err = ErrNotFound
 		}
+		if errors.Is(err, ErrNotFound) && !Transient(err) {
+			return files.Denied(err)
+		}
 		return err
 	})
 	defer stop()
