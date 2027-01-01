@@ -20,7 +20,7 @@ base_path: /api/todo/v1
       - {name: title, type: string, min_length: 1, max_length: 255}
   - name: Node
     resource_type: node
-    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove}
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove, activity: view, viewers: view}
     public_reasons: {create: a new node is decided on add of its space and of its parent through the references}
     tree: {parent: parent_id, max_depth: 4, max_rows: 5, count_by: variant}
     references:
@@ -44,7 +44,7 @@ collections:
   nodes:
     entity: Node
     scope: {space_id: Space}
-    operations: [create, read, update, patch, delete, list, children, path, size, shared]
+    operations: [create, read, update, patch, delete, list, children, path, size, shared, activity, viewers]
     patchable: [name]
     can: [edit, remove]
     shared: [viewer, editor]
