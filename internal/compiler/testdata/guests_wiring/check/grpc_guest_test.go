@@ -84,13 +84,18 @@ func TestGRPCGuests(t *testing.T) {
 
 	t.Run("ST-SUP-RP04-LC23-T16 Over gRPC a guest reads the shared row, streams it alone and writes under it, gets the same answer for a hidden and for a missing row, and nothing after the end", func(t *testing.T) {
 		s.t = t
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		// The tuple of the share goes to SpiceDB with no relay, so the service knows no position to wait for, and for a short
+		// time SpiceDB may answer at a revision from before it or after it. The guest has the row when each read and each
+		// stream of two seconds gives it.
+		since := time.Now()
+		for deadline := since.Add(30 * time.Second); time.Since(since) < 2*time.Second; time.Sleep(100 * time.Millisecond) {
 			got, err := read(owner.tenant.ID(), shared)
-			if err == nil && got.GetSku() == "a1" {
-				break
+			ids, streamed := watch()
+			if err != nil || got.GetSku() != "a1" || streamed != nil || len(ids) != 1 {
+				since = time.Now()
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the guest reads %v, %v", got, err)
+				t.Fatalf("the guest reads %v, %v, and streams %v, %v", got, err, ids, streamed)
 			}
 		}
 		key := "k-" + uuid.NewString()
