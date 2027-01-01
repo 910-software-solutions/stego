@@ -16,11 +16,14 @@ base_path: /api/todo/v1
     public_reasons: {create: a new project has no resource to decide on before it exists}
     relationships:
       - {relation: owner, subject_source: caller, subject_type: user}
+    references:
+      copied_from: {relation: copied, permission: view}
     fields:
       - {name: name, type: string, min_length: 1, max_length: 255}
+      - {name: copied_from, type: ref, to: Project, optional: true}
   - name: Task
     resource_type: task
-    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove}
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove, activity: view, viewers: view}
     public_reasons: {create: a new task is decided on add of its project through the reference}
     references:
       project_id: {relation: project, permission: add, follows: true}
@@ -51,7 +54,7 @@ base_path: /api/todo/v1
       - {name: name, type: string, min_length: 1, max_length: 255}
   - name: Paper
     resource_type: paper
-    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: remove}
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: remove, activity: view, viewers: view}
     public_reasons: {create: a new paper is decided on add of its folder through the reference}
     references:
       folder_id: {relation: folder, permission: add, follows: true}
@@ -75,7 +78,7 @@ collections:
   tasks:
     entity: Task
     scope: {project_id: Project}
-    operations: [create, read, update, patch, delete, list]
+    operations: [create, read, update, patch, delete, list, activity, viewers]
     patchable: [name]
   comments:
     entity: Comment
@@ -89,7 +92,7 @@ collections:
     patchable: [name]
   papers:
     entity: Paper
-    operations: [create, read, update, patch, delete, list]
+    operations: [create, read, update, patch, delete, list, activity, viewers]
     patchable: [name]
   invoices:
     entity: Invoice
@@ -116,6 +119,7 @@ definition outbox_destination {
 
 definition project {
 	relation owner: user
+	relation copied: project
 	permission add = owner
 	permission view = owner
 	permission edit = owner

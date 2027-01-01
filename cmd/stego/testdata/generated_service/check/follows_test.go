@@ -110,6 +110,12 @@ func TestFollows(t *testing.T) {
 				n.wants("the read of the "+kind+" with "+c.name+" removed", n.request(http.MethodGet, path, ""), http.StatusNotFound, "")
 				n.wants("the patch of the "+kind+" with "+c.name+" removed", n.request(http.MethodPatch, path, `{"name":"new"}`), http.StatusNotFound, "")
 				n.wants("the delete of the "+kind+" with "+c.name+" removed", n.request(http.MethodDelete, path, ""), http.StatusNotFound, "")
+				if kind == "task" || kind == "paper" {
+					for _, feed := range []string{"/activity", "/viewers"} {
+						n.wants("the "+feed+" of the "+kind+" with "+c.name+" removed", n.request(http.MethodGet, path+feed, ""), http.StatusNotFound, "")
+						n.by(friend).wants("the "+feed+" of the "+kind+" by its viewer with "+c.name+" removed", n.by(friend).request(http.MethodGet, path+feed, ""), http.StatusNotFound, "")
+					}
+				}
 				if kind == "task" || kind == "comment" || kind == "paper" {
 					n.by(friend).wants("the read of the "+kind+" by its viewer with "+c.name+" removed", n.by(friend).request(http.MethodGet, path, ""), http.StatusNotFound, "")
 				}
@@ -137,6 +143,10 @@ func TestFollows(t *testing.T) {
 			mark(c.table, c.column, c.id, nil)
 			for kind, path := range rows(gone) {
 				n.wants("the read of the "+kind+" after the mark went", n.request(http.MethodGet, path, ""), http.StatusOK, "")
+				if kind == "task" || kind == "paper" {
+					n.by(friend).wants("the activity of the "+kind+" after the mark went", n.by(friend).request(http.MethodGet, path+"/activity", ""), http.StatusOK, "")
+					n.by(friend).wants("the viewers of the "+kind+" after the mark went", n.by(friend).request(http.MethodGet, path+"/viewers", ""), http.StatusOK, "")
+				}
 			}
 		}
 	})
@@ -199,6 +209,17 @@ func TestFollows(t *testing.T) {
 		for kind, id := range map[string]string{"task": gone.task, "comment": gone.comment, "paper": gone.paper} {
 			n.relate(friend, kind, id, "viewer")
 		}
+		n.wants("the read of the paper", n.request(http.MethodGet, "/papers/"+gone.paper, ""), http.StatusOK, "")
+		n.wants("the read of the task", n.request(http.MethodGet, "/projects/"+gone.project+"/tasks/"+gone.task, ""), http.StatusOK, "")
+		viewed := func() (count int) {
+			must(t, s.admin.QueryRow(`SELECT count(*) FROM stego_viewers.entries WHERE resource_id = ANY($1::text[])`, []string{gone.task, gone.paper}).Scan(&count))
+			return count
+		}
+		for deadline := time.Now().Add(10 * time.Second); viewed() != 2; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the two reads left %d viewers after 10 seconds", viewed())
+			}
+		}
 		// The folder is deleted first and waits for the worker with its rows, and then its project goes.
 		hold, err := s.admin.Begin()
 		must(t, err)
@@ -228,6 +249,9 @@ func TestFollows(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%d rows are left 60 seconds after the delete", stored(gone))
 			}
+		}
+		if count := viewed(); count != 0 {
+			t.Errorf("%d viewers of the deleted rows are still stored", count)
 		}
 		if left := stored(kept); left != 6 {
 			t.Errorf("%d rows of the other project are left, want 6", left)
@@ -270,5 +294,21 @@ func TestFollows(t *testing.T) {
 		mark("projects", "removed_at", w.project, nil)
 		n.wants("the delete of the invoice", n.request(http.MethodDelete, "/invoices/"+invoice, ""), http.StatusNoContent, "")
 		n.wants("the delete of the project", n.request(http.MethodDelete, "/projects/"+w.project, ""), http.StatusNoContent, "")
+
+		// A project that names another one keeps it too, and none names one that is being deleted.
+		w = n.work("copied")
+		first := n.made("/projects", `{"name":"copy","copied_from":"`+w.project+`"}`)
+		n.wants("the delete of the project with a copy", n.request(http.MethodDelete, "/projects/"+w.project, ""), http.StatusConflict, "reference.in_use")
+		n.wants("the read of the paper after the refused delete", n.request(http.MethodGet, "/papers/"+w.paper, ""), http.StatusOK, "")
+		mark("projects", "removed_at", w.project, time.Now())
+		n.wants("the create of a copy of a removed project", n.request(http.MethodPost, "/projects", `{"name":"late","copied_from":"`+w.project+`"}`), http.StatusNotFound, "")
+		mark("projects", "removed_at", w.project, nil)
+		n.wants("the delete of the copy", n.request(http.MethodDelete, "/projects/"+first, ""), http.StatusNoContent, "")
+		n.wants("the delete of the project with no copy left", n.request(http.MethodDelete, "/projects/"+w.project, ""), http.StatusNoContent, "")
+		for deadline := time.Now().Add(60 * time.Second); stored(w) != 0; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d rows of the project are left 60 seconds after the delete", stored(w))
+			}
+		}
 	})
 }

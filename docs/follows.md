@@ -61,10 +61,34 @@ names the cause and what to change. These are the rules:
 | The schema proves the delete permission, as above | No caller deletes a row that they may not delete |
 | Each other reference to an entity with a resource type follows too | A booking of a room and of a customer must not go with the room when nobody asked the customer |
 | Each reference to the entity follows too | A row that stays would hold the row in its table |
+| No reference of the entity to itself, but the parent of a tree | Another row of the entity would hold the row in its table. See [Link two rows that follow](#link-two-rows-that-follow) |
 | At most 3 references in one way, and no circle | The reads stay fast, and the delete ends |
 | No ledger, and no row without a tenant | A delete takes the rows of one tenant, and it never takes an entry of a ledger |
 | No slot `before_delete`, `after_delete` or `on_entity_changed` on the entity | No slot runs for a row that goes with another one. Use a worker that takes the change event |
 | A collection, a command or a worker writes the entity | The service has the code that deletes a row only then |
+
+### Link two rows that follow
+
+A task of a project cannot name another task, such as the one that it duplicates.
+Any person who may see that task could name it, and then it would stay in its table
+when its project is deleted. Give the link an entity of its own, which follows both
+tasks. The link then goes with the first of the two tasks that is deleted, and the
+other task stays:
+
+```yaml
+  - name: Duplicate
+    resource_type: duplicate
+    permissions: {read: view, list: view, delete: remove}
+    references:
+      task_id: {relation: task, permission: edit, follows: true}
+      of_id: {relation: of, permission: view, follows: true}
+    fields:
+      - {name: task_id, type: ref, to: Task}
+      - {name: of_id, type: ref, to: Task}
+```
+
+Its delete permission is the union of both: `permission remove = task->remove +
+of->remove`. So who may delete one of the tasks may delete the link.
 
 **A tree can follow.** The folders of a project are a tree, and they go with the
 project. Hold the parent in the project: `within: project_id`. The papers in a
@@ -87,7 +111,9 @@ Two things come back only when the worker deleted the row:
 - the space of its files
 
 A delete is refused with 409 `reference.in_use`, and then it changes nothing, when
-a row refers to it that does not follow it, such as an invoice of the project.
+a row refers to it that does not follow it, such as an invoice of the project. This
+holds also for a project that names another project, such as the one it was copied
+from.
 
 ## Run a service with such rows
 

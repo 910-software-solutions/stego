@@ -65,7 +65,7 @@ func (r *Rows) Held(entity, field string) (statement string, ok bool) {
 	e := r.entities[entity]
 	for _, f := range e.Fields {
 		to, known := r.entities[f.To]
-		if f.Name != field || f.Type != types.FieldTypeRef || !known || f.To == entity || !types.Followed(r.list, f.To) {
+		if f.Name != field || f.Type != types.FieldTypeRef || !known || treeParent(e, f) || !types.Followed(r.list, f.To) {
 			continue
 		}
 		statement = fmt.Sprintf(`SELECT pg_catalog.count(*) FROM %s AS p WHERE p.%s = $1 AND p."id" = ANY($2::text[]::uuid[]) AND NOT (%s)`, r.table(to), r.tenant, r.marked(to, "p"))
@@ -96,7 +96,8 @@ type Removal struct {
 	Below []Follower
 	// Mark and SelectMarked are those of an entity that is no tree, or empty.
 	Mark, SelectMarked string
-	// InUse are the references to the row that do not say that their rows follow it.
+	// InUse are the references to the row that do not say that their rows follow it, one of its own entity too, but not the
+	// parent of its tree.
 	InUse []Use
 }
 
@@ -117,10 +118,14 @@ func (r *Rows) Removal(entity string, dropped []types.Entity) (out Removal, ok b
 	}
 	for i, from := range slices.Concat(r.list, dropped) {
 		for _, f := range from.Fields {
-			if f.Type != types.FieldTypeRef || f.To != entity || from.Name == entity {
+			if f.Type != types.FieldTypeRef || f.To != entity || treeParent(from, f) {
 				continue
 			}
 			rows := fmt.Sprintf(`FROM %s AS c WHERE c.%s = $1 AND c.%s = $2::uuid`, r.table(from), r.tenant, quote(f.ColumnName()))
+			if from.Name == entity {
+				// A row that names itself goes with its own delete.
+				rows += ` AND c."id" <> $2::uuid`
+			}
 			has := "SELECT EXISTS (SELECT 1 " + rows + ")"
 			if !from.References[f.Name].Follows {
 				use := Use{Has: has}
@@ -144,6 +149,9 @@ func (r *Rows) Removal(entity string, dropped []types.Entity) (out Removal, ok b
 	}
 	return out, true
 }
+
+// treeParent tells whether the field is the reference of a tree to the row above, which the code of the tree keeps.
+func treeParent(e types.Entity, f types.Field) bool { return e.Tree != nil && e.Tree.Parent == f.Name }
 
 // parent gives the column of the parent of a tree.
 func (r *Rows) parent(e types.Entity) string {

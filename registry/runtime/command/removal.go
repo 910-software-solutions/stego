@@ -22,7 +22,8 @@ type Removal struct {
 	// version of the row only while it is marked. Both are empty for an entity that no other one follows, and for a tree,
 	// whose Tree has them.
 	Mark, SelectMarked string
-	// InUse are the references of other entities to the row that do not say that their rows follow it.
+	// InUse are the references to the row that do not say that their rows follow it, one of its own entity too, but not the
+	// parent of its tree.
 	InUse []Use
 }
 

@@ -107,12 +107,18 @@ func validateFollows(service *types.ServiceDeclaration) []ValidationError {
 				fault("%s also refers to %s by %q, which has a resource type and no follows: a delete of %s would take a row out of %s with no decision there; add follows: true to that reference too, or remove it here", f.From.Name, to.Name, other.Name, f.To.Name, to.Name)
 			}
 		}
-		// A row that keeps a follower in the table would stop the delete half way. A dropped entity keeps its table until
-		// its contract step.
+		// A row that keeps a follower in the table would stop the delete half way, and it would for ever: also a row of the
+		// same entity, which another person can make. A dropped entity keeps its table until its contract step.
 		for _, e := range service.AllEntities() {
 			for _, other := range e.Fields {
-				if other.Type == types.FieldTypeRef && other.To == f.From.Name && e.Name != f.From.Name && !e.References[other.Name].Follows {
+				if other.Type != types.FieldTypeRef || other.To != f.From.Name || e.References[other.Name].Follows {
+					continue
+				}
+				switch {
+				case e.Name != f.From.Name:
 					fault("%s refers to %s by %q with no follows, so a row of %s would keep a row of %s; add follows: true to that reference too, or remove it here", e.Name, f.From.Name, other.Name, e.Name, f.From.Name)
+				case e.Tree == nil || e.Tree.Parent != other.Name:
+					fault("%s refers to itself by %q, so a row of %s would keep another one; move that reference to an entity of its own that follows both rows, or remove follows here", e.Name, other.Name, e.Name)
 				}
 			}
 		}

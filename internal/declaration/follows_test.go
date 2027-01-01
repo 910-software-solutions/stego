@@ -164,6 +164,8 @@ func TestFollows(t *testing.T) {
 				[]string{`refers to Project by "customer_id"`, "no decision there", "add follows: true"}},
 			{"a row that keeps a follower", "collections:\n", "  - name: Note\n    fields:\n      - {name: picture_id, type: ref, to: Picture, optional: true}\ncollections:\n", picture,
 				[]string{`Note refers to Picture by "picture_id"`, "would keep a row of Picture"}},
+			{"a row that another row of its entity keeps", "      - {name: comment_id, type: ref, to: Comment, optional: true}\n", "      - {name: comment_id, type: ref, to: Comment, optional: true}\n      - {name: same_as, type: ref, to: Picture, optional: true}\n", picture,
+				[]string{`Picture refers to itself by "same_as"`, "an entity of its own that follows both rows"}},
 			{"a row that no part of the service writes", "  pictures:\n    entity: Picture\n    operations: [read, delete]\n", "", picture, []string{"no collection, command or worker of the service writes Picture", "add a collection over Picture"}},
 			{"a slot of the delete", "collections:\n", "slots:\n  - {collection: comments, slot: before_delete, gate: [x]}\ncollections:\n", comment, []string{"before_delete of comments", "deleted event"}},
 		} {
@@ -177,6 +179,31 @@ func TestFollows(t *testing.T) {
 					t.Errorf("%s: the fault does not name %q: %s", c.name, text, got[0].Message)
 				}
 			}
+		}
+	})
+
+	t.Run("ST-DECL-INV130-T H: a link between two rows that follow another one is an entity of its own that follows both, and a tree that follows keeps the reference to the row above", func(t *testing.T) {
+		linked := change(t, followsService, "collections:\n", `  - name: Link
+    resource_type: link
+    permissions: {read: view, list: view, delete: remove}
+    references:
+      task_id: {relation: task, permission: add, follows: true}
+      same_as: {relation: same, permission: view, follows: true}
+    fields:
+      - {name: task_id, type: ref, to: Task}
+      - {name: same_as, type: ref, to: Task}
+collections:
+  links:
+    entity: Link
+    operations: [read, delete]
+`)
+		schema := followsSchema + "definition link {\n	relation task: task\n	relation same: task\n	permission view = task->view\n	permission remove = task->remove + same->remove\n}\n"
+		if got := checkTD03(t, linked, schema); len(got) != 0 {
+			t.Errorf("a link of two tasks gives %+v", got)
+		}
+		// A link that says nothing of the second task would keep it.
+		if got := faults(t, change(t, linked, "same_as: {relation: same, permission: view, follows: true}", "same_as: {relation: same, permission: view}"), schema); len(got) == 0 {
+			t.Error("a link that follows one of its tasks alone is accepted")
 		}
 	})
 
