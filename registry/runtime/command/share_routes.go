@@ -75,6 +75,9 @@ type ShareRoutesSpec struct {
 	ResourceType, SubjectType string
 	// Permission, on the tenant-qualified service-level resource, lists all shares of the tenant and ends each one.
 	Permission string
+	// Administrator, on the same resource, is the permission or the relation of an administrator of the tenant, who alone
+	// says whether the tenant allows guests.
+	Administrator string
 	// Shares are the entities whose rows can be shared.
 	Shares *SharesSpec
 	// Limits are the limits of an acceptance, OpenInvitations the most open invitations to rows of a tenant, and Life the
@@ -96,7 +99,7 @@ type ShareRoutesSpec struct {
 
 // ShareRoutes are the handlers of the routes of the shares.
 type ShareRoutes struct {
-	Invite, Withdraw, Accept, List, End, Leave, Mine http.Handler
+	Invite, Withdraw, Accept, List, End, Leave, Mine, GuestSharing, SetGuestSharing http.Handler
 }
 
 // shareRoutes is a checked ShareRoutesSpec with its runtime.
@@ -112,8 +115,8 @@ func ServeShares(rt *Runtime, spec ShareRoutesSpec) (*ShareRoutes, error) {
 	switch {
 	case rt == nil || rt.cfg.DB == nil:
 		return nil, errors.New("command: the routes of the shares need the command runtime")
-	case spec.ResourceType == "" || spec.SubjectType == "" || spec.SubjectType == authz.GuestType || spec.Permission == "" || spec.Shares == nil:
-		return nil, errors.New("command: the routes of the shares need the resource type, the subject type, the permission of the guests and the shared entities")
+	case spec.ResourceType == "" || spec.SubjectType == "" || spec.SubjectType == authz.GuestType || spec.Permission == "" || spec.Administrator == "" || spec.Shares == nil:
+		return nil, errors.New("command: the routes of the shares need the resource type, the subject type, the permission of the guests, the one of an administrator and the shared entities")
 	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil:
 		return nil, errors.New("command: the routes of the shares need the list of members, the accounts, the cursors and the demand of a recent sign-in")
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations:
@@ -138,7 +141,8 @@ func ServeShares(rt *Runtime, spec ShareRoutesSpec) (*ShareRoutes, error) {
 		return nil, err
 	}
 	return &ShareRoutes{Invite: s.changes(s.invite), Withdraw: s.changes(s.withdraw), Accept: http.HandlerFunc(s.accept), List: http.HandlerFunc(s.list),
-		End: s.changes(s.end), Leave: s.changes(s.leave), Mine: http.HandlerFunc(s.mine)}, nil
+		End: s.changes(s.end), Leave: s.changes(s.leave), Mine: http.HandlerFunc(s.mine),
+		GuestSharing: http.HandlerFunc(s.guestSharing), SetGuestSharing: s.changes(s.setGuestSharing)}, nil
 }
 
 // shareItem is one share in a request and in an answer: the permanent ID of the
@@ -183,13 +187,16 @@ func (s *shareRoutes) person(p authz.Principal) string {
 // shareChange is one change of the shares, as its route reads it from the request.
 type shareChange struct {
 	command string
-	row     tenant.SharedRow
-	recent  bool
+	// row is the row whose shares change, or the zero value for a change of the whole tenant, which has a resource of its
+	// own: resourceType and resource.
+	row                    tenant.SharedRow
+	resourceType, resource string
+	recent                 bool
 	// find, when it is not nil, sets row from the database before the decision.
 	find func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error
 	// own tells that the change ends only what is the caller's own, so nothing is decided and a guest may do it; byGuests
-	// that the permission of the guests allows it too.
-	own, byGuests bool
+	// that the permission of the guests allows it too. byAdministrator tells that only an administrator of the tenant may.
+	own, byGuests, byAdministrator bool
 	// write writes the change under the locks of the members.
 	write func(ctx context.Context, q tenant.Querier, t tenant.Tenant) (shareWrite, error)
 	// finish, when it is not nil, makes the first answer, which is not stored, from the stored one.
@@ -197,13 +204,15 @@ type shareChange struct {
 }
 
 // shareWrite is what a change wrote: the states of its audit row, the person whose share ended, when there is one, and
-// the status and the body of the answer.
+// the status and the body of the answer. unchanged tells that it found what it was to write, so it has no audit row, and
+// forgetAll that it changes which tenants a guest comes to.
 type shareWrite struct {
-	before, after map[string]any
-	ended         string
-	member        bool
-	status        int
-	answer        any
+	before, after        map[string]any
+	unchanged, forgetAll bool
+	ended                string
+	member               bool
+	status               int
+	answer               any
 }
 
 // changes serves a change of the shares of the tenant of the request. It requires an Idempotency-Key and decides at the
@@ -262,21 +271,23 @@ func (s *shareRoutes) changes(route func(r *http.Request, body []byte, b Bound) 
 			result, made, err = s.write(r.Context(), change, req)
 		}
 		if err != nil {
-			s.refuse(w, r, req, change.command, change.row, err)
+			s.refuse(w, r, req, change, err)
 			return
 		}
 		s.rt.answerChange(w, r, result, made)
 	})
 }
 
-// refuse writes the outcome row and the answer of a failed request on row.
-func (s *shareRoutes) refuse(w http.ResponseWriter, r *http.Request, req Request, command string, row tenant.SharedRow, err error) {
+// refuse writes the outcome row and the answer of a failed request, which was to do change.
+func (s *shareRoutes) refuse(w http.ResponseWriter, r *http.Request, req Request, change *shareChange, err error) {
 	resourceType := ShareResourceType
-	if entity, ok := s.Shares.Entities[row.Entity]; ok {
-		resourceType, req.Resource = entity.ResourceType, row.Row
+	if change.resourceType != "" {
+		resourceType, req.Resource = change.resourceType, change.resource
+	} else if entity, ok := s.Shares.Entities[change.row.Entity]; ok {
+		resourceType, req.Resource = entity.ResourceType, change.row.Row
 	}
 	o := memberOutcome(err)
-	_ = s.rt.RecordFailure(r.Context(), req, command, resourceType, o)
+	_ = s.rt.RecordFailure(r.Context(), req, change.command, resourceType, o)
 	s.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 }
 
@@ -301,6 +312,15 @@ func (s *shareRoutes) decide(ctx context.Context, change *shareChange, req Reque
 				return err
 			}
 		}
+		if change.byAdministrator {
+			if req.Principal.IsGuest() {
+				return ErrDenied
+			}
+			if ok, err := s.holds(ctx, tx, req.Tenant, req.Principal, s.Administrator, s.ResourceType, s.rt.cfg.Service); err != nil || ok {
+				return err
+			}
+			return ErrDenied
+		}
 		var gives []string
 		if permission := s.Shares.Entities[change.row.Entity].GivenBy[change.row.Relation]; permission != "" {
 			gives = []string{permission}
@@ -315,36 +335,38 @@ func (s *shareRoutes) allow(ctx context.Context, tx *sql.Tx, t tenant.Tenant, p 
 	if p.IsGuest() {
 		return ErrDenied
 	}
-	handle, err := s.rt.cfg.Authz.Bind(tx, t, p, nil)
-	if err != nil {
-		return internalf("the authorization handle was not bound")
-	}
-	holds := func(permission, resourceType, id string) (bool, error) {
-		resource, err := authz.NewResource(t, resourceType, id)
-		if err != nil {
-			return false, internalf("the resource of a share was not built")
-		}
-		decision, err := handle.Evaluate(ctx, permission, resource, authz.Token{}, nil)
-		logTenantDecision(ctx, tenantLogKey{service: s.rt.cfg.Service, step: "decide_shares", permission: permission}, err)
-		switch {
-		case authz.Transient(err):
-			return false, ErrUndecided
-		case err != nil:
-			return false, internalf("a permission of the shares was not decided")
-		}
-		return decision.Allowed, nil
-	}
 	for _, permission := range gives {
-		if ok, err := holds(permission, s.Shares.Entities[row.Entity].ResourceType, row.Row); err != nil || ok {
+		if ok, err := s.holds(ctx, tx, t, p, permission, s.Shares.Entities[row.Entity].ResourceType, row.Row); err != nil || ok {
 			return err
 		}
 	}
 	if byGuests {
-		if ok, err := holds(s.Permission, s.ResourceType, s.rt.cfg.Service); err != nil || ok {
+		if ok, err := s.holds(ctx, tx, t, p, s.Permission, s.ResourceType, s.rt.cfg.Service); err != nil || ok {
 			return err
 		}
 	}
 	return ErrDenied
+}
+
+// holds decides whether p holds permission on the resource id of resourceType in t.
+func (s *shareRoutes) holds(ctx context.Context, tx *sql.Tx, t tenant.Tenant, p authz.Principal, permission, resourceType, id string) (bool, error) {
+	handle, err := s.rt.cfg.Authz.Bind(tx, t, p, nil)
+	if err != nil {
+		return false, internalf("the authorization handle was not bound")
+	}
+	resource, err := authz.NewResource(t, resourceType, id)
+	if err != nil {
+		return false, internalf("the resource of a share was not built")
+	}
+	decision, err := handle.Evaluate(ctx, permission, resource, authz.Token{}, nil)
+	logTenantDecision(ctx, tenantLogKey{service: s.rt.cfg.Service, step: "decide_shares", permission: permission}, err)
+	switch {
+	case authz.Transient(err):
+		return false, ErrUndecided
+	case err != nil:
+		return false, internalf("a permission of the shares was not decided")
+	}
+	return decision.Allowed, nil
 }
 
 // write runs change in the transaction of tenant.ChangeMembers: the idempotency wrapper, the change, the tuple of a share
@@ -353,7 +375,7 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 	var result Result
 	var made tenantRevocation
 	var ended string
-	hooked := false
+	hooked, all := false, false
 	keyRequest := s.rt.keyed(idempotency.Request{Tenant: req.Tenant.ID(), Principal: req.Principal.Subject().String(), Key: req.Key, Fingerprint: req.Fingerprint, Retention: req.Retention})
 	err := tenant.ChangeMembers(ctx, s.rt.cfg.DB, s.Shares.Schema, req.Tenant, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
 		tx, ok := txhold.Of(q)
@@ -365,6 +387,7 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 			if err != nil {
 				return idempotency.Response{}, err
 			}
+			all = written.forgetAll
 			if ended = written.ended; ended != "" {
 				if made, err = s.relate(ctx, tx, t, req.Principal, change.row, ended, !written.member, authz.OperationDelete); err != nil {
 					return idempotency.Response{}, err
@@ -375,8 +398,10 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 					}
 				}
 			}
-			if err := s.record(ctx, tx, req, t, change.command, change.row, written.before, written.after); err != nil {
-				return idempotency.Response{}, err
+			if !written.unchanged {
+				if err := s.record(ctx, tx, req, t, change, written.before, written.after); err != nil {
+					return idempotency.Response{}, err
+				}
 			}
 			return memberAnswer(written.status, written.answer, made.made)
 		})
@@ -392,6 +417,9 @@ func (s *shareRoutes) write(ctx context.Context, change *shareChange, req Reques
 	}})
 	if hooked && ended != "" {
 		s.Members.Forget(ended) // Also when the outcome of the COMMIT is not known.
+	}
+	if hooked && all {
+		s.Members.ForgetAll()
 	}
 	switch {
 	case err == nil:
@@ -439,21 +467,27 @@ func (s *shareRoutes) relate(ctx context.Context, tx *sql.Tx, t tenant.Tenant, b
 	return tenantRevocation{tenant: t, principal: by, revocation: revocation, made: true}, nil
 }
 
-// record writes the one audit row of a change of a share, with the row as its resource. Its states hold the permanent ID
+// record writes the one audit row of a change, with the row, or for a change of the tenant the resource that it names, as
+// its resource. Its states hold the permanent ID
 // of the entity, the relation, the subject of the person, an ID and a time, and no secret, digest or name.
-func (s *shareRoutes) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.Tenant, command string, row tenant.SharedRow, before, after map[string]any) error {
+func (s *shareRoutes) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.Tenant, change *shareChange, before, after map[string]any) error {
 	cfg := s.rt.cfg
+	resourceType, resource := s.Shares.Entities[change.row.Entity].ResourceType, change.row.Row
+	if change.resourceType != "" {
+		resourceType, resource = change.resourceType, change.resource
+	}
 	e := audit.Event{
 		TenantID: t.ID(), ActorID: req.Principal.Subject().String(), ActorKind: actorKind(req.Principal),
 		ActorIP: audit.Untrusted(req.ActorIP), UserAgent: audit.Untrusted(req.UserAgent),
-		Action: command, Operation: command, ResourceType: s.Shares.Entities[row.Entity].ResourceType, ResourceID: row.Row,
+		Action: change.command, Operation: change.command, ResourceType: resourceType, ResourceID: resource,
 		Outcome: audit.OutcomeOK, RequestID: req.RequestID, IdempotencyKey: req.Key,
 		Service: cfg.Service, ServiceVersion: cfg.ServiceVersion, DeclarationVersion: cfg.DeclarationVersion,
 	}
 	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
 		e.TraceID, e.SpanID = span.TraceID().String(), span.SpanID().String()
 	}
-	if err := e.SetStates(cfg.AuditSettings, audit.Fields{"entity": audit.Plain, "relation": audit.Plain, "person": audit.Plain, "invitation_id": audit.Plain, "expires_at": audit.Plain}, before, after); err != nil {
+	if err := e.SetStates(cfg.AuditSettings, audit.Fields{"entity": audit.Plain, "relation": audit.Plain, "person": audit.Plain, "invitation_id": audit.Plain, "expires_at": audit.Plain,
+		"allowed": audit.Plain, "guests": audit.Plain}, before, after); err != nil {
 		return err
 	}
 	_, err := cfg.Audit.Record(ctx, tx, t, []audit.Event{e})
@@ -745,7 +779,7 @@ func (s *shareRoutes) redeem(ctx context.Context, req Request, caller authn.Iden
 			if made, err = s.relate(ctx, tx, t, req.Principal, invited.SharedRow, person, !member, authz.OperationTouch); err != nil {
 				return err
 			}
-			if err := s.record(ctx, tx, req, t, AcceptShareCommand, invited.SharedRow, nil, shareState(invited.SharedRow, map[string]any{"person": person, "invitation_id": invited.ID})); err != nil {
+			if err := s.record(ctx, tx, req, t, &shareChange{command: AcceptShareCommand, row: invited.SharedRow}, nil, shareState(invited.SharedRow, map[string]any{"person": person, "invitation_id": invited.ID})); err != nil {
 				return err
 			}
 		}
@@ -815,7 +849,7 @@ func (s *shareRoutes) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.refuse(w, r, req, ListSharesCommand, row, err)
+		s.refuse(w, r, req, &shareChange{command: ListSharesCommand, row: row}, err)
 		return
 	}
 	writeShares(w, body)

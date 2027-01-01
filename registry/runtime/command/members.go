@@ -616,7 +616,7 @@ func (m *members) shares(ctx context.Context, tx *sql.Tx, q tenant.Querier, t te
 func memberChangeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
 		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned, tenant.ErrNoShare,
-		tenant.ErrShareExists, tenant.ErrShareLimit, ErrArchived,
+		tenant.ErrShareExists, tenant.ErrShareLimit, tenant.ErrGuestsNotAllowed, ErrArchived,
 		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen,
 		tenant.ErrNoDirectory, tenant.ErrDirectoryExists, tenant.ErrDirectoryLimit, tenant.ErrDirectoryUser, errDirectorySignIn, errDirectoryAdmin, errVersion, errCompanySignIn,
 		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrRecoveryWaits, tenant.ErrSignInTaken, tenant.ErrCompanyMember} {
@@ -665,6 +665,8 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeShareExists)
 	case errors.Is(err, tenant.ErrShareLimit):
 		return conflict(ErrorCodeShareLimit)
+	case errors.Is(err, tenant.ErrGuestsNotAllowed):
+		return conflict(ErrorCodeGuestsNotAllowed)
 	case errors.Is(err, tenant.ErrLastAdmin):
 		return conflict(ErrorCodeLastAdmin)
 	case errors.Is(err, tenant.ErrInvitationLimit):
