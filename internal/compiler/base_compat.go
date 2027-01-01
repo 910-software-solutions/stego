@@ -69,14 +69,15 @@ type BaseCheck struct {
 	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
-// RenamedThing is the service, an entity, a field of one, or a command, a query, a worker or a controller, which Kind
-// tells, whose name is not its ID, by the names that the author wrote.
+// RenamedThing is the service, an entity, a field of one, or another named part (types.Part), whose name is not its ID,
+// by the names that the author wrote. Kind and Name are those of a part, and Of the ledger or the destination it is of.
 type RenamedThing struct {
 	Service string `json:"service,omitempty"`
 	Entity  string `json:"entity,omitempty"`
 	Field   string `json:"field,omitempty"`
 	Kind    string `json:"kind,omitempty"`
 	Name    string `json:"name,omitempty"`
+	Of      string `json:"of,omitempty"`
 	ID      string `json:"id"`
 }
 
@@ -86,7 +87,11 @@ func (r RenamedThing) String() string {
 		return fmt.Sprintf("the service %s has the id %s, and keeps the permissions, the events and the addresses of it", r.Service, r.ID)
 	}
 	if r.Name != "" {
-		return fmt.Sprintf("the %s %s has the id %s, and goes on in its place: %s", r.Kind, r.Name, r.ID, actionHolds(r.Kind))
+		name := r.Name
+		if r.Of != "" {
+			name += " of " + r.Of
+		}
+		return fmt.Sprintf("the %s %s has the id %s, and goes on in its place: %s", r.Kind, name, r.ID, partHolds(r.Kind))
 	}
 	name := r.Entity
 	if r.Field != "" {
@@ -172,7 +177,11 @@ func (c BaseCheck) HasFaults() bool { return len(c.Faults) > 0 }
 func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, error) {
 	check := BaseCheck{BaseRef: base.Ref, BaseCommit: base.Commit, Faults: []BaseFault{}}
 	for _, r := range head.Renamed() {
-		check.Renamed = append(check.Renamed, RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, Kind: r.Kind, Name: r.Action, ID: r.ID})
+		thing := RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, ID: r.ID}
+		if r.Part != nil {
+			thing.Kind, thing.Name, thing.Of = r.Part.Kind, r.Part.Name, r.Part.Where
+		}
+		check.Renamed = append(check.Renamed, thing)
 	}
 	if base.Record == nil {
 		return check, nil

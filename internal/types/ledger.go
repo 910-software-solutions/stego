@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -33,7 +34,7 @@ type Ledger struct {
 	// each code of a ledger that gives more than one (ST-DECL-INV26).
 	Currency Currencies `yaml:"currency,omitempty" json:"Currency,omitempty"`
 	// TransferCodes are the codes of the transfers that the ledger accepts.
-	TransferCodes []string `yaml:"transfer_codes,omitempty" json:"TransferCodes,omitempty"`
+	TransferCodes []TransferCode `yaml:"transfer_codes,omitempty" json:"TransferCodes,omitempty"`
 	// TwoPhase tells whether a transfer may be pended and then posted or voided. It has no default.
 	TwoPhase *bool `yaml:"two_phase,omitempty" json:"TwoPhase,omitempty"`
 	// PendingTimeout is how long a pending transfer may stay pending, as a Go duration such as 15m.
@@ -44,11 +45,56 @@ type Ledger struct {
 	Accounts []LedgerAccount `yaml:"accounts,omitempty" json:"Accounts,omitempty"`
 }
 
+// TransferCode is one transfer code of a ledger. The author writes the code alone, or a new name with its id, as
+// {name: refill, id: top_up} (ST-DECL-INV125). After reading, Name is the ID.
+type TransferCode struct {
+	Name  string `yaml:"name"`
+	ID    string `yaml:"id,omitempty"`
+	Label string `yaml:"-"`
+}
+
+// UnmarshalYAML reads a code, or a mapping of a name and an id.
+func (c *TransferCode) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		return value.Decode(&c.Name)
+	}
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: a transfer code is a name, or a mapping of name and id", value.Line)
+	}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		into := map[string]*string{"name": &c.Name, "id": &c.ID}[value.Content[i].Value]
+		if into == nil {
+			return fmt.Errorf("line %d: field %s not found in a transfer code, which has name and id", value.Content[i].Line, value.Content[i].Value)
+		}
+		if err := value.Content[i+1].Decode(into); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MarshalYAML writes the code alone when it has no id of its own.
+func (c TransferCode) MarshalYAML() (any, error) {
+	if c.ID == "" {
+		return c.Name, nil
+	}
+	type withID TransferCode
+	return withID(c), nil
+}
+
+// MarshalJSON writes the code as the text that it was before a code had a name of its own: the mark of the schema is a
+// digest of this JSON.
+func (c TransferCode) MarshalJSON() ([]byte, error) { return json.Marshal(c.Name) }
+
 // LedgerAccount is one account of a ledger (ST-DECL-EN15): its normal balance, its lowest balance, its owner and
 // whether it is hot. It has no balance field, so no declaration and no slot can state a stored balance.
 type LedgerAccount struct {
 	// Name is the account code, unique in its ledger, such as customer_wallet.
 	Name string `yaml:"name" json:"Name"`
+	// ID is the permanent ID of the account, when it is not the name, and Label the name that the author wrote, when it
+	// is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Normal is debit or credit: the side on which the balance grows.
 	Normal string `yaml:"normal,omitempty" json:"Normal,omitempty"`
 	// MinBalance is the lowest balance the account may reach, as Money in the currency of the ledger.
