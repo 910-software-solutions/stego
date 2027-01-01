@@ -59,7 +59,12 @@ var errPeerDiffers=errors.New("HTTP peer certificate differs")
 var ErrNotSent=fmt.Errorf("%w: it was not sent",ErrTransport)
 // ErrNoPlace is the ErrNotSent of a request that found no free place of the client: it tells nothing about the service.
 var ErrNoPlace=fmt.Errorf("%w: no free place",ErrNotSent)
-// Client sends bounded requests to one configured HTTPS origin and path prefix.
+{{if .Causes}}// requestError is an error of this client with its cause, which errors.Is and errors.As read, such as the connection
+// that was refused. Its text is the fixed text of the class and never the text of the cause, which can hold an address.
+type requestError struct{class,cause error}
+func(e *requestError)Error()string{return e.class.Error()}
+func(e *requestError)Unwrap()[]error{return []error{e.class,e.cause}}
+{{end}}// Client sends bounded requests to one configured HTTPS origin and path prefix.
 // It does not follow redirects or use proxy settings from the environment.
 type Client struct {
  base *url.URL
@@ -185,7 +190,7 @@ func(c *Client)exchange(ctx context.Context,method,relative string,headers http.
  {{if .Tracing}}request.Header=inject(request.Header){{end}}
  client:=*c.http;client.Timeout=timeout
  response,err:=client.Do(request)
- if err!=nil{if untrusted(err,reused.Load()){return fail("transport",ErrUntrusted)};if !connected.Load(){return fail("transport",ErrNotSent)};return fail("transport",ErrTransport)}
+ if err!=nil{if untrusted(err,reused.Load()){return fail("transport",{{if .Causes}}&requestError{ErrUntrusted,err}{{else}}ErrUntrusted{{end}})};if !connected.Load(){return fail("transport",{{if .Causes}}&requestError{ErrNotSent,err}{{else}}ErrNotSent{{end}})};return fail("transport",{{if .Causes}}&requestError{ErrTransport,err}{{else}}ErrTransport{{end}})}
  {{if .Tracing}}status=response.StatusCode{{end}}
  defer response.Body.Close()
  if response.StatusCode==http.StatusNotModified && method!=http.MethodGet && method!=http.MethodHead{return fail("response",errors.New("unexpected HTTP cache response"))}
@@ -209,9 +214,9 @@ func(c *Client)exchange(ctx context.Context,method,relative string,headers http.
  // A declared length above the limit refuses the body before any read, so a slow body cannot turn it into a deadline.
  if response.ContentLength>MaxResponseBytes{return fail("response",errors.New("invalid HTTP response body"))}
  data,err:=io.ReadAll(io.LimitReader(response.Body,MaxResponseBytes+1))
- if err!=nil{if ctx.Err()==nil{return fail("response",ErrTransport)}}else if len(data)>MaxResponseBytes{return fail("response",errors.New("invalid HTTP response body"))}
- if err:=ctx.Err();err!=nil{if errors.Is(err,context.DeadlineExceeded){return fail("deadline",ErrDeadline)};return fail("canceled",errors.New("HTTP service request canceled"))}
- if deadline,ok:=ctx.Deadline();ok && !time.Now().Before(deadline){return fail("deadline",ErrDeadline)}
+ if err!=nil{if ctx.Err()==nil{return fail("response",{{if .Causes}}&requestError{ErrTransport,err}{{else}}ErrTransport{{end}})}}else if len(data)>MaxResponseBytes{return fail("response",errors.New("invalid HTTP response body"))}
+ if err:=ctx.Err();err!=nil{if errors.Is(err,context.DeadlineExceeded){return fail("deadline",{{if .Causes}}&requestError{ErrDeadline,err}{{else}}ErrDeadline{{end}})};return fail("canceled",errors.New("HTTP service request canceled"))}
+ if deadline,ok:=ctx.Deadline();ok && !time.Now().Before(deadline){return fail("deadline",{{if .Causes}}&requestError{ErrDeadline,context.DeadlineExceeded}{{else}}ErrDeadline{{end}})}
  {{if .Tracing}}kind=""{{end}}
  return Response{StatusCode:response.StatusCode,Header:response.Header.Clone(),Body:data},nil
 }
