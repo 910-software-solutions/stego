@@ -376,6 +376,10 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 				keys = append(keys, key)
 			}
 		}
+		if len(keys) > MaxSearchKeys && !e.spec.Search {
+			c.abandoned(ctx, e)
+			return nil, nil // A guest of a large entity, which a list pages for each member too.
+		}
 		if len(keys) > MaxSearchKeys {
 			overBound.warn(ctx, e.spec.Name)
 			if c.overBound != nil {
@@ -494,8 +498,10 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// each row comes once although the search can give it more than once (ST-SUP-RP11-LC20, ST-SUP-Q111 c). A provider
 	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
 	// one order with one form of cursor, so a list may change between them at any page.
+	// A guest holds few rows, of an entity of each size, so each list of a guest reads only the rows of the search: a page
+	// of the table with few values would tell them how many rows of the tenant they may not see (ST-SUP-RP11-LC31).
 	var keys []string
-	if e.spec.ResourceType != "" && e.spec.Search && c.authz != nil {
+	if e.spec.ResourceType != "" && (e.spec.Search || c.principal.IsGuest()) && c.authz != nil {
 		found, err := r.searchKeys(ctx)
 		if err != nil && !errors.Is(err, authz.ErrNoSearch) {
 			return ListResult[T]{}, err

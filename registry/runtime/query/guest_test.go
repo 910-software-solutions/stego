@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -130,6 +131,36 @@ func TestGuest(t *testing.T) {
 		linkSpec.ResourceType, linkSpec.ReadPermission, linkSpec.ListPermission = "reservation", "view", "view"
 		if _, err := NewEntity(linkSpec, open.load); err == nil {
 			t.Error("a link with a resource type passes")
+		}
+	})
+
+	t.Run("ST-SUP-RP11-LC31-T02 A list of a guest reads only the rows that they may view, so its pages do not tell how many others the tenant has", func(t *testing.T) {
+		e := newEnv(t)
+		e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) SELECT 't1', 'o-' || lpad(g::text, 5, '0'), g FROM generate_series(1, 2500) AS g")
+		seen := []string{"o-00001", "o-02500"}
+		rt := e.runtimeOf(t, &fakeDecision{decide: func(r authz.EvaluationRequest) bool { return slices.Contains(seen, keyOf(r.Resource)) },
+			search: func(authz.SearchRequest) authz.SearchResult {
+				return authz.SearchResult{Resources: []authz.Resource{resourceIn(t, "t1", "order", seen[0]), resourceIn(t, "t1", "order", seen[1])}}
+			}})
+		orders := orderEntity(t, false)
+		q := mustQuery(t, "look", orders)
+		for subject, want := range map[string]int{"user:g-1": 3, "guest:g-1": 1} {
+			for name, request := range map[string]ListRequest{"in the order of the key": {}, "in an order of its own": {Order: []OrderBy{{Field: "total", Descending: true}}}} {
+				calls, got := 0, 0
+				_, err := Run(context.Background(), rt, q, bound(t, "t1", subject, "look"), struct{}{}, func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (struct{}, error) {
+					r, err := Repo(h, orders)
+					for more := true; more && err == nil && calls < 10; calls++ {
+						var page ListResult[Order]
+						if page, err = r.List(ctx, request); err == nil {
+							got, more, request.After = got+len(page.Items), page.More, page.Next
+						}
+					}
+					return struct{}{}, err
+				})
+				if err != nil || got != 2 || calls != want {
+					t.Errorf("the list %s gives %s %d orders in %d pages (%v), want 2 in %d", name, subject, got, calls, err, want)
+				}
+			}
 		}
 	})
 }
