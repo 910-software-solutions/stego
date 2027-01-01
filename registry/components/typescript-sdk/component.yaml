@@ -29,7 +29,8 @@ name: typescript-sdk
 # Version 1.12.0 takes in each change of a row the row that was read, and sends its version, signs a person in at a
 # provider of the list, and adds a sign-in to their account (ST-SUP-RC24-OC22). It needs a browser-backend with
 # /auth/attach/start. It needs runtime v0.270.0.
-version: 1.12.0
+# Version 1.13.0 knows the refusal share.guests_not_allowed of a tenant that forbids guests. It needs runtime v0.272.0.
+version: 1.13.0
 stage: ga
 output_namespace: tssdk
 config:

@@ -145,7 +145,10 @@ name: rest-api
 # the versions of a file, and the ways in of the people of a company. It needs runtime v0.270.0.
 # Version 5.1.0 has the operations trash, restore, list_trash, archive, unarchive and list_archive (ST-SUP-RC20-OC75),
 # the recovery of an account by an administrator, and the routes of the shares with guests. It needs runtime v0.271.0.
-version: 5.1.0
+# Version 6.0.0 (breaking) fills created_by and updated_by only with value_from, and then with the permanent ID of the
+# account and never with an e-mail address (ST-DECL-INV119, ST-SUP-Q354). It has the routes with which a tenant allows
+# and forbids guests (ST-SUP-RC27-OC43). It needs runtime v0.272.0.
+version: 6.0.0
 stage: ga
 output_namespace: internal/api
 
