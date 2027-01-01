@@ -524,11 +524,18 @@ func (r *Repository[T]) deleteWithBelow(ctx context.Context, from view[T]) (bool
 		mark = tree.Mark
 	}
 	if removal := e.spec.Removal; removal != nil {
-		for i := 0; i < len(removal.Below) && !below; i++ {
-			var err error
-			if below, err = there(removal.Below[i].Has); err != nil {
+		for _, f := range removal.Below {
+			if below && !f.Ending {
+				continue
+			}
+			follows, err := there(f.Has)
+			if err != nil {
 				return false, err
 			}
+			if follows && f.Ending {
+				return false, s.breakWith(fmt.Errorf("%w: %s", ErrInUse, e.spec.Name))
+			}
+			below = below || follows
 		}
 		if below {
 			// A row that refers to this one and does not follow it would keep it in the table. The delete holds this row FOR

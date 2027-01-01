@@ -475,8 +475,10 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 		if table.tree != "" {
 			table.columns = append(table.columns, columnModel{name: types.TreeRemovedColumn, typ: "timestamp with time zone"})
 		}
-		if types.Followed(ctx.Entities, entity.Name) {
-			table.removed = types.RemovedColumnOf(ctx.Entities, entity)
+		if types.KeepsRemovedColumn(slices.Concat(ctx.Entities, ctx.DroppedEntities), ctx.SchemaChanges, entity.Name) {
+			if table.removed = types.RemovedColumn; table.tree != "" {
+				table.removed = types.TreeRemovedColumn
+			}
 			if slices.ContainsFunc(entity.Fields, func(f types.Field) bool { return f.ColumnName() == table.removed }) {
 				return nil, tableFault(table, fmt.Errorf("entity %s: a field takes the name of the column %s, which the table of an entity gets whose rows other rows follow; give the field another name", entity.Name, table.removed))
 			}
@@ -488,7 +490,7 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 			if field.Type != types.FieldTypeRef || field.To == "" {
 				continue
 			}
-			if entity.References[field.Name].Follows {
+			if types.KeepsFollowsIndex(ctx.SchemaChanges, entity, field.Name) {
 				table.follows = append(table.follows, field.ColumnName())
 			}
 			from, to := []string{field.ColumnName()}, []string{keyColumn}

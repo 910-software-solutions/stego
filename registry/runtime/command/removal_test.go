@@ -283,6 +283,53 @@ func TestRemoval(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC81-T01 A reference that stops to follow keeps the row that it names, and the removal that a release before began still deletes its rows", func(t *testing.T) {
+		e := newRemovalEnv(t)
+		e.plant(120)
+		if err := e.do(e.removeSpace); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.step(e.ctx, e.removal()); err != nil {
+			t.Fatal(err)
+		}
+		if left := e.stored(); left == 0 || len(e.removals()) != 1 {
+			t.Fatalf("%d rows and %d messages are left after one step, and the check needs a removal that is not over", left, len(e.removals()))
+		}
+		// The release with the expand step starts here.
+		s := spaceRemoval()
+		s.Removal.Below[0].Ending = true
+		var err error
+		if e.spaces, err = NewEntity(s); err != nil {
+			t.Fatal(err)
+		}
+		e.cmd = e.command("change-tree", func(s *CommandSpec[testProbe]) {
+			s.RetryOnConflict, s.ChangeEvents, s.LockTimeout = 5, changeEventsOf("Space", "Node", "Note"), 5*time.Second
+		}, e.spaces, e.nodes, e.notes)
+		e.removes["Space"] = e.spaces
+		e.finish()
+		if got := e.stored(); got != 0 {
+			t.Fatalf("%d rows of the removal of the release before are left", got)
+		}
+		e.onceEach(t, 1+2+240+480)
+
+		e.exec(`INSERT INTO tree_spaces (tenant_id, id, name) VALUES ('t1', 's1', 'space')`)
+		e.plant(1)
+		err = e.do(e.removeSpace)
+		if o := OutcomeOf(err); !errors.Is(err, ErrInUse) || o.Status != http.StatusConflict || o.Code != ErrorCodeInUse {
+			t.Fatalf("the delete of a space with a node gave %v (%+v)", err, o)
+		}
+		if marked := e.count(`SELECT count(*) FROM tree_spaces WHERE removed_at IS NOT NULL`); marked != 0 || len(e.removals()) != 0 || e.stored() != 9 {
+			t.Fatalf("the refused delete left %d marks, %d messages and %d rows", marked, len(e.removals()), e.stored())
+		}
+		e.exec(`DELETE FROM tree_comments`, `DELETE FROM tree_notes`, `DELETE FROM tree_nodes`)
+		if err := e.do(e.removeSpace); err != nil {
+			t.Fatalf("the delete of a space with no node left: %v", err)
+		}
+		if got := e.stored(); got != 0 || len(e.removals()) != 0 {
+			t.Fatalf("%d rows and %d messages are left", got, len(e.removals()))
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC79-T12 A row with no row below it is deleted at once with no message", func(t *testing.T) {
 		e := newRemovalEnv(t)
 		if err := e.do(e.removeSpace); err != nil {

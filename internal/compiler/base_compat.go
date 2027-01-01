@@ -1526,7 +1526,7 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 			}
 		case "tree":
 			entity.Tree = ""
-		case "follows":
+		case types.FollowsKind, types.UnfollowsKind:
 			// followsFaults compares the references themselves.
 		case "unique":
 			if change.UniqueOfField(service.Entities) {
@@ -1999,25 +1999,38 @@ func relaxFaults(base, head *types.ServiceDeclaration) []BaseFault {
 }
 
 // followsFaults refuses follows: true on a reference that the base has without it, unless a follows step adds it, and the
-// end of follows, for which there is no step (ST-DECL-INV130): the table that the rows follow has the mark of its removed
-// rows, and the release that runs now has removed rows with rows below them. A reference that the head adds with its
+// end of follows, unless the base has the expand step of an unfollows of the reference and the head its contract step
+// (ST-DECL-INV130): the table that the rows follow has the mark of its removed rows, and the release that runs now can
+// have removed rows with rows below them. A reference that the head adds with its
 // field or its entity has its mark from the add step.
 func followsFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	var faults []BaseFault
-	for _, now := range head.Entities {
-		at := slices.IndexFunc(base.Entities, func(e types.Entity) bool { return e.Name == now.Name })
+	before := slices.Concat(base.Entities, base.DroppedEntities)
+	for _, now := range slices.Concat(head.Entities, head.DroppedEntities) {
+		at := slices.IndexFunc(before, func(e types.Entity) bool { return e.Name == now.Name })
 		if at < 0 {
 			continue
 		}
-		was := base.Entities[at]
+		was := before[at]
 		for _, f := range now.Fields {
-			before, after := was.References[f.Name].Follows, now.References[f.Name].Follows
-			if before == after || !slices.ContainsFunc(was.Fields, func(w types.Field) bool { return w.Name == f.Name }) {
+			had, has := was.References[f.Name].Follows, now.References[f.Name].Follows
+			if had == has || !slices.ContainsFunc(was.Fields, func(w types.Field) bool { return w.Name == f.Name }) {
 				continue
 			}
 			fault := BaseFault{Rule: BaseCompatRule, Entity: now.Name, Field: f.Name}
-			if before {
-				fault.Message = fmt.Sprintf("the head takes follows from the reference %s of %s, and no schema step does this yet: a removed row of %s can still have rows of %s below it; keep follows: true", f.Name, now.Name, f.To, now.Name)
+			if had {
+				open := slices.IndexFunc(base.SchemaChanges, func(c types.SchemaChange) bool {
+					return c.Kind == types.UnfollowsKind && c.Entity == now.Name && c.Field == f.Name && phaseOf(base, c.ID) == "expand"
+				})
+				if open < 0 {
+					fault.Message = fmt.Sprintf("the head takes follows from the reference %s of %s, and a deleted row of %s can still have rows of %s below it, which the new release would show again; keep follows: true in this release and declare an unfollows step, and take follows away in the release after it", f.Name, now.Name, f.To, now.Name)
+					fault.Declare = []SuggestedChange{{ID: kebab(now.Name) + "-" + kebab(f.Name) + "-unfollows", Kind: types.UnfollowsKind, Entity: now.Name, Field: f.Name, Phase: "expand"}}
+				} else if id := base.SchemaChanges[open].ID; phaseOf(head, id) != "contract" {
+					fault.Message = fmt.Sprintf("the head takes follows from the reference %s of %s, and the schema change %s has no contract step; put the contract step at the end of the schema history", f.Name, now.Name, id)
+					fault.Declare = []SuggestedChange{suggestion(base, id, "contract")}
+				} else {
+					continue
+				}
 			} else if slices.ContainsFunc(head.SchemaChanges, func(c types.SchemaChange) bool {
 				return c.Kind == "follows" && c.Entity == now.Name && c.Field == f.Name && !slices.ContainsFunc(base.SchemaChanges, func(b types.SchemaChange) bool { return b.ID == c.ID })
 			}) {

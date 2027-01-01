@@ -9,7 +9,7 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate`, `index`, `tree` and `follows`. The schema history puts the steps of the
+`seal`, `relate`, `index`, `tree`, `follows` and `unfollows`. The schema history puts the steps of the
 changes in order. A step moves one change
 to `expand` or to `contract`.
 
@@ -532,8 +532,63 @@ worker deletes such a task too. A row that refers to the project and does not
 follow it stops the removal: its message waits, and it ends when you delete that
 row. So do the first delete of a large row after the deploy.
 
-`stego compat` names the follows step to declare. No step takes `follows` away yet,
-so the check against the base refuses it.
+`stego compat` names the follows step to declare. An unfollows step takes `follows`
+away again.
+
+## Unfollows steps
+
+An unfollows step takes `follows: true` off a reference, in two releases
+(ST-SUP-RC01-OC61). You need both, because rows that a caller deleted can still be
+in their tables. The worker deletes them, and until then only `follows` hides them.
+
+The first release keeps `follows: true` and has the expand step:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add, follows: true}
+schema_changes:
+  - {id: task-ends, kind: unfollows, entity: Task, field: project_id}
+schema_history:
+  - {change: task-ends, phase: expand}
+```
+
+From this release, the delete of a project with a task is refused with 409
+`reference.in_use`. A delete that the release before began goes on: its rows stay
+hidden, and the worker deletes them.
+
+The second release takes `follows: true` out and has the contract step:
+
+```yaml
+entities:
+  - name: Task
+    references:
+      project_id: {relation: project, permission: add}
+schema_history:
+  - {change: task-ends, phase: expand}
+  - {change: task-ends, phase: contract}
+```
+
+The migration job refuses the contract step, and changes nothing, in two cases:
+
+- A pod of a release before the expand step still runs.
+- A deleted row is left that the new release would show again. The line
+  `migrate: the step is refused` names the change and the number of rows. Let the
+  first release run until its worker deleted them, and run the job again. If the
+  number does not go down, do what [Run a service with a
+  tree](trees.md#run-a-service-with-a-tree) tells.
+
+Rows of a retired tenant do not count: no release shows them.
+
+**References on one way.** When a comment follows a task, and the task follows a
+project, end the upper reference first, or both in one release. `stego validate`
+refuses to end the lower one alone: a comment would keep a task that must go with
+its project.
+
+The column `removed_at` and the indexes stay in the tables. The pods of the first
+release read them while the second release starts. The column is empty and takes no
+space in a row. When you add `follows` again later, its step finds them.
 
 ## Unique steps
 

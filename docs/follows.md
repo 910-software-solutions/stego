@@ -141,6 +141,13 @@ When the tables have rows, a reference gets `follows: true` with a step of the
 kind `follows` (see [Follows steps](schema-changes.md#follows-steps)). A new
 entity or a new reference needs no such step: the step that adds it does the work.
 
-No step takes `follows` away yet, and none drops an entity whose rows follow.
-`stego validate` and the check against the base refuse both. To stop the use of
-such an entity, keep it, and take it from the collections.
+## Switch it off again
+
+To take `follows` off a reference takes two releases, with a step of the kind
+`unfollows` (see [Unfollows steps](schema-changes.md#unfollows-steps)). In the
+first one, a delete of a project with tasks is refused again. In the second one,
+`follows: true` goes. `stego compat` refuses a change that takes it away at once,
+and names the step to declare.
+
+To drop an entity whose rows follow, switch it off first, and drop the entity in the
+release after the second one.
