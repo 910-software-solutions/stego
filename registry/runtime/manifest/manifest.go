@@ -796,7 +796,8 @@ func namedFunctions(cat *catalog, signatures []signature) map[uint32]string {
 
 // checkSearchPath gives a fault for each relation that has the name of a table of the manifest in a schema of the
 // search path of the session (path, as current_schemas(true) gives it) that comes before the schema of the table, or
-// in any schema of the path when the path does not hold that schema: a name with no schema resolves to it first. It
+// in any schema of the path when the path does not hold that schema: a name with no schema resolves to it first. A
+// relation that is a table of the manifest itself gives none. It
 // gives a fault for each function that has the name of a function of the manifest in a schema of the path before the
 // schema of that function, when the path holds that schema. It also refuses a schema
 // named after the role of the session (role), which the default search path "$user", public puts first.
@@ -818,8 +819,13 @@ func checkSearchPath(ctx context.Context, tx *sql.Tx, m Manifest, path []string,
 	}
 	type object struct{ kind, schema, name string }
 	var objects []object
+	// A table of the manifest is no stranger in the place of another one: Check holds it to the manifest, and each
+	// statement names the schema of its tables. So an entity Message has the table public.messages beside
+	// stego_outbox.messages.
+	declared := map[string]bool{}
 	for _, t := range m.Tables {
 		objects = append(objects, object{"relation", t.Schema, t.Name})
+		declared[tableKey(t.Schema, t.Name)] = true
 	}
 	for _, f := range m.Functions {
 		schema, fn, _ := strings.Cut(f.Name, ".")
@@ -868,6 +874,9 @@ func checkSearchPath(ctx context.Context, tx *sql.Tx, m Manifest, path []string,
 		}
 		before := earlier(o.schema)
 		for _, schema := range found[o.kind+"\x1f"+o.name] {
+			if o.kind == "relation" && declared[tableKey(schema, o.name)] {
+				continue
+			}
 			if schema != o.schema && slices.Contains(before, schema) {
 				faults = append(faults, fmt.Sprintf("the %s %s.%s comes before %s.%s on the search path of the session", o.kind, schema, o.name, o.schema, o.name))
 			}
