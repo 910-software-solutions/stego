@@ -131,7 +131,7 @@ func TestSpiceDBContainer(t *testing.T) {
 		}
 		run := docker[0]
 		for _, pair := range [][2]string{{"--user", "65532:65532"}, {"--cap-drop", "ALL"}, {"--security-opt", "no-new-privileges"},
-			{"--memory", "256m"}, {"--cpus", "1"}, {"--pids-limit", "512"}, {"--publish", "127.0.0.1::50051"}, {"--name", name}} {
+			{"--memory", "512m"}, {"--cpus", "1"}, {"--pids-limit", "512"}, {"--publish", "127.0.0.1::50051"}, {"--name", name}} {
 			if !hasPair(run, pair[0], pair[1]) {
 				t.Errorf("the run has no %s %s: %v", pair[0], pair[1], run)
 			}

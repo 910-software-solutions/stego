@@ -17,8 +17,9 @@
 //
 // SpiceDB (ST-STD-LOCAL-R04): SpiceDB starts one container of SpiceDBImage for each test that calls it, with podman
 // first and docker next, as the PostgreSQL container does: as the image's own unprivileged user (65532), with no
-// capabilities and no new privileges, with 256 MiB of memory, one CPU and at most 512 processes, published on
-// 127.0.0.1 at a free port only. The image holds only the spicedb and grpc_health_probe programs, so it has no timeout
+// capabilities and no new privileges, with 512 MiB of memory, one CPU and at most 512 processes, published on
+// 127.0.0.1 at a free port only. The check of the generated file service, which writes and removes the relationships of
+// 4,000 rows, used 213 MiB (docker stats), and SpiceDB refuses requests when its memory is nearly full. The image holds only the spicedb and grpc_health_probe programs, so it has no timeout
 // program for an entrypoint. Its time limit is the --timeout of podman, and for both tools the reaper, which removes
 // the container when the time limit ends. The cleanup of the test, Main and the reaper remove it (ST-STD-LOCAL-R05).
 // When neither podman nor docker is on PATH, the test fails with the reason.
@@ -619,7 +620,7 @@ func startSpiceDB(args []string) (string, string, error) {
 func spiceDBArguments(path, name string, life time.Duration, args []string) []string {
 	run := []string{"run", "--detach", "--rm", "--name", name,
 		"--user", "65532:65532", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--memory", "256m", "--cpus", "1", "--pids-limit", "512", "--stop-timeout", "1",
+		"--memory", "512m", "--cpus", "1", "--pids-limit", "512", "--stop-timeout", "1",
 		"--publish", "127.0.0.1::50051"}
 	// The image has no timeout program; podman ends the container itself at the time limit. For docker, the reaper
 	// holds the time limit.
