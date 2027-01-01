@@ -39,7 +39,8 @@ experimental_acceptances:
 `
 
 // subscriptionSchema is the schema of the scaffold with the grant of each worker: its service account holds the
-// relation worker_record_orders or worker_record_carriers of each tenant (ST-SUP-RC35-OC13).
+// relation worker_record_orders or worker_record_carriers of each tenant (ST-SUP-RC35-OC13). Its service type is that of the
+// scaffold, through which a person opens a tenant.
 const subscriptionSchema = `definition user {}
 
 // The operators who resolve a parked outbox message (ST-SUP-RC29-OC20).
@@ -50,9 +51,11 @@ definition outbox_destination {
 
 definition service {
 	relation operator: user
+	relation opener: user | user:*
 	relation admin: user
 	permission provision = operator
 	permission retire = operator
+	permission open_tenant = opener
 }
 
 definition greeting {

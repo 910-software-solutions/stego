@@ -1259,6 +1259,14 @@ environment:
     required: true
     description: The file of the preshared key of SpiceDB. The service does not start when it has no value.
     secret: false
+  - name: STEGO_SPICEDB_TAKE_OVER
+    read_by:
+      - spicedb-authz
+    type: string
+    required: false
+    description: The permanent ID of the service whose SpiceDB the migration job takes over once, or no_service for a schema that names none. When it has no value, the job refuses the SpiceDB of another service.
+    secret: false
+    read_by_mode: migrate
   - name: STEGO_WORKER_DATABASE_URL
     read_by:
       - postgres-adapter

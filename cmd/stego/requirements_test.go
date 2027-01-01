@@ -1293,10 +1293,11 @@ func TestMigrationCredentialStaysOutOfTheBase(t *testing.T) {
 				t.Errorf("STEGO_MIGRATION_DATABASE_URL takes its value from %+v, want the key url of %s-database-owner", variable.SecretSource, service)
 			}
 		}
-		// The lists of the operators and the openers hold no credential (ST-SUP-RP14-LC15).
+		// The lists of the operators and the openers hold no credential (ST-SUP-RP14-LC15), nor does the name of the
+		// service whose SpiceDB the job takes over.
 		slices.Sort(migration)
 		if want := []string{"STEGO_MIGRATION_DATABASE_URL", "STEGO_MIGRATION_DATABASE_URL_FILE", "STEGO_PROVISIONING_OPENERS", "STEGO_PROVISIONING_OPENERS_FILE",
-			"STEGO_PROVISIONING_OPERATORS", "STEGO_PROVISIONING_OPERATORS_FILE"}; !slices.Equal(migration, want) {
+			"STEGO_PROVISIONING_OPERATORS", "STEGO_PROVISIONING_OPERATORS_FILE", "STEGO_SPICEDB_TAKE_OVER"}; !slices.Equal(migration, want) {
 			t.Errorf("the platform requirements mark %v as read by the migration job, want %v", migration, want)
 		}
 		// The owner credential is in a secret need of its own, and the need that the Deployment reads does not hold it

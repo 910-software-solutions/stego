@@ -482,8 +482,9 @@ func TestSchemaStepPlan(t *testing.T) {
 	})
 	t.Run("ST-GEN-UC12-R01-T01 Plan lists a new schema step with its kind, phase, migration, trigger and backfill", func(t *testing.T) {
 		t.Parallel()
-		s := newSmallService(t)
-		s.write(t, "service.yaml", noteFields(retypedTitle)+titleRetype)
+		// The notes have no collection, so the new type breaks no client and the plan is about the step alone.
+		s := newHiddenNotes(t)
+		s.write(t, "service.yaml", hiddenNotes(noteFields(retypedTitle))+titleRetype)
 		planned := s.must(t, "plan", "--base", "HEAD")
 		want := "1. note-title-retype: retype Note.title at expand; migration internal/storage/migrations/step_0001_note-title-retype_expand.sql; " +
 			"trigger notes_title_sync; backfill in the migration job under the lease stego.backfill.note-title-retype"
