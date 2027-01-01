@@ -107,7 +107,15 @@ func (s *searchTurn) shared(ctx context.Context) error {
 	return s.take(ctx, s.core.searches, s.person())
 }
 
-func (s *searchTurn) person() string { return s.core.principal.Subject().String() }
+// person is the key of the person of the search: a guest is the person of the account, whose places as a guest and as a
+// member are the same.
+func (s *searchTurn) person() string {
+	subject := s.core.principal.Subject()
+	if s.core.principal.IsGuest() {
+		subject.Type = "user"
+	}
+	return subject.String()
+}
 
 // end gives back what the search holds.
 func (s *searchTurn) end() {

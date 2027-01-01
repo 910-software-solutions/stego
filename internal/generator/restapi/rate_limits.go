@@ -67,10 +67,10 @@ func addSearchLimited(responses map[string]openAPIResponse) {
 	responses["429"] = response
 }
 
-// searched tells whether a list of the entity e reads the rows that the resource search of the provider gives: each list of
-// an entity of small expected cardinality, and, in a service with guests, each list of a guest (ST-SUP-RP11-LC31).
+// searched tells whether a list of the entity e can read the rows that the resource search of the provider gives: each
+// list of an entity of small expected cardinality does, and each list of a guest (ST-SUP-RP11-LC31).
 func searched(tenants *gen.Tenancy, e types.Entity) bool {
-	return e.ExpectedCardinality == types.CardinalitySmall || tenants != nil && tenants.Guests != nil
+	return e.ExpectedCardinality == types.CardinalitySmall || tenants != nil && tenants.Guests != nil && e.ResourceType != ""
 }
 
 // addRateLimited adds the 429 answer of a rate limit, with Retry-After, to the responses of an operation, beside a

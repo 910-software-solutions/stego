@@ -359,6 +359,9 @@ func TestGuestsWiring(t *testing.T) {
 		}
 	}
 	checkMembership(t, p, binary, "TestGuests", guestsChecks)
+	checkMembership(t, p, binary, "TestGuestManyRows", []string{
+		"ST-SUP-RP11-LC31-T05 The reads of a person stay fast and none fails, while a guest with 19,000 rows in another tenant runs 20 lists at one time",
+	})
 }
 
 // wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can

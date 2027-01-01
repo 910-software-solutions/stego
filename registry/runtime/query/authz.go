@@ -347,8 +347,9 @@ var ErrTooManyKeys = errors.New("query: the resource search gives more keys than
 
 // MaxGuestForeignResults is the most results of other tenants that a list of a guest reads in the resource search. It is
 // larger than MaxForeignResults, because a guest of many tenants has no other way to a list: theirs never pages the table
-// (ST-SUP-RP11-LC31).
-const MaxGuestForeignResults = 5 * MaxForeignResults
+// (ST-SUP-RP11-LC31). It is no larger, because each page of a search costs the provider more the more results there are:
+// with this bound a list holds its place for about a second.
+const MaxGuestForeignResults = 2 * MaxForeignResults
 
 // ErrGuestList is the error of a list of a guest who may view more than MaxSearchKeys rows of the entity in the tenant, or
 // whose search read MaxGuestForeignResults results of other tenants before its end. The caller gets 422 with the code
