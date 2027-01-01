@@ -1343,6 +1343,13 @@ type Wiring struct {
 	// component can supply it.
 	MigrationJob *MigrationJobSpec
 
+	// StartCheck selects the generated functions of the check of the start,
+	// the process with the one argument check: main.go calls Begin before
+	// anything else and then runs run, whose constructors open nothing and
+	// which returns before the service listens. Only one component can
+	// supply them.
+	StartCheck *StartCheckSpec
+
 	// SchemaCheck selects a generated function with signature
 	// func(context.Context, *sql.DB) error that main.go runs after the
 	// database ping and before the access check, at the stage that the
@@ -1380,6 +1387,17 @@ type MigrationJobSpec struct {
 	Namespace string
 	Function  string
 	Stage     string
+}
+
+// StartCheckSpec names the generated functions of the check of the start, in
+// the package of the import path Namespace. Begin, with signature func(),
+// makes the process the check. Database, with signature func() *sql.DB, gives
+// the check a pool that opens no connection, in place of the database that
+// main.go opens for its constructors, and gives nil in each other process.
+type StartCheckSpec struct {
+	Namespace string
+	Begin     string
+	Database  string
 }
 
 // SchemaCheckSpec names the generated schema check and the function with

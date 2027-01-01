@@ -40,6 +40,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -1145,18 +1146,18 @@ func OneOf(value string, values ...string) bool { return slices.Contains(values,
 func FileName(value string) bool { _, ok := files.SafeName(value); return ok }
 
 // MustPattern compiles the declared pattern of a field, an RE2 expression that matches anywhere in the value as a
-// JSON Schema pattern does, and panics when it does not compile. The generated code calls it once for each pattern,
-// in a package-level variable; the generator compiled the pattern first.
-func MustPattern(pattern string) *regexp.Regexp { return regexp.MustCompile(pattern) }
-
-// Must gives v, and panics on an error: for a declaration that the generator checked, such as one of NewEntity,
-// NewCommand or authz.ParseRelation, which does not fail.
-func Must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
+// JSON Schema pattern does, and fails as Must does when it does not compile. The generated code calls it once for each
+// pattern, in a package-level variable; the generator compiled the pattern first.
+func MustPattern(pattern string) *regexp.Regexp {
+	compiled, err := regexp.Compile(pattern)
+	return Must(compiled, fault.Declared("pattern", "", "", err))
 }
+
+// Must gives v: for a declaration that the generator checked, such as one of NewEntity, NewCommand or
+// authz.ParseRelation. The generated code calls it in the package initialisation, before main can report a failure: there
+// an error writes the failure record of the process with its reason, and no Go stack, and ends the process with the exit
+// code 1. Outside the package initialisation Must panics on an error.
+func Must[T any](v T, err error) T { return fault.Must(v, err) }
 
 // ClonePointer gives a copy of the value that p points to, or nil.
 func ClonePointer[T any](p *T) *T {

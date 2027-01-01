@@ -17,6 +17,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -273,11 +274,15 @@ func (w *Worker) Register(d Destination) error {
 	}
 	// Each destination has a claim slot of its own, and the slots stay within MaxBatchSize (ST-SUP-RP01-LC34).
 	if len(w.destinations) >= MaxBatchSize {
-		return fmt.Errorf("outbox: the worker holds at most %d destinations", MaxBatchSize)
+		return fault.Declared("destinations", "outbox_worker", destinationsRemedy,
+			fmt.Errorf("outbox: the worker holds at most %d destinations", MaxBatchSize))
 	}
 	w.destinations[d.Name] = d
 	return nil
 }
+
+// destinationsRemedy is the remedy of a service with more destinations than a worker holds.
+var destinationsRemedy = fmt.Sprintf("the outbox worker of a service holds at most %d destinations, with those that stego registers for the audit sink, the authorization relay and the after slots: declare fewer destinations of consuming workers and effects, run stego apply and build the service again", MaxBatchSize)
 
 // Purger removes at most limit rows of a table that a component of the service keeps beside the queue, such as the
 // refused records of a Kafka inbox, and gives how many it removed. The purge timer of the worker runs it.

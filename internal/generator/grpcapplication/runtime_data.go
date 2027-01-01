@@ -458,7 +458,7 @@ func renderServer(ctx gen.Context, p *rpcPlan) ([]byte, error) {
 	f("// subjectType is the subject type of the schema that a verified identity maps to.\nconst subjectType = %q\n\n", p.subjectType)
 	f("// Service is the runtime wiring of the service, which main.go gives NewRuntime: the runtimes of the running service,\n")
 	f("// the retention of the idempotency keys and whether the process runs the api mode.\n")
-	f("type Service interface {\n\tService() *service.Service\n\tRetention() time.Duration\n\tServesAPI() bool\n}\n\n")
+	f("type Service interface {\n\tService() *service.Service\n\tRetention() time.Duration\n\tServesAPI() bool\n\tChecking() bool\n}\n\n")
 	f("// Runtime is the gRPC application: the transport runtime, or none in a process that does not run the api mode.\n")
 	f("type Runtime struct{ transport *transport.Runtime }\n\n")
 	f("// NewRuntime makes the handler of each declared method on the runtimes of svc and the transport runtime that\n")
@@ -506,6 +506,7 @@ func renderServer(ctx gen.Context, p *rpcPlan) ([]byte, error) {
 	}
 	// The service runtime verifies the token and, for a service that declares its provisioning, refuses a tenant that
 	// the tenant list does not hold as active with PERMISSION_DENIED (ST-SUP-RC27-OC11).
+	f("\t// The check of the start makes the handlers and opens no listener.\n\tif svc.Checking() {\n\t\treturn &Runtime{}, nil\n\t}\n")
 	f("\tauthenticate := func(ctx context.Context, token string) (context.Context, error) { return rt.Authenticate(ctx, \"Bearer \"+token) }\n")
 	f("\tserver, err := transport.New(authenticate, func(registrar grpc.ServiceRegistrar) error {\n")
 	for i, s := range p.services {

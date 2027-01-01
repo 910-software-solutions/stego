@@ -3,6 +3,11 @@
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/modules.go"}
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_linux.go"}
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/confined_linux.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/confined_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/session_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/session_unix.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/startcheck.go"}
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
 {"record_id":"ST-DECL-EN02-DM","file":"internal/types/tree.go"}
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}

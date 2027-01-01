@@ -27,10 +27,17 @@ func writeHTTPListen(buf *bytes.Buffer) {
 `)
 }
 
-// writeHTTPStart writes the start of the HTTP server before the parts of the service are built.
-func writeHTTPStart(buf *bytes.Buffer) {
+// writeHTTPStart writes the start of the HTTP server before the parts of the service are built. The process of the check
+// (checked) reads no setting and opens no listener.
+func writeHTTPStart(buf *bytes.Buffer, checked bool) {
+	if !checked {
+		writeHTTPListen(buf)
+		buf.WriteString("\tstegoHTTP := stegoStartHTTP(ctx, listener)\n\tdefer stegoHTTP.stop()\n")
+		return
+	}
+	buf.WriteString("\tvar stegoHTTP *stegoHTTPStart\n\tif !stegoCheck {\n")
 	writeHTTPListen(buf)
-	buf.WriteString("\tstegoHTTP := stegoStartHTTP(ctx, listener)\n\tdefer stegoHTTP.stop()\n")
+	buf.WriteString("\tstegoHTTP = stegoStartHTTP(ctx, listener)\n\tdefer stegoHTTP.stop()\n\t}\n")
 }
 
 // httpAddressSource gives the address of the HTTP server and the faults of a refused setting and of a refused

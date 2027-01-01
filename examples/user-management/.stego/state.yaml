@@ -160,7 +160,7 @@ last_applied:
         internal/authz/authz.go: c4a6ead3bbef39075eb89579e1cd4685708e7935216d5f80a45874894a21b2fd
         internal/authz/schema.zed: b382c6f80470de6fcb1f3f36a6a45db58f52bdf53ffa8760f8344cea2d42c61f
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
-        internal/stegoruntime/runtime.go: 90b6458ebe2a7ac8569cc65bd6ede03cc8e9dcc26a67b96d00ac66a83d11f1d8
+        internal/stegoruntime/runtime.go: 607fee0b8b1a6b3570b8894ae5c5de5b87f6fd86257e391580192e7fc78df6bc
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
         internal/storage/migrate.go: 1ea0cddd047124344ab926e90f98ca00a39e48cc3d0efa76a3a40fe488216f0e
         internal/storage/migrations/001_initial.sql: 101f991cab8be1fd465ad8c484ab842c0e56c27d56d4c4222527b96cce36ce3e
@@ -173,7 +173,7 @@ last_applied:
         internal/tenancy/migrations/roles.sql: 14b52e7c3840dba3b1a493c37710dee0f6c0156291b23dd88516ea91176f4e21
         internal/tenancy/migrations/row_security.sql: 6813d74ed06f5df636433d5335339bcb4338f05de418002cd7ef94b60f44b6d9
         internal/tenancy/row_security.go: 2bb886395e6477b5fc6f135c9c7f3b885cccdde90e4b188983436e3741c177fd
-        main.go: 5bbef7b9847c7e1b9a1f832cdb232101150c5d29bac08f8650f562fbf953caf2
+        main.go: 00e221a5b4b23e4305e2e907cafb94affaa370a720b2eeb3f5932f29e7a085de
         probes/observations.json: 3219f8292bdb4a47a2882aa87528a231132ea9219db88c094ea0051559fad046
         probes/probes.go: d008e60c2fa9a0b1872a64c188b03c20bcb35603a24af874f447aa5a1393596b
         slots/after_create.go: 03242bcad46578176c9ac819f42390080ebebb94f72c480316f09740289ad80f
@@ -198,7 +198,7 @@ last_applied:
         slots/validate_operators.go: 9a6b461075eab73624b2d67c378256162732270002904cd6aad2a0a13b6abcc0
         tracing/runtime.go: 8d0318dfbc512aedae7e460914878c65ef1e898a02f75862e2d4f57213fc14dd
     project_files:
-        Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
+        Containerfile: b72784e841686c9dc6ba044150ca2a84a44972666fd7ca37dfe8e9e880ac2d27
         architecture/architecture.json: 11838e3075eae9829d361b7daa811318ea95753be16642b06dd61f5d90bc80ae
         architecture/index.html: 58e7c1a9119f7ce052053f0c75f90c2fa50a56859d6cc1772af1e2011234f1af
         deploy/base/deployment.yaml: a13a300e42decf4dce4f1d79dbf73226156be97af88d22921fff06edda4fe3a2

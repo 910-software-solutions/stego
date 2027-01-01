@@ -17,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -767,7 +768,8 @@ func (e *Entity[T]) largestFile() (most int64) {
 // NewEntity checks the declaration of one entity and makes its repository declaration. It refuses a missing name,
 // statement or function, a statement that does not take the tenant as $1, a locked read without its lock clause,
 // and a negative LockAtMost.
-func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
+func NewEntity[T any](spec EntitySpec[T]) (_ *Entity[T], err error) {
+	defer func() { err = fault.Refused("entity", spec.Name, err) }()
 	if spec.Name == "" {
 		return nil, errors.New("command: an entity needs a name")
 	}
@@ -1192,7 +1194,8 @@ func (l *List[T]) With(params ...any) *List[T] {
 // Every handle takes only a list that the generated CommandSpec.Lists or WorkerSpec.Lists of its declaration
 // declares, so a list that a fill makes itself is refused at its use (ST-SUP-RP10-LC38). A value is at most one of a
 // constant, the time of the run and a parameter, and each parameter name is given once.
-func NewList[T any](e *Entity[T], spec ListSpec) (*List[T], error) {
+func NewList[T any](e *Entity[T], spec ListSpec) (_ *List[T], err error) {
+	defer func() { err = fault.Refused("list", spec.Name, err) }()
 	if e == nil || spec.Name == "" || !strings.Contains(spec.Read, "$1") {
 		return nil, errors.New("command: a list needs its entity, a name and a Read statement that takes the tenant as $1")
 	}

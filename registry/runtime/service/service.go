@@ -34,8 +34,8 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
-	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -295,6 +295,9 @@ type Service struct {
 	door *door
 	// single tells that the tenancy kind of the service is single, as Parts.SingleTenant.
 	single bool
+	// checking tells that Check made the service: the pools of the worker mode open nothing (openPool), and the relay
+	// writes no relationship (relationships).
+	checking bool
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
@@ -334,7 +337,7 @@ func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings 
 // that New runs when it ends, a step that runs beside others when New takes its result, and each load of the key set
 // when it ends; and the duration of New on a line service.start.runtime (StartTotalEvent).
 func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
-	if err := p.check(); err != nil {
+	if err := checkDeclaration(s, p); err != nil {
 		return nil, err
 	}
 	declaredLimits, err := newLimits(p.Limits, p.SingleTenant, nil)
@@ -381,9 +384,6 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	// A database whose migration ledger does not hold the last migration of this release has not had the migration
 	// Job of the release: New refuses it, and NewWaiting asks the ledger again until the Job is done
 	// (ST-SUP-RP14-LC07). The check runs before the release report, so a refused start never reports its release.
-	if p.Workers.TenantSchema == "" {
-		return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
-	}
 	stage = stages.begin(StageMigrationLedger)
 	if err := checkMigrations(ctx, svc.pool, p); err != nil {
 		logRefusedMigration(ctx, err)
@@ -426,46 +426,16 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.chargeDB, err = chargesOpen.take(ctx); err != nil {
 		return nil, &databaseError{err: err}
 	}
-	if svc.queue, err = p.NewQueue(svc.pool); err != nil {
-		return nil, err
-	}
-	auditQueue, err := p.AuditQueue(svc.queue)
-	if err != nil {
-		return nil, err
-	}
-	if svc.writer, err = audit.NewWriter(auditQueue, nil); err != nil {
+	if err = svc.wireQueue(); err != nil {
 		return nil, err
 	}
 	if svc.spice, err = spiceReach.take(ctx); err != nil {
 		return nil, err
 	}
-	if svc.provider, err = authz.NewSpiceDB(svc.spice); err != nil {
+	if err = svc.wireAuthz(); err != nil {
 		return nil, err
 	}
-	if svc.authz, err = p.NewAuthz(svc.pool, svc.provider, svc.queue); err != nil {
-		return nil, err
-	}
-	// The telemetry runtime takes the instance identity of the HTTP telemetry of the process, when the generated code
-	// gives it, so each line of one process names one instance (core49 follow-up).
-	if p.Instance != "" {
-		svc.telemetry, err = otel.NewWithInstance(p.Service, p.Instance, probe.SpanNames()...)
-	} else {
-		svc.telemetry, err = otel.New(p.Service, probe.SpanNames()...)
-	}
-	if err != nil {
-		return nil, err
-	}
-	identifyLog(svc.telemetry.Service(), svc.telemetry.Instance())
-	workerNames := p.WorkerNames
-	if len(p.Workers.Trees) > 0 {
-		// The runs of the removal of a tree have the observations of a declared worker (ST-SUP-RP10-LC67).
-		workerNames = append(slices.Clone(workerNames), command.TreeRemovalWorker)
-	}
-	builtins, err := probe.NewBuiltins(workerNames, nil)
-	if err != nil {
-		return nil, err
-	}
-	if svc.probes, err = probe.Start(svc.telemetry, builtins); err != nil {
+	if err = svc.wireTelemetry(); err != nil {
 		return nil, err
 	}
 	// A database that does not satisfy the schema manifest is an alert, not a refusal (F10, owner, 2026-11-13).
@@ -478,157 +448,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	svc.issuers = s.issuers()
 	svc.domainTimes, svc.publicURL = s.DomainTimes, s.PublicURL
 	limits.log(ctx, declaredLimits)
-	svc.issuers, svc.single = s.issuers(), p.SingleTenant
-	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
-	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
-	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {
-		return nil, err
-	}
-	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType, svc.accounts)
-	if err := p.Members.fixLimits(svc.door, p.Provisioning); err != nil {
-		return nil, err
-	}
-	trust := verifierSettings(s, p, svc.keys.of)
-	trust.Accounts = svc.accounts
-	if svc.verifier, err = authn.New(trust); err != nil {
-		return nil, err
-	}
-	config := command.Config{DB: svc.pool, AuditDB: svc.auditDB, ChargeDB: svc.chargeDB, Authz: svc.authz, Audit: svc.writer, SchemaSteps: p.SchemaSteps,
-		AuditSettings: p.AuditSettings, Outbox: svc.queue, Probes: svc.probes, Service: p.Service,
-		ServiceVersion: s.ServiceVersion, DeclarationVersion: p.DeclarationVersion, ProblemBase: p.ProblemType, Ring: s.Ring,
-		// Each command runtime logs through the log provider of the service, so the lines command.attempts.failed and
-		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
-		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
-		Logger: svc.telemetry.LoggerProvider(),
-		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
-		Viewers: p.ViewersKept > 0}
-	if p.Members != nil && len(p.Members.DirectoryRoles) > 0 {
-		config.DirectorySchema = p.Workers.TenantSchema
-	}
-	// The requests of the tenants share the main pool, so that one tenant cannot hold each connection of it. Each
-	// command and query runtime of the requests takes from this one share (ST-SUP-RP10-LC68, ST-SUP-RP11-LC29).
-	var share limit.Places
-	if !p.SingleTenant {
-		if share, err = sharedPool(svc.pool.Stats().MaxOpenConnections, s.TenantConnections); err != nil {
-			return nil, err
-		}
-	}
-	config.Share = share
-	// The counter of the charges of counted checks that cannot commit (ST-SUP-RP10-LC54; security review of PR #482, I4).
-	config.Meter = svc.telemetry.MeterProvider()
-	// The pod computes the canonical digest of the schema of its own release once, at start, and a reference to a
-	// row of the same call is decided by its create only while SpiceDB serves a schema of that digest
-	// (ST-SUP-RP10-LC59).
-	if p.SchemaText != "" {
-		if config.SchemaGate, err = authz.NewSchemaGate(p.SchemaText, svc.provider, svc.authz.DecisionTimeout()); err != nil {
-			return nil, fmt.Errorf("service: the authorization schema of the release: %w", err)
-		}
-	}
-	if err := ringNeeded(p, s.Ring); err != nil {
-		return nil, err
-	}
-	svc.ring = s.Ring
-	var fileStore *files.Store
-	if p.Files != nil {
-		if s.Files == nil || s.Files.Transfers == nil {
-			return nil, errors.New("service: the service has a file field, and its settings do not hold those of the files")
-		}
-		if fileStore, err = files.NewStore(s.Ring); err != nil {
-			return nil, err
-		}
-		if config.FileSpace = s.Files.TenantBytes; config.FileSpace == 0 {
-			config.FileSpace = p.Files.TenantBytes
-		}
-		config.Transfers, svc.fileRowGone, svc.fileRemoveShare = s.Files.Transfers, s.Files.RowGone, s.Files.RemoveShare
-		if p.Files.ObjectStorage {
-			if fileStore, err = svc.openFileStore(ctx, fileStore, s.Files.Outside); err != nil {
-				return nil, err
-			}
-			config.FilesLeave, config.FilesWaiting = s.Files.Outside.to() != "", s.Files.Outside.waiting
-		}
-		config.Files, svc.files, svc.scanners = fileStore, fileStore, s.Files.Scanners
-	}
-	gate, err := tenant.NewGate(svc.pool, p.Workers.TenantSchema, tenant.MaxGateAge)
-	if err != nil {
-		return nil, err
-	}
-	// A consumer of the service runs no fill for a message of a tenant that is not active (ST-SUP-RC27-OC12).
-	config.Tenants = gate
-	if len(p.Commands) > 0 {
-		config.Entities = p.Commands
-		if svc.commands, err = command.New(ctx, config); err != nil {
-			return nil, err
-		}
-	}
-	if len(p.Collections) > 0 {
-		config.Entities = p.Collections
-		if svc.collections, err = command.New(ctx, config); err != nil {
-			return nil, err
-		}
-	}
-	if len(p.WorkerEntities) > 0 {
-		// The worker runs and the consumed messages run on the runtime of the workers' entities; a consumer runs no
-		// fill for a message of a tenant that is not active (ST-SUP-RC27-OC12).
-		config.Entities = p.WorkerEntities
-		// A consumer attempt that does not commit writes one warn log line through the log provider (ST-SUP-RC35-OC06).
-		workers := config
-		// The runs of the workers and the consumers have a fixed number of slots already, and take no place of the
-		// share of the requests (ST-SUP-RP10-LC68).
-		workers.Share = nil
-		if p.declaresTenant() && svc.provider != nil {
-			// A consumer runs no fill before the tuple of its worker is in SpiceDB, which Provision and the reconcile
-			// of the controller write (ST-SUP-RC35-OC18).
-			workers.WorkerTuples = svc.provider
-		}
-		if svc.workers, err = command.New(ctx, workers); err != nil {
-			return nil, err
-		}
-	}
-	// Provision and Retire are commands of their own, on a command runtime with no entity (ST-SUP-RC27-OC09), which logs
-	// the outcomes that write no audit row (ST-SUP-RC27-OC10).
-	config.Entities = nil
-	provisioning, err := command.New(ctx, config)
-	if err != nil {
-		return nil, err
-	}
-	if svc.tenants, err = newProvisioning(svc, s, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
-		return nil, err
-	}
-	activityMonths := 0
-	if p.Activity {
-		activityMonths = p.Workers.RetentionMonths
-	}
-	if svc.queries, err = query.New(query.Config{ActivityMonths: activityMonths, ViewersKept: p.ViewersKept, DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
-		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
-		DeclarationVersion: p.DeclarationVersion, CursorKey: s.CursorKey,
-		ExtraCursorKeys: extraKeys(s.ExtraCursorKey), ProblemBase: p.ProblemType,
-		Meter: svc.telemetry.MeterProvider(), Files: fileStore, Transfers: config.Transfers, Share: share}); err != nil {
-		return nil, err
-	}
-	// The tenant list of the operator, when the schema declares list_tenants (ST-SUP-RC27-OC16); its cursor is sealed
-	// as the query cursors are.
-	if p.Provisioning.List != "" {
-		list := command.TenantListSpec{ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
-			Cursors: svc.queries}
-		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, list); err != nil {
-			return nil, err
-		}
-	}
-	// The routes of the members of a tenant, whose cursor is sealed as the query cursors are too (ST-SUP-RC27-OC25).
-	if p.Members != nil {
-		if svc.tenants.people, err = p.Members.serve(svc); err != nil {
-			return nil, err
-		}
-	}
-	if p.Guests != nil {
-		if svc.tenants.shares, err = p.Guests.serve(svc); err != nil {
-			return nil, err
-		}
-	}
-	// The parked-message list and resolve of an operator, which the generated code serves in the api mode only
-	// (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
-	svc.version = s.ServiceVersion
-	if svc.parked, err = newParked(svc); err != nil {
+	if err = svc.wireRuntimes(ctx, s, limits); err != nil {
 		return nil, err
 	}
 	if p.Provisioning.RetiringRoute != "" {
@@ -1042,8 +862,10 @@ func (svc *Service) Ping(ctx context.Context) error {
 
 // joinedManifest is the schema manifest that New checks at the start and the migration job checks at its end: the
 // manifest of the declared parts (Parts.Schema) joined with the manifests of the audit record, the outbox, the
-// authorization runtime and the key table for the runtime role runtimeRole, owned by the owner role of the parts.
-func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
+// authorization runtime and the key table for the runtime role runtimeRole, owned by the owner role of the parts. A
+// manifest that does not validate, such as one that names a table twice, is a fault of the declaration.
+func joinedManifest(p Parts, runtimeRole string) (_ manifest.Manifest, err error) {
+	defer func() { err = fault.Declared("schema_manifest", "tables", manifestRemedy, err) }()
 	record, err := audit.Manifest(audit.Config{AnchorPeriod: p.Workers.AnchorPeriod, RetentionMonths: p.Workers.RetentionMonths, RuntimeRole: runtimeRole,
 		Activity: p.Activity})
 	if err != nil {
@@ -1098,8 +920,11 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 			}
 		}
 	}
-	return want, nil
+	return want, want.Validate()
 }
+
+// manifestRemedy is the remedy of a declaration whose tables give no valid schema manifest.
+const manifestRemedy = "the tables of the entities and the tables of the runtime give no valid schema: two tables have one name, or a name, a type or a rule is not one that the catalog check takes; run env -i ./service check, which names the table and needs no setting; rename the entity or correct its fields in service.yaml, run stego apply and build the service again"
 
 // runtimeGrant reads a GRANT statement of the runtime role, without its grantee: its privileges, the kind of its
 // object and the quoted object. grantedTable reads the schema and the name of a table from its object. The manifest
@@ -1573,12 +1398,18 @@ func identifyLog(service, instance string) {
 // service.start.authn.keys for another key source that it refused, service.start.schema_manifest for a database that
 // does not hold the schema manifest (ST-SUP-RP14-LC06), service.start.migration for a database whose migration
 // ledger does not hold the last migration of the release (ST-SUP-RP14-LC07) or holds a migration of a later release
-// that this release cannot accept (ST-SUP-RC01-OC28), and empty for every other failure.
+// that this release cannot accept (ST-SUP-RC01-OC28), the stage of a refused Check, and empty for every other failure.
 func StartStage(err error) string {
 	var setting *SettingError
 	var database *databaseError
 	var spice *spiceDBError
+	var checked *checkError
+	var step *StepError
 	switch {
+	case errors.As(err, &checked):
+		return checked.stage
+	case errors.As(err, &step):
+		return Stage(err)
 	case errors.As(err, &setting) && setting.Component != "" && setting.Variable != "":
 		return "service.start.setting." + setting.Component + "." + setting.Variable
 	case errors.As(err, &database):
