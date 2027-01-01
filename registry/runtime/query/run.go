@@ -69,7 +69,8 @@ type Config struct {
 	// Meter, when it is not nil, records the metric query.list.over_bound: the count of ordered lists of an entity of
 	// small expected cardinality whose resource search gave more than MaxSearchKeys keys, by entity
 	// (ST-SUP-RP11-LC20); query.list.search_abandoned, the count of such lists that paged the table, because their
-	// search gave MaxForeignResults results of other tenants, by entity; and query.view.failed, the count of the views
+	// search gave MaxForeignResults results of other tenants, by entity; query.list.search_busy, the count of the lists that
+	// got ErrSearchBusy, by entity (ST-SUP-RP11-LC32); and query.view.failed, the count of the views
 	// that were not written, by entity (ST-SUP-RP11-LC28). Nil records no metric.
 	Meter metric.MeterProvider
 	// Files is the store of the file fields of the service, and Transfers holds the places for the transfers of the
@@ -101,6 +102,9 @@ type Runtime struct {
 	transfers   *files.Transfers
 	// searchAbandoned counts the lists over MaxForeignResults by entity; nil without a Meter.
 	searchAbandoned metric.Int64Counter
+	// searches are the places of the long searches, and searchBusy counts the lists that got none (ST-SUP-RP11-LC32).
+	searches   *limit.Share
+	searchBusy metric.Int64Counter
 
 	cursorAEAD cipher.AEAD
 	// share is Config.Share.
@@ -163,7 +167,8 @@ func New(cfg Config) (*Runtime, error) {
 	rt := &Runtime{db: cfg.DB, auditDB: cfg.AuditDB, audit: cfg.Audit, settings: cfg.AuditSettings, authz: cfg.Authz,
 		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase,
 		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept,
-		files: cfg.Files, transfers: cfg.Transfers, share: cfg.Share}
+		files: cfg.Files, transfers: cfg.Transfers, share: cfg.Share,
+		searches: longSearches(cfg.DB.Stats().MaxOpenConnections)}
 	if cfg.Meter != nil {
 		counter, err := cfg.Meter.Meter(instrumentation).Int64Counter("query.list.over_bound",
 			metric.WithDescription("The lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))
@@ -178,6 +183,10 @@ func New(cfg Config) (*Runtime, error) {
 		rt.searchAbandoned, err = cfg.Meter.Meter(instrumentation).Int64Counter("query.list.search_abandoned",
 			metric.WithDescription("The lists of an entity of small expected cardinality that paged the table, because their resource search mostly gave results of other tenants, by entity."))
 		if err != nil {
+			return nil, err
+		}
+		if rt.searchBusy, err = cfg.Meter.Meter(instrumentation).Int64Counter("query.list.search_busy",
+			metric.WithDescription("The lists that were answered 429 rate.search_limited, because their long resource search got no place in time, by entity.")); err != nil {
 			return nil, err
 		}
 	}
@@ -420,28 +429,9 @@ func runFillOnce[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], 
 		b.Call.Rollback()
 		return errors.New("query: the probe call is not bound to the tenant, the principal and the name of the query")
 	}
-	if rt.share != nil {
-		// The place comes before the connection, so a busy tenant waits in a line of its own and not in the line of
-		// the pool, where each other tenant waits too (ST-SUP-RP11-LC29). This defer runs after the one that ends the
-		// transaction.
-		give, err := rt.share.Take(ctx, b.Tenant.ID())
-		if err != nil {
-			b.Call.Returned()
-			b.Call.Rollback()
-			return err
-		}
-		defer give()
-	}
-	tx, err := tenant.Begin(ctx, rt.db, b.Tenant, txOptions)
+	// The tenant's place comes before the connection, and goes back after the end of the transaction.
+	conn, err := rt.connect(ctx, b.Tenant)
 	if err != nil {
-		b.Call.Returned()
-		b.Call.Rollback()
-		return err
-	}
-	// Each statement of the query ends within StatementTimeout, so a list with a filter that matches few rows of a
-	// large table cannot hold the connection (ST-SUP-RP11-LC07, ST-SUP-RP11-LC20).
-	if _, err := tx.ExecContext(ctx, statementTimeoutSQL); err != nil {
-		_ = tx.Rollback()
 		b.Call.Returned()
 		b.Call.Rollback()
 		return err
@@ -451,17 +441,20 @@ func runFillOnce[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], 
 	defer func() {
 		if h != nil {
 			h.core.life.close()
+			// A list that waited for a place has another transaction now (pause).
+			conn = h.core.connection
 		}
 		b.Call.Returned()
+		conn.end()
 		if !committed {
-			_ = tx.Rollback()
 			b.Call.Rollback()
 		}
 	}()
-	h, err = bind(ctx, rt, tx, b.Tenant, b.Principal, q, b.Probe(bound))
+	h, err = bind(ctx, rt, conn.tx, b.Tenant, b.Principal, q, b.Probe(bound))
 	if err != nil {
 		return err
 	}
+	h.core.connection = conn
 	// The request ID is one that the server made; a bound call with none gets a new one (ST-SUP-RP11-LC19).
 	h.core.requestID = b.RequestID
 	if h.core.requestID == "" {
@@ -473,6 +466,9 @@ func runFillOnce[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], 
 	b.Call.Returned()
 	if rt.afterFill != nil {
 		rt.afterFill()
+	}
+	if h.core.lost != nil {
+		fillErr = h.core.lost
 	}
 	if fillErr == nil {
 		fillErr = h.core.audit.failure()
@@ -490,7 +486,7 @@ func runFillOnce[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], 
 		logFillFailure(ctx, q.name, fillErr)
 		return fillErr
 	}
-	if err := tenant.Commit(ctx, tx, b.Tenant); err != nil {
+	if err := tenant.Commit(ctx, h.core.tx, b.Tenant); err != nil {
 		// tenant.Commit rolled back or tried to commit; the deferred rollback finds the transaction done.
 		return err
 	}

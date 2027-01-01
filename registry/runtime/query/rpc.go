@@ -302,6 +302,8 @@ func rpcCode(httpStatus int) codes.Code {
 		return codes.Aborted
 	case http.StatusPreconditionFailed:
 		return codes.FailedPrecondition
+	case http.StatusTooManyRequests:
+		return codes.ResourceExhausted
 	case http.StatusServiceUnavailable:
 		return codes.Unavailable
 	case StatusClientClosedRequest:

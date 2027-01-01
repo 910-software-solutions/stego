@@ -368,21 +368,23 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 //
 // A list of a guest never pages the table, because the pages would tell how many rows of the tenant they may not view. Over
 // MaxSearchKeys or MaxGuestForeignResults it fails with ErrGuestList (ST-SUP-RP11-LC31).
+//
+// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
 	keys, seen, foreign := []string{}, map[string]bool{}, 0
 	guest := c.principal.IsGuest()
 	var token authz.PageToken
-	for {
-		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit})
+	place := func() {}
+	defer func() { place() }()
+	for long := false; ; {
+		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
+		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, authz.Page{Token: token, Limit: MaxLimit, Single: true})
 		if errors.Is(err, authz.ErrNoSearch) {
 			return nil, err
 		}
-		if exhausted := errors.Is(err, authz.ErrSearchExhausted); exhausted && !guest {
-			c.abandoned(ctx, e)
-			return nil, nil
-		} else if err != nil && !exhausted {
+		if err != nil {
 			return nil, undecided(ctx, e.spec.Name, err)
 		}
 		foreign += found.Dropped
@@ -409,6 +411,13 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 			return nil, nil
 		}
 		token = found.Next
+		if !long {
+			give, err := c.searchPlace(ctx, e)
+			if err != nil {
+				return nil, err
+			}
+			long, place = true, give
+		}
 	}
 }
 

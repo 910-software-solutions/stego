@@ -384,6 +384,9 @@ func (p PageToken) Provider() string {
 type Page struct {
 	Token PageToken
 	Limit int
+	// Single asks Handle.Search for one page of the provider. Such a page may be empty before the end: Next tells the
+	// end, and Dropped the results of other tenants. A provider reads nothing of it.
+	Single bool
 }
 
 // SearchRequest is a resource search, in the shape of OpenID AuthZEN 1.0: the resources of one type that the
