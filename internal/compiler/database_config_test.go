@@ -18,8 +18,12 @@ func TestGeneratedDatabaseConfiguration(t *testing.T) {
 	t.Run("ST-GEN-INV16-T the emitted database settings run with their stage test, which names a refused setting by its variable and no value", func(t *testing.T) {
 		project := t.TempDir()
 		files := map[string][]byte{
-			"go.mod":         []byte("module example.com/databaseconfig\ngo 1.26.12\n"),
-			"config.go":      []byte("package main\nimport(\"os\";\"errors\";\"path/filepath\";\"syscall\";\"io\";\"strings\")\n" + databaseConfigSource),
+			"go.mod": []byte("module example.com/databaseconfig\ngo 1.26.12\n"),
+			"config.go": []byte("package main\nimport(\"os\";\"errors\";\"path/filepath\";\"syscall\";\"io\";\"strings\";\"net\")\n" + databaseConfigSource + `
+// The readers of a cause, which the failure source of main gives (serviceFailureSource).
+func stegoSQLState(error) string { return "" }
+func stegoCauseClass(error) string { return "" }
+`),
 			"config_test.go": databaseConfigTests,
 		}
 		for name, data := range files {

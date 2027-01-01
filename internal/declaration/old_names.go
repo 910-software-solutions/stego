@@ -17,6 +17,8 @@ var envelopeNames = []string{"id", "kind", "href"}
 func validateOldNames(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	version, _ := gen.MajorVersion(service.BasePath)
+	// One name stands for one field in all the versions that the service serves together.
+	earliest := gen.EarliestVersion(service.BasePath, service.EarlierVersions)
 	kinds := map[string]string{}
 	for ei, e := range service.Entities {
 		if e.DroppedBy != "" {
@@ -34,7 +36,7 @@ func validateOldNames(service *types.ServiceDeclaration) []ValidationError {
 				refuse(path+".last_version", fmt.Sprint(old.LastVersion), "the old name %s of the entity %s has the last version %d; it is the last major version of the API that serves the name, from 1 to %d, the version of the base path", old.Name, e.WrittenName(), old.LastVersion, version)
 			}
 		}
-		for _, member := range gen.EntityMembers(e, version) {
+		for _, member := range gen.EntityMembers(e, earliest) {
 			if other, taken := kinds[member.Name]; taken && member.Old || taken && other != e.WrittenName() {
 				refuse(".old_names", member.Name, "the API would show %s for the entity %s and for the entity %s; a name of the API stands for one entity", member.Name, other, e.WrittenName())
 				continue
@@ -65,7 +67,7 @@ func validateOldNames(service *types.ServiceDeclaration) []ValidationError {
 					refuse(path+".last_version", fmt.Sprint(old.LastVersion), "the old name %s of the field %s has the last version %d; it is the last major version of the API that serves the name, from 1 to %d, the version of the base path", old.Name, f.WrittenName(), old.LastVersion, version)
 				}
 			}
-			for i, member := range gen.APIMembers(f, version) {
+			for i, member := range gen.APIMembers(f, earliest) {
 				path := ".name"
 				if i > 0 {
 					path = ".old_names"

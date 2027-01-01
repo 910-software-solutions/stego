@@ -75,7 +75,7 @@ func (twoTenants) Open(string) (driver.Conn, error)             { return twoTena
 func (twoTenants) Prepare(string) (driver.Stmt, error)          { return nil, errors.ErrUnsupported }
 func (twoTenants) Close() error                                 { return nil }
 func (twoTenants) Begin() (driver.Tx, error)                    { return nil, errors.ErrUnsupported }
-func (twoTenants) Columns() []string                            { return []string{"tenant_id"} }
+func (twoTenants) Columns() []string                            { return []string{"tenant_id", "sign_ins", "guest"} }
 
 func (twoTenants) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
 	if len(args) == 1 && args[0].Value == "user:"+accounttest.ID("https://issuer.example", "eve") {
@@ -88,7 +88,7 @@ func (r *twoTenants) Next(dest []driver.Value) error {
 	if r.next++; r.next > 2 {
 		return io.EOF
 	}
-	dest[0] = "t" + strconv.Itoa(r.next)
+	dest[0], dest[1], dest[2] = "t"+strconv.Itoa(r.next), "", false
 	return nil
 }
 
@@ -311,6 +311,12 @@ func TestDoor(t *testing.T) {
 			f.want("another route", f.codes(4, "GET", "/api/v1/orders", f.token("ann", "t1")), "200 200 200 200")
 			f.want("another caller", f.codes(1, "POST", "/api/v1/orders", f.token("ben", "t1")), "200")
 		}
+		// The routes that accept an invitation by its secret have such a limit.
+		accepts := newDoorFixture(t, Limits{Mode: LimitNone}, nil)
+		if err := accepts.svc.door.fixAccept("accept-invitation", "POST /api/v1/orders"); err != nil {
+			t.Fatal(err)
+		}
+		accepts.want("twelve secrets in a minute", accepts.codes(12, "POST", "/api/v1/orders", accepts.token("ann", "t1")), strings.Repeat("200 ", 10)+"caller caller")
 		// A caller that a full table cannot count could guess with no limit, so the fixed route refuses it. A route with
 		// another limit serves it.
 		full := newDoorFixture(t, Limits{Mode: LimitEnforce, Routes: []RouteLimit{{Name: "commands.send-campaign", Patterns: []string{"POST /api/v1/campaigns"}, Caller: slow(1)}}}, nil)

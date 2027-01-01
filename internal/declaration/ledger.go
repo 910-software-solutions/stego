@@ -176,7 +176,8 @@ func validateMoney(service *types.ServiceDeclaration) []ValidationError {
 			fault("ledger-transfer-codes", path+".transfer_codes", "", nil, "ledger %q names no transfer codes; a ledger names the codes of the transfers it accepts, such as transfer_codes: [topup, purchase]", e.Name)
 		}
 		seen := map[string]bool{}
-		for i, code := range ledger.TransferCodes {
+		for i, c := range ledger.TransferCodes {
+			code := c.Name
 			at := fmt.Sprintf("%s.transfer_codes[%d]", path, i)
 			if !ledgerNameForm.MatchString(code) {
 				fault("name-form", at, code, []string{ledgerNameForm.String()}, "ledger %q has the transfer code %q, which does not match %s", e.Name, code, ledgerNameForm)

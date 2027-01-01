@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -27,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/ports"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
+	"golang.org/x/mod/semver"
 )
 
 // ValidationError is one fault of the check, as Declaring's fault list holds it (ST-DECL-RM01).
@@ -55,7 +57,7 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 	}
 	result, err := validateSource(input, source)
 	if result != nil {
-		result.Settings = declaration.ResolvedSettings(source.Service)
+		result.Settings = append(declaration.ResolvedSettings(source.Service), guestReachSettings(source.Service, input.ProjectDir)...)
 		unproved := result.Warnings
 		result.Warnings = aliasNotices(source.Registry, source.Service, declaration.Warnings(source.Service))
 		result.Warnings = append(result.Warnings, scopedAccessWarnings(source.Service, input.ProjectDir)...)
@@ -63,6 +65,9 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 			result.Warnings = append(result.Warnings, declaration.RateLimitWarnings(service)...)
 		}
 		result.Warnings = append(result.Warnings, unproved...)
+		for _, ended := range EndedVersions(source.Service, time.Now()) {
+			result.Warnings = append(result.Warnings, ValidationError{Category: "service", Rule: "api-version-ended", Path: "earlier_versions", Message: ended})
+		}
 		declaration.NoteRenamed(source.Service, result.Warnings)
 	}
 	return result, err
@@ -83,6 +88,65 @@ func ScopedAccessWarnings(input ReconcilerInput) []ValidationError {
 // its parent (declaration.ScopedAccessWarnings, ST-SUP-Q156), from the schema that the declaration binds in the
 // project folder. A schema that cannot be read gives none: the checks of the schema report it.
 func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) []ValidationError {
+	schema := boundSchema(service, projectDir)
+	if schema == nil {
+		return nil
+	}
+	// An entity that a worker can create with no parent needs the worker's permission on the type tenant
+	// (ST-SUP-RP10-LC17, ST-SUP-Q164 (b)).
+	// A worker's permission on each resource type it decides reaches its relation on the type tenant (walkthrough 28,
+	// CHK-WREL).
+	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
+	// The activity and the viewers of a row name people (ST-SUP-RC20-OC70).
+	warnings = append(warnings, declaration.FeedWildcardWarnings(service, schema)...)
+	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
+	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
+	// A tree whose rows below a row cannot be deleted with it, and a share that each create gives its caller
+	// (ST-DECL-INV118).
+	warnings = append(warnings, declaration.TreeWarnings(service, schema)...)
+	if moveAccessPending(projectDir, "v"+MoveAccessRuntimeVersion) {
+		warnings = append(warnings, declaration.MoveAccessWarnings(service, schema)...)
+	}
+	// A permission that nobody can hold hides its rows with no other sign.
+	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
+	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
+}
+
+// MoveAccessRuntimeVersion is the first runtime library version that decides a move of a row on the row that it leaves
+// too (ST-SUP-RP10-LC05). The bump that releases it sets it to its own version, with no v before it: the next run of
+// scripts/runtime-bump.sh refuses a Go source that still names the version before as "vX.Y.Z".
+const MoveAccessRuntimeVersion = "0.270.0"
+
+// moveAccessPending tells whether the last apply of the project took a runtime library before version first, so the
+// next apply changes who may move a row (ST-DECL-INV85). A record that names no runtime library, or a version that does
+// not parse, counts as before. A project with no apply yet, or with a record that cannot be read, has no such upgrade.
+func moveAccessPending(projectDir, first string) bool {
+	state, err := LoadState(filepath.Join(projectDir, ".stego", "state.yaml"))
+	if err != nil || state == nil || state.LastApplied == nil {
+		return false
+	}
+	archetype := state.LastApplied.Archetype
+	if archetype == nil || archetype.Runtime == nil || !semver.IsValid(archetype.Runtime.Version) {
+		return true
+	}
+	return semver.Compare(archetype.Runtime.Version, first) < 0
+}
+
+// serveGuests lets a service have guests (ST-DECL-EN32). It is false until the security reading of their runtime is done,
+// so validate refuses tenancy.guests in each service.
+var serveGuests = false
+
+// guestReachSettings gives what each share of the service opens to a guest (ST-DECL-INV134).
+func guestReachSettings(service *types.ServiceDeclaration, projectDir string) []declaration.Setting {
+	if service == nil || service.Tenancy == nil || service.Tenancy.Guests == nil {
+		return nil
+	}
+	return declaration.GuestReachSettings(service, boundSchema(service, projectDir))
+}
+
+// boundSchema gives the authorization schema that the declaration binds in the project folder, or nil when it binds none
+// or when it cannot be read, which the checks of the schema report.
+func boundSchema(service *types.ServiceDeclaration, projectDir string) *declaration.AuthzSchema {
 	if service == nil || service.Authorization == nil || service.Authorization.SchemaPath == "" {
 		return nil
 	}
@@ -95,18 +159,7 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	if err != nil {
 		return nil
 	}
-	// An entity that a worker can create with no parent needs the worker's permission on the type tenant
-	// (ST-SUP-RP10-LC17, ST-SUP-Q164 (b)).
-	// A worker's permission on each resource type it decides reaches its relation on the type tenant (walkthrough 28,
-	// CHK-WREL).
-	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
-	// The activity and the viewers of a row name people (ST-SUP-RC20-OC70).
-	warnings = append(warnings, declaration.FeedWildcardWarnings(service, schema)...)
-	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
-	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
-	// A permission that nobody can hold hides its rows with no other sign.
-	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
-	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
+	return schema
 }
 
 // aliasNotices gives, for each deprecated alias that the declaration binds, one notice that names the mixins of the
@@ -665,10 +718,13 @@ func readProjectFill(projectDir, name string) ([]byte, error) {
 // active components (ST-DECL-INV47), as ST-GEN-INV28 states for the routes of components. Declaring checks the
 // method and the form of each route, and that the routes of the declaration do not conflict with each other.
 func validateOperationRoutes(svcDecl *types.ServiceDeclaration, components map[string][]gen.HTTPRoute) []ValidationError {
-	type operation struct{ kind, name, path, route string }
+	type operation struct {
+		kind, name, path, route string
+		lastVersion             int
+	}
 	var operations []operation
 	for i, command := range svcDecl.Commands {
-		operations = append(operations, operation{"command", command.Name, fmt.Sprintf("commands[%d].route", i), command.Route})
+		operations = append(operations, operation{"command", command.Name, fmt.Sprintf("commands[%d].route", i), command.Route, command.LastVersion})
 	}
 	for i, query := range svcDecl.Queries {
 		if query.Route == "" {
@@ -676,7 +732,7 @@ func validateOperationRoutes(svcDecl *types.ServiceDeclaration, components map[s
 			// empty route of every other query.
 			continue
 		}
-		operations = append(operations, operation{"query", query.Name, fmt.Sprintf("queries[%d].route", i), query.Route})
+		operations = append(operations, operation{"query", query.Name, fmt.Sprintf("queries[%d].route", i), query.Route, query.LastVersion})
 	}
 	var faults []ValidationError
 	for _, op := range operations {
@@ -684,7 +740,7 @@ func validateOperationRoutes(svcDecl *types.ServiceDeclaration, components map[s
 		for name, routes := range components {
 			groups[name] = routes
 		}
-		groups[" "+op.kind+" "+op.name] = []gen.HTTPRoute{{Pattern: declaration.OperationPattern(svcDecl.BasePath, op.route)}}
+		groups[" "+op.kind+" "+op.name] = []gen.HTTPRoute{{Pattern: declaration.OperationPattern(types.VersionBase(svcDecl.BasePath, op.lastVersion), op.route)}}
 		if err := gen.ValidateHTTPRouteGroups(groups); err != nil {
 			faults = append(faults, ValidationError{Category: op.kind, Rule: "operation-route", Path: op.path, Found: op.route, Message: fmt.Sprintf("%s %q has the route %q, which conflicts with a route of the service: %v", op.kind, op.name, op.route, err)})
 		}
@@ -768,7 +824,9 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
 	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
+	// The routes of the shares are of the runtime data path (ST-DECL-EN32).
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
+	facts.GuestsUnserved = !serveGuests || components != nil && !facts.RuntimeData
 	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
 	// setting subject_claim, or sub.
 	slices.Sort(names)
@@ -1333,9 +1391,9 @@ func checkAuthorization(service *types.ServiceDeclaration, projectDir string) ([
 const authorizationComponent = "spicedb-authz"
 
 // schemaReader names the components that get the declaration's authorization schema among their inputs: the
-// authorization component, and the command and rest-api components, which read the relations of each resource type
-// (ST-SUP-Q118).
-var schemaReader = map[string]bool{authorizationComponent: true, commandComponent: true, restAPIComponent: true, workerComponent: true}
+// authorization component, the command and rest-api components, which read the relations of each resource type
+// (ST-SUP-Q118), the worker component, and the query component, which reads how the rights of a tree go down.
+var schemaReader = map[string]bool{authorizationComponent: true, commandComponent: true, restAPIComponent: true, workerComponent: true, queryComponent: true}
 
 // authorizationGeneratorMissing refuses generation of a declaration that binds authorization while the registry
 // holds no authorization component with a generator, so that STEGO never generates a service without the checks

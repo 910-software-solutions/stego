@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/command"
@@ -34,6 +35,9 @@ const (
 	// FileRowGoneSetting is how long a file stays whose row is gone while no delete named it, such as 24h, which holds when
 	// it is not set: from 0s to 720h (ST-SUP-RP31-LC02).
 	FileRowGoneSetting = "STEGO_FILES_ROW_GONE_WAIT"
+	// FileRemoveShareSetting is the largest share of the files, in percent, that one run of a cleaning may remove because it
+	// finds no row or no record of them: 1 to 100, or 10 when it is not set.
+	FileRemoveShareSetting = "STEGO_FILES_REMOVE_SHARE"
 )
 
 // FileCleanJobName is the name of the job that removes the uploads that did not end and the files whose row is gone, and FileCleanInterval its
@@ -70,6 +74,9 @@ type FileSettings struct {
 	Transfers *files.Transfers
 	// RowGone is how long a file stays whose row is gone.
 	RowGone time.Duration
+	// RemoveShare is the largest share of the files, in percent, that one run of a cleaning removes, or zero for
+	// files.RemoveShare.
+	RemoveShare int
 	// Outside are the settings of the object storage, which ReadFileStoreSettings reads for a service that declares it,
 	// and Scanners the providers of ReadFileScanners for a service with a scan.
 	Outside  *FileStoreSettings
@@ -109,7 +116,14 @@ func ReadFileSettings(oneTenant bool) (*FileSettings, error) {
 			return nil, settingError(FileRowGoneSetting, "is not a time from 0s to 720h, such as 24h")
 		}
 	}
-	return &FileSettings{TenantBytes: bytes, Transfers: transfers, RowGone: gone}, nil
+	share, err := number(FileRemoveShareSetting)
+	if err != nil {
+		return nil, err
+	}
+	if share > 100 {
+		return nil, settingError(FileRemoveShareSetting, "is more than 100")
+	}
+	return &FileSettings{TenantBytes: bytes, Transfers: transfers, RowGone: gone, RemoveShare: int(share)}, nil
 }
 
 // ReadLargeFileSettings adds the places for the files of more than 100 MiB to s. The generated code of a service with a
@@ -149,9 +163,15 @@ func number(name string) (int64, error) {
 }
 
 // fileRoles are the roles that read and write files: the runtime role, and the worker role when a consuming worker
-// uses an entity with a file field.
+// uses an entity with a file field, or when the rows of a tree have one, which the removal of the rows below a deleted
+// row deletes (ST-SUP-RP10-LC67).
 func fileRoles(p *Parts, runtimeRole, workerRole string) []string {
 	roles := []string{runtimeRole}
+	for _, e := range p.Files.Entities {
+		if slices.Contains(p.Workers.TreeTables, e.Table) {
+			return append(roles, workerRole)
+		}
+	}
 	if p.Workers.Consumers == nil {
 		return roles
 	}
@@ -225,14 +245,50 @@ func (svc *Service) fileCleanJob() (*lease.Job, error) {
 		return nil, errors.New("service: the cleaning of the files needs the schema of the tenant list")
 	}
 	// The objects of a file whose row is gone go with its record, through the outbox (ST-SUP-RP31-LC03).
-	cleaning := files.Cleaning{RowGone: svc.fileRowGone}
+	cleaning := files.Cleaning{RowGone: svc.fileRowGone, Guard: svc.fileGuard()}
 	if svc.parts.Files.ObjectStorage {
 		cleaning.Leave = func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
 			return filesoutbox.Leave(ctx, svc.queue, tx, objects)
 		}
 	}
+	// A cleaning that its guard stopped is no failed run: the health tells its reason until a run ends with none.
+	var reason atomic.Pointer[string]
 	return &lease.Job{Name: FileCleanJobName, Interval: FileCleanInterval, Run: func(ctx context.Context, _ *lease.Held) error {
-		_, err := files.Clean(ctx, svc.pool, schema, cleaning, svc.parts.Files.Entities...)
+		c := cleaning
+		reasons := []string{}
+		c.Stopped = func(err *files.StoppedError) { reasons = append(reasons, err.Reason) }
+		_, err := files.Clean(ctx, svc.pool, schema, c, svc.parts.Files.Entities...)
+		text := strings.Join(reasons, "; ")
+		reason.Store(&text)
 		return err
+	}, Degraded: func() string {
+		if text := reason.Load(); text != nil && *text != "" {
+			return "the removal of files whose row is gone stopped: " + *text
+		}
+		return ""
 	}}, nil
+}
+
+// fileGuard stops a cleaning of the files while the tables that it reads are not as the schema of this release states, and
+// when it would remove too many (ST-SUP-RP31-LC02).
+func (svc *Service) fileGuard() files.Guard {
+	return files.Guard{Share: svc.fileRemoveShare, Check: func(ctx context.Context) error {
+		var role string
+		if err := svc.pool.QueryRowContext(ctx, "SELECT current_user").Scan(&role); err != nil {
+			return fmt.Errorf("service: read the runtime role: %w", err)
+		}
+		want, err := joinedManifest(svc.parts, role)
+		if err != nil {
+			return err
+		}
+		return manifest.Check(ctx, svc.pool, fileTablesOf(want, svc.parts.Files.Entities))
+	}}
+}
+
+// fileTablesOf is the part of the manifest m that the cleanings of the files read: the tables of the files and those of the
+// entities with a file.
+func fileTablesOf(m manifest.Manifest, entities []files.Entity) manifest.Manifest {
+	return manifest.Manifest{Owner: m.Owner, Tables: slices.DeleteFunc(slices.Clone(m.Tables), func(t manifest.Table) bool {
+		return t.Schema != files.Schema && !(t.Schema == "public" && slices.ContainsFunc(entities, func(e files.Entity) bool { return e.Table == t.Name }))
+	})}
 }

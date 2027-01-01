@@ -101,7 +101,9 @@ func TestMyAccount(t *testing.T) {
 	}
 	type answer struct {
 		Account *string
-		SignIns []signIn `json:"sign_ins"`
+		SignIns []signIn   `json:"sign_ins"`
+		Until   *time.Time `json:"change_until"`
+		MaxAge  int        `json:"sign_in_max_age"`
 		Code    string
 	}
 	send := func(t *testing.T, method, path, credential, body string) (int, answer, *httptest.ResponseRecorder) {
@@ -242,6 +244,27 @@ func TestMyAccount(t *testing.T) {
 		}
 		if _, a, _ := send(t, http.MethodGet, base, good, ""); len(a.SignIns) != 1 {
 			t.Errorf("a refused addition left %+v", a.SignIns)
+		}
+	})
+	t.Run("ST-SUP-RC27-OC34-T07 A person learns before a change whether they must sign in again", func(t *testing.T) {
+		person(t, "microsoft", "dana")
+		for name, c := range map[string]struct {
+			by   string
+			left time.Duration
+		}{
+			"a sign-in of 5 minutes ago":  {token("microsoft", "dana", 5*time.Minute), 10 * time.Minute},
+			"a sign-in that is too old":   {token("microsoft", "dana", 16*time.Minute), 0},
+			"a sign-in that does not say": {token("microsoft", "dana", -1), 0},
+			"a sign-in with no account":   {token("microsoft", "not-dana", 0), 0},
+		} {
+			code, a, _ := send(t, http.MethodGet, base, c.by, "")
+			if code != http.StatusOK || a.MaxAge != 900 || (a.Until == nil) != (c.left == 0) {
+				t.Errorf("%s: got %d with %v and %d", name, code, a.Until, a.MaxAge)
+				continue
+			}
+			if a.Until != nil && (time.Until(*a.Until)-c.left).Abs() > 30*time.Second {
+				t.Errorf("%s: a change is possible until %v", name, a.Until)
+			}
 		}
 	})
 	t.Run("ST-SUP-RC27-OC34-T03 The sign-in of another person in use is not taken, and nobody ends the sign-in of another", func(t *testing.T) {

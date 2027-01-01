@@ -66,7 +66,7 @@ func walletContext(t *testing.T) gen.Context {
 		ComponentConfig: map[string]any{},
 		Entities: []types.Entity{
 			{Name: "Wallet", Kind: types.EntityKindLedger, EntityAuthorization: walletAuthorization(), Ledger: &types.Ledger{
-				Currency: types.Currencies{"EUR"}, TransferCodes: []string{"topup", "purchase"}, TwoPhase: yes(),
+				Currency: types.Currencies{"EUR"}, TransferCodes: []types.TransferCode{{Name: "topup"}, {Name: "purchase"}}, TwoPhase: yes(),
 				PendingTimeout: "15m", SnapshotEvery: every(3),
 				Accounts: []types.LedgerAccount{
 					{Name: "customer_wallet", Normal: "credit", Owner: "customer", MinBalance: &types.Money{Amount: types.MinorUnits{Text: "0", Whole: true}, Currency: "EUR"}},
@@ -74,7 +74,7 @@ func walletContext(t *testing.T) gen.Context {
 					{Name: "fees", Normal: "credit"},
 				}}},
 			{Name: "Loyalty", Kind: types.EntityKindLedger, Ledger: &types.Ledger{
-				Currency: types.Currencies{"USD"}, TransferCodes: []string{"earn"}, TwoPhase: yes(), PendingTimeout: "1h",
+				Currency: types.Currencies{"USD"}, TransferCodes: []types.TransferCode{{Name: "earn"}}, TwoPhase: yes(), PendingTimeout: "1h",
 				Accounts: []types.LedgerAccount{
 					{Name: "points", Normal: "credit"},
 					{Name: "issued", Normal: "debit", Hot: true},

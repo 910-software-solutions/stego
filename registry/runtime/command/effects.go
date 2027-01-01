@@ -38,9 +38,9 @@ type Destination struct {
 	Effects    []string
 }
 
-// reservedDestinations are the destinations that only the authorization handle and the audit runtime write to
-// (ST-SUP-RP10-LC07).
-var reservedDestinations = map[string]bool{authz.DestinationName: true, audit.SinkDestination: true}
+// reservedDestinations are the destinations that only the authorization handle, the audit runtime and the delete of a
+// row of a tree write to (ST-SUP-RP10-LC07, ST-SUP-RP10-LC67).
+var reservedDestinations = map[string]bool{authz.DestinationName: true, audit.SinkDestination: true, TreeRemovalDestination: true}
 
 // checkDestinations checks the declared destinations of a command or a worker and maps them by name.
 func checkDestinations(owner string, destinations []Destination) (map[string]Destination, error) {
@@ -296,6 +296,9 @@ func (f *Effects) Stage(ctx context.Context, destination, effect string, entity 
 	// sec-104, E2). A worker keeps its effects for a value that it reads, which its own permission decided.
 	if ro, _ := r.entityRef.(interface{ readOnly() bool }); s.mode == modeCommand && ro != nil && ro.readOnly() {
 		return fmt.Errorf("command: an effect of %s names a value of %s, which the command only reads; an effect is for a row that the command writes or locks", s.action, r.entity)
+	}
+	if err := s.guestWrite(r.entity, r.id); err != nil {
+		return err
 	}
 	// An effect is for a row the command or the worker may act on (ST-SUP-RP10-LC05): a command decides its
 	// permission on an entity with a resource type; a child entity, which has a Parent and no resource type, takes

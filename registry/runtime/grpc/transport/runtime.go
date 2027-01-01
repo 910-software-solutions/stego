@@ -152,7 +152,19 @@ type Options struct {
 	// TraceRPC observes a registered call before authentication. It must preserve
 	// cancellation and return a completion function that does not block.
 	TraceRPC func(context.Context, string) (context.Context, func(error))
+	// Deprecated gives, for each full method of an earlier major version of the API, the values of the header
+	// metadata deprecation and sunset, which each answer of the method has, a refusal too (ST-SUP-RP34). They have the
+	// form of the HTTP headers of RFC 9745 and RFC 8594, as gRPC has no form of its own.
+	Deprecated map[string][2]string
 }
+
+// announce sets the header metadata of a method of an earlier version of the API.
+func (o Options) announce(method string, set func(metadata.MD) error) {
+	if ends, old := o.Deprecated[method]; old {
+		_ = set(metadata.Pairs("deprecation", ends[0], "sunset", ends[1]))
+	}
+}
+
 type Runtime struct {
 	server          *grpc.Server
 	listener        net.Listener
@@ -173,11 +185,13 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 	}
 	var info func(context.Context) (string, time.Time)
 	var traceRPC func(context.Context, string) (context.Context, func(error))
+	var versions Options
 	var tenantOf func(context.Context) string
 	if len(options) == 1 {
 		tenantOf = options[0].Tenant
 		info = options[0].IdentityInfo
 		traceRPC = options[0].TraceRPC
+		versions = options[0]
 	}
 	streamTimeout, err := durationSetting("STEGO_GRPC_STREAM_TIMEOUT", 5*time.Minute, 30*time.Minute)
 	if err != nil {
@@ -252,6 +266,7 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 		grpc.MaxRecvMsgSize(MaxRequestBytes), grpc.MaxSendMsgSize(MaxResponseBytes), grpc.MaxHeaderListSize(32<<10), grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second),
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 60 * time.Second, Time: 2 * time.Hour, Timeout: 20 * time.Second}),
 		grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, call *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (result any, err error) {
+			versions.announce(call.FullMethod, func(md metadata.MD) error { return grpc.SetHeader(ctx, md) })
 			if traceRPC != nil {
 				var finish func(error)
 				ctx, finish = traceRPC(ctx, call.FullMethod)
@@ -290,6 +305,7 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			return result, err
 		}),
 		grpc.ChainStreamInterceptor(func(srv any, stream grpc.ServerStream, call *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+			versions.announce(call.FullMethod, stream.SetHeader)
 			if traceRPC != nil {
 				ctx, finish := traceRPC(stream.Context(), call.FullMethod)
 				stream = &traceStream{ServerStream: stream, ctx: ctx}

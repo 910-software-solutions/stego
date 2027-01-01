@@ -13,10 +13,10 @@ func TestColumnTypes(t *testing.T) {
 		source := strings.Join(strings.Fields(string(generated(t, shopContext(t))["queries/queries.go"])), " ")
 		want := `Types: map[string]query.ColumnType{"id": query.ColumnText, "order_id": query.ColumnText, ` +
 			`"card_last4": query.ColumnText, "amount": query.ColumnInt, "created_time": query.ColumnTime, ` +
-			`"updated_time": query.ColumnTime},`
+			`"updated_time": query.ColumnTime, "version": query.ColumnInt},`
 		// An entity with no pii field declares them too: the runtime takes a prefix condition only on a column of the
 		// type text (security review sec-73, L1).
-		order := `Types: map[string]query.ColumnType{"id": query.ColumnText, "status": query.ColumnText, "total": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},`
+		order := `Types: map[string]query.ColumnType{"id": query.ColumnText, "status": query.ColumnText, "total": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime, "version": query.ColumnInt},`
 		if n := strings.Count(source, "Types: map[string]query.ColumnType{"); n != strings.Count(source, "query.NewEntity(query.Spec{") || !strings.Contains(source, want) || !strings.Contains(source, order) {
 			t.Fatalf("queries.go has %d Types declarations, want one for each entity, %s for Charge and %s for Order:\n%s", n, want, order, source)
 		}

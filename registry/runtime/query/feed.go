@@ -311,7 +311,9 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 	found, within := false, true
 	var token authz.Token
 	if e.spec.ValidID == nil || e.spec.ValidID(request.ID) {
-		condition, args := "", []any{c.tenant.ID(), request.ID}
+		// The statement finds the rows that a read of the row finds: not one that a delete above it has taken out of
+		// its tree and that the worker has still to remove (ST-SUP-RP10-LC67).
+		condition, args := "", append([]any{c.tenant.ID()}, e.rowArguments(request.ID)...)
 		for _, w := range request.Within {
 			args = append(args, w.Value)
 			condition += fmt.Sprintf(" AND %s = $%d", w.Field, len(args))
@@ -320,7 +322,7 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 		if tokenColumn == "" {
 			tokenColumn = DefaultTokenColumn
 		}
-		rows, err := c.tx.QueryContext(ctx, "SELECT "+tokenColumn+", COALESCE(true"+condition+", false) FROM "+e.table+" WHERE "+TenantColumn+" = $1 AND "+e.spec.Key+" = $2", args...)
+		rows, err := c.tx.QueryContext(ctx, e.rowColumnsStatement(tokenColumn+", COALESCE(true"+condition+", false)"), args...)
 		if err != nil {
 			return false, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}
@@ -357,6 +359,7 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 	if !result.Allowed || !within {
 		return false, ErrNotFound
 	}
+	c.decide(true)
 	return found, nil
 }
 

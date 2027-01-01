@@ -3063,11 +3063,17 @@ func TestGenerate_OpenAPISingleResourceBareSchema(t *testing.T) {
 	createdContent := created["content"].(map[string]any)
 	createdMedia := createdContent["application/json"].(map[string]any)
 	createdSchema := createdMedia["schema"].(map[string]any)
-	if _, hasAllOf := createdSchema["allOf"]; hasAllOf {
-		t.Error("bare mode create response schema should not use allOf envelope")
+	// The row and the member version, and no member of the envelope.
+	parts, _ := createdSchema["allOf"].([]any)
+	if len(parts) != 2 || parts[0].(map[string]any)["$ref"] != "#/components/schemas/Item" {
+		t.Fatalf("bare mode create response schema should be the entity and its version, got %v", createdSchema)
 	}
-	if createdSchema["$ref"] != "#/components/schemas/Item" {
-		t.Errorf("bare mode create response schema should use direct $ref, got %v", createdSchema)
+	if parts[1].(map[string]any)["$ref"] != "#/components/schemas/StegoRowVersion" {
+		t.Errorf("bare mode create response schema refers to %v, want the version of a row", parts[1])
+	}
+	version := spec["components"].(map[string]any)["schemas"].(map[string]any)["StegoRowVersion"].(map[string]any)
+	if properties, _ := version["properties"].(map[string]any); len(properties) != 1 || properties["version"] == nil {
+		t.Errorf("bare mode create response schema adds %v, want the member version only", properties)
 	}
 }
 
@@ -3926,7 +3932,10 @@ func TestGenerate_CORSMiddleware_Generated(t *testing.T) {
 				if !strings.Contains(content, `CORS_ALLOWED_HEADERS`) {
 					t.Error("cors.go missing CORS_ALLOWED_HEADERS env var")
 				}
-				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,Stego-Tenant"`) {
+				if !strings.Contains(content, `w.Header().Set("Access-Control-Expose-Headers", "Retry-After,ETag")`) {
+					t.Error("cors.go does not expose the ETag, which a change names in If-Match")
+				}
+				if !strings.Contains(content, `allowedHeaders = "Content-Type,Authorization,If-Match,If-None-Match,Stego-Tenant"`) {
 					t.Error("cors.go missing default headers")
 				}
 
@@ -4441,7 +4450,7 @@ func TestRuntimeProblemAnswers(t *testing.T) {
 				}
 			}
 		}
-		if !strings.Contains(string(files["api/runtime.go"]), `Header: http.Header{"Content-Type": {"application/json"}}`) {
+		if !strings.Contains(string(files["api/runtime.go"]), `header := http.Header{"Content-Type": {"application/json"}}`) {
 			t.Error("jsonResponse does not set the JSON content type")
 		}
 	})
@@ -4497,10 +4506,10 @@ func TestRuntimeEnvelope(t *testing.T) {
 	files := crudFiles(t, crudContext())
 	t.Run("ST-SUP-RC20-OC06-T01 The emitted create handler presents the envelope", func(t *testing.T) {
 		presented := handlerFunc(t, files, "orders", "ordersPresented")
-		if !strings.Contains(presented, `return presentEntity(v, "Order", v.ID, "/api/v1/orders"+"/"+v.ID)`) {
+		if !strings.Contains(presented, `return presentVersion(presentEntity(v, "Order", v.ID, "/api/v1/orders"+"/"+v.ID), version)`) {
 			t.Errorf("ordersPresented does not present the envelope:\n%s", presented)
 		}
-		inOrder(t, "orders Create", handlerMethod(t, files, "orders", "Create"), "json.Marshal(ordersPresented(persisted))", "jsonResponse(http.StatusCreated, response)")
+		inOrder(t, "orders Create", handlerMethod(t, files, "orders", "Create"), "json.Marshal(ordersPresented(persisted, created.Version()))", "jsonResponse(http.StatusCreated, response, created.Version())")
 	})
 	t.Run("ST-SUP-RC20-OC08-T01 The emitted create handler makes a time-ordered identifier", func(t *testing.T) {
 		for _, c := range []string{"orders", "folder-books"} {
@@ -4526,7 +4535,7 @@ func TestRuntimeList(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC07-T02 Each list item is presented like a single resource", func(t *testing.T) {
-		if !strings.Contains(list, "items = append(items, selectFields(ordersPresented(item), fields))") {
+		if !strings.Contains(list, "items = append(items, selectFields(ordersPresented(item.value, item.version), fields))") {
 			t.Errorf("the list items are not presented as a single resource is:\n%s", list)
 		}
 	})

@@ -209,7 +209,7 @@ func (svc *Service) fileMoveJob() (*lease.Job, error) {
 	mover, err := files.NewMover(files.MoveConfig{DB: svc.pool, Schema: schema, Store: svc.files, To: to, Above: s.above, TakeOver: s.takeOver,
 		Leave: func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
 			return filesoutbox.Leave(ctx, svc.queue, tx, objects)
-		}, Oldest: filesoutbox.Oldest})
+		}, Oldest: filesoutbox.Oldest, Guard: svc.fileGuard()})
 	if err != nil {
 		return nil, err
 	}

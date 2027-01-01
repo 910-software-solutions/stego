@@ -61,6 +61,11 @@ const (
 	OpList   Operation = "list"
 	OpUpsert Operation = "upsert"
 	OpPatch  Operation = "patch"
+	// The reads of a collection over an entity that declares a tree (TreeOperations, ST-DECL-INV118).
+	OpChildren Operation = "children"
+	OpPath     Operation = "path"
+	OpSize     Operation = "size"
+	OpShared   Operation = "shared"
 	// OpActivity serves who created, changed and deleted a row, and OpViewers who viewed it and when they last did
 	// (ST-DECL-EN04, ST-SUP-RC20-OC70).
 	OpActivity Operation = "activity"
@@ -79,6 +84,11 @@ var ValidOperations = map[Operation]bool{
 	OpList:   true,
 	OpUpsert: true,
 	OpPatch:  true,
+
+	OpChildren: true,
+	OpPath:     true,
+	OpSize:     true,
+	OpShared:   true,
 
 	OpActivity: true,
 	OpViewers:  true,
@@ -133,6 +143,9 @@ type Field struct {
 	// (a)). create lets only a create set it; never lets no collection write set it, and a create stores its
 	// default. Omitted means always. A command or a worker may change the field in each case.
 	Writable string `yaml:"writable,omitempty" json:"Writable,omitempty"`
+	// ValueFrom is caller_id on a string field that a create fills with the subject ID of the caller: no client value
+	// sets it, and no later write changes it (ST-DECL-EN03, ST-DECL-INV119). Empty means no such source.
+	ValueFrom string `yaml:"value_from,omitempty" json:"ValueFrom,omitempty"`
 	// Attempts limits the wrong checks of a compare-only secret field: the runtime counts each check of the field
 	// before it verifies the value, and fails each check at the limit (ST-DECL-EN03, ST-DECL-INV104, decision
 	// ST-SUP-Q185 (a), security review of PR #451, H1). Nil is no limit.
@@ -152,6 +165,9 @@ type Field struct {
 	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
 	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
 	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// Versions is, for a file field only, VersionsKeep for a field that keeps each version of its file, or empty for one
+	// whose file is written once (ST-DECL-EN03).
+	Versions string `yaml:"versions,omitempty" json:"Versions,omitempty"`
 	// Scan is, for a file field only, the provider that checks each file before anyone reads it, or nil for none
 	// (ST-DECL-EN03, ST-SUP-RP31-LC06).
 	Scan *FileScan `yaml:"scan,omitempty" json:"Scan,omitempty"`
@@ -186,6 +202,9 @@ type Field struct {
 	// of the release before cannot hold a wider value. The table does not read them. The declaration never sets them.
 	HeldMin *float64 `yaml:"-" json:"HeldMin,omitempty"`
 	HeldMax *float64 `yaml:"-" json:"HeldMax,omitempty"`
+	// LastVersion is the last major version of the API that shows the field, and 0 for a field that the current version
+	// shows (ST-DECL-INV129). The stored field stays, for that version, until a schema change drops it.
+	LastVersion int `yaml:"last_version,omitempty" json:"LastVersion,omitempty"`
 }
 
 // FieldAttempts is the limit of wrong checks of a compare-only secret field (ST-DECL-EN03 Attempts), from 1 to 100
@@ -243,10 +262,22 @@ const (
 // WritableValues are the values of the writable setting of a field, in the order a fault lists them.
 var WritableValues = []string{WritableAlways, WritableCreate, WritableNever}
 
+// ValueFromCallerID is the value_from of a field that a create fills with the subject ID of the caller
+// (ST-DECL-INV119).
+const ValueFromCallerID = "caller_id"
+
+// ValueFromValues are the values of the value_from setting of a field.
+var ValueFromValues = []string{ValueFromCallerID}
+
+// FromCaller tells whether a create fills the field with the subject ID of the caller (ST-DECL-INV119).
+func (f Field) FromCaller() bool { return f.ValueFrom == ValueFromCallerID }
+
 // Kept tells whether a collection write keeps the stored value of the field: its writable setting is create or
-// never, so an update, an upsert of a stored row and a patch refuse another value (ST-SUP-RC20-OC44 to
-// ST-SUP-RC20-OC46).
-func (f Field) Kept() bool { return f.Writable == WritableCreate || f.Writable == WritableNever }
+// never, or its create takes the subject ID of the caller, so an update, an upsert of a stored row and a patch refuse
+// another value (ST-SUP-RC20-OC44 to ST-SUP-RC20-OC46, ST-DECL-INV119).
+func (f Field) Kept() bool {
+	return f.Writable == WritableCreate || f.Writable == WritableNever || f.FromCaller()
+}
 
 // Public tells whether the field is of the sensitivity public: written public, or with no sensitivity, which means the
 // same (ST-DECL-EN03, decision ST-DECL-Q46 (a)). A list searches and orders a public field, and its table has a search
@@ -358,6 +389,9 @@ type Entity struct {
 	// Events are the fields that each change event of the entity carries, or nil for an event with no field value
 	// (ST-DECL-EN02, ST-DECL-INV105, decision ST-SUP-Q184 (c)).
 	Events *EntityEvents `yaml:"events,omitempty" json:"Events,omitempty"`
+	// Tree makes the rows of the entity a tree by an optional reference of the entity to itself, or nil for an
+	// entity that is no tree (ST-DECL-EN02, ST-DECL-INV118).
+	Tree *Tree `yaml:"tree,omitempty" json:"Tree,omitempty"`
 	// ActivityAfterDelete is the permission of the resource type of the tenant provisioning that a caller needs to
 	// read the activity of a row that is gone, or empty when nobody can read it (ST-DECL-EN02, ST-DECL-INV123).
 	ActivityAfterDelete string `yaml:"activity_after_delete,omitempty" json:"ActivityAfterDelete,omitempty"`
@@ -450,23 +484,15 @@ type ConfigField struct {
 	AuthorSupplied bool `yaml:"author_supplied,omitempty"`
 }
 
-// ConcurrencyMode for upsert operations.
-type ConcurrencyMode string
-
-const (
-	ConcurrencyOptimistic ConcurrencyMode = "optimistic"
-)
-
-// ValidConcurrencyModes is the set of all valid ConcurrencyMode values.
-var ValidConcurrencyModes = map[ConcurrencyMode]bool{
-	ConcurrencyOptimistic: true,
-}
-
 // Collection is a scoped, operation-constrained access pattern over an entity.
 // Multiple collections can reference the same entity. Each collection generates
 // its own handler, routes, and wiring. The Name field is populated from the map
 // key during parsing and is not serialized to YAML.
 type Collection struct {
+	// ID is the permanent ID of the collection, when it is not the name, and Label the name that the author wrote, when it
+	// is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID     string `yaml:"id,omitempty" json:"-"`
+	Label  string `yaml:"-" json:"-"`
 	Name   string `yaml:"-"`
 	Entity string `yaml:"entity"`
 	// EntityLabel is the written name of the entity, only when it is not its ID (Entity.Label).
@@ -476,8 +502,21 @@ type Collection struct {
 	Implicit    map[string]string `yaml:"implicit,omitempty"`
 	PathPrefix  string            `yaml:"path_prefix,omitempty"`
 	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
-	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
-	Patchable   []string          `yaml:"patchable,omitempty"`
+	// Concurrency is a removed key: each change names the version of its row now (ST-SUP-RC20-OC76), and checking refuses
+	// the key and tells so.
+	Concurrency string   `yaml:"concurrency,omitempty"`
+	Patchable   []string `yaml:"patchable,omitempty"`
+	// Can are the permissions that each item of children and shared answers for the caller, and Shared the relations
+	// whose direct grants to the caller the operation shared reads (ST-DECL-INV118). Their JSON leaves them out when
+	// they are empty, so a digest of a collection with neither stays as it was.
+	Can    []string `yaml:"can,omitempty" json:"Can,omitempty"`
+	Shared []string `yaml:"shared,omitempty" json:"Shared,omitempty"`
+	// LastVersion is the last major version of the API that has the collection, and 0 when the current one has it.
+	// OldOperations and OldPatchable are the operations and the patchable fields that only earlier versions have; the
+	// parser puts their names into Operations and Patchable too (ST-DECL-INV129).
+	LastVersion   int             `yaml:"last_version,omitempty" json:"LastVersion,omitempty"`
+	OldOperations []VersionedName `yaml:"old_operations,omitempty" json:"OldOperations,omitempty"`
+	OldPatchable  []VersionedName `yaml:"old_patchable,omitempty" json:"OldPatchable,omitempty"`
 	// RateLimits are the limits of the operations of the collection by operation name, and default for each operation
 	// that it does not name (ST-DECL-EN04).
 	RateLimits map[string]*RouteLimit `yaml:"rate_limits,omitempty"`
@@ -629,27 +668,32 @@ type ServiceDeclaration struct {
 	// DeclarationVersion is the declaration version the file is written in (ST-DECL-EN01, Declaration version). A
 	// declaration that states none is at version 1, the version of every declaration before the field
 	// (ST-GEN-UC10, ST-GEN-Q56).
-	DeclarationVersion string       `yaml:"declaration_version,omitempty"`
-	BasePath           string       `yaml:"base_path,omitempty"`
-	ErrorTypeBase      string       `yaml:"error_type_base,omitempty"`
-	Entities           []Entity     `yaml:"entities"`
-	Collections        []Collection `yaml:"-"`
+	DeclarationVersion string `yaml:"declaration_version,omitempty"`
+	BasePath           string `yaml:"base_path,omitempty"`
+	// EarlierVersions are the earlier major versions of the API that the binary serves beside the one of BasePath
+	// (ST-DECL-INV129).
+	EarlierVersions []EarlierVersion `yaml:"earlier_versions,omitempty"`
+	ErrorTypeBase   string           `yaml:"error_type_base,omitempty"`
+	Entities        []Entity         `yaml:"entities"`
+	Collections     []Collection     `yaml:"-"`
 	// DroppedEntities are the declared entities with dropped_by, and DroppedCollections the collections over them
 	// (ST-GEN-Q47): reading the declaration takes them out of Entities and Collections, so that only the code that
 	// gives back the stored shape of an earlier step reads them. EntityOrder and CollectionOrder are the names of
 	// all entities and of all collections in the order of the declaration.
-	DroppedEntities    []Entity          `yaml:"-"`
-	DroppedCollections []Collection      `yaml:"-"`
-	EntityOrder        []string          `yaml:"-"`
-	CollectionOrder    []string          `yaml:"-"`
-	Slots              []SlotDeclaration `yaml:"slots"`
-	Mixins             []string          `yaml:"mixins,omitempty"`
-	Overrides          map[string]any    `yaml:"overrides,omitempty"`
-	FillModules        []FillModule      `yaml:"fill_modules,omitempty"`
-	Idempotency        *Idempotency      `yaml:"idempotency,omitempty"`
-	Tenancy            *Tenancy          `yaml:"tenancy,omitempty"`
-	Audit              *Audit            `yaml:"audit,omitempty"`
-	Controllers        []Controller      `yaml:"controllers,omitempty"`
+	DroppedEntities    []Entity     `yaml:"-"`
+	DroppedCollections []Collection `yaml:"-"`
+	EntityOrder        []string     `yaml:"-"`
+	CollectionOrder    []string     `yaml:"-"`
+	// destinationLabels has the written name of each destination of a component's setting whose name is not its ID.
+	destinationLabels map[string]string `yaml:"-"`
+	Slots             []SlotDeclaration `yaml:"slots"`
+	Mixins            []string          `yaml:"mixins,omitempty"`
+	Overrides         map[string]any    `yaml:"overrides,omitempty"`
+	FillModules       []FillModule      `yaml:"fill_modules,omitempty"`
+	Idempotency       *Idempotency      `yaml:"idempotency,omitempty"`
+	Tenancy           *Tenancy          `yaml:"tenancy,omitempty"`
+	Audit             *Audit            `yaml:"audit,omitempty"`
+	Controllers       []Controller      `yaml:"controllers,omitempty"`
 	// Files are the settings of the files of the service, for one with a file field (ST-DECL-EN01).
 	Files *ServiceFiles `yaml:"files,omitempty"`
 	// Commands are the business commands that the service's own code carries out (ST-DECL-EN18).
@@ -782,6 +826,7 @@ func (sd *ServiceDeclaration) UnmarshalYAML(value *yaml.Node) error {
 				return fmt.Errorf("parsing collection %q: %w", collName, err)
 			}
 			coll.Name = collName
+			coll.joinOld()
 			raw.Collections = append(raw.Collections, coll)
 		}
 		break
@@ -870,7 +915,7 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: c.Name}
 		// Marshal the collection without the Name field.
 		valNode := &yaml.Node{}
-		valBytes, err := yaml.Marshal(c)
+		valBytes, err := yaml.Marshal(c.withoutOld())
 		if err != nil {
 			return nil, fmt.Errorf("marshaling collection %q: %w", c.Name, err)
 		}
@@ -905,6 +950,13 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 	}
 	if sd.BasePath != "" {
 		addField("base_path", sd.BasePath)
+	}
+	if len(sd.EarlierVersions) > 0 {
+		node := &yaml.Node{}
+		if err := node.Encode(sd.EarlierVersions); err != nil {
+			return nil, err
+		}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "earlier_versions"}, node)
 	}
 	if sd.ErrorTypeBase != "" {
 		addField("error_type_base", sd.ErrorTypeBase)

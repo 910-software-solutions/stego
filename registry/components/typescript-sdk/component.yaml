@@ -26,7 +26,10 @@ kind: component
 name: typescript-sdk
 # Version 1.11.0 uploads files of up to 5 GiB in parts, and starts a new sign-in when the service asks for a recent
 # one. It needs runtime v0.269.0.
-version: 1.11.0
+# Version 1.12.0 takes in each change of a row the row that was read, and sends its version, signs a person in at a
+# provider of the list, and adds a sign-in to their account (ST-SUP-RC24-OC22). It needs a browser-backend with
+# /auth/attach/start. It needs runtime v0.270.0.
+version: 1.12.0
 stage: ga
 output_namespace: tssdk
 config:

@@ -55,9 +55,10 @@ class Checkout:
 
 
 class UpgradeRows(unittest.TestCase):
-    def bumped(self, upgrade):
+    def bumped(self, upgrade, page=""):
         with tempfile.TemporaryDirectory() as folder:
             checkout = Checkout(folder, upgrade)
+            (checkout.folder / "docs/operations.md").write_text(page, encoding="utf-8")
             result = checkout.bump()
             return result, checkout.upgrade(), checkout.identity()
 
@@ -92,6 +93,30 @@ class UpgradeRows(unittest.TestCase):
                     self.assertIn("runtime-bump: docs/upgrade.md has no single row for 3.353.0 that names "
                                   "Runtime v0.263.0", result.stderr)
                     self.assertEqual(after, upgrade)
+                    self.assertEqual(identity, IDENTITY)
+
+    def test_a_row_of_the_next_release_gets_its_version(self):
+        with self.subTest("ST-STD-RUNTIME-R04-T07 The runtime bump gives each row of the next stego release the new "
+                          "versions, and refuses while a page of docs/ leaves a version unnamed"):
+            coming = "| the next stego release | the next stego release | the next stego release |"
+            one, two = " **Breaking.** The first change. | Do this. |\n", " The second change. | |\n"
+            new = "| 3.354.0 | 1.354.0 | 1.354.0 |"
+            with self.subTest(case="two rows, one of them before the release"):
+                result, upgrade, _ = self.bumped(HEAD + coming + one + ROW_352 + ROW_353 + coming + two + TAIL)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(upgrade, HEAD + ROW_352 + ROW_353 + NEW_ROW + new + one + new + two + TAIL)
+
+            for case, row, page, place in (
+                    ("the text of a row", " The next stego release repairs it. | |\n", "", "docs/upgrade.md:4"),
+                    ("a version that follows", " jwt-auth (its version follows in the bump). | |\n", "", "docs/upgrade.md:4"),
+                    ("another page", one, "# Operations\n\nFrom the next stego\nrelease, it waits.\n",
+                     "docs/operations.md:3")):
+                with self.subTest(case=case):
+                    before = HEAD + ROW_353 + coming + row + TAIL
+                    result, after, identity = self.bumped(before, page)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(place, result.stderr)
+                    self.assertEqual(after, before)
                     self.assertEqual(identity, IDENTITY)
 
 

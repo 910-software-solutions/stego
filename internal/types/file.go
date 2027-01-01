@@ -31,6 +31,8 @@ const (
 	MediaTypeAny = "any"
 	// MaxMediaTypes is the most media types of one field.
 	MaxMediaTypes = 20
+	// VersionsKeep is the one value of versions of a file field.
+	VersionsKeep = "keep"
 	// FormatFileName is the format of a string field that holds the name of a file.
 	FormatFileName = "file_name"
 	// ScanClamAV is the scan provider of ClamAV, which runs in the pod of the controller mode. MaxKeepRefused is the
@@ -201,6 +203,9 @@ func (c *CommandFiles) Bytes() int64 {
 
 // IsFile tells whether the field holds a file.
 func (f Field) IsFile() bool { return f.Type == FieldTypeFile }
+
+// KeepsVersions tells whether the field holds a file whose versions before the last one stay (ST-SUP-RC20-OC74).
+func (f Field) KeepsVersions() bool { return f.IsFile() && f.Versions == VersionsKeep }
 
 // Preview tells whether the field is a file field that states counts_as_view: false.
 func (f Field) Preview() bool { return f.IsFile() && f.CountsAsView != nil && !*f.CountsAsView }

@@ -35,7 +35,11 @@ func apiNames(f types.Field, version int) []string {
 	return names
 }
 
-func (w *runtimeHandlerWriter) version() int { return apiVersion(w.ctx.BasePath) }
+// version is the earliest version of the API that the service serves: its names are those of each version, and the
+// handler takes and shows only those of the version of the request (hiddenNames).
+func (w *runtimeHandlerWriter) version() int {
+	return gen.EarliestVersion(w.ctx.BasePath, w.ctx.EarlierVersions)
+}
 
 // renamed tells whether the handler reads and writes names that are not the IDs.
 func (w *runtimeHandlerWriter) renamed() bool { return renamedInAPI(w.c.entity, w.version()) }
@@ -96,10 +100,11 @@ func (w *runtimeHandlerWriter) readNames() {
 	w.f("\tnames := %sNames.Read(sent)\n\tbody := names.JSON\n\tr = r.WithContext(apinames.With(r.Context(), names))\n", w.c.camel)
 }
 
-// checkNames writes the refusals that need no stored row: a name that the API does not show, a required field that the
+// checkNames writes the refusals that need no stored row: a name that the version of the request does not have, a name that the API does not show, a required field that the
 // body leaves out under each of its names, which the document cannot say, and two values that no stored value settles.
 // A create settles none, and an upsert none of its key.
 func (w *runtimeHandlerWriter) checkNames(op types.Operation) {
+	w.refuseHidden(op)
 	if !w.renamed() {
 		return
 	}

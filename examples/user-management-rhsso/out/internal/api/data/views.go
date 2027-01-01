@@ -16,6 +16,7 @@ type OrganizationView struct {
 	Description *string   `json:"description"`
 	CreatedTime time.Time `json:"created_time"`
 	UpdatedTime time.Time `json:"updated_time"`
+	Version     int64     `json:"version"`
 }
 
 // LoadedOrganizationView is a Organization that a read through a query handle loaded. Only a handle makes one (ST-SUP-RP11-LC12).
@@ -40,19 +41,22 @@ func loadOrganizationView(r query.Row) (OrganizationView, error) {
 	if v.UpdatedTime, err = r.Time("updated_time"); err != nil {
 		return OrganizationView{}, err
 	}
+	if v.Version, err = r.Int("version"); err != nil {
+		return OrganizationView{}, err
+	}
 	return v, nil
 }
 
 // organizationViewEntity is the declaration of Organization for the query runtime: its table, its columns, its authorization and the
 // sensitivity of its fields.
 var organizationViewEntity = must(query.NewEntity(query.Spec{Name: "Organization", Schema: "public", Table: "organizations", Key: "id",
-	Columns:      []string{"id", "name", "description", "created_time", "updated_time"},
+	Columns:      []string{"id", "name", "description", "created_time", "updated_time", "version"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "organization", ReadPermission: "view", ListPermission: "view",
 	Unsearched: []string{"description"},
 	CodePoint:  true,
 	Collated:   []string{"name"},
-	Types:      map[string]query.ColumnType{"id": query.ColumnText, "name": query.ColumnText, "description": query.ColumnText, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
+	Types:      map[string]query.ColumnType{"id": query.ColumnText, "name": query.ColumnText, "description": query.ColumnText, "created_time": query.ColumnTime, "updated_time": query.ColumnTime, "version": query.ColumnInt},
 }, loadOrganizationView))
 
 // LoadOrganizationView builds a OrganizationView from a stored row, for the declarations of the handler package.
@@ -71,6 +75,7 @@ type UserView struct {
 	Metadata    json.RawMessage `json:"metadata"`
 	CreatedTime time.Time       `json:"created_time"`
 	UpdatedTime time.Time       `json:"updated_time"`
+	Version     int64           `json:"version"`
 }
 
 // LoadedUserView is a User that a read through a query handle loaded. Only a handle makes one (ST-SUP-RP11-LC12).
@@ -104,18 +109,21 @@ func loadUserView(r query.Row) (UserView, error) {
 	if v.UpdatedTime, err = r.Time("updated_time"); err != nil {
 		return UserView{}, err
 	}
+	if v.Version, err = r.Int("version"); err != nil {
+		return UserView{}, err
+	}
 	return v, nil
 }
 
 // userViewEntity is the declaration of User for the query runtime: its table, its columns, its authorization and the
 // sensitivity of its fields.
 var userViewEntity = must(query.NewEntity(query.Spec{Name: "User", Schema: "public", Table: "users", Key: "id",
-	Columns:      []string{"id", "email", "display_name", "role", "org_id", "metadata", "created_time", "updated_time"},
+	Columns:      []string{"id", "email", "display_name", "role", "org_id", "metadata", "created_time", "updated_time", "version"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "member", ReadPermission: "view", ListPermission: "view",
 	CodePoint: true,
 	Collated:  []string{"email", "display_name", "role"},
-	Types:     map[string]query.ColumnType{"id": query.ColumnText, "email": query.ColumnText, "display_name": query.ColumnText, "role": query.ColumnText, "org_id": query.ColumnText, "metadata": query.ColumnJSON, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
+	Types:     map[string]query.ColumnType{"id": query.ColumnText, "email": query.ColumnText, "display_name": query.ColumnText, "role": query.ColumnText, "org_id": query.ColumnText, "metadata": query.ColumnJSON, "created_time": query.ColumnTime, "updated_time": query.ColumnTime, "version": query.ColumnInt},
 }, loadUserView))
 
 // LoadUserView builds a UserView from a stored row, for the declarations of the handler package.
@@ -133,6 +141,7 @@ type OrgSettingView struct {
 	Generation  int64           `json:"generation"`
 	CreatedTime time.Time       `json:"created_time"`
 	UpdatedTime time.Time       `json:"updated_time"`
+	Version     int64           `json:"version"`
 }
 
 // LoadedOrgSettingView is a OrgSetting that a read through a query handle loaded. Only a handle makes one (ST-SUP-RP11-LC12).
@@ -163,18 +172,21 @@ func loadOrgSettingView(r query.Row) (OrgSettingView, error) {
 	if v.UpdatedTime, err = r.Time("updated_time"); err != nil {
 		return OrgSettingView{}, err
 	}
+	if v.Version, err = r.Int("version"); err != nil {
+		return OrgSettingView{}, err
+	}
 	return v, nil
 }
 
 // orgSettingViewEntity is the declaration of OrgSetting for the query runtime: its table, its columns, its authorization and the
 // sensitivity of its fields.
 var orgSettingViewEntity = must(query.NewEntity(query.Spec{Name: "OrgSetting", Schema: "public", Table: "org_settings", Key: "id",
-	Columns:      []string{"id", "org_id", "key", "value", "generation", "created_time", "updated_time"},
+	Columns:      []string{"id", "org_id", "key", "value", "generation", "created_time", "updated_time", "version"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "org_setting", ReadPermission: "view", ListPermission: "view",
 	CodePoint: true,
 	Collated:  []string{"key"},
-	Types:     map[string]query.ColumnType{"id": query.ColumnText, "org_id": query.ColumnText, "key": query.ColumnText, "value": query.ColumnJSON, "generation": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
+	Types:     map[string]query.ColumnType{"id": query.ColumnText, "org_id": query.ColumnText, "key": query.ColumnText, "value": query.ColumnJSON, "generation": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime, "version": query.ColumnInt},
 }, loadOrgSettingView))
 
 // LoadOrgSettingView builds a OrgSettingView from a stored row, for the declarations of the handler package.

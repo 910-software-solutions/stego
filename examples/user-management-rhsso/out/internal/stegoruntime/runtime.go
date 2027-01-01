@@ -11,7 +11,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -43,7 +43,7 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "7dbaed2cdb02dc44df2c81063f7aeb0a80126945dabcbedbf5439d6dc692d5a9"
+	DeclarationVersion = "66fdf3a97b41c2f409dd1bba746cbbc46cedbbd31ec71454366880b77481fa37"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
@@ -143,27 +143,15 @@ var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, 
 
 // StartStage names the stage of a start that a setting, the database pool, the key source or the schema manifest
 // refused, for the failure record of the process, which holds no error text and no value (ST-SUP-RP14-LC05).
-func StartStage(err error) string {
-	var setting *startSetting
-	if errors.As(err, &setting) {
-		return "service.start.setting." + setting.component + "." + setting.variable
-	}
-	return service.StartStage(err)
-}
-
-// startSetting is a setting that the start of the service refused before the runtime read it: the variable at fault
-// and the registry component that reads it. It holds no value.
-type startSetting struct{ component, variable, problem string }
-
-func (e *startSetting) Error() string { return "the setting " + e.variable + " " + e.problem }
+func StartStage(err error) string { return service.StartStage(err) }
 
 // checkKafkaTopic refuses a worker mode that has no Kafka topic. With none, the destination sends each message to
 // the topic of its event type, which the topic need does not state, so every delivery is refused for ever
 // (walkthrough 7, B7).
 func checkKafkaTopic() error {
 	if os.Getenv("STEGO_KAFKA_TOPIC") == "" && os.Getenv("STEGO_KAFKA_TOPIC_FILE") == "" {
-		return &startSetting{component: "kafka-producer", variable: "STEGO_KAFKA_TOPIC",
-			problem: "or STEGO_KAFKA_TOPIC_FILE must be set for the worker mode: it is the topic of every message"}
+		return service.RefusedSetting("kafka-producer", "STEGO_KAFKA_TOPIC",
+			"or STEGO_KAFKA_TOPIC_FILE must be set for the worker mode, as it is the topic of every message")
 	}
 	return nil
 }
@@ -308,13 +296,9 @@ func selectModes() (modes.Selection, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, len(declaredModes))
-	for i, m := range declaredModes {
-		names[i] = string(m)
-	}
 	for _, m := range parsed {
 		if m != modes.All && !slices.Contains(declaredModes, m) {
-			return nil, fmt.Errorf("modes: the declaration does not state the mode %s; the modes of the service are %s and all", m, strings.Join(names, ", "))
+			return nil, modes.Undeclared(m, declaredModes)
 		}
 	}
 	var selection modes.Selection
@@ -346,7 +330,9 @@ type Telemetry interface{ Instance() string }
 // NewService builds the runtime of the service through the service runtime, from the settings of the deployment and
 // the declaration (ST-SUP-RP14), and makes the command and query handlers, which Routes serves. It reads the settings
 // of the worker mode too when the process runs it, so a missing one stops the start at its stage
-// (ST-SUP-RP14-LC05). The runtime of the service takes the instance identity of telemetry, so each
+// (ST-SUP-RP14-LC05). While the database, the worker or relay database, SpiceDB, the key document or the migration of
+// the release is away, it waits and tries again (service.NewWaiting); each other fault stops the start at once. The
+// settings are read once, before the wait. The runtime of the service takes the instance identity of telemetry, so each
 // line of the process names one instance (core49 follow-up).
 func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err error) {
 	// A start with no telemetry runtime is refused, as the runtime would take no instance identity of the process
@@ -377,7 +363,7 @@ func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err erro
 	afterSlots := api.NewAfterSlots()
 	svcParts := parts(afterSlots)
 	svcParts.Instance = telemetry.Instance()
-	svc, err := service.New(ctx, settings, svcParts)
+	svc, err := service.NewWaiting(ctx, settings, svcParts, workerSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -504,6 +490,10 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 	workers, err := rt.svc.Start(ctx, service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
 		LeaseSettings: lease.Settings{Renew: LeaseRelease}})
+	if errors.Is(err, health.ErrStopped) {
+		// The process was told to stop while the workers waited for a part that was away.
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}

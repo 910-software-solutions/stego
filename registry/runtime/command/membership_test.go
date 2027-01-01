@@ -129,6 +129,11 @@ func (l *landed) land(t *testing.T) {
 	}
 }
 
+// orderShares are the shares of a service whose orders can be shared for viewing.
+func orderShares() *SharesSpec {
+	return &SharesSpec{Schema: "public", Entities: map[string]SharedEntity{"ent-order": {ResourceType: "order", Relations: []string{"viewer"}}}}
+}
+
 // memberFixture is a command runtime with each route of the tenant provisioning.
 type memberFixture struct {
 	*env
@@ -156,14 +161,18 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 	if err != nil {
 		t.Fatal(err)
 	}
+	shares, err := tenant.SharesMigration("public", e.roles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.exec(list)
-	e.exec(members)
+	e.exec(members, shares)
 	accounts := e.accounts(t)
 	f := &memberFixture{env: e, logs: &logRecorder{}, provider: &landed{e: e, tuples: map[string]bool{}}, specs: map[tenant.RequestAction]TenantSpec{}}
 	f.rt = e.runtime(func(c *Config) {
 		c.Entities, c.Service, c.Logger = nil, memberService, sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(f.logs)))
 	})
-	if f.members, err = tenant.NewMembers(e.pool, "public", tenant.MaxMembersAge); err != nil {
+	if f.members, err = tenant.NewMembersAndGuests(e.pool, "public", tenant.MaxMembersAge); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -175,7 +184,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 		mux.Handle(route, h)
 	}
 	base := TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
-		Members: f.members, Accounts: accounts, Holders: f.provider, Roles: roles}
+		Members: f.members, Accounts: accounts, Holders: f.provider, Roles: roles, Shares: orderShares()}
 	for route, c := range map[string]struct {
 		action     tenant.RequestAction
 		permission string
@@ -486,14 +495,14 @@ func TestMembershipProvisioning(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC12-T08 A Retire deletes the members and keeps the opening row", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
 		id := f.opened(t, "ann", "k-1")
-		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), id); err != nil {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", id); err != nil {
 			t.Fatal(err)
 		}
 		f.want(t, http.StatusOK, "retired", "op", "POST /stego/tenants/"+id+"/retire", "k-2", "")
 		if len(f.memberOf(t, id)) != 0 || f.count(`SELECT count(*) FROM public.stego_openings WHERE tenant_id = $1`, id) != 1 {
 			t.Error("the Retire did not delete the members alone")
 		}
-		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), id); !errors.Is(err, tenant.ErrNotMember) {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", id); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("right after the Retire the member got %v", err)
 		}
 		f.want(t, http.StatusOK, mine("ann"), "ann", "GET /stego/my-tenants", "", "")
@@ -620,7 +629,7 @@ func TestSetAdmins(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC21-T02 The change sets, adds and removes, touches before it deletes, and answers an inactive tenant with 409", func(t *testing.T) {
 		f := provisioned(t, "ann", "bob")
 		f.provider.land(t)
-		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "org-a"); err != nil {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", "org-a"); err != nil {
 			t.Fatal(err)
 		}
 		f.want(t, http.StatusOK, `"tenant_id":"org-a"`, "op", route, "k-1", adminsBody("", "bob", "cid"))
@@ -636,7 +645,7 @@ func TestSetAdmins(t *testing.T) {
 		if !slices.Equal(f.memberOf(t, "org-a"), subjectsOf("bob", "cid")) || !slices.Equal(f.admins(t, "org-a"), subjectsOf("bob", "cid")) {
 			t.Errorf("the members are %v and the administrators %v, want bob and cid", f.memberOf(t, "org-a"), f.admins(t, "org-a"))
 		}
-		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "org-a"); !errors.Is(err, tenant.ErrNotMember) {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", "org-a"); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("right after the change the removed person got %v", err)
 		}
 		if n := f.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 'org-a' AND action = 'set-admins' AND after::text LIKE '%2%'`); n != 1 {
@@ -663,7 +672,7 @@ func TestSetAdmins(t *testing.T) {
 		f := provisioned(t, "ann", "bob")
 		f.provider.land(t)
 		for _, sub := range []string{"ann", "bob"} {
-			if _, err := f.members.Select(f.ctx, f.principal(t, sub), "org-a"); err != nil {
+			if _, err := f.members.Select(f.ctx, f.principal(t, sub), "", "org-a"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -673,10 +682,10 @@ func TestSetAdmins(t *testing.T) {
 		f.exec(`CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
 		f.want(t, http.StatusInternalServerError, "", "op", route, "k-1", adminsBody("", "bob", "cid"))
 		f.exec(`DELETE FROM public.stego_members WHERE person = '` + memberSubject("ann") + `'`)
-		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "org-a"); !errors.Is(err, tenant.ErrNotMember) {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", "org-a"); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v, want a new read of the list", err)
 		}
-		if _, err := f.members.Select(f.ctx, f.principal(t, "bob"), "org-a"); err != nil {
+		if _, err := f.members.Select(f.ctx, f.principal(t, "bob"), "", "org-a"); err != nil {
 			t.Errorf("a person who stays got %v", err)
 		}
 	})

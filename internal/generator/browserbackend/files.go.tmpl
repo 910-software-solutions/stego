@@ -3,7 +3,8 @@ package {{.Package}}
 import (
  "bytes"{{if .Uploads}}
  "context"{{end}}
- "encoding/json"
+ "encoding/json"{{if .Uploads}}
+ "errors"{{end}}
  "io"
  "mime"
  "mime/multipart"
@@ -116,18 +117,20 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  if release==nil{w.Header().Set("Retry-After","1");failure(w,503);return}
  defer {{if .Uploads}}func(){release()}(){{else}}release(){{end}}
  files.Extend(w,limit){{if .Uploads}}
- // A file of more than 100 MiB can take hours, so its time counts for each 8 MiB, and it ends with the session, such as
- // at a sign-out, as it ends at the API when the permission goes.
+ // Each transfer ends with the session, such as at a sign-out, as it ends at the API when the permission goes. A file of
+ // more than 100 MiB can take hours, so its time counts for each 8 MiB.
  ctx,cancel:=context.WithCancel(r.Context());defer cancel()
  var ended atomic.Bool
- watch:=func()func(){
-  _,stop:=files.Watch(ctx,func(){
-   ended.Store(true);cancel();c:=http.NewResponseController(w);_ = c.SetReadDeadline(time.Now())
-   if file.Method==http.MethodGet{_ = c.SetWriteDeadline(time.Now())}
-  },sessionEvery,func(ctx context.Context)error{_,_,_,err:=b.store.read(ctx,session);return err})
-  return stop
- }
- if long{defer watch()();if body!=nil{body=files.Steady(w,body)}}{{end}}
+ _,stop:=files.Watch(ctx,func(){
+  ended.Store(true);cancel();c:=http.NewResponseController(w);_ = c.SetReadDeadline(time.Now())
+  if file.Method==http.MethodGet{_ = c.SetWriteDeadline(time.Now())}
+ },sessionEvery,func(ctx context.Context)error{
+  _,_,_,err:=b.store.read(ctx,session)
+  if errors.Is(err,errSession){return files.Denied(err)}
+  return err
+ })
+ defer stop()
+ if long&&body!=nil{body=files.Steady(w,body)}{{end}}
  // With Expect the API answers a request that it refuses before a byte of the body, and does not wait for the rest of a
  // small one, so a refused transfer keeps no place. The client sends the body at once.
  if body!=nil{headers.Set("Expect","100-continue")}
@@ -159,7 +162,6 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
   other:=b.longTransfers.Try(person,1)
   if other==nil{w.Header().Del("Content-Range");w.Header().Set("Retry-After","1");failure(w,503);return}
   release();release=other
-  defer watch()()
  }else{files.Extend(w,answer.Length)}
  if file.Uploads!=""{w.Header().Set("Accept-Ranges","bytes")}{{end}}
  forwardAnswer(w,answer.Header)

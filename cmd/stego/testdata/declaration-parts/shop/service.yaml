@@ -60,18 +60,18 @@ entities:
       - {name: origin, type: string, max_length: 40}
       - {name: note, type: string, max_length: 40}
 invariants:
-  - {name: one_open_box, kind: unique, on: Box, by: [shelf_id], where: state = 'open'}
+  - {name: single_open_box, id: one_open_box, kind: unique, on: Box, by: [shelf_id], where: state = 'open'}
   - {name: within_space, kind: sum_limit, on: Box.size, parent: Shelf.space}
 collections:
-  day-visits: {entity: Visit, path_prefix: /day-visits, implicit: {origin: day}, operations: [create, read, list]}
+  day-calls: {id: day-visits, entity: Visit, path_prefix: /day-visits, implicit: {origin: day}, operations: [create, read, list]}
   shelves: {entity: Shelf, operations: [create, read, list, update]}
-  boxes: {entity: Box, scope: {shelf_id: Shelf}, operations: [create, read, list, update, patch, upsert], patchable: [room, state], upsert_key: [shelf_id, label], concurrency: optimistic}
+  boxes: {entity: Box, scope: {shelf_id: Shelf}, operations: [create, read, list, update, patch, upsert], patchable: [room, state], upsert_key: [shelf_id, label]}
 slots:
-  - collection: day-visits
+  - collection: day-calls
     slot: before_create
     chain: [visit-note, visit-policy]
     short_circuit: true
-  - collection: day-visits
+  - collection: day-calls
     slot: after_create
     fan-out: [visit-mail, visit-count]
   - collection: boxes

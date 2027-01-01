@@ -169,7 +169,8 @@ func readLedger(e types.Entity) (ledgerPlan, error) {
 	if len(s.TransferCodes) == 0 {
 		return ledgerPlan{}, fmt.Errorf("ledger: the ledger entity %s states no transfer code", e.Name)
 	}
-	for _, c := range s.TransferCodes {
+	for _, code := range s.TransferCodes {
+		c := code.Name
 		if !nameForm.MatchString(c) {
 			return ledgerPlan{}, fmt.Errorf("ledger: the transfer code %q of the ledger entity %s is not a lower-case name", c, e.Name)
 		}

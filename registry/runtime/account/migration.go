@@ -127,6 +127,14 @@ BEGIN
 			RETURN QUERY SELECT 'taken'::text, NULL::uuid;
 			RETURN;
 		END IF;
+		-- A guest holds rows of a tenant and is no member of it. Only a service with guests has the table, and the statement
+		-- that names it is planned only there.
+		IF pg_catalog.to_regclass({{schema_text}} || '.stego_shares') IS NOT NULL THEN
+			IF EXISTS (SELECT 1 FROM {{schema}}.stego_shares AS h WHERE h.person = v_person) THEN
+				RETURN QUERY SELECT 'taken'::text, NULL::uuid;
+				RETURN;
+			END IF;
+		END IF;
 		UPDATE {{schema}}.stego_sign_ins AS s SET account_id = p_account, attached_at = pg_catalog.now() WHERE s.sign_in_id = v_sign_in;
 		INSERT INTO {{schema}}.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, from_account, by_sign_in)
 			VALUES ('moved', p_account, v_sign_in, p_issuer, pg_catalog.sha256(pg_catalog.convert_to(p_issuer, 'UTF8') || '\x00'::bytea || pg_catalog.convert_to(p_subject, 'UTF8')), v_other, p_via);
@@ -211,7 +219,7 @@ func Migration(schema, runtimeRole string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.NewReplacer("{{schema}}", quotedSchema, "{{runtime_role}}", quotedRole,
+	return strings.NewReplacer("{{schema}}", quotedSchema, "{{schema_text}}", catalogfirst.Text(quotedSchema), "{{runtime_role}}", quotedRole,
 		"{{max_bytes}}", strconv.Itoa(authn.MaxSubjectBytes), "{{max_sign_ins}}", strconv.Itoa(MaxPerAccount),
 		"{{max_changes}}", strconv.Itoa(MaxPerDay), "{{indexes}}", index(quotedSchema, "stego_sign_ins", "account_id")+index(quotedSchema, "stego_sign_in_changes", "sign_in")+
 			index(quotedSchema, "stego_sign_in_changes", "account_id")+index(quotedSchema, "stego_sign_in_changes", "from_account"),

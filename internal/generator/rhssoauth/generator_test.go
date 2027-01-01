@@ -213,7 +213,22 @@ func localImporter(t *testing.T, fset *token.FileSet) gotypes.Importer {
 	jwtDir := module.Dir
 	var jwt *gotypes.Package
 	var tracing *gotypes.Package
+	var versions *gotypes.Package
 	return importerFunc(func(importPath string) (*gotypes.Package, error) {
+		if importPath == versionsPath {
+			// The version door, as far as the shared runtime reaches it.
+			if versions == nil {
+				stub, err := goparser.ParseFile(fset, "apiversion.go", versionsStub, 0)
+				if err != nil {
+					return nil, err
+				}
+				versions, err = (&gotypes.Config{Importer: std}).Check(versionsPath, fset, []*ast.File{stub}, nil)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return versions, nil
+		}
 		if importPath == tracingPath {
 			// The telemetry runtime, as far as the SSO files reach it: the type Runtime with its method Context, and
 			// TraceAuthKeyRefresh, with the signatures of registry/runtime/tracing.
@@ -276,6 +291,13 @@ const tracingPath = gen.TracingRuntimePackage
 
 // tracingStub states the part of the tracing package that the SSO files and the shared runtime use.
 const tracingStub = "package tracing\nimport \"context\"\ntype Runtime struct{}\nfunc (r *Runtime) Context(ctx context.Context) context.Context { return ctx }\nfunc TraceAuthKeyRefresh(ctx context.Context, source string) (context.Context, func(string)) { return ctx, func(string) {} }\n"
+
+// versionsPath is the import path of the version door of the runtime library, and versionsStub states the part of it that
+// the shared runtime uses, with the signature of registry/runtime/apiversion.
+const (
+	versionsPath = "github.com/910-software-solutions/stego/registry/runtime/apiversion"
+	versionsStub = "package apiversion\nimport \"net/http\"\nfunc Path(r *http.Request) string { return r.URL.Path }\n"
+)
 
 type importerFunc func(string) (*gotypes.Package, error)
 

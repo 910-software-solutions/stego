@@ -285,11 +285,12 @@ func read(ctx gen.Context) (plan, error) {
 			continue
 		}
 		for _, op := range collection.Operations {
-			permission := entity.Permissions[op]
+			// The permission of read decides each operation of a tree (ST-DECL-INV118).
+			permission := entity.Permissions[op.DecidedBy()]
 			o := operationPlan{Collection: collection.Name, Operation: string(op), ResourceType: entity.ResourceType, Permission: permission}
 			switch {
 			case permission == types.PermissionPublic:
-				o.Public, o.Permission, o.Reason = true, "", entity.PublicReasons[op]
+				o.Public, o.Permission, o.Reason = true, "", entity.PublicReasons[op.DecidedBy()]
 			case op == types.OpCreate && len(collection.Scope) == 0 && ctx.Tenancy.Provisioning != nil:
 				// A create of an entity with no parent is decided on the service-level resource of the tenant
 				// provisioning (ST-SUP-RC29-OC01); checking refuses it when the declaration has no provisioning.
@@ -340,6 +341,15 @@ func read(ctx gen.Context) (plan, error) {
 		// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 		for _, o := range tenancy.MemberOperations(ctx.Tenancy.Members) {
 			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "members"}
+			if o.Permission != "" {
+				plan.ResourceType = provisioning.ResourceType
+			}
+			p.Tenants = append(p.Tenants, plan)
+		}
+		// The shares of a service with guests. Each is decided by the runtime: on the row, on the permission of the guests, or
+		// on nothing where it gives only what is the caller's own.
+		for _, o := range tenancy.ShareOperations(ctx.Tenancy.Guests) {
+			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "shares"}
 			if o.Permission != "" {
 				plan.ResourceType = provisioning.ResourceType
 			}

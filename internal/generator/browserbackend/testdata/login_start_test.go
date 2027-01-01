@@ -92,7 +92,7 @@ func TestLoginStarts(t *testing.T) {
 			for _, header := range w.Result().Header.Values("Set-Cookie") {
 				require(t, len(header) <= 4096, c.name+": the login cookie is longer than a browser keeps")
 			}
-			_, value, err := f.backend.store.pendingLogin(context.Background(), cookie(t, w, LoginCookie).Value)
+			_, value, err := f.backend.store.pendingLogin(context.Background(), cookie(t, w, LoginCookie).Value, "login")
 			require(t, err == nil && value.ReturnTo == c.want && value.Previous == active.Value, c.name+": the login lost its return path or its session")
 		}
 	})
@@ -127,7 +127,7 @@ func TestLoginCookie(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, value, err := f.backend.store.pendingLogin(context.Background(), c.Value)
+		_, value, err := f.backend.store.pendingLogin(context.Background(), c.Value, "login")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +219,7 @@ func TestLoginCookie(t *testing.T) {
 		second := f.start(t)
 		// The start of browser-backend 4.24.0: one row, and a cookie with only its ID.
 		c, target := startLogin(t, f)
-		_, value, err := f.backend.store.pendingLogin(context.Background(), c.Value)
+		_, value, err := f.backend.store.pendingLogin(context.Background(), c.Value, "login")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -34,12 +34,17 @@ func TestRoles(t *testing.T) {
 	// Each person has signed in now but those of stale, who did so an hour ago, and those of silent, whose token does not
 	// tell the time.
 	stale, silent := map[string]bool{}, map[string]bool{}
+	// The company of each person whose address the issuer verified.
+	addresses := map[string]string{"jan": "corp.com", "ivy": "other.com"}
 	f.claims = func(sub string, claims map[string]any) {
 		switch {
 		case stale[sub]:
 			claims["auth_time"] = time.Now().Add(-time.Hour).Unix()
 		case silent[sub]:
 			delete(claims, "auth_time")
+		}
+		if company, ok := addresses[sub]; ok {
+			claims["email"], claims["email_verified"] = sub+"@"+company, true
 		}
 	}
 	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
@@ -138,6 +143,15 @@ func TestRoles(t *testing.T) {
 		if a := accept(f.b, "eve", made.Secret); a.status != http.StatusNotFound || a.body.Code != "invitation.not_valid" {
 			t.Errorf("the used secret answered eve %d %s", a.status, a.text)
 		}
+		limited := 0
+		for range 12 {
+			if a := accept(f.b, "moe", made.Secret); a.status == http.StatusTooManyRequests && a.body.Code == "rate.caller_limited" {
+				limited++
+			}
+		}
+		if limited != 2 {
+			t.Errorf("%d of 12 guesses of moe were limited, want 2", limited)
+		}
 		rows := members(f.a, "bob")
 		bob := rows[f.subject("bob")]
 		if len(rows) != 2 || !bob.Me || bob.Invitation != made.ID || len(bob.Roles) != 1 || bob.Roles[0].Role != "editor" || bob.Roles[0].Label != "Can write" || rows[f.subject("ann")].Me {
@@ -167,6 +181,12 @@ func TestRoles(t *testing.T) {
 		return
 	}
 
+	t.Run("ST-SUP-RC27-OC31-T02 A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB", func(t *testing.T) {
+		domains(t, f, crew, in, create, func(sub string) answer { return change(f.a, "ann", sub) })
+	})
+	t.Run("ST-SUP-RC27-OC36-T05 The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB", func(t *testing.T) {
+		directories(t, f, crew, in, create, grants)
+	})
 	t.Run("ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends", func(t *testing.T) {
 		join := func(by, sub string, roles ...string) {
 			t.Helper()
@@ -267,6 +287,156 @@ func TestRoles(t *testing.T) {
 		})
 		f.eventually("the delete of each role", func() bool { return left() == 0 })
 	})
+}
+
+// domains is the check of the join by a domain. DNS of the service is that of the host, so the test writes the sight of
+// the record itself; the lookup has tests of its own.
+func domains(t *testing.T, f *fixture, crew string, in func(base, sub, method, path, body string) answer, create func(base, sub string) int, remove func(sub string) answer) {
+	a := in(f.a, "ann", http.MethodPost, "/stego/domains", `{"domain":"corp.com","role":"editor","title":"Corp"}`)
+	if a.status != http.StatusCreated || !strings.Contains(a.text, "-challenge.corp.com") {
+		t.Fatalf("the domain answered %d %s", a.status, a.text)
+	}
+	if a := f.send(f.b, "jan", http.MethodPost, "/stego/join", fmt.Sprintf(`{"tenant_id":%q}`, crew)); a.status != http.StatusNotFound || a.body.Code != "join.not_open" {
+		t.Fatalf("a join before the proof answered %d %s", a.status, a.text)
+	}
+	if _, err := f.admin.Exec("UPDATE stego_domains SET proved_at = now(), seen_at = now(), checked_at = now()"); err != nil {
+		t.Fatal(err)
+	}
+	for sub, want := range map[string]int{"jan": 1, "ivy": 0, "dee": 0} {
+		if a := f.send(f.a, sub, http.MethodGet, "/stego/joinable-tenants", ""); a.status != http.StatusOK || len(a.body.Items) != want {
+			t.Errorf("%s may join %d %s, want %d tenants", sub, a.status, a.text, want)
+		}
+	}
+	join := func(sub string) answer {
+		return f.send(f.b, sub, http.MethodPost, "/stego/join", fmt.Sprintf(`{"tenant_id":%q}`, crew), "Prefer: wait=20")
+	}
+	if a := join("ivy"); a.status != http.StatusNotFound {
+		t.Errorf("a person of another company joined: %d %s", a.status, a.text)
+	}
+	if a := join("jan"); a.status != http.StatusOK || a.body.TenantID != crew {
+		t.Fatalf("the join answered %d %s", a.status, a.text)
+	}
+	for _, base := range []string{f.a, f.b} {
+		if status := create(base, "jan"); status != http.StatusCreated {
+			t.Errorf("the create of jan answered %d", status)
+		}
+	}
+	if a := in(f.a, "jan", http.MethodGet, "/stego/domains", ""); a.status != http.StatusNotFound {
+		t.Errorf("an editor read the domains: %d %s", a.status, a.text)
+	}
+	if a := remove("jan"); a.status != http.StatusOK {
+		t.Fatalf("the removal answered %d %s", a.status, a.text)
+	}
+	if a := join("jan"); a.status != http.StatusNotFound {
+		t.Errorf("a removed person joined again: %d %s", a.status, a.text)
+	}
+}
+
+// directories is the check of a directory: it sends its people and groups as Microsoft Entra does, to an address that takes
+// its secret and nothing else.
+func directories(t *testing.T, f *fixture, crew string, in func(base, sub, method, path, body string) answer, create func(base, sub string) int, grants func(sub string) []string) {
+	var connected struct {
+		Address string `json:"address"`
+		Issuer  string `json:"issuer"`
+	}
+	a := in(f.a, "ann", http.MethodPost, "/stego/directory", `{"default_role":"editor"}`)
+	if a.status != http.StatusCreated || json.Unmarshal([]byte(a.text), &connected) != nil || connected.Address != basePath+"/stego/scim/v2" || connected.Issuer != f.issuer {
+		t.Fatalf("the connection answered %d %s", a.status, a.text)
+	}
+	var secret struct {
+		Secret string `json:"secret"`
+	}
+	if a := in(f.b, "ann", http.MethodPost, "/stego/directory/secrets", ""); a.status != http.StatusCreated || json.Unmarshal([]byte(a.text), &secret) != nil || !strings.HasPrefix(secret.Secret, "stgd_") {
+		t.Fatalf("the secret answered %d %s", a.status, a.text)
+	}
+	push := func(base, method, path, body string) answer {
+		return f.send(base, "nobody", method, "/stego/scim/v2"+path, body, "Authorization: Bearer "+secret.Secret, "Content-Type: application/scim+json")
+	}
+	// The secret opens the address of the directories and no route of the people, and a token of a person does not open it.
+	if a := push(f.a, http.MethodGet, "/Users", ""); a.status != http.StatusOK || !strings.HasPrefix(a.header.Get("Content-Type"), "application/scim+json") {
+		t.Fatalf("the directory reads its people: %d %s", a.status, a.text)
+	}
+	for _, path := range []string{"/stego/my-tenants", "/stego/directory", "/documents", "/stego/members"} {
+		if a := f.send(f.a, "nobody", http.MethodGet, path, "", "Authorization: Bearer "+secret.Secret, tenantOf(crew)); a.status != http.StatusUnauthorized {
+			t.Errorf("the secret of the directory at %s answered %d %s", path, a.status, a.text)
+		}
+	}
+	for what, authorization := range map[string]string{"a token of the administrator": "", "no secret": "Authorization: ", "a wrong secret": "Authorization: Bearer " + secret.Secret + "A"} {
+		headers := []string{tenantOf(crew)}
+		if authorization != "" {
+			headers = append(headers, authorization)
+		}
+		if a := f.send(f.a, "ann", http.MethodGet, "/stego/scim/v2/Users", "", headers...); a.status != http.StatusUnauthorized {
+			t.Errorf("%s reads the people of the directory: %d %s", what, a.status, a.text)
+		}
+	}
+	user := func(base, sub string) string {
+		t.Helper()
+		a := push(base, http.MethodPost, "/Users", fmt.Sprintf(`{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"externalId":%q,"userName":"%s@corp.example","active":true,"displayName":"%s"}`, sub, sub, sub))
+		if a.status != http.StatusCreated || a.body.ID == "" {
+			t.Fatalf("the directory adds %s: %d %s", sub, a.status, a.text)
+		}
+		return a.body.ID
+	}
+	kim, lee := user(f.a, "kim"), user(f.b, "lee")
+	a = push(f.a, http.MethodPost, "/Groups", fmt.Sprintf(`{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"Leads","members":[{"value":%q}]}`, kim))
+	if a.status != http.StatusCreated {
+		t.Fatalf("the directory adds a group: %d %s", a.status, a.text)
+	}
+	if a := in(f.a, "ann", http.MethodPost, "/stego/directory/groups/roles", fmt.Sprintf(`{"group_id":%q,"roles":["manager"]}`, a.body.ID)); a.status != http.StatusOK {
+		t.Fatalf("ann gives the group a role: %d %s", a.status, a.text)
+	}
+	// A record makes no member: the person comes in with their own sign-in, and nobody else can with it.
+	if n := f.listed("kim"); n != 0 {
+		t.Fatalf("the record of the directory made kim a member of %d tenants", n)
+	}
+	join := func(base, sub string) answer {
+		return f.send(base, sub, http.MethodPost, "/stego/join", fmt.Sprintf(`{"tenant_id":%q}`, crew), "Prefer: wait=20")
+	}
+	if a := join(f.a, "mia"); a.status != http.StatusNotFound || a.body.Code != "join.not_open" {
+		t.Errorf("a person whom the directory does not know joined: %d %s", a.status, a.text)
+	}
+	if a := f.send(f.b, "kim", http.MethodGet, "/stego/joinable-tenants", ""); len(a.body.Items) != 1 || !strings.Contains(a.text, `"by":"directory"`) {
+		t.Errorf("kim may join %s", a.text)
+	}
+	for _, sub := range []string{"kim", "lee"} {
+		if a := join(f.b, sub); a.status != http.StatusOK || a.body.TenantID != crew {
+			t.Fatalf("%s joins: %d %s", sub, a.status, a.text)
+		}
+	}
+	f.eventually("the grants of the directory", func() bool {
+		return slices.Equal(grants("kim"), []string{"editor", "manager"}) && slices.Equal(grants("lee"), []string{"editor"})
+	})
+	if a := in(f.a, "kim", http.MethodGet, "/stego/invitations", ""); a.status != http.StatusOK {
+		t.Errorf("kim, a manager by their group, reads the invitations: %d %s", a.status, a.text)
+	}
+	if status := create(f.a, "lee"); status != http.StatusCreated {
+		t.Errorf("the create of lee answered %d", status)
+	}
+	// The directory takes them out: one is disabled, as Microsoft Entra writes it, and one deleted.
+	if a := push(f.a, http.MethodPatch, "/Users/"+kim, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"Replace","path":"active","value":"False"}]}`); a.status != http.StatusOK && a.status != http.StatusNoContent {
+		t.Fatalf("the directory disables kim: %d %s", a.status, a.text)
+	}
+	if a := push(f.b, http.MethodDelete, "/Users/"+lee, ""); a.status != http.StatusNoContent {
+		t.Fatalf("the directory deletes lee: %d %s", a.status, a.text)
+	}
+	if status := create(f.a, "kim"); status != http.StatusForbidden {
+		t.Errorf("right after the disable the create of kim answered %d", status)
+	}
+	f.eventually("the refusal of both on each replica", func() bool {
+		return create(f.a, "lee") == http.StatusForbidden && create(f.b, "kim") == http.StatusForbidden && len(grants("kim"))+len(grants("lee")) == 0
+	})
+	for _, sub := range []string{"kim", "lee"} {
+		if a := join(f.a, sub); a.status != http.StatusNotFound {
+			t.Errorf("%s, whom the directory took out, joined again: %d %s", sub, a.status, a.text)
+		}
+	}
+	if a := in(f.a, "ann", http.MethodPost, "/stego/directory/end", `{"members":"remove"}`); a.status != http.StatusOK {
+		t.Fatalf("the end of the directory answered %d %s", a.status, a.text)
+	}
+	if a := push(f.b, http.MethodGet, "/Users", ""); a.status != http.StatusUnauthorized {
+		t.Errorf("the secret of an ended directory answered %d %s", a.status, a.text)
+	}
 }
 
 func second(_ invitation, a answer) answer { return a }

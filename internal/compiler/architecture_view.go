@@ -41,10 +41,10 @@ var architectureViews = []viewSpec{
 }
 
 // collectionVerbs are the operations of a collection in the order of the matrix of the data model.
-var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert", "activity", "viewers"}
+var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert", "activity", "viewers", "children", "path", "size", "shared"}
 
 // optionalVerbs are the operations with a column in the matrix only when a collection of the service offers them.
-var optionalVerbs = []string{"activity", "viewers"}
+var optionalVerbs = []string{"activity", "viewers", "children", "path", "size", "shared"}
 
 // matrixVerbs gives the columns of the matrix of the model.
 func matrixVerbs(m *ArchitectureModel) []string {
@@ -614,7 +614,7 @@ func accessGroups(m *ArchitectureModel) []accessGroup {
 	used := map[string]bool{}
 	for _, col := range m.Collections {
 		g := accessGroup{name: col.Name}
-		for _, verb := range collectionVerbs {
+		for _, verb := range matrixVerbs(m) {
 			if c, ok := bySubject["operation:"+col.Name+"."+verb]; ok {
 				g.checks = append(g.checks, c)
 				used[c.ID] = true

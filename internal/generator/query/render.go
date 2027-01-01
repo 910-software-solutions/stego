@@ -18,13 +18,12 @@ import (
 
 // The import paths of the runtime library that the generated code uses.
 const (
-	queryImport  = "github.com/910-software-solutions/stego/registry/runtime/query"
-	auditImport  = "github.com/910-software-solutions/stego/registry/runtime/audit"
-	filesImport  = "github.com/910-software-solutions/stego/registry/runtime/files"
-	authnImport  = "github.com/910-software-solutions/stego/registry/runtime/authn"
-	authzImport  = "github.com/910-software-solutions/stego/registry/runtime/authz"
-	otelImport   = "github.com/910-software-solutions/stego/registry/runtime/otel"
-	tenantImport = "github.com/910-software-solutions/stego/registry/runtime/tenant"
+	queryImport = "github.com/910-software-solutions/stego/registry/runtime/query"
+	auditImport = "github.com/910-software-solutions/stego/registry/runtime/audit"
+	filesImport = "github.com/910-software-solutions/stego/registry/runtime/files"
+	authnImport = "github.com/910-software-solutions/stego/registry/runtime/authn"
+	authzImport = "github.com/910-software-solutions/stego/registry/runtime/authz"
+	otelImport  = "github.com/910-software-solutions/stego/registry/runtime/otel"
 	// commandImport gives ValidUUID, the check of the key form of every entity (ST-SUP-RP10-LC33).
 	commandImport = "github.com/910-software-solutions/stego/registry/runtime/command"
 	protoImport   = "google.golang.org/protobuf/proto"
@@ -159,6 +158,13 @@ func renderContract(m *model) []byte {
 	w.p("type ListResult[T any] = query.ListResult[T]\n")
 	w.p("// Repository is the tenant-scoped read of one entity through one query handle.")
 	w.p("type Repository[T any] = query.Repository[T]\n")
+	if slices.ContainsFunc(m.entities, func(e *entity) bool { return e.tree != nil }) {
+		w.p("// TreeRequest is one page of the children of a row of a tree, or of the shared rows, and TreePage its answer")
+		w.p("// (ST-SUP-RP11-LC26).")
+		w.p("type TreeRequest = query.TreeRequest\n")
+		w.p("// TreePage is one page of TreeItem: the row, the decisions that the request asks for and the count of its children.")
+		w.p("type TreePage[T any] = query.TreePage[T]\n")
+	}
 	w.p("// ErrNotFound is the error of a read of a row that is not there or that the caller may not read.")
 	w.p("var ErrNotFound = query.ErrNotFound\n")
 	for _, e := range m.entities {
@@ -268,6 +274,7 @@ func renderSpec(w *writer, e *entity, load string) {
 		}
 		w.p("Collated: []string{%s},", strings.Join(collated, ", "))
 	}
+	renderTree(w, e)
 	// Each entity declares the type of each column. The read audit of an entity with a pii field converts each column
 	// by it, so a jsonb column is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11),
 	// and the runtime takes a prefix condition of a filter only on a column of the type text (ST-SUP-RP11-LC25;
@@ -329,8 +336,14 @@ func readExpr(f capability.Field) string {
 	case capability.ReadBytes:
 		return "r.Bytes(" + c + ")"
 	case capability.ReadFile:
+		if f.Kept {
+			return "r.KeptFile(" + c + ")"
+		}
 		return "r.File(" + c + ")"
 	case capability.ReadScannedFile:
+		if f.Kept {
+			return "r.ScannedKeptFile(" + c + ")"
+		}
 		return "r.ScannedFile(" + c + ")"
 	}
 	return "r.JSON(" + c + ")"
@@ -519,7 +532,7 @@ func renderServe(m *model) []byte {
 		imports = append(imports, commandImport)
 	}
 	if hasHTTP {
-		imports = append(imports, otelImport, queryImport, tenantImport)
+		imports = append(imports, otelImport, queryImport)
 	} else {
 		imports = append(imports, queryImport)
 	}
@@ -814,7 +827,7 @@ func pointerFields(v *capability.Value) {
 // entity's Spec (ST-SUP-RP11-LC24). prefixed tells whether a field has a prefix index (gen.Context.PrefixIndexed),
 // whose column the Spec names in Prefixed (ST-SUP-RC01-OC55); nil names none. search gives, for an entity, the
 // CodePoint and Collated of its Spec (postgresadapter.CodePointSearch); nil gives none.
-func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool, search func(types.Entity) (bool, []string)) ([]byte, error) {
+func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool, search func(types.Entity) (bool, []string), trees map[string]*TreeRead) ([]byte, error) {
 	declared := map[string]types.Entity{}
 	for _, e := range entities {
 		declared[e.Name] = e
@@ -824,6 +837,9 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 	for _, name := range names {
 		e, err := entityOf(name, declared, byName, m)
 		if err != nil {
+			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("query: the entity %s: %w", name, err)}
+		}
+		if err := e.bindTree(trees); err != nil {
 			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("query: the entity %s: %w", name, err)}
 		}
 		e.value.GoType = e.value.Entity.Name + "View"
@@ -906,12 +922,7 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, err := authz.Person(h.cfg.SubjectType, id)
-		if err != nil {
-			next.ServeHTTP(w, r)
-			return
-		}
-		t, err := tenant.OfRequest(r.Context(), p)
+		t, p, err := authz.OfRequest(r.Context(), h.cfg.SubjectType, id)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return

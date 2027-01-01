@@ -333,6 +333,13 @@ func (k *rowCounter) Charge() bool {
 		s.mu.Unlock()
 		return false
 	}
+	if open && s.guest() && !s.guestDecided(k.key.counter.spec.Entity, k.key.row) {
+		// A check counts also when the call is refused, so a guest who may only see the row could use up the attempts of
+		// each other person, or guess with them (ST-SUP-RP10-LC78).
+		_ = s.breakWith(fmt.Errorf("%w: %s", ErrNotFound, k.key.counter.spec.Entity))
+		s.mu.Unlock()
+		return false
+	}
 	paid := chargeKey{attemptKey: k.key, stored: k.stored}
 	var n int
 	if open {

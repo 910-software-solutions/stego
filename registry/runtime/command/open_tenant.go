@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -92,7 +93,7 @@ func ServeOpenTenant(rt *Runtime, spec OpenSpec) (http.Handler, error) {
 			return
 		}
 		// An empty body and {} are the same request, so a retry with the other form replays the answer.
-		fingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, nil)
+		fingerprint, err := idempotency.Fingerprint(r.Method, apiversion.Path(r), nil)
 		if err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return

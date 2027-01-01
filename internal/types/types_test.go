@@ -140,7 +140,6 @@ func TestCollectionUnmarshal(t *testing.T) {
 entity: AdapterStatus
 operations: [list, upsert]
 upsert_key: [resource_type, resource_id, adapter]
-concurrency: optimistic
 path_prefix: /clusters/{cluster_id}/nodepools/{nodepool_id}/statuses
 scope:
   nodepool_id: NodePool
@@ -160,9 +159,6 @@ scope:
 	}
 	if len(c.UpsertKey) != 3 {
 		t.Errorf("upsert_key count = %d, want 3", len(c.UpsertKey))
-	}
-	if c.Concurrency != ConcurrencyOptimistic {
-		t.Errorf("concurrency = %q, want %q", c.Concurrency, ConcurrencyOptimistic)
 	}
 	if c.Scope["nodepool_id"] != "NodePool" {
 		t.Errorf("scope[nodepool_id] = %q, want %q", c.Scope["nodepool_id"], "NodePool")
@@ -217,6 +213,7 @@ kind: service
 name: adapter-service
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: AdapterStatus
     fields:
@@ -300,6 +297,7 @@ kind: service
 name: user-management
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: User
     fields:

@@ -56,6 +56,9 @@ func TestRunInit(t *testing.T) {
 	if svc.Name != "myproject" {
 		t.Errorf("expected name=myproject, got %q", svc.Name)
 	}
+	if svc.BasePath != "/api/myproject/v1" {
+		t.Errorf("expected base_path=/api/myproject/v1, got %q", svc.BasePath)
+	}
 
 	// Verify .stego/config.yaml was created with proper registry entry.
 	cfgPath := filepath.Join(projDir, ".stego", "config.yaml")

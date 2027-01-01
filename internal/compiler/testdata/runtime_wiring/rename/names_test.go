@@ -2,6 +2,7 @@ package check
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,6 +17,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
+// versionOf is the If-Match of a change of the row that an answer gave.
+func versionOf(row map[string]any) string { return fmt.Sprintf(`"%v"`, row["version"]) }
+
 // TestNames sends requests under the present and the old names of the fields to the release that renamed them.
 func TestNames(t *testing.T) {
 	s := start(t)
@@ -27,6 +31,8 @@ func TestNames(t *testing.T) {
 	owner := s.as("u-"+uuid.NewString()[:8], "t-"+uuid.NewString()[:8])
 	s.provisioned(t, owner.tenant.ID())
 	s.join(&owner)
+	// match is the If-Match of the next request.
+	match := ""
 	// pairs are the names of each renamed field, the present one first.
 	pairs := map[string]string{"article": "sku", "quantity": "qty", "deadline": "due", "details": "meta", "area": "region"}
 	send := func(method, path, body string) (int, map[string]any, string) {
@@ -36,6 +42,9 @@ func TestNames(t *testing.T) {
 		request.Header.Set("Authorization", "Bearer "+owner.token)
 		request.Header.Set(tenant.Header, owner.tenant.ID())
 		request.Header.Set("Content-Type", "application/json")
+		if match != "" {
+			request.Header.Set("If-Match", match)
+		}
 		if method != http.MethodGet {
 			request.Header.Set("Idempotency-Key", `"k-`+uuid.NewString()+`"`)
 		}
@@ -82,7 +91,8 @@ func TestNames(t *testing.T) {
 	id, _ := create(`{"article":"` + key + `","quantity":1,"region":"a"}`)
 	write := func(op, members string) (int, map[string]any, string) {
 		t.Helper()
-		read(id)
+		match = versionOf(read(id))
+		defer func() { match = "" }()
 		switch op {
 		case "update":
 			return send(http.MethodPut, "/orders/"+id, `{"article":"`+key+`","quantity":1`+members+`}`)
@@ -161,9 +171,11 @@ func TestNames(t *testing.T) {
 		row := read(id)
 		data, err := json.Marshal(row)
 		must(t, err)
+		match = versionOf(row)
 		if status, _, text := send(http.MethodPut, "/orders/"+id, string(data)); status != http.StatusOK {
 			t.Errorf("the row as it was read, sent back: %d %s", status, text)
 		}
+		match = ""
 	})
 	t.Run("ST-SUP-RC20-OC73-T03 A request with both names and different values takes the one that changed, and gets 400 with no change when both differ from the stored value", func(t *testing.T) {
 		refused := func(step string, status int, body map[string]any, text string, names ...string) {
@@ -206,6 +218,17 @@ func TestNames(t *testing.T) {
 			if status, body, text := write(op, `,"partner_key":"marked-secret-1","api_token":"marked-secret-2"`); true {
 				refused(op+" of a secret", status, body, text, "partner_key", "api_token")
 			}
+			// The version comes before the comparison of the two values.
+			target := map[string]string{"update": "/orders/" + id, "patch": "/orders/" + id, "upsert": "/orders"}
+			match = `"1"`
+			method, two := http.MethodPut, `{"article":"`+key+`","quantity":1,"area":"marked-b","region":"marked-c"}`
+			if op == "patch" {
+				method, two = http.MethodPatch, `{"area":"marked-b","region":"marked-c"}`
+			}
+			if status, body, text := send(method, target[op], two); status != http.StatusPreconditionFailed || body["code"] != "row.version_changed" || strings.Contains(text, "marked") {
+				t.Errorf("%s with an old version and two values: %d %s, want 412", op, status, text)
+			}
+			match = ""
 			if after := read(id); !reflect.DeepEqual(before, after) {
 				t.Errorf("%s refused, and the row went from %v to %v", op, before, after)
 			}
@@ -233,10 +256,12 @@ func TestNames(t *testing.T) {
 				t.Errorf("the list at %s: %d %s", at.path, status, text)
 			}
 			for _, kind := range []string{"Purchase", "Order"} {
+				match = versionOf(read(id))
 				if status, row, text := send(http.MethodPatch, at.path+"/"+id, `{"kind":"`+kind+`","area":"`+at.kind+kind+`"}`); status != http.StatusOK || row["area"] != at.kind+kind || row["kind"] != at.kind {
 					t.Errorf("a patch at %s with the kind %s: %d %s", at.path, kind, status, text)
 				}
 			}
+			match = ""
 			if status, body, text := send(http.MethodPatch, at.path+"/"+id, `{"kind":"Note"}`); status != http.StatusBadRequest || body["instance"] != "/api/shop/v1"+at.path+"/"+id {
 				t.Errorf("a patch at %s with another kind: %d %s", at.path, status, text)
 			}
@@ -264,6 +289,7 @@ func TestNames(t *testing.T) {
 		}
 		// The delete of an order has a limit of its own, 3 at one time. The two addresses count as one route, so neither goes
 		// round the limit of the other.
+		match = `"1"`
 		for i, want := range []int{http.StatusNotFound, http.StatusNotFound, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests} {
 			at := []string{"/purchases/", "/orders/"}[i%2]
 			if status, _, text := send(http.MethodDelete, at+uuid.NewString(), ""); status != want {

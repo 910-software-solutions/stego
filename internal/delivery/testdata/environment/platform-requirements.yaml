@@ -73,8 +73,8 @@ environment:
       - rest-api
     type: list
     required: false
-    default: Content-Type,Authorization
-    description: The request headers that cross-origin requests may send. When it has no value, the API allows Content-Type and Authorization.
+    default: Content-Type,Authorization,If-Match,If-None-Match
+    description: The request headers that cross-origin requests may send. When it has no value, the API allows Content-Type, Authorization and If-Match.
     secret: false
     read_by_mode: api
   - name: CORS_ALLOWED_METHODS
@@ -833,6 +833,20 @@ environment:
     required: false
     description: A PEM file of certificate authorities that the verifier adds to the system roots, unless the component states a CA file. When it has no value, the verifier uses the system roots.
     secret: false
+  - name: STEGO_AUTHN_COMPANY
+    read_by:
+      - rh-sso-auth
+    type: string
+    required: false
+    description: The claim that tells the companies of the sign-in provider apart, when it signs in the people of more than one. The directory of a company then holds for that company only.
+    secret: false
+  - name: STEGO_AUTHN_COMPANY_DOMAIN
+    read_by:
+      - rh-sso-auth
+    type: string
+    required: false
+    description: 'What proves the company domain of a sign-in, for a join by domain: claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>. Never name a claim that a user can write.'
+    secret: false
   - name: STEGO_AUTHN_ISSUER
     read_by:
       - rh-sso-auth
@@ -937,6 +951,22 @@ environment:
     description: The most connections of the main pool that one tenant holds while another tenant is active; the size of the pool shares nothing. When it has no value, it is three quarters of the pool.
     secret: false
     allowed: 1 to 1024
+  - name: STEGO_GUEST_SHARES_PER_TENANT
+    read_by:
+      - tenancy
+    type: integer
+    required: false
+    description: 'For a service with guests: the most shares of one person in one tenant. The default is 100.'
+    secret: false
+    allowed: 1 to 1000
+  - name: STEGO_GUEST_TENANTS
+    read_by:
+      - tenancy
+    type: integer
+    required: false
+    description: 'For a service with guests: the most tenants in which one person holds a share. The default is 1,000.'
+    secret: false
+    allowed: 1 to 5000
   - name: STEGO_HTTP_REQUIRE_TLS
     read_by:
       - health-check
@@ -959,6 +989,20 @@ environment:
     type: path
     required: false
     description: The file of the PEM TLS private key of the HTTP server. When it and STEGO_HTTP_TLS_CERT have no value, the server uses plain HTTP.
+    secret: false
+  - name: STEGO_JOIN_DOMAIN_LAPSE
+    read_by:
+      - tenancy
+    type: string
+    required: false
+    description: The time with no sight of the TXT record that ends a domain, at most 720h. The default is 168h, 7 days.
+    secret: false
+  - name: STEGO_JOIN_DOMAIN_SIGHT
+    read_by:
+      - tenancy
+    type: string
+    required: false
+    description: The most time since the TXT record of a domain was last seen for a person to join by it, 4h or more. The default is 24h.
     secret: false
   - name: STEGO_KAFKA_BROKERS
     read_by:

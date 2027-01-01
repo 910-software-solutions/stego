@@ -9,6 +9,11 @@ const after: string | null = response.authzRevocationLocation;
 void after;
 await client.getRecord({id: 'r1', search: 'One'}, {signal: new AbortController().signal, traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'});
 await client.deleteRecord({id: 'r1'});
+// A change takes the row that was read, whose version the client sends (ST-SUP-RC24-OC21).
+const row = {...body, version: 7};
+await client.replaceRecord({id: 'r1', read: row});
+// @ts-expect-error A change with no row that was read does not compile.
+client.replaceRecord({id: 'r1'});
 // @ts-expect-error A required path argument is absent.
 client.getRecord();
 // @ts-expect-error The body has an incorrect field type.
@@ -30,4 +35,5 @@ client.uploadScan({id: 'r1', file: bytes, mediaType: 'text/html'});
 // @ts-expect-error Response-only fields cannot be sent.
 client.createRecord({body: {id: "r", name: "x", count: 0, enabled: false, server_id: "server"}});
 const again: string | undefined = new SDKError("sign_in_not_recent", 401).loginUrl;
-client.login(again); client.login();
+client.login(again); client.login(); client.login({provider: 'google'});
+const names: string[] = await client.signInProviders(); await client.addSignIn(names[0] ?? 'google');

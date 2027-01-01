@@ -273,6 +273,10 @@ type Context struct {
 	// "/api/hyperfleet/v1"). Empty string means paths are served from root.
 	BasePath string
 
+	// EarlierVersions are the earlier major versions of the API that the binary serves beside the one of BasePath
+	// (ST-DECL-INV129). Generators must not change them.
+	EarlierVersions []types.EarlierVersion
+
 	// ServiceName is the permanent ID of the service, its first name (e.g.
 	// "hyperfleet-api", ST-DECL-INV125). Generators use this to derive error
 	// code prefixes and other service-scoped identifiers.
@@ -373,6 +377,10 @@ type Context struct {
 	// writes it. It is nil for every other component.
 	ServiceOpenAPI []byte
 
+	// EarlierOpenAPI are the documents of the earlier major versions of the API, by their number, which the command
+	// component writes beside ServiceOpenAPI in a service with no rest-api component (ST-DECL-INV129).
+	EarlierOpenAPI map[int][]byte
+
 	// DroppedEntities are the entities that the declaration declares with dropped_by, and DroppedCollections the
 	// collections over them (ST-DECL-EN02, ST-GEN-Q47): Entities and Collections do not hold them, so no generator
 	// gives them an API, a client, a repository, a handler or a manifest entry, and AtSchemaStep gives them back for
@@ -398,6 +406,8 @@ type Context struct {
 // A seal is undone by giving the field its sensitivity From in its clear column, and for From secret the mark of a
 // secret that an older generator stored in clear (types.Field.ClearStored, ST-SUP-RC01-OC49).
 // An index is undone by taking the change off SchemaChanges, so its field has no prefix index (PrefixIndexed).
+// A tree is undone by taking the tree off its entity, and with it the within of the parent: only the parent of a tree
+// has the composite key of a reference to its own table (ST-SUP-RC01-OC59).
 // A unique change of a declared invariant (types.SchemaChange.UniqueOfInvariant) builds its unique index at its
 // contract step, so its invariant is in the shape only after that step: until then it is undone by taking the
 // invariant off Invariants, also in the context of the whole history while the change is at expand
@@ -420,7 +430,7 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
-		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) && !invariant {
+		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
 		if invariant {
@@ -486,6 +496,19 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 				return Context{}, fmt.Errorf("schema change %q makes the field %s.%s unique, which the declaration does not declare unique or in a unique_composite", change.ID, change.Entity, change.Field)
 			}
 			shaped.Entities[at].Fields = types.WithoutUnique(fields, change.Field)
+			continue
+		}
+		if change.Kind == "tree" {
+			if tree := shaped.Entities[at].Tree; tree == nil || tree.Parent != change.Field {
+				return Context{}, fmt.Errorf("schema change %q makes %s a tree by %s, and the declaration declares no such tree", change.ID, change.Entity, change.Field)
+			}
+			shaped.Entities[at].Tree = nil
+			if ref, ok := shaped.Entities[at].References[change.Field]; ok {
+				references := maps.Clone(shaped.Entities[at].References)
+				ref.Within = ""
+				references[change.Field] = ref
+				shaped.Entities[at].References = references
+			}
 			continue
 		}
 		if change.Kind == "within" {
@@ -1102,6 +1125,8 @@ type OpenAPIProvider interface {
 // own (ST-SUP-RC32-OC29). It gives nil when the service serves no command and no get or list query over HTTP.
 type RouteOpenAPIProvider interface {
 	RouteOpenAPIDocument(command Context) ([]byte, error)
+	// EarlierRouteOpenAPIDocument is that document for an earlier major version of the API.
+	EarlierRouteOpenAPIDocument(command Context, version int) ([]byte, error)
 }
 
 // Emitter is one command, query, worker, process method or slot binding.
@@ -1120,6 +1145,8 @@ type Tenancy struct {
 	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
 	// declaration states none.
 	Members *types.TenantMembers
+	// Guests are the declared guests (ST-DECL-EN32), or nil for a service with none.
+	Guests *types.TenantGuests
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).
@@ -1187,10 +1214,10 @@ type Wiring struct {
 	// Each entry is a code fragment like "mux.Handle(\"/users\", userHandler)".
 	Routes []string
 
-	// OperationPatterns gives the router pattern of each operation of a collection that Routes registers, by
-	// <collection>.<operation>, for the parts of the service that need the pattern of one operation, such as its rate
-	// limit (ST-SUP-RP14-LC19).
-	OperationPatterns map[string]string
+	// OperationPatterns gives the router patterns of each operation of a collection that Routes registers, by
+	// <collection>.<operation>, for the parts of the service that need the patterns of one operation, such as its rate
+	// limit (ST-SUP-RP14-LC19). The operation children of a tree has two (ST-SUP-RC20-OC68).
+	OperationPatterns map[string][]string
 
 	// MiddlewareConstructor, if non-nil, indicates which constructor index
 	// produces an auth middleware. The assembler uses this to wrap the mux
@@ -1207,6 +1234,12 @@ type Wiring struct {
 	// Example: "%s.Handler(%s)" for struct-type middleware → "authMiddleware.Handler(mux)".
 	// Required when MiddlewareConstructor is non-nil.
 	MiddlewareWrapExpr string
+
+	// HandlerConstructor, if non-nil, names the constructor whose value wraps the whole HTTP handler of the process,
+	// outside each middleware and each discovery route, by the format string HandlerWrapExpr, with the two %s verbs of
+	// MiddlewareWrapExpr (ST-SUP-RP34).
+	HandlerConstructor *int
+	HandlerWrapExpr    string
 
 	// NeedsDB indicates whether this component requires a database connection.
 	// The assembler uses this to determine whether to emit database setup code

@@ -26,6 +26,38 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
+	// The paths of the domains of a tenant and of a join by one.
+	DomainsPath         = "/stego/domains"
+	CheckDomainPath     = DomainsPath + "/{id}/check"
+	SetDomainPath       = DomainsPath + "/{id}/set"
+	EndDomainPath       = DomainsPath + "/{id}/end"
+	JoinableTenantsPath = "/stego/joinable-tenants"
+	JoinPath            = "/stego/join"
+	// The paths of the directory of a tenant, which its administrators call.
+	DirectoryPath           = "/stego/directory"
+	SetDirectoryPath        = DirectoryPath + "/set"
+	EndDirectoryPath        = DirectoryPath + "/end"
+	DirectorySecretsPath    = DirectoryPath + "/secrets"
+	EndDirectorySecretPath  = DirectorySecretsPath + "/{id}/end"
+	DirectoryUsersPath      = DirectoryPath + "/users"
+	DirectoryGroupsPath     = DirectoryPath + "/groups"
+	DirectoryGroupRolesPath = DirectoryGroupsPath + "/roles"
+	BackupsPath             = MembersPath + "/backups"
+	// The paths of the sign-ins that open the tenant of a company, and of the ways back in by a proof of its domain.
+	CompanySignInPath     = "/stego/company-sign-in"
+	CompanyProofPath      = "/stego/company-proof"
+	CheckCompanyProofPath = CompanyProofPath + "/{id}/check"
+	RefuseClaimPath       = MembersPath + "/claims/{id}/refuse"
+	// SCIMPath is the address that a directory calls, SCIMPath of the package service of the runtime library.
+	SCIMPath = "/stego/scim/v2"
+	// The routes of the shares of a service with guests.
+	ShareInvitationsPath = "/stego/share-invitations"
+	WithdrawSharePath    = ShareInvitationsPath + "/{id}/withdraw"
+	AcceptSharePath      = ShareInvitationsPath + "/accept"
+	SharesPath           = "/stego/shares"
+	EndSharePath         = SharesPath + "/end"
+	LeaveSharePath       = SharesPath + "/leave"
+	MySharesPath         = "/stego/my-shares"
 	// MyAccountPath is the path of the caller's own account, AddSignInPath of the addition of a sign-in to it, and
 	// DetachSignInPath of the end of one (ST-SUP-RC27-OC34). The path value signInId is the one that the service runtime reads.
 	MyAccountPath    = "/stego/my-account"
@@ -60,6 +92,40 @@ const (
 	SetMemberRolesOperation     = "set-member-roles"
 	RemoveMemberOperation       = "remove-member"
 	LeaveTenantOperation        = "leave-tenant"
+	// The operations of the domains and of a join, which only a service that declares tenancy.members.join.domain has.
+	ListDomainsOperation     = "list-domains"
+	AddDomainOperation       = "add-domain"
+	CheckDomainOperation     = "check-domain"
+	SetDomainOperation       = "set-domain"
+	EndDomainOperation       = "end-domain"
+	JoinableTenantsOperation = "joinable-tenants"
+	JoinTenantOperation      = "join-tenant"
+	// The operations of the directory of a tenant, which only a service that declares tenancy.members.join.directory has.
+	GetDirectoryOperation        = "get-directory"
+	ConnectDirectoryOperation    = "connect-directory"
+	SetDirectoryOperation        = "set-directory"
+	EndDirectoryOperation        = "end-directory"
+	MakeDirectorySecretOperation = "make-directory-secret"
+	EndDirectorySecretOperation  = "end-directory-secret"
+	ListDirectoryUsersOperation  = "list-directory-users"
+	ListDirectoryGroupsOperation = "list-directory-groups"
+	MapDirectoryGroupOperation   = "map-directory-group"
+	GetBackupsOperation          = "get-backups"
+	NameBackupsOperation         = "name-backups"
+	// The operations of the sign-ins of a company, which a service with a way to join has, and of a proof of its domain.
+	GetCompanySignInOperation = "get-company-sign-in"
+	SetCompanySignInOperation = "set-company-sign-in"
+	AskCompanyProofOperation  = "ask-company-proof"
+	UseCompanyProofOperation  = "use-company-proof"
+	RefuseAdminClaimOperation = "refuse-admin-claim"
+	// The operations of the shares of a service with guests.
+	ShareRowOperation      = "share-row"
+	WithdrawShareOperation = "withdraw-share"
+	AcceptShareOperation   = "accept-share"
+	ListSharesOperation    = "list-shares"
+	EndShareOperation      = "end-share"
+	LeaveShareOperation    = "leave-share"
+	MySharesOperation      = "my-shares"
 	// MyAccountOperation is the caller's own account, and the two others the changes of its sign-ins (ST-SUP-RC27-OC34).
 	MyAccountOperation    = "my-account"
 	AddSignInOperation    = "add-sign-in"
@@ -80,7 +146,7 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 	if m == nil {
 		return nil
 	}
-	return []MemberOperation{
+	operations := []MemberOperation{
 		{InviteOperation, "POST", InvitationsPath, m.Permission},
 		{ListInvitationsOperation, "GET", InvitationsPath, m.Permission},
 		{WithdrawInvitationOperation, "POST", WithdrawInvitationPath, m.Permission},
@@ -89,6 +155,63 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 		{SetMemberRolesOperation, "POST", SetMemberRolesPath, m.Permission},
 		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
 		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
+	}
+	if len(m.DomainRoles()) > 0 {
+		// Only an administrator opens the tenant to a company; a join is decided by the proved domain of the caller alone.
+		operations = append(operations, []MemberOperation{
+			{ListDomainsOperation, "GET", DomainsPath, m.AdminGivenBy},
+			{AddDomainOperation, "POST", DomainsPath, m.AdminGivenBy},
+			{CheckDomainOperation, "POST", CheckDomainPath, m.AdminGivenBy},
+			{SetDomainOperation, "POST", SetDomainPath, m.AdminGivenBy},
+			{EndDomainOperation, "POST", EndDomainPath, m.AdminGivenBy},
+			// A proof is decided by the membership of the caller and the record of the company, and a claim by the time from
+			// which the caller is a member.
+			{AskCompanyProofOperation, "POST", CompanyProofPath, ""},
+			{UseCompanyProofOperation, "POST", CheckCompanyProofPath, ""},
+			{RefuseAdminClaimOperation, "POST", RefuseClaimPath, ""},
+		}...)
+	}
+	if len(m.DirectoryRoles()) > 0 {
+		operations = append(operations, []MemberOperation{
+			{GetDirectoryOperation, "GET", DirectoryPath, m.AdminGivenBy},
+			{ConnectDirectoryOperation, "POST", DirectoryPath, m.AdminGivenBy},
+			{SetDirectoryOperation, "POST", SetDirectoryPath, m.AdminGivenBy},
+			{EndDirectoryOperation, "POST", EndDirectoryPath, m.AdminGivenBy},
+			{MakeDirectorySecretOperation, "POST", DirectorySecretsPath, m.AdminGivenBy},
+			{EndDirectorySecretOperation, "POST", EndDirectorySecretPath, m.AdminGivenBy},
+			{ListDirectoryUsersOperation, "GET", DirectoryUsersPath, m.AdminGivenBy},
+			{ListDirectoryGroupsOperation, "GET", DirectoryGroupsPath, m.AdminGivenBy},
+			{MapDirectoryGroupOperation, "POST", DirectoryGroupRolesPath, m.AdminGivenBy},
+			{GetBackupsOperation, "GET", BackupsPath, m.ViewPermission()},
+			{NameBackupsOperation, "POST", BackupsPath, m.AdminGivenBy},
+		}...)
+	}
+	if m.Joins() {
+		operations = append(operations, []MemberOperation{
+			{JoinableTenantsOperation, "GET", JoinableTenantsPath, ""},
+			{JoinTenantOperation, "POST", JoinPath, ""},
+			{GetCompanySignInOperation, "GET", CompanySignInPath, m.ViewPermission()},
+			{SetCompanySignInOperation, "POST", CompanySignInPath, m.AdminGivenBy},
+		}...)
+	}
+	return operations
+}
+
+// ShareOperations gives the operations of the shares of a tenant with the guests g, or none when the declaration states
+// none. The permission of one is that of the guests, which the list of all shares needs; a share of one row is decided on
+// the permission of the row that gives it too, and the operations with no permission give only what is the caller's own.
+func ShareOperations(g *types.TenantGuests) []MemberOperation {
+	if g == nil {
+		return nil
+	}
+	return []MemberOperation{
+		{ShareRowOperation, "POST", ShareInvitationsPath, ""},
+		{WithdrawShareOperation, "POST", WithdrawSharePath, g.Permission},
+		{AcceptShareOperation, "POST", AcceptSharePath, ""},
+		{ListSharesOperation, "GET", SharesPath, g.Permission},
+		{EndShareOperation, "POST", EndSharePath, g.Permission},
+		{LeaveShareOperation, "POST", LeaveSharePath, ""},
+		{MySharesOperation, "GET", MySharesPath, ""},
 	}
 }
 

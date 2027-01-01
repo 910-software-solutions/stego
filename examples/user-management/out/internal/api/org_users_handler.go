@@ -16,6 +16,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 
 	data "github.com/example/service/out/internal/api/data"
 	slots "github.com/example/service/out/slots"
@@ -41,7 +42,7 @@ var orgUsersUpdateCommand = mustCommand(command.NewCommand(command.CommandSpec[s
 	ChangeEvents: []command.ChangeEvents{{Entity: "User", Created: "user-management.user.created", Updated: "user-management.user.updated", Deleted: "user-management.user.deleted"}, {Entity: "Organization", Created: "user-management.organization.created", Updated: "user-management.organization.updated", Deleted: "user-management.organization.deleted"}, {Entity: "OrganizationLink", Created: "user-management.organization-link.created", Updated: "user-management.organization-link.updated", Deleted: "user-management.organization-link.deleted"}, {Entity: "UserLink", Created: "user-management.user-link.created", Updated: "user-management.user-link.updated", Deleted: "user-management.user-link.deleted"}},
 	Destinations: []command.Destination{{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, Effects: []string{"org-users.on_entity_changed"}}},
 	Permission:   "edit",
-	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", ValidID: command.ValidUUID},
+	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", ValidID: command.ValidUUID},
 }))
 
 // orgUsersDeleteCommand is the generated command of a delete of org-users (ST-SUP-RC20-OC37).
@@ -52,7 +53,7 @@ var orgUsersDeleteCommand = mustCommand(command.NewCommand(command.CommandSpec[s
 	ChangeEvents: []command.ChangeEvents{{Entity: "User", Created: "user-management.user.created", Updated: "user-management.user.updated", Deleted: "user-management.user.deleted"}, {Entity: "OrganizationLink", Created: "user-management.organization-link.created", Updated: "user-management.organization-link.updated", Deleted: "user-management.organization-link.deleted"}, {Entity: "UserLink", Created: "user-management.user-link.created", Updated: "user-management.user-link.updated", Deleted: "user-management.user-link.deleted"}},
 	Destinations: []command.Destination{{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, Effects: []string{"org-users.on_entity_changed"}}},
 	Permission:   "edit",
-	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", ValidID: command.ValidUUID},
+	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", ValidID: command.ValidUUID},
 }))
 
 // orgUsersListQuery is the query of a list of org-users, on the list permission of User (ST-SUP-RP11-LC07).
@@ -66,7 +67,7 @@ var orgUsersPatchCommand = mustCommand(command.NewCommand(command.CommandSpec[st
 	ChangeEvents: []command.ChangeEvents{{Entity: "User", Created: "user-management.user.created", Updated: "user-management.user.updated", Deleted: "user-management.user.deleted"}, {Entity: "Organization", Created: "user-management.organization.created", Updated: "user-management.organization.updated", Deleted: "user-management.organization.deleted"}, {Entity: "OrganizationLink", Created: "user-management.organization-link.created", Updated: "user-management.organization-link.updated", Deleted: "user-management.organization-link.deleted"}, {Entity: "UserLink", Created: "user-management.user-link.created", Updated: "user-management.user-link.updated", Deleted: "user-management.user-link.deleted"}},
 	Destinations: []command.Destination{{Name: AfterSlotsDestination, Idempotent: true, MustLand: true, Effects: []string{"org-users.on_entity_changed"}}},
 	Permission:   "edit",
-	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", ValidID: command.ValidUUID},
+	Resource:     &command.Resource{Type: "member", Token: "SELECT authz_token FROM public.users WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", ValidID: command.ValidUUID},
 }))
 
 // orgUsersActivityQuery is the query of the activity of a row of org-users (ST-SUP-RC20-OC70). Its name is the operation of its read audit row.
@@ -173,8 +174,8 @@ func orgUsersFromData(v data.User) User {
 
 // orgUsersPresented gives the response value of one User: its secret fields are cleared, so no response and no stored
 // response holds them.
-func orgUsersPresented(v User) any {
-	return presentEntity(v, "User", v.ID, "/api/user-mgmt/v1/organizations/"+v.OrgID+"/users"+"/"+v.ID)
+func orgUsersPresented(v User, version int64) any {
+	return presentVersion(presentEntity(v, "User", v.ID, "/api/user-mgmt/v1/organizations/"+v.OrgID+"/users"+"/"+v.ID), version)
 }
 
 // decodeOrgUsers gives the User of a create, an update or an upsert body. Each member that is not kind, id, href or a
@@ -192,7 +193,7 @@ func decodeOrgUsers(bodyBytes []byte) (User, error) {
 	unknown := ""
 	for member := range rawMap {
 		switch member {
-		case "kind", "id", "href", "email", "display_name", "role", "org_id", "metadata":
+		case "kind", "id", "version", "href", "email", "display_name", "role", "org_id", "metadata":
 		default:
 			if unknown == "" || member < unknown {
 				unknown = member
@@ -208,7 +209,7 @@ func decodeOrgUsers(bodyBytes []byte) (User, error) {
 			return User{}, &invalidRequest{problem: BadRequest("kind must be User")}
 		}
 	}
-	for _, member := range []string{"id", "href"} {
+	for _, member := range []string{"id", "href", "version"} {
 		delete(rawMap, member)
 	}
 	if stripped, err := json.Marshal(rawMap); err == nil {
@@ -450,11 +451,11 @@ func (h *OrgUsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 				return idempotency.Response{}, err
 			}
 		}
-		response, err := json.Marshal(orgUsersPresented(persisted))
+		response, err := json.Marshal(orgUsersPresented(persisted, created.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusCreated, response), nil
+		return jsonResponse(http.StatusCreated, response, created.Version()), nil
 	})
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "create", "member", "User", false, err)
@@ -497,40 +498,41 @@ func (h *OrgUsersHandler) Read(w http.ResponseWriter, r *http.Request) {
 		answerWaitFailure(w, r, err)
 		return
 	}
-	value, err := query.Run(r.Context(), h.rt.Queries, orgUsersReadQuery, h.rt.boundQuery(r.Context(), b, orgUsersReadQuery), id, func(ctx context.Context, id string, qh *query.Handle[struct{}]) (User, error) {
+	value, err := query.Run(r.Context(), h.rt.Queries, orgUsersReadQuery, h.rt.boundQuery(r.Context(), b, orgUsersReadQuery), id, func(ctx context.Context, id string, qh *query.Handle[struct{}]) (versioned[User], error) {
 		repo, err := query.Repo(qh, data.EntityUserView())
 		if err != nil {
-			return User{}, err
+			return versioned[User]{}, err
 		}
 		loaded, err := repo.Get(ctx, id)
 		if err != nil {
-			return User{}, err
+			return versioned[User]{}, err
 		}
 		view := loaded.Value()
 		if view.OrgID != scope {
-			return User{}, query.ErrNotFound
+			return versioned[User]{}, query.ErrNotFound
 		}
 		// Each other ancestor of the path, from the top ancestor down: it exists in the tenant and is of the ancestor
 		// above it. Its link holds only its key and that field, and decides no permission (ST-SUP-RC20-OC24).
 		{
 			links, err := query.Repo(qh, data.EntityOrganizationLinkView())
 			if err != nil {
-				return User{}, err
+				return versioned[User]{}, err
 			}
 			link, err := links.Get(ctx, chain[0])
 			if err != nil {
-				return User{}, err
+				return versioned[User]{}, err
 			}
 			_ = link
 		}
-		return orgUsersFromView(loaded.Value()), nil
+		return versioned[User]{orgUsersFromView(view), view.Version}, nil
 	})
 	if err != nil {
 		answerRead(w, r, "User", id, err)
 		return
 	}
+	rowversion.SetTag(w.Header(), value.version)
 	w.Header().Set("Content-Type", "application/json")
-	query.AnswerNow(w, orgUsersPresented(value))
+	query.AnswerNow(w, orgUsersPresented(value.value, value.version))
 	// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.
 	h.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.EntityUserView(), id)
 }
@@ -570,6 +572,11 @@ func (h *OrgUsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, id)
+	match := rowversion.Read(r.Header)
+	if err := match.Required(); err != nil {
+		h.rt.answerWrite(w, r, req, "update", "member", "User", true, err)
+		return
+	}
 	var persisted User
 	if err := h.rt.Commands.AwaitRevocationOn(w, r, b.Tenant, b.Principal); err != nil {
 		if errors.Is(err, command.ErrBadRequest) {
@@ -622,6 +629,9 @@ func (h *OrgUsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if stored.OrgID != scope {
 			return idempotency.Response{}, command.ErrNotFound
 		}
+		if err := match.Check(from.Version()); err != nil {
+			return idempotency.Response{}, err
+		}
 		user.ID = id
 		user.OrgID = stored.OrgID
 		var parents []command.Ref
@@ -650,11 +660,11 @@ func (h *OrgUsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 				return idempotency.Response{}, err
 			}
 		}
-		response, err := json.Marshal(orgUsersPresented(persisted))
+		response, err := json.Marshal(orgUsersPresented(persisted, updated.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusOK, response), nil
+		return jsonResponse(http.StatusOK, response, updated.Version()), nil
 	})
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "update", "member", "User", true, err)
@@ -688,6 +698,11 @@ func (h *OrgUsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, nil, id)
+	match := rowversion.Read(r.Header)
+	if err := match.Required(); err != nil {
+		h.rt.answerWrite(w, r, req, "delete", "member", "User", true, err)
+		return
+	}
 	if err := h.rt.Commands.AwaitRevocationOn(w, r, b.Tenant, b.Principal); err != nil {
 		if errors.Is(err, command.ErrBadRequest) {
 			handleError(w, r, BadRequest("the Authz-Revocation-After header is not the identity of a revocation"))
@@ -739,6 +754,9 @@ func (h *OrgUsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		if stored.OrgID != scope {
 			return idempotency.Response{}, command.ErrNotFound
 		}
+		if err := match.Check(from.Version()); err != nil {
+			return idempotency.Response{}, err
+		}
 		if err := repo.Delete(ctx, from); err != nil {
 			return idempotency.Response{}, err
 		}
@@ -766,7 +784,7 @@ func (h *OrgUsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 // orgUsersPage is one page of a list of org-users.
 type orgUsersPage struct {
-	items []User
+	items []versioned[User]
 	next  query.Cursor
 	more  bool
 }
@@ -857,7 +875,8 @@ func (h *OrgUsersHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		page := orgUsersPage{next: result.Next, more: result.More}
 		for _, item := range result.Items {
-			page.items = append(page.items, orgUsersFromView(item.Value()))
+			view := item.Value()
+			page.items = append(page.items, versioned[User]{orgUsersFromView(view), view.Version})
 		}
 		return page, nil
 	})
@@ -887,7 +906,7 @@ func (h *OrgUsersHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(page.items))
 	for _, item := range page.items {
-		items = append(items, selectFields(orgUsersPresented(item), fields))
+		items = append(items, selectFields(orgUsersPresented(item.value, item.version), fields))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := map[string]any{"kind": "UserList", "size": len(items), "items": items}
@@ -944,6 +963,11 @@ func (h *OrgUsersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, id)
+	match := rowversion.Read(r.Header)
+	if err := match.Required(); err != nil {
+		h.rt.answerWrite(w, r, req, "patch", "member", "User", true, err)
+		return
+	}
 	var persisted User
 	if err := h.rt.Commands.AwaitRevocationOn(w, r, b.Tenant, b.Principal); err != nil {
 		if errors.Is(err, command.ErrBadRequest) {
@@ -996,6 +1020,9 @@ func (h *OrgUsersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		if stored.OrgID != scope {
 			return idempotency.Response{}, command.ErrNotFound
 		}
+		if err := match.Check(from.Version()); err != nil {
+			return idempotency.Response{}, err
+		}
 		user := stored
 		if patch.DisplayName != nil {
 			user.DisplayName = *patch.DisplayName
@@ -1035,11 +1062,11 @@ func (h *OrgUsersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 				return idempotency.Response{}, err
 			}
 		}
-		response, err := json.Marshal(orgUsersPresented(persisted))
+		response, err := json.Marshal(orgUsersPresented(persisted, updated.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusOK, response), nil
+		return jsonResponse(http.StatusOK, response, updated.Version()), nil
 	})
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "patch", "member", "User", true, err)

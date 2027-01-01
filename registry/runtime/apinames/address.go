@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 )
 
 // Route is one operation at an earlier address of a collection, which the API still serves.
@@ -14,6 +16,8 @@ type Route struct {
 	Old, New string
 	// Address is the path of the collection at the old address, with its wildcards.
 	Address string
+	// Last is the last major version of the API that has the operation at this address, or 0 when each version has it.
+	Last int
 }
 
 type sent struct{ address, path string }
@@ -38,7 +42,7 @@ func Door(routes []Route, other []string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, pattern := mux.Handler(r)
 			route, found := old[pattern]
-			if !found {
+			if !found || route.Last != 0 && !apiversion.Shows(r.Context(), route.Last) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -53,8 +57,8 @@ func Door(routes []Route, other []string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			w.Header().Add("Link", "<"+path+`>; rel="successor-version"`)
-			at := r.WithContext(context.WithValue(r.Context(), sentKey{}, sent{address: route.Address, path: r.URL.Path}))
+			w.Header().Add("Link", "<"+apiversion.InVersion(r.Context(), path)+`>; rel="successor-version"`)
+			at := r.WithContext(context.WithValue(r.Context(), sentKey{}, sent{address: route.Address, path: apiversion.Path(r)}))
 			address := *r.URL
 			address.Path, address.RawPath = plain, path
 			at.URL = &address
@@ -100,5 +104,5 @@ func Path(r *http.Request) string {
 	if at, old := r.Context().Value(sentKey{}).(sent); old {
 		return at.path
 	}
-	return r.URL.Path
+	return apiversion.Path(r)
 }

@@ -258,13 +258,18 @@ var partsClassifiedFor = map[string]string{
 	// several sign-in providers, large files, one SpiceDB for each service, the end of a tenant claim, and the
 	// retiring of a background job. partsNotRead names each field of Parts that the migration job does not read.
 	"v0.269.0": "h1:wAen7I/FC8vTVzmYuKBLCUKCBgsxwlt2+wMTCm9BJpo=",
+	// v0.270.0 is v0.269.0 with the version of a row, trees, kept versions of a file, two versions of an API, the people
+	// of a company and a start that waits for an outage. The new packages are apiversion, companydomain and scim. Parts
+	// has the new field Guests, which the migration job reads. WorkerParts has the new fields TreeTables, TreeAttempts
+	// and TreeValues, which it reads, and Trees, which it does not read and which workerPartsNotRead holds.
+	"v0.270.0": "h1:BSHlE9pPzO5Dzj+l5NA5fhZT0cvZZ02EJ280ae5ukus=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
 // partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Senders
 // (the record of the destinations), Schema, the roles, AuthzSchema, Grants, Activity and ViewersKept (the index of the
 // activity of a row and the tables of the viewers), Workers and Files (the joined schema manifest, the tenant keys, the
-// grants of the worker role, the tables of the files), and Members (the tables of the invitations and the roles). The
+// grants of the worker role, the tables of the files), Members (the tables of the invitations and the roles), and Guests (the tables of the shares). The
 // value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it runs no code (it
 // has no call). Every other field is, so a field that a later runtime adds is part of the identity until it is
 // classified.
@@ -283,8 +288,9 @@ var partsReadForGrants = []string{"Service", "SubjectType", "Provisioning"}
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
-// identity row), and Consumers, ConsumerTables and ConsumerReadTables (the grants of the worker role).
-var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox"}
+// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables, TreeAttempts and TreeValues (the
+// grants of the worker role).
+var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox", "Trees"}
 
 // mainStops are the declarations of the generated main package that the migrate mode does not reach: run starts
 // the other modes, and main returns after Migrate in the mode migrate.

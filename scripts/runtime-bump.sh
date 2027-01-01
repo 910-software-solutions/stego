@@ -26,7 +26,8 @@
 #   - the version that internal/registry/archetype_test.go names;
 #   - a new entry of internal/migrationidentity/migration_identity.go and a new row of docs/upgrade.md, after the last
 #     row of the old archetype version (scripts/runtime-bump-records.py; the old version must have exactly one
-#     runtime row, the row that names "Runtime vOLD");
+#     runtime row, the row that names "Runtime vOLD"); each row of "the next stego release" gets the new versions
+#     after it, and the bump stops while a page of docs/ still leaves a version unnamed;
 #   - examples/user-management and examples/user-management-rhsso, with stego validate, apply, deps and apply.
 # It fails when an old version stays in the Go sources, when a local path gets into the examples, or when
 # scripts/runtime-h1.go -check or the tests of internal/registry, internal/appbuild and internal/migrationidentity

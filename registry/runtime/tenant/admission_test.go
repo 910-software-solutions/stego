@@ -177,6 +177,24 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("an invitation after the removal gave %v, or left the block", err)
 		}
 	})
+	t.Run("ST-SUP-RP04-LC22-T07 Whom the operator takes out comes back by a later invitation alone, and one with another role stays", func(t *testing.T) {
+		env := newRolesPG(t)
+		env.admins(t, "t1", "user:a", "user:b", "user:c")
+		if err := env.setRoles(t, "t1", "user:c", "admin", "editor"); err != nil {
+			t.Fatal(err)
+		}
+		env.admins(t, "t1", "user:a")
+		if got := env.listed(t, "t1"); got != "user:a=admin user:c=editor" || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 1 {
+			t.Fatalf("the members are %q", got)
+		}
+		if _, err := env.admit(t, "t1", admission("user:b")); !errors.Is(err, ErrBlocked) {
+			t.Errorf("the domain gave %v, want ErrBlocked", err)
+		}
+		env.invite(t, "t1", "user:a", "later", "editor")
+		if _, err := env.accept(t, "user:b", "later", 100); err != nil {
+			t.Errorf("a later invitation gave %v", err)
+		}
+	})
 	t.Run("ST-SUP-RP04-LC22-T03 A full tenant, a full person, a retired tenant and an admission with a wrong part change nothing", func(t *testing.T) {
 		env := newRolesPG(t)
 		env.admins(t, "t1", "user:a")
@@ -222,7 +240,7 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("the refused admissions left %q", got)
 		}
 	})
-	t.Run("ST-SUP-RP04-LC22-T04 The runtime role can neither read nor write the ways and the blocks, and a retired tenant keeps none", func(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC22-T04 The runtime role can neither read nor write the ways and the blocks, a retired tenant keeps none, and the blocks of an older release get the column of the directories", func(t *testing.T) {
 		env := newRolesPG(t)
 		env.admins(t, "t1", "user:a")
 		for _, who := range []string{"user:b", "user:c"} {
@@ -258,6 +276,16 @@ func TestAdmission(t *testing.T) {
 		}
 		if n := env.count(t, "SELECT count(*) FROM stego_joins") + env.count(t, "SELECT count(*) FROM stego_join_blocks"); n != 0 {
 			t.Errorf("the retired tenant keeps %d rows", n)
+		}
+		// A release before the directories made the table with no by_directory, which the change of the admins writes now.
+		adminExec(t, env.ownerDB, "ALTER TABLE stego_join_blocks DROP COLUMN by_directory")
+		for range 2 {
+			env.addRoles(t)
+		}
+		env.admins(t, "t2", "user:a")
+		env.admins(t, "t2", "user:b")
+		if n := env.count(t, "SELECT count(*) FROM stego_join_blocks WHERE person = 'user:a' AND NOT by_directory"); n != 1 {
+			t.Errorf("the blocks of the older table hold %d rows of the admin whom the operator took out, want 1", n)
 		}
 	})
 }

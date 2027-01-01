@@ -163,6 +163,7 @@ func TestInvalidConfig(t *testing.T) {
 		"telemetry service":  func(c *gen.Context) { c.ComponentConfig["telemetry_service_name"] = "invalid service" },
 		"reserved telemetry": func(c *gen.Context) { c.ComponentConfig["routes"] = []any{"/", "/telemetry/v1/traces"} },
 		"logout scope":       func(c *gen.Context) { c.ComponentConfig["logout_scope"] = "all" },
+		"unknown accounts":   func(c *gen.Context) { c.ComponentConfig["accounts_api"] = "fulfilment" },
 		"no sessions":        func(c *gen.Context) { c.ComponentConfig["sessions_per_person"] = 0 },
 		"many sessions":      func(c *gen.Context) { c.ComponentConfig["sessions_per_person"] = 501 },
 		"sessions as text":   func(c *gen.Context) { c.ComponentConfig["sessions_per_person"] = "50" },

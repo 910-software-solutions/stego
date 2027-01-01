@@ -52,7 +52,7 @@ func TestLimitedRequests(t *testing.T) {
 			switch kind {
 			case "":
 				return false
-			case "caller", "tenant":
+			case "caller", "tenant", "search":
 				limitAnswer(w, "rate."+kind+"_limited", after)
 			case "other":
 				limitAnswer(w, "quota.exceeded", after)
@@ -88,6 +88,7 @@ func TestLimitedRequests(t *testing.T) {
 			{"a create over the caller limit", create, []string{"caller 1"}, 2, time.Second, ""},
 			{"a create over the tenant limit", create, []string{"tenant 5"}, 2, 5 * time.Second, ""},
 			{"a read", read, []string{"caller 2"}, 2, 2 * time.Second, ""},
+			{"a read over the long lists of the caller", read, []string{"search 2"}, 2, 2 * time.Second, ""},
 			{"a second limit", create, []string{"caller 1", "caller 4"}, 2, time.Second, "try again after 4 s"},
 			{"a second limit of a read", read, []string{"tenant 1", "tenant 90"}, 2, time.Second, "try again after 90 s"},
 			{"a long Retry-After", create, []string{"caller 6"}, 1, 0, "try again after 6 s"},

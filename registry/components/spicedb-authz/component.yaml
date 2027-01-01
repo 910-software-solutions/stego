@@ -20,7 +20,9 @@ name: spicedb-authz
 # unless STEGO_SPICEDB_TAKE_OVER names it. It needs runtime v0.269.0.
 # Version 1.10.0 gives the operation-to-permission table its entry of the resolve of the failed messages of a job that
 # retires (ST-SUP-RP14-LC23). It needs runtime v0.269.0.
-version: 1.10.0
+# Version 1.11.0 decides each operation of a tree with the permission of read (ST-DECL-INV118), and holds the routes
+# of a join by a company in the operation-to-permission table. It needs runtime v0.270.0.
+version: 1.11.0
 stage: ga
 output_namespace: internal/authz
 

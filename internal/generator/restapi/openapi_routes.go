@@ -1,10 +1,12 @@
 package restapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/query"
 	"github.com/910-software-solutions/stego/internal/types"
 	"github.com/getkin/kin-openapi/openapi3"
 	legacyrouter "github.com/getkin/kin-openapi/routers/legacy"
@@ -35,7 +38,7 @@ func (g *Generator) OpenAPIDocument(ctx gen.Context) ([]byte, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, err
 	}
-	file, err := serviceOpenAPIFile(ctx)
+	file, err := serviceOpenAPIFile(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +50,16 @@ func (g *Generator) OpenAPIDocument(ctx gen.Context) ([]byte, error) {
 // that the service serves over HTTP, in the form of ST-SUP-RC20-OC53, and no collection route. It gives nil when the
 // service serves none.
 func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
-	ctx := command
+	return routeOpenAPIDocument(command, 0)
+}
+
+// EarlierRouteOpenAPIDocument is RouteOpenAPIDocument for an earlier major version of the API (ST-DECL-INV129).
+func (g *Generator) EarlierRouteOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
+	return routeOpenAPIDocument(command, version)
+}
+
+func routeOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
+	ctx := gen.APIView(command, version)
 	ctx.PeerConfigs = maps.Clone(command.PeerConfigs)
 	ctx.PeerNamespaces = maps.Clone(command.PeerNamespaces)
 	if ctx.PeerConfigs == nil {
@@ -68,15 +80,21 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, limited, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, routes)
 	if err != nil {
 		return nil, err
+	}
+	if version != 0 {
+		return earlierDocument(command, file.Content, version)
 	}
 	return file.Content, nil
 }
 
-// serviceOpenAPIFile gives openapi.json of the service of ctx: the collection routes and the command and query routes.
-func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
+// serviceOpenAPIFile gives openapi.json of the service of ctx: the collection routes and the command and query routes
+// that the current version of the API has. For another version than 0 it gives openapi.v<version>.json, with those of
+// that earlier version (ST-DECL-INV129).
+func serviceOpenAPIFile(service gen.Context, version int) (gen.File, error) {
+	ctx := gen.APIView(service, version)
 	collectionMap := make(map[string]types.Collection, len(ctx.Collections))
 	for _, collection := range ctx.Collections {
 		if _, exists := collectionMap[collection.Entity]; !exists {
@@ -87,11 +105,53 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
+	trees, err := query.TreeReads(ctx)
+	if err != nil {
+		return gen.File{}, fmt.Errorf("rest-api: %w", err)
+	}
 	limited, err := rateLimited(ctx, collectionMap)
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, limited, routes)
+	file, err := generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
+	if err != nil || version == 0 {
+		return file, err
+	}
+	file.Path = path.Join(ctx.OutputNamespace, gen.EarlierDocument(version))
+	file.Content, err = earlierDocument(service, file.Content, version)
+	return file, err
+}
+
+// earlierDocument marks each operation of the document of an earlier version as deprecated, and says in the
+// description of the API from when it is deprecated, which day is its last, and which version comes after it.
+func earlierDocument(ctx gen.Context, document []byte, version int) ([]byte, error) {
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(document))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
+	}
+	paths, _ := doc["paths"].(map[string]any)
+	base := types.VersionBase(ctx.BasePath, version) + "/"
+	for path, item := range paths {
+		// A path with no version, such as that of a revocation, is no part of the earlier version.
+		if !strings.HasPrefix(path, base) {
+			continue
+		}
+		operations, _ := item.(map[string]any)
+		for _, value := range operations {
+			if operation, ok := value.(map[string]any); ok && operation["responses"] != nil {
+				operation["deprecated"] = true
+			}
+		}
+	}
+	for _, earlier := range ctx.EarlierVersions {
+		if info, ok := doc["info"].(map[string]any); ok && earlier.Version == version {
+			info["description"] = fmt.Sprintf("Version %d of the API is deprecated from %s, and %s is the last day (UTC) on which a client can count on it. The current version is at %s.",
+				version, earlier.Deprecated, earlier.Until, ctx.BasePath)
+		}
+	}
+	return json.MarshalIndent(doc, "", "  ")
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,
@@ -133,14 +193,18 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			return nil, fmt.Errorf("the command %s has no message %sRequest or %sResponse in the proto files of the command component", c.Name, goName, goName)
 		}
 		params := pathParameters(routePath)
+		// member gives the field of the request that a name of the declaration names, in either form.
+		member := func(name string) protoreflect.FieldDescriptor {
+			if f := request.Fields().ByName(protoreflect.Name(name)); f != nil {
+				return f
+			}
+			return request.Fields().ByJSONName(name)
+		}
 		body := messageSchema(request, 0, map[protoreflect.FullName]bool{})
 		writeOnlySecrets(&body)
 		for _, p := range params {
 			delete(body.Properties, p)
-			f := request.Fields().ByName(protoreflect.Name(p))
-			if f == nil {
-				f = request.Fields().ByJSONName(p)
-			}
+			f := member(p)
 			if f == nil {
 				continue
 			}
@@ -177,6 +241,9 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		addRevocationPending(op.Responses)
 		if slices.ContainsFunc(c.Writes, func(entity string) bool { return referred[entity] }) {
 			op.Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription}
+		}
+		if writesResource(ctx.Entities, c) {
+			op = commandVersion(op, slices.ContainsFunc(params, func(p string) bool { return member(p) != nil && member(p) == member(c.ResourceMember) }))
 		}
 		refusals(op.Responses, c.Refusals)
 		commandFileResponses(c.Command, op.Responses)
@@ -220,11 +287,36 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
 		refusals(op.Responses, q.Refusals)
+		if slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool { return searched(ctx.Tenancy, e) && slices.Contains(q.Reads, e.Name) }) {
+			addSearchLimited(op.Responses)
+		}
 		if err := add(ctx.BasePath+routePath, "get", op); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// writesResource tells whether the command c declares that it writes the entity of its resource, so a request that
+// changes the row of the resource names the version of it (ST-SUP-RP10-LC77).
+func writesResource(entities []types.Entity, c gen.Command) bool {
+	for _, e := range entities {
+		if e.ResourceType != "" && e.ResourceType == c.ResourceType && slices.Contains(c.Writes, e.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// commandVersion gives the operation of such a command the If-Match and the ETag of the row of its resource. A route
+// that names the row needs If-Match. A route that does not, such as a create whose body names the parent, can leave the
+// row as it is, so there the document does not require it; the runtime does when the row changes.
+func commandVersion(op openAPIOperation, required bool) openAPIOperation {
+	description := "The version of the row that the command was decided on: the " + etagHeader + " of the last read or write of the row, such as \"7\"."
+	if !required {
+		description += " The command needs it when it changes the row."
+	}
+	return withVersion(op, required, description, "The version of the row of the resource after the command, such as \"7\": the next change of the row sends it in "+ifMatchHeader)
 }
 
 // refusals adds the problem response of each declared refusal to responses, by its status.

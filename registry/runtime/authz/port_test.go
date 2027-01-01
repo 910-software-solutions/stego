@@ -247,7 +247,7 @@ func TestDecisionPort(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP06-LC01-T03 A resource search takes subject, action, resource type, context, consistency and page, and returns an opaque page token", func(t *testing.T) {
-		if got := fieldNames(reflect.TypeOf(SearchRequest{})); !sameSet(got, "Subject", "Action", "ResourceType", "Context", "Consistency", "Page") {
+		if got := fieldNames(reflect.TypeOf(SearchRequest{})); !sameSet(got, "Subject", "Action", "ResourceType", "Context", "Consistency", "Page", "Tenant") {
 			t.Errorf("SearchRequest holds %v", got)
 		}
 		if got := exportedFields(reflect.TypeOf(PageToken{})); len(got) != 0 {

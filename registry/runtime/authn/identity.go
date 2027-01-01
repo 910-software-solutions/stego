@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/910-software-solutions/stego/registry/runtime/companydomain"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
@@ -49,8 +50,13 @@ type Identity struct {
 	email      string
 	givenName  string
 	familyName string
-	expires    time.Time
-	issued     time.Time
+	// companyDomain and company are what the settings of the issuer read of the company of the person.
+	companyDomain companydomain.Domain
+	company       string
+	// companyMissing tells that the settings name the claim of the company and the token has none.
+	companyMissing bool
+	expires        time.Time
+	issued         time.Time
 	// emailVerified tells whether the token says that the provider verified the email.
 	emailVerified bool
 	// authTime is the time of the active sign-in, and hasAuthTime whether the token holds it (ST-SUP-RP13-LC27).

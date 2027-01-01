@@ -44,11 +44,17 @@ type uploads struct {
 
 func newUploads(t *testing.T, change func(*Config)) *uploads {
 	t.Helper()
-	u := &uploads{filer: newFiler(t, 10, change)}
+	return newUploadsOf(t, change, nil)
+}
+
+// newUploadsOf is newUploads with a change of the declaration of the entity picture.
+func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[picture])) *uploads {
+	t.Helper()
+	u := &uploads{filer: newFilerOf(t, 10, change, shape)}
 	for i := 1; i < 10; i++ {
 		u.exec(fmt.Sprintf(`INSERT INTO pictures (tenant_id, id, order_id) VALUES ('t1', 'p%d', 'o1')`, i))
 	}
-	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
+	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: UploadReruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
 		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}})
 	if err != nil {
 		t.Fatal(err)
@@ -84,10 +90,7 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 	}
 	u.token = u.as("t1", "u-7")
 	u.serve = func(h http.Handler) *httptest.Server {
-		server := httptest.NewServer(verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id, _ := memberOf.Load(r.Header.Get("Authorization"))
-			h.ServeHTTP(w, r.WithContext(tenanttest.Verified(t, r.Context(), "user", id.(string))))
-		})))
+		server := httptest.NewServer(tenantInToken(t, verifier, h))
 		t.Cleanup(server.Close)
 		return server
 	}
@@ -585,4 +588,21 @@ func TestFairPlaces(t *testing.T) {
 
 func wrongHash(r *http.Request) {
 	r.Header.Set(ReprDigestHeader, "sha-256=:"+base64.StdEncoding.EncodeToString(make([]byte, sha256.Size))+":")
+}
+
+// tenantInToken serves next behind verifier and the tenant check of a person who belongs to the tenant that the claim
+// tenant of their token names, a claim that only this test reads.
+func tenantInToken(tb testing.TB, verifier *authn.Verifier, next http.Handler) http.Handler {
+	return verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var claims struct {
+			Tenant string `json:"tenant"`
+		}
+		parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil || json.Unmarshal(payload, &claims) != nil {
+			tb.Error("the token of the test has no claims")
+			return
+		}
+		tenanttest.Handler(tb, "user", claims.Tenant, next).ServeHTTP(w, r)
+	}))
 }

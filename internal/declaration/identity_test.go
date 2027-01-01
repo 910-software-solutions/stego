@@ -15,6 +15,7 @@ name: store
 id: shop
 archetype: rest-crud
 language: go
+base_path: /api/shop/v1
 entities:
   - name: Client
     id: Customer
@@ -128,7 +129,7 @@ func TestOldNameFaults(t *testing.T) {
 	faults := func(t *testing.T, names string) []ValidationError {
 		t.Helper()
 		text := strings.Replace(identityDeclaration, "{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: ["+names+"],", 1)
-		text = strings.Replace(text, "language: go\n", "language: go\nbase_path: /api/shop/v2\n", 1)
+		text = strings.Replace(text, "base_path: /api/shop/v1\n", "base_path: /api/shop/v2\n", 1)
 		var service types.ServiceDeclaration
 		if err := yaml.Unmarshal([]byte(text), &service); err != nil {
 			t.Fatal(err)

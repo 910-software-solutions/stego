@@ -97,6 +97,7 @@ func TestStrictPreservesOrderedCollectionsAndDynamicConfig(t *testing.T) {
 name: test
 archetype: rest-crud
 language: go
+base_path: /api/v1
 collections:
   second: {entity: Todo, operations: [create]}
   first: {entity: Todo, operations: [read]}

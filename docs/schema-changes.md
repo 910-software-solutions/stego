@@ -9,7 +9,8 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate` and `index`. The schema history puts the steps of the changes in order. A step moves one change
+`seal`, `relate`, `index` and `tree`. The schema history puts the steps of the
+changes in order. A step moves one change
 to `expand` or to `contract`.
 
 ```yaml
@@ -78,6 +79,35 @@ The waiting messages of the worker, its lease, its audit and its relation
 `worker_send_mail` in SpiceDB go by the ID, so the worker goes on with its work
 under the new name. The four kinds share one scope: no two of them have one ID.
 
+Each other thing with a name takes the line too:
+
+```yaml
+collections:
+  clients: {id: customers, entity: Client, operations: [read, list]}
+subscriptions:
+  - {name: orders-in, id: shop-orders, source: shop, events: [shop.order.created]}
+commands:
+  - {name: place-order, writes: [Order], fill: place-order, effects: [{name: greet, id: welcome, destination: letters}]}
+workers:
+  - {name: send-mail, trigger: consumes letters, destination_id: mail, writes: [Order], fill: send-mail}
+invariants:
+  - {name: single_order, id: one_open_order, kind: unique, on: Order, by: [client_id], where: state = 'open'}
+```
+
+- **A destination** has its line where it is declared. For a destination that a
+  worker consumes, this is the `destination_id` of the worker, because the `id`
+  there is the ID of the worker. For an item of the setting `destinations` of a
+  component, it is the `id` of the item. The effects name the destination.
+- **An effect** is one thing, also when more than one command or worker stages
+  it. Write the same `id` on each of its lines.
+- **A ledger** takes the line on an account, and on a transfer code as
+  `{name: refill, id: top_up}`.
+
+What waits in the queue, the key by which a partner knows a repeated message,
+the index of an invariant and the rows of a ledger go by the ID. The name of a
+collection, a command or an effect in the API and in the code of a fill stays
+the ID too, so no client and no fill changes.
+
 - **Write the name** in each reference of the declaration: `to`, `writes`,
   `patchable`, `scope`, `emitted_by`, an invariant and the other keys.
 - **Write the ID** in `schema_changes`, in `schema_history` and in the settings
@@ -92,11 +122,13 @@ one release, only you can see that two IDs are crossed.
 When you forget the `id`, STEGO sees a thing that is gone, and refuses the
 change. The fault gives the line to write. Do not declare a `drop` for the old
 name: the contract step of a drop deletes the stored values for good. For a
-command, a query, a controller and a worker on a schedule, `stego compat` cannot
-tell a new name from a removal and an addition in one release. So take the old
-one out in a release of its own when it must go.
-A worker that consumes a destination goes in two releases: see
-[Remove a worker](workers.md#remove-a-worker).
+command, a query, a controller, a worker on a schedule, a collection, an effect
+and an invariant, `stego compat` cannot tell a new name from a removal and an
+addition in one release. So take the old one out in a release of its own when
+it must go. A destination, and a worker that consumes one, go in two releases:
+see [Remove a worker](workers.md#remove-a-worker). An account and a transfer
+code of a ledger never go, because no row of a ledger is ever deleted: keep the
+line, and use it no more.
 
 | What you want | What to do |
 |---|---|
@@ -110,9 +142,8 @@ A worker that consumes a destination goes in two releases: see
 A client that knows only the old name must not break, so the API serves a
 renamed field under both names until its next major version (ST-SUP-RC20-OC73).
 `old_names` holds each old name, and `last_version` the last major version of
-the API that serves it: the number at the end of `base_path`, or 1 when the
-`base_path` has none. When you forget the line, `stego compat` refuses the
-change and gives the line to write.
+the API that serves it: the number at the end of `base_path`. When you forget
+the line, `stego compat` refuses the change and gives the line to write.
 
 - **Answers** give the same value under both names.
 - **Requests** take either name, also in `fields`, `orderBy` and `search`. Two
@@ -423,6 +454,51 @@ continues at the validate migration. `stego compat` names the within step to
 declare when you add `within` to a reference of a table with rows. A change or
 a removal of `within` has no step yet, so the check against the base refuses
 it.
+
+## Tree steps
+
+The table of an entity with a `tree` has two things more than another table
+(ST-SUP-RC01-OC59): the nullable column `tree_removed_at`, which marks a deleted
+row whose rows below it are not deleted yet, and the index
+`<table>_<parent>_tree` on the tenant column, the parent and `id`. A first
+release has both in `001_initial`. When the tables of the release before have
+rows, make the entity a tree with a tree step. Its `field` names the parent of
+the tree, and it has an expand step only:
+
+```yaml
+entities:
+  - name: Node
+    tree: {parent: parent_id, max_depth: 20}
+schema_changes:
+  - {id: node-tree, kind: tree, entity: Node, field: parent_id}
+schema_history:
+  - {change: node-tree, phase: expand}
+```
+
+The parent must be a field of the base already, or have an add step before the
+tree step. The step adds the column, which writes no row again, and builds the
+index `CONCURRENTLY`. For a parent with `within`, it also builds the unique key
+and adds the foreign key, as a within step does, so declare no within change for
+the parent. Its validate migration then reads the rows of each tenant and stops
+the migration job when they are no tree. The refusal names the step, the table,
+the number of rows in a circle of parents or below one, and the number of rows
+deeper than `max_depth`, and no value of a row. Give these rows another parent
+or none, or declare a larger `max_depth`, then run the migration job again: it
+continues at the validate migration.
+
+The schema check of the release before accepts the column and the indexes, but
+not the foreign key of a parent with `within`. During that rolling deploy, do not
+restart the pods of the release before, as with a within step.
+The release before does not hold the rules of a tree either. Until its last pod
+stops, it can still write a parent that closes a circle, or a row that is too
+deep. The reads and the delete of the new release end on such rows, but a row in
+a circle is below no top row, so no caller finds it from the top. When callers can
+move rows, stop the moves during the deploy, or look for such rows after it.
+
+`stego compat` names the tree step to declare when you make an entity of the base
+a tree. No step removes a tree or moves it to another parent yet, so the check
+against the base refuses both. To stop its use, keep `tree` and take `children`,
+`path`, `size` and `shared` from the collections.
 
 ## Unique steps
 

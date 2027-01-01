@@ -110,7 +110,13 @@ func routeDocument(ctx gen.Context, files []gen.File) []gen.File {
 	if ctx.ServiceOpenAPI == nil {
 		return files
 	}
-	return append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "openapi.json"), Content: ctx.ServiceOpenAPI})
+	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "openapi.json"), Content: ctx.ServiceOpenAPI})
+	for _, version := range ctx.EarlierVersionNumbers() {
+		if document := ctx.EarlierOpenAPI[version]; document != nil {
+			files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, gen.EarlierDocument(version)), Content: document})
+		}
+	}
+	return files
 }
 
 // handlersFolder is the folder of the handlers package under the output namespace. Its code holds the runtime; the
@@ -237,6 +243,9 @@ type resource struct {
 	resourceType string
 	table        string
 	keyCast      string
+	// entity is the entity of the resource when the command writes it, or empty: a request that changes the row names
+	// the version of it (ST-SUP-RP10-LC77).
+	entity string
 }
 
 // param is one path parameter of a command's route and the request field that holds it.
@@ -643,7 +652,7 @@ func (m *model) planRoute(cmd *command) error {
 	if !ok || verb != "POST" || !commandRoutePath.MatchString(routePath) {
 		return fmt.Errorf("command: the command %s has the route %q; a command route is POST and a path", decl.Name, decl.Route)
 	}
-	cmd.pattern = "POST " + m.basePath + routePath
+	cmd.pattern = "POST " + types.VersionBase(m.basePath, decl.LastVersion) + routePath
 	var err error
 	if cmd.request, err = m.messages.find(cmd.goName + "Request"); err != nil {
 		return fmt.Errorf("command: the command %s: %w", decl.Name, err)
@@ -713,6 +722,9 @@ func (m *model) planPermission(cmd *command, byName map[string]types.Entity) err
 		return fmt.Errorf("command: the resource of the command %s is the entity %s, which is not owned by a tenant", decl.Name, owner.Name)
 	}
 	cmd.resource = &resource{resourceType: decl.ResourceType, table: tableName(owner.Name), keyCast: "uuid"}
+	if slices.Contains(decl.Writes, owner.Name) {
+		cmd.resource.entity = owner.Name
+	}
 	// The runtime checks the token statement at start against one form of plain identifiers (ST-SUP-RP10-LC31).
 	if !sqlName.MatchString(cmd.resource.table) {
 		return fmt.Errorf("command: the resource table %q of the command %s is not a plain SQL name", cmd.resource.table, decl.Name)

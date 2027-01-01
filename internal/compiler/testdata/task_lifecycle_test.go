@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 
 func TestTaskFailureStopsService(t *testing.T) {
 	t.Run("ST-GEN-INV17-T a task failure stops the service, and cleanup runs after every task stopped", func(t *testing.T) {
-		t.Setenv("PORT", "0")
+		t.Setenv("PORT", freePort(t))
 		if err := run(); !errors.Is(err, tasks.ErrTask) {
 			t.Fatalf("lost task error: %v", err)
 		}
@@ -103,7 +104,7 @@ func TestTaskSignal(t *testing.T) {
 		}
 		marker := filepath.Join(t.TempDir(), "ready")
 		command := exec.Command(binary)
-		command.Env = append(os.Environ(), "TASK_SIGNAL=1", "TASK_READY="+marker, "PORT=0")
+		command.Env = append(os.Environ(), "TASK_SIGNAL=1", "TASK_READY="+marker, "PORT="+freePort(t))
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -287,4 +288,19 @@ func TestParentCancellationBeforeChildPropagation(t *testing.T) {
 			})
 		}
 	})
+}
+
+// freePort gives a free port of the loopback address: the service takes a port from 1 to 65535 and never 0.
+func freePort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }

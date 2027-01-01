@@ -14,6 +14,9 @@ const PartialUpload = "application/partial-upload"
 // uploadAddress ends the path of an upload that can continue, behind the path of its file.
 const uploadAddress = "/uploads/{upload}"
 
+// versionAddress ends the path of one version of a file, behind the path of its file.
+const versionAddress = "/versions/{version}"
+
 // uploadHeaders are the header parameters of an upload that can continue and of a download of a part.
 var uploadHeaders = []string{"Upload-Complete", "Upload-Length", "Upload-Offset", "Range", "If-Range"}
 
@@ -36,7 +39,11 @@ func takeUploads(doc *openapi3.T) map[string]string {
 		}
 		out[file] = path
 		doc.Paths.Delete(path)
-		for _, op := range []*openapi3.Operation{of.Put, of.Get} {
+		operations := []*openapi3.Operation{of.Put, of.Get}
+		if version := doc.Paths.Value(file + versionAddress); version != nil {
+			operations = append(operations, version.Get)
+		}
+		for _, op := range operations {
 			if op == nil {
 				continue
 			}

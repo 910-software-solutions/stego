@@ -252,30 +252,45 @@ func secretChecks(t *testing.T, s *service, owner caller) {
 		if vault == "" {
 			t.Fatal("no order with a PIN: the checks before did not pass")
 		}
+		// Each of four orders gets its own count row: two commands that change one order take turns on its row
+		// (ST-SUP-RP10-LC31), so four checks of one PIN would wait for each other and not for the count row.
+		guarded := []string{vault}
+		for range 3 {
+			created := s.send(&owner, http.MethodPost, "/orders", "k-"+uuid.NewString(), `{"sku":"v4","qty":1,"api_token":"`+nextToken+`","pin":"`+pin+`"}`)
+			if created.status != http.StatusCreated {
+				t.Fatalf("the create answered %d %s, want 201", created.status, created.body)
+			}
+			id := created.member(t, "id")
+			s.own(owner, id)
+			s.canEdit(t, owner, id)
+			guarded = append(guarded, id)
+		}
 		// A wrong PIN leaves a count row of the order. A transaction of the check holds the lock of each count row,
 		// so each charge of the next checks waits for 1 s, ends at its lock timeout, and the call answers 503
 		// (walkthrough 21, U-E). The charges of one tenant hold at most half of the pool of the charges, so the pool
 		// is never full here; the line of a full pool goes through the same log provider as the line of a failed
 		// charge.
-		if _, pinOK, status := s.verified(t, owner, vault, nextToken, pin+"-wrong"); pinOK || status != http.StatusCreated {
-			t.Fatalf("a wrong PIN gave %t, status %d", pinOK, status)
+		for _, id := range guarded {
+			if _, pinOK, status := s.verified(t, owner, id, nextToken, pin+"-wrong"); pinOK || status != http.StatusCreated {
+				t.Fatalf("a wrong PIN gave %t, status %d", pinOK, status)
+			}
 		}
 		tx, err := s.admin.Begin()
 		must(t, err)
 		var held int
 		must(t, tx.QueryRow(`SELECT count(*) FROM (SELECT 1 FROM public.attempt_counts FOR UPDATE) AS locked`).Scan(&held))
-		if held == 0 {
+		if held < len(guarded) {
 			_ = tx.Rollback()
-			t.Fatal("the wrong PIN left no count row")
+			t.Fatalf("the wrong PINs of %d orders left %d count rows", len(guarded), held)
 		}
-		statuses := make(chan int, 4)
-		for range 4 {
+		statuses := make(chan int, len(guarded))
+		for _, id := range guarded {
 			go func() {
-				_, _, status := s.verified(t, owner, vault, nextToken, pin)
+				_, _, status := s.verified(t, owner, id, nextToken, pin)
 				statuses <- status
 			}()
 		}
-		for range 4 {
+		for range guarded {
 			if status := <-statuses; status != http.StatusServiceUnavailable {
 				t.Errorf("a check of the PIN whose count row is locked answered %d, want 503", status)
 			}

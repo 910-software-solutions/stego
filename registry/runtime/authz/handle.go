@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/internal/authzclock"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -346,6 +347,8 @@ type Handle struct {
 	tenant    tenant.Tenant
 	principal Principal
 	allowed   map[Relation]bool
+	// shares is true for the handle of BindShares.
+	shares bool
 }
 
 // Bind returns the handle of tx, the open transaction of tenant t, for principal p. allowed is the set of relations
@@ -367,6 +370,22 @@ func (r *Runtime) Bind(tx *sql.Tx, t tenant.Tenant, p Principal, allowed []Relat
 		set[relation] = true
 	}
 	return &Handle{runtime: r, tx: tx, tenant: t, principal: p, allowed: set}, nil
+}
+
+// BindShares is Bind for the command runtime's writes of the shares, whose handle may write and delete a tuple with the
+// subject type guest of any person: a share gives one, and its end or a new membership of its person takes it
+// (ST-SUP-RP04-LC23, ST-SUP-RP04-LC15). key is the staging key, which only the command runtime makes, so no fill and no
+// other package gets such a handle.
+func (r *Runtime) BindShares(key staging.Staging, tx *sql.Tx, t tenant.Tenant, p Principal, allowed []Relation) (*Handle, error) {
+	if !staging.Valid(key) {
+		return nil, errors.New("authz: the handle of the shares needs the staging key")
+	}
+	h, err := r.Bind(tx, t, p, allowed)
+	if err != nil {
+		return nil, err
+	}
+	h.shares = true
+	return h, nil
 }
 
 // Principal returns the principal of the handle.
@@ -438,14 +457,89 @@ func (h *Handle) batch(ctx context.Context, action string, rows []Row, c Context
 		evaluations[i] = EvaluationRequest{Subject: h.principal.subject, Action: Action{Name: action},
 			Resource: row.Resource, Context: c, Consistency: consistency}
 	}
+	return h.evaluateAll(ctx, evaluations)
+}
+
+// evaluateAll decides the evaluations in one batch and returns one result for each.
+func (h *Handle) evaluateAll(ctx context.Context, evaluations []EvaluationRequest) ([]EvaluationResult, error) {
 	results, err := h.runtime.port.evaluateBatch(ctx, BatchRequest{Evaluations: evaluations, Semantic: ExecuteAll}, Token{})
 	if err != nil {
 		return nil, err
 	}
-	if len(results) != len(rows) {
+	if len(results) != len(evaluations) {
 		return nil, errors.New("authz: the provider did not answer every evaluation of the batch")
 	}
 	return results, nil
+}
+
+// The most evaluations of one batch of EvaluateEach, and the most bytes of their names and IDs. SpiceDB refuses a
+// bulk check of more than 10,000 items, and a gRPC client refuses an answer over 4 MiB; the answer holds each item
+// again with its result.
+const (
+	maxBatchItems = 10000
+	maxBatchBytes = 3 << 20
+	// batchItemBytes is more than the parts of one item of an answer that are not its names and IDs.
+	batchItemBytes = 64
+)
+
+// batchEnd gives the number of the first evaluations that go in one batch, at least one.
+func batchEnd(evaluations []EvaluationRequest) int {
+	size := 0
+	for i, e := range evaluations {
+		size += len(e.Resource.Type) + len(e.Resource.ID) + len(e.Action.Name) + len(e.Subject.Type) + len(e.Subject.ID) + batchItemBytes
+		if i > 0 && (i == maxBatchItems || size > maxBatchBytes) {
+			return i
+		}
+	}
+	return len(evaluations)
+}
+
+// EvaluateEach decides each of permissions on each row in one batch evaluation (ST-SUP-RP11-LC27): result[i][j] is
+// permissions[j] on rows[i]. It has the consistency of EvaluateBatch: at least as fresh as the floor, or fresh while
+// the floor is zero, whatever the tokens of the rows are, because no two tokens are compared. The rows of a list page
+// with some permissions are one provider request; only more than maxBatchItems evaluations, or more than
+// maxBatchBytes of names and IDs, go in more than one, each at the same consistency.
+func (h *Handle) EvaluateEach(ctx context.Context, permissions []string, rows []Row) ([][]bool, error) {
+	if len(permissions) == 0 {
+		return nil, errors.New("authz: the evaluation names no permission")
+	}
+	for _, row := range rows {
+		if _, err := h.key(row.Resource); err != nil {
+			return nil, err
+		}
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	floor, err := h.floor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	consistency := atFloor(floor, Token{})
+	evaluations := make([]EvaluationRequest, 0, len(rows)*len(permissions))
+	for _, row := range rows {
+		for _, permission := range permissions {
+			evaluations = append(evaluations, EvaluationRequest{Subject: h.principal.subject, Action: Action{Name: permission},
+				Resource: row.Resource, Consistency: consistency})
+		}
+	}
+	allowed := make([]bool, 0, len(evaluations))
+	for len(evaluations) > 0 {
+		end := batchEnd(evaluations)
+		results, err := h.evaluateAll(ctx, evaluations[:end])
+		if err != nil {
+			return nil, err
+		}
+		for _, result := range results {
+			allowed = append(allowed, result.Allowed)
+		}
+		evaluations = evaluations[end:]
+	}
+	each := make([][]bool, len(rows))
+	for i := range each {
+		each[i] = allowed[i*len(permissions) : (i+1)*len(permissions) : (i+1)*len(permissions)]
+	}
+	return each, nil
 }
 
 // maxSearchCalls is the most provider pages that one Handle.Search reads to fill its page.
@@ -468,14 +562,15 @@ var ErrSearchExhausted = errors.New("authz: the search read its most provider pa
 // (ST-SUP-RP06-LC22). Because a drop can empty a provider page, Search reads further provider pages until it has
 // page.Limit results, or one result when the limit is zero, or the search ends, at most maxSearchCalls pages and until
 // it dropped MaxSearchDropped results; so it never returns an empty page before the end, and returns
-// ErrSearchExhausted when a bound is reached with no result.
+// ErrSearchExhausted when a bound is reached with no result, with the Next page and the Dropped count of what it read.
+// With page.Single it gives each provider page as it is.
 func (h *Handle) Search(ctx context.Context, action, resourceType string, c Context, page Page) (SearchResult, error) {
 	floor, err := h.floor(ctx)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	request := SearchRequest{Subject: h.principal.subject, Action: Action{Name: action}, ResourceType: resourceType,
-		Context: c, Consistency: atFloor(floor, Token{}), Page: page}
+		Context: c, Consistency: atFloor(floor, Token{}), Page: page, Tenant: h.tenant}
 	var filled SearchResult
 	for range maxSearchCalls {
 		if page.Limit > 0 {
@@ -494,15 +589,48 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 		if full || filled.Next.IsZero() {
 			return filled, nil
 		}
+		if page.Single {
+			return filled, nil
+		}
 		if filled.Dropped >= MaxSearchDropped {
 			break
 		}
 		request.Page.Token = filled.Next
 	}
 	if len(filled.Resources) == 0 {
-		return SearchResult{}, ErrSearchExhausted
+		return filled, ErrSearchExhausted
 	}
 	return filled, nil
+}
+
+// Grants returns one page of the keys of the rows of resourceType, of the handle's tenant, on which the principal
+// itself holds relation, or ErrNoSearch when the provider reads no grants (ST-SUP-RP06-LC28). It is not a decision: a
+// row that a permission, a group or a parent gives is no result, and a caller decides each row before it shows it. The
+// read runs at least as fresh as the revocation floor at this page, and a later page keeps the first page's
+// consistency in its page token, as in Search. The provider reads only the resource IDs that start with the prefix of
+// the tenant (TenantPrefix), and the page maps each result back to the key of its row and drops and counts every
+// other one, as Search does. A page can hold fewer results than page.Limit before the end, and none only at the end:
+// when a drop empties a page, Grants reads the next one, at most maxSearchCalls pages, and gives ErrSearchExhausted
+// after that. Each of these pages has the same limit, because SpiceDB binds the limit into its cursor.
+func (h *Handle) Grants(ctx context.Context, resourceType, relation string, page Page) (SearchResult, error) {
+	floor, err := h.floor(ctx)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	request := GrantRequest{ResourceType: resourceType, ResourceIDPrefix: TenantPrefix(h.tenant), Relation: relation,
+		Subject: h.principal.subject, Consistency: atFloor(floor, Token{}), Page: page}
+	for range maxSearchCalls {
+		result, err := h.runtime.port.grants(ctx, request)
+		if err != nil {
+			return SearchResult{}, err
+		}
+		mapped := h.runtime.mapSearch(ctx, h.tenant, resourceType, SearchResult{Resources: result.Resources, Next: result.Next, Token: result.Token})
+		if len(mapped.Keys) > 0 || mapped.Next.IsZero() {
+			return mapped, nil
+		}
+		request.Page.Token = mapped.Next
+	}
+	return SearchResult{}, ErrSearchExhausted
 }
 
 // mapSearch keeps the results of one search page that map back to a row of tenant t: a resource of resourceType
@@ -511,7 +639,7 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 // (ST-SUP-RP06-LC22).
 func (r *Runtime) mapSearch(ctx context.Context, t tenant.Tenant, resourceType string, result SearchResult) SearchResult {
 	mapped := SearchResult{Next: result.Next, Token: result.Token}
-	var dropped int64
+	dropped := int64(result.Dropped)
 	for _, resource := range result.Resources {
 		key, err := keyIn(t, resource.ID)
 		if err != nil || resource.Type != resourceType {
@@ -657,8 +785,10 @@ const (
 
 // TenantPrefix is the start of each tenant-qualified resource ID of the tenant t (ST-SUP-RP06-LC22): its tenant part
 // and the separator /.
-func TenantPrefix(t tenant.Tenant) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(t.ID())) + "/"
+func TenantPrefix(t tenant.Tenant) string { return tenantPrefix(t.ID()) }
+
+func tenantPrefix(tenantID string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(tenantID)) + "/"
 }
 
 // payloadVersion is the version of the relay payload. Version 2 holds tenant-qualified resource IDs
@@ -705,13 +835,31 @@ func tupleKey(t tenant.Tenant, tuple Tuple) (string, error) {
 
 // CheckSubject checks a direct subject of a tuple of tenant t before the tuple is built, with the checks that Relate
 // and Unrelate make of it: a type and an ID that a provider can hold, no wildcard, and, when the ID has the shape of
-// a tenant-qualified resource ID, the tenant t (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22). The command runtime checks the
-// subject of each declared relationship of a row so before the row is written (ST-SUP-Q118).
+// a tenant-qualified resource ID, the tenant t (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22). It refuses a guest, whom no field of
+// a row names. The command runtime checks the subject of each declared relationship of a row so before the row is
+// written (ST-SUP-Q118).
 func CheckSubject(t tenant.Tenant, subject Subject) error {
 	if err := subject.valid(); err != nil {
 		return err
 	}
+	if subject.isGuest() {
+		return errGuestSubject
+	}
 	return subjectIn(t, subject, "")
+}
+
+// errGuestSubject is the error of a tuple whose subject is a guest and that is not the caller's own of a create.
+var errGuestSubject = errors.New("authz: a relationship cannot name a guest, except the caller of a create")
+
+// isGuest reports whether s is a guest (GuestType). A resource type of a service can have the name guest too: its
+// subjects are rows, whose IDs are tenant-qualified (ST-SUP-RP06-LC22), which the ID of a person never is.
+func (s Subject) isGuest() bool { return s.Type == GuestType && !s.IsRow() }
+
+// IsRow reports whether s is a row, whose ID is tenant-qualified (ST-SUP-RP06-LC22), and not a person, a guest or a
+// service account.
+func (s Subject) IsRow() bool {
+	_, _, row := splitResourceID(s.ID)
+	return row
 }
 
 // subjectIn checks that a subject that is a resource is of tenant t: a subject set always, a direct subject when
@@ -828,11 +976,23 @@ func (h *Handle) write(ctx context.Context, operation Operation, tuple Tuple) (R
 	if err := tuple.valid(); err != nil {
 		return Revocation{}, err
 	}
+	if err := h.guest(operation, tuple); err != nil {
+		return Revocation{}, err
+	}
 	key, err := tupleKey(h.tenant, tuple)
 	if err != nil {
 		return Revocation{}, err
 	}
 	return h.enqueue(ctx, operation, tuple, key, false)
+}
+
+// guest refuses a write of a tuple whose subject is a guest, which gives a guest a right: only the runtime writes one, for
+// the caller of a create and, with the handle of BindShares, for a share (ST-SUP-RP06-LC07, ST-SUP-RP10-LC05).
+func (h *Handle) guest(operation Operation, tuple Tuple) error {
+	if tuple.Subject.isGuest() && !h.shares && (operation != OperationTouch || tuple.Subject != h.principal.subject) {
+		return errGuestSubject
+	}
+	return nil
 }
 
 // enqueue records the tuple write in the transaction's revocation and enqueues it for the relay, under the outbox
@@ -912,6 +1072,9 @@ func (h *Handle) WriteAll(ctx context.Context, writes []TupleWrite) (Revocation,
 		switch w.Operation {
 		case OperationTouch, OperationDelete:
 			if err = w.Tuple.valid(); err == nil {
+				err = h.guest(w.Operation, w.Tuple)
+			}
+			if err == nil {
 				keys[i], err = tupleKey(h.tenant, w.Tuple)
 			}
 		case OperationDeleteRelation:

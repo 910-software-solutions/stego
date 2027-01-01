@@ -63,8 +63,9 @@ func Migration(roles ...string) (string, error) {
 
 // added are the columns that a release after the first one gave the records. row_gone_at is when the cleaning first saw
 // that the row of the file is gone. parts are the names of the objects of a large file, in their order, and next_parts those
-// that a move of it wrote; form_state holds the numbers of the check of its form between two requests.
-var added = []manifest.Column{{Name: "row_gone_at", Type: "timestamp with time zone"}, {Name: "parts", Type: "text[]"}, {Name: "next_parts", Type: "text[]"}, {Name: "form_state", Type: "bytea"}}
+// that a move of it wrote; form_state holds the numbers of the check of its form between two requests. scan is the mark of
+// the scan of the file, which an earlier version of a field has only here.
+var added = []manifest.Column{{Name: "row_gone_at", Type: "timestamp with time zone"}, {Name: "parts", Type: "text[]"}, {Name: "next_parts", Type: "text[]"}, {Name: "form_state", Type: "bytea"}, {Name: "scan", Type: "text"}}
 
 // grants are the rights of each role on each table.
 var grants = map[string][]string{

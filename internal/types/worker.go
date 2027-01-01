@@ -12,6 +12,11 @@ type Worker struct {
 	Label string `yaml:"-" json:"-"`
 	// Trigger is when the worker runs: every <interval>, such as every 1m, or consumes <destination>.
 	Trigger string `yaml:"trigger"`
+	// DestinationID is the permanent ID of the destination that the worker consumes, when it is not the name in the
+	// trigger, and DestinationLabel that name, when it is not the ID (ST-DECL-INV125). After reading, the trigger has
+	// the ID. A subscription has its own id.
+	DestinationID    string `yaml:"destination_id,omitempty" json:"-"`
+	DestinationLabel string `yaml:"-" json:"-"`
 	// Writes names the entities that the worker handle may read and write.
 	Writes []string `yaml:"writes"`
 	// Reads names the entities that the worker handle may only read, through a read-only repository whose values hold
@@ -80,6 +85,10 @@ type Subscription struct {
 	// Name is the subscription's name in lower kebab case: the destination of its messages, which the worker with the
 	// trigger consumes <name> consumes.
 	Name string `yaml:"name"`
+	// ID is the permanent ID of the subscription, when it is not the name, and Label the name that the author wrote, when it
+	// is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Source is the name of the service whose change events the subscription takes.
 	Source string `yaml:"source"`
 	// Events are the event kinds that the subscription takes, each <source>.<entity in kebab case>.<action>.

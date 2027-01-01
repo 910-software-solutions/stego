@@ -231,6 +231,7 @@ kind: service
 name: test
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities: []
 collections:
   alpha:
@@ -361,6 +362,7 @@ kind: service
 name: hyperfleet-api
 archetype: rest-crud
 language: go
+base_path: /api/v1
 error_type_base: https://api.hyperfleet.io/errors/
 entities:
   - name: Cluster

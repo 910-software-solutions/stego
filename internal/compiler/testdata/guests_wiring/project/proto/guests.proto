@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package guests.v1;
+
+// SignDocumentRequest is the request of sign-document: the document, and the text of the note that the person leaves.
+message SignDocumentRequest {
+  string document_id = 1;
+  string text = 2;
+}
+
+// SignDocumentResponse is the response of sign-document.
+message SignDocumentResponse {
+  string note_id = 1;
+}

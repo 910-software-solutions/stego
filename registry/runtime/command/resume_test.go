@@ -30,7 +30,7 @@ func newResumes(t *testing.T, change func(*Config)) *resumes {
 // routes makes the server with the upload routes of the two fields as the entity declares them now.
 func (u *resumes) routes(t *testing.T) {
 	t.Helper()
-	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
+	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: UploadReruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
 		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}})
 	if err != nil {
 		t.Fatal(err)

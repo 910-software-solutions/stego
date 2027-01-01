@@ -114,8 +114,8 @@ func TestTenantDocument(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC35-T07 The CORS default lets a page of a listed origin name the tenant, and not in a service with one tenant", func(t *testing.T) {
-		for pooled, want := range map[bool]string{false: `allowedHeaders = "Content-Type,Authorization"`, true: `allowedHeaders = "Content-Type,Authorization,Stego-Tenant"`} {
-			file, err := generateCORS("internal/api", pooled)
+		for pooled, want := range map[bool]string{false: `allowedHeaders = "Content-Type,Authorization,If-Match,If-None-Match"`, true: `allowedHeaders = "Content-Type,Authorization,If-Match,If-None-Match,Stego-Tenant"`} {
+			file, err := generateCORS("internal/api", pooled, false)
 			if err != nil || !strings.Contains(string(file.Bytes()), want) {
 				t.Errorf("with pooled tenancy %t the default is not %s (%v)", pooled, want, err)
 			}

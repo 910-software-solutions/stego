@@ -137,6 +137,8 @@ type tenantProvisioning struct {
 	mine, admins http.Handler
 	// people are the routes of the members of a tenant, or nil for a service with no declared roles (ST-SUP-RC27-OC22).
 	people *command.MemberRoutes
+	// shares are the routes of the shares, or nil for a service with no guests.
+	shares *command.ShareRoutes
 	// account serves the caller's own account (ST-SUP-RC27-OC34).
 	account *myAccount
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
@@ -172,12 +174,32 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	if svc.parts.Members != nil {
 		// Who accepts an invitation belongs to no tenant yet, and the secret names the tenant (ST-SUP-RC27-OC23). Each
 		// other route of the members is one of the tenant of the request, behind the check.
-		accept := p.memberRoute(AcceptInvitationPath)
-		tp.patterns[accept] = true
-		tp.exempt.Handle(accept, tp.marker)
+		exempt := []string{p.memberRoute(AcceptInvitationPath)}
+		if svc.parts.Members.joins() {
+			// Who joins by their company belongs to no tenant yet either.
+			exempt = append(exempt, "GET "+p.basePath()+JoinableTenantsPath, p.memberRoute(JoinPath))
+		}
+		if len(svc.parts.Members.DomainRoles) > 0 {
+			// Who proves the domain of the company may have a sign-in that does not open the tenant now. The body names the
+			// tenant, and only one of the tenants of the person.
+			exempt = append(exempt, p.memberRoute(CompanyProofPath), p.memberRoute(CheckCompanyProofPath))
+		}
+		for _, route := range exempt {
+			tp.patterns[route] = true
+			tp.exempt.Handle(route, tp.marker)
+		}
 	}
 	var err error
-	if tp.members, err = tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge); err != nil {
+	members := tenant.NewMembers
+	if svc.parts.Guests != nil {
+		members = tenant.NewMembersAndGuests
+		// Who accepts a share may have no tenant yet, and the caller's own shares are of no one tenant.
+		for _, route := range []string{p.memberRoute(AcceptSharePath), p.mySharesRoute()} {
+			tp.patterns[route] = true
+			tp.exempt.Handle(route, tp.marker)
+		}
+	}
+	if tp.members, err = members(svc.pool, schema, tenant.MaxMembersAge); err != nil {
 		return nil, err
 	}
 	if p.Open != "" {
@@ -188,7 +210,8 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
-		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members, Accounts: svc.accounts}
+		Changed: gate.Forget, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members, Accounts: svc.accounts,
+		Shares: svc.parts.Guests.spec(schema)}
 	if svc.parts.Members != nil {
 		// A Retire deletes the tuples of each role of the members (ST-SUP-RP04-LC15).
 		spec.Roles = svc.parts.Members.others()
@@ -226,7 +249,8 @@ func newProvisioning(svc *Service, s Settings, rt *command.Runtime, p *Provision
 	// The change of the administrators writes the members and the admin tuples only: the operator who may provision a
 	// tenant may name who administers it (ST-SUP-RC27-OC21).
 	admins := command.TenantSpec{Action: tenant.AdminsAction, ResourceType: p.ResourceType, Permission: p.Provision, Schema: schema,
-		SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Accounts: svc.accounts, Holders: svc.provider}
+		SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Accounts: svc.accounts, Holders: svc.provider,
+		Shares: spec.Shares}
 	if tp.admins, err = command.ServeTenant(rt, admins); err != nil {
 		return nil, err
 	}
@@ -372,6 +396,9 @@ func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) ht
 			writeTenantProblemWith(w, http.StatusBadRequest, tp.problemType, tenant.ErrRequiredCode, tenantRequiredDetail)
 		case errors.Is(err, errNotProvisioned):
 			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrNotProvisionedCode)
+		case errors.Is(err, tenant.ErrCompanySignIn):
+			// Only a member gets this answer, so it tells nobody else that the tenant is there.
+			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrCompanySignInCode)
 		case tenant.Unavailable(err):
 			// A tenant list that the database cannot serve now is 503 with Retry-After, never a bare 500
 			// (walkthrough 10, B7; ST-SUP-RP10-LC43), with the warn line of its SQLSTATE class (walkthrough 29,
@@ -499,6 +526,8 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()
 	case errors.Is(err, errNotProvisioned):
 		return nil, notProvisionedRPC()
+	case errors.Is(err, tenant.ErrCompanySignIn):
+		return nil, status.Error(codes.PermissionDenied, tenant.ErrCompanySignInCode)
 	case tenant.Unavailable(err):
 		command.LogUnavailable(ctx, gateUnavailableLog, TenantGateAction, "grpc", err)
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)

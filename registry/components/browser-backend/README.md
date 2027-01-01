@@ -86,6 +86,42 @@ comma-separated list of `name=origin`, such as
   time, put an API gateway behind one entry.
 - A local application cannot declare `apis`.
 
+### More than one sign-in provider
+
+A signed-in person can add a sign-in of another provider to their account. The
+backend does it on its side, so no token reaches the page. It reads the list of
+the providers of the API from `STEGO_SIGN_IN_PROVIDERS_FILE`; with no value the
+routes answer 404.
+
+| Route | What it does |
+|---|---|
+| `GET /auth/login?provider=<name>` | Signs the person in at that provider. With no `provider` it is the one of `STEGO_BROWSER_ISSUER`. |
+| `GET /auth/providers` | Gives the names of the providers with `browser` in the list. It needs no session. |
+| `POST /auth/attach?provider=<name>&return_to=<path>` | Starts the addition. It needs the session and `X-CSRF-Token`, and answers with `continue_url`. |
+| `GET /auth/attach/start` | Goes on to the provider, one time. It takes only a navigation of the whole window, so no script of a page sees the address of the provider. |
+| `GET /auth/callback/<name>` | The return from the provider. It ends at `return_to` with `sign_in=<code>`. |
+
+The steps, the codes and the settings are in
+[Add a sign-in in the browser](../../../docs/tenant-members.md#add-a-sign-in-in-the-browser).
+
+- The pending addition waits for 5 minutes, sealed in a cookie of its own, and
+  names the session that started it. A return with another state, provider,
+  issuer or browser gets 400. A session that ended on the way gets
+  `sign_in=signed_out`.
+- The token goes to `<api_prefix>/stego/my-account/sign-ins` with the token of the
+  session, and is then revoked. Declare `accounts_api: <a name of apis>` when
+  another API has the accounts.
+- The session keeps its provider: the renewal, the sign-out and a sign-in again go
+  there. With `accept_id_token`, the API gets the identity token, and the session
+  ends with it when a renewal brings no new one. The roles come from the
+  `roles_claim` of the entry.
+- `logout_scope: identity_provider` is for the main provider. A session of
+  another one ends in the app, and its token is revoked.
+- During an update, a pod of the release before asks a person of such a session to
+  sign in again.
+- The backend reads the document of such a provider at its first use, so one that
+  is away stops neither the start nor a login.
+
 ### Files
 
 The proxy takes at most 1 MiB for a request and 4 MiB for an answer. For an API

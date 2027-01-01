@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -93,7 +94,7 @@ type service struct {
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary on
-// it, and starts the binary until it answers /livez. The database and SpiceDB are on the loopback address, which the
+// it, and starts the binary until it answers /readyz. The database and SpiceDB are on the loopback address, which the
 // loopback test modes of the adapters take with no TLS.
 func start(t *testing.T) *service {
 	return startWith(t, os.Getenv("STEGO_TEST_SPICEDB"))
@@ -195,7 +196,10 @@ func startWith(t *testing.T, endpoint string) *service {
 	port := freePort(t)
 	s.base = "http://127.0.0.1:" + port
 	process := exec.Command(binary)
-	process.Env = append(env, "PORT="+port, "DATABASE_URL="+as(stegoruntime.RuntimeRole),
+	ring := make([]byte, 32)
+	_, err = rand.Read(ring)
+	must(t, err)
+	process.Env = append(env, "PORT="+port, "STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring))), "DATABASE_URL="+as(stegoruntime.RuntimeRole),
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
@@ -216,7 +220,7 @@ func startWith(t *testing.T, endpoint string) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
+		response, err := http.Get(s.base + "/readyz")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -225,11 +229,11 @@ func startWith(t *testing.T, endpoint string) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the service does not answer /livez: %v\n%s", err, s.log)
+			t.Fatalf("the service does not answer /readyz: %v\n%s", err, s.log)
 		}
 	}
 }
@@ -340,8 +344,8 @@ type reply struct {
 func (r reply) String() string { return fmt.Sprintf("%d %v %s", r.status, r.header, r.body) }
 
 // send sends one request with the token in the header that TD02 declares, and with an Idempotency-Key when key is
-// not empty.
-func (s *service) send(c caller, method, path, key, body string) reply {
+// not empty. The change of a stored row names its version (ST-SUP-RC20-OC14).
+func (s *service) send(c caller, method, path, key, body string, version ...int64) reply {
 	t := s.t
 	t.Helper()
 	var reader io.Reader
@@ -357,6 +361,9 @@ func (s *service) send(c caller, method, path, key, body string) reply {
 	}
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for _, v := range version {
+		request.Header.Set("If-Match", fmt.Sprintf(`"%d"`, v))
 	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
@@ -444,7 +451,8 @@ func TestFingerprint(t *testing.T) {
 			t.Fatalf("the create gave %s, want 201", created)
 		}
 		var todo struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Version int64  `json:"version"`
 		}
 		if err := json.Unmarshal(created.body, &todo); err != nil || todo.ID == "" {
 			t.Fatalf("the create gave no id: %v %s", err, created.body)
@@ -452,7 +460,7 @@ func TestFingerprint(t *testing.T) {
 		// u1 owns the Todo, so the PATCH and the command touch-todo pass their edit check.
 		s.relate(u1, "todo", todo.ID, "owner")
 		body := `{"title":"to patch","done":true}`
-		patched := s.send(u1, http.MethodPatch, "/todos/"+todo.ID, "K4", body)
+		patched := s.send(u1, http.MethodPatch, "/todos/"+todo.ID, "K4", body, todo.Version)
 		if patched.status != http.StatusOK {
 			t.Fatalf("the patch gave %s, want 200", patched)
 		}

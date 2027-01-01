@@ -105,7 +105,7 @@ type service struct {
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job, and starts the
-// service in the api mode with the CA file of the provider, until it answers /livez. The declaration, or the
+// service in the api mode with the CA file of the provider, until it answers /readyz. The declaration, or the
 // deployment in the form that states no issuer, names the issuer on the address of STEGO_OIDC_ADDRESS, where the provider listens.
 func start(t *testing.T) *service {
 	dsn, endpoint, key := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY")
@@ -211,7 +211,7 @@ func (s *service) serve(settings ...string) {
 		}
 	}
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if response, err := http.Get(s.base + "/livez"); err == nil {
+		if response, err := http.Get(s.base + "/readyz"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return
@@ -219,12 +219,12 @@ func (s *service) serve(settings ...string) {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
 			s.stop()
-			t.Fatalf("the service does not answer /livez:\n%s", s.log)
+			t.Fatalf("the service does not answer /readyz:\n%s", s.log)
 		}
 	}
 }

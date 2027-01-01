@@ -38,6 +38,9 @@ type Command struct {
 	// Route is the method and path the command is served at under the base path, such as
 	// POST /orders/{orderId}/reservations.
 	Route string `yaml:"route"`
+	// LastVersion is the last major version of the API that has the route, and 0 when the current one has it
+	// (ST-DECL-INV129).
+	LastVersion int `yaml:"last_version,omitempty"`
 	// Refusals are the refusals that the fill may return.
 	Refusals []Refusal `yaml:"refusals,omitempty"`
 	// Method is the unary protobuf method, as package.Service/Method, that serves the command over gRPC.
@@ -74,6 +77,10 @@ type Command struct {
 type Effect struct {
 	Destination string `yaml:"destination"`
 	Name        string `yaml:"name"`
+	// ID is the permanent ID of the effect, when it is not the name, and Label the name that the author wrote, when it
+	// is not the ID (ST-DECL-INV125). After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 }
 
 // String writes the effect as destination: name, as the specification writes it.

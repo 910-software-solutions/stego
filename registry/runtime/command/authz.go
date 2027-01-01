@@ -39,7 +39,11 @@ func (a *Authz) Evaluate(ctx context.Context, action string, target Ref, c authz
 	if r.st != s || r.resourceType == "" {
 		return false, ErrNoResource
 	}
-	return s.evaluate(ctx, s.az, action, r.resourceType, r.id, r.token, c)
+	allowed, err := s.evaluate(ctx, s.az, action, r.resourceType, r.id, r.token, c)
+	if allowed && s.storedPermission != "" && action == s.storedPermission {
+		s.decideStored(r.entity, r.id)
+	}
+	return allowed, err
 }
 
 // Relate enqueues a touch of tuple for the relay in the transaction's outbox and returns the transaction's
@@ -64,6 +68,11 @@ func (a *Authz) write(ctx context.Context, on Ref, tuple authz.Tuple,
 		return authz.Revocation{}, err
 	}
 	defer s.leave()
+	// The fill of a guest gives nobody a right and takes none, so it relates rows only: a tuple with the member type of the
+	// guest would wake up when they join (ST-SUP-RP10-LC78). A declared relationship of a create still names its caller.
+	if s.principal.IsGuest() && (tuple.SubjectRelation != "" || !tuple.Subject.IsRow()) {
+		return authz.Revocation{}, errors.New("command: the fill of a guest relates rows only, and no person and no group")
+	}
 	if on == nil {
 		return authz.Revocation{}, ErrNoResource
 	}
@@ -114,6 +123,9 @@ func (s *state) evaluate(ctx context.Context, handle *authz.Handle, action, reso
 	result, err := handle.Evaluate(ctx, action, resource, rowToken, c)
 	if err != nil {
 		return false, s.decisionError(ctx, "decide", err)
+	}
+	if result.Allowed {
+		s.allows++
 	}
 	return result.Allowed, nil
 }
@@ -332,6 +344,9 @@ func (s *state) batch(ctx context.Context, handle *authz.Handle, permission, res
 	}
 	for j, i := range index {
 		allowed[i] = results[j].Allowed
+		if results[j].Allowed {
+			s.allows++
+		}
 	}
 	return allowed, nil
 }

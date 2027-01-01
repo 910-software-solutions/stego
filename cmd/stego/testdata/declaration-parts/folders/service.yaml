@@ -1,0 +1,105 @@
+kind: service
+name: folders
+archetype: rest-crud
+language: go
+base_path: /api/folders/v5
+earlier_versions:
+  - {version: 1, deprecated: 2026-02-10, until: 2027-09-30}
+  - {version: 2, deprecated: 2026-08-10, until: 2027-12-31}
+  - {version: 3, deprecated: 2026-11-10, until: 2028-03-31}
+tenancy:
+  kind: pooled
+  key: tenant_id
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
+  members:
+    permission: manage_members
+    admin_given_by: manage_admins
+    roles:
+      editor: {label: Can write}
+      reader: {label: Can read}
+    join:
+      domain: {roles: [editor, reader], admin_claim_wait: 48h}
+      directory: {roles: [editor, reader]}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+entities:
+  - name: Space
+    resource_type: space
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: edit, activity: view}
+    public_reasons: {create: a new space has no resource to decide on before it exists}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    fields:
+      - {name: title, type: string, max_length: 200}
+      - {name: color, type: string, max_length: 20, optional: true}
+      - {name: fax, type: string, max_length: 40, optional: true, last_version: 1}
+      - {name: phone, type: string, max_length: 40, optional: true, last_version: 2}
+  - name: Node
+    resource_type: node
+    permissions: {create: public, read: view, list: view, patch: edit, upload: edit, delete: remove}
+    public_reasons: {create: a new node is decided on add of its space and of its parent through the references}
+    tree: {parent: parent_id, max_depth: 4, max_rows: 50, count_by: variant}
+    references:
+      space_id: {relation: space, permission: add}
+      parent_id: {relation: parent, permission: add, within: space_id}
+    fields:
+      - {name: space_id, type: ref, to: Space}
+      - {name: parent_id, type: ref, to: Node, optional: true}
+      - {name: variant, type: enum, values: [folder, leaf]}
+      - {name: state, type: enum, values: [open, shut]}
+      - {name: name, type: string, min_length: 1, max_length: 255}
+      - {name: made_by, type: string, value_from: caller_id}
+      - {name: content, type: file, media_types: any, max_bytes: 4MiB, versions: keep, name_from: name, sensitivity: public}
+collections:
+  spaces:
+    entity: Space
+    operations: [create, read, list, patch]
+    old_operations: [{name: update, last_version: 1}, {name: delete, last_version: 2}]
+    patchable: [title]
+    old_patchable: [{name: color, last_version: 1}, {name: phone, last_version: 2}]
+  old-spaces: {entity: Space, path_prefix: /old-spaces, operations: [read], last_version: 1}
+  plain-spaces: {entity: Space, path_prefix: /plain-spaces, operations: [read], last_version: 2}
+  nodes:
+    entity: Node
+    scope: {space_id: Space}
+    operations: [create, read, list, patch, delete, children, path, size, shared]
+    patchable: [name]
+    can: [edit, remove]
+    shared: [viewer, editor]
+commands:
+  - name: close-space
+    resource_type: space
+    permission: edit
+    resource_member: spaceId
+    route: POST /spaces/{spaceId}/close
+    writes: [Space]
+    fill: close-space
+    last_version: 1
+  - name: open-space
+    resource_type: space
+    permission: edit
+    resource_member: spaceId
+    route: POST /spaces/{spaceId}/open
+    writes: [Space]
+    fill: open-space
+    last_version: 2
+queries:
+  - name: space-names
+    reads: [Space]
+    resource_type: space
+    permission: view
+    resource_member: spaceId
+    fill: space-names
+    route: GET /spaces/{spaceId}/names
+    last_version: 1
+  - name: node-note
+    reads: [Node]
+    resource_type: node
+    permission: view
+    resource_member: nodeId
+    fill: node-note
+    route: GET /nodes/{nodeId}/note
+    last_version: 2
+overrides:
+  command: {proto_files: [{path: proto/folders.proto, import_path: folders.proto}]}
+  postgres-adapter: {schema_generation: tables-v1}

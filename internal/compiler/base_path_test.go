@@ -15,7 +15,7 @@ func TestBasePathSemanticGateStopsGenerators(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, path, string(data)+"\nbase_path: /api/{id}\n")
+		writeFile(t, path, strings.Replace(string(data), "base_path: /api/v1\n", "base_path: /api/{id}/v1\n", 1))
 		for name := range input.Generators {
 			input.Generators[name] = rejectedInputGenerator{t}
 		}

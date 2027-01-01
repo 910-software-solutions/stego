@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
@@ -52,8 +53,10 @@ type startStage struct {
 
 func (s *startStages) begin(name string) *startStage { return &startStage{name: name, began: s.now()} }
 
-// end logs the duration of the stage from its begin.
+// end logs the duration of the stage from its begin. The time limit of a start that waits then begins again for the
+// next stage (health.Progress).
 func (s *startStages) end(ctx context.Context, stage *startStage) {
+	health.Progress(ctx)
 	stage.took = s.now().Sub(stage.began)
 	s.log(ctx, stage)
 }
@@ -104,7 +107,9 @@ func runStep[T any](ctx context.Context, stages *startStages, name string, run f
 	st := &step[T]{cancel: cancel, stages: stages, stage: stages.begin(name), done: make(chan struct{}), free: free}
 	go func() {
 		defer close(st.done)
-		st.value, st.err = run(ctx)
+		if st.value, st.err = run(ctx); st.err == nil {
+			health.Progress(ctx)
+		}
 		st.stage.took = stages.now().Sub(st.stage.began)
 	}()
 	return st

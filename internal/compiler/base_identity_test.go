@@ -13,6 +13,7 @@ name: store
 id: shop
 archetype: rest-crud
 language: go
+base_path: /api/shop/v1
 entities:
   - name: Client
     id: Customer
@@ -72,7 +73,7 @@ func TestBaseIdentity(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC20-OC73-T04 ST-SUP-RC20-OC77-T02 A name that leaves the API in the same major version is refused with the line that keeps it, and may leave it in the next", func(t *testing.T) {
 		t.Parallel()
-		base := change(t, identityBase, "language: go\n", "language: go\nbase_path: /api/shop/v1\n",
+		base := change(t, identityBase,
 			"{name: surname, id: last_name,", "{name: surname, id: last_name, old_names: [{name: last_name, last_version: 1}],")
 		one := change(t, base, "old_names: [{name: last_name, last_version: 1}],", "")
 		for _, c := range []struct{ name, head, says string }{
@@ -240,6 +241,86 @@ controllers:
 		got := check(t, retired, change(t, retired, "{name: send-mail,", "{name: write-to-people,"))
 		if len(got.Faults) != 1 || !strings.Contains(got.Faults[0].Message, "write id: send-mail on the line of its new name") || !strings.Contains(got.Faults[0].Message, "with no new worker") {
 			t.Errorf("a retiring worker with a new name and no id: want one fault that gives the id and the release of its own, got %+v", got.Faults)
+		}
+	})
+	parts := actions + `  - {name: janitor}
+subscriptions:
+  - {name: feed, source: billing, events: [billing.invoice.created]}
+invariants:
+  - {name: one_open, kind: unique, on: Order, by: [client_id]}
+overrides:
+  https-destination: {destinations: [{name: partner, origin: "https://api.example"}]}
+`
+	parts = change(t, parts, "destination: mail}]}\n", "destination: mail}, {name: ship, destination: partner}]}\n",
+		"controllers:\n", "  - {name: take-bills, trigger: consumes feed, writes: [Order]}\ncontrollers:\n",
+		"collections:\n", "  - name: Wallet\n    kind: ledger\n    fields: [{name: memo, type: string}]\n    ledger: {transfer_codes: [topup, purchase], accounts: [{name: member, normal: credit}, {name: shop, normal: debit}]}\ncollections:\n")
+	renamedParts := change(t, parts, "trigger: consumes mail,", "trigger: consumes letters, destination_id: mail,",
+		"{name: tell, destination: mail}", "{name: greet, id: tell, destination: letters}",
+		"{name: ship, destination: partner}", "{name: send, id: ship, destination: carrier}", "{name: partner,", "{name: carrier, id: partner,",
+		"{name: feed,", "{name: bills, id: feed,", "consumes feed", "consumes bills",
+		"{name: one_open,", "{name: single_open, id: one_open,", "topup,", "{name: refill, id: topup},", "{name: member,", "{name: customer, id: member,",
+		"  clients: {", "  buyers: {id: clients, ")
+	t.Run("ST-GEN-INV44-T A collection, a destination, a subscription, an effect, an invariant and a ledger code take a new name with the id of the base", func(t *testing.T) {
+		t.Parallel()
+		got := check(t, parts, renamedParts)
+		if got.HasFaults() {
+			t.Errorf("want no fault, got %+v", got.Faults)
+		}
+		var lines []string
+		for _, r := range got.Renamed {
+			lines = append(lines, r.String())
+		}
+		for _, want := range []string{"the collection buyers has the id clients", "the destination letters has the id mail", "the destination carrier has the id partner", "the subscription bills has the id feed",
+			"the effect greet of the destination letters has the id tell", "the invariant single_open has the id one_open", "the account customer of the ledger Wallet has the id member", "the transfer code refill of the ledger Wallet has the id topup"} {
+			if !strings.Contains(strings.Join(lines, "\n"), want) {
+				t.Errorf("the check does not say %q:\n%s", want, strings.Join(lines, "\n"))
+			}
+		}
+	})
+	t.Run("ST-GEN-INV44-T A lost ID of a collection, a destination, a subscription, an effect, an invariant or a ledger code is refused with the line to write", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range []struct {
+			name, head string
+			says       []string
+		}{
+			{"a collection", change(t, parts, "  clients: {", "  buyers: {"), []string{"no collection with the id clients", "write id: clients on the line of its new name (the one new collection is buyers)"}},
+			{"a destination that a worker consumes", change(t, parts, "consumes mail,", "consumes letters,", "destination: mail}", "destination: letters}"),
+				[]string{"no destination with the id mail", "write destination_id: mail on the worker that consumes it (the one new destination is letters)", "first take out what sends to it", "the command cancel"}},
+			{"a destination of a component", change(t, parts, "{name: partner,", "{name: carrier,", "destination: partner}", "destination: carrier}"),
+				[]string{"no destination with the id partner", "write id: partner on the line of its new name (the one new destination is carrier)"}},
+			{"a subscription", change(t, parts, "{name: feed,", "{name: bills,", "consumes feed", "consumes bills"),
+				[]string{"no subscription with the id feed", "write id: feed on the line of its new name (the one new subscription is bills)", "its consumer group"}},
+			{"an effect", change(t, parts, "{name: tell,", "{name: greet,"), []string{"no effect with the id tell of the destination mail", "write id: tell", "the key that a partner knows"}},
+			{"an account", change(t, parts, "{name: member,", "{name: customer,"), []string{"no account with the id member of the ledger Wallet", "write id: member", "It cannot go"}},
+			{"an account that goes", change(t, parts, "{name: member, normal: credit}, ", ""), []string{"no account with the id member of the ledger Wallet", "its rows and its balances stay", "give it a new name if you want one, and stop using it"}},
+			{"a transfer code that goes", change(t, parts, "topup, ", ""), []string{"no transfer code with the id topup of the ledger Wallet", "It cannot go"}},
+		} {
+			got := check(t, parts, c.head)
+			if len(got.Faults) != 1 || got.Faults[0].Rule != BaseIdentityRule {
+				t.Errorf("%s: want one fault of %s, got %+v", c.name, BaseIdentityRule, got.Faults)
+				continue
+			}
+			for _, want := range c.says {
+				if !strings.Contains(got.Faults[0].Message, want) {
+					t.Errorf("%s: the fault does not say %q: %s", c.name, want, got.Faults[0].Message)
+				}
+			}
+		}
+	})
+	t.Run("ST-GEN-INV44-T An effect, and then the worker and the destination that it went to, go in two releases", func(t *testing.T) {
+		t.Parallel()
+		retired := change(t, parts, "{name: tell, destination: mail}, ", "")
+		for name, step := range map[string][2]string{
+			"the effect": {parts, retired},
+			"the worker": {retired, change(t, retired, "  - {name: send-mail, trigger: consumes mail, writes: [Order]}\n", "")},
+		} {
+			if got := check(t, step[0], step[1]); got.HasFaults() {
+				t.Errorf("%s: want no fault, got %+v", name, got.Faults)
+			}
+		}
+		got := check(t, parts, change(t, parts, "  - {name: send-mail, trigger: consumes mail, writes: [Order]}\n", "", "{name: tell, destination: mail}, ", ""))
+		if len(got.Faults) != 1 || !strings.Contains(got.Faults[0].Message, "first take out what sends to its destination mail") {
+			t.Errorf("both in one release: want the one fault of the worker, got %+v", got.Faults)
 		}
 	})
 	t.Run("ST-GEN-INV44-T A first release may state an id, and has no base to hold it to", func(t *testing.T) {

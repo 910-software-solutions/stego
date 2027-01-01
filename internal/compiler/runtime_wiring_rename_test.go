@@ -87,6 +87,10 @@ func TestRuntimeWiringRename(t *testing.T) {
 		{"writes: [Order]", "writes: [Purchase]"},
 		{"reads: [Order]", "reads: [Purchase]"},
 		{"  - name: add-note\n", "  - name: write-note\n    id: add-note\n"},
+		{"collections:\n  orders:\n", "collections:\n  purchases:\n    id: orders\n"},
+		{"{name: one_sku_of_qty_seven, kind", "{name: one_article_of_quantity_seven, id: one_sku_of_qty_seven, kind"},
+		{"{destination: note-replies, name: note-added}", "{destination: answers, name: note-written, id: note-added}"},
+		{"trigger: consumes note-replies\n", "trigger: consumes answers\n    destination_id: note-replies\n"},
 		{"  - name: get-order-summary\n", "  - name: sum-of-purchase\n    id: get-order-summary\n"},
 		{"  - name: sync-partner-orders\n", "  - name: refresh-purchases\n    id: sync-partner-orders\n"},
 		{"  - name: apply-note-replies\n", "  - name: answer-notes\n    id: apply-note-replies\n"},
@@ -98,7 +102,7 @@ func TestRuntimeWiringRename(t *testing.T) {
 	}
 	p.write("service.yaml", head)
 	second := filepath.Join(p.dir, "bin", "second")
-	t.Run("ST-DECL-INV125-T A release with new names for the service, an entity, its fields, a command, a query and the workers changes the API and the digest of the declaration only", func(t *testing.T) {
+	t.Run("ST-DECL-INV125-T A release with new names for the service, an entity, its fields, a command, a query, the workers, a collection, an invariant, a queue and its effect changes the API and the digest of the declaration only", func(t *testing.T) {
 		if output, err := p.stegoExec(nil, "compat", "--base", "main"); err != nil {
 			t.Fatalf("stego compat of the new names with their ids: %v\n%s", err, output)
 		}

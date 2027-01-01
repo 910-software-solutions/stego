@@ -2,6 +2,7 @@ kind: service
 name: clients
 archetype: rest-crud
 language: go
+base_path: /api/clients/v1
 mixins: [durable-events, kafka-events, go-sdk, cli-application, typescript-sdk]
 tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}

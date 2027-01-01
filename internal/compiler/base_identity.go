@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -106,106 +107,166 @@ func (d identities) faults() []BaseFault {
 			faults = append(faults, d.scopeFaults(e.Name)...)
 		}
 	}
-	return append(faults, d.actionFaults()...)
+	return append(faults, d.partFaults()...)
 }
 
-// actionFaults holds the commands, queries, workers and controllers of the head to the IDs of the base (ST-GEN-INV44).
-// They have one scope and no schema history, so no ID of theirs is used up. It refuses a name of the base with another
-// ID, an ID of the base on a thing of another kind, an ID that is not the name and that the base does not have, and an
-// ID of the base with no line in the head when a new thing of its kind can be the same one under a new name. A worker
-// goes only after what sends to it: with a sender in the base, a message would wait with no worker (docs/workers.md).
-func (d identities) actionFaults() []BaseFault {
-	before, now := d.base.Actions(), d.head.Actions()
-	at := func(in []types.Action, id string) int {
-		return slices.IndexFunc(in, func(a types.Action) bool { return a.ID == id })
+// partFaults holds the parts of the head (types.Part) to the IDs of the base (ST-GEN-INV44). They have no schema
+// history, so no ID of theirs is used up. It refuses a name of the base with another ID, an ID of the base on a thing
+// of another kind, an ID that is not the name and that the base does not have, and an ID of the base with no line in
+// the head when a new part can be the same one under a new name. A worker and a destination go only after what sends
+// there: with a sender in the base, a message would wait with no worker (docs/workers.md). An account and a transfer
+// code never go: the rows of a ledger name them, and no row of a ledger is ever deleted.
+func (d identities) partFaults() []BaseFault {
+	before, now := d.base.Parts(), d.head.Parts()
+	at := func(in []types.Part, part types.Part) int {
+		return slices.IndexFunc(in, func(p types.Part) bool { return p.ID == part.ID && p.Scope() == part.Scope() })
+	}
+	alike := func(a, b types.Part) bool { return a.Kind == b.Kind && a.In == b.In && a.Like == b.Like }
+	// missing gives the parts of from that can be the part, and that others do not have.
+	missing := func(part types.Part, from, others []types.Part) []types.Part {
+		var out []types.Part
+		for _, p := range from {
+			if alike(p, part) && at(others, p) < 0 {
+				out = append(out, p)
+			}
+		}
+		return out
 	}
 	var faults []BaseFault
 	refuse := func(format string, args ...any) {
 		faults = append(faults, BaseFault{Rule: BaseIdentityRule, Message: fmt.Sprintf(format, args...)})
 	}
-	lines := func(kind string, from, others []types.Action) []string {
-		var out []string
-		for _, a := range from {
-			if a.Kind == kind && at(others, a.ID) < 0 {
-				out = append(out, a.Name)
-			}
-		}
-		return out
-	}
-	// told holds each ID of the base that a fault here gives a line for, so that the fault of a missing one does not
+	// told holds each part of the base that a fault here gives a line for, so that the fault of a missing one does not
 	// say it again.
-	told := map[string]bool{}
+	told := map[int]bool{}
+	tell := func(part types.Part) {
+		if i := at(before, part); i >= 0 {
+			told[i] = true
+		}
+	}
 	for _, a := range now {
-		if named := slices.IndexFunc(before, func(b types.Action) bool { return b.Kind == a.Kind && b.Name == a.Name }); named >= 0 && before[named].ID != a.ID {
-			was := before[named].ID
-			told[was], told[a.ID] = true, true
-			refuse("the base has the name %s for the %s with the id %s, and the head gives that name to the id %s; a name that stays keeps its id, because %s. Write id: %s on the line of %s; or, when this is a new %s, give it a name that the base does not have", a.Name, a.Kind, was, a.ID, actionHolds(a.Kind), was, a.Name, a.Kind)
+		named := slices.IndexFunc(before, func(b types.Part) bool { return b.Kind == a.Kind && b.In == a.In && b.Name == a.Name })
+		if named >= 0 && before[named].ID != a.ID {
+			was := before[named]
+			told[named] = true
+			tell(a)
+			refuse("the base has the name %s for the %s with the id %s, and the head gives that name to the id %s; a name that stays keeps its id, because %s. Write %s; or, when this is a new %s, give it a name that the base does not have", a.Name, a.Kind, was.ID, a.ID, partHolds(a.Kind), d.idLine(was, a.Name), a.Kind)
 			continue
 		}
-		if held := at(before, a.ID); held >= 0 {
-			if b := before[held]; b.Kind != a.Kind {
-				told[a.ID] = true
+		if held := at(before, a); held >= 0 {
+			// A queue may get another sender or another consumer: a subscription, a worker or a component.
+			if b := before[held]; b.Kind != a.Kind && b.Scope() != destinationScope {
+				told[held] = true
 				refuse("the %s %s has the id %s, which the base has for the %s %s; an id stays with its thing, because the audit and the permissions name both by it. Give the %s another name", a.Kind, a.Name, a.ID, b.Kind, b.Name, a.Kind)
 			}
 			continue
 		}
 		if a.ID != a.Name {
-			missing := "the base has no id of that kind that the head left out"
-			if gone := lines(a.Kind, before, now); len(gone) > 0 {
+			lines := "the base has no id of that kind that the head left out"
+			if gone := missing(a, before, now); len(gone) > 0 {
 				var ids []string
-				for _, b := range before {
-					if b.Kind == a.Kind && at(now, b.ID) < 0 {
-						ids, told[b.ID] = append(ids, b.ID), true
-					}
+				for _, b := range gone {
+					ids = append(ids, b.ID)
+					tell(b)
 				}
-				missing = "the ids of the base with no line in the head are " + strings.Join(ids, ", ")
+				lines = "the ids of the base with no line in the head are " + strings.Join(ids, ", ")
 			}
-			refuse("the %s %s states the id %s, and the base has no such %s; %s. When %s is one of these under a new name, write that id on its line; when it is new, take the id away", a.Kind, a.Name, a.ID, a.Kind, missing, a.Name)
+			refuse("the %s %s states the id %s, and the base has no such %s; %s. When %s is one of these under a new name, write that id on its line; when it is new, take the id away", a.Kind, a.Name, a.ID, a.Kind, lines, a.Name)
 		}
 	}
-	for _, b := range before {
-		if at(now, b.ID) >= 0 || told[b.ID] {
+	// refused holds the destinations that the fault of a worker names already.
+	refused := map[string]bool{}
+	for i, b := range before {
+		if at(now, b) >= 0 || told[i] || b.Kind != types.PartWorker && b.Scope() == destinationScope && refused[b.ID] {
 			continue
 		}
 		thing := b.ID
 		if b.Name != b.ID {
 			thing += " (" + b.Name + " in the base)"
 		}
-		destination, sending := "", []string(nil)
-		if i := slices.IndexFunc(d.base.Workers, func(w types.Worker) bool { return w.Name == b.ID }); b.Kind == "worker" && i >= 0 {
-			destination = declaration.ConsumedDestination(d.base.Workers[i])
+		if b.Where != "" {
+			thing += " of " + b.Where
+		}
+		var destination string
+		switch b.Kind {
+		case types.PartWorker:
+			if w := slices.IndexFunc(d.base.Workers, func(w types.Worker) bool { return w.Name == b.ID }); w >= 0 {
+				destination = declaration.ConsumedDestination(d.base.Workers[w])
+			}
+		case types.PartSubscription, types.PartDestination:
+			destination = b.ID
+		}
+		var sending []string
+		if destination != "" {
 			sending = sendersTo(d.base, destination)
 		}
-		fresh := lines(b.Kind, now, before)
-		if len(fresh) == 0 && len(sending) == 0 {
+		ledger := b.Kind == types.PartAccount || b.Kind == types.PartTransferCode
+		fresh := missing(b, now, before)
+		if len(fresh) == 0 && len(sending) == 0 && !ledger {
 			continue
 		}
-		text := fmt.Sprintf("the head has no %s with the id %s. If you gave the %s a new name, write id: %s on the line of its new name", b.Kind, thing, b.Kind, b.ID)
+		text := fmt.Sprintf("the head has no %s with the id %s. If you gave the %s a new name, write %s", b.Kind, thing, b.Kind, d.idLine(b, "its new name"))
 		switch len(fresh) {
 		case 0:
 			text += fmt.Sprintf(" (the head has no new %s now)", b.Kind)
 		case 1:
-			text += fmt.Sprintf(" (the one new %s is %s)", b.Kind, fresh[0])
+			text += fmt.Sprintf(" (the one new %s is %s)", b.Kind, fresh[0].Name)
 		default:
-			text += fmt.Sprintf(" (the new ones are %s; STEGO does not guess which)", strings.Join(fresh, ", "))
+			var names []string
+			for _, p := range fresh {
+				names = append(names, p.Name)
+			}
+			text += fmt.Sprintf(" (the new ones are %s; STEGO does not guess which)", strings.Join(names, ", "))
 		}
-		text += ", and nothing is lost: " + actionHolds(b.Kind)
-		if len(sending) > 0 {
-			refuse("%s. To remove it, first take out what sends to its destination %s, in a release of its own: in the base, %s", text, destination, strings.Join(sending, ", "))
-			continue
+		text += ", and nothing is lost: " + partHolds(b.Kind)
+		switch {
+		case ledger:
+			refuse("%s. It cannot go: its rows and its balances stay, because no row of a ledger is ever deleted. Keep its line, give it a new name if you want one, and stop using it", text)
+		case len(sending) > 0:
+			refused[destination] = true
+			own := ""
+			if b.Kind == types.PartWorker {
+				own = " to its destination " + destination
+			}
+			refuse("%s. To remove it, first take out what sends%s, in a release of its own: in the base, %s", text, cmp.Or(own, " to it"), strings.Join(sending, ", "))
+		default:
+			refuse("%s. To remove it, take it out in a release of its own, with no new %s", text, b.Kind)
 		}
-		refuse("%s. To remove it, take it out in a release of its own, with no new %s", text, b.Kind)
 	}
 	return faults
 }
 
-// actionHolds tells what goes by the ID of an action of a kind, for a fault that asks to keep it.
-func actionHolds(kind string) string {
+// destinationScope is the scope of the ID of a destination and of a subscription.
+var destinationScope = types.Part{Kind: types.PartDestination}.Scope()
+
+// idLine gives the line that keeps the ID of a part of the base, and where it goes: on the line of the part, which has
+// the name name in the head.
+func (d identities) idLine(part types.Part, name string) string {
+	if part.Kind == types.PartDestination && slices.ContainsFunc(d.base.Workers, func(w types.Worker) bool { return declaration.ConsumedDestination(w) == part.ID }) {
+		return "destination_id: " + part.ID + " on the worker that consumes " + strings.Replace(name, "its new name", "it", 1)
+	}
+	return "id: " + part.ID + " on the line of " + name
+}
+
+// partHolds tells what goes by the ID of a part of a kind, for a fault that asks to keep it.
+func partHolds(kind string) string {
 	switch kind {
-	case "worker":
+	case types.PartWorker:
 		return "its waiting messages, its lease, its audit and its relation worker_<id> in SpiceDB go by the id"
-	case "controller":
+	case types.PartController:
 		return "its leases go by the id"
+	case types.PartCollection:
+		return "its waiting slot messages, its operations in the API and its code go by the id"
+	case types.PartSubscription:
+		return "its consumer group and its waiting messages go by the id"
+	case types.PartDestination:
+		return "its waiting messages and the permission to resolve them go by the id"
+	case types.PartEffect:
+		return "its waiting messages and the key that a partner knows a repeated one by go by the id"
+	case types.PartInvariant:
+		return "its index or its trigger in the database goes by the id"
+	case types.PartAccount, types.PartTransferCode:
+		return "the rows of the ledger go by the id"
 	default:
 		return "its audit, its keys of repeated requests and its name in the API go by the id"
 	}

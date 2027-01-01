@@ -86,4 +86,45 @@ func TestRateLimitedOperations(t *testing.T) {
 			t.Errorf("with the mode none, the operations %q have the 429 answer", with)
 		}
 	})
+
+	t.Run("ST-SUP-RC20-OC71-T03 A list of an entity of small expected cardinality, and a query that reads one, state the answer of the long lists, also with the mode none", func(t *testing.T) {
+		for _, none := range []bool{false, true} {
+			ctx := routesContext()
+			ctx.NoRateLimits = none
+			ctx.Entities = slices.Clone(ctx.Entities)
+			read := ctx.Queries[0].Reads[0]
+			for i := range ctx.Entities {
+				if ctx.Entities[i].Name == read {
+					ctx.Entities[i].ExpectedCardinality = types.CardinalitySmall
+				}
+			}
+			data, err := new(Generator).OpenAPIDocument(onRuntime(ctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := openapi3.NewLoader().LoadFromData(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, item := range doc.Paths.Map() {
+				for method, op := range item.Operations() {
+					want := false
+					for _, q := range ctx.Queries {
+						want = want || method+" "+path == "GET "+ctx.BasePath+q.Route[len("GET "):] && slices.Contains(q.Reads, read)
+					}
+					for _, c := range ctx.Collections {
+						want = want || method == "GET" && c.Entity == read && op.OperationID == "list"+strings.ToUpper(c.Name[:1])+c.Name[1:]
+					}
+					response := op.Responses.Value("429")
+					got := response != nil && strings.Contains(*response.Value.Description, "rate.search_limited")
+					if got != want || got && response.Value.Headers["Retry-After"] == nil {
+						t.Errorf("with the mode none %t, %s %s states the answer: %t, want %t", none, method, path, got, want)
+					}
+					if got && strings.Contains(*response.Value.Description, "rate.caller_limited") == none {
+						t.Errorf("with the mode none %t, the answer of %s %s is %q", none, method, path, *response.Value.Description)
+					}
+				}
+			}
+		}
+	})
 }

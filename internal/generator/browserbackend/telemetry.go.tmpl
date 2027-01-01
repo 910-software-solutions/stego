@@ -29,7 +29,7 @@ func(b *Backend)telemetry(w http.ResponseWriter,r *http.Request){
  if r.URL.RawQuery!=""||len(r.Header.Values("Authorization"))!=0||len(r.Header.Values("Content-Encoding"))!=0||len(r.Header.Values("Content-Type"))!=1||r.Header.Get("Content-Type")!="application/x-protobuf"{failure(w,400);return}
  if !b.sameOrigin(r){failure(w,403);return}
  id:=cookieID(r,SessionCookie);value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return}
- if value.Kind!="active"||!b.csrf(r,value){failure(w,403);return}
+ if !value.signedIn()||!b.csrf(r,value){failure(w,403);return}
  if _,err=b.active(r.Context(),id);err!=nil{sessionError(w,err);return}
  if !b.allowTelemetry(id){w.Header().Set("Retry-After","1");failure(w,429);return}
  if r.ContentLength>telemetry.BrowserTelemetryMaxBytes{failure(w,413);return}

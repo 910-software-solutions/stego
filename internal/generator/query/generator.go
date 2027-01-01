@@ -112,6 +112,8 @@ type entity struct {
 	// 2026-12-17: text order is code-point order).
 	codePoint bool
 	collated  []string
+	// tree is what the query runtime reads of the tree of the entity, or nil for an entity that is no tree.
+	tree *TreeRead
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -191,6 +193,10 @@ func plan(ctx gen.Context) (*model, error) {
 		basePath: strings.TrimSuffix(ctx.BasePath, "/")}
 	m.contractImport = generatedImport(ctx, m.namespace)
 	m.probeImport = generatedImport(ctx, probes)
+	trees, err := TreeReads(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
 	declared := map[string]types.Entity{}
 	for _, e := range ctx.Entities {
 		declared[e.Name] = e
@@ -199,7 +205,7 @@ func plan(ctx gen.Context) (*model, error) {
 	goNames := map[string]string{}
 	routes := map[string]string{}
 	for _, decl := range ctx.Queries {
-		q, err := checkQuery(ctx, decl, declared, entities, m)
+		q, err := checkQuery(ctx, decl, declared, trees, entities, m)
 		if err != nil {
 			return nil, err
 		}
@@ -252,7 +258,7 @@ func generatedImport(ctx gen.Context, ns string) string {
 }
 
 // checkQuery checks one declared query and binds it to its entities and its fill.
-func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Entity, entities map[string]*entity, m *model) (*queryModel, error) {
+func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Entity, trees map[string]*TreeRead, entities map[string]*entity, m *model) (*queryModel, error) {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("query: the query %s %s", decl.Name, fmt.Sprintf(format, args...))
 	}
@@ -271,7 +277,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		if !ok || method != "GET" || !strings.HasPrefix(route, "/") || strings.ContainsAny(route, " \t?#") {
 			return nil, refuse("has the route %q; a query route is GET and a path", decl.Route)
 		}
-		q.method, q.path = method, m.basePath+route
+		q.method, q.path = method, types.VersionBase(m.basePath, decl.LastVersion)+route
 	}
 	if len(decl.Reads) == 0 {
 		return nil, refuse("reads no entity")
@@ -279,6 +285,9 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 	for _, name := range decl.Reads {
 		e, err := entityOf(name, declared, entities, m)
 		if err != nil {
+			return nil, refuse("reads %s: %v", name, err)
+		}
+		if err := e.bindTree(trees); err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}
 		if slices.Contains(q.reads, e) {
@@ -338,7 +347,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		}
 		q.member, q.memberGo = decl.ResourceMember, memberGoName(decl.ResourceMember)
 	}
-	for _, p := range pathParameter.FindAllStringSubmatch(strings.TrimPrefix(q.path, m.basePath), -1) {
+	for _, p := range pathParameter.FindAllStringSubmatch(strings.TrimPrefix(q.path, types.VersionBase(m.basePath, decl.LastVersion)), -1) {
 		if q.member == "" {
 			// A query with no resource member is a list of the rows that the caller may read (walkthrough 5, U12).
 			return nil, refuse("has the path parameter %s, but it names no resource member, so it is a list query, which takes no path parameter: remove %s from the route, or name the resource member of a get query of one row", p[0], p[0])

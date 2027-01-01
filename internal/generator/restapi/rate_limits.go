@@ -29,11 +29,13 @@ func rateLimited(ctx gen.Context, collections map[string]types.Collection) (func
 			if err != nil {
 				return nil, err
 			}
-			route, err := collectionHTTPRoute(op, ctx.BasePath+base)
+			routes, err := collectionHTTPRoutes(op, ctx.BasePath+base)
 			if err != nil {
 				return nil, err
 			}
-			unlimited[route.pattern()] = true
+			for _, route := range routes {
+				unlimited[route.pattern()] = true
+			}
 		}
 	}
 	declared := func(route string, l *types.RouteLimit) {
@@ -50,6 +52,27 @@ func rateLimited(ctx gen.Context, collections map[string]types.Collection) (func
 	return func(pattern string) bool { return !unlimited[pattern] }, nil
 }
 
+// searchLimitedDescription is the description of the 429 answer of a list whose long resource search got no place.
+const searchLimitedDescription = "With the problem code rate.search_limited, other long lists of the caller still run: send the request again after Retry-After"
+
+// addSearchLimited adds the 429 answer of a list of an entity of small expected cardinality to the responses of an
+// operation (ST-SUP-RP11-LC32). addRateLimited comes after it.
+func addSearchLimited(responses map[string]openAPIResponse) {
+	response := responses["429"]
+	if response.Description != "" {
+		response.Description += "; or "
+	}
+	response.Description += searchLimitedDescription
+	response.Headers = map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}
+	responses["429"] = response
+}
+
+// searched tells whether a list of the entity e reads the rows that the resource search of the provider gives: each list of
+// an entity of small expected cardinality, and, in a service with guests, each list of a guest (ST-SUP-RP11-LC31).
+func searched(tenants *gen.Tenancy, e types.Entity) bool {
+	return e.ExpectedCardinality == types.CardinalitySmall || tenants != nil && tenants.Guests != nil
+}
+
 // addRateLimited adds the 429 answer of a rate limit, with Retry-After, to the responses of an operation, beside a
 // declared refusal with that status.
 func addRateLimited(responses map[string]openAPIResponse) {
@@ -63,8 +86,10 @@ func addRateLimited(responses map[string]openAPIResponse) {
 	for name, header := range response.Headers {
 		headers[name] = header
 	}
-	headers["Retry-After"] = openAPIHeader{Description: "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
-		Schema: openAPISchema{Type: "integer"}}
+	if _, searched := headers["Retry-After"]; !searched {
+		headers["Retry-After"] = openAPIHeader{Description: "The seconds after which to send the request again, for the codes rate.caller_limited and rate.tenant_limited",
+			Schema: openAPISchema{Type: "integer"}}
+	}
 	for status, other := range responses {
 		// An operation that takes a key describes Idempotency-Kept on each response (ST-SUP-RC30-OC08).
 		if _, kept := other.Headers["Idempotency-Kept"]; kept && status != "429" {

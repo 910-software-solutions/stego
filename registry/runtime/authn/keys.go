@@ -27,6 +27,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 )
 
 // The bounds of the key set (ST-SUP-RP13-LC04, LC07, LC09, LC10).
@@ -114,6 +116,56 @@ func (k keyFault) FaultRemedy() string {
 		return "the PEM file of the key holds no single RSA public key of 2048 bits or more: write the public key of the issuer in PEM form to the file, then start the service again"
 	}
 	return "the key document is refused, such as one that is not a JSON key set, has no RSA or EC signing key, or has a key ID twice: give the key set of the issuer, then start the service again"
+}
+
+// loadError is a load of a key document or of a discovery document that got no usable answer: its fault is errLoad or
+// errDiscovery, whose text, fault class, object and remedy it gives. transient tells an outage that ends by itself:
+// a network error, a time limit, or an answer 429 or 5xx (health.Transient, retryStatus). A start waits for it and
+// stops for each other cause, such as a refused certificate or an answer 404. It holds no text of the provider.
+type loadError struct {
+	error
+	transient bool
+	cause     string
+}
+
+func (e *loadError) Unwrap() error { return e.error }
+
+// Transient tells whether the outage ends by itself.
+func (e *loadError) Transient() bool { return e.transient }
+
+// CauseClass gives the fixed class of the cause: unavailable for an outage, certificate_refused, or refused for an
+// answer of the provider that is no key document.
+func (e *loadError) CauseClass() string { return e.cause }
+
+// FaultRemedy gives what to do: for an outage a fixed text that tells that the service waits, and else the remedy of
+// the fault class.
+func (e *loadError) FaultRemedy() string {
+	if e.transient {
+		return "the provider of the keys is away; the service waits, not ready, and tries again. When it does not pass, check that STEGO_AUTHN_KEYS_URL or the discovery document of STEGO_AUTHN_ISSUER answers over verified TLS"
+	}
+	var remedied interface{ FaultRemedy() string }
+	if errors.As(e.error, &remedied) {
+		return remedied.FaultRemedy()
+	}
+	return ""
+}
+
+// loadFailure gives the loadError of a request that got no answer.
+func loadFailure(err error) error {
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &certificate):
+		return &loadError{error: errLoad, cause: "certificate_refused"}
+	case health.Transient(err):
+		return &loadError{error: errLoad, transient: true, cause: "unavailable"}
+	}
+	return &loadError{error: errLoad, cause: "refused"}
+}
+
+// retryStatus tells whether the status of an answer is one of a provider that cannot serve now: 429 and each 5xx but
+// 501, which tells that the server does not know the call.
+func retryStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500 && status != http.StatusNotImplemented
 }
 
 type discoveryFault string
@@ -596,7 +648,7 @@ func (s *KeySet) refresh(parent context.Context, first bool) error {
 		err = errLoad
 		span.SetAttributes(attribute.String("authn.keys.outcome", "canceled"))
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		err = errLoad
+		err = &loadError{error: errLoad, transient: true, cause: "timeout"}
 		span.SetAttributes(attribute.String("authn.keys.outcome", "deadline"))
 	case err != nil:
 		span.SetAttributes(attribute.String("authn.keys.outcome", "failure"))
@@ -628,15 +680,18 @@ func fetch(ctx context.Context, client *http.Client, target string) ([]byte, tim
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, 0, errLoad
+		return nil, 0, loadFailure(err)
 	}
 	defer response.Body.Close()
+	if retryStatus(response.StatusCode) {
+		return nil, 0, &loadError{error: errLoad, transient: true, cause: "unavailable"}
+	}
 	if response.StatusCode != http.StatusOK || response.ContentLength > MaxDocumentBytes {
 		return nil, 0, errLoad
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxDocumentBytes+1))
 	if err != nil {
-		return nil, 0, errLoad
+		return nil, 0, loadFailure(err)
 	}
 	if len(data) > MaxDocumentBytes {
 		return nil, 0, errDocumentSize

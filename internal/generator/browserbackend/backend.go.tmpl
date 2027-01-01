@@ -34,9 +34,9 @@ const LoginCookie="__Host-Http-stego_login"
 const CSRFHeader="X-CSRF-Token"
 
 type asset struct{Source,Path,Hash string}
-type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
-type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile string}
-type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges,ended chan struct{};revocations sync.WaitGroup;people,reservePeople,renewals *limit.Slots;away providerAway{{if .Files}};files []fileRoute;transfers *limit.Share{{if .Uploads}};longTransfers *limit.Share{{end}}{{end}}}
+type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;AccountsAPI,Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
+type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile,Providers,RolesClaim string;IDToken bool}
+type Backend struct{ providers []*signInProvider;account *apiRoute;{{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges,ended chan struct{};revocations sync.WaitGroup;people,reservePeople,renewals *limit.Slots;away providerAway{{if .Files}};files []fileRoute;transfers *limit.Share{{if .Uploads}};longTransfers *limit.Share{{end}}{{end}}}
 
 // NewBrowserBackendWithTelemetry binds startup to the process telemetry runtime.
 // Generated assembly closes the backend before it closes that runtime.
@@ -52,7 +52,7 @@ func NewBrowserBackend(ctx context.Context,db *sql.DB)(*Backend,error){
   if os.Getenv("STEGO_HTTP_TLS_CERT")==""||os.Getenv("STEGO_HTTP_TLS_KEY")==""{return settingFaultOf("STEGO_HTTP_TLS_CERT","browser backend requires HTTPS",tlsRemedy)}
   return nil
  });err!=nil{return nil,err}
- o:=options{Origin:os.Getenv("STEGO_BROWSER_ORIGIN"),Upstream:os.Getenv("STEGO_BROWSER_API_URL"),Upstreams:os.Getenv("STEGO_BROWSER_API_URLS"),UpstreamCA:os.Getenv("STEGO_BROWSER_API_CA_FILE"),Issuer:os.Getenv("STEGO_BROWSER_ISSUER"),IssuerCA:os.Getenv("STEGO_BROWSER_ISSUER_CA_FILE"),ClientID:os.Getenv("STEGO_BROWSER_CLIENT_ID"),SecretFile:os.Getenv("STEGO_BROWSER_CLIENT_SECRET_FILE"),KeyFile:os.Getenv("STEGO_BROWSER_SESSION_KEY_FILE")}
+ o:=options{Origin:os.Getenv("STEGO_BROWSER_ORIGIN"),Upstream:os.Getenv("STEGO_BROWSER_API_URL"),Upstreams:os.Getenv("STEGO_BROWSER_API_URLS"),UpstreamCA:os.Getenv("STEGO_BROWSER_API_CA_FILE"),Issuer:os.Getenv("STEGO_BROWSER_ISSUER"),IssuerCA:os.Getenv("STEGO_BROWSER_ISSUER_CA_FILE"),ClientID:os.Getenv("STEGO_BROWSER_CLIENT_ID"),SecretFile:os.Getenv("STEGO_BROWSER_CLIENT_SECRET_FILE"),KeyFile:os.Getenv("STEGO_BROWSER_SESSION_KEY_FILE"),Providers:signInProvidersFile()}
  return newBackend(ctx,db,o)
 }
 // The outcome contains no error text. A panic retains its normal behavior and
@@ -66,13 +66,14 @@ func startupStep(ctx context.Context,stage telemetry.StartupStage,action func(co
 }
 func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  var origin *url.URL
+ var providers []*signInProvider
  err:=startupStep(ctx,telemetry.StartupBrowserConfiguration,func(context.Context)error{
   if ctx==nil||db==nil{return errors.New("browser startup requires a context and database")}
   var err error
   origin,err=httpsURL(o.Origin);if err!=nil||origin.Path!=""||origin.RawQuery!=""||origin.ForceQuery{return settingFaultOf("STEGO_BROWSER_ORIGIN","browser backend requires an HTTPS origin",originRemedy)}
   {{if .LocalApplication}}if variable:=localUpstreamSetting(o);variable!=""{return settingFaultOf(variable,"local application address is compiler-owned",localUpstreamRemedy)}{{else}}upstreamURL,err:=httpsURL(o.Upstream);if err!=nil||upstreamURL.Path!=""||upstreamURL.RawQuery!=""||upstreamURL.ForceQuery||cookieHost(upstreamURL)==cookieHost(origin){return settingFaultOf("STEGO_BROWSER_API_URL","browser API requires a separate HTTPS cookie host",apiURLRemedy)}{{end}}
   issuer,err:=httpsURL(o.Issuer);if err!=nil||cookieHost(issuer)==cookieHost(origin){return settingFaultOf("STEGO_BROWSER_ISSUER","browser issuer requires a separate HTTPS cookie host",issuerRemedy)}
-  return nil
+  providers,err=signInProviders(o.Providers,origin);return err
  });if err!=nil{return nil,err}
  var keys [][]byte
  err=startupStep(ctx,telemetry.StartupBrowserSessionKeys,func(context.Context)error{
@@ -104,11 +105,11 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
   authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
  });if err!=nil{provider.close();upstream.Close();{{if .Files}}mainFiles.Close();{{end}}closeAPIs(apis);return nil,err}
- b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},MaxRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges),ended:make(chan struct{},MaxEndedRevocations),people:personSlots(MaxRequests),reservePeople:personSlots(ReservedRequests),renewals:personSlots(MaxRenewals)}
+ b:=&Backend{providers:providers,store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},MaxRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges),ended:make(chan struct{},MaxEndedRevocations),people:personSlots(MaxRequests),reservePeople:personSlots(ReservedRequests),renewals:personSlots(MaxRenewals)}
  b.main=apiRoute{upstream:upstream{{if .Files}},files:mainFiles{{end}}};{{if .Files}}b.transfers=limit.NewShare(files.DefaultTransfers,files.DefaultTransfersEach);{{if .Uploads}}b.longTransfers=limit.NewShare(files.DefaultLargeTransfers,files.DefaultLargeTransfersEach);{{end}}{{end}}poolAPIs(MaxRequests,&b.main,b.apis)
  err=startupStep(ctx,telemetry.StartupBrowserRoutes,func(context.Context)error{
   if json.Unmarshal([]byte(generatedConfiguration),&b.config)!=nil{return errors.New("invalid generated browser configuration")}
-  b.main.prefix=b.config.Prefix{{if .Files}}
+  b.main.prefix=b.config.Prefix;b.account=b.accountRoute(){{if .Files}}
   var err error;if b.files,err=fileRoutes();err!=nil{return errors.New("invalid generated browser file routes")}{{end}}
   if b.config.LogoutScope=="identity_provider"{var err error;b.logoutTarget,b.logoutOrigin,err=provider.logoutTarget(origin);if err!=nil{return err}}
   for _,route:=range b.config.Routes{pattern:=regexp.QuoteMeta(route);pattern=strings.ReplaceAll(pattern,`\{id\}`,`[^/]+`);compiled,err:=regexp.Compile("^"+pattern+"$");if err!=nil{return errors.New("invalid generated browser route")};b.routes=append(b.routes,compiled)}
@@ -116,7 +117,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  });if err!=nil{b.Close();return nil,err}
  return b,nil
 }
-func(b *Backend)Close(){b.close.Do(func(){ {{if .LocalApplication}}b.sockets.close();b.sockets.wg.Wait();{{end}}b.revocations.Wait();b.provider.close();b.upstream.Close();{{if .Files}}b.main.files.Close();{{end}}closeAPIs(b.apis)})}
+func(b *Backend)Close(){b.close.Do(func(){ {{if .LocalApplication}}b.sockets.close();b.sockets.wg.Wait();{{end}}b.revocations.Wait();for _,p:=range b.providers{p.close()};b.provider.close();b.upstream.Close();{{if .Files}}b.main.files.Close();{{end}}closeAPIs(b.apis)})}
 // apiRoute is one declared API of the setting apis: its prefix and the bounded client of its one fixed origin, which
 // STEGO_BROWSER_API_URLS gives at start and which never changes after (ST-SUP-RC02-OC58).
 type apiRoute struct{name,prefix string;upstream *client.Client;{{if .Files}}files *httpclient.Client;{{end}}permits,waits chan struct{};people *limit.Share;sessions *waitSessions}
@@ -248,7 +249,7 @@ func(b *Backend)Run(ctx context.Context)error{ {{if .LocalApplication}}defer fun
 }
 func cookieValue(r *http.Request,name string)string{value:="";count:=0;for _,cookie:=range r.Cookies(){if cookie.Name==name{count++;value=cookie.Value}};if count!=1{return ""};return value}
 func cookieID(r *http.Request,name string)string{value:=cookieValue(r,name);if _,err:=sessionHash(value);err!=nil{return ""};return value}
-func setCookie(w http.ResponseWriter,name,value string,ttl int){mode:=http.SameSiteStrictMode;if name==LoginCookie{mode=http.SameSiteLaxMode};http.SetCookie(w,&http.Cookie{Name:name,Value:value,Path:"/",MaxAge:ttl,Secure:true,HttpOnly:true,SameSite:mode})}
+func setCookie(w http.ResponseWriter,name,value string,ttl int){mode:=http.SameSiteStrictMode;if name==LoginCookie||name==AttachCookie{mode=http.SameSiteLaxMode};http.SetCookie(w,&http.Cookie{Name:name,Value:value,Path:"/",MaxAge:ttl,Secure:true,HttpOnly:true,SameSite:mode})}
 func clearCookie(w http.ResponseWriter,name string){setCookie(w,name,"",-1)}
 func response(w http.ResponseWriter,code int,value any){w.Header().Set("Content-Type","application/json");w.WriteHeader(code);_ = json.NewEncoder(w).Encode(value)}
 func failure(w http.ResponseWriter,code int){response(w,code,map[string]string{"error":http.StatusText(code)})}
@@ -355,15 +356,19 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  if len(r.Header.Values("Sec-Fetch-Site"))>1{failure(w,400);return}
  if site:=r.Header.Get("Sec-Fetch-Site");site=="cross-site"||site=="same-site"{
   publicNavigation:=(r.Method=="GET"||r.Method=="HEAD")&&!strings.HasPrefix(r.URL.Path,"/auth/")&&b.apiPrefix(r.URL.Path)==nil
-  if r.URL.Path!="/auth/callback"&&!(r.Method=="GET"&&r.URL.Path=="/auth/logout")&&!publicNavigation{failure(w,403);return}
+  if r.URL.Path!="/auth/callback"&&!strings.HasPrefix(r.URL.Path,attachPrefix)&&!(r.Method=="GET"&&r.URL.Path=="/auth/logout")&&!publicNavigation{failure(w,403);return}
  }
  if len(r.Header.Values("Origin"))!=0&&!b.sameOrigin(r){failure(w,403);return}
  switch r.URL.Path{
  case "/auth/login":r.Pattern="/auth/login";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.login(w,r);return
- case "/auth/callback":r.Pattern="/auth/callback";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.callback(w,r);return
+ case "/auth/callback":r.Pattern="/auth/callback";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.callback(w,r,"");return
+ case "/auth/providers":r.Pattern="/auth/providers";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.signInNames(w,r);return
+ case "/auth/attach":r.Pattern="/auth/attach";if r.Method!="POST"{w.Header().Set("Allow","POST");failure(w,405);return};b.attach(w,r);return
+ case attachStartPath:r.Pattern=attachStartPath;if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.attachStart(w,r);return
  case "/auth/session":r.Pattern="/auth/session";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.session(w,r);return
  case "/auth/logout":r.Pattern="/auth/logout";if r.URL.RawQuery!=""{failure(w,400);return};if r.Method=="GET"{b.confirmLogout(w,r);return};if r.Method!="POST"{w.Header().Set("Allow","GET, POST");failure(w,405);return};b.logout(w,r);return
  }
+ if name,ok:=strings.CutPrefix(r.URL.Path,attachPrefix);ok{r.Pattern=attachPrefix+"{provider}";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.returned(w,r,name);return}
  if strings.HasPrefix(r.URL.Path,"/telemetry/"){r.Pattern="/telemetry/v1/{signal}";b.telemetry(w,r);return}
  if route:=b.apiPrefix(r.URL.Path);route!=nil{r.Pattern=route.prefix+"/{resource}";b.proxy(w,r{{if .Files}},file,free{{end}});return}
  {{if not .EmbeddedAssets}}

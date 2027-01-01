@@ -47,6 +47,12 @@ func pinnedGo() string {
 	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
+// tidy gives the project the sums of its modules.
+func tidy(t *testing.T, project string) {
+	t.Helper()
+	goCommand(t, project, nil, "mod", "tidy")
+}
+
 // goCommand runs the pinned Go command in the project and gives its output.
 func goCommand(t *testing.T, project string, env []string, args ...string) string {
 	t.Helper()

@@ -19,6 +19,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
+	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/generator/spicedbauthz"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
@@ -95,6 +96,8 @@ type runtimeWiringInput struct {
 
 // runtimeWiringData is the data of the template of the runtime wiring package.
 type runtimeWiringData struct {
+	// Versions are the API versions of a service that serves an earlier one, else nil (ST-SUP-RP34).
+	Versions                                                                    *apiVersionsData
 	Audit, Authz, Outbox, Storage, Tenancy, Idempotency, API, Commands, Queries string
 	// Workers is the runners package of the worker component for a service that declares workers (ST-SUP-RC35), and
 	// Tickers and Consumers tell whether a worker has an every trigger or a consumes trigger.
@@ -109,7 +112,9 @@ type runtimeWiringData struct {
 	// inboxes the worker mode runs (ST-SUP-RC38).
 	Inbox string
 	// Members are the declared roles of the members and the limits of the invitations, or nil (ST-DECL-EN29).
-	Members                                                            *wiredMembers
+	Members *wiredMembers
+	// Guests are the shares of a service with guests, or nil (ST-DECL-EN32).
+	Guests                                                             *wiredGuests
 	Service, DeclarationVersion, SubjectType, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -187,6 +192,13 @@ type runtimeWiringData struct {
 	// Duplicates are the IDs of the unique changes of a declared invariant whose last step is expand: the migration
 	// job runs the backfill of each, which counts the duplicate groups of its key (ST-SUP-RC01-OC35).
 	Duplicates []string
+	// Trees are the entities with a tree that a collection, a command or a worker writes, in the order of the
+	// declaration, whose rows below a deleted row the outbox worker deletes (ST-SUP-RP10-LC67); TreeImports are the
+	// packages of their values, by the name that the wiring gives each; TreeAttempts tells that a field of one of them
+	// counts wrong checks, and TreeValues that one is personal or a file.
+	Trees                    []wiredTree
+	TreeImports              []wiredImport
+	TreeAttempts, TreeValues bool
 	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
 	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
 	Limits       rateLimitData
@@ -194,6 +206,50 @@ type runtimeWiringData struct {
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
+}
+
+// wiredTree is one tree entity in the runtime wiring: its name, the Go expression of its generated declaration, a
+// *command.Entity, and its table.
+type wiredTree struct{ Entity, Value, Table string }
+
+// wiredImport is one package that the runtime wiring imports under a name of its own.
+type wiredImport struct{ Name, Path string }
+
+// trees sets the data of the tree entities of the declaration. The value of an entity comes from the first package that
+// declares it to be written: the data package of the collections, else the package of the commands, else that of the
+// workers. A tree that none of them writes has no value, and no row of it can be deleted.
+func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(component string, sub ...string) string) {
+	sources := []struct {
+		wiredImport
+		writes func(entity string) bool
+	}{
+		{wiredImport{"collectionentities", pkg(restAPIComponent, "data")}, func(entity string) bool {
+			return d.API != "" && slices.ContainsFunc(svc.Collections, func(c types.Collection) bool { return c.Entity == entity })
+		}},
+		{wiredImport{"commandentities", pkg(commandComponent)}, func(entity string) bool {
+			return slices.ContainsFunc(svc.Commands, func(c types.Command) bool { return slices.Contains(c.Writes, entity) })
+		}},
+		{wiredImport{"workerentities", pkg(workerComponent)}, func(entity string) bool {
+			return slices.ContainsFunc(svc.Workers, func(w types.Worker) bool { return slices.Contains(w.Writes, entity) })
+		}},
+	}
+	for _, e := range svc.Entities {
+		if e.Tree == nil {
+			continue
+		}
+		for _, source := range sources {
+			if source.Path == "" || !source.writes(e.Name) {
+				continue
+			}
+			if !slices.Contains(d.TreeImports, source.wiredImport) {
+				d.TreeImports = append(d.TreeImports, source.wiredImport)
+			}
+			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
+			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
+			d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
+			break
+		}
+	}
 }
 
 // runtimeWiring gives the runtime wiring package of a service on the runtime data path and its wiring of main.go
@@ -286,6 +342,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 			return nil, ComponentWiring{}, fmt.Errorf("the declared subscriptions need the components %s and %s, which generate their inboxes and their consuming workers", kafkaConsumerComponent, workerComponent)
 		}
 	}
+	data.trees(svc, pkg)
 	if data.ProblemCode == "" {
 		return nil, ComponentWiring{}, fmt.Errorf("the service name %q gives no problem code prefix", svc.Name)
 	}
@@ -307,12 +364,25 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		if err != nil {
 			return nil, ComponentWiring{}, err
 		}
+		if data.KafkaTopic && svc.Tenancy.Members.Joins() {
+			members.Events = strings.TrimSuffix(command.ChangeEventType(svc.Name, "Tenant", ""), ".")
+		}
 		data.Members = members
+	}
+	if svc.Tenancy.Guests != nil {
+		if data.Guests, err = wireGuests(svc); err != nil {
+			return nil, ComponentWiring{}, err
+		}
 	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
+	versions, err := apiVersions(svc, in.Wirings)
+	if err != nil {
+		return nil, ComponentWiring{}, err
+	}
+	data.Versions = versions
 	data.SingleTenant = svc.SingleTenant()
-	operations := map[string]string{}
+	operations := map[string][]string{}
 	for _, w := range in.Wirings {
 		if w.Wiring != nil {
 			maps.Copy(operations, w.Wiring.OperationPatterns)
@@ -359,25 +429,36 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		},
 	}
 	base := strings.TrimSuffix(svc.BasePath, "/")
-	var routes []string
+	if data.Members != nil && len(data.Members.DirectoryRoles) > 0 {
+		// The address of the directories of the companies, which hold a secret of their own and no token for the verifier.
+		wiring.DiscoveryRoutes = append(wiring.DiscoveryRoutes, fmt.Sprintf("topMux.Handle(%q, service.Directory())", base+tenancy.SCIMPath+"/"))
+	}
+	if data.Versions != nil {
+		wiring.HandlerConstructor, wiring.HandlerWrapExpr = new(int), "%s.Versioned(%s)"
+	}
+	type operationRoute struct {
+		pattern string
+		last    int
+	}
+	var routes []operationRoute
 	for _, c := range svc.Commands {
-		routes = append(routes, c.Route)
+		routes = append(routes, operationRoute{c.Route, c.LastVersion})
 	}
 	for _, q := range svc.Queries {
 		if !in.QueryStreams[q.Name] {
-			routes = append(routes, q.Route)
+			routes = append(routes, operationRoute{q.Route, q.LastVersion})
 		}
 	}
 	for _, route := range routes {
-		method, target, ok := strings.Cut(route, " ")
+		method, target, ok := strings.Cut(route.pattern, " ")
 		if !ok {
-			return nil, ComponentWiring{}, fmt.Errorf("the route %q has no method and path", route)
+			return nil, ComponentWiring{}, fmt.Errorf("the route %q has no method and path", route.pattern)
 		}
 		// The paths under /stego/ are the service's own, such as the provisioning routes (ST-SUP-RC27-OC09).
-		if err := tenancy.CheckOwnRoute(route); err != nil {
+		if err := tenancy.CheckOwnRoute(route.pattern); err != nil {
 			return nil, ComponentWiring{}, err
 		}
-		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", method+" "+base+target))
+		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", method+" "+strings.TrimSuffix(types.VersionBase(svc.BasePath, route.last), "/")+target))
 	}
 	// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
 	// operation-to-permission table, to Routes, which registers their handlers from those entries.
@@ -401,6 +482,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
 	// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 	for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
+	}
+	// The shares of a service with guests.
+	for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
 		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
 	}
 	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).
