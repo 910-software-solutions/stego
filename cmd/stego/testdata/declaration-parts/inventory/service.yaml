@@ -88,7 +88,7 @@ commands:
     fill: place-order
     route: POST /orders/{order_id}/place
     effects:
-      - {name: fulfill, destination: fulfillment}
+      - {name: pick, id: fulfill, destination: picking}
     refusals:
       - {name: short_stock, code: stock.short, status: 409}
       - {name: not_draft, code: order.not_draft, status: 409}
@@ -118,7 +118,8 @@ commands:
         entity: OrderLine
         filter:
           - {field: order_id, op: equals, parent: true}
-  - name: grant-clerk
+  - name: add-clerk
+    id: grant-clerk
     writes: [Warehouse]
     resource_type: warehouse
     permission: manage
@@ -136,7 +137,8 @@ queries:
     route: GET /open-orders
     refusals:
       - {name: closed, code: orders.closed, status: 409}
-  - name: order-summary
+  - name: summary-of-order
+    id: order-summary
     reads: [Order]
     resource_type: order
     permission: view
@@ -146,7 +148,8 @@ queries:
 
 workers:
   - name: fulfill-orders
-    trigger: consumes fulfillment
+    trigger: consumes picking
+    destination_id: fulfillment
     writes: [Order, StockItem]
     resource_type: order
     permission: fulfill
@@ -172,7 +175,7 @@ workers:
     permission: ship
     fill: ship-orders
     effects:
-      - {name: fulfill, destination: fulfillment}
+      - {name: pack, id: wrap, destination: picking}
     lists:
       - name: fulfilled-orders
         entity: Order
